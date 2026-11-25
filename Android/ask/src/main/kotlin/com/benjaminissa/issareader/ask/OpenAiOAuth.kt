@@ -215,31 +215,64 @@ object OpenAiOAuth {
     sealed class Failure(name: String) : Exception(name) {
         data object Cancelled : Failure("cancelled")
         data object StateMismatch : Failure("state mismatch")
-        data class ProviderError(val code: String, val description: String?) : Failure("provider error")
+        data class ProviderError(val code: String, val description: String?) : Failure("provider error") {
+            override val needsNewClient: Boolean get() = code in UNKNOWN_CLIENT_CODES
+        }
         data object MissingCode : Failure("missing code")
         data object MissingClientId : Failure("missing client id")
-        data class TokenExchangeFailed(val status: Int) : Failure("token exchange failed")
-        data class RefreshFailed(val status: Int) : Failure("refresh failed")
+
+        /** @param clientUnknown whether the token endpoint said it does not know the client id sent. */
+        data class TokenExchangeFailed(val status: Int, val clientUnknown: Boolean = false) : Failure("token exchange failed") {
+            override val needsNewClient: Boolean get() = clientUnknown
+        }
+
+        /** @param clientUnknown whether the token endpoint said it does not know the client id sent. */
+        data class RefreshFailed(val status: Int, val clientUnknown: Boolean = false) : Failure("refresh failed") {
+            override val needsNewClient: Boolean get() = clientUnknown
+        }
         data object Unreachable : Failure("unreachable")
         data object CouldNotStartListener : Failure("could not start listener")
         data class CouldNotOpenBrowser(val reason: String) : Failure("could not open browser")
+
+        /**
+         * Whether OpenAI no longer knows the client id this device was issued
+         * (`invalid_client`, `unauthorized_client`) — at the sign-in page, as
+         * the code was traded, or at a refresh. The app forgets the id, so the
+         * next sign-in registers afresh.
+         */
+        open val needsNewClient: Boolean get() = false
 
         val userMessage: String
             get() = when (this) {
                 Cancelled -> "Sign-in was cancelled."
                 StateMismatch -> "Couldn't verify the ChatGPT sign-in response. Try again."
+                // The code and the description arrive in a redirect, which
+                // anything able to open a URL can write. The description is
+                // free text, so it is never shown; the code is shown only
+                // when it has the shape of one.
                 is ProviderError -> when {
                     code == "access_denied" -> "ChatGPT sign-in wasn't approved."
-                    !description.isNullOrEmpty() -> "ChatGPT sign-in failed: $description"
-                    else -> "ChatGPT sign-in failed ($code). Try again."
+                    needsNewClient -> "ChatGPT sign-in needs to be set up again. Try signing in once more."
+                    SHOWABLE_CODE.matches(code) -> "ChatGPT sign-in failed ($code). Try again."
+                    else -> "ChatGPT sign-in failed. Try again."
                 }
                 MissingCode, MissingClientId -> "ChatGPT didn't finish signing in. Try again."
-                is TokenExchangeFailed -> "ChatGPT signed you in but wouldn't finish ($status). Try again."
+                is TokenExchangeFailed ->
+                    if (clientUnknown) {
+                        "ChatGPT sign-in needs to be set up again. Try signing in once more."
+                    } else {
+                        "ChatGPT signed you in but wouldn't finish ($status). Try again."
+                    }
                 is RefreshFailed -> "Your ChatGPT sign-in expired. Sign in again in Settings › Advanced."
                 Unreachable -> "Couldn't reach ChatGPT. Check your connection and try again."
                 CouldNotStartListener -> "Couldn't start the local sign-in callback on this device. Try again or use an API key."
                 is CouldNotOpenBrowser -> reason
             }
+
+        private companion object {
+            /** An OAuth error code as RFC 6749 names them: a short lower-case token. */
+            val SHOWABLE_CODE = Regex("[a-z0-9_]{1,40}")
+        }
     }
 
     /**
@@ -300,7 +333,7 @@ object OpenAiOAuth {
         val (status, body) = post(client, tokenEndpoint, fields, TOKEN_TIMEOUT_SECONDS, acceptsJson = true) ?: throw Failure.Unreachable
         if (status !in 200..299) {
             IssaLog.info("openai oauth code exchange failed", mapOf("status" to status.toString()))
-            throw Failure.TokenExchangeFailed(status)
+            throw Failure.TokenExchangeFailed(status, clientUnknown = saysClientUnknown(status, body))
         }
         val tokens = TokenResponse.parse(body) ?: throw Failure.TokenExchangeFailed(status)
         return OpenAiOAuthSession(
@@ -339,7 +372,7 @@ object OpenAiOAuth {
         val (status, body) = post(client, tokenEndpoint, fields, TOKEN_TIMEOUT_SECONDS, acceptsJson = true) ?: throw Failure.Unreachable
         if (status !in 200..299) {
             IssaLog.info("openai oauth refresh failed", mapOf("status" to status.toString()))
-            throw Failure.RefreshFailed(status)
+            throw Failure.RefreshFailed(status, clientUnknown = saysClientUnknown(status, body))
         }
         val tokens = TokenResponse.parse(body) ?: throw Failure.RefreshFailed(status)
         return OpenAiOAuthSession(
@@ -373,9 +406,10 @@ object OpenAiOAuth {
     // Helpers
 
     /**
-     * Posts a form, answering the status and — for a success only — the body,
-     * or null when the endpoint could not be reached. An error body is not
-     * read: nothing would be done with it, and it is never logged.
+     * Posts a form, answering the status and the body, or null when the
+     * endpoint could not be reached. The body of an error is read only where
+     * JSON was asked for — the token endpoint, whose error names why — and
+     * only for [saysClientUnknown] to look at: it is never shown or logged.
      *
      * No redirect is followed, whatever [client] would do: a 307 would carry
      * the form — a code and its verifier, or a refresh token — to wherever it
@@ -400,7 +434,11 @@ object OpenAiOAuth {
             .build()
         return try {
             ProviderHttp.exchange(quick, request) { response ->
-                response.code to if (response.isSuccessful) response.body.string() else ""
+                response.code to when {
+                    response.isSuccessful -> response.body.string()
+                    acceptsJson -> ProviderHttp.errorBody(response)
+                    else -> ""
+                }
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -409,6 +447,22 @@ object OpenAiOAuth {
             currentCoroutineContext().ensureActive()
             null
         }
+    }
+
+    /** The error codes that mean OpenAI does not know the client id it was sent. */
+    private val UNKNOWN_CLIENT_CODES = setOf("invalid_client", "unauthorized_client")
+
+    /**
+     * Whether a token endpoint's error says the client id is not one it knows:
+     * RFC 6749's `{"error":"invalid_client"}`, or the same code inside an
+     * `error` object. Nothing else of the body is used.
+     */
+    internal fun saysClientUnknown(status: Int, body: String): Boolean {
+        // A refusal's word only: a server in trouble says nothing about the client.
+        if (status !in 400..499) return false
+        val listing = runCatching { IssaJson.parseToJsonElement(body) as? JsonObject }.getOrNull() ?: return false
+        val code = listing.string("error") ?: (listing["error"] as? JsonObject)?.string("code")
+        return code in UNKNOWN_CLIENT_CODES
     }
 
     /** What the token endpoint answers an exchange or a refresh with. */
@@ -509,6 +563,9 @@ object OpenAiOAuth {
  *
  * @param client and [tokenEndpoint] are a test's to replace, with a local server.
  * @param now the clock, a test's to replace.
+ * @param onClientUnknown told when a refresh is refused because OpenAI no
+ *   longer knows the client id: the app forgets it, so the sign-in the reader
+ *   is about to be asked for registers afresh. Called with the lock held.
  * @param onUpdate saves a renewed session, and throws if it could not. Called
  *   with the lock held, so it must not ask this provider for anything.
  */
@@ -517,6 +574,7 @@ class OpenAiTokenProvider(
     private val client: OkHttpClient = ProviderHttp.client,
     private val tokenEndpoint: HttpUrl = OpenAiOAuth.tokenEndpoint,
     private val now: () -> Instant = ::swiftNow,
+    private val onClientUnknown: suspend () -> Unit = {},
     private val onUpdate: suspend (OpenAiOAuthSession) -> Unit,
 ) {
     private val mutex = Mutex()
@@ -556,6 +614,7 @@ class OpenAiTokenProvider(
             val updated = try {
                 OpenAiOAuth.refresh(current, client, tokenEndpoint, now())
             } catch (failure: OpenAiOAuth.Failure) {
+                if (failure.needsNewClient) forgetClient()
                 throw if (isRefusal(failure)) AskFailure.SignInExpired else AskFailure.ProviderUnreachable
             }
             session = updated
@@ -574,6 +633,17 @@ class OpenAiTokenProvider(
     suspend fun retire(): OpenAiOAuthSession = mutex.withLock {
         retired = true
         session
+    }
+
+    /** Best effort: the reader is told to sign in again whether or not the id could be forgotten. */
+    private suspend fun forgetClient() {
+        try {
+            onClientUnknown()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            IssaLog.error("openai oauth client id not forgotten", mapOf("kind" to error.javaClass.simpleName))
+        }
     }
 
     private suspend fun save(updated: OpenAiOAuthSession) {

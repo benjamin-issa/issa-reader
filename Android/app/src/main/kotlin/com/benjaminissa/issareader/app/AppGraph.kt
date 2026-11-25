@@ -8,6 +8,7 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import com.benjaminissa.issareader.app.ask.AIKeys
+import com.benjaminissa.issareader.app.ask.ChatGptSignIn
 import com.benjaminissa.issareader.app.ask.AskCoordinator
 import com.benjaminissa.issareader.app.ask.AskNotificationRouter
 import com.benjaminissa.issareader.app.ask.AskNotifier
@@ -33,6 +34,7 @@ import com.benjaminissa.issareader.app.model.TerminationSequence
 import com.benjaminissa.issareader.app.platform.AndroidReachability
 import com.benjaminissa.issareader.app.platform.AuthTabBrowser
 import com.benjaminissa.issareader.app.platform.KeystoreTokenStorage
+import com.benjaminissa.issareader.app.platform.OpenAiBrowserAuth
 import com.benjaminissa.issareader.app.platform.SharedPreferencesKeyValueStore
 import com.benjaminissa.issareader.app.reader.ReaderServices
 import com.benjaminissa.issareader.app.widget.CurrentBookWidget
@@ -185,9 +187,10 @@ class AppGraph(
     val askNotifier = AskNotifier(context)
 
     /**
-     * The reader's own AI keys: sealed under their own Keystore alias, in
-     * no-backup storage beside the sign-in token's and apart from it. The
-     * registrations — provider and model, never the key — are preferences.
+     * The reader's own AI keys, and their ChatGPT sign-in: sealed under their
+     * own Keystore alias, in no-backup storage beside the server's sign-in
+     * token and apart from it. The registrations — provider and model, never
+     * the key, the tokens or the account — are preferences.
      */
     val aiKeys = AIKeys(
         keyStore = KeystoreTokenStorage(
@@ -195,7 +198,12 @@ class AppGraph(
             KeystoreTokenStorage.AndroidKeystoreKey(AIKeys.KEYSTORE_ALIAS),
         ),
         defaults = defaults,
+        // A ChatGPT session displaced from here is revoked, on the app's own scope.
+        revoker = AIKeys.revoking(mainScope),
     )
+
+    /** Sign in with ChatGPT's browser and loopback listener. `MainActivity` attaches itself, for the page to open over. */
+    val openAiAuth = OpenAiBrowserAuth(context)
 
     /**
      * Every question in flight, above the reader: `AppModel.readerDidClose`
@@ -217,6 +225,7 @@ class AppGraph(
         installState = SharedPreferencesKeyValueStore(context.getSharedPreferences(INSTALL_PREFERENCES, Context.MODE_PRIVATE)),
         isInPlaceUpgrade = { isInPlaceUpgrade(context) },
         keys = aiKeys,
+        chatGpt = ChatGptSignIn(browser = openAiAuth),
     )
 
     /** What a tapped Ask notification opens: the book, and its answer's sheet. */

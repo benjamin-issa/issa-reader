@@ -21,14 +21,17 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.benjaminissa.issareader.app.ask.AskCopy
+import com.benjaminissa.issareader.app.ask.AskDefaults
 import com.benjaminissa.issareader.app.ask.AskJob
 import com.benjaminissa.issareader.app.ask.AskSettingsState
 import com.benjaminissa.issareader.ask.AskAnswer
+import com.benjaminissa.issareader.ask.AskAnswerer
 import com.benjaminissa.issareader.ask.AskFailure
 import com.benjaminissa.issareader.ask.AskPhase
 import com.benjaminissa.issareader.ask.AskSource
 import com.benjaminissa.issareader.ask.AskSuggestions
 import com.benjaminissa.issareader.ask.Passage
+import com.benjaminissa.issareader.ask.ProviderKind
 import com.benjaminissa.issareader.ask.ReadingBoundary
 import com.benjaminissa.issareader.render.ReaderTheme
 import com.benjaminissa.issareader.ui.IssaTheme
@@ -195,6 +198,57 @@ class AskScreenshotTest {
     @Test
     fun downloading() = shot("sheet-8-downloading") {
         Sheet(job = null, height = medium, notice = AskCopy.stillDownloading("phone"))
+    }
+
+    // A reader's own provider
+
+    /**
+     * The picker, its caption and the pill for a question going to OpenAI
+     * through a ChatGPT sign-in: "plan" where a key's say "key".
+     */
+    @Test
+    fun composeWithChatGptPlan() = shot("sheet-9-chatgpt-plan") {
+        val places = listOf(AskAnswerer.DEVICE, AskAnswerer.OPENAI)
+        OverPage {
+            AskSheetContent(
+                notice = null,
+                isReady = true,
+                job = null,
+                chips = listOf("Who is the White Rabbit?"),
+                question = "",
+                onQuestionChange = {},
+                isStillOpening = false,
+                actions = AskSheetActions(),
+                height = medium,
+                focusesField = false,
+                answererChoice = AskAnswererChoice(
+                    choices = places,
+                    chosen = AskAnswerer.OPENAI,
+                    title = { AskDefaults.choiceTitle(it, if (it == AskAnswerer.OPENAI) "GPT-6.2 Sol" else null, noun = "phone") },
+                    caption = AskDefaults.caption(AskAnswerer.OPENAI, noun = "phone", chatGptPlan = true),
+                    onChoose = {},
+                ),
+                providerModel = "GPT-6.2 Sol",
+                chatGptPlan = true,
+            )
+        }
+    }
+
+    /** The Settings section for a reader signed in with ChatGPT, and for one with a key as well. */
+    @Test
+    fun settingsWithChatGptPlan() = shot("settings-8-chatgpt-plan") {
+        val plan = setOf(ProviderKind.OPENAI)
+        Column(Modifier.size(402.dp, 640.dp).background(Palette.paper), verticalArrangement = Arrangement.Top) {
+            for (providers in listOf(listOf(ProviderKind.OPENAI), listOf(ProviderKind.ANTHROPIC, ProviderKind.OPENAI))) {
+                AskSettingsSection(
+                    AskSettingsState.On,
+                    onToggle = {},
+                    footer = AskSettingsState.On.footer() + AskCopy.providerSentence(providers, plan),
+                    defaultAnswerer = AskAnswerer.OPENAI,
+                    answerChoices = listOf(AskAnswerer.DEVICE) + providers.map(AskAnswerer::of),
+                )
+            }
+        }
     }
 
     // The reader's cues

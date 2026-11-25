@@ -22,6 +22,9 @@ import com.benjaminissa.issareader.ask.AskSuggestions
 import com.benjaminissa.issareader.ask.AskTool
 import com.benjaminissa.issareader.ask.AskTurnstile
 import com.benjaminissa.issareader.ask.BookSource
+import com.benjaminissa.issareader.ask.OpenAiOAuth
+import com.benjaminissa.issareader.ask.OpenAiOAuthSession
+import com.benjaminissa.issareader.ask.OpenAiTokenProvider
 import com.benjaminissa.issareader.ask.Passage
 import com.benjaminissa.issareader.ask.ProviderAnswerModel
 import com.benjaminissa.issareader.ask.ProviderCatalog
@@ -38,11 +41,17 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.plus
 import kotlinx.coroutines.withContext
+import java.io.IOException
+import kotlin.coroutines.ContinuationInterceptor
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.EmptyCoroutineContext
 
 /**
  * Every question in flight, and the machinery that outlives the sheets.
@@ -73,6 +82,12 @@ import kotlinx.coroutines.withContext
  * set aside. The key is what answers there. Nothing is sent to a provider
  * until the reader asks it something: getting ready never builds a provider's
  * model, and the two-check breaker and the AICore gate are about ML Kit alone.
+ *
+ * A reader signed in with ChatGPT ([chatGpt]) is a reader with a key in every
+ * way but two: their questions carry a token that has to be renewed, by the
+ * **one** [OpenAiTokenProvider] this object keeps for the sign-in and every
+ * question shares; and a sign-in that is replaced or removed is revoked — by
+ * [keys], as it displaces it, and here only for tokens renewed since.
  *
  * Main-thread only, as the Swift class is `@MainActor`: every member is called
  * on [scope]'s dispatcher. Observable through Compose snapshot state.
@@ -117,6 +132,8 @@ class AskCoordinator(
     /** Lists the models a key can use, which also checks the key. Injectable for the same reason. */
     private val catalog: suspend (ProviderKind, String) -> List<ProviderModel> =
         { kind, key -> ProviderCatalog.models(kind, key) },
+    /** Sign in with ChatGPT: the browser, the tokens and the plan's models. Injectable for the same reason. */
+    private val chatGpt: ChatGptSignIn = ChatGptSignIn(),
 ) : BookIndexes {
     /**
      * The caller's scope with a last line of defence: nothing thrown inside Ask
@@ -126,6 +143,9 @@ class AskCoordinator(
     private val scope: CoroutineScope = scope + CoroutineExceptionHandler { _, error ->
         IssaLog.error("ask work failed", mapOf("error" to error.javaClass.name))
     }
+
+    /** The thread everything here runs on, for work that arrives on another to come back to. */
+    private val home: CoroutineContext = scope.coroutineContext[ContinuationInterceptor] ?: EmptyCoroutineContext
 
     /**
      * One job per book. A second question about the same book replaces the
@@ -202,10 +222,41 @@ class AskCoordinator(
     private val deviceMayWarm: Boolean
         get() = supportedState && !deviceSetAside && (availability == null || availability == AskAvailability.AVAILABLE)
 
-    /** One model per registered provider, built when first asked and rebuilt when its key or its model changes. */
-    private class ProviderEntry(val registration: AIKeys.Registration, val key: String, val model: AnswerModel)
+    /**
+     * One model per registered provider, built when first asked and rebuilt
+     * when its key, its sign-in or its model changes. [key] for a key,
+     * [tokens] for a ChatGPT sign-in.
+     */
+    private class ProviderEntry(
+        val registration: AIKeys.Registration,
+        val key: String?,
+        val tokens: OpenAiTokenProvider?,
+        val model: AnswerModel,
+    )
 
     private val providerModels = HashMap<ProviderKind, ProviderEntry>()
+
+    /**
+     * The one token provider for each ChatGPT sign-in, made the first time a
+     * question or the model list needs a token and shared by both from then
+     * on. A refresh token is spent by its use, and the lock that stops two
+     * questions spending it twice is the provider's own: a second provider
+     * for the same sign-in would be a second lock.
+     *
+     * Dropped only by [dropSignIn] — the reader signing out, or replacing the
+     * sign-in — and not when the sealed session stops reading back: a fault
+     * that passes must find the provider that holds the newest tokens.
+     */
+    private val signInTokens = HashMap<ProviderKind, OpenAiTokenProvider>()
+
+    /**
+     * The reader's ChatGPT sign-in while it is being made: the browser open,
+     * or a session issued and waiting for a model and their agreement.
+     */
+    var pendingSignIn: PendingSignIn? by mutableStateOf(null)
+        private set
+
+    private var signingIn: Job? = null
 
     /**
      * One turn per provider: a question to Anthropic does not wait on one to
@@ -419,8 +470,9 @@ class AskCoordinator(
         get() {
             val providers = keys.registered
             if (providers.isEmpty()) return settingsState.footer()
-            if (!deviceSupported) return AskCopy.keysOnly(providers)
-            return (deviceProblem?.footer() ?: settingsState.footer()) + AskCopy.providerSentence(providers)
+            val plans = keys.registrations.filter { it.isChatGptSignIn }.mapTo(HashSet()) { it.kind }
+            if (!deviceSupported) return AskCopy.keysOnly(providers, chatGptPlans = plans)
+            return (deviceProblem?.footer() ?: settingsState.footer()) + AskCopy.providerSentence(providers, plans)
         }
 
     /**
@@ -789,12 +841,18 @@ class AskCoordinator(
             if (entry == null) {
                 IssaLog.info("ask not sent: no key", mapOf("provider" to provider.rawValue))
                 job.state = AskJob.State.Failed(
-                    AskFailure.Other("Add your ${provider.displayName} key in Settings › Advanced to ask ${provider.displayName}."),
+                    // A reader who signed in is not told to add a key they never had.
+                    if (keys.needsSignInAgain(provider)) {
+                        AskFailure.Other(AskCopy.signInGone())
+                    } else {
+                        AskFailure.Other("Add your ${provider.displayName} key in Settings › Advanced to ask ${provider.displayName}.")
+                    },
                 )
                 finished(job)
                 return null
             }
             job.providerModelName = entry.registration.model.displayName
+            job.providerUsesChatGptPlan = entry.registration.isChatGptSignIn
             // The book goes with it so the search's results are scrubbed of
             // its name as the prompt is.
             return AskEngine.forQuestion(
@@ -822,13 +880,64 @@ class AskCoordinator(
      */
     private fun providerModel(kind: ProviderKind): ProviderEntry? {
         val registration = keys.registration(kind)
+        if (registration != null && registration.isChatGptSignIn) {
+            // Matched on the token provider, not on a token: the tokens change
+            // under it with every renewal, and the provider is the sign-in.
+            val tokens = signInTokens(kind)
+            if (tokens == null) {
+                providerModels.remove(kind)
+                return null
+            }
+            providerModels[kind]?.takeIf { it.registration == registration && it.tokens === tokens }?.let { return it }
+            return ProviderEntry(registration, key = null, tokens, chatGpt.makeModel(registration.model, tokens::accessToken))
+                .also { providerModels[kind] = it }
+        }
         val key = keys.key(kind)
         if (registration == null || key == null) {
             providerModels.remove(kind)
             return null
         }
         providerModels[kind]?.takeIf { it.registration == registration && it.key == key }?.let { return it }
-        return ProviderEntry(registration, key, makeProviderModel(kind, registration.model, key)).also { providerModels[kind] = it }
+        return ProviderEntry(registration, key, tokens = null, makeProviderModel(kind, registration.model, key))
+            .also { providerModels[kind] = it }
+    }
+
+    /**
+     * The token provider for [kind]'s ChatGPT sign-in, made from the sealed
+     * session the first time it is wanted. Null for a provider the reader has
+     * not signed in to, or whose session does not read back.
+     */
+    private fun signInTokens(kind: ProviderKind): OpenAiTokenProvider? {
+        if (keys.registration(kind)?.isChatGptSignIn != true) return null
+        signInTokens[kind]?.let { return it }
+        val session = keys.signInSession(kind) ?: return null
+        lateinit var made: OpenAiTokenProvider
+        made = chatGpt.makeTokenProvider(
+            session,
+            // A refresh refused because OpenAI no longer knows this phone's
+            // client: forgotten, so the sign-in the reader is now asked for
+            // registers afresh.
+            { withContext(home) { keys.forgetOpenAiClientId() } },
+            { renewed -> saveRenewed(kind, made, renewed) },
+        )
+        signInTokens[kind] = made
+        return made
+    }
+
+    /**
+     * Seals a renewed session, on this object's own thread: a renewal arrives
+     * on whichever thread the question's request ran. Throws when it could
+     * not be sealed, so the provider does not hand out a token the next launch
+     * could not renew.
+     *
+     * A provider the reader has since signed out of, or replaced, saves
+     * nothing — a renewal landing late must not bring back a sign-in that was
+     * removed, or write an old one over a new. Its last session is revoked
+     * instead ([dropSignIn]).
+     */
+    private suspend fun saveRenewed(kind: ProviderKind, tokens: OpenAiTokenProvider, renewed: OpenAiOAuthSession) = withContext(home) {
+        if (signInTokens[kind] !== tokens) return@withContext
+        if (!keys.updateSignIn(kind, renewed)) throw IOException("the renewed sign-in was not saved")
     }
 
     private fun providerTurnstile(kind: ProviderKind): AskTurnstile = providerTurnstiles.getOrPut(kind) { AskTurnstile() }
@@ -853,30 +962,192 @@ class AskCoordinator(
         settings.askDefaultProvider = answerer.provider?.rawValue
     }
 
+    /** Whether a question for [answerer] is asked through the reader's ChatGPT sign-in, not with a key. */
+    fun usesChatGptPlan(answerer: AskAnswerer): Boolean =
+        answerer.provider?.let { keys.registration(it)?.isChatGptSignIn } == true
+
+    /**
+     * The address of the ChatGPT account signed in, for Settings to show — or
+     * null when OpenAI did not say. Read from the sign-in itself, in memory or
+     * sealed; it is written nowhere else.
+     */
+    fun signedInAccount(kind: ProviderKind): String? {
+        if (keys.registration(kind)?.isChatGptSignIn != true) return null
+        return signInTokens[kind]?.currentSession()?.accountEmail?.takeIf { it.isNotEmpty() } ?: keys.accountEmail(kind)
+    }
+
     /** The models a key can use, newest first — which also checks the key. */
     suspend fun models(kind: ProviderKind, key: String): List<ProviderModel> = catalog(kind, key)
 
     /**
+     * The models the registered key, or the ChatGPT sign-in, can use — or
+     * null when it is not on this phone any more. A sign-in's list is read
+     * with the token every question shares.
+     */
+    suspend fun registeredModels(kind: ProviderKind): List<ProviderModel>? {
+        val registration = keys.registration(kind) ?: return null
+        if (registration.isChatGptSignIn) {
+            val tokens = signInTokens(kind) ?: return null
+            return chatGpt.catalog(tokens::accessToken)
+        }
+        val key = keys.key(kind) ?: return null
+        return catalog(kind, key)
+    }
+
+    /**
      * Saves a key the reader agreed to use, with the model they chose. False
-     * when it could not be stored, and nothing is registered then.
+     * when it could not be stored, and nothing is registered then. A ChatGPT
+     * sign-in the key replaces is revoked, by [keys].
      */
     fun registerKey(kind: ProviderKind, key: String, model: ProviderModel): Boolean {
+        val replaced = signIn(kind)
         val saved = keys.register(kind, key, model)
+        if (saved) dropSignIn(kind, replaced)
         keysChanged()
         return saved
     }
 
-    /** Another model for a key already registered. */
+    /** Another model for a key or a sign-in already registered. */
     fun chooseModel(kind: ProviderKind, model: ProviderModel) {
         keys.choose(model, kind)
         keysChanged()
     }
 
-    /** Removes a key, and with it the default that named its provider. */
+    /**
+     * Removes a key, or signs out of ChatGPT, and with it the default that
+     * named its provider. A sign-in is revoked, by [keys].
+     */
     fun removeKey(kind: ProviderKind) {
+        val removed = signIn(kind)
         keys.remove(kind)
+        dropSignIn(kind, removed)
         if (settings.askDefaultProvider == kind.rawValue) settings.askDefaultProvider = null
         keysChanged()
+    }
+
+    // Sign in with ChatGPT
+
+    /**
+     * Opens OpenAI's sign-in page in the reader's browser and waits for it,
+     * then reads the models their plan can use. [pendingSignIn] says how far
+     * it has got. Nothing is stored: that is [finishChatGptSignIn], once the
+     * reader has chosen a model and agreed.
+     *
+     * Run here and not by the screen, so the sign-in outlives a screen that
+     * is rebuilt while the browser is in front.
+     */
+    fun startChatGptSignIn() {
+        if (signingIn?.isActive == true) return
+        abandonChatGptSignIn()
+        val browser = chatGpt.browser
+        if (browser == null) {
+            pendingSignIn = PendingSignIn.Failed(OpenAiOAuth.Failure.CouldNotStartListener.userMessage)
+            return
+        }
+        pendingSignIn = PendingSignIn.SigningIn
+        signingIn = scope.launch {
+            // A session OpenAI has issued and nothing yet holds: whatever
+            // happens to it from here, it is kept or it is revoked.
+            var issued: OpenAiOAuthSession? = null
+            val outcome = try {
+                val session = browser.signIn(keys.openAiHostId(), keys.openAiClientId())
+                issued = session
+                // A new session's token is good for the list; one refused this soon is not renewed.
+                val models = chatGpt.catalog { session.accessToken }
+                currentCoroutineContext().ensureActive()
+                issued = null
+                PendingSignIn.Ready(session, models)
+            } catch (cancelled: CancellationException) {
+                issued?.let(keys::revokeSession)
+                throw cancelled
+            } catch (failure: OpenAiOAuth.Failure) {
+                // OpenAI no longer knows the client it issued this phone — said
+                // at its sign-in page or as the code was traded: the next
+                // attempt registers afresh.
+                if (failure.needsNewClient) keys.forgetOpenAiClientId()
+                IssaLog.info("ask sign-in did not finish", mapOf("kind" to failure.javaClass.simpleName))
+                // A sign-in the reader cancelled says nothing.
+                if (failure == OpenAiOAuth.Failure.Cancelled) null else PendingSignIn.Failed(failure.userMessage)
+            } catch (failure: Exception) {
+                issued?.let(keys::revokeSession)
+                IssaLog.info("ask sign-in could not list models", mapOf("kind" to failure.javaClass.simpleName))
+                PendingSignIn.Failed(
+                    (failure as? ProviderCatalog.Failure)?.message(ProviderKind.OPENAI)
+                        ?: ProviderCatalog.Failure.Unreachable.message(ProviderKind.OPENAI),
+                )
+            }
+            if (currentCoroutineContext().isActive) pendingSignIn = outcome
+        }
+    }
+
+    /**
+     * The reader backed out: Cancel while the browser was open, Cancel on the
+     * consent screen, or leaving the screen. A sign-in still in the browser
+     * stops waiting; a session already issued is revoked, having never been
+     * stored.
+     */
+    fun abandonChatGptSignIn() {
+        signingIn?.cancel()
+        signingIn = null
+        (pendingSignIn as? PendingSignIn.Ready)?.let { keys.revokeSession(it.session) }
+        pendingSignIn = null
+    }
+
+    /**
+     * The reader agreed: stores the session that was waiting, with the model
+     * they chose. False when it could not be stored — nothing is registered
+     * then, and the session, which nothing holds, is revoked.
+     */
+    fun finishChatGptSignIn(model: ProviderModel): Boolean {
+        val ready = pendingSignIn as? PendingSignIn.Ready ?: return false
+        pendingSignIn = null
+        val saved = registerSignIn(ProviderKind.OPENAI, ready.session, model)
+        if (!saved) keys.revokeSession(ready.session)
+        return saved
+    }
+
+    /**
+     * Saves a ChatGPT sign-in the reader agreed to use, with the model they
+     * chose. False when it could not be stored, and what was registered
+     * before then stays as it was. An earlier sign-in it replaces is revoked,
+     * by [keys].
+     */
+    fun registerSignIn(kind: ProviderKind, session: OpenAiOAuthSession, model: ProviderModel): Boolean {
+        val replaced = signIn(kind)
+        val saved = keys.registerSignIn(kind, session, model)
+        if (saved) dropSignIn(kind, replaced)
+        keysChanged()
+        return saved
+    }
+
+    /** A sign-in as it stands before it is replaced or removed: its token provider, if one was made, and what is sealed. */
+    private class SignIn(val tokens: OpenAiTokenProvider?, val sealed: OpenAiOAuthSession?)
+
+    private fun signIn(kind: ProviderKind): SignIn? {
+        val tokens = signInTokens[kind]
+        val sealed = keys.signInSession(kind)
+        return if (tokens == null && sealed == null) null else SignIn(tokens, sealed)
+    }
+
+    /**
+     * Forgets the token provider of a sign-in that has been replaced or
+     * removed.
+     *
+     * [keys] revoked the session it had sealed as it displaced it, so nothing
+     * is revoked here a second time — unless the provider ends with a newer
+     * one. Retiring it waits for a renewal in flight: the session it answers
+     * is the last there will be, and from the moment the provider is
+     * forgotten here it saves nothing ([saveRenewed]). Tokens renewed after
+     * the sealed ones were displaced are held by nothing, and are revoked.
+     */
+    private fun dropSignIn(kind: ProviderKind, dropped: SignIn?) {
+        val tokens = dropped?.tokens ?: return
+        if (signInTokens[kind] === tokens) signInTokens.remove(kind)
+        providerModels.remove(kind)
+        scope.launch {
+            val last = tokens.retire()
+            if (last != dropped.sealed) keys.revokeSession(last)
+        }
     }
 
     /** Reads the keys again, as Ask or Settings opens: one unreadable at launch counts once it reads. */
@@ -900,6 +1171,11 @@ class AskCoordinator(
         if (reason != null) turnBackOff(reason)
     }
 
+    /**
+     * Drops the models of providers no longer registered. Not a sign-in's
+     * token provider, which only [dropSignIn] drops: it holds the newest
+     * tokens, and a sealed session that stops reading back may read again.
+     */
     private fun forgetRemovedProviders() {
         providerModels.keys.retainAll(keys.registered.toSet())
     }

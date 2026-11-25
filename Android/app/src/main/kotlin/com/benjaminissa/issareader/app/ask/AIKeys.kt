@@ -6,14 +6,20 @@ import androidx.compose.runtime.setValue
 import com.benjaminissa.issareader.app.model.PlaybackSettings
 import com.benjaminissa.issareader.ask.AskAnswerer
 import com.benjaminissa.issareader.ask.AskAvailability
+import com.benjaminissa.issareader.ask.OpenAiOAuth
+import com.benjaminissa.issareader.ask.OpenAiOAuthSession
 import com.benjaminissa.issareader.ask.ProviderKind
 import com.benjaminissa.issareader.ask.ProviderModel
 import com.benjaminissa.issareader.core.IssaJson
 import com.benjaminissa.issareader.core.KeyValueStore
 import com.benjaminissa.issareader.core.auth.TokenPersisting
 import com.benjaminissa.issareader.core.diagnostics.IssaLog
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
+import java.util.UUID
 
 /**
  * The reader's own AI keys: which providers they registered, with which model.
@@ -32,6 +38,17 @@ import kotlinx.serialization.builtins.ListSerializer
  * - **Removed only by the reader**, or with the app. Signing out of the server
  *   does not touch it: the key is the reader's account with the provider, not
  *   with the server.
+ * - **A ChatGPT sign-in is kept as a key is.** OpenAI can be registered with a
+ *   key or with a sign-in, never both: saving either removes the other. The
+ *   session — its tokens, and the account's email address — is one sealed
+ *   string beside the keys, under a name of its own. The preferences hold
+ *   which of the two a registration is and nothing of the session: the email
+ *   address is read from the sealed session when Settings shows it, because
+ *   the preferences travel in a backup.
+ * - **A session that is displaced is revoked.** Whatever puts a sign-in out
+ *   of this store — a key saved over it, another sign-in, the reader signing
+ *   out — tells OpenAI it is over ([revoker]), here, where it happens, so no
+ *   way of displacing one can forget to.
  *
  * Main-thread only, and observable through Compose snapshot state.
  */
@@ -39,23 +56,52 @@ class AIKeys(
     private val keyStore: TokenPersisting,
     private val defaults: KeyValueStore,
     private val now: () -> Long = System::currentTimeMillis,
+    /**
+     * Tells OpenAI a ChatGPT session is over, without keeping the reader
+     * waiting for the answer: the app's is [revoking]. A store built without
+     * one — a test's — tells nobody.
+     */
+    private val revoker: (OpenAiOAuthSession) -> Unit = {},
 ) {
-    /** One registered key: the provider, the model chosen for it, and when it was added. */
-    data class Registration(val kind: ProviderKind, val model: ProviderModel, val added: Long)
+    /** How a registered provider is asked: with the reader's key, or through their ChatGPT plan. */
+    enum class AuthMethod(val rawValue: String) {
+        API_KEY("apiKey"),
+        CHATGPT_SIGN_IN("chatGPTOAuth"),
+        ;
 
-    /** A registration as the preferences hold it: the provider by its name, as Swift's `Codable` writes it. */
+        companion object {
+            /** The method a stored name stands for. None is a registration from before there were two: a key. */
+            fun fromRawValue(raw: String?): AuthMethod? = if (raw == null) API_KEY else entries.firstOrNull { it.rawValue == raw }
+        }
+    }
+
+    /** One registered provider: the model chosen for it, when it was added, and how it is asked. */
+    data class Registration(
+        val kind: ProviderKind,
+        val model: ProviderModel,
+        val added: Long,
+        val authMethod: AuthMethod = AuthMethod.API_KEY,
+    ) {
+        val isChatGptSignIn: Boolean get() = authMethod == AuthMethod.CHATGPT_SIGN_IN
+    }
+
+    /**
+     * A registration as the preferences hold it: the provider and the method
+     * by their names, as Swift's `Codable` writes them. No method is a
+     * registration saved before sign-ins existed.
+     */
     @Serializable
-    private data class Stored(val kind: String, val model: ProviderModel, val added: Long)
+    private data class Stored(val kind: String, val model: ProviderModel, val added: Long, val authMethod: String? = null)
 
-    /** Registered providers whose key reads back, oldest first. */
+    /** Registered providers whose key or sign-in reads back, oldest first. */
     var registrations: List<Registration> by mutableStateOf(emptyList())
         private set
 
     /**
-     * Providers registered here whose key no longer reads back: the Keystore
-     * lost the key it was sealed with, or a backup brought the registration
-     * without it. Kept, never deleted; Settings asks for the key again.
-     * Declared before `init`, which reads it.
+     * Providers registered here whose key or sign-in no longer reads back: the
+     * Keystore lost the key it was sealed with, or a backup brought the
+     * registration without it. Kept, never deleted; Settings asks for the key,
+     * or the sign-in, again. Declared before `init`, which reads it.
      */
     var unreadable: List<ProviderKind> by mutableStateOf(emptyList())
         private set
@@ -79,7 +125,7 @@ class AIKeys(
      * file: a Keystore fault that passes must not cost the reader their keys.
      */
     fun refresh() {
-        val (readable, lost) = stored.partition { keyStore.read(it.kind.rawValue) != null }
+        val (readable, lost) = stored.partition(::hasCredential)
         if (readable != registrations) registrations = readable
         val lostKinds = lost.map { it.kind }
         if (lostKinds != unreadable) {
@@ -88,8 +134,16 @@ class AIKeys(
         }
     }
 
-    /** Whether the reader registered [kind] here and its key has to be entered again. */
-    fun needsKeyAgain(kind: ProviderKind): Boolean = kind in unreadable
+    private fun hasCredential(registration: Registration): Boolean = when (registration.authMethod) {
+        AuthMethod.API_KEY -> keyStore.read(registration.kind.rawValue) != null
+        AuthMethod.CHATGPT_SIGN_IN -> readSession(registration.kind) != null
+    }
+
+    /** Whether the reader registered [kind] here with a key, and the key has to be entered again. */
+    fun needsKeyAgain(kind: ProviderKind): Boolean = kind in unreadable && stored.none { it.kind == kind && it.isChatGptSignIn }
+
+    /** Whether the reader signed in with ChatGPT here, and has to sign in again. */
+    fun needsSignInAgain(kind: ProviderKind): Boolean = kind in unreadable && stored.any { it.kind == kind && it.isChatGptSignIn }
 
     /** The providers a question can be sent to, in the order they were added. */
     val registered: List<ProviderKind> get() = registrations.map { it.kind }
@@ -98,31 +152,134 @@ class AIKeys(
 
     fun registration(kind: ProviderKind): Registration? = registrations.firstOrNull { it.kind == kind }
 
-    /** The key, read when a question is sent and at no other time. */
+    /** The key, read when a question is sent and at no other time. Null for a provider the reader signed in to. */
     fun key(kind: ProviderKind): String? {
-        if (registration(kind) == null) return null
+        if (registration(kind)?.authMethod != AuthMethod.API_KEY) return null
         return keyStore.read(kind.rawValue)
+    }
+
+    /**
+     * The reader's ChatGPT sign-in as it was last saved. Null for a provider
+     * registered with a key, or with nothing.
+     *
+     * Read when the one token provider for the sign-in is made
+     * (`AskCoordinator`), which holds the session from then on: a refresh
+     * token is spent by its use, so nothing else may refresh from this copy.
+     */
+    fun signInSession(kind: ProviderKind): OpenAiOAuthSession? {
+        if (registration(kind)?.isChatGptSignIn != true) return null
+        return readSession(kind)
+    }
+
+    /**
+     * The address of the ChatGPT account signed in, for Settings to show.
+     * Read from the sealed session and kept nowhere else.
+     */
+    fun accountEmail(kind: ProviderKind): String? = signInSession(kind)?.accountEmail?.takeIf { it.isNotEmpty() }
+
+    private fun readSession(kind: ProviderKind): OpenAiOAuthSession? =
+        keyStore.read(sessionAccount(kind))?.let(OpenAiOAuthSession::fromJson)
+
+    /**
+     * A stable name for this device (`urn:uuid:…`), which OpenAI is given with
+     * every sign-in. Made once, the first time a reader signs in.
+     */
+    fun openAiHostId(): String {
+        defaults.getString(OPENAI_HOST_ID_KEY)?.takeIf { it.isNotEmpty() }?.let { return it }
+        return "urn:uuid:${UUID.randomUUID().toString().lowercase()}".also { defaults.putString(OPENAI_HOST_ID_KEY, it) }
+    }
+
+    /**
+     * The client id OpenAI issued an earlier sign-in here, sent again with the
+     * next. It outlives a sign-out: OpenAI asks for one client per account
+     * and device, not one per sign-in.
+     */
+    fun openAiClientId(): String? = defaults.getString(OPENAI_CLIENT_ID_KEY)?.takeIf { it.isNotEmpty() }
+
+    /** Forgets the client id, when OpenAI no longer knows it: the next sign-in registers afresh. */
+    fun forgetOpenAiClientId() {
+        defaults.putString(OPENAI_CLIENT_ID_KEY, null)
     }
 
     /**
      * Saves a key the reader has agreed to use, with the model they chose.
      * False when the key could not be stored, and nothing is registered then.
+     *
+     * A ChatGPT sign-in for the same provider goes, and is revoked.
      */
     fun register(kind: ProviderKind, key: String, model: ProviderModel): Boolean {
         val trimmed = key.trim()
-        if (trimmed.isEmpty() || !keyStore.write(trimmed, kind.rawValue)) {
+        if (trimmed.isEmpty()) {
             IssaLog.error("ask key could not be saved", mapOf("provider" to kind.rawValue))
             return false
         }
-        val added = stored.firstOrNull { it.kind == kind }?.added ?: now()
-        stored = (stored.filter { it.kind != kind } + Registration(kind, model, added)).sortedBy { it.added }
-        save()
-        refresh()
+        val displaced = readSession(kind)
+        if (!keyStore.write(trimmed, kind.rawValue)) {
+            IssaLog.error("ask key could not be saved", mapOf("provider" to kind.rawValue))
+            return false
+        }
+        keyStore.delete(sessionAccount(kind))
+        displaced?.let(revoker)
+        replace(Registration(kind, model, addedFirst(kind), AuthMethod.API_KEY))
         IssaLog.info("ask key registered", mapOf("provider" to kind.rawValue, "model" to model.id))
         return true
     }
 
-    /** Another model for a key already registered. */
+    /**
+     * Saves a ChatGPT sign-in the reader has agreed to use, with the model
+     * they chose. False when it could not be stored, and nothing is
+     * registered then — whatever was registered before stays as it was.
+     *
+     * A key for the same provider goes, and so does an earlier sign-in, which
+     * is revoked.
+     */
+    fun registerSignIn(kind: ProviderKind, session: OpenAiOAuthSession, model: ProviderModel): Boolean {
+        if (kind != ProviderKind.OPENAI) {
+            IssaLog.error("ask sign-in could not be saved", mapOf("provider" to kind.rawValue))
+            return false
+        }
+        val displaced = readSession(kind)
+        if (!keyStore.write(session.toJson(), sessionAccount(kind))) {
+            IssaLog.error("ask sign-in could not be saved", mapOf("provider" to kind.rawValue))
+            return false
+        }
+        keyStore.delete(kind.rawValue)
+        // Not the session just saved, should the same one be saved twice.
+        displaced?.takeIf { it != session }?.let(revoker)
+        if (session.clientId.isNotEmpty() && session.clientId != OpenAiOAuth.DYNAMIC_CLIENT_ID) {
+            defaults.putString(OPENAI_CLIENT_ID_KEY, session.clientId)
+        }
+        replace(Registration(kind, model, addedFirst(kind), AuthMethod.CHATGPT_SIGN_IN))
+        IssaLog.info("ask sign-in registered", mapOf("provider" to kind.rawValue, "model" to model.id))
+        return true
+    }
+
+    /**
+     * Tells OpenAI a session this store never held is over: one the reader
+     * signed in for and did not agree to keep, or one renewed after it was
+     * displaced from here. The same way out a displaced session takes.
+     */
+    fun revokeSession(session: OpenAiOAuthSession) = revoker(session)
+
+    /**
+     * Saves a sign-in's renewed tokens. False when they could not be stored,
+     * or when [kind] is no longer signed in — the reader signed out while the
+     * renewal was in flight, and nothing is written back.
+     */
+    fun updateSignIn(kind: ProviderKind, session: OpenAiOAuthSession): Boolean {
+        if (stored.none { it.kind == kind && it.isChatGptSignIn }) return false
+        return keyStore.write(session.toJson(), sessionAccount(kind))
+    }
+
+    private fun addedFirst(kind: ProviderKind): Long = stored.firstOrNull { it.kind == kind }?.added ?: now()
+
+    private fun replace(registration: Registration) {
+        stored = (stored.filter { it.kind != registration.kind } + registration).sortedBy { it.added }
+        save()
+        refresh()
+    }
+
+    /** Another model for a key or a sign-in already registered. */
     fun choose(model: ProviderModel, kind: ProviderKind) {
         if (stored.none { it.kind == kind }) return
         stored = stored.map { if (it.kind == kind) it.copy(model = model) else it }
@@ -131,9 +288,15 @@ class AIKeys(
         IssaLog.info("ask key model changed", mapOf("provider" to kind.rawValue, "model" to model.id))
     }
 
-    /** Deletes the key and forgets the registration. */
+    /**
+     * Deletes the key, or the sign-in — which is revoked — and forgets the
+     * registration. The client id OpenAI issued stays ([openAiClientId]).
+     */
     fun remove(kind: ProviderKind) {
+        val displaced = readSession(kind)
         keyStore.delete(kind.rawValue)
+        keyStore.delete(sessionAccount(kind))
+        displaced?.let(revoker)
         stored = stored.filter { it.kind != kind }
         save()
         refresh()
@@ -145,18 +308,51 @@ class AIKeys(
         val decoded = runCatching { IssaJson.decodeFromString(ListSerializer(Stored.serializer()), text) }.getOrNull()
             ?: return emptyList()
         return decoded.mapNotNull { entry ->
-            ProviderKind.fromRawValue(entry.kind)?.let { Registration(it, entry.model, entry.added) }
+            val kind = ProviderKind.fromRawValue(entry.kind) ?: return@mapNotNull null
+            val method = AuthMethod.fromRawValue(entry.authMethod) ?: return@mapNotNull null
+            Registration(kind, entry.model, entry.added, method)
         }.sortedBy { it.added }
     }
 
     private fun save() {
-        val entries = stored.map { Stored(it.kind.rawValue, it.model, it.added) }
+        val entries = stored.map { Stored(it.kind.rawValue, it.model, it.added, it.authMethod.rawValue) }
         defaults.putString(REGISTRATIONS_KEY, IssaJson.encodeToString(ListSerializer(Stored.serializer()), entries))
     }
 
     companion object {
         /** Where the registrations are kept: the backed-up preferences, never the keys. */
         const val REGISTRATIONS_KEY = "issa.ask.providerKeys"
+
+        /** Where this device's name for OpenAI's sign-in is kept, beside the registrations. */
+        const val OPENAI_HOST_ID_KEY = "issa.ask.openaiHostID"
+
+        /** Where the client id OpenAI issued is kept, beside the registrations. */
+        const val OPENAI_CLIENT_ID_KEY = "issa.ask.openaiClientID"
+
+        /** The name a provider's sign-in is sealed under, apart from its key's. */
+        fun sessionAccount(kind: ProviderKind): String = "${kind.rawValue}.oauth"
+
+        /**
+         * The app's [revoker]: asks OpenAI on [scope] and does not wait.
+         * Best effort — the session is gone from this device whatever OpenAI
+         * answers — and nothing of it is logged but that it could not be asked.
+         *
+         * @param revoke a test's to replace, with a local server.
+         */
+        fun revoking(
+            scope: CoroutineScope,
+            revoke: suspend (OpenAiOAuthSession) -> Unit = { session -> OpenAiOAuth.revoke(session) },
+        ): (OpenAiOAuthSession) -> Unit = { session ->
+            scope.launch {
+                try {
+                    revoke(session)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    IssaLog.info("ask sign-in not revoked", mapOf("kind" to error.javaClass.simpleName))
+                }
+            }
+        }
 
         /** The Keystore alias the keys are sealed under, apart from the sign-in token's. */
         const val KEYSTORE_ALIAS = "issa.askkeys"
@@ -230,10 +426,15 @@ object AskDefaults {
         AskAnswerer.ANTHROPIC, AskAnswerer.OPENAI -> model?.let { "${answerer.placeName} · $it" } ?: answerer.placeName
     }
 
-    /** The sentence under the picker: what leaves the phone, and to whom. */
-    fun caption(answerer: AskAnswerer, noun: String = AskDevice.noun): String = when (answerer) {
+    /**
+     * The sentence under the picker: what leaves the phone, and to whom.
+     *
+     * @param chatGptPlan whether the reader asks this provider through a
+     *   ChatGPT sign-in, not with a key.
+     */
+    fun caption(answerer: AskAnswerer, noun: String = AskDevice.noun, chatGptPlan: Boolean = false): String = when (answerer) {
         AskAnswerer.DEVICE -> "Answered on this $noun. Your question isn't sent anywhere."
         AskAnswerer.ANTHROPIC, AskAnswerer.OPENAI ->
-            "Sends your question and the book so far to ${answerer.placeName}, using your key."
+            "Sends your question and the book so far to ${answerer.placeName}, using your ${if (chatGptPlan) "ChatGPT plan" else "key"}."
     }
 }

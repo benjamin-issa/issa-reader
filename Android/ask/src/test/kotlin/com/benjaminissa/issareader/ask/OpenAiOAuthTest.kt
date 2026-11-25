@@ -516,14 +516,71 @@ class OpenAiOAuthTest {
     }
 
     @Test
+    fun `a token endpoint that does not know the client says so, at the exchange and at a refresh`() = runBlocking {
+        val endpoint = server.url("/token")
+        val made = OpenAiOAuth.AuthorizationRequest.make(port = 54321, hostId = "urn:uuid:host-1", existingClientId = "oaiapp_gone")
+        suspend fun exchange(): OpenAiOAuth.Failure = try {
+            OpenAiOAuth.exchangeCode(OpenAiOAuth.CallbackResult("c0de", "oaiapp_gone"), made, client, endpoint, now)
+            throw AssertionError("the exchange must fail")
+        } catch (failure: OpenAiOAuth.Failure) {
+            failure
+        }
+        suspend fun refresh(): OpenAiOAuth.Failure = try {
+            OpenAiOAuth.refresh(session(), client, endpoint, now)
+            throw AssertionError("the refresh must fail")
+        } catch (failure: OpenAiOAuth.Failure) {
+            failure
+        }
+
+        // RFC 6749's shape, and the code inside an error object.
+        for (body in listOf("""{"error":"invalid_client","error_description":"Call 555 0100"}""", """{"error":{"code":"unauthorized_client","message":"m"}}""")) {
+            json(body, status = 401)
+            val exchanged = exchange()
+            assertEquals(OpenAiOAuth.Failure.TokenExchangeFailed(401, clientUnknown = true), exchanged)
+            assertTrue(exchanged.needsNewClient)
+            assertEquals("ChatGPT sign-in needs to be set up again. Try signing in once more.", exchanged.userMessage)
+            json(body, status = 401)
+            val refreshed = refresh()
+            assertEquals(OpenAiOAuth.Failure.RefreshFailed(401, clientUnknown = true), refreshed)
+            assertTrue(refreshed.needsNewClient)
+            assertEquals("the reader is told what they are told when any sign-in ends", OpenAiOAuth.Failure.RefreshFailed(400).userMessage, refreshed.userMessage)
+        }
+
+        // Any other refusal says nothing about the client, and an unreadable one says nothing at all.
+        for (body in listOf("""{"error":"invalid_grant"}""", """{"error":{"code":"invalid_grant"}}""", """{"error":17}""", "<html>invalid_client</html>", "")) {
+            json(body, status = 400)
+            assertEquals(body, OpenAiOAuth.Failure.TokenExchangeFailed(400), exchange())
+            json(body, status = 400)
+            val refreshed = refresh()
+            assertEquals(body, OpenAiOAuth.Failure.RefreshFailed(400), refreshed)
+            assertFalse(refreshed.needsNewClient)
+        }
+        assertTrue(OpenAiOAuth.Failure.ProviderError("invalid_client", null).needsNewClient)
+        assertTrue(OpenAiOAuth.Failure.ProviderError("unauthorized_client", null).needsNewClient)
+        assertFalse(OpenAiOAuth.Failure.ProviderError("access_denied", null).needsNewClient)
+        for (failure in listOf(OpenAiOAuth.Failure.Cancelled, OpenAiOAuth.Failure.StateMismatch, OpenAiOAuth.Failure.Unreachable, OpenAiOAuth.Failure.MissingCode)) {
+            assertFalse(failure.needsNewClient)
+        }
+    }
+
+    @Test
     fun `each sign-in failure says what happened`() {
         val expected = mapOf(
             OpenAiOAuth.Failure.Cancelled to "Sign-in was cancelled.",
             OpenAiOAuth.Failure.StateMismatch to "Couldn't verify the ChatGPT sign-in response. Try again.",
             OpenAiOAuth.Failure.ProviderError("access_denied", "User declined") to "ChatGPT sign-in wasn't approved.",
-            OpenAiOAuth.Failure.ProviderError("server_error", "Something broke") to "ChatGPT sign-in failed: Something broke",
+            // The description is whatever the redirect said, and is never shown.
+            OpenAiOAuth.Failure.ProviderError("server_error", "Something broke") to "ChatGPT sign-in failed (server_error). Try again.",
             OpenAiOAuth.Failure.ProviderError("server_error", "") to "ChatGPT sign-in failed (server_error). Try again.",
             OpenAiOAuth.Failure.ProviderError("server_error", null) to "ChatGPT sign-in failed (server_error). Try again.",
+            // Nor is a code that is not shaped like one.
+            OpenAiOAuth.Failure.ProviderError("Call 555 0100 now", "Call 555 0100 now") to "ChatGPT sign-in failed. Try again.",
+            OpenAiOAuth.Failure.ProviderError("a".repeat(41), null) to "ChatGPT sign-in failed. Try again.",
+            OpenAiOAuth.Failure.ProviderError("Server_Error", null) to "ChatGPT sign-in failed. Try again.",
+            OpenAiOAuth.Failure.ProviderError("invalid_client", "Unknown client") to
+                "ChatGPT sign-in needs to be set up again. Try signing in once more.",
+            OpenAiOAuth.Failure.ProviderError("unauthorized_client", null) to
+                "ChatGPT sign-in needs to be set up again. Try signing in once more.",
             OpenAiOAuth.Failure.MissingCode to "ChatGPT didn't finish signing in. Try again.",
             OpenAiOAuth.Failure.MissingClientId to "ChatGPT didn't finish signing in. Try again.",
             OpenAiOAuth.Failure.TokenExchangeFailed(400) to "ChatGPT signed you in but wouldn't finish (400). Try again.",

@@ -187,6 +187,42 @@ class OpenAiTokenProviderTest {
     }
 
     @Test
+    fun `a refresh refused because the client is unknown says so once, and the sign-in has expired all the same`() = runBlocking {
+        val forgotten = AtomicInteger()
+        val provider = OpenAiTokenProvider(
+            session(expiresIn = -10), client, server.url("/api/accounts/oauth/token"), now = { now },
+            onClientUnknown = { forgotten.incrementAndGet() },
+            onUpdate = { saved += it },
+        )
+
+        // An ordinary refusal says nothing about the client.
+        json("""{"error":"invalid_grant"}""", status = 400)
+        assertEquals(AskFailure.SignInExpired, failure { provider.accessToken() })
+        assertEquals(0, forgotten.get())
+        // Nor does a bad minute.
+        json("""{"error":"invalid_client"}""", status = 503)
+        assertEquals(AskFailure.ProviderUnreachable, failure { provider.accessToken() })
+        assertEquals(0, forgotten.get())
+
+        json("""{"error":"invalid_client"}""", status = 401)
+        assertEquals(AskFailure.SignInExpired, failure { provider.accessToken() })
+        assertEquals(1, forgotten.get())
+        json("""{"error":"unauthorized_client"}""", status = 400)
+        assertEquals(AskFailure.SignInExpired, failure { provider.accessToken() })
+        assertEquals(2, forgotten.get())
+        assertTrue("nothing was saved by a refresh that failed", saved.isEmpty())
+
+        // A hook that throws does not change what the reader is told.
+        val throwing = OpenAiTokenProvider(
+            session(expiresIn = -10), client, server.url("/api/accounts/oauth/token"), now = { now },
+            onClientUnknown = { throw IOException("preferences unavailable") },
+            onUpdate = { saved += it },
+        )
+        json("""{"error":"invalid_client"}""", status = 401)
+        assertEquals(AskFailure.SignInExpired, failure { throwing.accessToken() })
+    }
+
+    @Test
     fun `a sign-in OpenAI will not renew has expired, and one it could not ask about has not`() = runBlocking {
         val provider = providerFor(session(expiresIn = -10))
 
