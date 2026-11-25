@@ -15,7 +15,7 @@ be found and made on the other. This file is how the two line up.
 | `Packages/IssaPlayback` (logic) | `:playback` | `com.benjaminissa.issareader.playback` | JVM |
 | `Packages/IssaPlayback` (AVFoundation parts) | `:playback-android` | `com.benjaminissa.issareader.playback.android` | Android |
 | `Packages/IssaAsk` (engine) | `:ask` | `com.benjaminissa.issareader.ask` | JVM |
-| `Packages/IssaAsk` (`SystemAnswerModel`) | `:ask-android` | `com.benjaminissa.issareader.ask.android` | Android |
+| `Packages/IssaAsk` (`SystemAnswerModel`, `CoreMLEmbeddingModel`) | `:ask-android` | `com.benjaminissa.issareader.ask.android` | Android |
 | `Packages/IssaUI` | `:ui` | `com.benjaminissa.issareader.ui` | Android |
 | `Apps/Shared`, `Apps/IssaReader-iOS`, `Apps/IssaWidgets` | `:app` | `com.benjaminissa.issareader.app` | Android app |
 
@@ -48,6 +48,88 @@ media session; one `MediaLibraryService` is both.
 Android Auto adds voice search (`app.media.VoiceSearch`), which CarPlay
 never had, and names the controller behind each command, which iOS never
 did (`playback.android.ControllerSurfaces`).
+
+## The search model
+
+Ask's optional search model, which finds earlier scenes by meaning, is the
+same model on both platforms, EmbeddingGemma, in two builds.
+
+| Swift | Kotlin |
+| --- | --- |
+| `EmbeddingModel`, `EmbeddingMode`, `EmbeddingMath`, `SemanticRetriever` | the same names, in `:ask` |
+| `EmbeddingModelState` | `ask.android.EmbeddingModelState` |
+| `CoreMLEmbeddingModel`: loading, unloading, `embed` | `ask.android.LiteRtEmbeddingModel` |
+| `CoreMLEmbeddingModel.downloadModel`, `removeModel`, `isInstalledOnDisk` | the same class, over `EmbeddingModelDownloader` |
+| `CoreMLEmbeddingModel.ModelError` | `EmbeddingModelError`, with the same sentences |
+| Core ML's `MLModel` | `EmbeddingRuntime`, the seam the JVM suites script; `LiteRtEmbeddingRuntime` is LiteRT-LM's `EmbeddingEngine` |
+| `GemmaTokenizer`, the token table, the sequence-length buckets | nothing: the tokeniser is inside the model's file, and the engine takes text |
+
+**Why not the Apple file.** The Apple apps download a Core ML conversion
+(`OpenInfinity/embeddinggemma-2-coreml-int8`, eight files, 313 MB), which only
+Core ML can run. Google publishes the same model built for its own on-device
+runtime, LiteRT-LM (`litert-community/embeddinggemma-2-text-270m-litert-lm`):
+one 164 MB file with the tokeniser inside it, Apache-2.0, downloadable without
+an account. Taking it means no tokeniser to port and keep in step with the
+Swift one, and a runtime Google maintains for Android
+(`com.google.ai.edge.litertlm:litertlm-android`). Against the full-precision
+model its vectors measure a cosine of 0.98 to 0.99 on every text of the
+fixture (`Packages/IssaAsk/Tests/Fixtures/embedding-*.json`), on the desktop
+build of the runtime and on an arm64 emulator alike.
+
+**The two platforms' vectors need not match, and do not.** A book's vectors
+are made on the device that searches them, kept in that device's index, and
+never synced. Each is stored with the id of the model that made it
+(`embeddinggemma-2-coreml-int8` there, `embeddinggemma-2-text-270m-litertlm`
+here), and a question is only ever scored against vectors of the model that
+embedded it. What the platforms share is the prompts (`title: none | text: `
+and `task: search result | query: `), the 512-token window, and everything
+above the model: the spans, the fusion, the fallback to the keyword search.
+
+What differs from the Swift model, and why:
+
+- **One file, and a download that is continued.** Swift downloads eight files
+  into a fresh staging folder and starts again after a failure. Here the one
+  file is written to a `.part` that a failed or cancelled attempt leaves
+  behind, and the next attempt asks for the rest (`Range`, `If-Range`); a part
+  is dropped after a week, when it is of another revision, or when it fails
+  its size or SHA-256. Free space is asked for what is still to come plus the
+  same 128 MB.
+- **Over-long text.** Swift's tokeniser cuts a text at 512 tokens. The engine
+  here refuses one instead, saying how many tokens it was, and nothing else
+  can count them; the text is shortened in proportion to that count and tried
+  again, so a little less than 512 tokens is kept.
+- **The CPU.** Swift runs on the Neural Engine. Here the engine's CPU backend
+  is used on every phone: its GPU backend needs OpenCL declared in the
+  manifest and behaves differently per vendor, and the CPU path is the one
+  measured. So the build takes the runtime and the one native library it
+  links, and leaves out what only the other backends need: the GPU
+  accelerator, and LiteRT's own Kotlin API (`litert-api`), which would add
+  permissions, vendor libraries and Play's asset delivery to the manifest
+  (`ask-android/build.gradle.kts`).
+- **An unload is its own failure.** A call the model is unloaded or removed
+  under fails with `EmbeddingFault.Unloaded`, never a
+  `CancellationException`, so the question falls back to the keyword search;
+  a cancelled caller never loads the model.
+- **The model failing is not a text failing.** A model that is not installed,
+  will not load, runs out of memory loading, or is found closed throws
+  `EmbeddingFault.Unavailable`, with the `EmbeddingModelError` that has the
+  reader's sentence as its cause. Both are `EmbeddingFault.Systemic`, which
+  the index never sets a span aside for. `EmbeddingModelError.InferenceFailed`
+  is thrown only when the engine ran and one text is what failed.
+- **A file that stops loading is checked.** The engine aborts the process on a
+  file cut short and answers from altered weights without complaint, so only
+  a file at its exact size is ever loaded, and one that fails to load is
+  hashed again: damaged, it is deleted and reported as such.
+- **64-bit only.** The runtime ships native code for arm64 and x86-64.
+  `LiteRtEmbeddingModel.isSupportedOnThisDevice()` is false in a 32-bit
+  process, where the model is not offered.
+- **The engine's own cache.** The first load writes about 70 MB of compiled
+  weights to the app's cache directory (`AskModels/<model id>/`), which makes
+  later loads quick; the system may clear it, and removing the model deletes
+  it.
+- **Memory.** Loaded, the engine holds about 300 MB of native memory, measured
+  on an arm64 emulator. Unloading returns all of it, which is what `unload`
+  and `unloadIfIdle` are for.
 
 ## Types
 
@@ -161,6 +243,8 @@ with a sentence redrawing, is only known on a real one.
 | IssaPlayback `GainTapPerTapStateTests` `retainBalance` | Checks the `Unmanaged` retain/release balance of the tap's client info. Kotlin has no manual retain counts. |
 | IssaAsk `SearchBookToolTests` (all 14) | `SearchBookTool`, the `FoundationModels.Tool` wrapper, is not ported: ML Kit's Prompt API has no tool calling, so `AskEngine.usesSearchTool` is false and Gemini Nano is offered no tool. `BookSearchTool`, which a reader's own provider calls over HTTP, is ported and covered by `ProviderWireTest` and `ProviderCountingTest`; the engine's handling of excerpts a tool showed is covered by `AskEngineTest` with a stand-in tool. |
 | IssaAsk `FailureTableTests`: `currentTable`, `legacyTable`, `toolCallUnwraps` | They assert FoundationModels' two error families and `ToolCallError`. `:ask-android`'s `FailureTableTest` asserts the ML Kit `GenAiException` table in their place, and unwrapping a cause chain stands in for the tool-call unwrap. |
+| IssaAsk `GemmaTokenizerTests` (all three) | There is no tokeniser to port: Google's LiteRT-LM file carries its own, and `EmbeddingEngine` is handed text. What a tokeniser's truncation did is `EmbeddingTruncationTest`'s, against the engine's refusal of an over-long text. |
+| IssaAsk `CoreMLEmbeddingModelTests`: `halfFloatParity`, `bucketSelection` | Core ML's half-precision buffers and its per-length model functions. The engine here takes a string and returns `float`s. `unalignedFloat32Decode` is `:ask`'s (`EmbeddingMath`); `missingDirectoryRefusesEmbed` and `vectorValidation` are `EmbeddingResidencyTest` and `EmbeddingRequestTest`; `downloadVerificationAndFailureModes` is `EmbeddingModelDownloaderTest`, against `mockwebserver3` in place of a `URLProtocol`; `liveANEInference` is the device suite `LiteRtEmbeddingModelDeviceTest`, which reads a file pushed by `scripts/android-push-ask-model.sh` rather than downloading 164 MB in a test. |
 | IssaAsk `RethinkExperiments`: variants T, TR, H, P1, S, SR and Z; the probe's capability lines; per-session token usage; the prewarm "same session" mode | They need tool calling, guided generation (`@Generable`), reasoning levels, `LanguageModelSession.usage` or a session to prewarm, none of which the Prompt API offers as used here. The other variants, the probe and the cold/shipped prewarm comparison are ported as an opt-in device suite. |
 | App `ReaderInsetsTests` (all eight) | Every case is the Mac's toolbar reserve (`ReaderInsets.mac`): a window whose toolbar has not attached yet, full screen, a negative measurement. The Android reader has no window toolbar; it draws its own bar over the page, as the iPhone does. `ReaderInsetsTest` checks the rule that takes the place of the iPhone's sampled safe area instead: the edges are read ignoring whether the bars are showing, so hiding them with the chrome cannot move the page. |
 | App `FontImportTests`, `BookFontImportTests`: the picked file as a security-scoped URL | A document grant is read through the content resolver; `FontImport.adopt(fileName, bytes)` is the import after that read, and the suites drive it. A face the app does not ship is made in the test by renaming a bundled file's family in place, since the repository carries no other font. |

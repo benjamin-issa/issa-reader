@@ -66,7 +66,11 @@ internal object Device {
             val root = File(scratch, "issa-fixtures")
             val directory = File(root, "Packages/IssaAsk/Tests/Fixtures").apply { mkdirs() }
             val assets = InstrumentationRegistry.getInstrumentation().context.assets
-            for (name in listOf("alice.epub", "franklin.epub", "questions-alice.json", "questions-franklin.json")) {
+            val names = listOf(
+                "alice.epub", "franklin.epub", "questions-alice.json", "questions-franklin.json",
+                "embedding-texts.json", "embedding-reference.json",
+            )
+            for (name in names) {
                 assets.open(name).use { input -> File(directory, name).outputStream().use { input.copyTo(it) } }
             }
             System.setProperty("issa.repoRoot", root.absolutePath)

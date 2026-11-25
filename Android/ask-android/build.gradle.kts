@@ -12,6 +12,7 @@ android {
     defaultConfig {
         minSdk = 30
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        consumerProguardFiles("consumer-rules.pro")
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -38,6 +39,20 @@ kotlin {
 dependencies {
     api(project(":ask"))
     implementation(libs.mlkit.genai.prompt)
+    // The search model's runtime, and of what it depends on only the native
+    // library it links (`litert`). Left out, because the model runs on the
+    // CPU backend through the runtime's own JNI and loads neither:
+    // - `litert-gpu`, the GPU accelerator, 3.4 MB of native code per processor;
+    // - `litert-api`, LiteRT's own Kotlin API, which the runtime does not call
+    //   and which would merge into the app's manifest two foreground-service
+    //   permissions, an NPU feature and thirty-one vendor libraries, and bring
+    //   Guava and Play's asset delivery with its services and receiver.
+    // `LiteRtEmbeddingModelDeviceTest` is what shows the runtime still loads
+    // and embeds without them.
+    implementation(libs.litertlm.android) {
+        exclude(group = "com.google.ai.edge.litert", module = "litert-gpu")
+        exclude(group = "com.google.ai.edge.litert", module = "litert-api")
+    }
     implementation(libs.kotlinx.coroutines.android)
     api(platform(libs.compose.bom))
     api(libs.compose.ui)
@@ -47,6 +62,10 @@ dependencies {
     debugImplementation(libs.compose.ui.tooling)
     testImplementation(project(":testing"))
     testImplementation(libs.robolectric)
+    // The search model's download, against a local server: over TLS for the
+    // redirect that must not leave it.
+    testImplementation(libs.mockwebserver)
+    testImplementation(libs.okhttp.tls)
     testImplementation(platform(libs.compose.bom))
     testImplementation(libs.compose.ui.test.junit4)
     debugImplementation(libs.compose.ui.test.manifest)
