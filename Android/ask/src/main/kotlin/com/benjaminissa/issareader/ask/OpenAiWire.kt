@@ -32,6 +32,10 @@ import okhttp3.OkHttpClient
  *   content asked for, and once more without either if the model turns it
  *   down.
  * - **One tool call per turn** (`parallel_tool_calls: false`).
+ * - **A reader signed in with ChatGPT** (`isOAuth`) is sent neither
+ *   `max_output_tokens` nor a cache breakpoint: plan usage refuses both with
+ *   a 400. A token refused with a 401 is refreshed and the turn asked again,
+ *   once a question.
  */
 internal object OpenAiWire {
     /** Room for the answer and the reasoning before it (OpenAI counts both). */
@@ -73,12 +77,15 @@ internal object OpenAiWire {
         options: AskGenerationOptions,
         sendsReasoning: Boolean,
         searchesLeft: Boolean = true,
+        isOAuth: Boolean = false,
     ): String = buildJsonObject {
         put("model", model.id)
         put("input", JsonArray(listOf(developer(instructions)) + input))
         put("stream", true)
         put("store", false)
-        put("max_output_tokens", MAXIMUM_OUTPUT_TOKENS)
+        // Sign in with ChatGPT (plan usage) refuses `max_output_tokens` outright
+        // (HTTP 400 `invalid_parameter`); a key's request keeps it.
+        if (!isOAuth) put("max_output_tokens", MAXIMUM_OUTPUT_TOKENS)
         if (sendsReasoning) {
             putJsonObject("reasoning") { put("effort", effort(options.reasoning)) }
             // With nothing stored, a search's follow-up can only send the
@@ -116,10 +123,14 @@ internal object OpenAiWire {
      * breakpoints, and by default sets one at the end of the last message,
      * after the question, so without this no two questions ever share a cache
      * entry and every one pays for the whole book again.
+     *
+     * An explicit `prompt_cache_breakpoint` is a key's feature: on a ChatGPT
+     * plan it is refused with a 400 `invalid_parameter`, so there the prompt
+     * goes whole.
      */
-    fun firstMessage(prompt: String, cacheablePrefix: Int?): JsonObject = buildJsonObject {
+    fun firstMessage(prompt: String, cacheablePrefix: Int?, isOAuth: Boolean = false): JsonObject = buildJsonObject {
         put("role", "user")
-        val cut = splitPoint(prompt, cacheablePrefix)
+        val cut = if (isOAuth) null else splitPoint(prompt, cacheablePrefix)
         if (cut == null) {
             put("content", prompt)
         } else {
@@ -141,9 +152,16 @@ internal object OpenAiWire {
         }
     }
 
+    /**
+     * @param token the reader's key, or their ChatGPT sign-in's token. Asked
+     *   afresh for every turn, so a search that outlasts a token is not sent
+     *   with a stale one.
+     * @param isOAuth whether [token] is a ChatGPT sign-in's.
+     */
     suspend fun run(
         model: ProviderModel,
-        key: String,
+        token: ProviderToken,
+        isOAuth: Boolean,
         client: OkHttpClient,
         baseUrl: HttpUrl,
         instructions: String,
@@ -152,29 +170,46 @@ internal object OpenAiWire {
         options: AskGenerationOptions,
         emit: suspend (String) -> Unit,
     ) {
-        val input = mutableListOf<JsonElement>(firstMessage(prompt, options.cacheablePrefix))
+        val input = mutableListOf<JsonElement>(firstMessage(prompt, options.cacheablePrefix, isOAuth))
         val callable = tools.filter { it.parametersJsonSchema != null }
         val callLimit = callable.maxOfOrNull { it.callLimit } ?: 0
         var sendsReasoning = model.supportsEffort
+        var retriedAuth = false
+        // Whether any of the answer has reached the reader, in this turn or
+        // an earlier one.
+        var streamed = false
         var calls = 0
-        // The searches, one turn to answer in, and one retry without reasoning.
-        repeat(callLimit + 3) {
+        // The searches, one turn to answer in, one retry without reasoning,
+        // and one with a refreshed token.
+        repeat(callLimit + 4) {
             // This turn's text only: what a model writes before it searches is
             // not the answer (see `AnthropicWire.run`).
             var text = ""
             val turn = Turn()
+            val key = token(null)
             try {
                 val request = ProviderHttp.request(
                     ProviderKind.OPENAI, baseUrl, "responses", key,
-                    body = body(model, instructions, input, callable, options, sendsReasoning, searchesLeft = calls < callLimit),
+                    body = body(model, instructions, input, callable, options, sendsReasoning, searchesLeft = calls < callLimit, isOAuth = isOAuth),
                 )
                 ProviderStream.events(client, request) { event ->
                     val delta = turn.apply(event) ?: return@events
                     text += delta
+                    if (text.isNotEmpty()) streamed = true
                     emit(text)
                 }
             } catch (error: ProviderStreamError) {
                 val refused = error.error
+                // A sign-in's token can be withdrawn ahead of its expiry.
+                // Refreshed once a question, quietly, and only before the
+                // reader has been shown anything; the turn is asked again only
+                // if the refresh produced a different token — a key never
+                // does. A refresh that fails is the failure the reader is
+                // told of: it says more than the 401 did.
+                if (refused.status == 401 && !retriedAuth && !streamed) {
+                    retriedAuth = true
+                    if (token(key) != key) return@repeat
+                }
                 // A model that takes no reasoning setting says so in a 400
                 // naming the parameter. Asked once more without it.
                 if (sendsReasoning && refused.status == 400 &&

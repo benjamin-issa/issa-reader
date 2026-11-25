@@ -26,6 +26,15 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
+ * Where a request's bearer token comes from. Asked with null before every
+ * request, and once more with the token a provider has just refused (HTTP
+ * 401), which a reader signed in with ChatGPT answers by refreshing —
+ * [OpenAiTokenProvider.accessToken]. A reader's own key is the same key
+ * whatever it is asked.
+ */
+typealias ProviderToken = suspend (rejected: String?) -> String
+
+/**
  * What the two provider clients share: the client, the request, the exchange,
  * and what an error response means to a reader.
  *
@@ -164,22 +173,27 @@ internal object ProviderHttp {
 
     /**
      * OpenAI's codes for an account that cannot pay for another question. All
-     * arrive as 429, which is why the code is read before the status.
+     * arrive as 429, which is why the code is read before the status. The last
+     * is a ChatGPT plan's: its usage for now is spent.
      */
     val openAiOutOfCreditCodes: Set<String> = setOf(
         "insufficient_quota", "credit_balance_exhausted", "organization_spend_limit_exceeded",
         "project_spend_limit_exceeded", "organization_usage_limit_exceeded", "billing_hard_limit_reached",
+        "subscription_sharing_usage_limit_exceeded",
     )
 
     /** What an error response means to a reader. */
     fun failure(kind: ProviderKind, error: ApiError): AskFailure {
-        // The status and the type, never the message.
+        // The status, the type, the code and the parameter's name — never the message.
         IssaLog.info(
             "ask provider refused",
-            mapOf(
-                "provider" to kind.rawValue, "status" to error.status.toString(),
-                "type" to (error.type ?: "none"), "code" to (error.code ?: "none"),
-            ),
+            buildMap {
+                put("provider", kind.rawValue)
+                put("status", error.status.toString())
+                put("type", error.type ?: "none")
+                put("code", error.code ?: "none")
+                if (!error.param.isNullOrEmpty()) put("param", error.param)
+            },
         )
         val lowered = error.lowered
         return when (kind) {
@@ -209,6 +223,20 @@ internal object ProviderHttp {
                 else -> AskFailure.Other(couldNotAsk(kind))
             }
         }
+    }
+
+    /**
+     * What a failure is for a reader signed in with ChatGPT rather than asking
+     * with a key. The responses are the same ones — a 401, a 429 with a code —
+     * but the sentences for a key talk about a key, credit and a spending
+     * limit, none of which this reader has: they have a sign-in and a plan.
+     */
+    fun signedIn(failure: AskFailure): AskFailure = when (failure) {
+        AskFailure.KeyRefused -> AskFailure.SignInExpired
+        AskFailure.OutOfCredit -> AskFailure.PlanLimitReached
+        AskFailure.RateLimited -> AskFailure.PlanRateLimited
+        AskFailure.ModelUnavailable -> AskFailure.PlanModelUnavailable
+        else -> failure
     }
 
     fun couldNotAsk(kind: ProviderKind): String =
