@@ -32,6 +32,7 @@ import java.nio.file.Files
 import java.util.Collections
 import java.util.UUID
 import java.util.concurrent.Executors
+import kotlin.coroutines.EmptyCoroutineContext
 
 /**
  * Gemini Nano, as the coordinator sees it, counting every call.
@@ -162,6 +163,14 @@ class AskHarness(
     val chatGpt: ChatGptSignIn = ChatGptSignIn(),
     /** What is told a ChatGPT session is over: nobody, unless a test is about it. */
     revoker: (OpenAiOAuthSession) -> Unit = {},
+    /** The optional search model: none, unless a test is about it. */
+    val searchModel: FakeSearchModel? = null,
+    /** The search model's download, scripted. */
+    val downloads: FakeDownloads? = searchModel?.let(::FakeDownloads),
+    /** What the connection costs when the reader taps Download. */
+    var networkCost: NetworkCost = NetworkCost(),
+    /** The phone's heat and power: cool and on the charger, unless a test says otherwise. */
+    val environment: FakeEnvironment = FakeEnvironment(),
 ) : AutoCloseable {
     val dispatcher: ExecutorCoroutineDispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
     val scope = CoroutineScope(SupervisorJob() + dispatcher)
@@ -191,6 +200,12 @@ class AskHarness(
         },
         catalog = catalog,
         chatGpt = chatGpt,
+        searchModel = searchModel,
+        searchModelDownloads = downloads,
+        networkCost = { networkCost },
+        embeddingEnvironment = environment,
+        // On the coordinator's own thread, and at no priority: there is no phone under this.
+        embeddingBatchContext = { EmptyCoroutineContext },
     )
 
     /** Runs [block] on the coordinator's own thread, as the app runs everything on the main one. */

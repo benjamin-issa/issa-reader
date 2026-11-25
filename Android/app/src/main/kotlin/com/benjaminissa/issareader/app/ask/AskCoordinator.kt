@@ -22,6 +22,7 @@ import com.benjaminissa.issareader.ask.AskSuggestions
 import com.benjaminissa.issareader.ask.AskTool
 import com.benjaminissa.issareader.ask.AskTurnstile
 import com.benjaminissa.issareader.ask.BookSource
+import com.benjaminissa.issareader.ask.EmbeddingModel
 import com.benjaminissa.issareader.ask.OpenAiOAuth
 import com.benjaminissa.issareader.ask.OpenAiOAuthSession
 import com.benjaminissa.issareader.ask.OpenAiTokenProvider
@@ -31,12 +32,14 @@ import com.benjaminissa.issareader.ask.ProviderCatalog
 import com.benjaminissa.issareader.ask.ProviderKind
 import com.benjaminissa.issareader.ask.ProviderModel
 import com.benjaminissa.issareader.ask.ReadingBoundary
+import com.benjaminissa.issareader.ask.android.EmbeddingModelState
 import com.benjaminissa.issareader.ask.android.ModelDownload
 import com.benjaminissa.issareader.core.KeyValueStore
 import com.benjaminissa.issareader.core.diagnostics.IssaLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -90,6 +93,14 @@ import kotlin.coroutines.EmptyCoroutineContext
  * it is displaced, here for tokens renewed since — but never while another
  * sign-in is being kept ([AIKeys.discardSession]).
  *
+ * The optional search model ([searchModel]) changes how a question finds its
+ * excerpts and nothing else: while it is installed, questions to Gemini Nano
+ * and to a reader's provider alike are given scenes found by meaning as well
+ * as by keyword, and the book open in the reader is indexed for it in the
+ * background ([embeddingScheduler]) — only where a question about it could be
+ * asked ([indexesInBackground]). It is downloaded once, for every server and
+ * every book, so an account leaving does not take it ([purgeAll]).
+ *
  * Main-thread only, as the Swift class is `@MainActor`: every member is called
  * on [scope]'s dispatcher. Observable through Compose snapshot state.
  *
@@ -135,6 +146,20 @@ class AskCoordinator(
         { kind, key -> ProviderCatalog.models(kind, key) },
     /** Sign in with ChatGPT: the browser, the tokens and the plan's models. Injectable for the same reason. */
     private val chatGpt: ChatGptSignIn = ChatGptSignIn(),
+    /**
+     * The optional on-device search model, one per process. A coordinator
+     * built without it — every test that is not about it — asks exactly as
+     * the app did before there was one.
+     */
+    private val searchModel: SearchModel? = null,
+    /** The model's download, as work that outlives the screen. Null where there is no model. */
+    private val searchModelDownloads: SearchModelDownloads? = null,
+    /** What the connection costs right now. Injectable so a test can stand in mobile data, Data Saver or no network. */
+    private val networkCost: () -> NetworkCost = { NetworkCost() },
+    /** The phone's heat and power, for the pace books are indexed at. */
+    embeddingEnvironment: EmbeddingEnvironment = EmbeddingEnvironment.Steady,
+    /** Where an indexing batch runs. Injectable so a test's batches stay on its own thread. */
+    embeddingBatchContext: (EmbeddingPolicy.Priority) -> CoroutineContext = EmbeddingScheduler::lowPriorityContext,
 ) : BookIndexes {
     /**
      * The caller's scope with a last line of defence: nothing thrown inside Ask
@@ -276,8 +301,11 @@ class AskCoordinator(
         purgeAll(keeping = kept)
     }
 
-    /** Stops listening for sign-outs. */
-    fun close() = signOutObservation.close()
+    /** Stops listening for sign-outs, and to the phone's heat and power. */
+    fun close() {
+        signOutObservation.close()
+        embeddingScheduler.close()
+    }
 
     fun job(bookUuid: String): AskJob? = jobsState[bookUuid]
 
@@ -287,8 +315,15 @@ class AskCoordinator(
      * What ML Kit last said about this phone, or null when it has not been
      * asked — which is always the case while Ask is off.
      */
-    var availability: AskAvailability? by mutableStateOf(null)
-        private set
+    var availability: AskAvailability?
+        get() = availabilityState
+        private set(value) {
+            availabilityState = value
+            // Whether Gemini Nano can answer is half of whether a book is indexed.
+            syncIndexing()
+        }
+
+    private var availabilityState: AskAvailability? by mutableStateOf(null)
 
     /** The app's own download of the model, while it runs: null until ML Kit has said how much there is. */
     private var download: DownloadProgress? by mutableStateOf(null)
@@ -316,6 +351,7 @@ class AskCoordinator(
     private fun setDeviceAside(aside: Boolean) {
         deviceSetAside = aside
         installState.putBoolean(DEVICE_SET_ASIDE_KEY, aside)
+        syncIndexing()
     }
 
     private var checking: Job? = null
@@ -469,6 +505,13 @@ class AskCoordinator(
      */
     val settingsFooter: String
         get() {
+            val size = searchModelSize
+            // Wherever the search model's row is offered, where its download comes from.
+            return if (size != null && offersSearchModel) askFooter + SearchModelCopy.footer(size) else askFooter
+        }
+
+    private val askFooter: String
+        get() {
             val providers = keys.registered
             if (providers.isEmpty()) return settingsState.footer()
             val plans = keys.registrations.filter { it.isChatGptSignIn }.mapTo(HashSet()) { it.kind }
@@ -493,6 +536,7 @@ class AskCoordinator(
             // Not even asked of ML Kit: the phone has no service to ask. A key
             // is what answers here, if there is one.
             if (keys.hasAny) settings.askEnabled = true else turnBackOff(AskSettingsState.Unsupported)
+            syncIndexing()
             return
         }
         if (!on) {
@@ -512,6 +556,7 @@ class AskCoordinator(
             downloading?.cancel()
             downloading = null
             download = null
+            // Also what stops a book being indexed: the setter asks again.
             availability = null
             return
         }
@@ -520,6 +565,7 @@ class AskCoordinator(
         // two checks that never came back, is tried once more, as it is when
         // the switch went off with no key to keep it on.
         if (deviceSetAside) setDeviceAside(false)
+        syncIndexing()
         checkAvailability()
     }
 
@@ -644,6 +690,10 @@ class AskCoordinator(
     fun prepare(source: BookSource) {
         if (!settings.askEnabled) return
         val uuid = source.bookUuid
+        // The reader is in the sheet, about to ask: the search model is
+        // loaded while they type and this book's catch-up given priority,
+        // whether or not its index was built before.
+        embeddingScheduler.askSheetOpened(uuid)
         if (uuid in prepared || preparing.containsKey(uuid)) return
         preparing[uuid] = scope.launch {
             val warmUp = currentCoroutineContext()[Job]
@@ -725,6 +775,315 @@ class AskCoordinator(
         return gettingReady()?.suggestions(source, boundary) ?: AskSuggestions.chips(emptyList())
     }
 
+    // The search model
+
+    /** The model's own state, as it last said: what is on disk, or a download this process is running. */
+    private var modelState: EmbeddingModelState by mutableStateOf(searchModel?.state?.value ?: EmbeddingModelState.NotInstalled)
+
+    /** Whether the download's work is queued or running, in this process or left by an earlier one. */
+    private var downloadActive: Boolean by mutableStateOf(searchModelDownloads?.isActive?.value ?: false)
+
+    /** The reader tapped Download and the work is not queued yet: an earlier cancel or removal is still unwinding. */
+    private var downloadWanted: Boolean by mutableStateOf(false)
+
+    /** A cancel or a removal that has not finished: the row says "not installed" from the tap. */
+    private var stopping: Boolean by mutableStateOf(false)
+
+    /** How far the download last said it had got, kept between an attempt that failed and the one after. */
+    private var lastDownloadProgress: Double by mutableStateOf(0.0)
+
+    /** Why a download was not started at all: no network, or Data Saver. Said in the row as a failure is. */
+    private var downloadRefusal: String? by mutableStateOf(null)
+
+    private var startingDownload: Job? = null
+
+    /** The cancel or removal still unwinding, which the next download or removal waits for. */
+    private var settling: Job? = null
+
+    /**
+     * The book open in the reader and the chapter the reader is in: what the
+     * search model indexes in the background, while [indexesInBackground].
+     */
+    private class OpenBook(val source: BookSource, val chapterIndex: Int)
+
+    private var openBook: OpenBook? = null
+
+    private var indexingBooks: Set<String> by mutableStateOf(emptySet())
+
+    /**
+     * Indexes the open book for the search model, in the foreground and at a
+     * pace the phone can afford. Built with the coordinator and costing
+     * nothing until a book is open with the model installed. Index building
+     * goes through [indexer], never Gemini Nano's engine: a book is indexed
+     * for a reader who only has a key, and nothing here may call ML Kit.
+     */
+    private val embeddingScheduler: EmbeddingScheduler = EmbeddingScheduler(
+        scope = this.scope,
+        work = StoreEmbeddingWork(store) { source -> indexer.prepareIndex(source) },
+        model = searchModel,
+        activeEmbedder = { activeEmbedder },
+        environment = embeddingEnvironment,
+        mayIndex = { indexesInBackground },
+        onIndexingBooksChanged = { indexingBooks = it },
+        batchContext = embeddingBatchContext,
+    )
+
+    init {
+        searchModel?.let { model -> this.scope.launch { model.state.collect(::modelStateChanged) } }
+        searchModelDownloads?.let { downloads -> this.scope.launch { downloads.isActive.collect { downloadActive = it } } }
+    }
+
+    private fun modelStateChanged(state: EmbeddingModelState) {
+        // A removal has said "not installed" already, and the model says so
+        // itself only once its files are gone.
+        if (stopping && state.isReady) return
+        val wasReady = modelState.isReady
+        modelState = state
+        if (state is EmbeddingModelState.Downloading) lastDownloadProgress = state.progress
+        if (state.isReady) {
+            downloadRefusal = null
+            if (!wasReady) {
+                embeddingScheduler.modelBecameReady()
+                syncIndexing()
+            }
+        } else if (wasReady) {
+            // Damaged, or gone: nothing is indexed with it.
+            embeddingScheduler.modelRemoved()
+        }
+    }
+
+    /**
+     * The embedder while the search model is installed and can run here; null
+     * otherwise, so every question is asked exactly as it was without one.
+     */
+    val activeEmbedder: EmbeddingModel?
+        get() = searchModel?.takeIf { it.isSupported && modelState.isReady }?.embedder
+
+    /**
+     * What the Settings row shows. A download is "downloading" for as long as
+     * its work is queued or running, a wait between two attempts included,
+     * and "not installed" from the moment the reader cancels or removes.
+     */
+    val searchModelState: EmbeddingModelState
+        get() {
+            val state = modelState
+            if (downloadWanted) return EmbeddingModelState.Downloading(lastDownloadProgress)
+            if (stopping) return EmbeddingModelState.NotInstalled
+            if (state.isReady) return state
+            if (downloadActive) return EmbeddingModelState.Downloading((state as? EmbeddingModelState.Downloading)?.progress ?: lastDownloadProgress)
+            downloadRefusal?.let { return EmbeddingModelState.Failed(it) }
+            // The model still unwinding a download nothing is running any more.
+            return if (state is EmbeddingModelState.Downloading) EmbeddingModelState.NotInstalled else state
+        }
+
+    /** The download's size as the row writes it, or null where there is no model to offer. */
+    val searchModelSize: String? get() = searchModel?.let { SearchModelCopy.size(it.downloadBytes) }
+
+    /** Whether Settings shows the search model's row ([offersSearchModelRow]). */
+    val offersSearchModel: Boolean
+        get() = offersSearchModelRow(
+            supported = searchModel?.isSupported == true,
+            askEnabled = settings.askEnabled,
+            deviceReady = isReady,
+            hasProvider = keys.hasAny,
+            state = searchModelState,
+        )
+
+    /** The row as Settings draws it, or null where it is not offered. */
+    val searchModelRow: SearchModelRow?
+        get() {
+            val size = searchModelSize ?: return null
+            return if (offersSearchModel) SearchModelRow(searchModelState, size) else null
+        }
+
+    /** Whether the reader is asked before the download starts: on a metered network it is their data to agree to. */
+    fun searchModelNeedsMobileDataConsent(): Boolean = networkCost().let { it.isOnline && it.isMetered && !it.restrictsBackgroundData }
+
+    /**
+     * Downloads the search model, as work that goes on when the reader leaves
+     * the app. "Try again" comes here too, and goes on from what an earlier
+     * attempt kept.
+     *
+     * Not started with no network, or with Data Saver holding this app's
+     * background data back: the row says which, where a queued download would
+     * only sit at nought.
+     */
+    fun downloadSearchModel() {
+        val model = searchModel ?: return
+        val downloads = searchModelDownloads ?: return
+        if (!model.isSupported || downloadWanted || (downloadActive && !stopping) || (modelState.isReady && !stopping)) return
+        val cost = networkCost()
+        downloadRefusal = when {
+            !cost.isOnline -> SearchModelCopy.OFFLINE
+            cost.restrictsBackgroundData -> SearchModelCopy.DATA_SAVER
+            else -> null
+        }
+        // Said in the row, in place of whatever an earlier attempt failed with.
+        if (downloadRefusal != null) return
+        downloadWanted = true
+        lastDownloadProgress = 0.0
+        val before = settling
+        lateinit var starting: Job
+        starting = scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                // A cancel or a removal still unwinding deletes what it finds:
+                // a new attempt begun under it would lose its file to it.
+                before?.join()
+                modelState = model.refreshState()
+                // On a metered network the reader was asked, and agreed, on
+                // the way here; on any other they were not.
+                downloads.start(overMeteredNetwork = cost.isMetered)
+                downloadActive = downloads.isActive.value
+            } finally {
+                if (startingDownload === starting) {
+                    startingDownload = null
+                    downloadWanted = false
+                }
+            }
+        }
+        startingDownload = starting
+        starting.start()
+    }
+
+    /**
+     * The reader's Cancel: the download stops and what had arrived is freed.
+     * A failure keeps the partial file for "Try again"; Cancel is a choice to
+     * stop, and nothing else in Settings would offer the space back.
+     */
+    fun cancelSearchModelDownload() {
+        val downloads = searchModelDownloads ?: return
+        settle { downloads.cancel() }
+    }
+
+    /**
+     * Removes the search model: nothing asks or indexes with it from this
+     * call on, and its file, anything half-downloaded and the vectors held in
+     * memory go. The vectors already written to each book's index stay, and
+     * are used again if the model is downloaded again.
+     */
+    fun removeSearchModel() {
+        val model = searchModel ?: return
+        modelState = EmbeddingModelState.NotInstalled
+        embeddingScheduler.modelRemoved()
+        model.unload()
+        settle {
+            searchModelDownloads?.cancel()
+            store.clearAllSpanCaches()
+            model.remove()
+        }
+    }
+
+    /** Stops whatever is being started, and runs [work] after any cancel or removal already unwinding. */
+    private fun settle(work: suspend () -> Unit) {
+        val model = searchModel ?: return
+        startingDownload?.cancel()
+        startingDownload = null
+        downloadWanted = false
+        downloadRefusal = null
+        stopping = true
+        val before = settling
+        lateinit var settled: Job
+        settled = scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                before?.join()
+                work()
+            } finally {
+                if (settling === settled) {
+                    settling = null
+                    stopping = false
+                    downloadActive = searchModelDownloads?.isActive?.value ?: false
+                    // What is on disk now, whichever way it went.
+                    modelStateChanged(model.refreshState())
+                }
+            }
+        }
+        settling = settled
+        settled.start()
+    }
+
+    /** The cancel or removal still unwinding, if there is one — for a test to wait on. */
+    internal fun searchModelSettling(): Job? = settling
+
+    /** The download being queued, if it has not been yet — for a test to wait on. */
+    internal fun searchModelStarting(): Job? = startingDownload
+
+    /**
+     * The system wants memory back: indexing stops, the vectors held in memory
+     * go, and so does the loaded model unless a question is using it.
+     */
+    fun handleMemoryPressure() {
+        embeddingScheduler.handleMemoryWarning(hasWorkingJob)
+    }
+
+    // Indexing the open book
+
+    /**
+     * Whether the book open in the reader is indexed for the search model at
+     * all: only where a question about it could be asked and answered — Ask
+     * switched on, and something to answer with. The model being installed
+     * is not enough, or a reader who turned Ask off would go on paying for a
+     * parse and a whole-book pass on every book they opened, for a button
+     * that is not there.
+     */
+    val indexesInBackground: Boolean
+        get() = indexesInBackground(askEnabled = settings.askEnabled, deviceReady = isReady, hasProvider = keys.hasAny)
+
+    /**
+     * The reader has this book open and laid out, at this chapter. Called as
+     * the book becomes ready and for every chapter turned; indexing follows
+     * it for as long as [indexesInBackground] holds, which is asked again
+     * whenever one of its halves changes ([syncIndexing]).
+     */
+    fun readerShowing(model: ReaderModel) {
+        readerShowing(model.askBookSource() ?: return, model.chapterIndex)
+    }
+
+    fun readerShowing(source: BookSource, chapterIndex: Int) {
+        openBook = OpenBook(source, chapterIndex)
+        syncIndexing()
+    }
+
+    /** The reader has left the book: its indexing stops. */
+    fun readerClosed(bookUuid: String) {
+        if (openBook?.source?.bookUuid == bookUuid) openBook = null
+        embeddingScheduler.deactivateBook(bookUuid)
+    }
+
+    /**
+     * Starts indexing the open book, moves it to the reader's chapter, or
+     * stops it, by [indexesInBackground]. Called on every change to what that
+     * reads, so it is also what stops a pass that was running when Ask was
+     * switched off or the last key removed.
+     */
+    private fun syncIndexing() {
+        // Null too while the object is still being built, when a setter that
+        // comes here runs before there is a scheduler to tell.
+        val book = openBook ?: return
+        if (indexesInBackground) {
+            embeddingScheduler.activateBook(book.source, book.chapterIndex, preparing[book.source.bookUuid])
+        } else {
+            embeddingScheduler.deactivateBook(book.source.bookUuid)
+        }
+    }
+
+    /** Whether the scheduler has this book to index. For tests: the gate is only worth anything if it reaches the scheduler. */
+    fun isIndexingInBackground(bookUuid: String): Boolean = embeddingScheduler.activeBookUuid == bookUuid
+
+    /**
+     * Whether the reader's mark shows for this book: catch-up is embedding
+     * chapters the reader has read, and has been for long enough that a quick
+     * one never flashes it.
+     */
+    fun isIndexing(bookUuid: String): Boolean = bookUuid in indexingBooks
+
+    private val hasWorkingOnDeviceJob: Boolean
+        get() = jobsState.values.any { it.state.isWorking && it.answerer == AskAnswerer.DEVICE }
+
+    /** Tells the scheduler whether Gemini Nano is working out an answer, which indexing waits for. */
+    private fun syncEmbeddingAskState() {
+        embeddingScheduler.updateAskJobState(onDeviceRunning = hasWorkingOnDeviceJob, anyJobRunning = hasWorkingJob)
+    }
+
     // Asking
 
     /**
@@ -789,39 +1148,46 @@ class AskCoordinator(
         // model through too.
         val engine = engine(job, answerer, source, boundary) ?: return job
 
+        // A book is not indexed while Gemini Nano is working out an answer.
+        syncEmbeddingAskState()
         job.task = scope.launch {
-            preparation?.join()
-            var answered = false
             try {
-                engine.ask(question, source, boundary).collect { event ->
-                    when (event) {
-                        is AskEvent.Phase -> job.state = AskJob.State.Working(event.phase)
-                        is AskEvent.Partial -> job.partial = event.text
-                        is AskEvent.Answered -> {
-                            answered = true
-                            job.state = AskJob.State.Answered(event.answer)
+                preparation?.join()
+                var answered = false
+                try {
+                    engine.ask(question, source, boundary).collect { event ->
+                        when (event) {
+                            is AskEvent.Phase -> job.state = AskJob.State.Working(event.phase)
+                            is AskEvent.Partial -> job.partial = event.text
+                            is AskEvent.Answered -> {
+                                answered = true
+                                job.state = AskJob.State.Answered(event.answer)
+                            }
                         }
                     }
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Throwable) {
-                val failure = failure(error)
-                if (failure == AskFailure.BackgroundBlocked) {
-                    hold(job)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Throwable) {
+                    val failure = failure(error)
+                    if (failure == AskFailure.BackgroundBlocked) {
+                        hold(job)
+                        return@launch
+                    }
+                    job.state = AskJob.State.Failed(failure)
+                    finished(job)
                     return@launch
                 }
-                job.state = AskJob.State.Failed(failure)
+                // A stream that ends without an answer is a cancellation from
+                // below — a model that stopped — and leaves nothing to show.
+                if (!answered) {
+                    if (jobsState[uuid] === job) jobsState.remove(uuid)
+                    return@launch
+                }
                 finished(job)
-                return@launch
+            } finally {
+                // However it ended, cancelled included: indexing may go on.
+                syncEmbeddingAskState()
             }
-            // A stream that ends without an answer is a cancellation from
-            // below — a model that stopped — and leaves nothing to show.
-            if (!answered) {
-                if (jobsState[uuid] === job) jobsState.remove(uuid)
-                return@launch
-            }
-            finished(job)
         }
         return job
     }
@@ -855,11 +1221,17 @@ class AskCoordinator(
             job.providerModelName = entry.registration.model.displayName
             job.providerUsesChatGptPlan = entry.registration.isChatGptSignIn
             // The book goes with it so the search's results are scrubbed of
-            // its name as the prompt is.
+            // its name as the prompt is. With the search model installed the
+            // provider is sent the scenes it found; without it, or while the
+            // book's index is catching up, the profile underneath is what is
+            // sent, every field as it was.
+            val embedder = activeEmbedder
+            val profile = AskProfile.provider(entry.registration.model, provider)
             return AskEngine.forQuestion(
                 entry.model, store, uuid, boundary, providerTurnstile(provider),
-                AskProfile.provider(entry.registration.model, provider),
+                if (embedder != null) profile.withSemantic(AskProfile.SemanticOptions.PROVIDER) else profile,
                 epubPackage = source.epubPackage,
+                embedder = embedder,
             )
         }
         // Never a call into ML Kit on a phone that has no Gemini Nano, or
@@ -870,7 +1242,12 @@ class AskCoordinator(
             job.state = AskJob.State.Failed(AskFailure.Other(AskCopy.unsupported()))
             return null
         }
-        return AskEngine.forQuestion(model, store, uuid, boundary, turnstile)
+        val embedder = activeEmbedder
+        return AskEngine.forQuestion(
+            model, store, uuid, boundary, turnstile,
+            if (embedder != null) AskProfile.DEVICE.withSemantic(AskProfile.SemanticOptions.DEVICE) else AskProfile.DEVICE,
+            embedder = embedder,
+        )
     }
 
     /**
@@ -1198,6 +1575,7 @@ class AskCoordinator(
     fun refreshKeys() {
         keys.refresh()
         forgetRemovedProviders()
+        syncIndexing()
     }
 
     /**
@@ -1208,6 +1586,9 @@ class AskCoordinator(
      */
     private fun keysChanged() {
         forgetRemovedProviders()
+        // A key is half of whether a book is indexed: the first one starts
+        // it on a phone without Gemini Nano, and the last one going stops it.
+        syncIndexing()
         if (keys.hasAny || !settings.askEnabled) return
         val reason = deviceProblem ?: if (!deviceSupported) AskSettingsState.Unsupported else null
         if (deviceSetAside) setDeviceAside(false)
@@ -1258,6 +1639,7 @@ class AskCoordinator(
     /** Stops a job and forgets it. What Cancel does. */
     fun cancel(bookUuid: String) {
         jobsState.remove(bookUuid)?.task?.cancel()
+        syncEmbeddingAskState()
     }
 
     /**
@@ -1270,6 +1652,7 @@ class AskCoordinator(
 
     /** The sheet closed. A working — or held — job carries on. */
     fun sheetDismissed(bookUuid: String) {
+        embeddingScheduler.askSheetClosed(bookUuid)
         val job = jobsState[bookUuid] ?: return
         if (!job.isPending) {
             // An answer nobody is looking at is not worth keeping: it exists
@@ -1361,6 +1744,10 @@ class AskCoordinator(
     fun appDidEnterBackground() {
         isForeground = false
         for (job in jobsState.values) if (job.state.isWorking) job.owesNotification = true
+        // Books are indexed in the foreground only, and the search model is
+        // not left loaded behind a reader who has gone — unless a question
+        // is still using it.
+        embeddingScheduler.appDidEnterBackground(hasWorkingJob)
     }
 
     /**
@@ -1374,6 +1761,8 @@ class AskCoordinator(
         refreshSupport()
         for (job in jobsState.values.filter { it.isHeld }) resume(job)
         checkAvailability()
+        embeddingScheduler.appDidBecomeActive()
+        syncIndexing()
     }
 
     /** The system service may have been installed, or removed, since this was last read. */
@@ -1382,6 +1771,7 @@ class AskCoordinator(
         if (now == supportedState) return
         supportedState = now
         if (!now && settings.askEnabled) deviceCannotAnswer(AskSettingsState.Unsupported)
+        syncIndexing()
     }
 
     // Deletion
@@ -1391,6 +1781,7 @@ class AskCoordinator(
         cancel(bookUuid)
         prepared.remove(bookUuid)
         preparing.remove(bookUuid)?.cancel()
+        readerClosed(bookUuid)
         scope.launch { store.remove(bookUuid) }
     }
 
@@ -1416,6 +1807,11 @@ class AskCoordinator(
         // Including anything already in the shade: the account's data is
         // going, and a notification about one of its answers is that data.
         notifier?.removeAllDelivered(keeping)
+        // Its books stop being indexed. The search model itself stays: it is
+        // one download for every server, kept outside the indexes' folder.
+        openBook?.let { if (it.source.bookUuid !in keeping) openBook = null }
+        embeddingScheduler.purgeBooks(keeping)
+        syncEmbeddingAskState()
         scope.launch { store.removeAll(keeping) }
     }
 
@@ -1439,6 +1835,35 @@ class AskCoordinator(
          * Ask on: this install's, so in the store the backup leaves out.
          */
         const val DEVICE_SET_ASIDE_KEY = "issa.askDeviceSetAside"
+
+        /**
+         * Whether a book is indexed for the search model in the background:
+         * Ask switched on, and Gemini Nano ready or a provider registered.
+         */
+        fun indexesInBackground(askEnabled: Boolean, deviceReady: Boolean, hasProvider: Boolean): Boolean =
+            askEnabled && (deviceReady || hasProvider)
+
+        /**
+         * Whether Settings shows the search model's row.
+         *
+         * Wherever Ask is on and can answer; and always while the model is
+         * installed or downloading, so turning Ask off never strands the
+         * download with no way to remove it. Never where the runtime cannot
+         * run at all.
+         */
+        fun offersSearchModelRow(
+            supported: Boolean,
+            askEnabled: Boolean,
+            deviceReady: Boolean,
+            hasProvider: Boolean,
+            state: EmbeddingModelState,
+        ): Boolean {
+            if (!supported) return false
+            return when (state) {
+                EmbeddingModelState.Ready, is EmbeddingModelState.Downloading -> true
+                EmbeddingModelState.NotInstalled, is EmbeddingModelState.Failed -> askEnabled && (deviceReady || hasProvider)
+            }
+        }
 
         /** Everything the engine can throw, as something the sheet can say. */
         fun failure(error: Throwable): AskFailure =

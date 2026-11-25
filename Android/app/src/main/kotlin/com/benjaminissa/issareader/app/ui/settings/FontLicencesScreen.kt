@@ -146,6 +146,7 @@ internal object Licences {
         Licence("okhttp", "OkHttp and Okio", "Licences/OkHttp-NOTICE.txt", APACHE, fixedSubtitle = "Square, Inc. · Apache License 2.0"),
         Licence("kotlinx", "Kotlin and kotlinx", "Licences/Kotlinx-NOTICE.txt", APACHE, fixedSubtitle = "JetBrains s.r.o. · Apache License 2.0"),
         Licence("mlkit", "ML Kit", "Licences/MLKit-NOTICE.txt", fixedSubtitle = "Google · ML Kit Terms of Service"),
+        Licence("litert", "LiteRT-LM and LiteRT", "Licences/LiteRT-NOTICE.txt", APACHE, fixedSubtitle = "Google LLC · Apache License 2.0"),
     )
 
     val all: List<Licence> get() = faces + icons + libraries

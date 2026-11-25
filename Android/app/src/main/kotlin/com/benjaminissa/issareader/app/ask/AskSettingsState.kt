@@ -1,6 +1,7 @@
 package com.benjaminissa.issareader.app.ask
 
 import com.benjaminissa.issareader.ask.AskFailure
+import com.benjaminissa.issareader.ask.android.EmbeddingModelState
 
 /**
  * What the Ask section of Settings shows: whether the switch is on, and the
@@ -66,3 +67,12 @@ sealed interface AskSettingsState {
         override fun footer(noun: String): String = failure.message(noun)
     }
 }
+
+/**
+ * The search model's row in the same section, when it is offered at all
+ * ([AskCoordinator.offersSearchModelRow]): where the model stands, and the
+ * size its download and its removal are written with.
+ *
+ * @param size the download as the app writes sizes, "164.6 MB".
+ */
+data class SearchModelRow(val state: EmbeddingModelState, val size: String)

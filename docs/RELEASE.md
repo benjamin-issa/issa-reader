@@ -364,6 +364,27 @@ that takes a request and a wait.
     - collection: optional, because it starts only when the reader turns Ask
       on;
     - encrypted in transit: yes.
+  - **The search model's download (from 1.9.0).** No answer changes. The app
+    fetches one file from Hugging Face when the reader asks for it and sends
+    nothing with the request: no account, no identifier, nothing about a book
+    or a question. Hugging Face sees the IP address the request came from, as
+    any file host does, which the form asks about only where an address is
+    used to work out a location, and here it is not. The model then runs on
+    the phone, and what it computes stays in the book's index on the phone,
+    which the form does not count as collected.
+  - **Sign in with ChatGPT (from 1.9.0).** Answer it as a reader's own API key
+    is answered, because it is the same transfer by another credential: the
+    reader's question and the book up to their place, sent to OpenAI only when
+    they choose to, under their own account, after a screen that says what
+    will be sent and to whom. Two things are new, and neither goes to the
+    developer. The sign-in sends OpenAI a random identifier made for this
+    installation, and OpenAI returns the account's email address, which is
+    kept on the phone only and shown in Settings. If questions sent with a
+    reader's own key are declared on the form, declare the same for the
+    sign-in and add the identifier under "Device or other IDs" with the
+    purpose "App functionality"; if they are not, on the ground that the
+    reader sends them to their own account, the sign-in does not change that
+    answer. Either way the two are answered alike.
   - **Deletion.** The developer holds no data, so there is nothing to request
     deleted. Point to PRIVACY-ANDROID.md.
   - **Privacy policy URL.** PRIVACY-ANDROID.md as published (the Apple apps keep PRIVACY.md).
@@ -372,7 +393,12 @@ that takes a request and a wait.
   - `mediaPlayback`: audiobook and read-along narration that keeps playing with
     the screen off (ticked as "Media playback");
   - `dataSync`: book and audio downloads the reader started, which run to the
-    end with the app closed (ticked as network processing, "Other").
+    end with the app closed (ticked as network processing, "Other"). From
+    1.9.0 the same type covers two more things the reader starts: the search
+    model's download, which runs the same way under its own notification, and
+    the short wait while they sign in with ChatGPT in their browser. If Play
+    asks for the declaration again, its description names all three; the
+    book download's video still shows the type in use.
 
   App content shows nothing to declare until a release is previewed; the
   release's preview then refuses to save without it. The videos are

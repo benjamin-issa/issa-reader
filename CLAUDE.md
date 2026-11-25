@@ -168,6 +168,11 @@ tests" on Android means all of these:
      RUN, and only then may a release go ahead without them. The two opt-in
      recorders, `AskScorecardTest` and `RethinkExperiments`, are left out by
      name.
+   - **The search model's suite.** `LiteRtEmbeddingModelDeviceTest` needs only
+     the model's file on the device, which `scripts/android-push-ask-model.sh`
+     puts there, so an arm64 emulator will do. With `--search-device <serial>`
+     naming one (or on `--ask-device`, when that phone has the file) it runs
+     there and must pass; otherwise the summary records it as NOT RUN.
 2. **The real-alignment suites, with their files present.** `:epub`'s
    `RealAlignmentTest` and `RealAlignmentV3Test` read the same thirteen
    `/tmp/pw*.epub` files as item 2 above, copied from the same place. Under

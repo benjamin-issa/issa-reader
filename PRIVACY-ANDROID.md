@@ -21,10 +21,16 @@ on-device model that answers, sends Google diagnostics about its own use. It
 never sends your questions, the answers or your books. It is off unless you
 turn it on.
 
-If you add your own Anthropic or OpenAI API key in Settings › Advanced, a
-question you choose to send to that provider goes there, with the book you are
-reading up to your place, under your account with them. Nothing changes unless
-you add a key.
+If you add your own Anthropic or OpenAI API key in Settings › Advanced, or (from
+version 1.9.0) sign in there with your ChatGPT account, a question you choose to
+send to that provider goes there, with the book you are reading up to your
+place, under your account with them. Nothing changes unless you add a key or
+sign in.
+
+From version 1.9.0 you can also download an optional search model, which runs
+on your device and helps "Ask AI about this book" find earlier scenes. It is
+fetched once from Hugging Face, which learns nothing about you, your books or
+your questions beyond the download itself.
 
 The rest of this document says exactly what that means, because Google Play's
 [User Data policy](https://support.google.com/googleplay/android-developer/answer/10144311)
@@ -41,7 +47,7 @@ so they are named up front.
 | **Issa Reader** (this app) | Software that runs on your Android device. Published by the developer named at the end of this policy. Collects nothing. |
 | **Your Storyteller server** | A computer you or somebody you know operates, at an address you type into the app. It holds your library and your reading position. **It is not operated by the developer of Issa Reader.** |
 | **Google** | Distributes the app through Google Play, and provides system features the app uses. Google's own privacy policy governs anything Google receives. |
-| **An AI provider you choose** (optional) | Anthropic or OpenAI, only if you add your own API key in Settings › Advanced. Their privacy policy governs what they receive, under your account with them. |
+| **An AI provider you choose** (optional) | Anthropic or OpenAI, only if you add your own API key in Settings › Advanced or, from version 1.9.0, sign in there with your ChatGPT account. Their privacy policy governs what they receive, under your account with them. |
 
 This policy covers the first only. What your server does with your data is
 governed by whoever runs it — which, for most people using Issa Reader, is
@@ -59,11 +65,15 @@ contains these third-party software libraries:
   including Media3, which plays audio, and SQLite, which stores data in a
   database file on your own device. They perform no networking of their own.
 - [OkHttp](https://square.github.io/okhttp/), which carries the app's requests to
-  your server — and, only if you add your own AI key, the questions you send to
-  that provider — and to no one else.
+  your server — and, only if you add your own AI key or sign in with ChatGPT,
+  the questions you send to that provider, and, only if you choose to download
+  the search model, that one download — and to no one else.
 - Google's [ML Kit](https://developers.google.com/ml-kit), used only by "Ask AI
   about this book", and not started at all until you turn that feature on. What
   it sends Google is described below.
+- Google's [LiteRT-LM](https://github.com/google-ai-edge/LiteRT-LM) and LiteRT
+  (from version 1.9.0), which run the optional search model on your device.
+  They perform no networking of their own.
 
 Because nothing is collected, there is nothing for the developer to sell, share,
 disclose, retain, or lose.
@@ -85,6 +95,15 @@ described in the next section.
   device brings those and not the key. Signing out of your server does not
   remove a key; removing it in Settings › Advanced, or uninstalling the app,
   does.
+- **Your ChatGPT sign-in, if you use one** (from version 1.9.0), held the same
+  way and under the same rules — encrypted with a key held in the Android
+  Keystore, in storage excluded from backup and device transfer: the access and
+  refresh tokens OpenAI issues to this app for your account, and the email
+  address of that account, shown in Settings so you can see which account is
+  connected. The app never sees your ChatGPT password. Beside them, in the
+  app's preferences, are a random identifier for this installation and the
+  client identifier OpenAI issued when you first signed in; both are sent to
+  OpenAI when you sign in, as its sign-in requires, and to no one else.
 - **A cached copy of your library** — titles, authors, cover images, chapters and
   reading progress — in a local database, so the app works offline.
 - **Books and audio you download**, stored in the app's own storage and
@@ -106,10 +125,19 @@ described in the next section.
 - **A text index of a book you ask questions about** — one small database per
   book, holding that book's own words so the app can search what you have
   already read. It is built on your device the first time you ask a question
-  about that book, is excluded from backup, and is deleted when you delete the
+  about that book or, from version 1.9.0, once you have downloaded the optional
+  search model, when you open a book with "Ask AI about this book" turned on.
+  It is excluded from backup, and is deleted when you delete the
   download, remove a book you added from your files, or sign out (books from
   your server). Your questions and the answers are never written down: they
   exist while the sheet is open and are gone when you close it.
+- **An optional on-device search model** (from version 1.9.0), if you choose to
+  download it in Settings › Ask AI about this book (about 165 MB, excluded from
+  backup). It runs entirely on your device to match questions with earlier
+  passages in what you have already read; what it works out about a book is
+  kept in that book's text index, above, and nowhere else. It can be removed at
+  any time from the same place in Settings. Signing out of your server does not
+  remove it: it is one download for every server and every book.
 - **Books you add from your files** — a copy of each EPUB you choose, its cover
   and any narration extracted from it, kept in the app's own storage and
   excluded from backup (the original stays where you chose it from). Your
@@ -122,8 +150,9 @@ Uninstalling the app deletes all of the above.
 
 ## What the app sends, and to whom
 
-Exactly two destinations, and up to two more only if you add them. There are no
-others.
+Exactly two destinations, and others only if you add them: an AI provider, and
+the one-time download of the optional search model, each described below. There
+are no others.
 
 **1. The Storyteller server you configured.** The app sends your sign-in, and
 thereafter an authentication token, in order to list your library, download books
@@ -161,7 +190,18 @@ needs a device that can run Gemini Nano; where the hardware cannot run the
 model, the feature is not offered — unless you add your own AI key, which is
 then what answers.
 
-**3. An AI provider, only with your own key.** In Settings › Advanced you can add
+**Optional one-time model download from Hugging Face (`huggingface.co`), from
+version 1.9.0.** If you choose to download the optional on-device search model
+in Settings, the app fetches its pinned model file once over HTTPS from Hugging
+Face and verifies its SHA-256 checksum on your device. Hugging Face sees what
+any web server sees of a download: your IP address and the file requested. No
+book text, question or account data is ever sent there, and once downloaded the
+model runs completely offline on your device. The download carries on if you
+leave the app, under a notification that says so; on mobile data the app asks
+before it starts. What Hugging Face keeps of that request is governed by
+[its privacy policy](https://huggingface.co/privacy).
+
+**3. An AI provider, only with your own key or sign-in.** In Settings › Advanced you can add
 an Anthropic or OpenAI API key of your own. Nothing about Ask changes until you
 do. Adding one shows what will be sent and to whom, and saves nothing until you
 agree. After that, a question goes to that provider only when you choose it in
@@ -176,6 +216,26 @@ key you add is what answers. If the provider cannot answer, the app says why; it
 never sends the question somewhere else on its own. The developer receives
 nothing.
 
+**Signing in with ChatGPT instead of a key (from version 1.9.0).** In the same
+place you can sign in with your ChatGPT account, so that questions use your
+ChatGPT plan rather than an API key. The sign-in page is OpenAI's own
+(`auth.openai.com`), opened in a tab of your browser; you type your password
+there, not into the app, and the app never sees it. While it waits for you to
+finish there, the app shows a notification saying so, which goes when the
+sign-in ends. When you approve, OpenAI gives the app tokens for your account
+and the account's email address, which are kept as described above. To sign in,
+the app sends OpenAI its name, a random identifier for this installation, and
+the address on your own device that OpenAI's page should hand the result back
+to. As with a key, the app shows what will be sent and to whom before anything
+is saved, and after that a question goes to OpenAI only when you choose it: the
+question and the book you are reading, up to your place. Those requests count
+toward your ChatGPT plan's usage limits. The app asks OpenAI not to store the
+conversation, but what OpenAI keeps and how it uses it are governed by
+[OpenAI's privacy policy](https://openai.com/policies/privacy-policy/) and the
+data settings of your ChatGPT account, which may differ from those of an API
+account. Signing out in Settings › Advanced deletes the tokens from your device
+and asks OpenAI to revoke them. The developer receives nothing.
+
 **If you choose to share a diagnostics log**, the export goes wherever *you* send
 it — mail, messages, a file. Credentials are redacted before they are written, but
 the log does describe your activity in the app and may contain your server's
@@ -188,18 +248,24 @@ Google Play's policy requires that any third party receiving user data offer
 equivalent protection. **The only third party that receives anything from this
 app on its own account is Google, and only the ML Kit diagnostics described
 above, once you turn on "Ask AI about this book".** Google's own privacy policy
-governs them. The other is yours to make: a question you choose to send to an AI
-provider with your own key, which goes to your own account with them under their
-terms. For completeness:
+governs them. The others are yours to make: a question you choose to send to an AI
+provider with your own key or sign-in, which goes to your own account with them
+under their terms, and the search model's download, if you ask for it. For
+completeness:
 
-- **AndroidX and OkHttp** — libraries that run on your device. OkHttp talks only
-  to your server, and to an AI provider you added your own key for; the others
-  send nothing.
-- **Anthropic and OpenAI** — receive nothing unless you add your own key and send
-  a question to them, as described above. Their own privacy policies
-  ([Anthropic](https://www.anthropic.com/legal/privacy),
+- **AndroidX, OkHttp, LiteRT-LM and LiteRT** — libraries that run on your
+  device. OkHttp talks only to your server, to an AI provider you added your
+  own key for or signed in to, and to Hugging Face for the search model's one
+  download; the others send nothing.
+- **Anthropic and OpenAI** — receive nothing unless you add your own key, or
+  sign in with ChatGPT, and send a question to them, as described above.
+  Signing in with ChatGPT is itself a request to OpenAI. Their own privacy
+  policies ([Anthropic](https://www.anthropic.com/legal/privacy),
   [OpenAI](https://openai.com/policies/privacy-policy/)) govern what they
   receive.
+- **Hugging Face** — serves the optional search model's file if you choose to
+  download it, and receives nothing about you, your books or your questions
+  beyond that download request.
 - **Google** — distributes the app and provides the Keystore, the backup
   service, the launcher's shortcuts, the widget system, Android Auto, and ML Kit
   with the on-device model. Governed by Google's own privacy policy.
@@ -225,7 +291,11 @@ can:
   the books you have downloaded;
 - delete individual downloads under **Downloads & storage**;
 - remove a book you added from your files under **On this phone**;
-- remove an AI key you added under **Settings › Advanced**;
+- remove an AI key you added, or sign out of ChatGPT, under **Settings ›
+  Advanced**; signing out of ChatGPT also asks OpenAI to revoke the tokens it
+  issued;
+- remove the optional search model under **Settings › Ask AI about this book**
+  ("Remove" on its row), which deletes its file from your device;
 - uninstall the app, which removes all of its storage — token, cache, downloads,
   preferences, widget snapshot and log;
 - the diagnostics log discards itself after six hours regardless.
@@ -234,17 +304,22 @@ can:
 own privacy policy. The developer holds none of them and cannot delete them;
 turning "Ask AI about this book" off stops any more being sent.
 
-**At an AI provider you added a key for:** what it keeps of the questions you
-sent it is governed by its own policy and your account with it; the developer
-holds none of it. Removing the key stops any more being sent.
+**At an AI provider you added a key for, or signed in to:** what it keeps of the
+questions you sent it is governed by its own policy and your account with it;
+the developer holds none of it. Removing the key, or signing out of ChatGPT,
+stops any more being sent.
+
+**At Hugging Face:** what it keeps of the search model's download request is
+governed by its own policy; the developer holds none of it. Nothing more is
+sent there once the model is on your device.
 
 **On your server:** deleting your account or your data there is a matter for its
 operator and for Storyteller's own controls. The developer of Issa Reader cannot
 reach it.
 
 **Withdrawing consent** is therefore simply turning Ask off, removing an AI key,
-signing out or uninstalling the app; there is no separate consent held by the developer to
-withdraw.
+signing out of ChatGPT, signing out or uninstalling the app; there is no
+separate consent held by the developer to withdraw.
 
 ## Your rights under GDPR, UK GDPR and CCPA
 
@@ -268,10 +343,12 @@ connect to provides; the app itself supplies none.
 
 ## Security
 
-Your sign-in token, and any AI key you add, are encrypted with keys held in the
-Android Keystore rather than kept in ordinary app storage. Requests to an AI
-provider use HTTPS only, and trust only the certificate authorities Android
-ships with. Network requests to your server use HTTPS
+Your sign-in token, and any AI key or ChatGPT sign-in you add, are encrypted
+with keys held in the Android Keystore rather than kept in ordinary app
+storage. Requests to an AI provider, to OpenAI's sign-in and to Hugging Face
+use HTTPS only, and trust only the certificate authorities Android ships with;
+the search model's file is also checked against a fixed SHA-256 before it is
+used. Network requests to your server use HTTPS
 wherever your server offers it; if you deliberately enter an `http://` address
 for a server on your own network, the app honours that choice, and that traffic
 is unencrypted. Data on your device is protected by your screen lock and

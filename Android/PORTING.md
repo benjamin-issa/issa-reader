@@ -131,6 +131,91 @@ What differs from the Swift model, and why:
   on an arm64 emulator. Unloading returns all of it, which is what `unload`
   and `unloadIfIdle` are for.
 
+### The search model in the app
+
+| Swift | Kotlin |
+| --- | --- |
+| `EmbeddingPolicy`, `EmbeddingScheduler` | the same names, in `app.ask` (`EmbeddingScheduler.kt`) |
+| `ProcessInfo.thermalState`, Low Power Mode, `UIDevice`'s battery | `EmbeddingEnvironment`: `AndroidEmbeddingEnvironment` over `PowerManager` and the sticky battery broadcast |
+| the scheduler's `store` and `preparer` | `EmbeddingWork`, the seam the loop's suite scripts; `StoreEmbeddingWork` is `AskIndexStore` |
+| `AskCoordinator`'s `coreMLEmbedder`, `embeddingModelState`, `downloadEmbeddingModel`, `removeEmbeddingModel` | `SearchModel` (`LiteRtSearchModel` over `LiteRtEmbeddingModel`), `searchModelState`, `downloadSearchModel`, `removeSearchModel` |
+| the download's `Task`, and the display and background holds `AppServices` keeps for it | `SearchModelDownloads`: `SearchModelDownloadWork` and its `SearchModelDownloadWorker`, on WorkManager |
+| `NetworkCost`, `SearchModelDownloadText` | `NetworkCost`, `SearchModelCopy` |
+| the row in `AskSettingsSection`, `offersEmbeddingModelRow` | the row in `ui.ask.AskSettingsSection`, `AskCoordinator.offersSearchModelRow` |
+| `ReaderView`'s `ProgressView` beside the sparkle | `ui.ask.IndexingMark` |
+
+The policy is Swift's number for number, and the loop keeps the three rules
+its suite was written for: a loop tidies up only after itself, a stop reaches
+the batch, and a model that cannot embed pauses the loop. What differs, and
+why:
+
+- **Heat has seven steps here.** `PowerManager.currentThermalStatus`: none and
+  light are nominal, moderate is fair, severe is serious, and critical,
+  emergency and shutdown are critical. Battery Saver stands for Low Power
+  Mode. The charge is read before each burst from the sticky
+  `ACTION_BATTERY_CHANGED`, not listened to; what starts a paused loop again
+  is the charger's own broadcast, Battery Saver's, and the thermal listener.
+  A phone plugged in and holding at a charge limit counts as on the mains.
+- **The handle is the loop's own `Job`.** Swift numbers its loops and compares
+  generations; here a loop clears the handle only while the handle is that
+  loop (`driver === self`), which is the same promise. The batch runs inside
+  the loop's coroutine (`withContext`), so stopping the loop cancels it with
+  no handler to forward the cancellation.
+- **Priority is the thread's.** Swift gives a burst a task priority. Here a
+  batch carries a `ThreadPriority` element, which lowers whichever thread the
+  work is resumed on for as long as it has it — the model's own inference
+  thread included — and puts it back after: default for a reader in the Ask
+  sheet, less favourable for the rest, and Android's background priority for
+  the unread chapters on battery. How much that slows the runtime's own
+  worker threads is not measured.
+- **No compile marker.** Swift remembers per OS build that Core ML has
+  compiled the model, and warms it once ahead of the first question. LiteRT-LM
+  keeps its compiled weights in the cache directory and makes them again when
+  the system has cleared it; there is nothing to remember, so the model is
+  loaded ahead only as the Ask sheet opens.
+- **The idle minute asks before it unloads.** The scheduler does not count a
+  question to a reader's provider, which embeds its own text. After a minute
+  without work it calls `unloadIfIdle`, and waits the same again if the model
+  was used meanwhile. Memory pressure with a question in flight does the
+  same for "this instant"; with none, and when the app goes to the background
+  with none, the model is unloaded at once.
+- **The coordinator knows which book is open.** Swift's `ReaderView` calls
+  `indexEmbeddingsInBackground` on each change to what the gate reads. The
+  switch, Gemini Nano's availability and the keys are all the coordinator's
+  own here, so the reader says only which book and chapter it is showing
+  (`readerShowing`, `readerClosed`) and the coordinator asks the gate again
+  whenever one of its halves changes (`syncIndexing`); the loop asks it too,
+  on every pass.
+- **The index is built without Gemini Nano's engine.** A book is indexed for a
+  reader who only has a key, and nothing may call ML Kit while it need not:
+  the scheduler prepares through the coordinator's index-only engine.
+- **The download is WorkManager's.** One unique request, kept and never
+  replaced, running as foreground data-sync work under "Downloading search
+  model…" in the books' own notification channel. It wants any connection
+  when the reader was asked about mobile data and agreed, and an unmetered
+  one when it was begun on Wi-Fi, so it waits for Wi-Fi again and does not
+  move to mobile data unasked. A connection that drops is tried again by itself up to four
+  times, from what was kept, with a wait that doubles from thirty seconds;
+  a worker Android stops runs again when it may; and work an earlier process
+  left is found at launch. The row says "downloading" for as long as the work
+  is queued or running. Swift's two holds (the display, a background
+  assertion) have nothing to hold here.
+- **Data Saver.** iOS refuses the download under Low Data Mode and says so.
+  Here nothing is started while Data Saver holds this app's background data
+  back on a metered network, or with no network at all, and the row says
+  which; on a metered network without it the reader is asked first, as on
+  mobile data on the iPhone.
+- **Cancel frees what arrived.** As Swift's does. The work's own failures keep
+  the partial file; the reader's Cancel waits for the attempt to unwind and
+  then removes it, and a download started meanwhile waits for that.
+- **The mark is drawn over the bar.** Twelve points wide, in the margin of the
+  sparkle's own square, given no width in the row: in E-Ink mode seven
+  48-point squares leave a 360-point bar four points to spare. E-Ink mode
+  draws it still, as an open ring.
+- **No 32-bit library.** LiteRT ships `libLiteRt.so` for 32-bit ARM and the
+  runtime that links it does not; `:app` leaves that one file out of the
+  package.
+
 ## Types
 
 | Swift | Kotlin |
@@ -245,6 +330,9 @@ with a sentence redrawing, is only known on a real one.
 | IssaAsk `FailureTableTests`: `currentTable`, `legacyTable`, `toolCallUnwraps` | They assert FoundationModels' two error families and `ToolCallError`. `:ask-android`'s `FailureTableTest` asserts the ML Kit `GenAiException` table in their place, and unwrapping a cause chain stands in for the tool-call unwrap. |
 | IssaAsk `GemmaTokenizerTests` (all three) | There is no tokeniser to port: Google's LiteRT-LM file carries its own, and `EmbeddingEngine` is handed text. What a tokeniser's truncation did is `EmbeddingTruncationTest`'s, against the engine's refusal of an over-long text. |
 | IssaAsk `CoreMLEmbeddingModelTests`: `halfFloatParity`, `bucketSelection` | Core ML's half-precision buffers and its per-length model functions. The engine here takes a string and returns `float`s. `unalignedFloat32Decode` is `:ask`'s (`EmbeddingMath`); `missingDirectoryRefusesEmbed` and `vectorValidation` are `EmbeddingResidencyTest` and `EmbeddingRequestTest`; `downloadVerificationAndFailureModes` is `EmbeddingModelDownloaderTest`, against `mockwebserver3` in place of a `URLProtocol`; `liveANEInference` is the device suite `LiteRtEmbeddingModelDeviceTest`, which reads a file pushed by `scripts/android-push-ask-model.sh` rather than downloading 164 MB in a test. |
+| IssaSharedTests `EmbeddingPowerTests.macPowerReading`, `aMacOnBatteryIsNotPacedAsPluggedIn` | IOKit's power sources, for a Mac with or without a battery. `EmbeddingPolicyTest` holds `PowerReading.of`, which reads the battery broadcast's fields, to the same ends: on the mains or not, how full, and a phone that does not say. |
+| IssaSharedTests `AskEmbeddingCoordinatorTests.progressIsThrottledToWholePercents` | `WholePercentGate` stands between `URLSession`'s reports and observed state. The model's own download reports whole percents and nothing finer (`EmbeddingModelDownloaderTest`), and the worker writes WorkManager's copy at most once a second (`ProgressThrottle`). |
+| IssaSharedTests `AskEmbeddingCoordinatorTests.downloadActivityIsReportedOnEveryExit` | It holds the display and a background assertion to the download's every ending. The download here is foreground work, which needs neither; `SearchModelDownloadWorkTest` holds "a download is in progress" to every ending instead — finished, failed, to be tried again, stopped by Android, cancelled. |
 | IssaAsk `RethinkExperiments`: variants T, TR, H, P1, S, SR and Z; the probe's capability lines; per-session token usage; the prewarm "same session" mode | They need tool calling, guided generation (`@Generable`), reasoning levels, `LanguageModelSession.usage` or a session to prewarm, none of which the Prompt API offers as used here. The other variants, the probe and the cold/shipped prewarm comparison are ported as an opt-in device suite. |
 | App `ReaderInsetsTests` (all eight) | Every case is the Mac's toolbar reserve (`ReaderInsets.mac`): a window whose toolbar has not attached yet, full screen, a negative measurement. The Android reader has no window toolbar; it draws its own bar over the page, as the iPhone does. `ReaderInsetsTest` checks the rule that takes the place of the iPhone's sampled safe area instead: the edges are read ignoring whether the bars are showing, so hiding them with the chrome cannot move the page. |
 | App `FontImportTests`, `BookFontImportTests`: the picked file as a security-scoped URL | A document grant is read through the content resolver; `FontImport.adopt(fileName, bytes)` is the import after that read, and the suites drive it. A face the app does not ship is made in the test by renaming a bundled file's family in place, since the repository carries no other font. |

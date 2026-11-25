@@ -25,6 +25,11 @@ open class IssaApplication : Application() {
     @Deprecated("Deprecated in Java")
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) graph.trimMemory()
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) graph.trimMemory(level)
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        graph.trimMemory()
     }
 }

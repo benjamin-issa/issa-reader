@@ -16,6 +16,12 @@
 
     The sign-in's redirect to 127.0.0.1 is a request the browser makes of the
     app, not one the app makes, so nothing here is about it.
+
+    The same again for Hugging Face, where Ask's optional search model is
+    downloaded from: huggingface.co answers with a redirect to a file host
+    under hf.co, so both are named with their subdomains. The file is held to
+    a pinned SHA-256 whatever it arrives over; this keeps the request itself
+    encrypted and out of reach of an installed authority.
 -->
 <network-security-config>
     <base-config cleartextTrafficPermitted="true">
@@ -28,6 +34,13 @@
         <domain includeSubdomains="false">api.anthropic.com</domain>
         <domain includeSubdomains="false">api.openai.com</domain>
         <domain includeSubdomains="false">auth.openai.com</domain>
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </domain-config>
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="true">huggingface.co</domain>
+        <domain includeSubdomains="true">hf.co</domain>
         <trust-anchors>
             <certificates src="system" />
         </trust-anchors>

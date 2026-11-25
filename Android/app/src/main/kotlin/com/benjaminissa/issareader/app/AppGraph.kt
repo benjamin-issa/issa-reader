@@ -1,5 +1,6 @@
 package com.benjaminissa.issareader.app
 
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
@@ -8,13 +9,19 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import com.benjaminissa.issareader.app.ask.AIKeys
+import com.benjaminissa.issareader.app.ask.AndroidEmbeddingEnvironment
 import com.benjaminissa.issareader.app.ask.ChatGptSignIn
 import com.benjaminissa.issareader.app.ask.AskCoordinator
 import com.benjaminissa.issareader.app.ask.AskNotificationRouter
 import com.benjaminissa.issareader.app.ask.AskNotifier
 import com.benjaminissa.issareader.app.ask.GeminiNanoPlatform
+import com.benjaminissa.issareader.app.ask.LiteRtSearchModel
+import com.benjaminissa.issareader.app.ask.NetworkCost
+import com.benjaminissa.issareader.app.ask.SearchModel
+import com.benjaminissa.issareader.app.ask.SearchModelDownloadWork
 import com.benjaminissa.issareader.app.download.WorkManagerTransferBackend
 import com.benjaminissa.issareader.ask.AskIndexStore
+import com.benjaminissa.issareader.ask.android.LiteRtEmbeddingModel
 import com.benjaminissa.issareader.app.local.LocalBooksRoute
 import com.benjaminissa.issareader.app.local.LocalBooksWiring
 import com.benjaminissa.issareader.app.local.LocalDevice
@@ -206,6 +213,28 @@ class AppGraph(
     val openAiAuth = OpenAiBrowserAuth(context)
 
     /**
+     * Ask's optional search model, one for the process: two would load the
+     * same 300 MB twice. Its file is in `AskModels/` under `StorageRoot` —
+     * beside `Ask/`, not in it, so signing out of a server does not delete a
+     * download every server shares — and the engine's compiled weights are in
+     * the cache directory, which the system may clear. Building it reads one
+     * file's size and loads nothing.
+     */
+    val searchModel: SearchModel = LiteRtSearchModel(
+        LiteRtEmbeddingModel(
+            modelDirectory = File(StorageRoot.directory("AskModels"), LiteRtEmbeddingModel.MODEL_ID),
+            cacheDirectory = context.cacheDir,
+        ),
+    )
+
+    /**
+     * The search model's download, built now for the reason [downloads] is:
+     * its worker has to find it however the process was started, and one an
+     * earlier process left unfinished runs as soon as the app does.
+     */
+    val searchModelDownloads = SearchModelDownloadWork(context, searchModel, mainScope)
+
+    /**
      * Every question in flight, above the reader: `AppModel.readerDidClose`
      * evicts a reader's model the moment its screen goes away, and an answer
      * has to outlive that.
@@ -226,6 +255,10 @@ class AppGraph(
         isInPlaceUpgrade = { isInPlaceUpgrade(context) },
         keys = aiKeys,
         chatGpt = ChatGptSignIn(browser = openAiAuth),
+        searchModel = searchModel,
+        searchModelDownloads = searchModelDownloads,
+        networkCost = { NetworkCost.current(context) },
+        embeddingEnvironment = AndroidEmbeddingEnvironment(context),
     )
 
     /** What a tapped Ask notification opens: the book, and its answer's sheet. */
@@ -242,6 +275,10 @@ class AppGraph(
         // Before the first page is set, or a book in an imported face opens in
         // the fallback and the setting looks forgotten.
         customFonts.registerAll()
+        // A search model download abandoned a week ago, or by another
+        // version, gives its megabytes back. Off the main thread: it reads
+        // and deletes files.
+        mainScope.launch(Dispatchers.IO) { runCatching { searchModel.discardStaleDownload() } }
         IssaLog.info(
             "app launched",
             mapOf(
@@ -379,9 +416,16 @@ class AppGraph(
         }
     }
 
-    /** Releases decoded covers under memory pressure; the files stay. */
-    fun trimMemory() {
+    /**
+     * Releases decoded covers under memory pressure; the files stay.
+     *
+     * @param level `onTrimMemory`'s. The app's screens merely going out of
+     *   sight is not pressure, so the search model — unloaded then already,
+     *   unless a question is using it — is asked for only by the others.
+     */
+    fun trimMemory(level: Int = ComponentCallbacks2.TRIM_MEMORY_COMPLETE) {
         CoverCache.shared.releaseDecodedCovers()
+        if (level != ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) ask.handleMemoryPressure()
     }
 
     /**
