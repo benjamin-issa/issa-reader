@@ -42,6 +42,9 @@ import kotlinx.coroutines.isActive
  * @param scrubber takes the book's name off what the model is sent, for a
  *   profile that asks for it. Built from the question's book when not handed
  *   one.
+ * @param embedder the on-device embedding model behind [AskProfile.semantic].
+ *   Without one, or without the profile's options, retrieval is the keyword
+ *   search alone.
  */
 class AskEngine(
     private val model: AnswerModel,
@@ -51,6 +54,7 @@ class AskEngine(
     private val usesNucleusSampling: Boolean = AskEngine.usesNucleusSampling,
     private val profile: AskProfile = AskProfile.DEVICE,
     private val scrubber: BookIdentityScrubber? = null,
+    private val embedder: EmbeddingModel? = null,
 ) {
     // Index
 
@@ -152,10 +156,16 @@ class AskEngine(
             allowsFastPath = usesKinshipFastPath,
             recencyPassages = profile.recencyPassages,
         )
+        val semanticRetriever = embedder?.let { SemanticRetriever(store, source.bookUuid, boundary, it) }
         // Fifteen on the window the number was measured against, more on a
         // larger one: the builder packs to the ceiling, and the ceiling grows.
         // A profile can set its own, as a reader's provider does.
-        val retrieval = retriever.retrieve(question, profile.excerptLimit ?: AskRetriever.Limits.excerpts(model.contextSize))
+        val (retrieval, usedSemantic) = retriever.retrieveWithSemantic(
+            question = question,
+            limit = profile.excerptLimit ?: AskRetriever.Limits.excerpts(model.contextSize),
+            semanticRetriever = semanticRetriever,
+            semanticOptions = profile.semantic,
+        )
         val sanitised = QueryTerms.sanitise(question)
 
         when (retrieval) {
@@ -207,8 +217,10 @@ class AskEngine(
                 // Everything read so far, for a profile that sends it. Only the
                 // prompt changes: the question guard and the fast path above
                 // have already decided, and the answer is vetted below the
-                // same way.
-                if (profile.shape == AskProfile.ContextShape.EVERYTHING_READ) {
+                // same way. Not when the excerpts are semantic spans, which
+                // are sent instead of the whole book; with the spans off or
+                // still catching up, this is the profile exactly as it was.
+                if (!usedSemantic && profile.shape == AskProfile.ContextShape.EVERYTHING_READ) {
                     try {
                         generated = generateEverythingRead(sanitised, retrieval.ranked, options, source, boundary, render, emit)
                     } catch (_: AskFailure.TooMuchContext) {
@@ -224,6 +236,9 @@ class AskEngine(
                     bookUuid = source.bookUuid,
                     boundary = boundary,
                     render = render,
+                    // Semantic spans are packed to their own ceiling, where
+                    // the options set one.
+                    passageCeilingOverride = if (usedSemantic) profile.semantic?.passageCeiling else null,
                     emit = emit,
                 )
                 currentCoroutineContext().ensureActive()
@@ -402,6 +417,7 @@ class AskEngine(
         bookUuid: String,
         boundary: ReadingBoundary,
         render: AskPromptBuilder.Render,
+        passageCeilingOverride: Int? = null,
         emit: suspend (AskEvent) -> Unit,
     ): AskAnswer = turnstile.withTurn {
         var lastFailure: AskFailure = AskFailure.TooMuchContext
@@ -414,7 +430,7 @@ class AskEngine(
                 hasTool = tools.isNotEmpty(),
                 tokenCount = { text -> model.tokenCount(text) },
                 instructions = profile.instructions,
-                passageCeiling = profile.passageCeiling,
+                passageCeiling = passageCeilingOverride ?: profile.passageCeiling,
                 responseTokens = profile.responseTokens,
                 render = render,
                 style = profile.promptStyle,
@@ -557,6 +573,8 @@ class AskEngine(
          *   question sent to a reader's own key.
          * @param epubPackage the book, for a profile that scrubs its name from
          *   what is sent — the search's results are scrubbed the same way.
+         * @param embedder the embedding model for a profile with
+         *   [AskProfile.semantic]; null asks with the keyword retrieval alone.
          */
         fun forQuestion(
             model: AnswerModel,
@@ -566,6 +584,7 @@ class AskEngine(
             turnstile: AskTurnstile = AskTurnstile(),
             profile: AskProfile = AskProfile.DEVICE,
             epubPackage: com.benjaminissa.issareader.epub.EpubPackage? = null,
+            embedder: EmbeddingModel? = null,
         ): AskEngine {
             val scrubber = if (profile.scrubsBookIdentity) epubPackage?.let(BookIdentityScrubber::of) else null
             val tools = if (profile.usesSearchTool && model.runsItsOwnToolLoop) {
@@ -581,7 +600,10 @@ class AskEngine(
             } else {
                 emptyList()
             }
-            return AskEngine(model = model, store = store, tools = tools, turnstile = turnstile, profile = profile, scrubber = scrubber)
+            return AskEngine(
+                model = model, store = store, tools = tools, turnstile = turnstile, profile = profile,
+                scrubber = scrubber, embedder = embedder,
+            )
         }
 
         /**

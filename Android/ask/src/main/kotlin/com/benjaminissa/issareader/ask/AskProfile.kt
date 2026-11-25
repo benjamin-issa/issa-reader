@@ -51,7 +51,74 @@ data class AskProfile(
     val promptStyle: AskPromptBuilder.PromptStyle = AskPromptBuilder.PromptStyle.PLAIN,
     /** The rules said again after the question, for a style that wants them. */
     val reminder: String? = null,
+    /** Semantic-span retrieval laid over this profile; null is the keyword retrieval alone. */
+    val semantic: SemanticOptions? = null,
 ) {
+    /**
+     * On-device semantic retrieval, layered onto a profile rather than
+     * replacing it.
+     *
+     * An overlay, so that whenever a book's embeddings are still catching up
+     * (more than [SemanticRetriever.Limits.inlineEmbeddingCap] spans of what
+     * has been read) or the embedder fails, the engine falls straight back to
+     * the profile underneath, every field of it as it was: everything read
+     * and the search for a provider, the fifteen excerpts and twelve recent
+     * passages on the device.
+     */
+    data class SemanticOptions(
+        /** How many spans a question is given. Null takes the profile's own excerpt limit. */
+        val excerptLimit: Int? = null,
+        /** The most tokens of spans a prompt may carry. Null takes the profile's own ceiling. */
+        val passageCeiling: Int? = null,
+        /** How many of the last spans in the reader's chapter are always sent. */
+        val recencySpans: Int = 3,
+        /** How many spans either side of a top hit come with it. */
+        val neighbourRadius: Int = 1,
+        /** Whether the keyword search's ranking is fused with the vectors'. */
+        val useRrf: Boolean = true,
+        /** Score on the first this-many dimensions of each vector. Null scores on all of them. */
+        val embeddingDim: Int? = null,
+    ) {
+        companion object {
+            /**
+             * For a 4K on-device window. No neighbours, so all ten slots go to
+             * distinct scenes rather than five of them to the spans either
+             * side of three. The profile's instructions are untouched.
+             */
+            val DEVICE = SemanticOptions(
+                excerptLimit = 10,
+                passageCeiling = 2_900,
+                recencySpans = 2,
+                neighbourRadius = 0,
+                useRrf = true,
+                embeddingDim = null,
+            )
+
+            /**
+             * For a reader's own provider: up to 45 scenes and the last 8
+             * spans read, some 15,000 to 20,000 tokens, when what has been
+             * read is embedded. The provider's instructions, prompt style,
+             * reminder and search are untouched, and the profile's own shape —
+             * everything read — is what is sent whenever the embeddings are
+             * absent or catching up.
+             */
+            val PROVIDER = SemanticOptions(
+                excerptLimit = 45,
+                passageCeiling = 20_000,
+                recencySpans = 8,
+                neighbourRadius = 1,
+                useRrf = true,
+                embeddingDim = null,
+            )
+        }
+    }
+
+    /**
+     * This profile with semantic retrieval laid over it; every other field
+     * stays as it is, for the fallback.
+     */
+    fun withSemantic(options: SemanticOptions): AskProfile = copy(semantic = options)
+
     /** What of the book goes with a question. */
     enum class ContextShape {
         /**
