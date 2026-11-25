@@ -17,7 +17,14 @@ interface EmbeddingModel {
      */
     val modelId: String
 
-    /** Embeds a batch of strings, returning one L2-normalised vector per input, in order. */
+    /**
+     * Embeds a batch of strings, returning one L2-normalised vector per input,
+     * in order.
+     *
+     * A model that is not installed, cannot be loaded, or is unloaded while
+     * the call is in flight throws an [EmbeddingFault.Systemic]; any other
+     * exception is read as a failure on the texts themselves.
+     */
     suspend fun embed(texts: List<String>, mode: EmbeddingMode): List<FloatArray>
 }
 
@@ -32,11 +39,35 @@ enum class EmbeddingMode(val rawValue: String) {
 }
 
 /**
- * A reply from an embedder that is not an answer to what it was asked: the
- * failures that arrive as a value rather than as an exception, named so they
- * can take the same path a thrown one does.
+ * What an embedder's failure is, where the store has to know: a model that
+ * cannot work at all, or a reply that is not an answer to what was asked.
+ *
+ * Anything else an embedder throws is taken to be about the text it was
+ * given — an inference that failed on those words — and the store's response
+ * to that is to try the text again and, if it fails again while the model is
+ * plainly working, to set it aside. A [Systemic] fault must never be answered
+ * that way: the text is not at fault, and writing it off would lose a good
+ * span to a bad moment.
  */
-sealed class EmbeddingFault(message: String) : Exception(message) {
+sealed class EmbeddingFault(message: String, cause: Throwable? = null) : Exception(message, cause) {
+    /** Whether this is the model failing as a whole, rather than on one text. */
+    val isSystemic: Boolean get() = this is Systemic
+
+    /**
+     * The model cannot embed anything just now, whatever it is given. What an
+     * embedder throws for these, so the store stops at once, keeps what it
+     * has, and blames no span.
+     */
+    sealed class Systemic(message: String, cause: Throwable?) : EmbeddingFault(message, cause)
+
+    /** The model was unloaded, or removed, while the call was in flight. */
+    class Unloaded(cause: Throwable? = null) :
+        Systemic("the embedding model was unloaded while it was working", cause)
+
+    /** The model could not be loaded, or is not installed. */
+    class Unavailable(cause: Throwable? = null) :
+        Systemic("the embedding model is not installed or could not be loaded", cause)
+
     /** The model answered with more or fewer vectors than it was given texts. */
     class WrongVectorCount(val expected: Int, val actual: Int) :
         EmbeddingFault("the embedder returned $actual vectors for $expected texts")

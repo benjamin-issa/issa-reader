@@ -464,16 +464,18 @@ class AskIndexStore(
      * which runs off the lock: an index rebuilt meanwhile has new row ids, and
      * vectors computed for the old ones must never be written over them.
      *
-     * **A span the model fails on does not hold up the rest of the book.** A
-     * span fails when the model throws on it, or answers it with something
-     * that is not a vector ([usable]). A failed span is set aside — a
-     * zero-length `vec` with `dim = 0`, which leaves the pending set and which
-     * no read of the vectors ever returns — once the model is known to be
-     * working: because another span of the same batch got a vector, or,
-     * when none did, because the model can still embed
-     * [SemanticRetriever.Limits.controlText]. When it cannot, the fault is the
-     * model's and no span's: nothing is set aside and the failure is thrown.
-     * The steps are in [embed].
+     * **A span the model fails on does not hold up the rest of the book**, and
+     * a span is not written off for the model's bad moment. A span fails when
+     * the model throws on it, or answers it with something that is not a
+     * vector ([usable]). It is set aside — a zero-length `vec` with `dim = 0`,
+     * which leaves the pending set and which no read of the vectors ever
+     * returns — only when it has failed twice in one call: once with its
+     * batch, and once more on its own after the model has been shown to work,
+     * by another span of the batch getting a vector or, when none did, by the
+     * model embedding [SemanticRetriever.Limits.controlText]. When the model
+     * cannot do that either, or says it cannot work at all
+     * ([EmbeddingFault.Systemic]), the fault is the model's and no span's:
+     * nothing is set aside and the failure is thrown. The steps are in [embed].
      *
      * @return how many spans this batch finished: vectors stored, plus spans
      *   set aside. Zero means nothing in [scope] was pending, or the index
@@ -520,14 +522,22 @@ class AskIndexStore(
                 embedded.vectors.size + embedded.setAside.size
             } }
             currentCoroutineContext().ensureActive()
+            embedded.stoppedBy?.let { throw it }
             return finished
         } finally {
             withContext(NonCancellable) { isolated { embedding.remove(bookUuid)?.complete(Unit) } }
         }
     }
 
-    /** What came of one batch: the vectors to store, and the spans to set aside. */
-    private class EmbeddedBatch(val vectors: List<Pair<Long, FloatArray>>, val setAside: List<Long>) {
+    /**
+     * What came of one batch: the vectors to store, the spans to set aside,
+     * and what stopped it short, to be thrown once the vectors are stored.
+     */
+    private class EmbeddedBatch(
+        val vectors: List<Pair<Long, FloatArray>>,
+        val setAside: List<Long>,
+        val stoppedBy: Exception? = null,
+    ) {
         val isEmpty: Boolean get() = vectors.isEmpty() && setAside.isEmpty()
     }
 
@@ -540,78 +550,113 @@ class AskIndexStore(
      * 2. If the call failed, each span is embedded on its own — except in a
      *    batch of one, whose span has just been tried on its own. A span whose
      *    own call throws, or does not answer with exactly one vector, has
-     *    failed.
+     *    failed once.
      * 3. Whichever way the vectors came, one that is not usable ([usable])
-     *    is a failed span too. It is not tried again: the model answered.
+     *    is a span that has failed once, too.
      * 4. No span failed: the vectors are stored.
-     * 5. Some failed and some did not: the model works, so the vectors are
-     *    stored and the failed spans set aside.
-     * 6. Every span failed: the model is asked for the control text. A usable
-     *    vector back means the spans are at fault, and all are set aside.
-     *    Anything else means the model is, and the first failure is thrown —
-     *    the call's own in step 1, or [EmbeddingFault.InvalidVectors] when the
-     *    call answered and nothing in the answer was a vector — with nothing
-     *    set aside.
+     * 5. Otherwise the model must be shown to work before any span is blamed.
+     *    A usable vector from another span of this batch shows it. With none,
+     *    the model is asked for the control text: a vector back shows it, and
+     *    anything else means the model is at fault — the first failure is
+     *    thrown (the call's own in step 1, or [EmbeddingFault.InvalidVectors]
+     *    when the call answered and nothing in the answer was a vector) and
+     *    nothing is set aside.
+     * 6. Each span that failed is then tried once more, on its own. A vector
+     *    of the batch's dimension — or of the control vector's, when the batch
+     *    produced none — is stored. A second failure sets the span aside.
      *
-     * A cancelled caller is never any of these: the cancellation is thrown,
-     * after the vectors already in hand are returned to be stored, and no
-     * span is set aside on half a verdict. A cancellation the caller did not
-     * ask for — the model's own timeout — is the model throwing.
+     * **A systemic failure is never any of these.** The model saying it cannot
+     * work ([EmbeddingFault.Systemic]) and the caller being cancelled stop the
+     * batch where it is, at any step, the control text included: the usable
+     * vectors already in hand are stored, nothing is set aside — not even a
+     * span that had already failed twice — nothing more is asked of the model,
+     * and the failure is thrown. A model unloaded half-way through a batch and
+     * loaded again by the control text was otherwise a batch of good spans
+     * written off for good.
+     *
+     * A cancellation the caller did not ask for — the model's own timeout —
+     * is the model throwing on what it was given.
      */
     private suspend fun embed(batch: List<PendingSpan>, embedder: EmbeddingModel): EmbeddedBatch {
+        suspend fun alone(span: PendingSpan): FloatArray? =
+            embedder.embed(listOf(span.text), EmbeddingMode.DOCUMENT).singleOrNull()
+
         var fault: Exception? = null
         val whole = try {
             val vectors = embedder.embed(batch.map { it.text }, EmbeddingMode.DOCUMENT)
             if (vectors.size != batch.size) throw EmbeddingFault.WrongVectorCount(batch.size, vectors.size)
             vectors
         } catch (failure: Exception) {
-            currentCoroutineContext().ensureActive()
+            // Nothing is in hand yet, so there is nothing to store first.
+            if (stopsTheBatch(failure)) {
+                currentCoroutineContext().ensureActive()
+                throw failure
+            }
             fault = failure
             null
         }
 
-        var cancelled = false
         val replies: List<FloatArray?> = when {
             whole != null -> whole
             batch.size == 1 -> listOf(null)
             else -> {
-                val alone = ArrayList<FloatArray?>()
+                val single = ArrayList<FloatArray?>()
                 for (span in batch) {
                     val vector = try {
-                        embedder.embed(listOf(span.text), EmbeddingMode.DOCUMENT).singleOrNull()
-                    } catch (_: Exception) {
-                        if (!currentCoroutineContext().isActive) {
-                            cancelled = true
-                            break
-                        }
+                        alone(span)
+                    } catch (failure: Exception) {
+                        if (stopsTheBatch(failure)) return EmbeddedBatch(judged(batch, single).first, emptyList(), failure)
                         null
                     }
-                    alone.add(vector)
+                    single.add(vector)
                 }
-                alone
+                single
             }
         }
 
-        val usable = usable(replies)
-        val vectors = ArrayList<Pair<Long, FloatArray>>()
-        val failed = ArrayList<Long>()
-        for ((index, reply) in replies.withIndex()) {
-            if (reply != null && usable[index]) vectors.add(batch[index].id to reply) else failed.add(batch[index].id)
+        val (usable, failed) = judged(batch, replies)
+        if (failed.isEmpty()) return EmbeddedBatch(usable, emptyList())
+
+        // A batch with a usable vector in it has a dimension, so the control
+        // text is asked for exactly when no span has shown the model to work.
+        val dimension = expectedDimension(replies)
+            ?: (controlVector(embedder) ?: throw fault ?: EmbeddingFault.InvalidVectors()).size
+
+        val vectors = usable.toMutableList()
+        val setAside = ArrayList<Long>()
+        for (span in failed) {
+            val vector = try {
+                alone(span)
+            } catch (failure: Exception) {
+                if (stopsTheBatch(failure)) return EmbeddedBatch(vectors, emptyList(), failure)
+                null
+            }
+            if (vector != null && isValidSpanVector(vector) && vector.size == dimension) {
+                vectors.add(span.id to vector)
+            } else {
+                setAside.add(span.id)
+            }
         }
-        // The caller stores these and then passes its cancellation on.
-        if (cancelled) return EmbeddedBatch(vectors, emptyList())
-        if (failed.isEmpty() || vectors.isNotEmpty()) return EmbeddedBatch(vectors, failed)
-        if (!embedsControlText(embedder)) throw fault ?: EmbeddingFault.InvalidVectors()
-        return EmbeddedBatch(emptyList(), failed)
+        return EmbeddedBatch(vectors, setAside)
     }
 
-    /** Whether the model, asked for something no book contains, still answers with a vector. */
-    private suspend fun embedsControlText(embedder: EmbeddingModel): Boolean = try {
-        val vector = embedder.embed(listOf(SemanticRetriever.Limits.controlText), EmbeddingMode.DOCUMENT).singleOrNull()
-        vector != null && isValidSpanVector(vector)
-    } catch (_: Exception) {
-        currentCoroutineContext().ensureActive()
-        false
+    /** Whether a failure is the model's as a whole, or the caller's cancellation, rather than one text's. */
+    private suspend fun stopsTheBatch(failure: Exception): Boolean =
+        failure is EmbeddingFault.Systemic || !currentCoroutineContext().isActive
+
+    /**
+     * The model's vector for something no book contains, or null when it has
+     * none to give: it threw on it, or answered with what is not a vector.
+     */
+    private suspend fun controlVector(embedder: EmbeddingModel): FloatArray? = try {
+        embedder.embed(listOf(SemanticRetriever.Limits.controlText), EmbeddingMode.DOCUMENT).singleOrNull()
+            ?.takeIf { isValidSpanVector(it) }
+    } catch (failure: Exception) {
+        if (stopsTheBatch(failure)) {
+            currentCoroutineContext().ensureActive()
+            throw failure
+        }
+        null
     }
 
     /**
@@ -1488,6 +1533,24 @@ class AskIndexStore(
         internal fun usable(replies: List<FloatArray?>): List<Boolean> {
             val dimension = expectedDimension(replies)
             return replies.map { it != null && isValidSpanVector(it) && it.size == dimension }
+        }
+
+        /**
+         * One pass's replies, sorted: the usable vectors against their rows,
+         * and the spans that have none. [replies] may be shorter than [batch],
+         * for a pass that was stopped part-way.
+         */
+        internal fun judged(
+            batch: List<PendingSpan>,
+            replies: List<FloatArray?>,
+        ): Pair<List<Pair<Long, FloatArray>>, List<PendingSpan>> {
+            val usable = usable(replies)
+            val vectors = ArrayList<Pair<Long, FloatArray>>()
+            val failed = ArrayList<PendingSpan>()
+            for ((index, reply) in replies.withIndex()) {
+                if (reply != null && usable[index]) vectors.add(batch[index].id to reply) else failed.add(batch[index])
+            }
+            return vectors to failed
         }
 
         /**

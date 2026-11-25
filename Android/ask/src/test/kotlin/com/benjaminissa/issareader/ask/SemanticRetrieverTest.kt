@@ -123,6 +123,33 @@ internal class FailingOnEmbeddingModel(
     }
 }
 
+/**
+ * An embedder whose every document call is answered by the test: [answer] is
+ * handed the texts, after the call is recorded, and returns the vectors or
+ * throws. A question is always answered with its own vector.
+ */
+internal class ProgrammedEmbeddingModel(
+    override val modelId: String = ScriptedEmbeddingModel.MODEL_ID,
+    private val answer: suspend ProgrammedEmbeddingModel.(texts: List<String>) -> List<FloatArray>,
+) : EmbeddingModel {
+    /** Every document call's texts, in order, the one being answered included. */
+    val batches: MutableList<List<String>> = Collections.synchronizedList(ArrayList())
+
+    /** How many times the control text has been asked for. */
+    val controls: Int get() = batches.count { it == listOf(SemanticRetriever.Limits.controlText) }
+
+    /** How many calls so far have had this text in them. */
+    fun seen(text: String): Int = batches.count { text in it }
+
+    fun vectors(texts: List<String>): List<FloatArray> = texts.map(ScriptedEmbeddingModel::vector)
+
+    override suspend fun embed(texts: List<String>, mode: EmbeddingMode): List<FloatArray> {
+        if (mode == EmbeddingMode.QUERY) return vectors(texts)
+        batches.add(texts)
+        return answer(texts)
+    }
+}
+
 /** The four things a model can hand back that are not a vector, and one that is a vector of the wrong size. */
 internal val notVectors: Map<String, FloatArray> = linkedMapOf(
     "zeros" to FloatArray(ScriptedEmbeddingModel.dimensions),
@@ -704,6 +731,11 @@ class SemanticRetrieverTest {
             assertEquals(plain, prompt(throwing))
             assertTrue(throwing.calls.get() > 0)
 
+            // A model that is not installed says so once, and is not asked again.
+            val missing = ProgrammedEmbeddingModel(modelId = "missing-emb-v1") { throw EmbeddingFault.Unavailable() }
+            assertEquals(plain, prompt(missing))
+            assertEquals(1, missing.batches.size)
+
             // An embedder that gives up on its own clock throws a cancellation
             // nobody asked for. That is its failure, not the reader's Cancel.
             val timingOut = object : EmbeddingModel {
@@ -1072,12 +1104,13 @@ class EmbedSpanStoreTest {
                 val finished = store.ensureEmbeddings(source.bookUuid, embedder, batchSize = 8)
                 assertEquals("at $badIndex", before.size, finished)
 
-                // The model saw the span twice: in its batch, and then alone.
-                // Its batch-mates were each tried again alone; no other batch
-                // was. They succeeded, so the model was plainly working and
-                // was not asked for the control text.
+                // The model saw the span three times: in its batch, alone with
+                // the rest of the batch, and alone once more to confirm. Its
+                // batch-mates were each tried again alone, once; no other
+                // batch was. They succeeded, so the model was plainly working
+                // and was not asked for the control text.
                 assertEquals(0, embedder.controls)
-                assertEquals(listOf(8, 1), embedder.batches.filter { badText in it }.map { it.size })
+                assertEquals(listOf(8, 1, 1), embedder.batches.filter { badText in it }.map { it.size })
                 // (A book whose spans do not divide by eight ends on a short
                 // batch, which may itself be one span.)
                 val lastBatchOfOne = if (before.size % 8 == 1) 1 else 0
@@ -1172,11 +1205,15 @@ class EmbedSpanStoreTest {
 
             assertEquals(before.size, store.ensureEmbeddings(source.bookUuid, embedder, batchSize = 8))
 
-            // The batch, each of its spans alone, and then the control text, once.
+            // The batch, each of its spans alone, the control text once, and
+            // then each span alone again, now that the model is known to work.
             assertEquals(1, embedder.controls)
             val asked = embedder.batches.indexOf(listOf(SemanticRetriever.Limits.controlText))
             assertEquals(badTexts, embedder.batches[asked - 9])
             assertEquals(badTexts.map { listOf(it) }, embedder.batches.subList(asked - 8, asked))
+            assertEquals(badTexts.map { listOf(it) }, embedder.batches.subList(asked + 1, asked + 9))
+            // And on to the next batch, with none of them in it.
+            assertTrue(embedder.batches[asked + 9].none { it in badTexts })
 
             val after = storedSpans(store)
             // The eight are set aside — the middle one, the last one, all of them.
@@ -1221,12 +1258,14 @@ class EmbedSpanStoreTest {
             val last = before.last { it.spineIndex == chapterI }
             val embedder = FailingOnEmbeddingModel(setOf(textOf(third, store), textOf(last, store)))
 
-            // One span at a time: the third is tried once, then the control text.
+            // One span at a time: the third is tried, then the control text,
+            // then the third once more.
             repeat(4) { assertEquals(1, store.embedNextBatch(source.bookUuid, embedder, maxSpans = 1)) }
             assertEquals(
                 listOf(
                     listOf(textOf(before[0], store)), listOf(textOf(before[1], store)), listOf(textOf(third, store)),
-                    listOf(SemanticRetriever.Limits.controlText), listOf(textOf(before[3], store)),
+                    listOf(SemanticRetriever.Limits.controlText), listOf(textOf(third, store)),
+                    listOf(textOf(before[3], store)),
                 ),
                 embedder.batches.toList(),
             )
@@ -1263,10 +1302,208 @@ class EmbedSpanStoreTest {
         }
     }
 
+    // A failure that passes
+
+    @Test
+    fun `a span that fails and then embeds on its own retry is stored, not set aside`() = runBlocking {
+        val (store, source, directory) = AskFixture.preparedStore()
+        try {
+            store.embeddingProgress(source.bookUuid, ScriptedEmbeddingModel.MODEL_ID, ensureSpans = true)
+            val before = storedSpans(store)
+            assertTrue(before.size > 20)
+            // The middle of the first batch throws twice — with its batch, and
+            // alone — and the last of it comes back once as a NaN.
+            val flaky = textOf(before[3], store)
+            val garbled = textOf(before[7], store)
+            val embedder = ProgrammedEmbeddingModel { texts ->
+                if (flaky in texts && seen(flaky) <= 2) throw FailingOnEmbeddingModel.Unembeddable()
+                texts.map { if (it == garbled && seen(garbled) <= 2) notVectors.getValue("a NaN") else ScriptedEmbeddingModel.vector(it) }
+            }
+            assertEquals(8, store.embedNextBatch(source.bookUuid, embedder, maxSpans = 8))
+            // The batch; its eight spans alone; then the two that failed, again.
+            assertEquals(listOf(8) + List(10) { 1 }, embedder.batches.map { it.size })
+            assertEquals(listOf(listOf(flaky), listOf(garbled)), embedder.batches.takeLast(2))
+            assertEquals(0, embedder.controls)
+
+            val rows = storedSpans(store)
+            assertTrue(rows.take(8).all { it.dim == ScriptedEmbeddingModel.dimensions })
+            for (index in listOf(3, 7)) {
+                assertArrayEquals(
+                    "span $index",
+                    EmbeddingMath.encodeFloat32(ScriptedEmbeddingModel.vector(textOf(rows[index], store))), rows[index].vector,
+                )
+            }
+            assertNull(rows[8].vector)
+
+            // A batch of one, the third span after these: it fails once, the
+            // control text embeds, and its retry is stored.
+            val lone = textOf(before[10], store)
+            val once = ProgrammedEmbeddingModel { texts ->
+                if (lone in texts && seen(lone) == 1) throw FailingOnEmbeddingModel.Unembeddable()
+                vectors(texts)
+            }
+            repeat(3) { assertEquals(1, store.embedNextBatch(source.bookUuid, once, maxSpans = 1)) }
+            assertEquals(
+                listOf(listOf(lone), listOf(SemanticRetriever.Limits.controlText), listOf(lone)), once.batches.takeLast(3),
+            )
+            val later = storedSpans(store)
+            assertArrayEquals(EmbeddingMath.encodeFloat32(ScriptedEmbeddingModel.vector(lone)), later[10].vector)
+            assertTrue(later.none { it.vector?.size == 0 })
+        } finally {
+            AskFixture.remove(directory)
+        }
+    }
+
+    /**
+     * What the confirming retry is for: a model that stops working for a
+     * moment — every call failing, the batch and each span of it — and is
+     * working again by the time the control text is asked. One failure each
+     * set the whole batch aside, for good, for nothing wrong with any of it.
+     */
+    @Test
+    fun `a batch that fails whole while the model is out of sorts is stored once it recovers`() = runBlocking {
+        val (store, source, directory) = AskFixture.preparedStore()
+        try {
+            val embedder = ProgrammedEmbeddingModel { texts ->
+                if (controls == 0) throw IllegalStateException("not ready")
+                vectors(texts)
+            }
+            assertEquals(8, store.embedNextBatch(source.bookUuid, embedder, maxSpans = 8))
+            // The batch, eight spans, the control text, eight spans again.
+            assertEquals(listOf(8) + List(8) { 1 } + listOf(1) + List(8) { 1 }, embedder.batches.map { it.size })
+            assertEquals(embedder.batches.subList(1, 9), embedder.batches.subList(10, 18))
+
+            val rows = storedSpans(store)
+            assertTrue(rows.take(8).all { it.dim == ScriptedEmbeddingModel.dimensions })
+            for (index in listOf(4, 7)) {
+                assertArrayEquals(
+                    EmbeddingMath.encodeFloat32(ScriptedEmbeddingModel.vector(textOf(rows[index], store))), rows[index].vector,
+                )
+            }
+            assertTrue(rows.none { it.vector?.size == 0 })
+        } finally {
+            AskFixture.remove(directory)
+        }
+    }
+
+    // A model that cannot work
+
+    @Test
+    fun `a model unloaded part-way keeps what it had embedded, and no span is blamed or asked for again`() = runBlocking {
+        val (store, source, directory) = AskFixture.preparedStore()
+        try {
+            store.embeddingProgress(source.bookUuid, ScriptedEmbeddingModel.MODEL_ID, ensureSpans = true)
+            val before = storedSpans(store)
+            val texts = before.take(8).map { textOf(it, store) }
+
+            // The batch fails for a reason of its own; span by span the first
+            // three embed, and the model is gone by the fourth.
+            val unloaded = ProgrammedEmbeddingModel { asked ->
+                if (asked.size > 1) throw FailingOnEmbeddingModel.Unembeddable()
+                if (asked.single() == texts[3]) throw EmbeddingFault.Unloaded()
+                vectors(asked)
+            }
+            val thrown = runCatching { store.embedNextBatch(source.bookUuid, unloaded, maxSpans = 8) }.exceptionOrNull()
+            assertTrue("$thrown", thrown is EmbeddingFault.Unloaded)
+            // Nothing after the call that said so: not the other four spans,
+            // not the control text, not a retry.
+            assertEquals(listOf(texts) + texts.take(4).map { listOf(it) }, unloaded.batches.toList())
+            var rows = storedSpans(store)
+            assertEquals(listOf(16, 16, 16), rows.take(3).map { it.dim })
+            assertArrayEquals(EmbeddingMath.encodeFloat32(ScriptedEmbeddingModel.vector(texts[2])), rows[2].vector)
+            // Pending, every one of the rest — the one it stopped on, the last
+            // of the batch — and not one set aside.
+            assertNull(rows[3].vector)
+            assertNull(rows[7].vector)
+            assertTrue(rows.drop(3).all { it.vector == null && it.dim == 0 })
+            assertEquals(3, store.embeddingProgress(source.bookUuid, unloaded.modelId).embedded)
+
+            // Gone before the batch is answered at all: thrown from the one call.
+            val gone = ProgrammedEmbeddingModel { throw EmbeddingFault.Unavailable(IllegalStateException("no model file")) }
+            val unavailable = runCatching { store.ensureEmbeddings(source.bookUuid, gone) }.exceptionOrNull()
+            assertTrue("$unavailable", unavailable is EmbeddingFault.Unavailable)
+            assertTrue(unavailable!!.cause is IllegalStateException)
+            assertEquals(1, gone.batches.size)
+            assertTrue(storedSpans(store).drop(3).all { it.vector == null })
+
+            // Gone during the confirming retries. Spans 3 to 10 are the batch
+            // now; two of them come back as no vector. The first fails its
+            // retry too, and the model is gone by the second: the six good
+            // vectors are stored, and neither span is set aside — not even
+            // the one that had failed twice.
+            val batch = before.subList(3, 11).map { textOf(it, store) }
+            val retried = ProgrammedEmbeddingModel { asked ->
+                if (asked.size == 1 && asked.single() == batch[6]) throw EmbeddingFault.Unloaded()
+                asked.map { if (it == batch[2] || it == batch[6]) notVectors.getValue("zeros") else ScriptedEmbeddingModel.vector(it) }
+            }
+            val during = runCatching { store.embedNextBatch(source.bookUuid, retried, maxSpans = 8) }.exceptionOrNull()
+            assertTrue("$during", during is EmbeddingFault.Unloaded)
+            assertEquals(listOf(batch, listOf(batch[2]), listOf(batch[6])), retried.batches.toList())
+            rows = storedSpans(store)
+            assertNull(rows[5].vector)
+            assertNull(rows[9].vector)
+            assertEquals(
+                listOf(16, 16, 0, 16, 16, 16, 0, 16), rows.subList(3, 11).map { it.dim },
+            )
+            assertArrayEquals(EmbeddingMath.encodeFloat32(ScriptedEmbeddingModel.vector(batch[7])), rows[10].vector)
+            assertTrue(rows.none { it.vector?.size == 0 })
+
+            // Gone when the control text is asked: that, and not the span's
+            // own failure, is what is thrown, and the span stays pending.
+            val atControl = ProgrammedEmbeddingModel { asked ->
+                if (asked.single() == SemanticRetriever.Limits.controlText) throw EmbeddingFault.Unloaded()
+                throw FailingOnEmbeddingModel.Unembeddable()
+            }
+            val control = runCatching { store.embedNextBatch(source.bookUuid, atControl, maxSpans = 1) }.exceptionOrNull()
+            assertTrue("$control", control is EmbeddingFault.Unloaded)
+            assertEquals(listOf(listOf(batch[2]), listOf(SemanticRetriever.Limits.controlText)), atControl.batches.toList())
+            assertNull(storedSpans(store)[5].vector)
+
+            assertTrue(EmbeddingFault.Unloaded().isSystemic)
+            assertTrue(EmbeddingFault.Unavailable().isSystemic)
+            assertFalse(EmbeddingFault.WrongVectorCount(2, 1).isSystemic)
+            assertFalse(EmbeddingFault.InvalidVectors().isSystemic)
+        } finally {
+            AskFixture.remove(directory)
+        }
+    }
+
+    @Test
+    fun `a pass cancelled during the confirming retries keeps its vectors and sets nothing aside`() = runBlocking {
+        val (store, source, directory) = AskFixture.preparedStore()
+        try {
+            store.embeddingProgress(source.bookUuid, ScriptedEmbeddingModel.MODEL_ID, ensureSpans = true)
+            val before = storedSpans(store)
+            val texts = before.take(8).map { textOf(it, store) }
+            // Two spans come back as no vector. The first fails its retry; the
+            // caller is cancelled while the second is retried.
+            val embedder = ProgrammedEmbeddingModel { asked ->
+                if (asked.size == 1 && asked.single() == texts[7]) {
+                    currentCoroutineContext().cancel()
+                    currentCoroutineContext().ensureActive()
+                }
+                asked.map { if (it == texts[4] || it == texts[7]) notVectors.getValue("an infinity") else ScriptedEmbeddingModel.vector(it) }
+            }
+            val pass = async { store.embedNextBatch(source.bookUuid, embedder, maxSpans = 8) }
+            val stopped = runCatching { pass.await() }.exceptionOrNull()
+            assertTrue("$stopped", stopped is CancellationException)
+            assertEquals(listOf(texts, listOf(texts[4]), listOf(texts[7])), embedder.batches.toList())
+
+            val rows = storedSpans(store)
+            assertEquals(listOf(16, 16, 16, 16, 0, 16, 16, 0), rows.take(8).map { it.dim })
+            assertNull(rows[4].vector)
+            assertNull(rows[7].vector)
+            assertArrayEquals(EmbeddingMath.encodeFloat32(ScriptedEmbeddingModel.vector(texts[6])), rows[6].vector)
+            assertEquals(6, store.embeddingProgress(source.bookUuid, embedder.modelId).embedded)
+        } finally {
+            AskFixture.remove(directory)
+        }
+    }
+
     // A reply that is not vectors
 
     @Test
-    fun `a vector that is not one is a failed span, set aside without a second try`() = runBlocking {
+    fun `a vector that is not one is a failed span, set aside when its own retry is no better`() = runBlocking {
         val (store, source, directory) = AskFixture.preparedStore()
         try {
             store.embeddingProgress(source.bookUuid, ScriptedEmbeddingModel.MODEL_ID, ensureSpans = true)
@@ -1279,12 +1516,18 @@ class EmbedSpanStoreTest {
             val embedder = FailingOnEmbeddingModel(corrupt = corrupt)
 
             assertEquals(8, store.embedNextBatch(source.bookUuid, embedder, maxSpans = 8))
-            // The model answered, so nothing is asked again: one call, no control.
-            assertEquals(1, embedder.batches.size)
+            // The rest of the batch showed the model working, so there is no
+            // control text: the batch, and the two spans once more each.
+            assertEquals(
+                listOf(8, 1, 1) to listOf(textOf(before[3], store), textOf(before[7], store)),
+                embedder.batches.map { it.size } to embedder.batches.drop(1).map { it.single() },
+            )
             assertEquals(before.size - 8, store.ensureEmbeddings(source.bookUuid, embedder, batchSize = 8))
             assertEquals(0, embedder.controls)
-            // No span was asked for on its own (unless the book ends on a batch of one).
-            if (before.size % 8 != 1) assertTrue(embedder.batches.none { it.size == 1 })
+            // No other span was asked for on its own (unless the book ends on a batch of one).
+            val lastBatchOfOne = if (before.size % 8 == 1) 1 else 0
+            assertEquals(places.size + lastBatchOfOne, embedder.batches.count { it.size == 1 })
+            for (text in corrupt.keys) assertEquals(2, embedder.batches.count { text in it })
 
             val after = storedSpans(store)
             for ((index, span) in after.withIndex()) {
@@ -1344,7 +1587,9 @@ class EmbedSpanStoreTest {
                 corrupt = (0 until 3).associate { textOf(before[it], store) to bad[it] },
             )
             assertEquals(3, store.embedNextBatch(source.bookUuid, embedder, maxSpans = 3))
-            assertEquals(listOf(3, 1), embedder.batches.map { it.size })
+            // The batch, the control text, and each of the three once more.
+            assertEquals(listOf(3, 1, 1, 1, 1), embedder.batches.map { it.size })
+            assertEquals(listOf(SemanticRetriever.Limits.controlText), embedder.batches[1])
             assertEquals(1, embedder.controls)
             assertEquals(1, store.embedNextBatch(source.bookUuid, embedder, maxSpans = 1))
             val after = storedSpans(store)
