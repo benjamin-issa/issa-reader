@@ -2,7 +2,7 @@ package com.benjaminissa.issareader.app.platform
 
 import com.benjaminissa.issareader.ask.OpenAiOAuth
 import com.benjaminissa.issareader.ask.OpenAiOAuthSession
-import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
@@ -19,11 +19,12 @@ import okhttp3.Request
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.Timeout
 import java.io.IOException
 import java.net.InetAddress
 import java.net.InetSocketAddress
@@ -46,6 +47,9 @@ class OpenAiBrowserAuthTest {
 
     /** The browser: follows no redirect on its own, so each hop can be looked at. */
     private val browser = OkHttpClient.Builder().followRedirects(false).retryOnConnectionFailure(false).build()
+
+    /** Nothing here waits for long: a test still running after this has hung, and fails instead. */
+    @get:Rule val timeout: Timeout = Timeout.seconds(120)
 
     @After
     fun tearDown() {
@@ -158,10 +162,15 @@ class OpenAiBrowserAuthTest {
         OpenAiSignInWire(
             authorizeEndpoint = server.url("/api/accounts/authorize"),
             exchange = { callback, request -> OpenAiOAuth.exchangeCode(callback, request, client, server.url("/api/accounts/oauth/token")) },
-            revoke = { session -> OpenAiOAuth.revoke(session, client, server.url("/api/accounts/oauth/revoke")) },
         ),
         waitMillis,
     )
+
+    /** How often a sign-in said OpenAI had answered it. */
+    private val answered = AtomicInteger()
+
+    private suspend fun OpenAiBrowserAuth.signIn(hostId: String, existingClientId: String?): OpenAiOAuthSession =
+        signIn(hostId, existingClientId) { answered.incrementAndGet() }
 
     private fun form(request: RecordedRequest): Map<String, String> =
         "http://form/?${request.body!!.utf8()}".toHttpUrl().let { url -> url.queryParameterNames.associateWith { url.queryParameter(it)!! } }
@@ -225,6 +234,8 @@ class OpenAiBrowserAuthTest {
         assertEquals("oaiapp_issued", session.clientId)
         assertEquals("urn:uuid:host-1", session.hostId)
 
+        assertEquals("OpenAI's answer was said to have come, once", 1, answered.get())
+
         // And nothing is left running.
         assertEquals(1, hold.acquired.get())
         assertEquals(1, hold.released.get())
@@ -272,6 +283,7 @@ class OpenAiBrowserAuthTest {
 
         assertEquals("access_denied", failure.code)
         assertEquals("ChatGPT sign-in wasn't approved.", failure.userMessage)
+        assertEquals("a refusal is an answer", 1, answered.get())
         assertTrue(page.finished.await(10, TimeUnit.SECONDS))
         assertEquals("issareader://openai-auth/done", page.landed!!.location)
         assertTrue(page.landed!!.body.endsWith("<p>You can go back to Issa Reader now.</p>"))
@@ -312,6 +324,7 @@ class OpenAiBrowserAuthTest {
         val failure = thrown<OpenAiOAuth.Failure> { auth(page, Hold(refused = true)).signIn("urn:uuid:host-1", null) }
 
         assertEquals(OpenAiOAuth.Failure.CouldNotStartListener, failure)
+        assertEquals(0, answered.get())
         assertNull("the browser was never opened", page.opened)
         assertTrue(requests.isEmpty())
     }
@@ -340,6 +353,7 @@ class OpenAiBrowserAuthTest {
         val failure = thrown<OpenAiOAuth.Failure> { withTimeout(20_000) { auth(page, hold, waitMillis = 300).signIn("urn:uuid:host-1", null) } }
 
         assertEquals(OpenAiOAuth.Failure.Cancelled, failure)
+        assertEquals("nothing ever came back", 0, answered.get())
         assertEquals(0, page.returns.get())
         assertEquals(1, hold.released.get())
         assertTrue(refusesConnections(page.port))
@@ -354,39 +368,42 @@ class OpenAiBrowserAuthTest {
         withTimeout(10_000) { while (page.opened == null || hold.acquired.get() == 0) kotlinx.coroutines.delay(10) }
         assertFalse("listening while it waits", refusesConnections(page.port))
 
-        signingIn.cancelAndJoin()
+        withTimeout(20_000) { signingIn.cancelAndJoin() }
 
         assertTrue(signingIn.isCancelled)
+        assertEquals("nothing ever came back", 0, answered.get())
         assertEquals(1, hold.released.get())
         assertTrue(refusesConnections(page.port))
         assertTrue(requestsTo("/api/accounts/oauth/token").isEmpty())
     }
 
+    /**
+     * Once the code is sent OpenAI may have issued tokens. A Cancel arriving
+     * then does not abandon the answer, and does not revoke here either: the
+     * session goes back to the caller, which knows whether another sign-in is
+     * being kept and so whether this one may be revoked.
+     */
     @Test
-    fun `cancelling while the code is being traded revokes the session it was traded for`() = runBlocking {
+    fun `cancelling while the code is being traded still hands back the session, unrevoked, for the caller to decide`() = runBlocking {
         val arrived = CountDownLatch(1)
         val gate = CountDownLatch(1)
         openAi(tokenArrived = arrived, tokenGate = gate)
         val page = Page()
         val hold = Hold()
-        val signingIn = async(Dispatchers.IO) { auth(page, hold).signIn("urn:uuid:host-1", null) }
+        val handedBack = CompletableDeferred<OpenAiOAuthSession>()
+        val signingIn = async(Dispatchers.IO) { handedBack.complete(auth(page, hold).signIn("urn:uuid:host-1", null)) }
         assertTrue("the code was sent", arrived.await(10, TimeUnit.SECONDS))
 
         // The reader's Cancel, with OpenAI's answer still on its way.
         signingIn.cancel()
         gate.countDown()
-        signingIn.join()
+        withTimeout(20_000) { signingIn.join() }
 
-        try {
-            signingIn.await()
-            fail("a cancelled sign-in answered")
-        } catch (_: CancellationException) {
-            // As it should.
-        }
-        val revoked = requestsTo("/api/accounts/oauth/revoke").single()
-        assertEquals("the tokens just issued, which nothing holds", "rt_1", form(revoked)["token"])
-        assertEquals("oaiapp_issued", form(revoked)["client_id"])
+        assertTrue(signingIn.isCancelled)
+        assertEquals("the tokens just issued are not lost", "rt_1", withTimeout(5_000) { handedBack.await() }.refreshToken)
+        assertEquals(1, answered.get())
+        assertTrue("and nothing was revoked on the way", requestsTo("/api/accounts/oauth/revoke").isEmpty())
         assertEquals(1, hold.released.get())
-        assertNotNull(page.opened)
+        assertTrue(refusesConnections(page.port))
     }
 }

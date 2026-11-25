@@ -45,10 +45,14 @@ import java.util.UUID
  *   which of the two a registration is and nothing of the session: the email
  *   address is read from the sealed session when Settings shows it, because
  *   the preferences travel in a backup.
- * - **A session that is displaced is revoked.** Whatever puts a sign-in out
- *   of this store — a key saved over it, another sign-in, the reader signing
- *   out — tells OpenAI it is over ([revoker]), here, where it happens, so no
- *   way of displacing one can forget to.
+ * - **A session is revoked only when none is kept.** It is not known whether
+ *   OpenAI's revocation ends the one token it is sent or everything the
+ *   reader granted this client, so a session is never revoked while another
+ *   sign-in for the provider is being kept: that could sign the reader out of
+ *   the one they still have. Signing out revokes, and so does a key saved
+ *   over a sign-in — here, where it happens ([revoker]). A sign-in saved over
+ *   another does not, and a session that was never kept is revoked only when
+ *   no sign-in is ([discardSession]).
  *
  * Main-thread only, and observable through Compose snapshot state.
  */
@@ -199,6 +203,33 @@ class AIKeys(
     /** Forgets the client id, when OpenAI no longer knows it: the next sign-in registers afresh. */
     fun forgetOpenAiClientId() {
         defaults.putString(OPENAI_CLIENT_ID_KEY, null)
+        defaults.remove(OPENAI_CLIENT_UNANSWERED_KEY)
+    }
+
+    /**
+     * A sign-in that sent the saved client id ended with nothing coming back
+     * from OpenAI: the reader cancelled, or the wait ran out.
+     *
+     * A client id OpenAI no longer knows is refused on OpenAI's own page,
+     * which redirects nowhere, so the app is never told: all it sees is a
+     * tab the reader closed. One such sign-in is a reader who changed their
+     * mind. The second in a row forgets the id ([UNANSWERED_LIMIT]), so the
+     * next attempt registers afresh instead of meeting the same page for ever.
+     */
+    fun signInWentUnanswered() {
+        if (openAiClientId() == null) return
+        val unanswered = defaults.getInt(OPENAI_CLIENT_UNANSWERED_KEY) + 1
+        if (unanswered >= UNANSWERED_LIMIT) {
+            IssaLog.info("ask sign-in client id forgotten after unanswered sign-ins")
+            forgetOpenAiClientId()
+        } else {
+            defaults.putInt(OPENAI_CLIENT_UNANSWERED_KEY, unanswered)
+        }
+    }
+
+    /** OpenAI answered a sign-in — with a code or with a refusal — so it knows the client id: the count starts again. */
+    fun signInWasAnswered() {
+        defaults.remove(OPENAI_CLIENT_UNANSWERED_KEY)
     }
 
     /**
@@ -230,24 +261,25 @@ class AIKeys(
      * they chose. False when it could not be stored, and nothing is
      * registered then — whatever was registered before stays as it was.
      *
-     * A key for the same provider goes, and so does an earlier sign-in, which
-     * is revoked.
+     * A key for the same provider goes, and so does an earlier sign-in —
+     * which is **not** revoked. Revoking it might end the session being saved
+     * in its place, if OpenAI revokes by what the reader granted and not by
+     * token; until that is known, an old session replaced by a new one is
+     * left to expire.
      */
     fun registerSignIn(kind: ProviderKind, session: OpenAiOAuthSession, model: ProviderModel): Boolean {
         if (kind != ProviderKind.OPENAI) {
             IssaLog.error("ask sign-in could not be saved", mapOf("provider" to kind.rawValue))
             return false
         }
-        val displaced = readSession(kind)
         if (!keyStore.write(session.toJson(), sessionAccount(kind))) {
             IssaLog.error("ask sign-in could not be saved", mapOf("provider" to kind.rawValue))
             return false
         }
         keyStore.delete(kind.rawValue)
-        // Not the session just saved, should the same one be saved twice.
-        displaced?.takeIf { it != session }?.let(revoker)
         if (session.clientId.isNotEmpty() && session.clientId != OpenAiOAuth.DYNAMIC_CLIENT_ID) {
             defaults.putString(OPENAI_CLIENT_ID_KEY, session.clientId)
+            defaults.remove(OPENAI_CLIENT_UNANSWERED_KEY)
         }
         replace(Registration(kind, model, addedFirst(kind), AuthMethod.CHATGPT_SIGN_IN))
         IssaLog.info("ask sign-in registered", mapOf("provider" to kind.rawValue, "model" to model.id))
@@ -255,19 +287,35 @@ class AIKeys(
     }
 
     /**
-     * Tells OpenAI a session this store never held is over: one the reader
-     * signed in for and did not agree to keep, or one renewed after it was
-     * displaced from here. The same way out a displaced session takes.
+     * Lets go of a session this store does not hold: one the reader signed in
+     * for and did not agree to keep, or one renewed after it was displaced
+     * from here.
+     *
+     * Revoked only when no sign-in for [kind] is being kept — readable just
+     * now or not. While one is, the session is only dropped: revoking it
+     * might end the one kept, and a reader who backed out of reconnecting
+     * must not find themselves signed out. Whether one was revoked.
      */
-    fun revokeSession(session: OpenAiOAuthSession) = revoker(session)
+    fun discardSession(kind: ProviderKind, session: OpenAiOAuthSession): Boolean {
+        if (keepsSignIn(kind)) return false
+        revoker(session)
+        return true
+    }
+
+    /** Whether a ChatGPT sign-in is registered for [kind], whether or not its sealed session reads back just now. */
+    private fun keepsSignIn(kind: ProviderKind): Boolean = stored.any { it.kind == kind && it.isChatGptSignIn }
 
     /**
      * Saves a sign-in's renewed tokens. False when they could not be stored,
      * or when [kind] is no longer signed in — the reader signed out while the
      * renewal was in flight, and nothing is written back.
+     *
+     * Whether the session sealed before reads back is not asked: a Keystore
+     * fault that keeps the old one from being read is no reason to throw the
+     * new one away, and the write is tried all the same.
      */
     fun updateSignIn(kind: ProviderKind, session: OpenAiOAuthSession): Boolean {
-        if (stored.none { it.kind == kind && it.isChatGptSignIn }) return false
+        if (!keepsSignIn(kind)) return false
         return keyStore.write(session.toJson(), sessionAccount(kind))
     }
 
@@ -328,6 +376,12 @@ class AIKeys(
 
         /** Where the client id OpenAI issued is kept, beside the registrations. */
         const val OPENAI_CLIENT_ID_KEY = "issa.ask.openaiClientID"
+
+        /** Where the count of sign-ins in a row that sent the client id and heard nothing back is kept, beside it. */
+        const val OPENAI_CLIENT_UNANSWERED_KEY = "issa.ask.openaiClientIDUnanswered"
+
+        /** How many unanswered sign-ins in a row it takes to give a client id up. */
+        const val UNANSWERED_LIMIT = 2
 
         /** The name a provider's sign-in is sealed under, apart from its key's. */
         fun sessionAccount(kind: ProviderKind): String = "${kind.rawValue}.oauth"

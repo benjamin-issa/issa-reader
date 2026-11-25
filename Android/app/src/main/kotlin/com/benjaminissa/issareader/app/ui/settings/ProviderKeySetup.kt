@@ -190,7 +190,7 @@ private fun AddProviderKey(kind: ProviderKind, coordinator: AskCoordinator, onBa
     var signInNotice by remember(kind) { mutableStateOf(if (coordinator.keys.needsSignInAgain(kind)) signInUnreadable() else null) }
     if (kind == ProviderKind.OPENAI) {
         // Leaving the screen is backing out: a browser still open stops being
-        // waited for, and a session issued but never agreed to is revoked. A
+        // waited for, and a session issued but never agreed to is let go of. A
         // screen torn down with its activity has not been left — the phone
         // was turned while the browser was in front — and its sign-in goes on.
         val activity = LocalActivity.current
@@ -253,7 +253,7 @@ private fun AddProviderKey(kind: ProviderKind, coordinator: AskCoordinator, onBa
                     ButtonRow(
                         "Agree and connect ChatGPT",
                         onClick = {
-                            // Stored only now. One that could not be is revoked
+                            // Stored only now. One that could not be is let go of
                             // by the coordinator, and the reader starts again.
                             if (coordinator.finishChatGptSignIn(consenting)) {
                                 key = ""

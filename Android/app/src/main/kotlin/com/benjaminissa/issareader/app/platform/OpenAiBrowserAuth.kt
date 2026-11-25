@@ -14,9 +14,6 @@ import com.benjaminissa.issareader.ask.OpenAiOAuthSession
 import com.benjaminissa.issareader.core.diagnostics.IssaLog
 import com.benjaminissa.issareader.core.model.removingPercentEncoding
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -67,7 +64,7 @@ class OpenAiBrowserAuth internal constructor(
     /** The activity the sign-in page opens over, so the page shares its task and closing it lands on the app. */
     fun attach(activity: Activity) = page.attach(activity)
 
-    override suspend fun signIn(hostId: String, existingClientId: String?): OpenAiOAuthSession {
+    override suspend fun signIn(hostId: String, existingClientId: String?, onAnswered: () -> Unit): OpenAiOAuthSession {
         val listener = try {
             OpenAiLoopbackListener.bind()
         } catch (error: Exception) {
@@ -97,9 +94,15 @@ class OpenAiBrowserAuth internal constructor(
                 page.open(request.url)?.let { reason -> throw OpenAiOAuth.Failure.CouldNotOpenBrowser(reason) }
                 val target = withTimeoutOrNull(waitMillis) { listener.awaitCallback(request.state) }
                     ?: throw OpenAiOAuth.Failure.Cancelled
+                onAnswered()
                 page.returnToApp()
                 val callback = OpenAiOAuth.parseCallback(target, request.state, existingClientId)
-                return exchange(callback, request)
+                // Once the code is sent OpenAI may have issued tokens, so a
+                // Cancel arriving now does not stop the answer being read. The
+                // session is handed back even then, for the caller to keep or
+                // let go of: it knows whether another sign-in is being kept,
+                // which decides whether this one may be revoked.
+                return withContext(NonCancellable) { wire.exchange(callback, request) }
             } finally {
                 held.close()
             }
@@ -109,20 +112,6 @@ class OpenAiBrowserAuth internal constructor(
         } finally {
             listener.close()
         }
-    }
-
-    /**
-     * Trades the code for the session. Once the code is sent OpenAI may have
-     * issued tokens, so a Cancel arriving now does not stop the answer being
-     * read: the session is revoked, not left issued with nothing holding it.
-     */
-    private suspend fun exchange(callback: OpenAiOAuth.CallbackResult, request: OpenAiOAuth.AuthorizationRequest): OpenAiOAuthSession {
-        val session = withContext(NonCancellable) { wire.exchange(callback, request) }
-        if (!currentCoroutineContext().isActive) {
-            withContext(NonCancellable) { wire.revoke(session) }
-            currentCoroutineContext().ensureActive()
-        }
-        return session
     }
 
     companion object {
@@ -135,13 +124,11 @@ class OpenAiBrowserAuth internal constructor(
  * OpenAI's side of the sign-in, a test's to replace with a local server.
  *
  * @param exchange trades the callback's code for a session.
- * @param revoke tells OpenAI a session nothing will hold is over.
  */
 internal class OpenAiSignInWire(
     val authorizeEndpoint: HttpUrl = OpenAiOAuth.authorizeEndpoint,
     val exchange: suspend (OpenAiOAuth.CallbackResult, OpenAiOAuth.AuthorizationRequest) -> OpenAiOAuthSession =
         { callback, request -> OpenAiOAuth.exchangeCode(callback, request) },
-    val revoke: suspend (OpenAiOAuthSession) -> Unit = { session -> OpenAiOAuth.revoke(session) },
 )
 
 /** Where OpenAI's sign-in page is shown, and the way back from it. */

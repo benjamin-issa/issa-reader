@@ -238,10 +238,16 @@ class AIKeysSignInTest {
         assertEquals("Your ChatGPT sign-in couldn't be saved on this phone. Try again.", signInNotSaved("phone"))
     }
 
-    // Revoking what is displaced
+    // Revoking, and when not to
 
+    /**
+     * Whether OpenAI's revocation ends one token or everything granted to the
+     * client is not known, so nothing is revoked while a sign-in is being
+     * kept: a key over a sign-in and a sign-out revoke; a sign-in over a
+     * sign-in does not.
+     */
     @Test
-    fun `a session the store displaces is revoked — by a key, by another sign-in, by signing out — and nothing else is`() {
+    fun `a session is revoked when a key replaces it or the reader signs out, and never when another sign-in replaces it`() {
         val revoked = ArrayList<OpenAiOAuthSession>()
         val tokens = TestTokens()
         var clock = 1_000L
@@ -259,30 +265,62 @@ class AIKeysSignInTest {
         assertTrue(keys.updateSignIn(ProviderKind.OPENAI, session(access = "at_2", refresh = "rt_2")))
         assertTrue(revoked.isEmpty())
 
-        // Another sign-in: the one that was there is revoked, as it last stood, and not the new one.
+        // Another sign-in: the one that was there is dropped, not revoked —
+        // revoking it might end the one now kept.
         assertTrue(keys.registerSignIn(ProviderKind.OPENAI, session(access = "at_b", refresh = "rt_b"), gpt))
-        assertEquals(listOf("rt_2"), revoked.map { it.refreshToken })
-        // The same session saved again displaces nothing.
-        assertTrue(keys.registerSignIn(ProviderKind.OPENAI, session(access = "at_b", refresh = "rt_b"), gpt))
-        assertEquals(1, revoked.size)
+        assertTrue("the old session was revoked while a sign-in is kept", revoked.isEmpty())
+        assertEquals("at_b", keys.signInSession(ProviderKind.OPENAI)?.accessToken)
 
-        // A key over the sign-in.
+        // A key over the sign-in: no sign-in remains, so the one displaced is revoked.
         assertTrue(keys.register(ProviderKind.OPENAI, "sk-test-1", gpt))
-        assertEquals(listOf("rt_2", "rt_b"), revoked.map { it.refreshToken })
+        assertEquals(listOf("rt_b"), revoked.map { it.refreshToken })
 
         // Removing a key revokes nothing; signing out revokes the session, once.
         keys.remove(ProviderKind.OPENAI)
-        assertEquals(2, revoked.size)
+        assertEquals(1, revoked.size)
         assertTrue(keys.registerSignIn(ProviderKind.OPENAI, session(access = "at_c", refresh = "rt_c"), gpt))
         keys.remove(ProviderKind.OPENAI)
-        assertEquals(listOf("rt_2", "rt_b", "rt_c"), revoked.map { it.refreshToken })
+        assertEquals(listOf("rt_b", "rt_c"), revoked.map { it.refreshToken })
         keys.remove(ProviderKind.OPENAI)
-        assertEquals("nothing is there to revoke a second time", 3, revoked.size)
+        assertEquals("nothing is there to revoke a second time", 2, revoked.size)
 
         // And the other provider's key was never touched.
         assertEquals(listOf(ProviderKind.ANTHROPIC), keys.registered)
         assertEquals("sk-ant-test-2", keys.key(ProviderKind.ANTHROPIC))
         keys.remove(ProviderKind.ANTHROPIC)
+        assertEquals(2, revoked.size)
+    }
+
+    @Test
+    fun `a session nobody kept is revoked only while no sign-in is kept`() {
+        val revoked = ArrayList<OpenAiOAuthSession>()
+        val tokens = TestTokens()
+        val keys = AIKeys(tokens, InMemoryKeyValueStore(), revoker = { revoked += it })
+        val stray = session(access = "at_x", refresh = "rt_x")
+
+        // Nothing registered, or only a key: revoked.
+        assertTrue(keys.discardSession(ProviderKind.OPENAI, stray))
+        assertTrue(keys.register(ProviderKind.OPENAI, "sk-test-1", gpt))
+        assertTrue(keys.discardSession(ProviderKind.OPENAI, stray))
+        assertEquals(listOf("rt_x", "rt_x"), revoked.map { it.refreshToken })
+        assertEquals("letting go of one stores nothing", AIKeys.AuthMethod.API_KEY, keys.registration(ProviderKind.OPENAI)?.authMethod)
+
+        // A sign-in kept: dropped, and not revoked.
+        assertTrue(keys.registerSignIn(ProviderKind.OPENAI, session(), gpt))
+        assertFalse(keys.discardSession(ProviderKind.OPENAI, stray))
+        assertEquals(2, revoked.size)
+        assertEquals("the one kept is untouched", "at_1", keys.signInSession(ProviderKind.OPENAI)?.accessToken)
+
+        // Kept still, though it cannot be read just now.
+        tokens.delete("openai.oauth")
+        keys.refresh()
+        assertTrue(keys.needsSignInAgain(ProviderKind.OPENAI))
+        assertFalse(keys.discardSession(ProviderKind.OPENAI, stray))
+        assertEquals(2, revoked.size)
+
+        // Signed out: revoked again.
+        keys.remove(ProviderKind.OPENAI)
+        assertTrue(keys.discardSession(ProviderKind.OPENAI, stray))
         assertEquals(3, revoked.size)
     }
 
@@ -303,14 +341,7 @@ class AIKeysSignInTest {
     }
 
     @Test
-    fun `a session nobody kept is revoked the same way, and the app's way does not wait or throw`() {
-        val revoked = ArrayList<OpenAiOAuthSession>()
-        val keys = AIKeys(TestTokens(), InMemoryKeyValueStore(), revoker = { revoked += it })
-        keys.revokeSession(session(access = "at_x", refresh = "rt_x"))
-        assertEquals(listOf("rt_x"), revoked.map { it.refreshToken })
-        assertFalse("revoking stores nothing", keys.hasAny)
-
-        // The app's own: asked on a scope, with what goes wrong asking kept to itself.
+    fun `the app's way of revoking does not wait, and keeps what goes wrong to itself`() {
         val asked = ArrayList<String?>()
         val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined)
         val revoking = AIKeys.revoking(scope) { gone ->
@@ -320,6 +351,63 @@ class AIKeysSignInTest {
         revoking(session(refresh = "rt_fails"))
         revoking(session(refresh = "rt_y"))
         assertEquals(listOf("rt_fails", "rt_y"), asked)
+    }
+
+    // A client id OpenAI refuses on its own page
+
+    /**
+     * OpenAI's page refuses a client id it does not know without sending the
+     * browser back, so the app sees only a sign-in nobody answered. Two in a
+     * row with the saved id give it up.
+     */
+    @Test
+    fun `two unanswered sign-ins in a row forget the saved client id, and an answer starts the count again`() {
+        val defaults = InMemoryKeyValueStore()
+        val keys = AIKeys(TestTokens(), defaults)
+
+        // With no client id saved there is nothing to count.
+        keys.signInWentUnanswered()
+        keys.signInWentUnanswered()
+        assertEquals(0, defaults.getInt(AIKeys.OPENAI_CLIENT_UNANSWERED_KEY))
+
+        assertTrue(keys.registerSignIn(ProviderKind.OPENAI, session(clientId = "oaiapp_issued"), gpt))
+        keys.remove(ProviderKind.OPENAI)
+
+        // One is a reader who changed their mind.
+        keys.signInWentUnanswered()
+        assertEquals("oaiapp_issued", keys.openAiClientId())
+        assertEquals("kept beside the client id", 1, defaults.getInt("issa.ask.openaiClientIDUnanswered"))
+        assertEquals("and across a relaunch", "oaiapp_issued", AIKeys(TestTokens(), defaults).openAiClientId())
+
+        // An answer — a code or a refusal — and the count starts again.
+        keys.signInWasAnswered()
+        assertEquals(0, defaults.getInt(AIKeys.OPENAI_CLIENT_UNANSWERED_KEY))
+        keys.signInWentUnanswered()
+        assertEquals("not two in a row", "oaiapp_issued", keys.openAiClientId())
+
+        // The second in a row, counted by a store made after a relaunch.
+        AIKeys(TestTokens(), defaults).signInWentUnanswered()
+        assertNull(keys.openAiClientId())
+        assertNull(defaults.getString(AIKeys.OPENAI_CLIENT_ID_KEY))
+        assertEquals("the count goes with the id", 0, defaults.getInt(AIKeys.OPENAI_CLIENT_UNANSWERED_KEY))
+    }
+
+    @Test
+    fun `a client id saved or forgotten starts the count of unanswered sign-ins again`() {
+        val defaults = InMemoryKeyValueStore()
+        val keys = AIKeys(TestTokens(), defaults)
+        assertTrue(keys.registerSignIn(ProviderKind.OPENAI, session(clientId = "oaiapp_issued"), gpt))
+        keys.signInWentUnanswered()
+        assertEquals(1, defaults.getInt(AIKeys.OPENAI_CLIENT_UNANSWERED_KEY))
+
+        // A sign-in that finished: OpenAI knows the id.
+        assertTrue(keys.registerSignIn(ProviderKind.OPENAI, session(clientId = "oaiapp_issued", access = "at_b"), gpt))
+        assertEquals(0, defaults.getInt(AIKeys.OPENAI_CLIENT_UNANSWERED_KEY))
+
+        keys.signInWentUnanswered()
+        keys.forgetOpenAiClientId()
+        assertEquals(0, defaults.getInt(AIKeys.OPENAI_CLIENT_UNANSWERED_KEY))
+        assertNull(keys.openAiClientId())
     }
 
     // Renewals

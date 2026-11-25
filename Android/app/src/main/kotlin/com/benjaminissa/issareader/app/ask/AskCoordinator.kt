@@ -86,8 +86,9 @@ import kotlin.coroutines.EmptyCoroutineContext
  * A reader signed in with ChatGPT ([chatGpt]) is a reader with a key in every
  * way but two: their questions carry a token that has to be renewed, by the
  * **one** [OpenAiTokenProvider] this object keeps for the sign-in and every
- * question shares; and a sign-in that is replaced or removed is revoked — by
- * [keys], as it displaces it, and here only for tokens renewed since.
+ * question shares; and a session that is dropped is revoked — by [keys] as
+ * it is displaced, here for tokens renewed since — but never while another
+ * sign-in is being kept ([AIKeys.discardSession]).
  *
  * Main-thread only, as the Swift class is `@MainActor`: every member is called
  * on [scope]'s dispatcher. Observable through Compose snapshot state.
@@ -932,8 +933,8 @@ class AskCoordinator(
      *
      * A provider the reader has since signed out of, or replaced, saves
      * nothing — a renewal landing late must not bring back a sign-in that was
-     * removed, or write an old one over a new. Its last session is revoked
-     * instead ([dropSignIn]).
+     * removed, or write an old one over a new. Its last session is let go
+     * of instead ([dropSignIn]).
      */
     private suspend fun saveRenewed(kind: ProviderKind, tokens: OpenAiTokenProvider, renewed: OpenAiOAuthSession) = withContext(home) {
         if (signInTokens[kind] !== tokens) return@withContext
@@ -1047,29 +1048,46 @@ class AskCoordinator(
         pendingSignIn = PendingSignIn.SigningIn
         signingIn = scope.launch {
             // A session OpenAI has issued and nothing yet holds: whatever
-            // happens to it from here, it is kept or it is revoked.
+            // happens to it from here, it is kept or it is let go of
+            // ([discard]) — never left issued and forgotten.
             var issued: OpenAiOAuthSession? = null
+            // Whether the sign-in sent a client id saved from an earlier one,
+            // and whether OpenAI ever answered it ([AIKeys.signInWentUnanswered]).
+            val savedClient = keys.openAiClientId()
+            var answered = false
             val outcome = try {
-                val session = browser.signIn(keys.openAiHostId(), keys.openAiClientId())
+                val session = browser.signIn(keys.openAiHostId(), savedClient) { answered = true }
                 issued = session
+                keys.signInWasAnswered()
+                // The browser hands a session back even to a sign-in cancelled
+                // as its code was traded: a reader who has left is not shown
+                // it, and it is not kept.
+                currentCoroutineContext().ensureActive()
                 // A new session's token is good for the list; one refused this soon is not renewed.
                 val models = chatGpt.catalog { session.accessToken }
                 currentCoroutineContext().ensureActive()
                 issued = null
                 PendingSignIn.Ready(session, models)
             } catch (cancelled: CancellationException) {
-                issued?.let(keys::revokeSession)
+                // The reader's Cancel, or leaving the screen, with the browser still open.
+                if (issued == null && !answered && savedClient != null) keys.signInWentUnanswered()
+                issued?.let(::discard)
                 throw cancelled
             } catch (failure: OpenAiOAuth.Failure) {
-                // OpenAI no longer knows the client it issued this phone — said
-                // at its sign-in page or as the code was traded: the next
-                // attempt registers afresh.
-                if (failure.needsNewClient) keys.forgetOpenAiClientId()
+                when {
+                    // OpenAI no longer knows the client it issued this phone —
+                    // said in its redirect or as the code was traded: the
+                    // next attempt registers afresh.
+                    failure.needsNewClient -> keys.forgetOpenAiClientId()
+                    answered || heardFromOpenAi(failure) -> keys.signInWasAnswered()
+                    // The wait ran out with nothing coming back.
+                    failure == OpenAiOAuth.Failure.Cancelled && savedClient != null -> keys.signInWentUnanswered()
+                }
                 IssaLog.info("ask sign-in did not finish", mapOf("kind" to failure.javaClass.simpleName))
                 // A sign-in the reader cancelled says nothing.
                 if (failure == OpenAiOAuth.Failure.Cancelled) null else PendingSignIn.Failed(failure.userMessage)
             } catch (failure: Exception) {
-                issued?.let(keys::revokeSession)
+                issued?.let(::discard)
                 IssaLog.info("ask sign-in could not list models", mapOf("kind" to failure.javaClass.simpleName))
                 PendingSignIn.Failed(
                     (failure as? ProviderCatalog.Failure)?.message(ProviderKind.OPENAI)
@@ -1081,36 +1099,57 @@ class AskCoordinator(
     }
 
     /**
+     * Whether a failed sign-in had an answer from OpenAI behind it: every
+     * failure but the ones that end before the browser comes back.
+     */
+    private fun heardFromOpenAi(failure: OpenAiOAuth.Failure): Boolean = when (failure) {
+        OpenAiOAuth.Failure.Cancelled, OpenAiOAuth.Failure.CouldNotStartListener, is OpenAiOAuth.Failure.CouldNotOpenBrowser -> false
+        else -> true
+    }
+
+    /**
+     * Lets go of a session OpenAI issued and the reader did not keep. It is
+     * revoked only if no ChatGPT sign-in is saved: whether revoking one
+     * session ends another for the same account is not known, and a reader
+     * who backs out of reconnecting must still be signed in
+     * ([AIKeys.discardSession]).
+     */
+    private fun discard(session: OpenAiOAuthSession) {
+        val revoked = keys.discardSession(ProviderKind.OPENAI, session)
+        IssaLog.info("ask sign-in let go", mapOf("revoked" to revoked.toString()))
+    }
+
+    /**
      * The reader backed out: Cancel while the browser was open, Cancel on the
      * consent screen, or leaving the screen. A sign-in still in the browser
-     * stops waiting; a session already issued is revoked, having never been
-     * stored.
+     * stops waiting; a session already issued, having never been stored, is
+     * let go of ([discard]).
      */
     fun abandonChatGptSignIn() {
         signingIn?.cancel()
         signingIn = null
-        (pendingSignIn as? PendingSignIn.Ready)?.let { keys.revokeSession(it.session) }
+        (pendingSignIn as? PendingSignIn.Ready)?.let { discard(it.session) }
         pendingSignIn = null
     }
 
     /**
      * The reader agreed: stores the session that was waiting, with the model
      * they chose. False when it could not be stored — nothing is registered
-     * then, and the session, which nothing holds, is revoked.
+     * then, and the session, which nothing holds, is let go of ([discard]).
      */
     fun finishChatGptSignIn(model: ProviderModel): Boolean {
         val ready = pendingSignIn as? PendingSignIn.Ready ?: return false
         pendingSignIn = null
         val saved = registerSignIn(ProviderKind.OPENAI, ready.session, model)
-        if (!saved) keys.revokeSession(ready.session)
+        if (!saved) discard(ready.session)
         return saved
     }
 
     /**
      * Saves a ChatGPT sign-in the reader agreed to use, with the model they
      * chose. False when it could not be stored, and what was registered
-     * before then stays as it was. An earlier sign-in it replaces is revoked,
-     * by [keys].
+     * before then stays as it was. An earlier sign-in it replaces is dropped
+     * and not revoked: see [AIKeys.registerSignIn].
      */
     fun registerSignIn(kind: ProviderKind, session: OpenAiOAuthSession, model: ProviderModel): Boolean {
         val replaced = signIn(kind)
@@ -1131,14 +1170,19 @@ class AskCoordinator(
 
     /**
      * Forgets the token provider of a sign-in that has been replaced or
-     * removed.
+     * removed, and lets go of what it ends with.
      *
-     * [keys] revoked the session it had sealed as it displaced it, so nothing
-     * is revoked here a second time — unless the provider ends with a newer
-     * one. Retiring it waits for a renewal in flight: the session it answers
-     * is the last there will be, and from the moment the provider is
-     * forgotten here it saves nothing ([saveRenewed]). Tokens renewed after
-     * the sealed ones were displaced are held by nothing, and are revoked.
+     * Retiring it waits for a renewal in flight: the session it answers is
+     * the last there will be, and from the moment the provider is forgotten
+     * here it saves nothing ([saveRenewed]). What it holds can be newer than
+     * what was sealed — a renewal that landed after, or one that could not be
+     * saved — and [keys] revoked only what it had sealed, so the provider's
+     * own session is let go of here, unless it is that same one.
+     *
+     * Let go of, not always revoked ([AIKeys.discardSession]): after a
+     * sign-out, or a key saved over the sign-in, no sign-in is kept and it is
+     * revoked; after another sign-in replaced it, it is only dropped, because
+     * revoking it might end the session that replaced it.
      */
     private fun dropSignIn(kind: ProviderKind, dropped: SignIn?) {
         val tokens = dropped?.tokens ?: return
@@ -1146,7 +1190,7 @@ class AskCoordinator(
         providerModels.remove(kind)
         scope.launch {
             val last = tokens.retire()
-            if (last != dropped.sealed) keys.revokeSession(last)
+            if (last != dropped.sealed) keys.discardSession(kind, last)
         }
     }
 

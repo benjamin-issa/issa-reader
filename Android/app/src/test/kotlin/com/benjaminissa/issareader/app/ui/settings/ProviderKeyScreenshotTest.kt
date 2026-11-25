@@ -76,7 +76,7 @@ class ProviderKeyScreenshotTest {
         store = AskIndexStore(directory),
         centre = SignOutCentre(),
         keys = AIKeys(TestTokens(), defaults),
-        chatGpt = ChatGptSignIn(browser = OpenAiSignInBrowser { _, _ -> browserAnswer.await() }, catalog = { models }),
+        chatGpt = ChatGptSignIn(browser = OpenAiSignInBrowser { _, _, _ -> browserAnswer.await() }, catalog = { models }),
     )
 
     @After

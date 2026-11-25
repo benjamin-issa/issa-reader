@@ -19,10 +19,17 @@ fun interface OpenAiSignInBrowser {
     /**
      * @param hostId this device's name for OpenAI ([AIKeys.openAiHostId]).
      * @param existingClientId the client id an earlier sign-in here was issued, or null for a first.
-     * @return the session OpenAI issued. Nothing has been stored.
+     * @param onAnswered called once OpenAI has sent the browser back — with a
+     *   code or with a refusal — before either is acted on. A sign-in that
+     *   ends without it was never answered: the reader closed the page, or
+     *   the wait ran out.
+     * @return the session OpenAI issued. Nothing has been stored. Returned
+     *   even to a caller cancelled while the code was being traded: the
+     *   session exists by then, and what becomes of it is the caller's to
+     *   decide.
      * @throws OpenAiOAuth.Failure
      */
-    suspend fun signIn(hostId: String, existingClientId: String?): OpenAiOAuthSession
+    suspend fun signIn(hostId: String, existingClientId: String?, onAnswered: () -> Unit): OpenAiOAuthSession
 }
 
 /**

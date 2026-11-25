@@ -21,8 +21,10 @@ import com.benjaminissa.issareader.ask.ScriptedAnswerModel
 import com.benjaminissa.issareader.core.InMemoryKeyValueStore
 import com.benjaminissa.issareader.core.auth.TokenPersisting
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
@@ -70,18 +72,25 @@ class AskChatGptSignInTest {
     ) = OpenAiOAuthSession(access, refresh, Instant.now().plusSeconds(expiresIn), clientId, hostId = "urn:uuid:host-1", accountEmail = email)
 
     /** The browser, answering from a script and remembering what it was asked with. */
-    private class Browser(var answer: suspend () -> OpenAiOAuthSession) : OpenAiSignInBrowser {
+    private class Browser(var answer: suspend Browser.() -> OpenAiOAuthSession) : OpenAiSignInBrowser {
         val asked: MutableList<Pair<String, String?>> = Collections.synchronizedList(ArrayList())
 
-        override suspend fun signIn(hostId: String, existingClientId: String?): OpenAiOAuthSession {
+        /** Says OpenAI sent the browser back, as the real one does before it acts on what came. */
+        @Volatile var sayAnswered: () -> Unit = {}
+
+        override suspend fun signIn(hostId: String, existingClientId: String?, onAnswered: () -> Unit): OpenAiOAuthSession {
             asked += hostId to existingClientId
+            sayAnswered = onAnswered
             return answer()
         }
     }
 
-    /** Sealed storage that can refuse a write. */
+    /** Sealed storage that can refuse a write, or stop reading back, as a Keystore at fault does. */
     private class Refusing(private val inner: TestTokens = TestTokens()) : TokenPersisting by inner {
         @Volatile var refuses = false
+        @Volatile var unreadable = false
+
+        override fun read(account: String): String? = if (unreadable) null else inner.read(account)
 
         override fun write(token: String, account: String): Boolean = !refuses && inner.write(token, account)
     }
@@ -532,8 +541,13 @@ class AskChatGptSignInTest {
         }
     }
 
+    /**
+     * Whether revoking one session ends another for the same account is not
+     * known, so the old session is dropped and left to expire: revoking it
+     * could sign the reader out of the one they have just made.
+     */
     @Test
-    fun `signing in again replaces the sign-in, revokes the old one, and makes a provider for the new`() = SignedIn().use { test ->
+    fun `signing in again replaces the sign-in without revoking the old one, and makes a provider for the new`() = SignedIn().use { test ->
         test.run {
             signInAndAgree()
             ask()
@@ -541,13 +555,154 @@ class AskChatGptSignInTest {
 
             signInAndAgree()
 
-            settled { revoked.isNotEmpty() }
-            delay(200)
-            assertEquals("the old session, once, and not the new", listOf("rt_1"), revoked.map { it.refreshToken })
+            delay(300)
+            assertTrue("a session was revoked while a sign-in is kept: ${revoked.map { it.refreshToken }}", revoked.isEmpty())
             assertEquals("at_b", keys.signInSession(ProviderKind.OPENAI)?.accessToken)
             ask()
             assertEquals(listOf("at_1", "at_b"), providersMade.map { it.accessToken })
             assertEquals("at_b", planModels.last().second(null))
+            // The old provider is retired: nothing asks through it again.
+            assertEquals(AskFailure.SignInExpired, runCatching { tokenProviders.first().accessToken() }.exceptionOrNull())
+        }
+    }
+
+    @Test
+    fun `a renewal that lands after another sign-in replaced its session is dropped — not written over the new one, and not revoked`() =
+        SignedIn(browser = Browser { session(expiresIn = 30) }).use { test ->
+            test.run {
+                val arrived = CountDownLatch(1)
+                val gate = CountDownLatch(1)
+                rotating(arrived, gate)
+                signInAndAgree()
+                ask()
+                val token = planModels.single().second
+                val renewing = CompletableDeferred<Result<String>>()
+                harness.scope.launch { renewing.complete(runCatching { token(null) }) }
+                withTimeout(10_000) { while (arrived.count > 0) delay(5) }
+
+                // Reconnected, with the old session's renewal still on its way.
+                browser.answer = { session(access = "at_b", refresh = "rt_b", expiresIn = 3600) }
+                signInAndAgree()
+                gate.countDown()
+                withTimeout(10_000) { renewing.await() }
+                delay(300)
+
+                assertEquals("the new sign-in is the one sealed", "at_b", keys.signInSession(ProviderKind.OPENAI)?.accessToken)
+                assertEquals("rt_b", keys.signInSession(ProviderKind.OPENAI)?.refreshToken)
+                assertTrue("nothing is revoked while a sign-in is kept: ${revoked.map { it.refreshToken }}", revoked.isEmpty())
+                ask()
+                assertEquals("at_b", planModels.last().second(null))
+            }
+        }
+
+    // A sealed session that cannot be read just now
+
+    /**
+     * A Keystore fault that keeps the old session from being read is no
+     * reason to throw the renewed one away: the refresh token it replaced is
+     * spent, and the reader would have to sign in again.
+     */
+    @Test
+    fun `a session renewed while the sealed one cannot be read is saved all the same`() {
+        val storage = Refusing()
+        SignedIn(browser = Browser { session(expiresIn = 30) }, keyStore = storage).use { test ->
+            test.run {
+                val refreshes = rotating()
+                signInAndAgree()
+                ask()
+                storage.unreadable = true
+                coordinator.refreshKeys()
+                assertTrue("the sign-in does not read back", keys.needsSignInAgain(ProviderKind.OPENAI))
+
+                assertEquals("at_2", planModels.single().second(null))
+
+                assertEquals(1, refreshes.get())
+                storage.unreadable = false
+                coordinator.refreshKeys()
+                val sealed = keys.signInSession(ProviderKind.OPENAI)
+                assertEquals("the renewed session was sealed, read or not", "at_2", sealed?.accessToken)
+                assertEquals("rt_2", sealed?.refreshToken)
+                assertTrue(revoked.isEmpty())
+                // And the provider that renewed it is still the sign-in's one provider.
+                val job = ask()
+                assertTrue("${job.state}", text(job)?.contains("(plan)") == true)
+                assertEquals(1, providersMade.size)
+                assertEquals(1, refreshes.get())
+            }
+        }
+    }
+
+    @Test
+    fun `a session renewed while the store neither reads nor writes is held, and saved when it can be`() {
+        val storage = Refusing()
+        SignedIn(browser = Browser { session(expiresIn = 30) }, keyStore = storage).use { test ->
+            test.run {
+                val refreshes = rotating()
+                signInAndAgree()
+                ask()
+                storage.unreadable = true
+                storage.refuses = true
+
+                assertEquals(AskFailure.Other(OpenAiTokenProvider.NOT_SAVED), runCatching { planModels.single().second(null) }.exceptionOrNull())
+
+                storage.unreadable = false
+                storage.refuses = false
+                assertEquals("held, not thrown away", "at_2", planModels.single().second(null))
+                assertEquals("at_2", keys.signInSession(ProviderKind.OPENAI)?.accessToken)
+                assertEquals("and not renewed a second time", 1, refreshes.get())
+            }
+        }
+    }
+
+    /**
+     * After a write that failed, the token provider holds a newer session
+     * than the store does. Signing out revokes what the provider holds, which
+     * is the session that works, and what was sealed as well.
+     */
+    @Test
+    fun `signing out revokes the session the token provider holds, and the sealed one where it differs`() {
+        val storage = Refusing()
+        SignedIn(browser = Browser { session(expiresIn = 30) }, keyStore = storage).use { test ->
+            test.run {
+                rotating()
+                signInAndAgree()
+                ask()
+                storage.refuses = true
+                assertEquals(AskFailure.Other(OpenAiTokenProvider.NOT_SAVED), runCatching { planModels.single().second(null) }.exceptionOrNull())
+                assertEquals("the store still has the old one", "rt_1", keys.signInSession(ProviderKind.OPENAI)?.refreshToken)
+                assertEquals("the provider has the new", "rt_2", tokenProviders.single().currentSession().refreshToken)
+
+                coordinator.removeKey(ProviderKind.OPENAI)
+
+                settled { revoked.size == 2 }
+                delay(200)
+                assertEquals(setOf("rt_1", "rt_2"), revoked.map { it.refreshToken }.toSet())
+                assertEquals(2, revoked.size)
+                assertFalse(keys.hasAny)
+            }
+        }
+    }
+
+    @Test
+    fun `signing out while the sealed session cannot be read revokes what the token provider holds`() {
+        val storage = Refusing()
+        SignedIn(keyStore = storage).use { test ->
+            test.run {
+                signInAndAgree()
+                ask()
+                storage.unreadable = true
+                coordinator.refreshKeys()
+
+                coordinator.removeKey(ProviderKind.OPENAI)
+
+                settled { revoked.isNotEmpty() }
+                delay(200)
+                assertEquals(listOf("rt_1"), revoked.map { it.refreshToken })
+                storage.unreadable = false
+                coordinator.refreshKeys()
+                assertFalse("signed out, whatever could be read", keys.hasAny)
+                assertNull(keyStore.read("openai.oauth"))
+            }
         }
     }
 
@@ -570,8 +725,12 @@ class AskChatGptSignInTest {
         }
     }
 
+    /**
+     * The session backed out of is dropped and not revoked: a sign-in is
+     * still kept, and revoking the new one might end it.
+     */
     @Test
-    fun `backing out of a new sign-in leaves the one already there signed in`() = SignedIn().use { test ->
+    fun `backing out of a new sign-in leaves the one already there signed in, and revokes nothing`() = SignedIn().use { test ->
         test.run {
             signInAndAgree()
             browser.answer = { session(access = "at_b", refresh = "rt_b") }
@@ -579,10 +738,231 @@ class AskChatGptSignInTest {
 
             coordinator.abandonChatGptSignIn()
 
-            settled { revoked.isNotEmpty() }
-            assertEquals("the one backed out of", listOf("rt_b"), revoked.map { it.refreshToken })
+            delay(300)
+            assertNull(coordinator.pendingSignIn)
+            assertTrue("a session was revoked while a sign-in is kept: ${revoked.map { it.refreshToken }}", revoked.isEmpty())
             assertEquals("at_1", keys.signInSession(ProviderKind.OPENAI)?.accessToken)
             assertTrue(keys.registration(ProviderKind.OPENAI)!!.isChatGptSignIn)
+            val job = ask()
+            assertTrue("${job.state}", text(job)?.contains("(plan)") == true)
+        }
+    }
+
+    @Test
+    fun `a new sign-in whose models cannot be read, or which cannot be sealed, is dropped unrevoked while another is kept`() {
+        val storage = Refusing()
+        var listing: () -> List<ProviderModel> = { listOf(sol, luna) }
+        SignedIn(keyStore = storage, models = { listing() }).use { test ->
+            test.run {
+                signInAndAgree()
+                browser.answer = { session(access = "at_b", refresh = "rt_b") }
+
+                // The plan's list fails for the new session.
+                listing = { throw ProviderCatalog.Failure.PlanCannotListModels }
+                assertTrue(signIn() is PendingSignIn.Failed)
+
+                // And one that got as far as Agree, and could not be sealed.
+                listing = { listOf(sol, luna) }
+                assertTrue(signIn() is PendingSignIn.Ready)
+                storage.refuses = true
+                assertFalse(coordinator.finishChatGptSignIn(sol))
+
+                delay(300)
+                assertTrue("a session was revoked while a sign-in is kept: ${revoked.map { it.refreshToken }}", revoked.isEmpty())
+                assertEquals("the first sign-in is the one kept", "at_1", keys.signInSession(ProviderKind.OPENAI)?.accessToken)
+            }
+        }
+    }
+
+    // A sign-in that arrives after the reader has gone
+
+    /**
+     * The code can be traded after the reader has left the screen: the
+     * browser hands the session back all the same. It is never shown and
+     * never registered — and, with no sign-in kept, it is revoked.
+     */
+    @Test
+    fun `a session that arrives after the reader left is never registered, and is revoked when no sign-in is kept`() {
+        val arrive = CompletableDeferred<Unit>()
+        SignedIn(browser = Browser { withContext(NonCancellable) { arrive.await() }; session() }).use { test ->
+            test.run {
+                coordinator.startChatGptSignIn()
+                settled { browser.asked.isNotEmpty() }
+
+                coordinator.abandonChatGptSignIn()
+                assertNull(coordinator.pendingSignIn)
+                arrive.complete(Unit)
+
+                settled { revoked.isNotEmpty() }
+                delay(200)
+                assertEquals(listOf("rt_1"), revoked.map { it.refreshToken })
+                assertNull("it is not offered to a reader who left", coordinator.pendingSignIn)
+                assertFalse(keys.hasAny)
+                assertNull(keyStore.read("openai.oauth"))
+                assertNull(defaults.getString(AIKeys.REGISTRATIONS_KEY))
+                assertNull(keys.openAiClientId())
+                assertTrue("its models were never asked for", listedWith.isEmpty())
+                assertFalse(coordinator.finishChatGptSignIn(sol))
+            }
+        }
+    }
+
+    @Test
+    fun `a session that arrives after the reader left is dropped unrevoked while a sign-in is kept`() {
+        val arrive = CompletableDeferred<Unit>()
+        SignedIn().use { test ->
+            test.run {
+                signInAndAgree()
+                browser.answer = { withContext(NonCancellable) { arrive.await() }; session(access = "at_b", refresh = "rt_b") }
+                coordinator.startChatGptSignIn()
+                settled { browser.asked.size == 2 }
+
+                coordinator.abandonChatGptSignIn()
+                arrive.complete(Unit)
+                delay(300)
+
+                assertNull(coordinator.pendingSignIn)
+                assertTrue("a session was revoked while a sign-in is kept: ${revoked.map { it.refreshToken }}", revoked.isEmpty())
+                assertEquals("the sign-in kept is the one from before", "at_1", keys.signInSession(ProviderKind.OPENAI)?.accessToken)
+                assertEquals("oaiapp_issued", keys.openAiClientId())
+            }
+        }
+    }
+
+    @Test
+    fun `a session that arrives as its models are being read, after the reader left, is not offered either`() {
+        val listing = CompletableDeferred<Unit>()
+        SignedIn(models = { withContext(NonCancellable) { listing.await() }; listOf(sol, luna) }).use { test ->
+            test.run {
+                coordinator.startChatGptSignIn()
+                settled { listedWith.isNotEmpty() }
+
+                coordinator.abandonChatGptSignIn()
+                listing.complete(Unit)
+
+                settled { revoked.isNotEmpty() }
+                assertEquals(listOf("rt_1"), revoked.map { it.refreshToken })
+                assertNull(coordinator.pendingSignIn)
+                assertFalse(keys.hasAny)
+            }
+        }
+    }
+
+    // A client id OpenAI refuses on its own page
+
+    /**
+     * OpenAI's page refuses a client id it no longer knows without sending
+     * the browser back: the app sees a tab the reader closed, or the wait
+     * running out. Two such sign-ins in a row with the saved id give it up.
+     */
+    @Test
+    fun `two sign-ins in a row that sent the saved client id and heard nothing back forget it`() {
+        val never = CompletableDeferred<OpenAiOAuthSession>()
+        SignedIn().use { test ->
+            test.run {
+                signInAndAgree()
+                coordinator.removeKey(ProviderKind.OPENAI)
+                assertEquals("oaiapp_issued", keys.openAiClientId())
+
+                // The reader's Cancel, with the page still open.
+                browser.answer = { never.await() }
+                coordinator.startChatGptSignIn()
+                settled { browser.asked.size == 2 }
+                coordinator.abandonChatGptSignIn()
+                settled { defaults.getInt(AIKeys.OPENAI_CLIENT_UNANSWERED_KEY) == 1 }
+                assertEquals("one is a reader who changed their mind", "oaiapp_issued", keys.openAiClientId())
+
+                // The wait running out.
+                browser.answer = { throw OpenAiOAuth.Failure.Cancelled }
+                assertNull("and still nothing is said", signIn())
+
+                assertNull("the second in a row gives the id up", keys.openAiClientId())
+                assertEquals(0, defaults.getInt(AIKeys.OPENAI_CLIENT_UNANSWERED_KEY))
+                // The next attempt registers afresh.
+                browser.answer = { session(access = "at_c", refresh = "rt_c", clientId = "oaiapp_new") }
+                signInAndAgree()
+                assertEquals(listOf(null, "oaiapp_issued", "oaiapp_issued", null), browser.asked.map { it.second })
+                assertEquals("oaiapp_new", keys.openAiClientId())
+            }
+        }
+    }
+
+    @Test
+    fun `any answer from OpenAI, a code or a refusal, starts the count of unanswered sign-ins again`() = SignedIn().use { test ->
+        test.run {
+            signInAndAgree()
+            val unanswered = { defaults.getInt(AIKeys.OPENAI_CLIENT_UNANSWERED_KEY) }
+
+            // Unanswered, then refused: OpenAI knows the client well enough to refuse the reader.
+            browser.answer = { throw OpenAiOAuth.Failure.Cancelled }
+            signIn()
+            assertEquals(1, unanswered())
+            browser.answer = { throw OpenAiOAuth.Failure.ProviderError("access_denied", null) }
+            signIn()
+            assertEquals(0, unanswered())
+
+            // Unanswered, then answered with a code whose exchange then failed.
+            browser.answer = { throw OpenAiOAuth.Failure.Cancelled }
+            signIn()
+            assertEquals(1, unanswered())
+            browser.answer = { sayAnswered(); throw OpenAiOAuth.Failure.Unreachable }
+            signIn()
+            assertEquals(0, unanswered())
+
+            // Unanswered, then a sign-in that finished and was backed out of.
+            browser.answer = { throw OpenAiOAuth.Failure.Cancelled }
+            signIn()
+            assertEquals(1, unanswered())
+            browser.answer = { session(access = "at_b", refresh = "rt_b") }
+            assertTrue(signIn() is PendingSignIn.Ready)
+            assertEquals(0, unanswered())
+            coordinator.abandonChatGptSignIn()
+
+            // And one more unanswered is one, not two: the id is kept.
+            browser.answer = { throw OpenAiOAuth.Failure.Cancelled }
+            signIn()
+            assertEquals(1, unanswered())
+            assertEquals("oaiapp_issued", keys.openAiClientId())
+        }
+    }
+
+    @Test
+    fun `a sign-in that never reached OpenAI, or sent no saved client id, is not counted`() {
+        val never = CompletableDeferred<OpenAiOAuthSession>()
+        SignedIn().use { test ->
+            test.run {
+                val unanswered = { defaults.getInt(AIKeys.OPENAI_CLIENT_UNANSWERED_KEY) }
+
+                // A first sign-in sends the placeholder every first one does: nothing saved, nothing to give up.
+                browser.answer = { throw OpenAiOAuth.Failure.Cancelled }
+                signIn()
+                signIn()
+                assertEquals(0, unanswered())
+
+                browser.answer = { session() }
+                signInAndAgree()
+
+                // The page never opened: OpenAI was not asked.
+                for (failure in listOf(OpenAiOAuth.Failure.CouldNotStartListener, OpenAiOAuth.Failure.CouldNotOpenBrowser("There is no browser."))) {
+                    browser.answer = { throw failure }
+                    signIn()
+                    signIn()
+                }
+                assertEquals(0, unanswered())
+                assertEquals("oaiapp_issued", keys.openAiClientId())
+
+                // Cancelled after OpenAI had answered, as the code was being traded: answered.
+                browser.answer = { sayAnswered(); never.await() }
+                repeat(2) {
+                    val before = browser.asked.size
+                    coordinator.startChatGptSignIn()
+                    settled { browser.asked.size == before + 1 }
+                    coordinator.abandonChatGptSignIn()
+                    delay(100)
+                }
+                assertEquals(0, unanswered())
+                assertEquals("oaiapp_issued", keys.openAiClientId())
+            }
         }
     }
 

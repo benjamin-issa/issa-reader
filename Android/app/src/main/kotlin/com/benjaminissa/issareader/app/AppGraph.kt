@@ -198,7 +198,7 @@ class AppGraph(
             KeystoreTokenStorage.AndroidKeystoreKey(AIKeys.KEYSTORE_ALIAS),
         ),
         defaults = defaults,
-        // A ChatGPT session displaced from here is revoked, on the app's own scope.
+        // A ChatGPT session this store revokes is revoked on the app's own scope.
         revoker = AIKeys.revoking(mainScope),
     )
 

@@ -109,7 +109,7 @@ class ProviderKeySetupTest {
             listed.await()
         },
         chatGpt = ChatGptSignIn(
-            browser = OpenAiSignInBrowser { _, _ ->
+            browser = OpenAiSignInBrowser { _, _, _ ->
                 browserOpened += 1
                 browserAnswer.await()
             },
@@ -402,6 +402,58 @@ class ProviderKeySetupTest {
         assertFalse(coordinator.keys.hasAny)
         assertNull(defaults.getString(AIKeys.OPENAI_CLIENT_ID_KEY))
         assertTrue("back where it started", exists("aiKey.signInWithChatGPT"))
+    }
+
+    /**
+     * Reconnecting and thinking better of it: the new session is dropped, and
+     * not revoked, because the reader is still signed in with the old one and
+     * revoking the new might end it.
+     */
+    @Test
+    fun `Cancel on the consent screen while a sign-in is kept revokes nothing, and the reader is still signed in`() {
+        assertTrue(coordinator.registerSignIn(ProviderKind.OPENAI, session(), sol))
+        show(ProviderKind.OPENAI)
+        compose.onNodeWithTag("aiKey.replace").performClick()
+        compose.onNodeWithTag("aiKey.signInWithChatGPT").performClick()
+        compose.waitForIdle()
+        browserAnswer.complete(
+            OpenAiOAuthSession("at_b", "rt_b", Instant.now().plusSeconds(3600), clientId = "oaiapp_issued", hostId = "urn:uuid:host-1", accountEmail = email),
+        )
+        compose.waitUntil(5_000) { exists("aiKey.continue") }
+        compose.onNodeWithTag("aiKey.continue").performClick()
+
+        compose.onNodeWithTag("aiKey.cancel").performClick()
+        compose.waitUntil(5_000) { exists("aiKey.replace") }
+
+        assertTrue("a session was revoked while a sign-in is kept", revoked.isEmpty())
+        assertNull(coordinator.pendingSignIn)
+        assertEquals("at_1", coordinator.keys.signInSession(ProviderKind.OPENAI)?.accessToken)
+        rowSays("aiKey.account", email)
+    }
+
+    @Test
+    fun `leaving the screen with a new session while a sign-in is kept revokes nothing`() {
+        assertTrue(coordinator.registerSignIn(ProviderKind.OPENAI, session(), sol))
+        var showing by mutableStateOf(true)
+        compose.setContent {
+            IssaTheme(darkTheme = false) {
+                if (showing) ProviderKeyScreen(ProviderKind.OPENAI, coordinator, onBack = {}, onChangeModel = {})
+            }
+        }
+        compose.onNodeWithTag("aiKey.replace").performClick()
+        compose.onNodeWithTag("aiKey.signInWithChatGPT").performClick()
+        compose.waitForIdle()
+        browserAnswer.complete(
+            OpenAiOAuthSession("at_b", "rt_b", Instant.now().plusSeconds(3600), clientId = "oaiapp_issued", hostId = "urn:uuid:host-1", accountEmail = email),
+        )
+        compose.waitUntil(5_000) { exists("aiKey.continue") }
+
+        showing = false
+        compose.waitForIdle()
+
+        assertNull(coordinator.pendingSignIn)
+        assertTrue("a session was revoked while a sign-in is kept", revoked.isEmpty())
+        assertEquals("at_1", coordinator.keys.signInSession(ProviderKind.OPENAI)?.accessToken)
     }
 
     @Test

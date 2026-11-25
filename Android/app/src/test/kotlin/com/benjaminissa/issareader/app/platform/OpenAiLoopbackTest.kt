@@ -11,7 +11,9 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.Timeout
 import java.io.IOException
 import java.net.InetAddress
 import java.net.InetSocketAddress
@@ -23,6 +25,9 @@ import java.net.Socket
  * and codes are fakes.
  */
 class OpenAiLoopbackTest {
+    /** Nothing here waits for long: a test still running after this has hung, and fails instead. */
+    @get:Rule val timeout: Timeout = Timeout.seconds(120)
+
     private val state = "st4te-0nly-the-browser-knows"
 
     private fun get(target: String, method: String = "GET", version: String = "HTTP/1.1") =
