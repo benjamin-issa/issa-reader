@@ -278,6 +278,38 @@ struct CoreMLEmbeddingModelTests {
             ((try? FileManager.default.contentsOfDirectory(atPath: root.path(percentEncoded: false))) ?? [])
                 .filter { $0.contains(".downloading-") }
         }
+
+        /// What a download that did not finish has staged, by the model's relative path.
+        func stagedBytes(_ relativePath: String, in model: CoreMLEmbeddingModel) -> Data? {
+            try? Data(contentsOf: model.stagingDirectory.appending(path: relativePath))
+        }
+
+        /// The download answers the first file and fails the second.
+        func serveHalfTheDownload() {
+            MockDownloadURLProtocol.register([
+                baseURL.appending(path: "config.json").absoluteString: .init(statusCode: 200, body: config),
+                baseURL.appending(path: "weights-flat.bin").absoluteString: .init(statusCode: 500, body: Data()),
+            ])
+        }
+
+        var configURL: String { baseURL.appending(path: "config.json").absoluteString }
+        var weightsURL: String { baseURL.appending(path: "weights-flat.bin").absoluteString }
+
+        /// A folder beside the model's, as an earlier attempt or build left it.
+        @discardableResult
+        func seedFolder(_ name: String, lastTouched: Date = Date()) throws -> URL {
+            let folder = root.appending(path: name, directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try Data("left behind".utf8).write(to: folder.appending(path: "config.json"))
+            try FileManager.default.setAttributes(
+                [.modificationDate: lastTouched], ofItemAtPath: folder.path(percentEncoded: false),
+            )
+            return folder
+        }
+
+        func exists(_ url: URL) -> Bool {
+            FileManager.default.fileExists(atPath: url.path(percentEncoded: false))
+        }
     }
 
     /// A store pack that does what a test tells it: supplies files, has none,
@@ -452,7 +484,9 @@ struct CoreMLEmbeddingModelTests {
 
         #expect(model.isInstalledOnDisk())
         #expect(bench.installedBytes("text/weights.bin") == bench.weights)
-        #expect(MockDownloadURLProtocol.requests.count == 2)
+        #expect(bench.installedBytes("config.json") == bench.config)
+        // Only the file the pack got wrong: the one that passed its check stayed.
+        #expect(MockDownloadURLProtocol.requests == [bench.weightsURL])
         #expect(await Self.eventually { pack.discards == 1 })
     }
 
@@ -476,6 +510,143 @@ struct CoreMLEmbeddingModelTests {
         }
         #expect(!model.isInstalledOnDisk())
         #expect(!FileManager.default.fileExists(atPath: bench.modelDir.path(percentEncoded: false)))
+        // Kept for the next attempt: the file that passed, and never the one that did not.
+        #expect(bench.stagingFolders == [model.stagingDirectory.lastPathComponent])
+        #expect(bench.stagedBytes("config.json", in: model) == bench.config)
+        #expect(bench.stagedBytes("text/weights.bin", in: model) == nil)
+    }
+
+    // MARK: - A download that did not finish
+
+    @Test("a download that failed is carried on from: the next attempt fetches only what had not been checked")
+    func failedDownloadIsCarriedOnFrom() async throws {
+        let bench = try PackBench()
+        defer { bench.cleanUp() }
+        let model = bench.model(pack: FakePack(.unavailable, directory: bench.packDir))
+
+        bench.serveHalfTheDownload()
+        await #expect(throws: CoreMLEmbeddingModel.ModelError.downloadFailed(statusCode: 500)) {
+            try await model.downloadModel()
+        }
+        #expect(!model.isInstalledOnDisk())
+        #expect(bench.stagedBytes("config.json", in: model) == bench.config)
+
+        bench.serveGoodDownload()
+        let reported = Mutex<[Double]>([])
+        try await model.downloadModel { fraction in reported.withLock { $0.append(fraction) } }
+
+        #expect(model.isInstalledOnDisk())
+        #expect(MockDownloadURLProtocol.requests == [bench.weightsURL])
+        #expect(bench.installedBytes("config.json") == bench.config)
+        #expect(bench.installedBytes("text/weights.bin") == bench.weights)
+        #expect(bench.stagingFolders.isEmpty)
+        let progress = reported.withLock { $0 }
+        #expect(progress.last == 1.0)
+        #expect(progress == progress.sorted())
+    }
+
+    @Test("a staged file that is no longer what the manifest says is fetched again")
+    func damagedStagedFileIsFetchedAgain() async throws {
+        let bench = try PackBench()
+        defer { bench.cleanUp() }
+        let model = bench.model(pack: FakePack(.unavailable, directory: bench.packDir))
+
+        bench.serveHalfTheDownload()
+        await #expect(throws: CoreMLEmbeddingModel.ModelError.downloadFailed(statusCode: 500)) {
+            try await model.downloadModel()
+        }
+        // The same size, so only the SHA-256 can tell.
+        try Data(repeating: 0x21, count: bench.config.count)
+            .write(to: model.stagingDirectory.appending(path: "config.json"))
+
+        bench.serveGoodDownload()
+        try await model.downloadModel()
+
+        #expect(model.isInstalledOnDisk())
+        #expect(MockDownloadURLProtocol.requests == [bench.configURL, bench.weightsURL])
+        #expect(bench.installedBytes("config.json") == bench.config)
+    }
+
+    @Test("the reader's cancel leaves nothing staged, not even what an earlier failure had kept")
+    func cancelClearsStaging() async throws {
+        let bench = try PackBench()
+        defer { bench.cleanUp() }
+        bench.serveHalfTheDownload()
+        let failing = bench.model(pack: FakePack(.unavailable, directory: bench.packDir))
+        await #expect(throws: CoreMLEmbeddingModel.ModelError.downloadFailed(statusCode: 500)) {
+            try await failing.downloadModel()
+        }
+        #expect(bench.stagingFolders.count == 1)
+
+        let pack = FakePack(.goesQuiet(after: 0.2), directory: bench.packDir)
+        defer { pack.release() }
+        let model = bench.model(pack: pack)
+        let download = Task { try await model.downloadModel() }
+        #expect(await Self.eventually { pack.asked == 1 })
+        // Still there while the second attempt runs.
+        #expect(bench.stagedBytes("config.json", in: model) == bench.config)
+        download.cancel()
+        await #expect(throws: CancellationError.self) {
+            try await download.value
+        }
+        #expect(bench.stagingFolders.isEmpty)
+    }
+
+    @Test("staging no attempt will carry on from is swept; this manifest's recent one is kept")
+    func sweepKeepsOnlyRecentStagingForThisManifest() async throws {
+        let bench = try PackBench()
+        defer { bench.cleanUp() }
+        let model = bench.model(pack: FakePack(.unavailable, directory: bench.packDir))
+        let ours = model.stagingDirectory.lastPathComponent
+
+        // One folder per attempt, as earlier builds made them, and one for a
+        // manifest with other digests.
+        let perAttempt = try bench.seedFolder("test-model.downloading-\(UUID().uuidString)")
+        let otherManifest = try bench.seedFolder("test-model.downloading-0123456789abcdef")
+        let recent = try bench.seedFolder(ours, lastTouched: Date().addingTimeInterval(-6 * 24 * 60 * 60))
+        #expect(ours != otherManifest.lastPathComponent)
+
+        model.sweepIncompleteDownloads()
+        #expect(!bench.exists(perAttempt))
+        #expect(!bench.exists(otherManifest))
+        #expect(bench.exists(recent))
+
+        // A launch keeps it too.
+        await model.reconcileStorage()
+        #expect(bench.exists(recent))
+
+        // More than a week since the last attempt: nobody is coming back for it.
+        try bench.seedFolder(ours, lastTouched: Date().addingTimeInterval(-8 * 24 * 60 * 60))
+        model.sweepIncompleteDownloads()
+        #expect(!bench.exists(recent))
+        #expect(bench.stagingFolders.isEmpty)
+    }
+
+    @Test("an attempt starts the week again, and removing the model removes what was staged")
+    func attemptRenewsStagingAndRemoveClearsIt() async throws {
+        let bench = try PackBench()
+        defer { bench.cleanUp() }
+        let model = bench.model(pack: FakePack(.unavailable, directory: bench.packDir))
+
+        // Six days old when the next attempt begins, which fails in its turn.
+        try bench.seedFolder(
+            model.stagingDirectory.lastPathComponent, lastTouched: Date().addingTimeInterval(-6 * 24 * 60 * 60),
+        )
+        bench.serveHalfTheDownload()
+        await #expect(throws: CoreMLEmbeddingModel.ModelError.downloadFailed(statusCode: 500)) {
+            try await model.downloadModel()
+        }
+        let touched = try #require(
+            try FileManager.default.attributesOfItem(
+                atPath: model.stagingDirectory.path(percentEncoded: false),
+            )[.modificationDate] as? Date,
+        )
+        #expect(Date().timeIntervalSince(touched) < 60)
+        // What the earlier attempt left under the file's name was not the file.
+        #expect(MockDownloadURLProtocol.requests == [bench.configURL, bench.weightsURL])
+        #expect(bench.stagedBytes("config.json", in: model) == bench.config)
+
+        await model.removeModel()
         #expect(bench.stagingFolders.isEmpty)
     }
 

@@ -36,6 +36,11 @@ public enum EmbeddingModelState: Sendable, Equatable {
 /// - **Chunked disk streaming:** Uses `URLSession.download(for:delegate:)` rather
 ///   than byte-by-byte async iteration, hashes each file in 1 MB chunks off the
 ///   actor, checks free space first, and sweeps orphaned `.downloading-*` folders.
+/// - **A download that failed is picked up, not started again:** files are
+///   staged in one folder per manifest (`stagingDirectory`), which a failure
+///   leaves in place, so the next attempt fetches only what has not already
+///   passed its check. The reader's own cancel, removing the model, and a week
+///   without another attempt each clear it.
 /// - **Outside `StorageRoot/Ask`:** Lives under `StorageRoot/AskModels/` so
 ///   signing out of an account (which purges `Ask/`) never deletes the shared
 ///   model download. Marked excluded from iCloud backup.
@@ -210,6 +215,10 @@ public actor CoreMLEmbeddingModel: EmbeddingModel {
     private static let documentPrefix = "title: none | text: "
     private static let queryPrefix = "task: search result | query: "
     private static let stagingPrefix = ".downloading-"
+    private static let installMarkerPrefix = ".manifest-"
+    /// How long files staged by a download that did not finish are kept for
+    /// another attempt, counted from the last one.
+    static let stagingKeptFor: TimeInterval = 7 * 24 * 60 * 60
     private static let packPendingSuffix = ".pack-pending"
     /// How long a new download waits for an earlier attempt's pack to finish
     /// being dropped before it gives the store a miss.
@@ -317,7 +326,22 @@ public actor CoreMLEmbeddingModel: EmbeddingModel {
             hasher.update(data: Data("\(item.relativePath)\t\(item.sizeBytes)\t\(item.sha256.lowercased())\n".utf8))
         }
         let hex = hasher.finalize().prefix(8).map { String(format: "%02x", $0) }.joined()
-        return ".manifest-\(hex)"
+        return "\(installMarkerPrefix)\(hex)"
+    }
+
+    /// Where a download's files are put and checked before the model's folder
+    /// exists: beside it, named for the manifest they are checked against.
+    ///
+    /// One folder per manifest, not one per attempt. Each attempt used to
+    /// start an empty one and delete it on any failure, so a 307 MB download
+    /// that lost its connection near the end, or was interrupted by the phone
+    /// locking, began again from nothing every time.
+    nonisolated var stagingDirectory: URL {
+        let manifestHex = installMarkerName.dropFirst(Self.installMarkerPrefix.count)
+        return modelDirectory.deletingLastPathComponent().appending(
+            path: "\(modelDirectory.lastPathComponent)\(Self.stagingPrefix)\(manifestHex)",
+            directoryHint: .isDirectory,
+        )
     }
 
     /// Fast startup check verifying every manifest file exists with its exact
@@ -344,8 +368,11 @@ public actor CoreMLEmbeddingModel: EmbeddingModel {
         return true
     }
 
-    /// Removes any abandoned `.downloading-*` staging directories left behind by
-    /// an earlier crash or system kill so disk space is never leaked.
+    /// Removes abandoned `.downloading-*` staging directories so disk space is
+    /// never leaked: every one that is not this manifest's (an older build's,
+    /// or one of the per-attempt folders earlier builds made), and this
+    /// manifest's own once it has gone `stagingKeptFor` without an attempt.
+    /// A recent one is kept: it is what the next attempt carries on from.
     public nonisolated func sweepIncompleteDownloads() {
         let fm = FileManager.default
         let parent = modelDirectory.deletingLastPathComponent()
@@ -353,9 +380,20 @@ public actor CoreMLEmbeddingModel: EmbeddingModel {
         guard let entries = try? fm.contentsOfDirectory(
             at: parent, includingPropertiesForKeys: nil,
         ) else { return }
+        let kept = stagingDirectory.lastPathComponent
         for entry in entries where entry.lastPathComponent.hasPrefix(prefix) {
+            if entry.lastPathComponent == kept, !Self.isStale(staging: entry) { continue }
             try? fm.removeItem(at: entry)
         }
+    }
+
+    /// Whether a staging folder's last attempt was longer ago than
+    /// `stagingKeptFor`. Each attempt marks the folder as it begins.
+    private static func isStale(staging: URL) -> Bool {
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: staging.path(percentEncoded: false)),
+              let lastAttempt = attributes[.modificationDate] as? Date
+        else { return true }
+        return Date().timeIntervalSince(lastAttempt) > stagingKeptFor
     }
 
     /// Deletes a model folder that is there but is not this build's model: one
@@ -379,10 +417,11 @@ public actor CoreMLEmbeddingModel: EmbeddingModel {
         return true
     }
 
-    /// Clears what an earlier run may have left behind: a half-finished
-    /// download, an older build's model, and a store pack that was fetched or
-    /// being fetched when the app went away. For launch; does nothing while a
-    /// download is running.
+    /// Clears what an earlier run may have left behind: staging folders no
+    /// attempt will carry on from, an older build's model, and a store pack
+    /// that was fetched or being fetched when the app went away. A recent
+    /// download that did not finish keeps its checked files. For launch; does
+    /// nothing while a download is running.
     public func reconcileStorage() {
         guard activeDownloads == 0 else { return }
         sweepIncompleteDownloads()
@@ -396,6 +435,10 @@ public actor CoreMLEmbeddingModel: EmbeddingModel {
     /// store's pack when it can supply them and otherwise with chunked
     /// `URLSession.download`, verifies each file's SHA-256 in 1 MB chunks,
     /// excludes the folder from iCloud backup, and atomically installs it.
+    ///
+    /// An attempt that fails leaves the files it had checked in the staging
+    /// folder, and the next fetches only the rest. One the reader cancels
+    /// leaves nothing.
     public func downloadModel(
         progress: (@Sendable (Double) -> Void)? = nil,
     ) async throws {
@@ -409,50 +452,43 @@ public actor CoreMLEmbeddingModel: EmbeddingModel {
         try fm.createDirectory(at: parent, withIntermediateDirectories: true)
         Self.excludeFromBackup(parent)
 
+        let staging = stagingDirectory
         let totalBytes = max(Int64(1), manifest.reduce(0) { $0 + $1.sizeBytes })
+        // What an earlier attempt staged is already on the disk, and is not
+        // asked of the free space a second time.
+        let stagedBytes = Self.stagedBytes(of: manifest, in: staging)
         if let freeSpace = DiskSpace.available(at: parent),
-           freeSpace < totalBytes + Limits.freeSpaceHeadroomBytes {
+           freeSpace < totalBytes - stagedBytes + Limits.freeSpaceHeadroomBytes {
             throw ModelError.insufficientStorage
         }
 
-        let staging = parent.appending(
-            path: "\(modelDirectory.lastPathComponent)\(Self.stagingPrefix)\(UUID().uuidString)",
-            directoryHint: .isDirectory,
-        )
         try fm.createDirectory(at: staging, withIntermediateDirectories: true)
         Self.excludeFromBackup(staging)
-        defer { try? fm.removeItem(at: staging) }
+        // This attempt's mark: the folder is kept for `stagingKeptFor` from here.
+        try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: staging.path(percentEncoded: false))
 
-        // The store first. A miss leaves staging empty and falls through to the
-        // download; only cancellation and a full disk stop here.
-        var fromStore = false
-        if let packSource {
-            fromStore = try await stageFromPack(
-                packSource, into: staging, totalBytes: totalBytes, progress: progress,
-            )
-        }
-        if !fromStore {
-            // Run network I/O and 1 MB SHA-256 hashing off-actor so `unloadModels()`
-            // and cancellation remain immediately responsive during a ~307 MB transfer.
-            try await Self.downloadManifest(
-                manifest,
-                baseURL: baseURL,
-                into: staging,
-                totalBytes: totalBytes,
-                session: session,
-                progress: progress,
-            )
-        }
+        let fromStore: Bool
+        do {
+            fromStore = try await stage(into: staging, totalBytes: totalBytes, progress: progress)
+            try Task.checkCancellation()
+            // Every file has passed its SHA-256 by here, whichever way it came.
+            try Data().write(to: staging.appending(path: installMarkerName))
+            unloadAll()
 
-        try Task.checkCancellation()
-        // Every file has passed its SHA-256 by here, whichever way it came.
-        try Data().write(to: staging.appending(path: installMarkerName))
-        unloadAll()
-
-        if fm.fileExists(atPath: modelDirectory.path(percentEncoded: false)) {
-            _ = try fm.replaceItemAt(modelDirectory, withItemAt: staging)
-        } else {
-            try fm.moveItem(at: staging, to: modelDirectory)
+            if fm.fileExists(atPath: modelDirectory.path(percentEncoded: false)) {
+                _ = try fm.replaceItemAt(modelDirectory, withItemAt: staging)
+            } else {
+                try fm.moveItem(at: staging, to: modelDirectory)
+            }
+        } catch {
+            // The reader's own cancel leaves nothing behind. Any other failure
+            // keeps what has been checked, for the next attempt to carry on
+            // from. Not while another attempt is running, though: the folder
+            // is that one's now.
+            if error is CancellationError || Task.isCancelled, activeDownloads == 1 {
+                try? fm.removeItem(at: staging)
+            }
+            throw error
         }
         Self.excludeFromBackup(modelDirectory)
         // The model is in its own folder now, so the store's copy is a second one.
@@ -464,6 +500,46 @@ public actor CoreMLEmbeddingModel: EmbeddingModel {
             "model": modelID,
             "via": fromStore ? "store" : "github",
         ])
+    }
+
+    /// Fills `staging` with every file, checked: from the store's pack when it
+    /// can supply them, otherwise by downloading whichever are not already
+    /// there. Returns whether the store supplied them.
+    private func stage(
+        into staging: URL,
+        totalBytes: Int64,
+        progress: (@Sendable (Double) -> Void)?,
+    ) async throws -> Bool {
+        // The store first. A miss falls through to the download, which skips
+        // any file the pack did supply intact; only cancellation and a full
+        // disk stop here.
+        if let packSource,
+           try await stageFromPack(packSource, into: staging, totalBytes: totalBytes, progress: progress) {
+            return true
+        }
+        // Run network I/O and 1 MB SHA-256 hashing off-actor so `unloadModels()`
+        // and cancellation remain immediately responsive during a ~307 MB transfer.
+        try await Self.downloadManifest(
+            manifest,
+            baseURL: baseURL,
+            into: staging,
+            totalBytes: totalBytes,
+            session: session,
+            progress: progress,
+        )
+        return false
+    }
+
+    /// The bytes of `manifest` already in `staging` at their expected sizes.
+    /// By size alone: this is for the free-space sum, and each file is held to
+    /// its SHA-256 before it is relied on.
+    private static func stagedBytes(of manifest: [ManifestFile], in staging: URL) -> Int64 {
+        let fm = FileManager.default
+        return manifest.reduce(0) { sum, item in
+            let path = staging.appending(path: item.relativePath).path(percentEncoded: false)
+            let size = ((try? fm.attributesOfItem(atPath: path))?[.size] as? NSNumber)?.int64Value
+            return size == item.sizeBytes ? sum + item.sizeBytes : sum
+        }
     }
 
     // MARK: - The store's pack
@@ -480,8 +556,9 @@ public actor CoreMLEmbeddingModel: EmbeddingModel {
     ///
     /// - Returns: true when all of it is there; false when the store could not
     ///   supply it (no such pack, an error, no progress for `packStallTimeout`,
-    ///   or bytes that fail their checks), in which case `staging` is empty
-    ///   again and the pack is being dropped.
+    ///   or bytes that fail their checks), in which case the pack is being
+    ///   dropped. The files that passed their checks stay in `staging`, and
+    ///   the download checks each again before it skips it.
     /// - Throws: `CancellationError`, and `ModelError.insufficientStorage`,
     ///   which the download could not get past either.
     private func stageFromPack(
@@ -532,7 +609,6 @@ public actor CoreMLEmbeddingModel: EmbeddingModel {
                 "model": modelID,
                 "kind": String(describing: type(of: error)),
             ])
-            Self.emptyDirectory(staging)
             return false
         }
     }
@@ -581,19 +657,14 @@ public actor CoreMLEmbeddingModel: EmbeddingModel {
 
             let verified = try verifyFile(at: targetURL, expectedSize: item.sizeBytes, expectedSHA256: item.sha256)
             guard verified else {
+                // This file goes; the ones before it passed and stay, for the
+                // download to skip.
+                try? fm.removeItem(at: targetURL)
                 throw ModelError.checksumMismatch
             }
 
             completedBytes += item.sizeBytes
             progress?(PackProgress.checking(Double(completedBytes) / Double(totalBytes)))
-        }
-    }
-
-    private static func emptyDirectory(_ directory: URL) {
-        let fm = FileManager.default
-        guard let entries = try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) else { return }
-        for entry in entries {
-            try? fm.removeItem(at: entry)
         }
     }
 
@@ -620,6 +691,9 @@ public actor CoreMLEmbeddingModel: EmbeddingModel {
     public func removeModel() {
         unloadAll()
         sweepIncompleteDownloads()
+        // And what a download that did not finish had staged: removing the
+        // model is the reader saying they do not want its files.
+        try? FileManager.default.removeItem(at: stagingDirectory)
         try? FileManager.default.removeItem(at: modelDirectory)
         if let packSource, FileManager.default.fileExists(atPath: packPendingMarker.path(percentEncoded: false)) {
             discardPack(packSource)
@@ -989,6 +1063,14 @@ public actor CoreMLEmbeddingModel: EmbeddingModel {
             let targetURL = staging.appending(path: item.relativePath)
             try fm.createDirectory(at: targetURL.deletingLastPathComponent(), withIntermediateDirectories: true)
 
+            // Already here from an earlier attempt, or from the store's pack,
+            // and still what the manifest says: not fetched again.
+            if try isStaged(item, at: targetURL) {
+                completedBytes += item.sizeBytes
+                progress?(min(0.99, Double(completedBytes) / Double(totalBytes)))
+                continue
+            }
+
             let baseCompleted = completedBytes
             let delegate = DownloadProgressDelegate { written in
                 let current = min(totalBytes, baseCompleted + written)
@@ -1016,6 +1098,20 @@ public actor CoreMLEmbeddingModel: EmbeddingModel {
 
             completedBytes += item.sizeBytes
             progress?(min(0.99, Double(completedBytes) / Double(totalBytes)))
+        }
+    }
+
+    /// Whether `item` is at `url` with its expected size and SHA-256. A file
+    /// that is there and is not, or cannot be read, counts as absent: the
+    /// download replaces it.
+    private static func isStaged(_ item: ManifestFile, at url: URL) throws -> Bool {
+        guard FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) else { return false }
+        do {
+            return try verifyFile(at: url, expectedSize: item.sizeBytes, expectedSHA256: item.sha256)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            return false
         }
     }
 
