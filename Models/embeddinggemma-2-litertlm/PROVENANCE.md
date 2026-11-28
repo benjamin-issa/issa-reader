@@ -36,6 +36,27 @@ table sits outside the encoder. It differs in precision. Google stores both at
 4 bits, from a model trained for that; the Apple conversion stores them at 8
 bits. That is why this file is 165 MB and the Apple model 307 MB.
 
+## How closely it agrees with the Apple model
+
+Measured on 28 November 2026, on a Mac, through Google's own runtime
+(`litert-lm-api` 0.20.0), over the 298 inputs the Apple model was checked with
+(240 passages, 40 questions, 18 edge cases). "Full precision" is Google's
+unquantised model.
+
+| | This file against full precision | This file against the Apple model | The Apple model against full precision |
+| --- | --- | --- | --- |
+| Cosine, passages (mean / minimum) | 0.985 / 0.975 | 0.985 / 0.975 | 0.9998 / 0.9994 |
+| Cosine, questions (mean / minimum) | 0.989 / 0.983 | 0.989 / 0.983 | 0.9998 / 0.9997 |
+| The same nearest passage, of 40 questions | 33 | 31 | 38 |
+| Overlap of the five nearest passages (mean) | 76% | 77% | 98% |
+| Lowest place given to the other's nearest passage | 4th | 4th | 2nd |
+
+So the two platforms usually find the same best passage for a question, and
+often not the same five. The differences are reshuffles among close candidates:
+this file's five nearest always include the other model's first. The questions
+in this test have no passage written to answer them, so the leading candidates
+are near ties, which is the hardest case for agreement.
+
 ## Changing the model
 
 A different file is a new release tag and a new entry here, never a new file
