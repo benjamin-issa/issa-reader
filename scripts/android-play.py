@@ -19,6 +19,12 @@ the system's openssl is needed.
     scripts/android-play.py upload <bundle.aab> --track internal --publish --notes <file>
     scripts/android-play.py promote <version code> --track alpha --notes <file>
 
+Every commit is made with `changesInReviewBehavior=ERROR_IF_IN_REVIEW`. Left
+to its default, Play cancels whatever it has in review and submits the new
+changes in its place, without a word; with this, a commit made while a release
+is in review is refused, the edit is thrown away, and the review goes on.
+Wait for the review to finish, then run the command again.
+
 `upload` creates the release as a draft, on every track named, from one
 upload: Play takes a version code once, so a second upload of the same bundle
 for another track would be refused. A draft, because Play takes only drafts
@@ -47,10 +53,18 @@ HOST = "https://androidpublisher.googleapis.com"
 UPLOAD_HOST = "https://androidpublisher.googleapis.com/upload"
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 SCOPE = "https://www.googleapis.com/auth/androidpublisher"
-# Seconds a request may take; a bundle upload gets longer.
+# Seconds a request may take. For a bundle upload it is how long the
+# connection may stand still, and how long Play may take to answer once it
+# has the whole bundle: the bundle is sent as a stream, a block at a time, so
+# no limit applies to the whole of it. (Handed over as one block of bytes,
+# the limit is on the whole transfer, and a bundle that carries the search
+# model's pack, some 200 MB, does not fit ten minutes on a slow line.)
 TIMEOUT = 60
-UPLOAD_TIMEOUT = 600
+UPLOAD_TIMEOUT = 1800
 LANGUAGE = "en-US"
+# What a commit does when Play has changes of this app in review: fail,
+# instead of Play's default, which cancels the review and submits these.
+IN_REVIEW = "changesInReviewBehavior=ERROR_IF_IN_REVIEW"
 
 _token_cache = {}
 
@@ -59,6 +73,7 @@ class PlayError(Exception):
     def __init__(self, status, message):
         super().__init__(f"HTTP {status}: {message}")
         self.status = status
+        self.message = message
 
 
 def _credentials():
@@ -109,8 +124,12 @@ def _token():
     return _token_cache["token"]
 
 
-def call(method, path, body=None, *, data=None, content_type=None, timeout=TIMEOUT):
-    """One request; JSON in and out unless `data` carries raw bytes to upload.
+def call(method, path, body=None, *, data=None, content_type=None, content_length=None, timeout=TIMEOUT):
+    """One request; JSON in and out unless `data` carries what to upload.
+
+    `data` is bytes, or a file open for reading in binary with its size as
+    `content_length`: a file is sent a block at a time, so `timeout` bounds
+    each block and not the whole.
 
     `path` is under HOST, or a whole URL (the upload host's). HOST is read
     here, at the call, not bound as a default when the function is defined.
@@ -124,6 +143,9 @@ def call(method, path, body=None, *, data=None, content_type=None, timeout=TIMEO
     elif data is not None:
         payload = data
         headers["Content-Type"] = content_type or "application/octet-stream"
+        if content_length is not None:
+            # Stated, so a stream goes as a plain body of that length and not in chunks.
+            headers["Content-Length"] = str(content_length)
     request = urllib.request.Request(url, data=payload, method=method, headers=headers)
     try:
         with urllib.request.urlopen(request, timeout=timeout) as reply:
@@ -162,14 +184,27 @@ class Edit:
 
     def __exit__(self, kind, value, tb):
         if kind is None and self.commit:
-            call("POST", self.path(":commit"))
-        else:
-            # Best effort, and never in place of the error that brought us here.
             try:
-                call("DELETE", self.path())
-            except Exception:
-                pass
+                call("POST", self.path(f":commit?{IN_REVIEW}"))
+            except PlayError as error:
+                # Refused, as it is when a release is in review: nothing of
+                # the edit is kept, and nothing in review was touched.
+                self.discard()
+                raise PlayError(
+                    error.status,
+                    f"{error.message} (Nothing was committed. If a release of this app is in review, "
+                    "wait for the review to finish and run this again.)",
+                ) from None
+        else:
+            self.discard()
         return False
+
+    def discard(self):
+        # Best effort, and never in place of the error that brought us here.
+        try:
+            call("DELETE", self.path())
+        except Exception:
+            pass
 
 
 def status():
@@ -219,9 +254,12 @@ def listing(directory: Path):
 
 def upload(bundle: Path, tracks: list[str], notes: Path | None, publish: bool = False):
     """The bundle, uploaded once, and a release of it on each of `tracks`: a draft, or rolled out with `publish`."""
+    size = bundle.stat().st_size
     with Edit() as edit:
-        made = call("POST", f"{UPLOAD_HOST}{edit.path('/bundles')}?uploadType=media",
-                    data=bundle.read_bytes(), content_type="application/octet-stream", timeout=UPLOAD_TIMEOUT)
+        # As a stream: see UPLOAD_TIMEOUT.
+        with bundle.open("rb") as stream:
+            made = call("POST", f"{UPLOAD_HOST}{edit.path('/bundles')}?uploadType=media",
+                        data=stream, content_type="application/octet-stream", content_length=size, timeout=UPLOAD_TIMEOUT)
         code = str(made["versionCode"])
         release = {"versionCodes": [code], "status": "completed" if publish else "draft"}
         if notes:
