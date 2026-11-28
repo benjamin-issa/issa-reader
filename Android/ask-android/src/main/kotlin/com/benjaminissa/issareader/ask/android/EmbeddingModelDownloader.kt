@@ -36,8 +36,8 @@ import java.util.concurrent.atomic.AtomicReference
  * The one file the search model is, pinned: a size and a SHA-256 that a
  * download has to match before anything is loaded from it.
  *
- * @param revision the commit of the repository the file is fetched from. A
- *   half-finished download of another revision is never continued.
+ * @param revision the release the file is fetched from. A half-finished
+ *   download of another release is never continued.
  */
 internal data class EmbeddingModelFile(val name: String, val sizeBytes: Long, val sha256: String, val revision: String)
 
@@ -47,10 +47,11 @@ internal data class EmbeddingModelFile(val name: String, val sizeBytes: Long, va
  *
  * The rules:
  *
- * - **Pinned and verified.** The address names a commit, and what arrives is
+ * - **Pinned and verified.** The address names a release, and what arrives is
  *   held to [EmbeddingModelFile]'s exact size and then its SHA-256, hashed a
  *   megabyte at a time. Only a file that passed both is ever moved to where
- *   the model loads from, and the move is atomic.
+ *   the model loads from, and the move is atomic. A file that arrived another
+ *   way — the store's own delivery ([adopt]) — is held to the same two.
  * - **A retry goes on from where the last attempt stopped.** The download is
  *   written to one `.part` file that a failed or cancelled attempt leaves
  *   behind, with a note beside it of what it is part of and the server's
@@ -60,7 +61,7 @@ internal data class EmbeddingModelFile(val name: String, val sizeBytes: Long, va
  *   that failed its checks.
  * - **Room first.** The download does not start without room for what is
  *   still to come and [FREE_SPACE_HEADROOM_BYTES] over.
- * - **Encrypted all the way.** The repository answers with a redirect to its
+ * - **Encrypted all the way.** The release answers with a redirect to its
  *   file host, which is followed, but never from `https` to `http`.
  *
  * Nothing here knows about the engine. [LiteRtEmbeddingModel] owns one of
@@ -80,6 +81,9 @@ internal class EmbeddingModelDownloader(
 
     private val partFile = File(directory, "${file.name}.part")
     private val noteFile = File(directory, "${file.name}.part.json")
+
+    /** A file being adopted ([adopt]), apart from the download's own part so that a refused one costs the download nothing. */
+    private val adoptedFile = File(directory, "${file.name}.adopted")
     private val url: HttpUrl = "${baseUrl.trimEnd('/')}/${file.name}".toHttpUrl()
 
     /**
@@ -173,6 +177,95 @@ internal class EmbeddingModelDownloader(
     }
 
     /**
+     * Installs a copy of the file that reached the device another way — the
+     * store's own delivery of it — exactly as a download is installed: held
+     * to the pinned size and SHA-256 here, in this directory, and only then
+     * moved into place. Returns at once when the file is already installed.
+     *
+     * [source] is moved here where it can be — a rename on the same storage,
+     * which costs neither a second copy nor the time to make one — and copied
+     * where it cannot. (A hard link would leave it in place, but Android
+     * denies apps the making of one.) Either way it is never loaded from
+     * where it was, and whatever is left of where it came from is the
+     * caller's to delete.
+     *
+     * @param beforeInstall as [download]'s.
+     * @throws EmbeddingModelError [EmbeddingModelError.ChecksumMismatch] for a
+     *   file that is not the pinned one, which is deleted if it was moved;
+     *   [EmbeddingModelError.InsufficientStorage] when it has to be copied and
+     *   there is no room; [EmbeddingModelError.Withdrawn] for a [remove]
+     *   landing on it.
+     */
+    suspend fun adopt(source: File, beforeInstall: suspend () -> Unit = {}) {
+        lock.withLock {
+            withContext(Dispatchers.IO) {
+                val removal = removals.get()
+                if (isInstalledOnDisk()) return@withContext
+                // The size first: a file of another size is refused before a byte of it is copied.
+                if (!source.isFile || source.length() != file.sizeBytes) {
+                    IssaLog.warning("ask embedding delivery failed its checks")
+                    throw EmbeddingModelError.ChecksumMismatch()
+                }
+                if (!directory.isDirectory && !directory.mkdirs()) throw storageFailure(IOException("the model's directory could not be made"))
+                adoptedFile.delete()
+                try {
+                    val moved = try {
+                        Files.move(source.toPath(), adoptedFile.toPath(), StandardCopyOption.ATOMIC_MOVE)
+                        true
+                    } catch (_: Exception) {
+                        // Another volume, or a file that is not this app's to move.
+                        false
+                    }
+                    if (!moved) {
+                        if (freeSpace(directory) < file.sizeBytes + FREE_SPACE_HEADROOM_BYTES) throw EmbeddingModelError.InsufficientStorage()
+                        copy(source, adoptedFile, removal)
+                    }
+                    if (!matchesPin(adoptedFile) { ensureActive() }) {
+                        IssaLog.warning("ask embedding delivery failed its checks")
+                        throw EmbeddingModelError.ChecksumMismatch()
+                    }
+                    ensureActive()
+                    if (removals.get() != removal) throw EmbeddingModelError.Withdrawn()
+                    beforeInstall()
+                    try {
+                        Files.move(
+                            adoptedFile.toPath(), modelFile.toPath(),
+                            StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING,
+                        )
+                    } catch (error: IOException) {
+                        throw storageFailure(error)
+                    }
+                } finally {
+                    // Moved into place, or not the file: nothing of it stays here.
+                    adoptedFile.delete()
+                }
+                // What a download had fetched of the same file is not needed now.
+                discardStaging()
+                IssaLog.info("ask embedding model installed", mapOf("revision" to file.revision.take(12), "from" to "delivery"))
+            }
+        }
+    }
+
+    private suspend fun copy(source: File, target: File, removal: Int) {
+        try {
+            source.inputStream().use { input ->
+                FileOutputStream(target).use { output ->
+                    val chunk = ByteArray(HASH_CHUNK_BYTES)
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        if (removals.get() != removal) throw EmbeddingModelError.Withdrawn()
+                        val read = input.read(chunk)
+                        if (read < 0) break
+                        output.write(chunk, 0, read)
+                    }
+                }
+            }
+        } catch (error: IOException) {
+            throw storageFailure(error)
+        }
+    }
+
+    /**
      * Deletes the file and anything half-downloaded. A download in flight is
      * stopped and fails with [EmbeddingModelError.Withdrawn].
      */
@@ -183,6 +276,7 @@ internal class EmbeddingModelDownloader(
             activeCall.get()?.cancel()
             lock.withLock {
                 modelFile.delete()
+                adoptedFile.delete()
                 discardStaging()
                 // Only when nothing else is in it.
                 directory.delete()
@@ -199,7 +293,11 @@ internal class EmbeddingModelDownloader(
     suspend fun discardStalePart() {
         if (!lock.tryLock()) return
         try {
-            withContext(Dispatchers.IO) { if (partFile.exists() || noteFile.exists()) resumableBytes() }
+            withContext(Dispatchers.IO) {
+                if (partFile.exists() || noteFile.exists()) resumableBytes()
+                // A delivered file a dead process was half-way through installing.
+                adoptedFile.delete()
+            }
         } finally {
             lock.unlock()
         }
@@ -431,16 +529,23 @@ internal class EmbeddingModelDownloader(
     }
 
     companion object {
-        /** Google's own LiteRT-LM build of EmbeddingGemma, at one commit. Apache-2.0, and not gated. */
-        const val REPOSITORY = "litert-community/embeddinggemma-2-text-270m-litert-lm"
-        const val PINNED_REVISION = "9be6e8b90982095dc05c2bd162e4b954ee4dbac7"
-        const val DEFAULT_BASE_URL = "https://huggingface.co/$REPOSITORY/resolve/$PINNED_REVISION/"
+        /**
+         * Google's own LiteRT-LM build of EmbeddingGemma (Apache-2.0),
+         * republished byte for byte as a release of this project, which is
+         * where the file is downloaded from when the store does not deliver
+         * it. `Models/embeddinggemma-2-litertlm/` in the repository is the
+         * file's record, and `EmbeddingModelPinTest` holds [PINNED_FILE] and
+         * this address to it. A different file is a new tag, never a new file
+         * under this one: every build that shipped holds this digest.
+         */
+        const val RELEASE_TAG = "embeddinggemma-2-litertlm-v1"
+        const val DEFAULT_BASE_URL = "https://github.com/benjamin-issa/issa-reader/releases/download/$RELEASE_TAG/"
 
         val PINNED_FILE = EmbeddingModelFile(
             name = "embeddinggemma-2-text-270m.litertlm",
             sizeBytes = 164_626_432,
             sha256 = "2d079ee2f6f066b1f368e8d7c819f55214eaef1d0513b312321901f30ab286fb",
-            revision = PINNED_REVISION,
+            revision = RELEASE_TAG,
         )
 
         /** Room asked for beyond the download itself, so installing never runs the device out. */

@@ -67,6 +67,8 @@ class LiteRtEmbeddingModel internal constructor(
     private val runtime: EmbeddingRuntime,
     private val engineContext: CoroutineContext = Dispatchers.IO.limitedParallelism(1),
     private val nanoTime: () -> Long = System::nanoTime,
+    /** How the file reaches the device: the store's pack first where there is one, then the download. */
+    private val delivery: EmbeddingModelDelivery = EmbeddingModelDelivery(files, pack = null),
 ) : EmbeddingModel {
     /**
      * @param modelDirectory where the model's file is kept:
@@ -75,13 +77,33 @@ class LiteRtEmbeddingModel internal constructor(
      * @param cacheDirectory the app's cache directory. The engine's compiled
      *   weights go in a folder of this model's own inside it; the system may
      *   clear it, and the next load makes them again.
-     * @param baseUrl where the file is fetched from, ending in the commit.
+     * @param baseUrl where the file is downloaded from, ending in the release.
+     * @param pack the store's own delivery of the file, tried before the
+     *   download; null where there is no store to ask.
+     * @param isOnline whether the device has a connection at this moment,
+     *   which decides whose fault a network failure under [pack] is.
      */
-    constructor(modelDirectory: File, cacheDirectory: File, baseUrl: String = DEFAULT_BASE_URL) : this(
+    constructor(
+        modelDirectory: File,
+        cacheDirectory: File,
+        baseUrl: String = DEFAULT_BASE_URL,
+        pack: ModelPackSource? = null,
+        isOnline: () -> Boolean = { true },
+    ) : this(
         files = EmbeddingModelDownloader(modelDirectory, baseUrl),
         cacheDirectory = File(cacheDirectory, "AskModels/$MODEL_ID"),
         runtime = LiteRtEmbeddingRuntime,
+        pack = pack,
+        isOnline = isOnline,
     )
+
+    private constructor(
+        files: EmbeddingModelDownloader,
+        cacheDirectory: File,
+        runtime: EmbeddingRuntime,
+        pack: ModelPackSource?,
+        isOnline: () -> Boolean,
+    ) : this(files, cacheDirectory, runtime, delivery = EmbeddingModelDelivery(files, pack, isOnline))
 
     /**
      * Names this exact file, loaded with this window and these prefixes. A
@@ -112,9 +134,13 @@ class LiteRtEmbeddingModel internal constructor(
 
     /**
      * Deletes a half-finished download too old to continue (a week) or left by
-     * another version of the app. Worth calling once at launch.
+     * another version of the app, and a store's pack that an earlier process
+     * fetched and never got to remove. Worth calling once at launch.
      */
-    suspend fun discardStaleDownload() = files.discardStalePart()
+    suspend fun discardStaleDownload() {
+        files.discardStalePart()
+        delivery.discardLeftoverPack()
+    }
 
     /**
      * Reads the disk again: after something other than this object may have
@@ -130,9 +156,11 @@ class LiteRtEmbeddingModel internal constructor(
         if (files.isInstalledOnDisk()) EmbeddingModelState.Ready else EmbeddingModelState.NotInstalled
 
     /**
-     * Downloads the model, verifies it and installs it; returns once it is in
-     * place, at once if it already is. An ordinary suspending call: cancel it
-     * to stop the download, and call it again to go on from where it stopped.
+     * Fetches the model — from the store's pack where there is one and it
+     * delivers, by download otherwise — verifies it and installs it; returns
+     * once it is in place, at once if it already is. An ordinary suspending
+     * call: cancel it to stop, and call it again to go on from where a
+     * download stopped.
      *
      * @param onProgress called on a background thread with 0 to 1, in steps of
      *   a whole percent. [state] carries the same.
@@ -142,7 +170,7 @@ class LiteRtEmbeddingModel internal constructor(
     suspend fun download(onProgress: ((Double) -> Unit)? = null) {
         downloads.incrementAndGet()
         try {
-            files.download(
+            delivery.deliver(
                 onProgress = { progress ->
                     mutableState.value = EmbeddingModelState.Downloading(progress)
                     onProgress?.invoke(progress)
@@ -169,14 +197,16 @@ class LiteRtEmbeddingModel internal constructor(
     }
 
     /**
-     * Unloads the model and deletes its file, anything half-downloaded and
-     * the engine's compiled weights. A download in flight is stopped with
+     * Unloads the model and deletes its file, anything half-downloaded, the
+     * store's pack if one is on the device, and the engine's compiled
+     * weights. A download in flight is stopped with
      * [EmbeddingModelError.Withdrawn], and a call using the model fails with
      * [EmbeddingFault.Unloaded].
      */
     suspend fun remove() {
         unload()
         files.remove()
+        delivery.discardPack()
         // A call that got in between the two loaded a file that is now gone.
         unload()
         withContext(Dispatchers.IO) { cacheDirectory.deleteRecursively() }
@@ -452,8 +482,11 @@ class LiteRtEmbeddingModel internal constructor(
         /** Stored beside every vector this model makes. */
         const val MODEL_ID = "embeddinggemma-2-text-270m-litertlm"
 
-        /** The size of the download, for the screen that offers it. */
-        const val TOTAL_DOWNLOAD_BYTES: Long = 164_626_432
+        /** The size of the download, for the screen that offers it: the pinned file's own. */
+        val TOTAL_DOWNLOAD_BYTES: Long get() = EmbeddingModelDownloader.PINNED_FILE.sizeBytes
+
+        /** The model's one file, by the name it has in a release and in the store's pack. */
+        val FILE_NAME: String get() = EmbeddingModelDownloader.PINNED_FILE.name
 
         const val DEFAULT_BASE_URL: String = EmbeddingModelDownloader.DEFAULT_BASE_URL
 

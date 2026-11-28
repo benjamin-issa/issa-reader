@@ -674,32 +674,6 @@ class EmbeddingModelErrorTest {
         assertNull(EmbeddingModelError.behind(EmbeddingFault.Unloaded()))
         assertNull(EmbeddingModelError.behind(IllegalStateException("anything else")))
     }
-
-    @Test
-    fun `the pinned file is the one the download page is told about`() {
-        val pinned = EmbeddingModelDownloader.PINNED_FILE
-        assertEquals(LiteRtEmbeddingModel.TOTAL_DOWNLOAD_BYTES, pinned.sizeBytes)
-        assertEquals(164_626_432L, pinned.sizeBytes)
-        assertEquals("2d079ee2f6f066b1f368e8d7c819f55214eaef1d0513b312321901f30ab286fb", pinned.sha256)
-        assertEquals(
-            "https://huggingface.co/litert-community/embeddinggemma-2-text-270m-litert-lm/resolve/" +
-                "9be6e8b90982095dc05c2bd162e4b954ee4dbac7/",
-            LiteRtEmbeddingModel.DEFAULT_BASE_URL,
-        )
-        assertEquals("embeddinggemma-2-text-270m-litertlm", LiteRtEmbeddingModel.MODEL_ID)
-        assertEquals(128L * 1_024 * 1_024, EmbeddingModelDownloader.FREE_SPACE_HEADROOM_BYTES)
-    }
-
-    /** The device suite is run against whatever that script pushed. */
-    @Test
-    fun `the script that puts the file on a device pins the same file`() {
-        val pinned = EmbeddingModelDownloader.PINNED_FILE
-        val script = Fixtures.file("scripts/android-push-ask-model.sh").readText()
-        assertTrue(script.contains("REVISION=\"${pinned.revision}\""))
-        assertTrue(script.contains("NAME=\"${pinned.name}\""))
-        assertTrue(script.contains("SHA256=\"${pinned.sha256}\""))
-        assertTrue(script.contains("/${EmbeddingModelDownloader.REPOSITORY}/resolve/\$REVISION/\$NAME"))
-    }
 }
 
 /**

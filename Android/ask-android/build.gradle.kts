@@ -66,6 +66,8 @@ dependencies {
     // redirect that must not leave it.
     testImplementation(libs.mockwebserver)
     testImplementation(libs.okhttp.tls)
+    // The store's delivery of it, and the wait for one that has stalled, on a clock of the suite's own.
+    testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(platform(libs.compose.bom))
     testImplementation(libs.compose.ui.test.junit4)
     debugImplementation(libs.compose.ui.test.manifest)
