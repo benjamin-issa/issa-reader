@@ -46,6 +46,9 @@ final class OpenAIBrowserAuth {
             hostID: hostID,
             existingClientID: existingClientID,
         )
+        // Before the browser opens: the listener answers nothing until it
+        // knows which sign-in it is waiting for.
+        await server.expect(state: request.state)
 
         let sessionController = AuthSessionController(callbackScheme: Self.completionScheme)
         let authURL = request.url
@@ -229,6 +232,35 @@ extension AuthSessionController: ASWebAuthenticationPresentationContextProviding
 
 // MARK: - Ephemeral 127.0.0.1 loopback callback server
 
+/// The listener's judgement of one request, apart from its sockets.
+///
+/// Anything on the device can connect to a loopback port, and so can a web
+/// page the reader has open. Only the browser the sign-in was opened in knows
+/// the `state` the sign-in was started with, so a request without exactly that
+/// state is not the answer: it is refused, and the wait goes on. The first
+/// request for the path used to be taken for the answer whatever it carried,
+/// which ended the wait and failed the sign-in with "Couldn't verify the
+/// ChatGPT sign-in response".
+enum OpenAILoopback {
+    /// The callback's address when `target` is this sign-in's own answer: a
+    /// request for `path` carrying `state`. Nil for anything else.
+    ///
+    /// - Parameter target: the request line's target, or nil for a request
+    ///   that could not be read as a `GET`.
+    /// - Parameter state: the state the sign-in was started with. Empty
+    ///   before one has been, and nothing is the answer then.
+    static func callback(target: String?, port: UInt16, path: String, state: String) -> URL? {
+        guard !state.isEmpty, let target,
+              let url = URL(string: "http://127.0.0.1:\(port)\(target)"),
+              url.path == path,
+              let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+              // The first of a repeated name counts, as `parseCallback` reads it.
+              query.first(where: { $0.name == "state" })?.value == state
+        else { return nil }
+        return url
+    }
+}
+
 /// Tiny single-shot HTTP server bound strictly to `127.0.0.1:<ephemeral-port>`.
 /// Never opens a LAN socket and tears itself down as soon as the OAuth callback
 /// arrives or sign-in is cancelled.
@@ -243,6 +275,8 @@ private actor LoopbackCallbackServer {
     private let queue = DispatchQueue(label: "issa.ask.openai.loopback")
     private var listener: NWListener?
     private var boundPort: UInt16 = 0
+    /// The state of the sign-in being waited for. See `OpenAILoopback`.
+    private var expectedState = ""
     private var capturedURL: URL?
     private var callbackContinuation: CheckedContinuation<URL, any Error>?
 
@@ -286,6 +320,12 @@ private actor LoopbackCallbackServer {
         return port
     }
 
+    /// Says which sign-in's answer to wait for, once its request exists: the
+    /// port has to be bound before the request can be made.
+    func expect(state: String) {
+        expectedState = state
+    }
+
     func waitForCallback() async throws -> URL {
         if let capturedURL { return capturedURL }
         return try await withTaskCancellationHandler {
@@ -325,10 +365,10 @@ private actor LoopbackCallbackServer {
     }
 
     private func respond(target: String?, on connection: NWConnection) {
-        guard let target,
-              let fullURL = URL(string: "http://127.0.0.1:\(boundPort)\(target)"),
-              fullURL.path == expectedPath
-        else {
+        // Anything but this sign-in's own answer is refused, and the wait goes on.
+        guard let fullURL = OpenAILoopback.callback(
+            target: target, port: boundPort, path: expectedPath, state: expectedState,
+        ) else {
             let notFound = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
             connection.send(content: Data(notFound.utf8), completion: .contentProcessed { _ in
                 connection.cancel()
