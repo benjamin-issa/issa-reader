@@ -3,6 +3,7 @@ import Foundation
 import IssaAsk
 import IssaCore
 import Observation
+import Synchronization
 #if canImport(UIKit)
 import UIKit
 #elseif canImport(AppKit)
@@ -118,6 +119,9 @@ final class AskCoordinator {
     /// Takes and gives back the hold. Injectable because the real one is a
     /// flag on `UIApplication` that the display tests assert on.
     private let downloadWake: @MainActor (Bool) -> Void
+    /// The last of the running download's progress reports to be shown, by
+    /// its place among them. See `DownloadProgressSteps`.
+    @ObservationIgnored private var embeddingDownloadStep = 0
     /// Whether any window of the app is still in front, asked when one of
     /// them goes to the background. A test's to replace: a running app's
     /// scenes cannot be arranged from one.
@@ -498,11 +502,21 @@ final class AskCoordinator {
         embeddingModelState = .downloading(progress: 0)
 
         let removalToAwait = pendingModelRemoval
+        // The download reports every few kilobytes, and each report used to
+        // become a main-actor task of its own: thousands of them, landing in
+        // no particular order, so the figure on the row stepped backwards.
+        // Only a whole percent more than the last is passed on, numbered as
+        // it is, and one that lands after a later one is not shown.
+        let steps = DownloadProgressSteps()
+        embeddingDownloadStep = 0
         let reportProgress: @Sendable (Double) -> Void = { [weak self] fraction in
+            guard let step = steps.step(for: fraction) else { return }
             Task { @MainActor [weak self] in
                 guard let self, self.embeddingDownloadToken == token,
-                      case .downloading = self.embeddingModelState
+                      case .downloading = self.embeddingModelState,
+                      step > self.embeddingDownloadStep
                 else { return }
+                self.embeddingDownloadStep = step
                 self.embeddingModelState = .downloading(progress: fraction)
             }
         }
@@ -1128,6 +1142,34 @@ final class AskCoordinator {
 }
 
 // MARK: -
+
+/// Which of a download's progress reports are worth showing, and in what
+/// order: the first to reach each whole percent, and the last.
+///
+/// A class with a lock, because the reports arrive on the download's own
+/// threads and the closure that receives them is `@Sendable`.
+final class DownloadProgressSteps: Sendable {
+    private let state = Mutex((percent: -1, step: 0))
+
+    /// The place of `fraction` among the reports worth showing, counting from
+    /// one, or nil for a report that is not: one within the whole percent
+    /// already shown, or behind it.
+    ///
+    /// The end is always worth showing. So is a report of nothing at all
+    /// after something: that is the download starting again by its other
+    /// route, the store's pack having failed part-way, and a figure left
+    /// standing where the pack stopped would look like a download that had.
+    func step(for fraction: Double) -> Int? {
+        let percent = Int((min(1, max(0, fraction)) * 100).rounded(.down))
+        return state.withLock { state in
+            let startsAgain = fraction <= 0 && state.percent > 0
+            guard percent > state.percent || fraction >= 1 || startsAgain else { return nil }
+            state.percent = percent
+            state.step += 1
+            return state.step
+        }
+    }
+}
 
 /// What keeps the device awake while the search model downloads.
 ///

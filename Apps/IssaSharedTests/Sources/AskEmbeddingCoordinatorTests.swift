@@ -526,6 +526,27 @@ struct AskEmbeddingCoordinatorTests {
         var holds: [Bool] = []
     }
 
+    @Test("only the first report to reach each whole percent is shown, in order, with the end and a fresh start let through")
+    func progressSteps() {
+        let steps = DownloadProgressSteps()
+        #expect(steps.step(for: 0) == 1)
+        #expect(steps.step(for: 0.004) == nil, "still nought per cent")
+        #expect(steps.step(for: 0.42) == 2)
+        #expect(steps.step(for: 0.429) == nil, "the same whole percent")
+        #expect(steps.step(for: 0.41) == nil, "behind what has been shown")
+        #expect(steps.step(for: 0.43) == 3)
+        // The store's pack failed part-way and the download begins.
+        #expect(steps.step(for: 0) == 4)
+        #expect(steps.step(for: 0.2) == 5)
+        #expect(steps.step(for: 1) == 6)
+        #expect(steps.step(for: 1) == 7, "the end is always let through")
+
+        // Thousands of reports become at most a hundred and one.
+        let many = DownloadProgressSteps()
+        let admitted = (0...30_000).compactMap { many.step(for: Double($0) / 30_000) }
+        #expect(admitted == Array(1...101))
+    }
+
     @Test("the device is held awake while the search model downloads, and let go however the download ends")
     func downloadHoldsTheDeviceAwake() async throws {
         let server = ScriptedServer.make("search-model")
