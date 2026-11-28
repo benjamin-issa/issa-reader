@@ -107,6 +107,16 @@ final class AskCoordinator {
     let isEmbeddingModelHardwareSupported: Bool
     /// Observable installation state of the optional on-device search model.
     private(set) var embeddingModelState: EmbeddingModelState = .notInstalled
+    /// Whether any window of the app is still in front, asked when one of
+    /// them goes to the background. A test's to replace: a running app's
+    /// scenes cannot be arranged from one.
+    @ObservationIgnored var isAnyWindowInFront: @MainActor () -> Bool = {
+        #if os(iOS)
+        SceneForeground.isAnyForeground(UIApplication.shared.connectedScenes.map { SceneForeground.SceneState($0) })
+        #else
+        false
+        #endif
+    }
     /// Books currently running a background embedding pass (only populated when
     /// unembedded read spans remain, so already-indexed books never flash a spinner).
     private(set) var indexingBooks: Set<String> = []
@@ -975,7 +985,14 @@ final class AskCoordinator {
     /// logging "ask job finished quietly". Leaving the app mid-question is
     /// exactly who the notification is for; the flag is set here too.
     func appDidEnterBackground() {
-        embeddingScheduler.appDidEnterBackground(hasWorkingJob: hasWorkingJob)
+        // Told once for every window that goes, and one window going is not
+        // the app going. On an iPad with two of them, closing one stopped the
+        // indexing and unloaded the model under a reader still reading in the
+        // other, and nothing started them again: that window never became
+        // active, because it never stopped being.
+        if !isAnyWindowInFront() {
+            embeddingScheduler.appDidEnterBackground(hasWorkingJob: hasWorkingJob)
+        }
         #if os(iOS)
         guard hasWorkingJob else { return }
         // Before the assertion guard, so a second backgrounding while one is

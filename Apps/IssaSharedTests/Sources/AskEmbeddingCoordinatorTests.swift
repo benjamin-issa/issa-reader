@@ -424,5 +424,96 @@ struct AskEmbeddingCoordinatorTests {
         bench.scheduler.askSheetClosed(bookUUID: "prewarm-book")
         bench.scheduler.modelRemoved()
     }
+
+    // MARK: - One window of two
+
+    /// A coordinator whose search model is `embedder`, over its own index
+    /// directory and defaults.
+    private static func coordinator(
+        embedding embedder: any EmbeddingModel,
+    ) throws -> (AskCoordinator, AskIndexStore, URL, String) {
+        let directory = URL.temporaryDirectory.appending(path: "issa-ask-embedding-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let (defaults, suite) = SharedFixtures.scratchDefaults()
+        let store = AskIndexStore(directory: directory)
+        let coordinator = AskCoordinator(
+            store: store,
+            model: ScriptedAnswerModel(),
+            notifier: nil,
+            defaults: defaults,
+            embeddingModel: embedder,
+            centre: NotificationCenter(),
+        )
+        return (coordinator, store, directory, suite)
+    }
+
+    /// Counts its batches. The first goes straight through and the rest wait
+    /// to be let through, so that the test, and not the clock, decides how far
+    /// the indexing had got when a window left.
+    private actor GatedEmbedder: EmbeddingModel {
+        nonisolated let modelID = "gated-mock"
+        private(set) var calls = 0
+        private var open = false
+        private var held: [CheckedContinuation<Void, Never>] = []
+
+        func embed(_ texts: [String], mode: EmbeddingMode) async throws -> [[Float]] {
+            calls += 1
+            if calls > 1, !open {
+                await withCheckedContinuation { held.append($0) }
+            }
+            return texts.map { _ in [1, 0, 0, 0] }
+        }
+
+        func letThrough() {
+            open = true
+            for batch in held { batch.resume() }
+            held = []
+        }
+    }
+
+    @Test("one window going to the background does not stop the indexing a window still in front needs")
+    func oneWindowLeavingKeepsIndexing() async throws {
+        let embedder = GatedEmbedder()
+        let (coordinator, _, directory, suite) = try Self.coordinator(embedding: embedder)
+        defer { AskCoordinatorTests.cleanUp(directory, suite) }
+        let source = try AskCoordinatorTests.source(uuid: "two-windows-\(UUID().uuidString)")
+        defer { coordinator.stopBackgroundEmbeddings(for: source.bookUUID) }
+
+        // The sheet open, so there is a pace whatever this Mac's thermal state.
+        coordinator.prepare(source: source)
+        coordinator.indexEmbeddingsInBackground(source: source, upToSpine: source.package.spine.count - 1)
+        // Its second batch is waiting: the indexing is under way, and most of
+        // the book is still to do.
+        #expect(await Self.eventually { await embedder.calls == 2 })
+
+        // The iPad's other window goes; this one is still being read in.
+        coordinator.isAnyWindowInFront = { true }
+        coordinator.appDidEnterBackground()
+        await embedder.letThrough()
+        #expect(
+            await Self.eventually { await embedder.calls >= 5 },
+            "indexing stopped with a window still in front",
+        )
+    }
+
+    @Test("the last window going to the background stops the indexing")
+    func lastWindowLeavingStopsIndexing() async throws {
+        let embedder = GatedEmbedder()
+        let (coordinator, _, directory, suite) = try Self.coordinator(embedding: embedder)
+        defer { AskCoordinatorTests.cleanUp(directory, suite) }
+        let source = try AskCoordinatorTests.source(uuid: "one-window-\(UUID().uuidString)")
+        defer { coordinator.stopBackgroundEmbeddings(for: source.bookUUID) }
+
+        coordinator.prepare(source: source)
+        coordinator.indexEmbeddingsInBackground(source: source, upToSpine: source.package.spine.count - 1)
+        #expect(await Self.eventually { await embedder.calls == 2 })
+
+        coordinator.isAnyWindowInFront = { false }
+        coordinator.appDidEnterBackground()
+        // The batch that was waiting ends, and no other is begun.
+        await embedder.letThrough()
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(await embedder.calls == 2)
+    }
 }
 #endif
