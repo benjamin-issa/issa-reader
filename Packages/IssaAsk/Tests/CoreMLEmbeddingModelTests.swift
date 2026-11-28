@@ -841,6 +841,93 @@ struct CoreMLEmbeddingModelTests {
             }
         }
     }
+
+    // MARK: - Unloaded while loading
+
+    /// A model folder that passes `isInstalledOnDisk()` and holds a tokeniser
+    /// large enough to take a moment to parse, so an unload can land while it
+    /// is loading. Nothing else of a model is there.
+    private static func modelWithSlowTokenizer(in root: URL) throws -> CoreMLEmbeddingModel {
+        var entries: [String] = [
+            "\"<pad>\": 0", "\"<eos>\": 1", "\"<bos>\": 2", "\"<unk>\": 3", "\"<mask>\": 4",
+        ]
+        let hex = Array("0123456789ABCDEF")
+        for byte in 0..<256 {
+            entries.append("\"<0x\(hex[byte >> 4])\(hex[byte & 0x0F])>\": \(238 + byte)")
+        }
+        for filler in 0..<400_000 {
+            entries.append("\"filler\(filler)\": \(1_000 + filler)")
+        }
+        let json = "{\"added_tokens\": [], \"model\": {\"type\": \"BPE\", "
+            + "\"vocab\": {\(entries.joined(separator: ", "))}, \"merges\": []}}"
+        let tokenizer = Data(json.utf8)
+
+        let modelDir = root.appending(path: "test-model", directoryHint: .isDirectory)
+        let text = modelDir.appending(path: "text", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: text, withIntermediateDirectories: true)
+        try tokenizer.write(to: text.appending(path: "tokenizer.json"))
+        let model = CoreMLEmbeddingModel(
+            modelDirectory: modelDir,
+            modelID: "test-model",
+            manifest: [.init(
+                relativePath: "text/tokenizer.json", sizeBytes: Int64(tokenizer.count), sha256: sha256Hex(tokenizer),
+            )],
+        )
+        try Data().write(to: modelDir.appending(path: model.installMarkerName))
+        #expect(model.isInstalledOnDisk())
+        return model
+    }
+
+    /// Asks the model to embed while it is unloaded every few milliseconds,
+    /// and says how the asking ended once an unload has landed while the
+    /// model was loading.
+    ///
+    /// On a busy machine none may: the tokeniser then finishes loading and it
+    /// is the weights, which are not there, that fail, with a file error.
+    /// That attempt tested nothing, and is made again.
+    private static func embedWhileUnloading(
+        _ model: CoreMLEmbeddingModel, callerCancelled: Bool,
+    ) async -> Result<[[Float]], any Error> {
+        var result: Result<[[Float]], any Error> = .success([])
+        for _ in 0..<20 {
+            let asking = Task { try await model.embed(["Where is Alice?"], mode: .query) }
+            if callerCancelled { asking.cancel() }
+            let unloading = Task {
+                while !Task.isCancelled {
+                    await model.unloadAll()
+                    try? await Task.sleep(for: .milliseconds(5))
+                }
+            }
+            result = await asking.result
+            unloading.cancel()
+            await unloading.value
+            guard case let .failure(error) = result, error is CocoaError else { break }
+            await model.unloadAll()
+        }
+        return result
+    }
+
+    @Test("a model unloaded while it loads fails the question as a model, not as the reader's cancel")
+    func unloadWhileLoadingIsNotACancel() async throws {
+        let root = try AskFixture.temporaryDirectory()
+        defer { AskFixture.remove(root) }
+        let model = try Self.modelWithSlowTokenizer(in: root)
+
+        // The caller is not cancelled: what it hears has to be something the
+        // retriever falls back from, which `CancellationError` is not.
+        let result = await Self.embedWhileUnloading(model, callerCancelled: false)
+        #expect(throws: CoreMLEmbeddingModel.ModelError.inferenceFailed) { try result.get() }
+    }
+
+    @Test("a caller that was itself cancelled still hears a cancel when the model is unloaded under it")
+    func unloadWhileLoadingKeepsACancelledCallersCancel() async throws {
+        let root = try AskFixture.temporaryDirectory()
+        defer { AskFixture.remove(root) }
+        let model = try Self.modelWithSlowTokenizer(in: root)
+
+        let result = await Self.embedWhileUnloading(model, callerCancelled: true)
+        #expect(throws: CancellationError.self) { try result.get() }
+    }
     #endif
 }
 

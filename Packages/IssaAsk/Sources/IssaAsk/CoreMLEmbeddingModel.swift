@@ -790,17 +790,30 @@ public actor CoreMLEmbeddingModel: EmbeddingModel {
         do {
             loaded = try await task.value
         } catch {
-            if tokenizerUnloadGeneration == generation {
-                tokenizerLoadTask = nil
+            guard tokenizerUnloadGeneration == generation else {
+                throw Self.unloadedWhileLoading()
             }
+            tokenizerLoadTask = nil
             throw error
         }
         guard tokenizerUnloadGeneration == generation else {
-            throw CancellationError()
+            throw Self.unloadedWhileLoading()
         }
         tokenizer = loaded
         tokenizerLoadTask = nil
         return loaded
+    }
+
+    /// What a load throws when the model was unloaded under it: by the idle
+    /// timer, a memory warning, or Remove.
+    ///
+    /// `CancellationError` only to a caller that was itself cancelled. It used
+    /// to be thrown to every caller, and the retriever and the engine take it
+    /// for the reader's own cancel: a question in flight ended with no answer
+    /// and no error. To a caller still waiting, the model has failed it, and
+    /// saying so is what lets the question be answered from the keyword search.
+    private static func unloadedWhileLoading() -> any Error {
+        Task.isCancelled ? CancellationError() : ModelError.inferenceFailed
     }
 
     private nonisolated static func loadTokenizerOffActor(
@@ -835,13 +848,14 @@ public actor CoreMLEmbeddingModel: EmbeddingModel {
         do {
             loaded = try await task.value
         } catch {
-            if modelUnloadGeneration == generation {
-                weightsLoadTask = nil
+            guard modelUnloadGeneration == generation else {
+                throw Self.unloadedWhileLoading()
             }
+            weightsLoadTask = nil
             throw error
         }
         guard modelUnloadGeneration == generation else {
-            throw CancellationError()
+            throw Self.unloadedWhileLoading()
         }
         loadedWeights = loaded
         weightsLoadTask = nil
