@@ -242,7 +242,8 @@ private fun AskSheetBody(
             title = { AskDefaults.choiceTitle(it, coordinator.providerModelName(it)) },
             // Gemini Nano chosen while it cannot answer yet says why, rather
             // than the question going somewhere the reader did not pick.
-            caption = (if (chosen == AskAnswerer.DEVICE) coordinator.deviceNotice else null) ?: AskDefaults.caption(chosen),
+            caption = (if (chosen == AskAnswerer.DEVICE) coordinator.deviceNotice else null)
+                ?: AskDefaults.caption(chosen, chatGptPlan = coordinator.usesChatGptPlan(chosen)),
             onChoose = choice::pick,
         )
     }
@@ -296,6 +297,8 @@ private fun AskSheetBody(
         ),
         answererChoice = answererChoice,
         providerModel = job?.providerModelName ?: coordinator.providerModelName(answererChoice?.chosen ?: AskAnswerer.DEVICE),
+        // As the question was sent, once there is one; as it would be sent, before.
+        chatGptPlan = job?.providerUsesChatGptPlan ?: coordinator.usesChatGptPlan(answererChoice?.chosen ?: AskAnswerer.DEVICE),
     )
 }
 
@@ -376,6 +379,8 @@ internal class AskSheetActions(
  *   their own; null — no picker at all — until then.
  * @param providerModel the model the pill names, for a question going to a
  *   reader's own provider.
+ * @param chatGptPlan whether that provider is asked through the reader's
+ *   ChatGPT sign-in, for the pill to say "plan" where it would say "key".
  */
 @Composable
 internal fun AskSheetContent(
@@ -392,6 +397,7 @@ internal fun AskSheetContent(
     focusesField: Boolean = true,
     answererChoice: AskAnswererChoice? = null,
     providerModel: String? = null,
+    chatGptPlan: Boolean = false,
 ) {
     // What the pill at the foot has to say, when it has anything: nothing for
     // a notice or a failure, which have nothing to disclose, and nothing for a
@@ -448,7 +454,7 @@ internal fun AskSheetContent(
         // grew the measurement would open sheets full height for a caption.
         if (originState != null) {
             Spacer(Modifier.height(Metrics.spacing16))
-            AskOriginPill(originState, providerModel = providerModel)
+            AskOriginPill(originState, providerModel = providerModel, chatGptPlan = chatGptPlan)
         }
     }
 }

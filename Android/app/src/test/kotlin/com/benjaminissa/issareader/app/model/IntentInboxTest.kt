@@ -11,6 +11,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.net.URI
 
 /**
  * "Continue my book", from a cold launch. Ported from `IntentInboxTests.swift`.
@@ -35,6 +36,25 @@ class IntentInboxTest : AppSuite() {
         app.requestBook("other", AppModel.PendingBook.Destination.DETAILS)
         inbox.deliver(app)
         assertEquals("an empty inbox asks for nothing", "other", app.pendingBook?.uuid)
+        scope.close()
+    }
+
+    /**
+     * `issareader://openai-auth/done` is where the browser is sent when a
+     * ChatGPT sign-in is over. It brings the app forward, which is the
+     * activity's doing; the link itself asks for nothing, whatever it carries.
+     */
+    @Test
+    fun theSignInLinkAsksForNothing() = mainTest {
+        val scope = testScope()
+        val app = testApp(scope)
+        app.requestBook("dracula", AppModel.PendingBook.Destination.DETAILS)
+
+        for (link in listOf("issareader://openai-auth/done", "issareader://openai-auth/done?code=c0de&state=s", "issareader://openai-auth/book/other")) {
+            assertTrue("$link is the app's own", app.open(URI(link)))
+            assertEquals("a book already asked for is still the one asked for", "dracula", app.pendingBook?.uuid)
+            assertNull(app.loadError)
+        }
         scope.close()
     }
 

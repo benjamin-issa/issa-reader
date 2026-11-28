@@ -79,20 +79,54 @@ object AskCopy {
         "This $noun can't run $ASSISTANT, so asking isn't available here."
 
     /**
+     * A question for a reader who signed in with ChatGPT here, and whose
+     * session this phone can no longer read. Not "add a key": they never had
+     * one.
+     */
+    fun signInGone(noun: String = AskDevice.noun): String =
+        "Your ChatGPT sign-in isn't on this $noun any more. Sign in again in Settings › Advanced."
+
+    /**
      * The footer on a phone that cannot run Gemini Nano, where a reader's own
      * key is the only thing that answers. Swift's, about Apple Intelligence.
+     *
+     * @param chatGptPlans the providers among [providers] the reader asks
+     *   through a ChatGPT sign-in, which is not a key and is not billed as one.
      */
-    fun keysOnly(providers: List<ProviderKind>, noun: String = AskDevice.noun): String =
+    fun keysOnly(providers: List<ProviderKind>, noun: String = AskDevice.noun, chatGptPlans: Set<ProviderKind> = emptySet()): String =
         "This $noun can't run $ASSISTANT, so your questions and the text of the book up to where you've read are " +
-            "sent to ${names(providers)}, using your own key. Keys are in Settings › Advanced. Answers can contain " +
-            "spoilers and mistakes."
+            "sent to ${names(providers)}, using ${means(providers, chatGptPlans)}. ${whereKept(providers, chatGptPlans)} " +
+            "Answers can contain spoilers and mistakes."
 
-    /** Said after the footer whenever a key is registered: where its questions go. */
-    fun providerSentence(providers: List<ProviderKind>): String {
+    /**
+     * Said after the footer whenever a key is registered, or a ChatGPT
+     * sign-in: where its questions go.
+     */
+    fun providerSentence(providers: List<ProviderKind>, chatGptPlans: Set<ProviderKind> = emptySet()): String {
         if (providers.isEmpty()) return ""
-        return " Questions you send with your own key go to ${names(providers)}, with the text of the book up to " +
-            "where you've read. Keys are in Settings › Advanced."
+        val planned = providers.filter { it in chatGptPlans }
+        // Nothing but a sign-in: no key to speak of.
+        if (planned.size == providers.size) {
+            return " Questions you send to ${names(providers)} go there with the text of the book up to where you've read, " +
+                "using your ChatGPT plan. ${whereKept(providers, chatGptPlans)}"
+        }
+        return " Questions you send with ${means(providers, chatGptPlans)} go to ${names(providers)}, with the text of the book up to " +
+            "where you've read. ${whereKept(providers, chatGptPlans)}"
     }
+
+    /** What the reader asks with: a key, a ChatGPT plan, or one of each. */
+    private fun means(providers: List<ProviderKind>, chatGptPlans: Set<ProviderKind>): String {
+        val planned = providers.count { it in chatGptPlans }
+        return when (planned) {
+            0 -> "your own key"
+            providers.size -> "your ChatGPT plan"
+            else -> "your own key or ChatGPT plan"
+        }
+    }
+
+    /** Where to change it: "Keys" while there are only keys, as it has always said. */
+    private fun whereKept(providers: List<ProviderKind>, chatGptPlans: Set<ProviderKind>): String =
+        if (providers.none { it in chatGptPlans }) "Keys are in Settings › Advanced." else "Accounts are in Settings › Advanced."
 
     /** "Anthropic", "Anthropic and OpenAI": `ListFormatter`'s English. */
     private fun names(providers: List<ProviderKind>): String {

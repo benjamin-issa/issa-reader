@@ -4,7 +4,11 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-    <!-- Downloads run as foreground data-sync work, so a long one outlasts the screen. -->
+    <!--
+        Downloads run as foreground data-sync work, so a long one outlasts the
+        screen; so does the wait for a ChatGPT sign-in to come back from the
+        browser.
+    -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <!-- A book playing with the screen off: the media service runs in the foreground as media playback… -->
@@ -58,9 +62,12 @@
             </intent-filter>
             <!--
                 The app's own links: issareader://book/<uuid> (the widget, a
-                shortcut) and issareader://continue. Not storyteller://, which
-                the server's sign-in hands back and the official Storyteller
-                app claims: the Auth Tab catches that redirect itself.
+                shortcut), issareader://continue, and
+                issareader://openai-auth/done, which the browser is sent to
+                when a ChatGPT sign-in is over and only brings the app
+                forward. Not storyteller://, which the server's sign-in hands
+                back and the official Storyteller app claims: the Auth Tab
+                catches that redirect itself.
             -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
@@ -102,6 +109,16 @@
             android:name="androidx.work.impl.foreground.SystemForegroundService"
             android:foregroundServiceType="dataSync"
             tools:node="merge" />
+
+        <!--
+            Sign in with ChatGPT: keeps the process running, and its loopback
+            listener answering, while the reader is in their browser. Runs
+            only for the length of a sign-in.
+        -->
+        <service
+            android:name=".app.platform.OpenAiSignInService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
 
         <!--
             ML Kit's own start-up, removed. com.google.mlkit:common declares

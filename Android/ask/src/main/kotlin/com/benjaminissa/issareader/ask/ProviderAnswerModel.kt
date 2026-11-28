@@ -16,7 +16,8 @@ import okhttp3.OkHttpClient
 import java.time.OffsetDateTime
 
 /**
- * A reader's own Anthropic or OpenAI key, behind the engine's narrow interface.
+ * A reader's own Anthropic or OpenAI key — or their ChatGPT sign-in — behind
+ * the engine's narrow interface.
  *
  * Every spoiler defence is the engine's, not this type's: what reaches
  * [answer] has already been bounded by the reading boundary, cleared by the
@@ -35,16 +36,47 @@ import java.time.OffsetDateTime
  * - **Every exchange runs on `Dispatchers.IO`**, the close included, and a
  *   cancelled collector cancels the HTTP call at once
  *   ([ProviderHttp.exchange]).
- *
- * @param client and [baseUrl] are a test's to replace, with a local server.
+ * - **A ChatGPT sign-in is told apart from a key** (`isOAuth`): its requests
+ *   leave out what plan usage refuses, its prompts are not counted by the
+ *   provider, and its failures are worded for a sign-in and a plan
+ *   ([ProviderHttp.signedIn]).
  */
-class ProviderAnswerModel(
+class ProviderAnswerModel private constructor(
     val kind: ProviderKind,
     val model: ProviderModel,
-    private val key: String,
-    private val client: OkHttpClient = ProviderHttp.client,
-    private val baseUrl: HttpUrl = kind.baseUrl,
+    private val tokenProvider: ProviderToken,
+    private val isOAuth: Boolean,
+    private val client: OkHttpClient,
+    private val baseUrl: HttpUrl,
 ) : AnswerModel {
+    /**
+     * A reader's own key.
+     *
+     * @param client and [baseUrl] are a test's to replace, with a local server.
+     */
+    constructor(
+        kind: ProviderKind,
+        model: ProviderModel,
+        key: String,
+        client: OkHttpClient = ProviderHttp.client,
+        baseUrl: HttpUrl = kind.baseUrl,
+    ) : this(kind, model, { key }, isOAuth = false, client, baseUrl)
+
+    /**
+     * A reader signed in with ChatGPT, asking through their plan.
+     *
+     * @param tokenProvider the sign-in's [OpenAiTokenProvider.accessToken]:
+     *   the one provider every question shares.
+     * @param client and [baseUrl] are a test's to replace, with a local server.
+     */
+    constructor(
+        kind: ProviderKind,
+        model: ProviderModel,
+        tokenProvider: ProviderToken,
+        client: OkHttpClient = ProviderHttp.client,
+        baseUrl: HttpUrl = kind.baseUrl,
+    ) : this(kind, model, tokenProvider, isOAuth = true, client, baseUrl)
+
     /**
      * The model's whole window, as its provider reported it. Nothing is cut
      * below it: what fits is decided by the provider's own count.
@@ -65,18 +97,23 @@ class ProviderAnswerModel(
      * the same rules, prompt and tools the answer would be sent with. Any
      * failure is no count, and the estimate stands; the log gets the status,
      * never the body.
+     *
+     * A ChatGPT plan has no `responses/input_tokens`, so a reader signed in
+     * with ChatGPT is never counted for, and the estimate stands.
      */
     override suspend fun exactTokenCount(instructions: String, prompt: String, tools: List<AskTool>): Int? {
+        if (kind == ProviderKind.OPENAI && isOAuth) return null
         val callable = tools.filter { it.parametersJsonSchema != null }
-        val request = when (kind) {
-            ProviderKind.ANTHROPIC -> ProviderHttp.request(
-                kind, baseUrl, "messages/count_tokens", key, body = AnthropicWire.countBody(model, instructions, prompt, callable),
-            )
-            ProviderKind.OPENAI -> ProviderHttp.request(
-                kind, baseUrl, "responses/input_tokens", key, body = OpenAiWire.countBody(model, instructions, prompt, callable),
-            )
-        }
         val (status, count) = try {
+            val key = tokenProvider(null)
+            val request = when (kind) {
+                ProviderKind.ANTHROPIC -> ProviderHttp.request(
+                    kind, baseUrl, "messages/count_tokens", key, body = AnthropicWire.countBody(model, instructions, prompt, callable),
+                )
+                ProviderKind.OPENAI -> ProviderHttp.request(
+                    kind, baseUrl, "responses/input_tokens", key, body = OpenAiWire.countBody(model, instructions, prompt, callable),
+                )
+            }
             ProviderHttp.exchange(client, request) { response ->
                 if (response.code != 200) return@exchange response.code to null
                 val listing = runCatching { IssaJson.parseToJsonElement(response.body.string()) as? JsonObject }.getOrNull()
@@ -115,10 +152,10 @@ class ProviderAnswerModel(
         try {
             when (kind) {
                 ProviderKind.ANTHROPIC -> AnthropicWire.run(
-                    model, key, client, baseUrl, instructions, prompt, tools, options, emit = { send(it) },
+                    model, tokenProvider(null), client, baseUrl, instructions, prompt, tools, options, emit = { send(it) },
                 )
                 ProviderKind.OPENAI -> OpenAiWire.run(
-                    model, key, client, baseUrl, instructions, prompt, tools, options, emit = { send(it) },
+                    model, tokenProvider, isOAuth, client, baseUrl, instructions, prompt, tools, options, emit = { send(it) },
                 )
             }
         } catch (cancelled: CancellationException) {
@@ -126,7 +163,8 @@ class ProviderAnswerModel(
         } catch (error: Throwable) {
             // A failure that is the reader's Cancel arriving is a cancellation.
             currentCoroutineContext().ensureActive()
-            throw ProviderHttp.failure(kind, transport = error)
+            val failure = ProviderHttp.failure(kind, transport = error)
+            throw if (isOAuth && failure is AskFailure) ProviderHttp.signedIn(failure) else failure
         }
     }.flowOn(Dispatchers.IO)
 }
@@ -139,6 +177,10 @@ class ProviderAnswerModel(
  *
  * The same call checks the key: a provider that lists its models has
  * accepted it, and one that refuses with 401 has not.
+ *
+ * A reader signed in with ChatGPT has no key, and is asked for none: their
+ * list is read with the sign-in's token, and what can go wrong reading it is
+ * said in terms of a sign-in and a plan.
  */
 object ProviderCatalog {
     /** What went wrong reading the list, in the reader's words. */
@@ -152,6 +194,15 @@ object ProviderCatalog {
         data object CannotListModels : Failure("cannot list models")
         data object Unreachable : Failure("unreachable")
         data object NoModels : Failure("no models")
+
+        /** [KeyRefused], for a reader signed in with ChatGPT: the sign-in's token was refused and would not renew. */
+        data object SignInExpired : Failure("sign-in expired")
+
+        /** [CannotListModels], for a reader signed in with ChatGPT. */
+        data object PlanCannotListModels : Failure("plan cannot list models")
+
+        /** [NoModels], for a reader signed in with ChatGPT. */
+        data object PlanHasNoModels : Failure("plan has no models")
         data class Other(val sentence: String) : Failure(sentence)
 
         fun message(kind: ProviderKind): String = when (this) {
@@ -161,6 +212,10 @@ object ProviderCatalog {
                     "Give it permission to read models, or use a key without restrictions."
             Unreachable -> "Couldn't reach ${kind.displayName}. Check your connection and try again."
             NoModels -> "That key can't use any model the app can ask with."
+            SignInExpired -> AskFailure.SignInExpired.message(deviceNoun = "device", answerer = AskAnswerer.of(kind))
+            PlanCannotListModels ->
+                "ChatGPT wouldn't list the models your plan can use, so the app can't show which ones it can ask. Try signing in again."
+            PlanHasNoModels -> "Your ChatGPT plan doesn't include a model the app can ask with."
             is Other -> sentence
         }
     }
@@ -177,10 +232,33 @@ object ProviderCatalog {
         key: String,
         client: OkHttpClient = ProviderHttp.client,
         baseUrl: HttpUrl = kind.baseUrl,
+    ): List<ProviderModel> = models(kind, { key }, isOAuth = false, client, baseUrl)
+
+    /**
+     * The models a reader signed in with ChatGPT can ask through their plan.
+     *
+     * @param tokenProvider the sign-in's [OpenAiTokenProvider.accessToken].
+     * @throws Failure for anything but a list with a model in it — never one
+     *   of the cases that speak of a key.
+     */
+    suspend fun models(
+        tokenProvider: ProviderToken,
+        client: OkHttpClient = ProviderHttp.client,
+        baseUrl: HttpUrl = ProviderKind.OPENAI.baseUrl,
+    ): List<ProviderModel> = models(ProviderKind.OPENAI, tokenProvider, isOAuth = true, client, baseUrl)
+
+    private suspend fun models(
+        kind: ProviderKind,
+        tokenProvider: ProviderToken,
+        isOAuth: Boolean,
+        client: OkHttpClient,
+        baseUrl: HttpUrl,
     ): List<ProviderModel> {
         val quick = client.newBuilder().callTimeout(TIMEOUT_SECONDS, java.util.concurrent.TimeUnit.SECONDS).build()
         val models = ArrayList<ProviderModel>()
         var after: String? = null
+        var key = token(tokenProvider, rejected = null)
+        var retriedAuth = false
         // Anthropic pages; OpenAI answers in one.
         for (page in 1..PAGE_LIMIT) {
             val query = if (kind == ProviderKind.ANTHROPIC) {
@@ -201,22 +279,94 @@ object ProviderCatalog {
             }
             when {
                 status in 200..299 -> Unit
-                status == 401 -> throw Failure.KeyRefused
-                status == 403 -> throw Failure.CannotListModels
+                status == 401 -> {
+                    if (!isOAuth) throw Failure.KeyRefused
+                    // A sign-in's token can be withdrawn ahead of its expiry:
+                    // refreshed once, and the list asked for again only if
+                    // that produced a different token (as `OpenAiWire.run`).
+                    if (!retriedAuth) {
+                        retriedAuth = true
+                        val fresh = token(tokenProvider, rejected = key)
+                        if (fresh != key) {
+                            key = fresh
+                            continue
+                        }
+                    }
+                    throw Failure.SignInExpired
+                }
+                status == 403 -> throw if (isOAuth) Failure.PlanCannotListModels else Failure.CannotListModels
                 else -> {
                     val failure = ProviderHttp.failure(kind, ProviderHttp.ApiError.parse(status, body))
+                        .let { if (isOAuth) ProviderHttp.signedIn(it) else it }
                     throw Failure.Other(failure.message(deviceNoun = "device", answerer = AskAnswerer.of(kind)))
                 }
             }
             val listing = runCatching { IssaJson.parseToJsonElement(body) as? JsonObject }.getOrNull()
                 ?: throw Failure.Unreachable
-            val entries = listing["data"] as? JsonArray ?: throw Failure.Unreachable
+            val entries = listing["data"] as? JsonArray
+            if (entries == null) {
+                // A ChatGPT sign-in's token is answered with
+                // `{"models": [{"slug", "display_name", "visibility"}]}`, in
+                // the server's own order, where a key gets `{"data": [{"id"}]}`.
+                val planEntries = (listing["models"] as? JsonArray)?.takeIf { kind == ProviderKind.OPENAI } ?: throw Failure.Unreachable
+                val parsed = planEntries.mapNotNull { (it as? JsonObject)?.let(::parseOpenAiOAuthModel) }
+                if (parsed.isEmpty()) throw if (isOAuth) Failure.PlanHasNoModels else Failure.NoModels
+                return prioritised(parsed, kind.preferredModelId)
+            }
             models += entries.mapNotNull { (it as? JsonObject)?.let { entry -> parse(entry, kind) } }
             if (kind != ProviderKind.ANTHROPIC || listing.boolean("has_more") != true) break
             after = listing.string("last_id") ?: break
         }
-        if (models.isEmpty()) throw Failure.NoModels
+        if (models.isEmpty()) throw if (isOAuth) Failure.PlanHasNoModels else Failure.NoModels
         return sorted(models, kind)
+    }
+
+    /**
+     * The token to list with. A sign-in that will not renew, or could not be
+     * asked, is said as this list's own failure; a key is just the key.
+     */
+    private suspend fun token(tokenProvider: ProviderToken, rejected: String?): String = try {
+        tokenProvider(rejected)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (failure: AskFailure) {
+        throw when (failure) {
+            AskFailure.SignInExpired -> Failure.SignInExpired
+            AskFailure.ProviderUnreachable -> Failure.Unreachable
+            else -> Failure.Other(failure.message(deviceNoun = "device", answerer = AskAnswerer.OPENAI))
+        }
+    } catch (_: Exception) {
+        currentCoroutineContext().ensureActive()
+        throw Failure.Unreachable
+    }
+
+    /**
+     * The server's own order, each model once, with the preferred model moved
+     * to the top when it is there.
+     */
+    internal fun prioritised(models: List<ProviderModel>, preferredId: String): List<ProviderModel> {
+        val unique = models.distinctBy { it.id }
+        val preferred = unique.firstOrNull { it.id == preferredId } ?: return unique
+        return listOf(preferred) + unique.filter { it.id != preferredId }
+    }
+
+    /**
+     * One entry of the list a ChatGPT sign-in is answered with. An entry that
+     * says how visible it is, and says anything but `list`, is not offered.
+     */
+    internal fun parseOpenAiOAuthModel(entry: JsonObject): ProviderModel? {
+        val visibility = entry.string("visibility")
+        if (visibility != null && visibility != "list") return null
+        val slug = entry.string("slug") ?: entry.string("id") ?: return null
+        if (!isOpenAiTextModel(slug)) return null
+        val reasoningLevels = entry["supported_reasoning_levels"] as? JsonArray
+        return ProviderModel(
+            id = slug,
+            displayName = entry.string("display_name")?.takeIf { it.isNotEmpty() } ?: openAiDisplayName(slug),
+            contextSize = entry.int("context_window") ?: entry.int("max_input_tokens") ?: openAiContextSize(slug),
+            created = null,
+            supportsEffort = reasoningLevels?.isNotEmpty() ?: isOpenAiReasoningModel(slug),
+        )
     }
 
     /** Newest first, with the preferred model leading. */

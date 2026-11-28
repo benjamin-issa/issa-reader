@@ -26,9 +26,11 @@ import java.net.URI
 
 /**
  * The one window. It hands the graph what only an activity has — the Auth
- * Tab's result launcher, the window's keep-screen-on flag, the accessibility
- * announcer — and the links it is opened with: `issareader://book/<uuid>`
- * (the widget, a shortcut) and `issareader://continue`.
+ * Tab's result launcher, the task a ChatGPT sign-in's page opens in, the
+ * window's keep-screen-on flag, the accessibility announcer — and the links
+ * it is opened with: `issareader://book/<uuid>` (the widget, a shortcut),
+ * `issareader://continue`, and `issareader://openai-auth/done`, which only
+ * brings the app forward.
  *
  * Its content is `IssaRoot` in the app's theme, edge to edge: the phase's
  * screen, the tabs, and the reader over them.
@@ -45,6 +47,7 @@ class MainActivity : ComponentActivity() {
         if (eink) window.setBackgroundDrawable(ColorDrawable(Color.WHITE))
         // Registered while the activity is being created, as the launcher requires.
         graph.authTab.attach(this)
+        graph.openAiAuth.attach(this)
         graph.app.announce = { window.decorView.announceForAccessibility(it) }
         // Once: a restart brings the same intent back, and the book it named
         // would open again over wherever the reader had got to.

@@ -6,6 +6,7 @@ import com.benjaminissa.issareader.ask.AnswerModel
 import com.benjaminissa.issareader.ask.AskAvailability
 import com.benjaminissa.issareader.ask.AskIndexStore
 import com.benjaminissa.issareader.ask.BookSource
+import com.benjaminissa.issareader.ask.OpenAiOAuthSession
 import com.benjaminissa.issareader.ask.ReadingBoundary
 import com.benjaminissa.issareader.ask.ProviderKind
 import com.benjaminissa.issareader.ask.ProviderModel
@@ -31,6 +32,7 @@ import java.nio.file.Files
 import java.util.Collections
 import java.util.UUID
 import java.util.concurrent.Executors
+import kotlin.coroutines.EmptyCoroutineContext
 
 /**
  * Gemini Nano, as the coordinator sees it, counting every call.
@@ -157,6 +159,18 @@ class AskHarness(
     },
     /** What a key's model list is, for the screens that read it. */
     val catalog: suspend (ProviderKind, String) -> List<ProviderModel> = { _, _ -> emptyList() },
+    /** Sign in with ChatGPT's parts: the real ones, with no browser, unless a test is about it. */
+    val chatGpt: ChatGptSignIn = ChatGptSignIn(),
+    /** What is told a ChatGPT session is over: nobody, unless a test is about it. */
+    revoker: (OpenAiOAuthSession) -> Unit = {},
+    /** The optional search model: none, unless a test is about it. */
+    val searchModel: FakeSearchModel? = null,
+    /** The search model's download, scripted. */
+    val downloads: FakeDownloads? = searchModel?.let(::FakeDownloads),
+    /** What the connection costs when the reader taps Download. */
+    var networkCost: NetworkCost = NetworkCost(),
+    /** The phone's heat and power: cool and on the charger, unless a test says otherwise. */
+    val environment: FakeEnvironment = FakeEnvironment(),
 ) : AutoCloseable {
     val dispatcher: ExecutorCoroutineDispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
     val scope = CoroutineScope(SupervisorJob() + dispatcher)
@@ -164,7 +178,7 @@ class AskHarness(
     val settings = PlaybackSettings(defaults, centre).also { it.askEnabled = askEnabled }
 
     /** The reader's own keys, over [keyStore] and this harness's preferences. */
-    val keys = AIKeys(keyStore, defaults)
+    val keys = AIKeys(keyStore, defaults, revoker = revoker)
 
     /** Every provider model the coordinator built, as (provider, model id, key) — the only way a key reaches one. */
     val built: MutableList<Triple<ProviderKind, String, String>> = Collections.synchronizedList(ArrayList())
@@ -185,6 +199,13 @@ class AskHarness(
             providers.getValue(kind)
         },
         catalog = catalog,
+        chatGpt = chatGpt,
+        searchModel = searchModel,
+        searchModelDownloads = downloads,
+        networkCost = { networkCost },
+        embeddingEnvironment = environment,
+        // On the coordinator's own thread, and at no priority: there is no phone under this.
+        embeddingBatchContext = { EmptyCoroutineContext },
     )
 
     /** Runs [block] on the coordinator's own thread, as the app runs everything on the main one. */

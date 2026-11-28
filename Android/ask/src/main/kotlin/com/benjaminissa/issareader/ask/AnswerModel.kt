@@ -336,6 +336,24 @@ sealed class AskFailure(message: String) : Exception(message) {
     /** The reader's provider could not be reached, or failed mid-answer. */
     data object ProviderUnreachable : AskFailure("provider unreachable")
 
+    /**
+     * The reader's ChatGPT sign-in is over: OpenAI refused its token and would
+     * not renew it. [KeyRefused] for a reader who has no key — the four cases
+     * from here are what the four above become for a reader signed in with
+     * ChatGPT ([ProviderHttp.signedIn]), who must never be told about a key or
+     * about credit they did not buy.
+     */
+    data object SignInExpired : AskFailure("sign-in expired")
+
+    /** The reader's ChatGPT plan has no usage left for now: [OutOfCredit], for a plan. */
+    data object PlanLimitReached : AskFailure("plan limit reached")
+
+    /** OpenAI is limiting how fast the reader's ChatGPT plan may ask: [RateLimited], for a plan. */
+    data object PlanRateLimited : AskFailure("plan rate limited")
+
+    /** The model chosen is gone, or not part of the reader's ChatGPT plan: [ModelUnavailable], for a plan. */
+    data object PlanModelUnavailable : AskFailure("plan model unavailable")
+
     /** Anything else, with the sentence already composed. */
     data class Other(val sentence: String) : AskFailure(sentence)
 
@@ -349,6 +367,7 @@ sealed class AskFailure(message: String) : Exception(message) {
         get() = when (this) {
             Declined, Busy, TimedOut, Unavailable,
             KeyRefused, OutOfCredit, RateLimited, ModelUnavailable, ProviderUnreachable,
+            SignInExpired, PlanLimitReached, PlanRateLimited, PlanModelUnavailable,
             -> true
             else -> false
         }
@@ -385,6 +404,10 @@ sealed class AskFailure(message: String) : Exception(message) {
             RateLimited -> "$place is limiting how often your key can ask. Try again in a minute."
             ModelUnavailable -> "The $place model you chose isn't available to your key. Choose another in Settings › Advanced."
             ProviderUnreachable -> "Couldn't reach $place. Check your connection and try again."
+            SignInExpired -> "Your ChatGPT sign-in expired. Sign in again in Settings › Advanced."
+            PlanLimitReached -> "You've reached your ChatGPT plan's usage limit for now. Try again later, or choose another way to answer."
+            PlanRateLimited -> "ChatGPT is limiting how often you can ask. Try again in a minute."
+            PlanModelUnavailable -> "The model you chose isn't part of your ChatGPT plan. Choose another in Settings › Advanced."
             is Other -> sentence
         }
     }

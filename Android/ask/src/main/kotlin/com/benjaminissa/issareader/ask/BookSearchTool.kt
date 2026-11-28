@@ -27,6 +27,10 @@ import kotlinx.coroutines.CancellationException
  *
  * @param render applied to the excerpts' text before the model sees it: a
  *   reader's own key gets it scrubbed of the book's name, as the prompt is.
+ * @param embedder the on-device embedding model, so a follow-up search finds
+ *   scenes by meaning as the first pass did, once what has been read is
+ *   embedded. With [semanticOptions] null, or no embedder, a search is the
+ *   keyword retrieval.
  */
 class BookSearchTool(
     private val store: AskIndexStore,
@@ -38,6 +42,8 @@ class BookSearchTool(
     private val passageLimit: Int = DEFAULT_PASSAGE_LIMIT,
     /** Roughly how many tokens of them, by the builder's character estimate. */
     private val tokenCap: Int = DEFAULT_TOKEN_CAP,
+    private val embedder: EmbeddingModel? = null,
+    private val semanticOptions: AskProfile.SemanticOptions? = null,
 ) : AskTool {
     override val name: String = "searchBook"
 
@@ -70,8 +76,20 @@ class BookSearchTool(
         // read are already in the prompt, and a search should return what
         // matched it.
         val retriever = AskRetriever(store, bookUuid, boundary, allowsFastPath = false, recencyPassages = 0)
+        // Spans only where the cap comfortably holds them: a span is some 300
+        // tokens, and under a tight cap the short passages of the keyword
+        // search come back whole where a span would be cut mid-paragraph.
+        val useSemantic = tokenCap >= MINIMUM_SEMANTIC_TOKEN_CAP
+        val semanticRetriever = if (useSemantic) embedder?.let { SemanticRetriever(store, bookUuid, boundary, it) } else null
+        // What matched the search, and nothing else: no neighbours, and none
+        // of the reader's chapter, which the prompt already carries.
+        val toolSemanticOptions = if (useSemantic && semanticOptions != null) {
+            AskProfile.SemanticOptions(excerptLimit = passageLimit, passageCeiling = null, recencySpans = 0, neighbourRadius = 0)
+        } else {
+            null
+        }
         val retrieval = try {
-            retriever.retrieve(query, passageLimit)
+            retriever.retrieveWithSemantic(query, passageLimit, semanticRetriever, toolSemanticOptions).retrieval
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -115,6 +133,9 @@ class BookSearchTool(
 
         const val DEFAULT_TOKEN_CAP = 300
         const val DEFAULT_PASSAGE_LIMIT = 2
+
+        /** The smallest token cap under which a search returns semantic spans rather than the keyword search's short passages. */
+        internal const val MINIMUM_SEMANTIC_TOKEN_CAP = 600
 
         /** The search a reader's own provider gets: four searches of up to eight passages, about 3,000 tokens each. */
         const val PROVIDER_CALLS = 4

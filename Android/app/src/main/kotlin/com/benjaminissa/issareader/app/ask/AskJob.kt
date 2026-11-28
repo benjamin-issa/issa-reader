@@ -53,6 +53,14 @@ class AskJob(
         internal set
 
     /**
+     * Whether the provider was asked through the reader's ChatGPT sign-in, not
+     * with a key, for the pill to say so. As it was when the question was
+     * sent: an answer on screen does not change its account when Settings does.
+     */
+    var providerUsesChatGptPlan: Boolean = false
+        internal set
+
+    /**
      * Where the job has got to. `Working` carries the phase so the sheet can
      * say "Reading what you've read…" rather than showing a bare spinner for
      * eight seconds.

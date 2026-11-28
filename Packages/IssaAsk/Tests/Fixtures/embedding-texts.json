@@ -1,0 +1,62 @@
+[
+ {
+  "id": "d1",
+  "mode": "document",
+  "text": "Alice was beginning to get very tired of sitting by her sister on the bank, and of having nothing to do: once or twice she had peeped into the book her sister was reading, but it had no pictures or conversations in it."
+ },
+ {
+  "id": "d2",
+  "mode": "document",
+  "text": "There was nothing so very remarkable in that; nor did Alice think it so very much out of the way to hear the Rabbit say to itself, “Oh dear! Oh dear! I shall be late!”"
+ },
+ {
+  "id": "d3",
+  "mode": "document",
+  "text": "The Cat only grinned when it saw Alice. It looked good-natured, she thought: still it had very long claws and a great many teeth, so she felt that it ought to be treated with respect."
+ },
+ {
+  "id": "d4",
+  "mode": "document",
+  "text": "The Queen turned crimson with fury, and, after glaring at her for a moment like a wild beast, screamed “Off with her head! Off—” “Nonsense!” said Alice, very loudly and decidedly, and the Queen was silent."
+ },
+ {
+  "id": "d5",
+  "mode": "document",
+  "text": "“Have some wine,” the March Hare said in an encouraging tone. Alice looked all round the table, but there was nothing on it but tea. “I don’t see any wine,” she remarked. “There isn’t any,” said the March Hare."
+ },
+ {
+  "id": "d6",
+  "mode": "document",
+  "text": "The Caterpillar and Alice looked at each other for some time in silence: at last the Caterpillar took the hookah out of its mouth, and addressed her in a languid, sleepy voice. “Who are you?” said the Caterpillar."
+ },
+ {
+  "id": "q1",
+  "mode": "query",
+  "text": "Who is the White Rabbit again?"
+ },
+ {
+  "id": "q2",
+  "mode": "query",
+  "text": "Who is the Cheshire Cat?"
+ },
+ {
+  "id": "q3",
+  "mode": "query",
+  "text": "What does the Queen of Hearts want to do to Alice?"
+ },
+ {
+  "id": "q4",
+  "mode": "query",
+  "text": "What did the March Hare offer Alice at the tea party?"
+ },
+ {
+  "id": "q5",
+  "mode": "query",
+  "text": "Who smokes a hookah?"
+ },
+ {
+  "id": "dlong",
+  "mode": "document",
+  "text": "Alice was beginning to get very tired of sitting by her sister on the bank, and of having nothing to do: once or twice she had peeped into the book her sister was reading, but it had no pictures or conversations in it.\n\nThere was nothing so very remarkable in that; nor did Alice think it so very much out of the way to hear the Rabbit say to itself, “Oh dear! Oh dear! I shall be late!”\n\nThe Cat only grinned when it saw Alice. It looked good-natured, she thought: still it had very long claws and a great many teeth, so she felt that it ought to be treated with respect.\n\nThe Queen turned crimson with fury, and, after glaring at her for a moment like a wild beast, screamed “Off with her head! Off—” “Nonsense!” said Alice, very loudly and decidedly, and the Queen was silent.\n\n“Have some wine,” the March Hare said in an encouraging tone. Alice looked all round the table, but there was nothing on it but tea. “I don’t see any wine,” she remarked. “There isn’t any,” said the March Hare.\n\nThe Caterpillar and Alice looked at each other for some time in silence: at last the Caterpillar took the hookah out of its mouth, and addressed her in a languid, sleepy voice. “Who are you?” said the Caterpillar."
+ }
+]
