@@ -819,9 +819,17 @@ class OpenAiOAuthTest {
     // What a signed-in reader is told
 
     @Test
-    fun `subscription_sharing_usage_limit_exceeded maps to outOfCredit`() {
+    fun `a ChatGPT plan at its shared usage limit is told so in plain words, not that it is out of credit`() {
         val error = ProviderHttp.ApiError.parse(429, """{"error":{"code":"subscription_sharing_usage_limit_exceeded","message":"limit reached"}}""")
-        assertEquals(AskFailure.OutOfCredit, ProviderHttp.failure(ProviderKind.OPENAI, error))
+        val failure = ProviderHttp.failure(ProviderKind.OPENAI, error)
+        assertNotEquals(AskFailure.OutOfCredit, failure)
+        val text = failure.message("phone", AskAnswerer.OPENAI)
+        assertTrue(text, "ChatGPT plan" in text)
+        assertTrue(text, "chatgpt.com" in text)
+        assertEquals(
+            "Your ChatGPT plan has reached its shared usage limit for now. Manage your usage at chatgpt.com or try again later.",
+            text,
+        )
     }
 
     @Test
@@ -829,7 +837,7 @@ class OpenAiOAuthTest {
         val table = listOf(
             refusal(401) to AskFailure.SignInExpired,
             refusal(403) to AskFailure.SignInExpired,
-            refusal(429, code = "subscription_sharing_usage_limit_exceeded") to AskFailure.PlanLimitReached,
+            refusal(429, code = "subscription_sharing_usage_limit_exceeded") to AskFailure.Other(ProviderHttp.CHATGPT_USAGE_LIMIT),
             refusal(429, code = "insufficient_quota", type = "insufficient_quota") to AskFailure.PlanLimitReached,
             refusal(429, type = "requests") to AskFailure.PlanRateLimited,
             refusal(404, code = "model_not_found") to AskFailure.PlanModelUnavailable,
@@ -841,7 +849,8 @@ class OpenAiOAuthTest {
             refusal(400) to AskFailure.Other("OpenAI couldn't take that question. Try again, or choose another model in Settings › Advanced."),
             // A plan that runs out part-way through an answer.
             stream(sse("""{"type":"response.failed","response":{"error":{"code":"subscription_sharing_usage_limit_exceeded"}}}""")) to
-                AskFailure.PlanLimitReached,
+                AskFailure.Other(ProviderHttp.CHATGPT_USAGE_LIMIT),
+            stream(sse("""{"type":"response.failed","response":{"error":{"code":"insufficient_quota"}}}""")) to AskFailure.PlanLimitReached,
             stream(sse("""{"type":"response.failed","response":{"error":{"code":"rate_limit_exceeded"}}}""")) to AskFailure.PlanRateLimited,
         )
         for ((response, expected) in table) {
@@ -877,7 +886,8 @@ class OpenAiOAuthTest {
         val table = listOf(
             refusal(401) to "OpenAI refused your key. Check it in Settings › Advanced.",
             refusal(403) to "OpenAI refused your key. Check it in Settings › Advanced.",
-            refusal(429, code = "subscription_sharing_usage_limit_exceeded") to "Your OpenAI account is out of credit or has reached its spending limit.",
+            // Only a plan is ever sent this code, and whoever is, is told about the plan.
+            refusal(429, code = "subscription_sharing_usage_limit_exceeded") to ProviderHttp.CHATGPT_USAGE_LIMIT,
             refusal(429, code = "insufficient_quota", type = "insufficient_quota") to
                 "Your OpenAI account is out of credit or has reached its spending limit.",
             refusal(429, type = "requests") to "OpenAI is limiting how often your key can ask. Try again in a minute.",
@@ -996,6 +1006,9 @@ class OpenAiOAuthTest {
         assertEquals(ProviderCatalog.Failure.PlanHasNoModels, told.last())
 
         server.enqueue(refusal(429, code = "subscription_sharing_usage_limit_exceeded"))
+        told += failure()
+        assertEquals(ProviderCatalog.Failure.Other(ProviderHttp.CHATGPT_USAGE_LIMIT), told.last())
+        server.enqueue(refusal(429, code = "insufficient_quota", type = "insufficient_quota"))
         told += failure()
         assertEquals(
             ProviderCatalog.Failure.Other("You've reached your ChatGPT plan's usage limit for now. Try again later, or choose another way to answer."),

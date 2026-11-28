@@ -631,7 +631,7 @@ class AskIndexStore(
                 if (stopsTheBatch(failure)) return EmbeddedBatch(vectors, emptyList(), failure)
                 null
             }
-            if (vector != null && isValidSpanVector(vector) && vector.size == dimension) {
+            if (vector != null && EmbeddingMath.isValidVector(vector) && vector.size == dimension) {
                 vectors.add(span.id to vector)
             } else {
                 setAside.add(span.id)
@@ -650,7 +650,7 @@ class AskIndexStore(
      */
     private suspend fun controlVector(embedder: EmbeddingModel): FloatArray? = try {
         embedder.embed(listOf(SemanticRetriever.Limits.controlText), EmbeddingMode.DOCUMENT).singleOrNull()
-            ?.takeIf { isValidSpanVector(it) }
+            ?.takeIf { EmbeddingMath.isValidVector(it) }
     } catch (failure: Exception) {
         if (stopsTheBatch(failure)) {
             currentCoroutineContext().ensureActive()
@@ -1496,30 +1496,14 @@ class AskIndexStore(
             texts.map { it.trimmingWhitespaceAndNewlines() }.filter { it.isNotEmpty() }.joinToString("\n\n")
 
         /**
-         * Whether a model's output is a vector at all: it has dimensions, every
-         * one is a finite number, and it is not all zeros. Anything else would
-         * score as nonsense against every question for as long as the row
-         * lived.
-         */
-        internal fun isValidSpanVector(vector: FloatArray): Boolean {
-            if (vector.isEmpty()) return false
-            var sumSq = 0f
-            for (value in vector) {
-                if (!value.isFinite()) return false
-                sumSq += value * value
-            }
-            return sumSq > 1e-6f
-        }
-
-        /**
          * The dimension a set of vectors agrees on: the commonest length among
-         * those that are vectors at all ([isValidSpanVector]), the earliest of
+         * those that are vectors at all ([EmbeddingMath.isValidVector]), the earliest of
          * them winning a tie. Null when none is.
          */
         internal fun expectedDimension(vectors: List<FloatArray?>): Int? {
             val counts = LinkedHashMap<Int, Int>()
             for (vector in vectors) {
-                if (vector != null && isValidSpanVector(vector)) counts.merge(vector.size, 1, Int::plus)
+                if (vector != null && EmbeddingMath.isValidVector(vector)) counts.merge(vector.size, 1, Int::plus)
             }
             return counts.entries.maxByOrNull { it.value }?.key
         }
@@ -1532,7 +1516,7 @@ class AskIndexStore(
          */
         internal fun usable(replies: List<FloatArray?>): List<Boolean> {
             val dimension = expectedDimension(replies)
-            return replies.map { it != null && isValidSpanVector(it) && it.size == dimension }
+            return replies.map { it != null && EmbeddingMath.isValidVector(it) && it.size == dimension }
         }
 
         /**

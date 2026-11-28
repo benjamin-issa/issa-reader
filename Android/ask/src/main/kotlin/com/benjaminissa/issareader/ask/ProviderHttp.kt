@@ -173,14 +173,19 @@ internal object ProviderHttp {
 
     /**
      * OpenAI's codes for an account that cannot pay for another question. All
-     * arrive as 429, which is why the code is read before the status. The last
-     * is a ChatGPT plan's: its usage for now is spent.
+     * arrive as 429, which is why the code is read before the status.
      */
     val openAiOutOfCreditCodes: Set<String> = setOf(
         "insufficient_quota", "credit_balance_exhausted", "organization_spend_limit_exceeded",
         "project_spend_limit_exceeded", "organization_usage_limit_exceeded", "billing_hard_limit_reached",
-        "subscription_sharing_usage_limit_exceeded",
     )
+
+    /** OpenAI's code for a ChatGPT plan whose shared usage is spent for now. Not an account out of credit. */
+    const val CHATGPT_USAGE_LIMIT_CODE = "subscription_sharing_usage_limit_exceeded"
+
+    /** What a reader whose ChatGPT plan has reached that limit is told. */
+    const val CHATGPT_USAGE_LIMIT =
+        "Your ChatGPT plan has reached its shared usage limit for now. Manage your usage at chatgpt.com or try again later."
 
     /** What an error response means to a reader. */
     fun failure(kind: ProviderKind, error: ApiError): AskFailure {
@@ -210,6 +215,7 @@ internal object ProviderHttp {
                 else -> AskFailure.Other(couldNotAsk(kind))
             }
             ProviderKind.OPENAI -> when {
+                error.code == CHATGPT_USAGE_LIMIT_CODE -> AskFailure.Other(CHATGPT_USAGE_LIMIT)
                 error.code != null && error.code in openAiOutOfCreditCodes -> AskFailure.OutOfCredit
                 error.type == "insufficient_quota" -> AskFailure.OutOfCredit
                 error.code == "context_length_exceeded" || "context length" in lowered || "context window" in lowered ->

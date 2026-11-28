@@ -89,31 +89,28 @@ object EmbeddingMath {
         return FloatArray(vector.size) { vector[it] * inverse }
     }
 
-    /**
-     * The dot product of two L2-normalised vectors, which is their cosine
-     * similarity.
-     *
-     * When [scoreDim] is set and smaller than either vector, both are cut to
-     * their first [scoreDim] components and renormalised — Matryoshka scoring,
-     * for a model whose leading dimensions are an embedding in their own
-     * right.
-     */
-    fun cosine(first: FloatArray, second: FloatArray, scoreDim: Int? = null): Float {
-        val count = minOf(first.size, second.size, scoreDim ?: Int.MAX_VALUE)
+    /** The dot product of two L2-normalised vectors, which is their cosine similarity. */
+    fun cosine(first: FloatArray, second: FloatArray): Float {
+        val count = minOf(first.size, second.size)
         if (count <= 0) return 0f
         var dot = 0f
         for (index in 0 until count) dot += first[index] * second[index]
-        if (scoreDim != null && (scoreDim < first.size || scoreDim < second.size)) {
-            var normFirst = 0f
-            var normSecond = 0f
-            for (index in 0 until count) {
-                normFirst += first[index] * first[index]
-                normSecond += second[index] * second[index]
-            }
-            val denominator = sqrt(normFirst) * sqrt(normSecond)
-            return if (denominator > 1e-12f) dot / denominator else 0f
-        }
         return dot
+    }
+
+    /**
+     * Whether [vector] is one that can be stored or scored: not empty, every
+     * value finite, and not all but zero. A model that returns anything else
+     * has failed on the text, however quietly.
+     */
+    fun isValidVector(vector: FloatArray): Boolean {
+        if (vector.isEmpty()) return false
+        var sumSq = 0f
+        for (value in vector) {
+            if (!value.isFinite()) return false
+            sumSq += value * value
+        }
+        return sumSq > 1e-6f
     }
 
     /**

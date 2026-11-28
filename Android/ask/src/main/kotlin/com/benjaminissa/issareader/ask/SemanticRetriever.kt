@@ -127,7 +127,7 @@ class SemanticRetriever(
         // Held to what a span's vector is held to. Scored against a NaN or an
         // all-zero question every span ties, and the "ranking" that came back
         // was book order, sent to the model as the best of the book.
-        if (queryVector == null || !AskIndexStore.isValidSpanVector(queryVector)) {
+        if (queryVector == null || !EmbeddingMath.isValidVector(queryVector)) {
             IssaLog.info("ask semantic skipped", mapOf("book" to bookUuid, "query" to "invalid"))
             return null
         }
@@ -147,7 +147,7 @@ class SemanticRetriever(
 
         val limit = options.excerptLimit ?: fallbackLimit
         var ftsHits: List<RetrievedPassage> = emptyList()
-        if (options.useRrf && sanitisedQuestion.trimmingWhitespaceAndNewlines().isNotEmpty()) {
+        if (sanitisedQuestion.trimmingWhitespaceAndNewlines().isNotEmpty()) {
             val terms = QueryTerms.extract(sanitisedQuestion, knownNames = knownNames, bookNames = bookNames)
             val pattern = FtsQuery.any(terms.searchTokens)
             if (pattern != null) {
@@ -165,7 +165,6 @@ class SemanticRetriever(
             neighbourTopK = minOf(Limits.neighbourTopK, limit),
             recencySpans = options.recencySpans,
             rrfK = Limits.rrfK,
-            scoreDim = options.embeddingDim,
         )
         if (selected.isEmpty()) return null
 
@@ -215,12 +214,11 @@ class SemanticRetriever(
             neighbourTopK: Int = Limits.neighbourTopK,
             recencySpans: Int = 3,
             rrfK: Double = Limits.rrfK,
-            scoreDim: Int? = null,
         ): List<Selected> {
             if (admittedSpans.isEmpty() || limit <= 0) return emptyList()
 
             val scoredDense = admittedSpans
-                .map { it to EmbeddingMath.cosine(queryVector, it.vector, scoreDim) }
+                .map { it to EmbeddingMath.cosine(queryVector, it.vector) }
                 .sortedByDescending { it.second }
 
             val rangesBySpine = HashMap<Int, MutableList<OrdinalRange>>()
@@ -267,7 +265,8 @@ class SemanticRetriever(
             //   2, 4, 6, …    the other primary hits
             //   3, 5, 7, …    their ±1 neighbours (never past the boundary:
             //                 `spanByKey` holds only the admitted spans)
-            //   10,000+       the earlier spans of the reader's chapter
+            //   10,000+       the earlier spans of the reader's chapter, the
+            //                 nearest to the reader lowest
             val selectedPriorities = LinkedHashMap<SpanKey, Int>()
             var rank = 0
             for (span in orderedSpans) {
@@ -295,14 +294,14 @@ class SemanticRetriever(
                 val chapterSpans = admittedSpans.filter { it.spineIndex == boundary.spineIndex }.takeLast(recencySpans)
                 val immediateCount = minOf(Limits.immediateRecencySpans, chapterSpans.size)
                 val immediateStart = chapterSpans.size - immediateCount
-                var tailPriority = 10_000
                 for ((index, span) in chapterSpans.withIndex()) {
                     val key = SpanKey(span.spineIndex, span.spanOrdinal)
                     if (index >= immediateStart) {
                         selectedPriorities[key] = minOf(selectedPriorities[key] ?: 1, 1)
                     } else if (key !in selectedPriorities) {
-                        selectedPriorities[key] = tailPriority
-                        tailPriority += 1
+                        // The lower number is kept longer: when a full prompt
+                        // trims its tail, the oldest of these goes first.
+                        selectedPriorities[key] = 10_000 + (immediateStart - 1 - index)
                     }
                 }
             }

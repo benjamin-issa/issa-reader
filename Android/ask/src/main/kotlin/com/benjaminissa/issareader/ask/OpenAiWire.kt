@@ -251,6 +251,8 @@ internal object OpenAiWire {
                     IssaLog.info("ask provider failed mid-answer", mapOf("provider" to "openai", "code" to (ending.code ?: "none")))
                     throw when {
                         ending.code == "rate_limit_exceeded" -> AskFailure.RateLimited
+                        // A plan that runs out part-way through an answer is told what one that had run out before it is.
+                        ending.code == ProviderHttp.CHATGPT_USAGE_LIMIT_CODE -> AskFailure.Other(ProviderHttp.CHATGPT_USAGE_LIMIT)
                         ending.code != null && ending.code in ProviderHttp.openAiOutOfCreditCodes -> AskFailure.OutOfCredit
                         ending.code == "context_length_exceeded" -> AskFailure.TooMuchContext
                         else -> AskFailure.ProviderUnreachable

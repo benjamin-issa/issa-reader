@@ -74,25 +74,41 @@ data class AskProfile(
         val recencySpans: Int = 3,
         /** How many spans either side of a top hit come with it. */
         val neighbourRadius: Int = 1,
-        /** Whether the keyword search's ranking is fused with the vectors'. */
-        val useRrf: Boolean = true,
-        /** Score on the first this-many dimensions of each vector. Null scores on all of them. */
-        val embeddingDim: Int? = null,
     ) {
         companion object {
             /**
              * For a 4K on-device window. No neighbours, so all ten slots go to
              * distinct scenes rather than five of them to the spans either
-             * side of three. The profile's instructions are untouched.
+             * side of three, and the profile's own ceiling for what they may
+             * cost. The profile's instructions are untouched.
              */
-            val DEVICE = SemanticOptions(
+            val DEVICE_COMPACT = SemanticOptions(
                 excerptLimit = 10,
-                passageCeiling = 2_900,
+                passageCeiling = null,
                 recencySpans = 2,
                 neighbourRadius = 0,
-                useRrf = true,
-                embeddingDim = null,
             )
+
+            /**
+             * For an on-device window of 8K or more: up to twenty scenes with
+             * the span either side of the best of them and the last two spans
+             * read, capped at 5,800 tokens. The profile's instructions are
+             * untouched.
+             */
+            val DEVICE = SemanticOptions(
+                excerptLimit = 20,
+                passageCeiling = 5_800,
+                recencySpans = 2,
+                neighbourRadius = 1,
+            )
+
+            /**
+             * The on-device preset for a model's window: [DEVICE_COMPACT] at
+             * the 4,096 tokens the engine was tuned on or under, [DEVICE]
+             * above it.
+             */
+            fun device(contextSize: Int): SemanticOptions =
+                if (contextSize <= AskPromptBuilder.Budget.tunedContextSize) DEVICE_COMPACT else DEVICE
 
             /**
              * For a reader's own provider: up to 45 scenes and the last 8
@@ -107,8 +123,6 @@ data class AskProfile(
                 passageCeiling = 20_000,
                 recencySpans = 8,
                 neighbourRadius = 1,
-                useRrf = true,
-                embeddingDim = null,
             )
         }
     }

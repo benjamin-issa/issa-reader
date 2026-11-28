@@ -595,6 +595,7 @@ class AskEngine(
                         callLimit = BookSearchTool.PROVIDER_CALLS,
                         passageLimit = BookSearchTool.PROVIDER_PASSAGES,
                         tokenCap = BookSearchTool.PROVIDER_TOKENS,
+                        embedder = embedder, semanticOptions = profile.semantic,
                     ),
                 )
             } else {

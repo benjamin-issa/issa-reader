@@ -13,6 +13,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
@@ -150,6 +151,30 @@ internal class ProgrammedEmbeddingModel(
     }
 }
 
+/** A model that runs its own tool loop, as a reader's provider does, and keeps the tools it was handed. */
+internal class ToolKeepingAnswerModel(override val contextSize: Int = 128_000) : AnswerModel {
+    private val base = ScriptedAnswerModel(contextSize = contextSize)
+    override val runsItsOwnToolLoop: Boolean = true
+    val tools: MutableList<AskTool> = Collections.synchronizedList(ArrayList())
+
+    override suspend fun tokenCount(text: String): Int = base.tokenCount(text)
+
+    override suspend fun prewarm() {}
+
+    override fun answer(instructions: String, prompt: String, tools: List<AskTool>, options: AskGenerationOptions): Flow<String> {
+        this.tools.addAll(tools)
+        return base.answer(instructions, prompt, tools, options)
+    }
+}
+
+/** An embedder that embeds a book and then cannot embed a question about it. */
+internal class FailingQueries(override val modelId: String = ScriptedEmbeddingModel.MODEL_ID) : EmbeddingModel {
+    override suspend fun embed(texts: List<String>, mode: EmbeddingMode): List<FloatArray> {
+        if (mode == EmbeddingMode.QUERY) throw ThrowingEmbeddingModel.Boom()
+        return texts.map(ScriptedEmbeddingModel::vector)
+    }
+}
+
 /** The four things a model can hand back that are not a vector, and one that is a vector of the wrong size. */
 internal val notVectors: Map<String, FloatArray> = linkedMapOf(
     "zeros" to FloatArray(ScriptedEmbeddingModel.dimensions),
@@ -235,19 +260,39 @@ class SemanticRetrieverTest {
         assertEquals("The quick brown fox jumps over the lazy dog.", SemanticRetriever.Limits.controlText)
 
         assertEquals(
-            AskProfile.SemanticOptions(
-                excerptLimit = 10, passageCeiling = 2_900, recencySpans = 2, neighbourRadius = 0,
-                useRrf = true, embeddingDim = null,
-            ),
+            AskProfile.SemanticOptions(excerptLimit = 10, passageCeiling = null, recencySpans = 2, neighbourRadius = 0),
+            AskProfile.SemanticOptions.DEVICE_COMPACT,
+        )
+        assertEquals(
+            AskProfile.SemanticOptions(excerptLimit = 20, passageCeiling = 5_800, recencySpans = 2, neighbourRadius = 1),
             AskProfile.SemanticOptions.DEVICE,
         )
         assertEquals(
-            AskProfile.SemanticOptions(
-                excerptLimit = 45, passageCeiling = 20_000, recencySpans = 8, neighbourRadius = 1,
-                useRrf = true, embeddingDim = null,
-            ),
+            AskProfile.SemanticOptions(excerptLimit = 45, passageCeiling = 20_000, recencySpans = 8, neighbourRadius = 1),
             AskProfile.SemanticOptions.PROVIDER,
         )
+        assertEquals(600, BookSearchTool.MINIMUM_SEMANTIC_TOKEN_CAP)
+    }
+
+    /** Swift's `deviceSemanticPresetAdaptsToContextWindow`. */
+    @Test
+    fun `the on-device preset is the compact one at 4K and the wide one above it`() {
+        val compact = AskProfile.SemanticOptions.device(contextSize = 4_096)
+        assertEquals(10, compact.excerptLimit)
+        assertNull(compact.passageCeiling)
+        assertEquals(2, compact.recencySpans)
+        assertEquals(0, compact.neighbourRadius)
+        // A smaller window is no wider.
+        assertEquals(compact, AskProfile.SemanticOptions.device(contextSize = 2_048))
+
+        val wide = AskProfile.SemanticOptions.device(contextSize = 8_192)
+        assertEquals(AskProfile.SemanticOptions.DEVICE, wide)
+        assertEquals(20, wide.excerptLimit)
+        assertEquals(5_800, wide.passageCeiling)
+        assertEquals(2, wide.recencySpans)
+        assertEquals(1, wide.neighbourRadius)
+        // One token over the tuned window is already the wide one.
+        assertEquals(wide, AskProfile.SemanticOptions.device(contextSize = 4_097))
     }
 
     // Indexing
@@ -453,9 +498,11 @@ class SemanticRetrieverTest {
             query, spans, emptyList(), boundary, limit = 2, neighbourRadius = 0, recencySpans = 4,
         )
         // The last four spans of chapter 5 are 1 to 4: the last two at 1, the
-        // two before them behind everything. Span 0 of the chapter is not sent.
+        // two before them behind everything, the older of those two last of
+        // all, so it is the first a full prompt drops. Span 0 of the chapter
+        // is not sent.
         assertEquals(
-            listOf((1 to 0) to 0, (1 to 1) to 2, (5 to 1) to 10_000, (5 to 2) to 10_001, (5 to 3) to 1, (5 to 4) to 1),
+            listOf((1 to 0) to 0, (1 to 1) to 2, (5 to 1) to 10_001, (5 to 2) to 10_000, (5 to 3) to 1, (5 to 4) to 1),
             priorities(selected),
         )
 
@@ -553,6 +600,169 @@ class SemanticRetrieverTest {
             assertNotNull(answer(events))
             assertEquals(1, model.received.size)
             assertEquals(queriesBefore, embedder.queries)
+        } finally {
+            AskFixture.remove(directory)
+        }
+    }
+
+    /** Swift's `recapQuestionsRespectSemanticBudget`. */
+    @Test
+    fun `a recap that names someone is answered from spans, and one that names nothing is not embedded`() = runBlocking {
+        val (store, source, directory) = AskFixture.preparedStore()
+        try {
+            val embedder = ScriptedEmbeddingModel()
+            val lateSpine = source.epubPackage.spine.size - 1
+            val boundary = ReadingBoundary(spineIndex = lateSpine, charOffset = 500, pageNumber = 1)
+            store.ensureEmbeddings(source.bookUuid, embedder, upToSpine = lateSpine)
+
+            val tight = AskProfile.SemanticOptions(excerptLimit = 4, passageCeiling = 1_200, recencySpans = 2, neighbourRadius = 0)
+            val profile = AskProfile.provider(
+                ProviderKind.OPENAI, shape = AskProfile.ContextShape.EVERYTHING_READ, ceiling = 128_000,
+                usesSearchTool = true, reasoning = AskGenerationOptions.Reasoning.MODERATE,
+            ).withSemantic(tight)
+            suspend fun ask(question: String): ScriptedAnswerModel.Received {
+                val model = ScriptedAnswerModel(contextSize = 128_000)
+                val engine = AskEngine.forQuestion(
+                    model, store, source.bookUuid, boundary, profile = profile,
+                    epubPackage = source.epubPackage, embedder = embedder,
+                )
+                val (events, failure) = drain(engine.ask(question, source, boundary))
+                assertNull(failure)
+                assertNotNull(answer(events))
+                return model.received.first()
+            }
+
+            // Named: the question is embedded, and the prompt is the spans —
+            // a 1,200-token ceiling of them, far short of the book.
+            val queriesBeforeTargeted = embedder.queries
+            val targeted = ask("What has happened to Alice so far?")
+            assertEquals(queriesBeforeTargeted + 1, embedder.queries)
+            assertTrue("${targeted.prompt.length} characters", targeted.prompt.length < 12_000)
+            assertNull("a passages prompt carries no cache mark", targeted.options.cacheablePrefix)
+
+            // Not named: the profile underneath, everything read, and nothing embedded.
+            val queriesBeforeGeneric = embedder.queries
+            val generic = ask("What has happened so far?")
+            assertEquals(queriesBeforeGeneric, embedder.queries)
+            assertNotNull(generic.options.cacheablePrefix)
+            assertTrue(generic.prompt.length > targeted.prompt.length)
+        } finally {
+            AskFixture.remove(directory)
+        }
+    }
+
+    @Test
+    fun `a named recap on a book too far behind is the recap it always was`() = runBlocking {
+        val (store, source, directory) = AskFixture.preparedStore()
+        try {
+            // Nothing embedded, and more than the inline cap to catch up.
+            val embedder = ScriptedEmbeddingModel()
+            val lateSpine = source.epubPackage.spine.size - 1
+            val boundary = ReadingBoundary(spineIndex = lateSpine, charOffset = 500, pageNumber = 1)
+            val retriever = AskRetriever(store, source.bookUuid, boundary)
+            val question = "What has happened to Alice so far?"
+            val plain = retriever.retrieve(question)
+            val layered = retriever.retrieveWithSemantic(
+                question,
+                semanticRetriever = SemanticRetriever(store, source.bookUuid, boundary, embedder),
+                semanticOptions = AskProfile.SemanticOptions.PROVIDER,
+            )
+            assertFalse(layered.usedSemantic)
+            assertEquals(plain, layered.retrieval)
+            assertEquals(0, embedder.calls)
+
+            // And an embedder that throws costs the recap nothing either.
+            val throwing = ThrowingEmbeddingModel()
+            store.ensureEmbeddings(source.bookUuid, embedder, upToSpine = lateSpine)
+            val afterFailure = retriever.retrieveWithSemantic(
+                question,
+                semanticRetriever = SemanticRetriever(store, source.bookUuid, boundary, FailingQueries(embedder.modelId)),
+                semanticOptions = AskProfile.SemanticOptions.PROVIDER,
+            )
+            assertFalse(afterFailure.usedSemantic)
+            assertEquals(plain, afterFailure.retrieval)
+            assertEquals(0, throwing.calls.get())
+        } finally {
+            AskFixture.remove(directory)
+        }
+    }
+
+    /** Swift's `bookSearchToolUsesSemanticWhenReady`. */
+    @Test
+    fun `the search tool finds by meaning once the book is embedded, and by keyword under a tight cap`() = runBlocking {
+        val (store, source, directory) = AskFixture.preparedStore()
+        try {
+            val boundary = AskFixture.endOf(AskFixture.Spine.chapterI)
+            val embedder = ScriptedEmbeddingModel()
+            store.ensureEmbeddings(source.bookUuid, embedder, upToSpine = boundary.spineIndex)
+
+            val tool = BookSearchTool(
+                store, source.bookUuid, boundary, callLimit = 4, passageLimit = 4, tokenCap = 1_500,
+                embedder = embedder, semanticOptions = AskProfile.SemanticOptions.PROVIDER,
+            )
+            tool.beginGeneration(numberingFrom = 1)
+            val queriesBefore = embedder.queries
+            val result = tool.call("rabbit watch waistcoat")
+            assertTrue(result.isNotEmpty())
+            assertFalse(result == BookSearchTool.NO_MATCHES)
+            assertEquals(queriesBefore + 1, embedder.queries)
+            // What it showed is behind the reader, and numbered from where it was told to.
+            val shown = tool.passagesShown()
+            assertEquals((1..shown.size).toList(), shown.keys.sorted())
+            assertTrue(shown.values.all { it.spineIndex <= boundary.spineIndex })
+
+            // Under the on-device 300-token cap a span would be cut
+            // mid-paragraph: the keyword search's short passages come back,
+            // and the question is not embedded.
+            val tightTool = BookSearchTool(
+                store, source.bookUuid, boundary, callLimit = 2, passageLimit = 2,
+                tokenCap = BookSearchTool.DEFAULT_TOKEN_CAP,
+                embedder = embedder, semanticOptions = AskProfile.SemanticOptions.PROVIDER,
+            )
+            tightTool.beginGeneration(numberingFrom = 1)
+            val queriesBeforeTight = embedder.queries
+            assertTrue(tightTool.call("rabbit watch waistcoat").isNotEmpty())
+            assertEquals(queriesBeforeTight, embedder.queries)
+
+            // No options, or no embedder, is the keyword search too, cap or no cap.
+            for (plain in listOf(
+                BookSearchTool(store, source.bookUuid, boundary, callLimit = 4, passageLimit = 4, tokenCap = 1_500, embedder = embedder),
+                BookSearchTool(
+                    store, source.bookUuid, boundary, callLimit = 4, passageLimit = 4, tokenCap = 1_500,
+                    semanticOptions = AskProfile.SemanticOptions.PROVIDER,
+                ),
+            )) {
+                plain.beginGeneration(numberingFrom = 1)
+                val before = embedder.queries
+                assertTrue(plain.call("rabbit watch waistcoat").isNotEmpty())
+                assertEquals(before, embedder.queries)
+            }
+        } finally {
+            AskFixture.remove(directory)
+        }
+    }
+
+    @Test
+    fun `a provider's engine hands its search the embedder`() = runBlocking {
+        val (store, source, directory) = AskFixture.preparedStore()
+        try {
+            val boundary = AskFixture.endOf(AskFixture.Spine.chapterI)
+            val embedder = ScriptedEmbeddingModel()
+            store.ensureEmbeddings(source.bookUuid, embedder, upToSpine = boundary.spineIndex)
+            val model = ToolKeepingAnswerModel()
+            val engine = AskEngine.forQuestion(
+                model, store, source.bookUuid, boundary,
+                profile = AskProfile.provider(ProviderKind.OPENAI).withSemantic(AskProfile.SemanticOptions.PROVIDER),
+                epubPackage = source.epubPackage, embedder = embedder,
+            )
+            val (events, failure) = drain(engine.ask("What did Alice follow?", source, boundary))
+            assertNull(failure)
+            assertNotNull(answer(events))
+            val search = model.tools.single()
+            search.beginGeneration(numberingFrom = 1)
+            val queriesBefore = embedder.queries
+            search.call("rabbit watch waistcoat")
+            assertEquals("the engine's own search embeds its query", queriesBefore + 1, embedder.queries)
         } finally {
             AskFixture.remove(directory)
         }
@@ -1955,22 +2165,13 @@ class EmbeddingMathTest {
     }
 
     @Test
-    fun `cosine is the dot product, or over the leading dimensions renormalised`() {
+    fun `cosine is the dot product, over the shorter of two lengths`() {
         val first = EmbeddingMath.l2Normalize(floatArrayOf(1f, 2f, 2f, 0f))
         val second = EmbeddingMath.l2Normalize(floatArrayOf(2f, 1f, 0f, 2f))
         assertEquals(4f / 9f, EmbeddingMath.cosine(first, second), 1e-6f)
-        // The first two dimensions of each, as vectors in their own right:
-        // (1, 2) and (2, 1), whose cosine is 4/5.
-        assertEquals(0.8f, EmbeddingMath.cosine(first, second, scoreDim = 2), 1e-6f)
-        // A slice no shorter than the vectors is no slice.
-        assertEquals(4f / 9f, EmbeddingMath.cosine(first, second, scoreDim = 4), 1e-6f)
-        assertEquals(4f / 9f, EmbeddingMath.cosine(first, second, scoreDim = 9), 1e-6f)
         // Vectors of two lengths are compared over the shorter.
         assertEquals(first[0] * 1f, EmbeddingMath.cosine(first, floatArrayOf(1f)), 1e-6f)
         assertEquals(0f, EmbeddingMath.cosine(first, FloatArray(0)), 0f)
-        assertEquals(0f, EmbeddingMath.cosine(first, second, scoreDim = 0), 0f)
-        // A slice with nothing in it has no direction.
-        assertEquals(0f, EmbeddingMath.cosine(floatArrayOf(0f, 0f, 1f), floatArrayOf(0f, 1f, 0f), scoreDim = 1), 0f)
     }
 
     @Test
@@ -1989,11 +2190,11 @@ class EmbeddingMathTest {
 
     @Test
     fun `only a finite vector with some length to it may be stored`() {
-        assertTrue(AskIndexStore.isValidSpanVector(floatArrayOf(0.6f, 0.8f)))
-        assertFalse(AskIndexStore.isValidSpanVector(FloatArray(0)))
-        assertFalse(AskIndexStore.isValidSpanVector(floatArrayOf(0f, 0f, 0f)))
-        assertFalse(AskIndexStore.isValidSpanVector(floatArrayOf(0.0005f, 0.0005f)))
-        assertFalse(AskIndexStore.isValidSpanVector(floatArrayOf(1f, Float.NaN)))
-        assertFalse(AskIndexStore.isValidSpanVector(floatArrayOf(Float.NEGATIVE_INFINITY, 1f)))
+        assertTrue(EmbeddingMath.isValidVector(floatArrayOf(0.6f, 0.8f)))
+        assertFalse(EmbeddingMath.isValidVector(FloatArray(0)))
+        assertFalse(EmbeddingMath.isValidVector(floatArrayOf(0f, 0f, 0f)))
+        assertFalse(EmbeddingMath.isValidVector(floatArrayOf(0.0005f, 0.0005f)))
+        assertFalse(EmbeddingMath.isValidVector(floatArrayOf(1f, Float.NaN)))
+        assertFalse(EmbeddingMath.isValidVector(floatArrayOf(Float.NEGATIVE_INFINITY, 1f)))
     }
 }

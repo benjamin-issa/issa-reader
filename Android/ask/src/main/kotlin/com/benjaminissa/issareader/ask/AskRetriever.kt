@@ -161,6 +161,35 @@ class AskRetriever(
         if (unmet.isNotEmpty()) return SemanticRetrieval(Retrieval.NotYet(unmet), usedSemantic = false)
 
         if (terms.isRecap) {
+            // A recap that names someone or something ("What has happened to
+            // Alice so far?", "Remind me what happened at the bridge") is a
+            // search, and with the spans on it is answered from them — the
+            // spans of the reader's chapter come with every such answer —
+            // rather than from the last passages read, or the whole book for
+            // a profile that sends it.
+            val isTargetedRecap = terms.names.isNotEmpty() || terms.terms.any { it.lowercase() !in genericRecapWords }
+            if (isTargetedRecap && semanticRetriever != null && semanticOptions != null) {
+                try {
+                    val semantic = semanticRetriever.retrieveIfReady(
+                        sanitisedQuestion = QueryTerms.sanitise(question),
+                        knownNames = known,
+                        bookNames = bookNames,
+                        options = semanticOptions,
+                        fallbackLimit = limit,
+                    )
+                    if (!semantic.isNullOrEmpty()) {
+                        return SemanticRetrieval(Retrieval.Found(semantic, QuestionKind.Recap), usedSemantic = true)
+                    }
+                } catch (failure: Exception) {
+                    // As below: a cancelled question stops here, and anything
+                    // else is the embedder's failure, not the reader's.
+                    currentCoroutineContext().ensureActive()
+                    IssaLog.info("ask semantic recap fell back", mapOf("kind" to failure.javaClass.simpleName))
+                }
+            }
+
+            // "What has happened so far?" names nothing: the last passages
+            // read, in order, exactly as without the spans.
             val recap = store.recapPassages(bookUuid, boundary, limit)
             // A reader who opens the sheet before reading a word. The recap is
             // the first chip on it, so this is one tap away — and without the
@@ -169,29 +198,17 @@ class AskRetriever(
             return SemanticRetrieval(Retrieval.Found(recapRanked(recap), QuestionKind.Recap), usedSemantic = false)
         }
 
-        // The deterministic kinship answer — the book's own sentence, cited
-        // exactly — comes before the semantic spans, so turning them on never
-        // costs a reader the one answer that needs no model.
         val kind = terms.kind
-        if (allowsFastPath && kind is QuestionKind.Kinship) {
-            val kinshipFound = evidence(terms, limit)
-            val answer = KinshipExtractor.answer(
-                subject = kind.subject, relation = kind.relation, form = kind.form, evidence = kinshipFound,
-                knownNames = known.map { NameFinder.Name.key(it) }.toSet(),
-            )
-            if (answer != null) {
-                IssaLog.info("ask answered from the book's own sentence")
-                return SemanticRetrieval(
-                    Retrieval.Answered(answer, EvidenceFinder.ranked(kinshipFound)), usedSemantic = false,
-                )
-            }
-        }
-
         // Semantic spans, when the engine has an embedder: spans of about 210
         // words, fused with the keyword search. Nothing comes back while more
         // than `inlineEmbeddingCap` spans of what has been read are still to
         // embed, and the keyword retrieval below then answers as it always has.
         if (semanticRetriever != null && semanticOptions != null) {
+            // The deterministic kinship answer — the book's own sentence, cited
+            // exactly — comes before the spans, so turning them on never costs
+            // a reader the one answer that needs no model. Without an embedder
+            // it is asked where it always was, below.
+            kinshipAnswer(terms, evidence = { evidence(terms, limit) }, known)?.let { return it }
             try {
                 val semantic = semanticRetriever.retrieveIfReady(
                     sanitisedQuestion = QueryTerms.sanitise(question),
@@ -237,6 +254,9 @@ class AskRetriever(
         }
         if (found.isEmpty()) return SemanticRetrieval(Retrieval.NotYet(emptyList()), usedSemantic = false)
 
+        val settled = found
+        kinshipAnswer(terms, evidence = { settled }, known)?.let { return it }
+
         val ranked = EvidenceFinder.ranked(found)
         if (recencyPassages <= 0) return SemanticRetrieval(Retrieval.Found(ranked, terms.kind), usedSemantic = false)
         val recent = store.recapPassages(bookUuid, boundary, recencyPassages)
@@ -244,6 +264,27 @@ class AskRetriever(
             Retrieval.Found(withRecency(ranked, inReadersChapter(recent, boundary)), terms.kind),
             usedSemantic = false,
         )
+    }
+
+    /**
+     * "Who is X's brother?" answered from the book's own sentence, where the
+     * fast path is allowed and the evidence states it; null otherwise, and
+     * for every other kind of question, without the evidence being fetched.
+     */
+    private suspend fun kinshipAnswer(
+        terms: QueryTerms,
+        evidence: suspend () -> List<Evidence>,
+        known: List<String>,
+    ): SemanticRetrieval? {
+        val kind = terms.kind
+        if (!allowsFastPath || kind !is QuestionKind.Kinship) return null
+        val found = evidence()
+        val answer = KinshipExtractor.answer(
+            subject = kind.subject, relation = kind.relation, form = kind.form, evidence = found,
+            knownNames = known.map { NameFinder.Name.key(it) }.toSet(),
+        ) ?: return null
+        IssaLog.info("ask answered from the book's own sentence")
+        return SemanticRetrieval(Retrieval.Answered(answer, EvidenceFinder.ranked(found)), usedSemantic = false)
     }
 
     /**
@@ -369,6 +410,17 @@ class AskRetriever(
     }
 
     companion object {
+        /**
+         * The words a recap is asked in — "What has happened so far?", "Catch
+         * me up", "Summarize the story" — which say nothing of whom or what
+         * it is about.
+         */
+        private val genericRecapWords = setOf(
+            "happened", "happen", "happening", "recap", "summarise", "summarize",
+            "summary", "catch", "remind", "read", "reading", "story", "book",
+            "chapter", "give", "brief", "quick", "short", "events", "plot",
+        )
+
         /**
          * The semantic spans for a "Who is X?" question, with the passages
          * that first introduce X among them at the top priority.
