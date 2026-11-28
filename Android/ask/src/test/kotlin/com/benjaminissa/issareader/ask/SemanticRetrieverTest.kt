@@ -687,6 +687,51 @@ class SemanticRetrieverTest {
         }
     }
 
+    /** Swift's `genericRecapsAreNotSearches`, with its questions one for one. */
+    @Test
+    fun `a recap asked in ordinary words is the story in order, and one that names someone or something is a search`() = runBlocking {
+        val (store, source, directory) = AskFixture.preparedStore()
+        try {
+            val embedder = ScriptedEmbeddingModel()
+            val lateSpine = source.epubPackage.spine.size - 1
+            val boundary = ReadingBoundary(spineIndex = lateSpine, charOffset = 500, pageNumber = 1)
+            store.ensureEmbeddings(source.bookUuid, embedder, upToSpine = lateSpine)
+            val retriever = AskRetriever(store, source.bookUuid, boundary)
+
+            val questions = listOf(
+                "What has happened so far?" to false,
+                "Recap the last chapter" to false,
+                "Summarize everything so far" to false,
+                "What has happened up to now?" to false,
+                "Summarise what I've read" to false,
+                "Summarise what I\u2019ve read" to false,
+                "Can I get a quick recap of the last few pages?" to false,
+                "Give me a short summary of the story so far" to false,
+                "What has happened to Alice so far?" to true,
+                "Recap what the Queen has done" to true,
+                "Remind me what happened at the trial" to true,
+            )
+            for ((question, isSearch) in questions) {
+                val queriesBefore = embedder.queries
+                val layered = retriever.retrieveWithSemantic(
+                    question,
+                    semanticRetriever = SemanticRetriever(store, source.bookUuid, boundary, embedder),
+                    semanticOptions = AskProfile.SemanticOptions.PROVIDER,
+                )
+                assertEquals(question, isSearch, layered.usedSemantic)
+                assertEquals(question, queriesBefore + if (isSearch) 1 else 0, embedder.queries)
+                if (!isSearch) {
+                    // Exactly the recap a reader without the search model gets.
+                    val plain = retriever.retrieve(question)
+                    assertTrue(question, plain is AskRetriever.Retrieval.Found && plain.kind == QuestionKind.Recap)
+                    assertEquals(question, plain, layered.retrieval)
+                }
+            }
+        } finally {
+            AskFixture.remove(directory)
+        }
+    }
+
     /** Swift's `bookSearchToolUsesSemanticWhenReady`. */
     @Test
     fun `the search tool finds by meaning once the book is embedded, and by keyword under a tight cap`() = runBlocking {

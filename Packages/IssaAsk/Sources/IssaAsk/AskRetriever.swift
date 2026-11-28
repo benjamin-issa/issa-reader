@@ -162,8 +162,7 @@ public struct AskRetriever: Sendable {
             // semantic + FTS5 RRF retrieval (which already includes
             // current-chapter recency spans) instead of bypassing the embedder
             // and falling back to whole-book `everythingRead`.
-            let isTargetedRecap = !terms.names.isEmpty
-                || terms.terms.contains { !Self.genericRecapWords.contains($0.lowercased()) }
+            let isTargetedRecap = Self.namesATopic(terms)
             if isTargetedRecap, let semanticRetriever, let semanticOptions {
                 do {
                     let sanitised = QueryTerms.sanitise(question)
@@ -284,11 +283,57 @@ public struct AskRetriever: Sendable {
     /// Boilerplate words that appear in generic recap phrasings ("What has
     /// happened so far?", "Catch me up", "Summarize the story") and do not
     /// indicate a targeted character or topic search.
+    ///
+    /// Any word that is not here makes a recap a search, so the list has to
+    /// hold the ordinary ways of asking for one, not only its verbs: how much
+    /// ("everything", "the last chapter"), up to when ("up to now", "until
+    /// this point"), and the asking itself ("what I've read", "can I get").
+    /// Without those, "Recap the last chapter" and "Summarize everything so
+    /// far" were searched for the words "last" and "everything" and answered
+    /// from whichever scenes matched, in place of the story in order. None of
+    /// them names anyone or anything in a book. Android's list is the same
+    /// (`AskRetriever.genericRecapWords`), and the two are changed together.
     private static let genericRecapWords: Set<String> = [
         "happened", "happen", "happening", "recap", "summarise", "summarize",
         "summary", "catch", "remind", "read", "reading", "story", "book",
         "chapter", "give", "brief", "quick", "short", "events", "plot",
+        // How much of it.
+        "everything", "anything", "whole", "entire", "main", "important",
+        "last", "previous", "latest", "recent", "few", "couple", "past",
+        "chapters", "page", "pages", "part", "parts", "section", "sections",
+        "things", "thing", "stuff", "points", "details", "overview",
+        // Up to when.
+        "now", "point", "until", "since", "beginning", "start", "time",
+        "recently", "lately", "already", "yet", "today", "currently",
+        // The asking.
+        "i've", "i'm", "i'd", "we've", "get", "got", "need", "want", "like",
+        "know", "let", "show", "write", "make", "help", "going", "gone",
+        "went", "occurred", "briefly", "quickly", "basically",
     ]
+
+    /// Whether a recap question names someone or something, and so is a
+    /// search and not the story in order.
+    ///
+    /// A word names nothing when it is one a recap is asked in
+    /// (`genericRecapWords`) or carries no signal at all
+    /// (`QueryTerms.stopWords`). That goes for the question's names too,
+    /// because `QueryTerms` calls a word a name whenever the book's name table
+    /// has it, or has a name beginning with it: a book with "The Queen" in it
+    /// makes "the" a name, one that opens a sentence with "Quick!" makes
+    /// "quick" one, and every recap with either word in it was a search.
+    ///
+    /// A name the reader wrote as one, with its capital, always counts,
+    /// whatever the word: a character may be called Will.
+    static func namesATopic(_ terms: QueryTerms) -> Bool {
+        func saysNothing(_ word: String) -> Bool {
+            genericRecapWords.contains(word) || QueryTerms.stopWords.contains(word)
+        }
+        let named = terms.names.contains { name in
+            let lowered = name.lowercased()
+            return name != lowered || !saysNothing(lowered)
+        }
+        return named || terms.terms.contains { !saysNothing($0.lowercased()) }
+    }
 
     /// Blends upstream's earliest-introduction passages for `.identity` questions
     /// into semantic spans at top priority (`0`), skipping any passage whose

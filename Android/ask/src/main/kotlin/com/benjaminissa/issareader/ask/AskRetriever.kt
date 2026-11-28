@@ -167,7 +167,7 @@ class AskRetriever(
             // spans of the reader's chapter come with every such answer —
             // rather than from the last passages read, or the whole book for
             // a profile that sends it.
-            val isTargetedRecap = terms.names.isNotEmpty() || terms.terms.any { it.lowercase() !in genericRecapWords }
+            val isTargetedRecap = namesATopic(terms)
             if (isTargetedRecap && semanticRetriever != null && semanticOptions != null) {
                 try {
                     val semantic = semanticRetriever.retrieveIfReady(
@@ -414,12 +414,60 @@ class AskRetriever(
          * The words a recap is asked in — "What has happened so far?", "Catch
          * me up", "Summarize the story" — which say nothing of whom or what
          * it is about.
+         *
+         * Any word that is not here makes a recap a search, so the list has
+         * to hold the ordinary ways of asking for one, not only its verbs:
+         * how much ("everything", "the last chapter"), up to when ("up to
+         * now", "until this point"), and the asking itself ("what I've read",
+         * "can I get"). Without those, "Recap the last chapter" and
+         * "Summarize everything so far" were searched for the words "last"
+         * and "everything" and answered from whichever scenes matched, in
+         * place of the story in order. None of them names anyone or anything
+         * in a book. The Swift list is the same (`AskRetriever.genericRecapWords`),
+         * and the two are changed together.
          */
         private val genericRecapWords = setOf(
             "happened", "happen", "happening", "recap", "summarise", "summarize",
             "summary", "catch", "remind", "read", "reading", "story", "book",
             "chapter", "give", "brief", "quick", "short", "events", "plot",
+            // How much of it.
+            "everything", "anything", "whole", "entire", "main", "important",
+            "last", "previous", "latest", "recent", "few", "couple", "past",
+            "chapters", "page", "pages", "part", "parts", "section", "sections",
+            "things", "thing", "stuff", "points", "details", "overview",
+            // Up to when.
+            "now", "point", "until", "since", "beginning", "start", "time",
+            "recently", "lately", "already", "yet", "today", "currently",
+            // The asking.
+            "i've", "i'm", "i'd", "we've", "get", "got", "need", "want", "like",
+            "know", "let", "show", "write", "make", "help", "going", "gone",
+            "went", "occurred", "briefly", "quickly", "basically",
         )
+
+        /**
+         * Whether a recap question names someone or something, and so is a
+         * search and not the story in order.
+         *
+         * A word names nothing when it is one a recap is asked in
+         * ([genericRecapWords]) or carries no signal at all
+         * ([QueryTerms.stopWords]). That goes for the question's names too,
+         * because [QueryTerms] calls a word a name whenever the book's name
+         * table has it, or has a name beginning with it: a book with "The
+         * Queen" in it makes "the" a name, one that opens a sentence with
+         * "Quick!" makes "quick" one, and every recap with either word in it
+         * was a search.
+         *
+         * A name the reader wrote as one, with its capital, always counts,
+         * whatever the word: a character may be called Will.
+         */
+        internal fun namesATopic(terms: QueryTerms): Boolean {
+            fun saysNothing(word: String) = word in genericRecapWords || word in QueryTerms.stopWords
+            val named = terms.names.any { name ->
+                val lowered = name.lowercasedSwift()
+                name != lowered || !saysNothing(lowered)
+            }
+            return named || terms.terms.any { !saysNothing(it.lowercasedSwift()) }
+        }
 
         /**
          * The semantic spans for a "Who is X?" question, with the passages
