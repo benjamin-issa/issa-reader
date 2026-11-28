@@ -10,6 +10,8 @@ import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.test.core.app.ApplicationProvider
+import com.benjaminissa.issareader.app.ask.SearchModelDownloadWork
+import com.benjaminissa.issareader.app.download.WorkManagerTransferBackend
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -67,6 +69,21 @@ class OpenAiSignInServiceTest {
         assertEquals("Sign-in", channel.name)
         assertEquals("quiet: it is a wait, not news", NotificationManager.IMPORTANCE_LOW, channel.importance)
         assertNull("nothing to tap: a tap would close the page being waited on", notification.contentIntent)
+    }
+
+    /**
+     * A foreground service's notification is found by its id: two services
+     * with one id share one notification, and the first to stop removes it
+     * from under the other.
+     */
+    @Test
+    fun `every foreground service has a notification id of its own`() {
+        val ids = mapOf(
+            "book downloads" to WorkManagerTransferBackend.NOTIFICATION_ID,
+            "the search model download" to SearchModelDownloadWork.NOTIFICATION_ID,
+            "the ChatGPT sign-in" to OpenAiSignInService.NOTIFICATION_ID,
+        )
+        assertEquals("$ids", ids.size, ids.values.toSet().size)
     }
 
     @Test

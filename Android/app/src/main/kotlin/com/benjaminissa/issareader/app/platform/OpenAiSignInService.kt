@@ -61,7 +61,14 @@ class OpenAiSignInService : Service() {
     companion object {
         internal const val CHANNEL = "signin"
         internal const val CHANNEL_NAME = "Sign-in"
-        internal const val NOTIFICATION_ID = 0x15A1
+        /**
+         * Its own, and not the search model download's (`0x15A1`) or a
+         * book download's (`0x15A0`). It had the model download's, so a
+         * sign-in and a model download running together shared one
+         * notification: it said whichever was posted last, and the first of
+         * the two to stop took it away from the other.
+         */
+        internal const val NOTIFICATION_ID = 0x15A2
         internal const val WAITING = "Waiting for ChatGPT sign-in…"
 
         internal fun notification(context: Context): Notification {
