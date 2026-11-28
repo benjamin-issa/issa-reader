@@ -55,7 +55,7 @@ accommodate it.
 | Ask about a book | A question about the story so far, answered on the device by Apple Intelligence from the part you have actually read — never from further on. On by default where the device can run it, and off in Settings. An optional on-device search model (~307 MB, opt-in in Settings on 6 GB+ Apple devices with a 16-core+ Neural Engine) improves scene retrieval across long books completely offline. "Use Apple's servers" sends one question, with the passages it needs, to Apple's Private Cloud Compute instead: off unless you turn it on, per question or by default; iPhone, iPad and Mac with Apple Intelligence, not Apple TV. Advanced: your own Anthropic or OpenAI API key, added in Settings › Advanced, adds that provider as a choice — and brings Ask to devices without Apple Intelligence, Android included |
 | Widget | Current book, chapter and progress from a shared App Group snapshot |
 | Books from your files | With or without a server, a DRM-free EPUB chosen from Files or iCloud Drive is copied into the app and read on that device alone, with read-along narration when it has media overlays. Kept apart from the server's library and never sent anywhere; iPhone, iPad and Mac, not Apple TV |
-| Android | The iPhone app on Android phones: the same sign-in, library, reader, read-along, player, remappable controls, books from your files, widget and Ask (by Gemini Nano, where the phone has it, and off until you turn it on), with Android Auto in CarPlay's place |
+| Android | The iPhone app on Android phones: the same sign-in, library, reader, read-along, player, remappable controls, books from your files, widget and Ask (by Gemini Nano, where the phone has it, and off until you turn it on; with your own key or ChatGPT plan and the optional search model, 165 MB, as on the iPhone), with Android Auto in CarPlay's place |
 
 ## Layout
 
@@ -252,7 +252,7 @@ app's palette and the system text is Roboto.
 | IssaRender | `:render`, `:render-android` | the chapter parser (same text, same offsets), then pagination with `StaticLayout` |
 | IssaPlayback | `:playback`, `:playback-android` | the coordinators and control remapping, then Media3 ExoPlayer |
 | IssaUI | `:ui` | palette, type ramp, the bundled fonts (read from IssaUI's resources), Material Symbols |
-| IssaAsk | `:ask`, `:ask-android` | the same engine, answered by Gemini Nano through ML Kit |
+| IssaAsk | `:ask`, `:ask-android` | the same engine, answered by Gemini Nano through ML Kit; the optional search model on LiteRT-LM |
 | Apps/Shared, Apps/IssaReader-iOS | `:app` | the app model, the screens, the media service and Android Auto, the widget and shortcuts |
 
 The platform's own features stand in for the Apple ones:
@@ -276,6 +276,13 @@ echo "sdk.dir=$HOME/Library/Android/sdk" > local.properties   # wherever the SDK
 ./gradlew test                  # every module's suites; no device or server needed
 ./gradlew :app:installDebug     # onto the attached phone or emulator
 ```
+
+Ask's optional search model is not in the repository or in a debug build. A
+release bundle carries it as an on-demand Google Play asset pack
+(`:ask_search_model`), which `scripts/android-fetch-ask-model.sh --stage`
+fills before the bundle is built; an app Play did not install downloads the
+same file from this project's GitHub Release
+(`Models/embeddinggemma-2-litertlm`). Nothing above needs the file.
 
 The suites take the repository's root from the build, so they read
 `Packages/*/Tests/Fixtures` in place. `scripts/android-release-tests.sh` runs
@@ -348,6 +355,14 @@ The optional on-device semantic search helper uses Google's
 (Apache 2.0; subject to Google's Gemma Prohibited Use Policy), converted to a
 single text-only CoreML INT8 package and verified by pinned SHA-256 digests on
 download.
+
+On Android the helper is the same model in Google's own build for its LiteRT-LM
+runtime, one 165 MB file used exactly as Google published it
+([`Models/embeddinggemma-2-litertlm`](Models/embeddinggemma-2-litertlm/PROVENANCE.md)).
+Google Play delivers it as part of the app when a reader asks for it; where
+Play cannot, the app downloads it from this project's GitHub Release
+`embeddinggemma-2-litertlm-v1`. Either way it is verified against its pinned
+size and SHA-256 before it is loaded.
 
 ## Licence
 

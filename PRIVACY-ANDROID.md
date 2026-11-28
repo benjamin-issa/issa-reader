@@ -29,8 +29,9 @@ sign in.
 
 From version 1.9.0 you can also download an optional search model, which runs
 on your device and helps "Ask AI about this book" find earlier scenes. It is
-fetched once from Hugging Face, which learns nothing about you, your books or
-your questions beyond the download itself.
+delivered once by Google Play where Play can supply it, and otherwise downloaded
+once from this project's releases on GitHub. Neither learns anything about your
+books or your questions; each sees only the download itself.
 
 The rest of this document says exactly what that means, because Google Play's
 [User Data policy](https://support.google.com/googleplay/android-developer/answer/10144311)
@@ -74,6 +75,10 @@ contains these third-party software libraries:
 - Google's [LiteRT-LM](https://github.com/google-ai-edge/LiteRT-LM) and LiteRT
   (from version 1.9.0), which run the optional search model on your device.
   They perform no networking of their own.
+- Google Play's [asset delivery](https://developer.android.com/guide/playcore/asset-delivery)
+  library (from version 1.9.0), used only when you choose to download the
+  search model: it asks the Google Play Store on your device to deliver the
+  model's file, and is not called at all before that.
 
 Because nothing is collected, there is nothing for the developer to sell, share,
 disclose, retain, or lose.
@@ -190,16 +195,32 @@ needs a device that can run Gemini Nano; where the hardware cannot run the
 model, the feature is not offered — unless you add your own AI key, which is
 then what answers.
 
-**Optional one-time model download from Hugging Face (`huggingface.co`), from
+**Optional one-time model download, from Google Play or from GitHub, from
 version 1.9.0.** If you choose to download the optional on-device search model
-in Settings, the app fetches its pinned model file once over HTTPS from Hugging
-Face and verifies its SHA-256 checksum on your device. Hugging Face sees what
-any web server sees of a download: your IP address and the file requested. No
-book text, question or account data is ever sent there, and once downloaded the
-model runs completely offline on your device. The download carries on if you
-leave the app, under a notification that says so; on mobile data the app asks
-before it starts. What Hugging Face keeps of that request is governed by
-[its privacy policy](https://huggingface.co/privacy).
+in Settings, the app obtains its one pinned file in one of two ways, and
+verifies the file's size and SHA-256 checksum on your device before using it
+whichever way it came.
+
+- *From Google Play, where it is available.* The file is part of the app as
+  Play distributes it, delivered on request rather than with the install. The
+  app asks the Google Play Store on your device for it, and Play downloads it
+  as it downloads the app and its updates: under the Google account the app
+  was installed with, and under
+  [Google's Privacy Policy](https://policies.google.com/privacy). The app sends
+  Play nothing about your books or your questions.
+- *Otherwise from GitHub.* Where Play cannot supply the file — the app was not
+  installed by Play, Play reports an error, or its delivery does not make
+  progress — the app downloads the same file over HTTPS from this project's
+  releases on GitHub (`github.com`, which hands the download to GitHub's file
+  host under `githubusercontent.com`). GitHub sees what any web server sees of
+  a download: your IP address and the file requested. No account is involved.
+  What GitHub keeps of that request is governed by the
+  [GitHub Privacy Statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
+
+No book text, question or account data is ever sent to either, and once
+downloaded the model runs completely offline on your device. The download
+carries on if you leave the app, under a notification that says so; on mobile
+data the app asks before it starts.
 
 **3. An AI provider, only with your own key or sign-in.** In Settings › Advanced you can add
 an Anthropic or OpenAI API key of your own. Nothing about Ask changes until you
@@ -229,12 +250,14 @@ the address on your own device that OpenAI's page should hand the result back
 to. As with a key, the app shows what will be sent and to whom before anything
 is saved, and after that a question goes to OpenAI only when you choose it: the
 question and the book you are reading, up to your place. Those requests count
-toward your ChatGPT plan's usage limits. The app asks OpenAI not to store the
-conversation, but what OpenAI keeps and how it uses it are governed by
-[OpenAI's privacy policy](https://openai.com/policies/privacy-policy/) and the
-data settings of your ChatGPT account, which may differ from those of an API
-account. Signing out in Settings › Advanced deletes the tokens from your device
-and asks OpenAI to revoke them. The developer receives nothing.
+toward your ChatGPT plan's usage limits. They are made under your ChatGPT
+account, not an API account, so nothing said above about a key is promised for
+them: what OpenAI keeps of them, for how long, and whether it uses them to
+improve its models are governed by
+[OpenAI's privacy policy](https://openai.com/policies/privacy-policy/) and by
+the data controls in your ChatGPT account's own settings, which are yours to
+check and to change. Signing out in Settings › Advanced deletes the tokens from
+your device and asks OpenAI to revoke them. The developer receives nothing.
 
 **If you choose to share a diagnostics log**, the export goes wherever *you* send
 it — mail, messages, a file. Credentials are redacted before they are written, but
@@ -255,20 +278,22 @@ completeness:
 
 - **AndroidX, OkHttp, LiteRT-LM and LiteRT** — libraries that run on your
   device. OkHttp talks only to your server, to an AI provider you added your
-  own key for or signed in to, and to Hugging Face for the search model's one
-  download; the others send nothing.
+  own key for or signed in to, and to GitHub for the search model's one
+  download where Google Play does not deliver it; the others send nothing.
 - **Anthropic and OpenAI** — receive nothing unless you add your own key, or
   sign in with ChatGPT, and send a question to them, as described above.
   Signing in with ChatGPT is itself a request to OpenAI. Their own privacy
   policies ([Anthropic](https://www.anthropic.com/legal/privacy),
   [OpenAI](https://openai.com/policies/privacy-policy/)) govern what they
   receive.
-- **Hugging Face** — serves the optional search model's file if you choose to
-  download it, and receives nothing about you, your books or your questions
-  beyond that download request.
-- **Google** — distributes the app and provides the Keystore, the backup
-  service, the launcher's shortcuts, the widget system, Android Auto, and ML Kit
-  with the on-device model. Governed by Google's own privacy policy.
+- **GitHub** — serves the optional search model's file if you choose to
+  download it and Google Play does not deliver it, and receives nothing about
+  you, your books or your questions beyond that download request.
+- **Google** — distributes the app, delivers the optional search model's file
+  through Google Play where it can, if you choose to download it, and provides
+  the Keystore, the backup service, the launcher's shortcuts, the widget
+  system, Android Auto, and ML Kit with the on-device model. Governed by
+  Google's own privacy policy.
 - **Your server operator** — receives the data described above because you
   directed the app to talk to them. If that is you, you are your own operator.
 - **The Storyteller project** — publishes the server software under the MIT
@@ -309,9 +334,9 @@ questions you sent it is governed by its own policy and your account with it;
 the developer holds none of it. Removing the key, or signing out of ChatGPT,
 stops any more being sent.
 
-**At Hugging Face:** what it keeps of the search model's download request is
-governed by its own policy; the developer holds none of it. Nothing more is
-sent there once the model is on your device.
+**At Google Play or GitHub:** what each keeps of the search model's download
+is governed by its own policy; the developer holds none of it. Nothing more is
+sent to either once the model is on your device.
 
 **On your server:** deleting your account or your data there is a matter for its
 operator and for Storyteller's own controls. The developer of Issa Reader cannot
@@ -345,10 +370,11 @@ connect to provides; the app itself supplies none.
 
 Your sign-in token, and any AI key or ChatGPT sign-in you add, are encrypted
 with keys held in the Android Keystore rather than kept in ordinary app
-storage. Requests to an AI provider, to OpenAI's sign-in and to Hugging Face
+storage. Requests to an AI provider, to OpenAI's sign-in and to GitHub
 use HTTPS only, and trust only the certificate authorities Android ships with;
-the search model's file is also checked against a fixed SHA-256 before it is
-used. Network requests to your server use HTTPS
+the search model's file is also checked against a fixed size and SHA-256
+before it is used, whether Google Play delivered it or the app downloaded it.
+Network requests to your server use HTTPS
 wherever your server offers it; if you deliberately enter an `http://` address
 for a server on your own network, the app honours that choice, and that traffic
 is unencrypted. Data on your device is protected by your screen lock and

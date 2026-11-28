@@ -256,17 +256,56 @@ scripts/android-release.sh                # raise the build number, build the bu
 scripts/android-release.sh --build 18     # build this number, no raise
 ```
 
-That raises `versionCode` in `Android/version.properties` by one, builds
-`:app:bundleRelease` (R8-minified, signed with the upload key), checks that the
-bundle is signed and that no dex file holds the UI-test fixture, and leaves
-`IssaReader-<version>-<build>.aab`, its R8 mapping and a note of what was built
-in `.build/android-release/`. The version name is normally not Android's own:
+That raises `versionCode` in `Android/version.properties` by one, stages the
+search model's file for its asset pack (below), builds `:app:bundleRelease`
+(R8-minified, signed with the upload key), checks that the bundle is signed,
+that no dex file holds the UI-test fixture and that the asset pack holds the
+model's file, and leaves `IssaReader-<version>-<build>.aab`, its R8 mapping and
+a note of what was built in `.build/android-release/`. The version name is
+normally not Android's own:
 the build reads `MARKETING_VERSION` from `project.yml`, so one release carries
 one number on every platform. An Android-only release sets `versionName` in
 `version.properties`, which wins (1.6.2, E-Ink mode, is the first); delete that
 line once the Apple apps reach the number. The build number is Android's own
 counter, because Play counts per app and refuses any number it has seen. Commit
 `version.properties` with the release.
+
+**The search model's asset pack (from 1.9.0).** Ask's optional search model
+is one 165 MB file, Google's own, recorded in
+`Models/embeddinggemma-2-litertlm/` and published as this project's GitHub
+Release `embeddinggemma-2-litertlm-v1`. It is not in the repository. The
+bundle carries it as an on-demand Play asset pack, `ask_search_model`
+(`Android/ask_search_model`), which Play delivers when a reader taps Download
+in Settings; where Play cannot, the app downloads the same file from the
+GitHub Release, and either way holds it to the manifest's size and SHA-256
+before loading it.
+
+`android-release.sh` runs `scripts/android-fetch-ask-model.sh --stage` before
+it builds: the file is fetched from the release if this machine has no copy
+(into `.build/ask-models/`, or use the one `ISSA_ASK_MODEL_FILE` names),
+checked against `MANIFEST.tsv`, and placed in the pack's
+`src/main/assets/`, which git ignores. After the build it reads the bundle
+itself and stops unless the pack holds that one file, at that size and
+SHA-256, and nothing else. A bundle is about 200 MB with the pack in it.
+
+Only a bundle Play installed can be served the pack, so a debug build and a
+sideloaded APK always take the GitHub path. To try the pack's path without
+Play, build the APKs from a bundle with bundletool's local testing, which
+stands in for Play on the device:
+
+```bash
+bundletool build-apks --local-testing --bundle <bundle.aab> --output /tmp/issa.apks
+bundletool install-apks --apks /tmp/issa.apks
+```
+
+Then Download in Settings › Ask AI about this book installs the model from the
+pack, and the pack is gone from the app's storage afterwards. Internal testing
+is the first place Play itself delivers it: try Download there, on a phone,
+before a build is promoted.
+
+A different model file is a new release tag, a new manifest and a new pin in
+`EmbeddingModelDownloader.kt`, together (`EmbeddingModelPinTest` holds the
+last two to each other); never a new file under a tag that has shipped.
 
 Uploading is `scripts/android-play.py`, the Play Developer API's twin of
 `asc-api.py`. It signs in as the service account in
@@ -291,6 +330,18 @@ own phone; the closed track is the one Google reviews. Sending it for review is 
 overview), once the app's declarations below are complete. The Console is also
 where the testers and the staged rollout are chosen. The tracks are `internal`,
 `alpha` (closed testing), `beta` (open testing) and `production`.
+
+**A commit never cancels a review.** Every change `android-play.py` makes is
+committed with `changesInReviewBehavior=ERROR_IF_IN_REVIEW`. Play's own
+default, when a release of the app is in review, is to cancel that review and
+submit the new changes in its place, silently. With the flag the commit is
+refused instead, the script deletes its edit and says so, and the release in
+review is left alone: wait for the review to finish and run the command again.
+`status` commits nothing and is always safe.
+
+The bundle is sent as a stream, so the upload's timeout (30 minutes) bounds a
+stalled connection and Play's own processing of the bundle, not the transfer
+of all 200 MB.
 
 **Production needs a closed test first.** The Play developer account is a
 personal one created after November 2023, so Google requires a closed test with
@@ -364,14 +415,25 @@ that takes a request and a wait.
     - collection: optional, because it starts only when the reader turns Ask
       on;
     - encrypted in transit: yes.
-  - **The search model's download (from 1.9.0).** No answer changes. The app
-    fetches one file from Hugging Face when the reader asks for it and sends
-    nothing with the request: no account, no identifier, nothing about a book
-    or a question. Hugging Face sees the IP address the request came from, as
-    any file host does, which the form asks about only where an address is
-    used to work out a location, and here it is not. The model then runs on
-    the phone, and what it computes stays in the book's index on the phone,
-    which the form does not count as collected.
+  - **The search model's download (from 1.9.0).** The file reaches the phone
+    one of two ways when the reader asks for it, and the app sends nothing of
+    the reader's with either: no account of the app's, nothing about a book or
+    a question. The model then runs on the phone, and what it computes stays
+    in the book's index on the phone, which the form does not count as
+    collected.
+    - *From GitHub*, where Play does not deliver it. GitHub sees the IP
+      address the request came from, as any file host does, which the form
+      asks about only where an address is used to work out a location, and
+      here it is not. No answer changes for this.
+    - *From Google Play*, as an asset pack. The app now contains Play's asset
+      delivery library, and Google's
+      [disclosure for it](https://developer.android.com/guide/playcore/asset-delivery#terms-data-safety)
+      says the library collects device metadata and the application's version,
+      to serve the right pack and to keep installed packs across an update,
+      encrypted, shared with no third party. Google adds that how to answer
+      the form for it is the developer's decision. Decide it before the first
+      build with the pack is sent for review; the form has not been changed
+      for it.
   - **Sign in with ChatGPT (from 1.9.0).** Answer it as a reader's own API key
     is answered, because it is the same transfer by another credential: the
     reader's question and the book up to their place, sent to OpenAI only when
@@ -424,7 +486,14 @@ one command:
 ```bash
 scripts/android-release-tests.sh                        # every module's suites
 scripts/android-release-tests.sh --ask-device SERIAL    # and the real-model Ask suites on that phone
+scripts/android-release-tests.sh --search-device SERIAL # and the search model's suite on that device
 ```
+
+The search model's suite needs the model's file on the device, which
+`scripts/android-push-ask-model.sh SERIAL` puts there (fetching it first, with
+`android-fetch-ask-model.sh`, if this machine has no copy); an arm64 emulator
+will do. `python3 scripts/tests/test_android_play.py` holds the upload script
+to its rules against a stub, and talks to nothing at Google.
 
 `.build/android-release-tests/summary.txt` is the record. The parity goldens
 it checks are written on the Mac:
