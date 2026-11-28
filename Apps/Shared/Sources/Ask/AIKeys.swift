@@ -77,6 +77,10 @@ final class AIKeys {
     /// unlock, say — is not a registration to forget for good.
     private var stored: [Registration] = []
 
+    /// How many times each provider's credential has been registered or
+    /// removed since launch. See `credentialGeneration(for:)`.
+    @ObservationIgnored private var credentialChanges: [ProviderKind: Int] = [:]
+
     private let keychain: any TokenPersisting
     private let defaults: UserDefaults
 
@@ -151,6 +155,16 @@ final class AIKeys {
         defaults.string(forKey: Self.openAIClientIDKey).flatMap { $0.isEmpty ? nil : $0 }
     }
 
+    /// A number that changes whenever `kind`'s credential is registered or
+    /// removed, and not when a sign-in's tokens are renewed.
+    ///
+    /// For whatever holds a credential in memory to know it has been replaced.
+    /// Two ChatGPT sign-ins in a row have the same client, host and model, so
+    /// nothing else tells the second from the first.
+    func credentialGeneration(for kind: ProviderKind) -> Int {
+        credentialChanges[kind, default: 0]
+    }
+
     /// Saves a key the reader has agreed to use, with the model they chose.
     /// False when the Keychain refused it, and nothing is registered then.
     @discardableResult
@@ -161,6 +175,7 @@ final class AIKeys {
             return false
         }
         _ = keychain.delete(account: Self.oauthAccount(for: kind))
+        credentialChanges[kind, default: 0] += 1
         let added = stored.first { $0.kind == kind }?.added ?? Date()
         stored.removeAll { $0.kind == kind }
         stored.append(Registration(kind: kind, model: model, added: added, authMethod: .apiKey))
@@ -182,6 +197,7 @@ final class AIKeys {
             return false
         }
         _ = keychain.delete(account: kind.rawValue)
+        credentialChanges[kind, default: 0] += 1
         if !session.clientID.isEmpty, session.clientID != OpenAIOAuth.dynamicClientID {
             defaults.set(session.clientID, forKey: Self.openAIClientIDKey)
         }
@@ -207,8 +223,14 @@ final class AIKeys {
     }
 
     /// Persists rotated OAuth tokens after a silent refresh.
-    func updateOAuthSession(_ session: OpenAIOAuthSession, for kind: ProviderKind) {
-        guard registration(for: kind)?.authMethod == .chatGPTOAuth,
+    ///
+    /// - Parameter generation: `credentialGeneration(for:)` as it was when the
+    ///   session being renewed was read. A renewal that lands after the reader
+    ///   has signed in again, or signed out, is of a session that is no longer
+    ///   the one kept, and must not be written over the one that is.
+    func updateOAuthSession(_ session: OpenAIOAuthSession, for kind: ProviderKind, generation: Int) {
+        guard generation == credentialGeneration(for: kind),
+              registration(for: kind)?.authMethod == .chatGPTOAuth,
               let data = try? JSONEncoder().encode(session),
               let encoded = String(data: data, encoding: .utf8)
         else { return }
@@ -228,6 +250,7 @@ final class AIKeys {
     func remove(_ kind: ProviderKind) {
         _ = keychain.delete(account: kind.rawValue)
         _ = keychain.delete(account: Self.oauthAccount(for: kind))
+        credentialChanges[kind, default: 0] += 1
         stored.removeAll { $0.kind == kind }
         save()
         refresh()

@@ -327,7 +327,14 @@ final class AskCoordinator {
             // Key the cache on stable `clientID` + `hostID` (not the rotating
             // refresh token) so silent rotations keep reusing the exact same
             // single-flight `OpenAITokenProvider` actor.
-            let credentialID = "oauth:\(oauth.clientID):\(oauth.hostID)"
+            //
+            // And on how many times the sign-in has been saved or removed. A
+            // reader told their sign-in had expired signs in again with the
+            // same client, host and model, and without this the second
+            // sign-in was answered with the first one's token provider and
+            // its dead tokens, until the app was next launched.
+            let generation = keys.credentialGeneration(for: kind)
+            let credentialID = "oauth:\(oauth.clientID):\(oauth.hostID):\(generation)"
             if let cached = providerModels[kind], cached.registration == registration,
                cached.credentialID == credentialID {
                 return (cached.model, registration.model)
@@ -335,7 +342,9 @@ final class AskCoordinator {
             let keysStore = keys
             let tokenProvider = OpenAITokenProvider(session: oauth) { updated in
                 Task { @MainActor in
-                    keysStore.updateOAuthSession(updated, for: kind)
+                    // Nothing, once this sign-in has been replaced or removed:
+                    // its renewed tokens are not the kept session's.
+                    keysStore.updateOAuthSession(updated, for: kind, generation: generation)
                 }
             }
             let model = ProviderAnswerModel(
