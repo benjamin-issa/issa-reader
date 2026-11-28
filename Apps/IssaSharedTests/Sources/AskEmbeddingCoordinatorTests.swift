@@ -1,4 +1,5 @@
 #if !os(tvOS)
+import CryptoKit
 import Foundation
 import IssaAsk
 import Testing
@@ -428,9 +429,9 @@ struct AskEmbeddingCoordinatorTests {
     // MARK: - One window of two
 
     /// A coordinator whose search model is `embedder`, over its own index
-    /// directory and defaults.
+    /// directory and defaults. Nothing it does reaches the real idle timer.
     private static func coordinator(
-        embedding embedder: any EmbeddingModel,
+        embedding embedder: any EmbeddingModel, wake: @escaping @MainActor (Bool) -> Void = { _ in },
     ) throws -> (AskCoordinator, AskIndexStore, URL, String) {
         let directory = URL.temporaryDirectory.appending(path: "issa-ask-embedding-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -442,6 +443,7 @@ struct AskEmbeddingCoordinatorTests {
             notifier: nil,
             defaults: defaults,
             embeddingModel: embedder,
+            downloadWake: wake,
             centre: NotificationCenter(),
         )
         return (coordinator, store, directory, suite)
@@ -514,6 +516,72 @@ struct AskEmbeddingCoordinatorTests {
         await embedder.letThrough()
         try await Task.sleep(for: .milliseconds(500))
         #expect(await embedder.calls == 2)
+    }
+
+    // MARK: - The download
+
+    /// What the coordinator asked of the device's wakefulness, in order.
+    @MainActor
+    private final class WakeLog {
+        var holds: [Bool] = []
+    }
+
+    @Test("the device is held awake while the search model downloads, and let go however the download ends")
+    func downloadHoldsTheDeviceAwake() async throws {
+        let server = ScriptedServer.make("search-model")
+        defer { ScriptedServer.forget(server) }
+        let root = URL.temporaryDirectory.appending(path: "issa-ask-download-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        // One small file is the whole model, served as the scripted server encodes it.
+        let contents: [String: String] = ["model": "one small file"]
+        let bytes = try JSONSerialization.data(withJSONObject: contents)
+        let digest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+        let transport = ScriptedServer.transport()
+        defer { transport.invalidateAndCancel() }
+        let model = CoreMLEmbeddingModel(
+            modelDirectory: root.appending(path: "test-model", directoryHint: .isDirectory),
+            modelID: "test-model",
+            baseURL: server.appending(path: "model/"),
+            manifest: [.init(relativePath: "config.json", sizeBytes: Int64(bytes.count), sha256: digest)],
+            session: transport,
+        )
+        let wake = WakeLog()
+        let (coordinator, _, directory, suite) = try Self.coordinator(embedding: model) { wake.holds.append($0) }
+        defer { AskCoordinatorTests.cleanUp(directory, suite) }
+        #expect(coordinator.embeddingModelState == .notInstalled)
+        #expect(!coordinator.holdsAwakeForDownload)
+
+        // A download that fails: the server has no such file yet.
+        coordinator.downloadEmbeddingModel()
+        #expect(coordinator.holdsAwakeForDownload)
+        #expect(await Self.eventually {
+            if case .failed = coordinator.embeddingModelState { true } else { false }
+        })
+        #expect(!coordinator.holdsAwakeForDownload)
+        #expect(wake.holds == [true, false])
+
+        // One the reader cancels while it waits on the server.
+        ScriptedServer.answer("/model/config.json", on: server, json: contents)
+        ScriptedServer.hold("/model/config.json", on: server)
+        coordinator.downloadEmbeddingModel()
+        #expect(coordinator.holdsAwakeForDownload)
+        #expect(await Self.eventually { ScriptedServer.held("/model/config.json", on: server) == 1 })
+        #expect(coordinator.holdsAwakeForDownload, "held for as long as it runs")
+        coordinator.cancelEmbeddingModelDownload()
+        #expect(!coordinator.holdsAwakeForDownload)
+        #expect(wake.holds == [true, false, true, false])
+
+        // And one that finishes.
+        ScriptedServer.release("/model/config.json", on: server)
+        coordinator.downloadEmbeddingModel()
+        #expect(coordinator.holdsAwakeForDownload)
+        #expect(await Self.eventually { coordinator.embeddingModelState == .ready })
+        #expect(!coordinator.holdsAwakeForDownload)
+        #expect(wake.holds == [true, false, true, false, true, false])
+
+        coordinator.removeEmbeddingModel()
+        #expect(wake.holds.count == 6, "nothing to let go of twice")
     }
 }
 #endif

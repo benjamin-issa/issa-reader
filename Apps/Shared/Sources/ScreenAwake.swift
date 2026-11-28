@@ -185,6 +185,42 @@ enum SceneForeground {
 }
 #endif
 
+#if os(iOS) || os(tvOS)
+/// The system's idle timer, wanted off for more than one reason at a time.
+///
+/// `isIdleTimerDisabled` is one flag for the whole app. An open book was the
+/// only thing that ever set it; the search model's download is a second, and
+/// the two overlap — a reader starts the download and goes back to their book.
+/// Each writing the flag for itself would have the book closing let the phone
+/// lock under the download, and the download finishing let it dim under the
+/// book. So each states its own reason here, and the flag is whether any
+/// reason stands.
+@MainActor
+enum IdleTimer {
+    enum Reason: Hashable {
+        /// `ScreenAwakeAssertion`'s: a book on screen.
+        case openBook
+        /// `AskCoordinator`'s: the search model is downloading.
+        case searchModelDownload
+    }
+
+    private static var standing: Set<Reason> = []
+
+    /// Whether `reason` is asking for the display to stay awake just now.
+    static func isHeld(for reason: Reason) -> Bool { standing.contains(reason) }
+
+    /// Takes or gives back one reason, and leaves the others as they are.
+    static func hold(_ held: Bool, for reason: Reason) {
+        if held {
+            standing.insert(reason)
+        } else {
+            standing.remove(reason)
+        }
+        UIApplication.shared.isIdleTimerDisabled = !standing.isEmpty
+    }
+}
+#endif
+
 /// The single holder of the "keep the display awake" assertion.
 ///
 /// One instance, owned by `AppModel`, because the state it guards is a global
@@ -220,7 +256,11 @@ final class ScreenAwakeAssertion {
         // makes the scope above so tight does not apply to it at all.
         //
         // macOS is deliberately left out; see the comment below.
-        UIApplication.shared.isIdleTimerDisabled = shouldKeepAwake
+        //
+        // Through `IdleTimer`, not straight at the flag: the search model's
+        // download holds the display too, and this letting go must not let go
+        // for it.
+        IdleTimer.hold(shouldKeepAwake, for: .openBook)
         #endif
         // Nothing on macOS. The Mac's spelling would be
         // `ProcessInfo.beginActivity(options: .idleDisplaySleepDisabled, ...)`, and

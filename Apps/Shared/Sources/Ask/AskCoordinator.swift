@@ -106,7 +106,18 @@ final class AskCoordinator {
     /// Apple Neural Engine) to run the on-device search model cleanly.
     let isEmbeddingModelHardwareSupported: Bool
     /// Observable installation state of the optional on-device search model.
-    private(set) var embeddingModelState: EmbeddingModelState = .notInstalled
+    ///
+    /// The device is held awake for exactly as long as this says a download
+    /// is running, so every way a download ends lets go of it: finishing,
+    /// failing, Cancel and Remove all leave `.downloading`.
+    private(set) var embeddingModelState: EmbeddingModelState = .notInstalled {
+        didSet { holdAwakeWhileDownloading() }
+    }
+    /// Whether the device is being held awake for the download right now.
+    @ObservationIgnored private(set) var holdsAwakeForDownload = false
+    /// Takes and gives back the hold. Injectable because the real one is a
+    /// flag on `UIApplication` that the display tests assert on.
+    private let downloadWake: @MainActor (Bool) -> Void
     /// Whether any window of the app is still in front, asked when one of
     /// them goes to the background. A test's to replace: a running app's
     /// scenes cannot be arranged from one.
@@ -159,6 +170,7 @@ final class AskCoordinator {
         deviceAvailability: (@MainActor () -> AskAvailability)? = nil,
         embeddingModel: (any EmbeddingModel)? = nil,
         embeddingHardwareSupported: Bool? = nil,
+        downloadWake: (@MainActor (Bool) -> Void)? = nil,
         // Injectable for the same reason `PlaybackSettings`'s is: this observer
         // registers with `object: nil`, so a sign-out posted by any suite in a
         // parallel test run purged the index of every coordinator alive
@@ -194,6 +206,7 @@ final class AskCoordinator {
         }
         self.catalog = catalog ?? { kind, key in try await ProviderCatalog.models(kind, key: key) }
         deviceAvailabilityProvider = deviceAvailability ?? { AskAvailability.current() }
+        self.downloadWake = downloadWake ?? DownloadWake().hold
 
         let hardwareSupported = embeddingHardwareSupported
             ?? (embeddingModel != nil ? true : CoreMLEmbeddingModel.isSupportedOnCurrentDevice())
@@ -548,6 +561,20 @@ final class AskCoordinator {
                 await client.removeModel()
             }
         }
+    }
+
+    /// Holds the device awake while `embeddingModelState` says the model is
+    /// downloading, and lets go when it stops saying so.
+    ///
+    /// The 307 MB takes minutes and the reader has nothing to touch
+    /// meanwhile, so the phone locked part-way and the transfer stopped with
+    /// it: a download that outlasted Auto-Lock finished only for a reader who
+    /// kept touching the screen.
+    private func holdAwakeWhileDownloading() {
+        let downloading = if case .downloading = embeddingModelState { true } else { false }
+        guard downloading != holdsAwakeForDownload else { return }
+        holdsAwakeForDownload = downloading
+        downloadWake(downloading)
     }
 
     /// Called by `ReaderView` when its scene becomes active, avoiding a firing-
@@ -1101,6 +1128,38 @@ final class AskCoordinator {
 }
 
 // MARK: -
+
+/// What keeps the device awake while the search model downloads.
+///
+/// On the phone and the iPad, the display's idle timer, through `IdleTimer`
+/// so that an open book's hold on it and this one do not undo each other. On
+/// the Mac, an activity that keeps the system from idle sleep and the app
+/// from being napped; the display may still sleep there.
+@MainActor
+final class DownloadWake {
+    #if os(macOS)
+    private var activity: (any NSObjectProtocol)?
+    #endif
+
+    func hold(_ held: Bool) {
+        #if os(iOS)
+        IdleTimer.hold(held, for: .searchModelDownload)
+        #elseif os(macOS)
+        if held {
+            guard activity == nil else { return }
+            activity = ProcessInfo.processInfo.beginActivity(
+                // User-initiated work, which is also what keeps the Mac from
+                // idle sleep while it runs.
+                options: [.userInitiated, .idleSystemSleepDisabled],
+                reason: "Downloading the search model",
+            )
+        } else if let activity {
+            ProcessInfo.processInfo.endActivity(activity)
+            self.activity = nil
+        }
+        #endif
+    }
+}
 
 /// "iPhone", "iPad" or "Mac" — the machine the reader is holding.
 ///
