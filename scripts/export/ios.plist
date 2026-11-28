@@ -7,11 +7,15 @@
   <!-- `release.sh` rewrites this to `export` for a local dry run. -->
   <key>destination</key>
   <string>upload</string>
-  <!-- iOS is the one target automatic signing handles: the team has registered
-       iOS devices, so the archive can mint the Development profile it insists
-       on looking for before it reaches the distribution one. -->
+  <!-- Manual, as the Mac and Apple TV are, with App Store profiles created
+       through the App Store Connect API. Automatic signing needs an Apple
+       account signed in to Xcode to mint a profile, and neither `xcodebuild`
+       nor the API key can supply one; it worked only while Xcode's cached
+       profiles lasted, and never for a new extension. -->
   <key>signingStyle</key>
-  <string>automatic</string>
+  <string>manual</string>
+  <key>signingCertificate</key>
+  <string>Apple Distribution</string>
   <!-- False on purpose. A build number is spent permanently on a successful
        upload; letting Xcode renumber turns a duplicate into a silent surprise
        instead of ENTITY_ERROR.ATTRIBUTE.INVALID.DUPLICATE. -->

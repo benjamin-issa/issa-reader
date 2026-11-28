@@ -57,6 +57,11 @@ targets:
       - target: IssaWidgets
         embed: true
         codeSign: true
+      # Required by Apple-hosted asset packs, which deliver Ask's optional
+      # search model. See IssaAssetDownloader-iOS below.
+      - target: IssaAssetDownloader-iOS
+        embed: true
+        codeSign: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: "$(ISSA_BUNDLE_ID)"
@@ -88,6 +93,19 @@ targets:
           # scripts/release.sh then greps the archived binary as a backstop, and
           # proves that grep can fire before trusting it.
           EXCLUDED_SOURCE_FILE_NAMES: "$(inherited) Apps/IssaReader-iOS/Sources/UITestSupport/*"
+          # Signed for the store at archive time, with a profile created
+          # through the App Store Connect API, as the Mac and Apple TV are.
+          # Automatic signing mints its profiles through an Apple account
+          # signed in to Xcode, which `xcodebuild` cannot borrow and an API key
+          # cannot stand in for; it only ever worked here off profiles Xcode
+          # had cached. A target with no cached profile, as the asset
+          # downloader was, could not be archived at all. The app and both its
+          # extensions have to change together: an extension must be signed
+          # with the certificate its app is.
+          CODE_SIGN_STYLE: Manual
+          CODE_SIGN_IDENTITY: "Apple Distribution"
+          PROVISIONING_PROFILE_SPECIFIER: "$(ISSA_IOS_PROFILE)"
+          DEVELOPMENT_TEAM: "$(ISSA_TEAM_ID)"
 
   # Unit tests over Apps/Shared, which no other target can reach.
   #
@@ -216,6 +234,79 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: "$(ISSA_BUNDLE_ID).widgets"
         INFOPLIST_FILE: Apps/IssaWidgets/Info.plist
         CODE_SIGN_ENTITLEMENTS: Apps/IssaWidgets/IssaWidgets.entitlements
+      configs:
+        # As its app's Release: see IssaReader-iOS.
+        Release:
+          CODE_SIGN_STYLE: Manual
+          CODE_SIGN_IDENTITY: "Apple Distribution"
+          PROVISIONING_PROFILE_SPECIFIER: "$(ISSA_IOS_WIDGETS_PROFILE)"
+          DEVELOPMENT_TEAM: "$(ISSA_TEAM_ID)"
+
+  # The downloader extension Apple requires of an app that uses Apple-hosted
+  # asset packs (Background Assets). The app has one pack, the optional search
+  # model for Ask, fetched on demand; the extension's body is Apple's default
+  # and is never asked about an on-demand pack, but `AssetPackManager` does not
+  # work without it.
+  #
+  # An ExtensionKit extension, so it is embedded in `Extensions/`, not
+  # `PlugIns/`. Two targets with one bundle identifier, as the apps are, so one
+  # App ID, in the app's group, serves both. No API can put an App ID in an
+  # app group: that is a tick box on the developer website (docs/RELEASE.md).
+  #
+  # The deployment target is pinned, here and for the Mac. Xcode's template
+  # sets the Mac's to the newest macOS, and an extension that will not load on
+  # an older system the app supports fails every download there.
+  IssaAssetDownloader-iOS:
+    type: extensionkit-extension
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: Apps/IssaAssetDownloader/Sources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: "$(ISSA_BUNDLE_ID).assetdownloader"
+        PRODUCT_NAME: IssaAssetDownloader
+        INFOPLIST_FILE: Apps/IssaAssetDownloader/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Apps/IssaAssetDownloader/IssaAssetDownloader-iOS.entitlements
+        TARGETED_DEVICE_FAMILY: "1,2"
+      configs:
+        # As its app's Release: see IssaReader-iOS.
+        Release:
+          CODE_SIGN_STYLE: Manual
+          CODE_SIGN_IDENTITY: "Apple Distribution"
+          PROVISIONING_PROFILE_SPECIFIER: "$(ISSA_IOS_ASSETS_PROFILE)"
+          DEVELOPMENT_TEAM: "$(ISSA_TEAM_ID)"
+
+  IssaAssetDownloader-macOS:
+    type: extensionkit-extension
+    platform: macOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: Apps/IssaAssetDownloader/Sources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: "$(ISSA_BUNDLE_ID).assetdownloader"
+        PRODUCT_NAME: IssaAssetDownloader
+        INFOPLIST_FILE: Apps/IssaAssetDownloader/Info.plist
+      configs:
+        # As the Mac app's Debug: Developer ID, and no App Group, which would
+        # need a profile. Without the group the extension is embedded but
+        # inert, and the Debug app takes the model from the GitHub Release.
+        Debug:
+          CODE_SIGN_ENTITLEMENTS: Apps/IssaAssetDownloader/IssaAssetDownloader-macOS-Debug.entitlements
+          CODE_SIGN_STYLE: Manual
+          CODE_SIGN_IDENTITY: "$(ISSA_MACOS_DEBUG_IDENTITY)"
+          PROVISIONING_PROFILE_SPECIFIER: ""
+          DEVELOPMENT_TEAM: "$(ISSA_TEAM_ID)"
+        # As the Mac app's Release: manual, with an App Store profile created
+        # through the App Store Connect API (docs/RELEASE.md).
+        Release:
+          CODE_SIGN_ENTITLEMENTS: Apps/IssaAssetDownloader/IssaAssetDownloader-macOS.entitlements
+          CODE_SIGN_STYLE: Manual
+          CODE_SIGN_IDENTITY: "Apple Distribution"
+          PROVISIONING_PROFILE_SPECIFIER: "$(ISSA_MACOS_ASSETS_PROFILE)"
+          DEVELOPMENT_TEAM: "$(ISSA_TEAM_ID)"
+          ENABLE_HARDENED_RUNTIME: YES
 
   IssaReader-macOS:
     type: application
@@ -240,6 +331,11 @@ targets:
       # there is no Ask anywhere on the television.
       - package: IssaReaderKit
         product: IssaAsk
+      # Required by Apple-hosted asset packs, which deliver Ask's optional
+      # search model. See IssaAssetDownloader-macOS below.
+      - target: IssaAssetDownloader-macOS
+        embed: true
+        codeSign: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: "$(ISSA_BUNDLE_ID)"

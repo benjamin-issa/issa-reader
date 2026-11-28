@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!-- Sandboxed, and nothing else. No App Group, as for the Debug app
+       (IssaReader-Debug.entitlements): that entitlement needs a profile the
+       Developer ID Debug build does not have. Without the group the extension
+       is embedded but does nothing, and the Debug app never asks the store for
+       the model: `AppleHostedModelPack.ifUsable()` says no, and the model
+       comes from the GitHub Release. -->
+  <key>com.apple.security.app-sandbox</key>
+  <true/>
+</dict>
+</plist>
