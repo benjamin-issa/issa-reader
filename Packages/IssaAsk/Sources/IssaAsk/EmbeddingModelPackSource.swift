@@ -39,11 +39,24 @@ enum StallGuard {
     /// waiting for the operation to stop. That is the point: a task group
     /// would wait for a child that ignores cancellation, and the call this
     /// guards is one that has been seen to hang.
+    ///
+    /// Only time this process was running to hear a heartbeat counts as
+    /// silence. The store goes on fetching its pack while the phone is locked
+    /// and the app suspended, and a minute of that was read as a stall the
+    /// moment the app came back: the pack was dropped and the whole model
+    /// fetched again from the release. So the wait is on a clock that stops
+    /// while the device sleeps, and a look that comes back long after it was
+    /// due (`timeAway`) is the app having been suspended with the device
+    /// awake, which is not counted either.
+    ///
+    /// - Parameter sleep: the watchdog's wait between looks. A test's to
+    ///   replace, with one that comes back late.
     static func run<T: Sendable>(
         timeout: Duration,
+        sleep: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0, clock: .suspending) },
         operation: @escaping @Sendable (_ heartbeat: @escaping @Sendable () -> Void) async throws -> T,
     ) async throws -> T {
-        let race = Race<T>(timeout: timeout)
+        let race = Race<T>(timeout: timeout, sleep: sleep)
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 race.begin(continuation, operation: operation)
@@ -53,22 +66,32 @@ enum StallGuard {
         }
     }
 
+    /// How much of one of the watchdog's waits was this process not running at
+    /// all: what the wait took beyond the `tick` it asked for, once that is
+    /// more than a tick again. Less is a busy device, and counts as silence.
+    static func timeAway(waitTook elapsed: Duration, tick: Duration) -> Duration {
+        let late = elapsed - tick
+        return late > tick ? late : .zero
+    }
+
     private final class Race<T: Sendable>: Sendable {
         private struct State {
             var continuation: CheckedContinuation<T, any Error>?
             /// Set by the first `finish`. Kept for a `begin` that comes after
             /// it, which is what a caller cancelled before it started sees.
             var outcome: Result<T, any Error>?
-            var lastBeat: ContinuousClock.Instant = .now
+            var lastBeat: SuspendingClock.Instant = .now
             var work: Task<Void, Never>?
             var watchdog: Task<Void, Never>?
         }
 
         private let state = Mutex(State())
         private let timeout: Duration
+        private let sleep: @Sendable (Duration) async -> Void
 
-        init(timeout: Duration) {
+        init(timeout: Duration, sleep: @escaping @Sendable (Duration) async -> Void) {
             self.timeout = timeout
+            self.sleep = sleep
         }
 
         func begin(
@@ -100,7 +123,9 @@ enum StallGuard {
             let tick = min(timeout / 4, .seconds(1))
             let watchdog = Task { [self] in
                 while !Task.isCancelled {
-                    try? await Task.sleep(for: tick)
+                    let waiting = SuspendingClock.now
+                    await sleep(tick)
+                    forgive(StallGuard.timeAway(waitTook: SuspendingClock.now - waiting, tick: tick))
                     switch standing() {
                     case .finished: return
                     case .stalled:
@@ -140,12 +165,18 @@ enum StallGuard {
             state.withLock { $0.lastBeat = .now }
         }
 
+        /// Takes time the process was not running out of the silence so far.
+        private func forgive(_ away: Duration) {
+            guard away > .zero else { return }
+            state.withLock { $0.lastBeat = min($0.lastBeat + away, .now) }
+        }
+
         private enum Standing { case alive, stalled, finished }
 
         private func standing() -> Standing {
             state.withLock { state in
                 if state.outcome != nil { return .finished }
-                return ContinuousClock.now - state.lastBeat > timeout ? .stalled : .alive
+                return SuspendingClock.now - state.lastBeat > timeout ? .stalled : .alive
             }
         }
     }

@@ -628,6 +628,48 @@ struct CoreMLEmbeddingModelTests {
             try await waiting.value
         }
     }
+
+    @Test("StallGuard does not count time the app was not running as silence")
+    func stallGuardForgivesTimeAway() async throws {
+        // Only a wait that came back a whole tick or more late is time away.
+        #expect(StallGuard.timeAway(waitTook: .seconds(61), tick: .seconds(1)) == .seconds(60))
+        #expect(StallGuard.timeAway(waitTook: .milliseconds(1_900), tick: .seconds(1)) == .zero)
+        #expect(StallGuard.timeAway(waitTook: .seconds(1), tick: .seconds(1)) == .zero)
+
+        // A watchdog whose every look comes back 600 ms late, as one does when
+        // the app was suspended meanwhile: longer than the whole 400 ms limit,
+        // and none of it the operation's silence. The work sends no heartbeat,
+        // and ends once the watchdog has gone back to waiting a second time,
+        // which it does only if its first look did not find a stall.
+        let (waits, watchdog) = AsyncStream<Void>.makeStream()
+        let finished = try await StallGuard.run(
+            timeout: .milliseconds(400),
+            sleep: { tick in
+                watchdog.yield()
+                try? await Task.sleep(for: tick + .milliseconds(600))
+            },
+        ) { _ in
+            var seen = 0
+            for await _ in waits {
+                seen += 1
+                if seen == 2 { return true }
+            }
+            return false
+        }
+        #expect(finished)
+
+        // Silence while the app is running is still a stall.
+        let pack = FakePack(.goesQuiet(after: nil), directory: Self.noDirectory)
+        defer { pack.release() }
+        await #expect(throws: StallGuard.Stalled.self) {
+            try await StallGuard.run(
+                timeout: .milliseconds(400),
+                sleep: { tick in try? await Task.sleep(for: tick) },
+            ) { _ in
+                try await pack.makeAvailable { _ in }
+            }
+        }
+    }
     #endif
 }
 
