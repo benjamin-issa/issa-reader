@@ -269,6 +269,40 @@ struct OpenAIOAuthTests {
         #expect(captured.count == 2)
     }
 
+    @Test(
+        "OpenAIWire tells the reader what the refresh after a 401 said, not that the 401 was a refusal",
+        arguments: [AskFailure.providerUnreachable, .keyRefused],
+    )
+    func wireReportsTheRefreshFailureAfter401(refreshFailure: AskFailure) async throws {
+        let captured = CapturedRequests()
+        let httpSession = makeMockSession { request in
+            captured.append(request)
+            return (401, Data(#"{"error":{"message":"expired","type":"invalid_request_error"}}"#.utf8))
+        }
+        // What `OpenAITokenProvider` throws when the token endpoint was busy
+        // or out of reach, and when it refused the sign-in.
+        let model = ProviderAnswerModel(
+            kind: .openAI,
+            model: ProviderModel(id: "gpt-6.2-sol", displayName: "GPT-6.2 Sol", contextSize: 400_000, supportsEffort: true),
+            tokenProvider: { forceRefresh in
+                if forceRefresh { throw refreshFailure }
+                return "expired_token"
+            },
+            session: httpSession,
+        )
+
+        await #expect(throws: refreshFailure) {
+            for try await _ in model.answer(
+                instructions: "Answer briefly.",
+                prompt: "Hi",
+                tools: [],
+                options: AskGenerationOptions(maximumResponseTokens: 100),
+            ) {}
+        }
+        // The one request the 401 answered: nothing is sent again without a new token.
+        #expect(captured.count == 1)
+    }
+
     // MARK: - Test helpers
 
     @Test("OpenAIWire omits max_output_tokens and prompt_cache_breakpoint on ChatGPT OAuth while keeping API-key wire unchanged")

@@ -176,10 +176,14 @@ enum OpenAIWire {
                 }
             } catch let ProviderStreamError.http(error) {
                 // An OAuth access token can be invalidated ahead of its expiry;
-                // refresh once silently before failing the question.
+                // refresh once silently before failing the question. A refresh
+                // that fails is the failure the reader is told of: it says
+                // more than the 401 did. One the token endpoint was too busy
+                // or too far away to serve is not a refused sign-in, and was
+                // being reported as one.
                 if error.status == 401, !retriedAuth, text.isEmpty {
                     retriedAuth = true
-                    if let refreshed = try? await tokenProvider(true), refreshed != key {
+                    if try await tokenProvider(true) != key {
                         continue
                     }
                 }
