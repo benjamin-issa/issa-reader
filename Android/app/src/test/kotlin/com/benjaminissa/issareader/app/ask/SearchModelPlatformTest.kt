@@ -207,8 +207,36 @@ class SearchModelPlatformTest {
         assertTrue("what each library's own licence file carries besides", "Regents of the University of California" in text && "three.js authors" in text)
         assertTrue("the licence itself, once", text.split("TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION").size == 2)
         assertTrue("and last, under everything that refers to it", text.indexOf("three.js authors") < text.indexOf("TERMS AND CONDITIONS FOR USE"))
-        // The last of the libraries, after the ones that were there: found by name, not by place.
-        assertEquals(licence, Licences.libraries.last())
+        assertTrue("and where the model comes from now", "Google Play delivers it" in text && "releases on GitHub" in text)
+        // After the libraries that were there, with the model it runs after it: found by name, not by place.
+        assertEquals(listOf("litert", "embeddinggemma"), Licences.libraries.takeLast(2).map { it.id })
         assertEquals(licence, Licences.all.single { it.id == "litert" })
+    }
+
+    @Test
+    fun `the licences screen carries the model's own notice, word for word, with the Apache licence under it`() {
+        val context: Context = application
+        val licence = Licences.all.single { it.id == "embeddinggemma" }
+        assertEquals("EmbeddingGemma 2", licence.title)
+        assertEquals("Google LLC · Apache License 2.0", licence.subtitle(context))
+        val text = licence.text(context)!!
+        // The notice the repository publishes beside the file's record, unchanged.
+        val published = com.benjaminissa.issareader.testing.Fixtures.file("Models/embeddinggemma-2-litertlm/NOTICE").readText()
+        assertTrue(text.startsWith(published.trimEnd()))
+        assertTrue("which file, exactly", com.benjaminissa.issareader.ask.android.LiteRtEmbeddingModel.FILE_NAME in text)
+        assertTrue("and Google's condition on its use", "Gemma Prohibited Use Policy" in text.replace(Regex("\\s+"), " "))
+        assertTrue("the licence itself, once", text.split("TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION").size == 2)
+    }
+
+    @Test
+    fun `the licences screen names Play's delivery library and the terms it comes under`() {
+        val context: Context = application
+        val licence = Licences.libraries.single { it.id == "play-asset-delivery" }
+        assertEquals("Google Play asset delivery", licence.title)
+        assertEquals("Google · Play Core Software Development Kit Terms of Service", licence.subtitle(context))
+        val text = licence.text(context)!!
+        assertTrue("Play Core Software Development Kit Terms of Service" in text)
+        assertTrue("that it is used only for the download the reader asks for", "Used only if you choose to download" in text)
+        assertFalse("not open source, so no Apache licence is claimed for it", "TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION" in text)
     }
 }

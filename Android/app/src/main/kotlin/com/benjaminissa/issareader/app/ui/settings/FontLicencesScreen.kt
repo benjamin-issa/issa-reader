@@ -146,7 +146,16 @@ internal object Licences {
         Licence("okhttp", "OkHttp and Okio", "Licences/OkHttp-NOTICE.txt", APACHE, fixedSubtitle = "Square, Inc. · Apache License 2.0"),
         Licence("kotlinx", "Kotlin and kotlinx", "Licences/Kotlinx-NOTICE.txt", APACHE, fixedSubtitle = "JetBrains s.r.o. · Apache License 2.0"),
         Licence("mlkit", "ML Kit", "Licences/MLKit-NOTICE.txt", fixedSubtitle = "Google · ML Kit Terms of Service"),
+        Licence(
+            "play-asset-delivery", "Google Play asset delivery", "Licences/PlayCore-NOTICE.txt",
+            fixedSubtitle = "Google · Play Core Software Development Kit Terms of Service",
+        ),
         Licence("litert", "LiteRT-LM and LiteRT", "Licences/LiteRT-NOTICE.txt", APACHE, fixedSubtitle = "Google LLC · Apache License 2.0"),
+        // The search model's own notice, word for word as the repository
+        // publishes it beside the file (`Models/embeddinggemma-2-litertlm/NOTICE`):
+        // the model reaches a reader through this app, from Play's pack or
+        // this project's release, so its notice travels with the app.
+        Licence("embeddinggemma", "EmbeddingGemma 2", "Licences/EmbeddingGemma-NOTICE.txt", APACHE, fixedSubtitle = "Google LLC · Apache License 2.0"),
     )
 
     val all: List<Licence> get() = faces + icons + libraries

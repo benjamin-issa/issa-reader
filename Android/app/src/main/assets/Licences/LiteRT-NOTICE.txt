@@ -7,11 +7,12 @@ which finds earlier scenes of a book by meaning. LiteRT-LM is the runtime
 (com.google.ai.edge.litertlm), and LiteRT (com.google.ai.edge.litert) is the
 library it runs on. Both are published by Google.
 
-The search model itself is not part of the app. If you choose to download it,
-your device fetches EmbeddingGemma, as built by Google for LiteRT-LM, from
-Google's litert-community repository on Hugging Face
-(litert-community/embeddinggemma-2-text-270m-litert-lm), where it is
-published under the Apache License, Version 2.0.
+The search model itself is EmbeddingGemma 2, as built by Google for LiteRT-LM
+and published in its litert-community repository on Hugging Face
+(litert-community/embeddinggemma-2-text-270m-litert-lm) under the Apache
+License, Version 2.0. It has its own entry in this list. It is not installed
+with the app: if you choose to download it, Google Play delivers it, or your
+device fetches the same file from this project's releases on GitHub.
 
 Licensed under the Apache License, Version 2.0 (the "License"); you may
 not use these files except in compliance with the License. You may obtain
