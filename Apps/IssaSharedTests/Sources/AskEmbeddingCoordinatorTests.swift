@@ -45,18 +45,51 @@ struct AskEmbeddingCoordinatorTests {
         ))
     }
 
-    @Test("Settings footer discloses the one-time GitHub download when offered")
+    @Test("Settings footer names both places the one-time download can come from, when offered")
     func settingsNoteDisclosure() {
         let withoutRow = AskSettingsSection.note(
             for: .available, askEnabled: true, cloudOffered: false, providers: [], searchModelOffered: false,
         )
         #expect(!withoutRow.contains("GitHub"))
+        #expect(!withoutRow.contains("search model"))
 
         let withRow = AskSettingsSection.note(
             for: .available, askEnabled: true, cloudOffered: false, providers: [], searchModelOffered: true,
         )
+        #expect(withRow.contains("from Apple"))
         #expect(withRow.contains("GitHub"))
         #expect(withRow.contains(AskDevice.noun))
+    }
+
+    @Test("the App Store's pack is asked for only by a build set up for it and in its app group")
+    func appleHostedPackGate() {
+        let complete: [String: Any] = [
+            "BAAppGroupID": "group.example",
+            "BAHasManagedAssetPacks": true,
+            "BAUsesAppleHosting": true,
+        ]
+        #expect(AppleHostedModelPack.isConfigured(info: complete) { $0 == "group.example" })
+        // Not in the group, as the Mac's Debug build is not.
+        #expect(!AppleHostedModelPack.isConfigured(info: complete) { _ in false })
+        // Any one key missing or off.
+        for key in complete.keys {
+            var missing = complete
+            missing[key] = nil
+            #expect(!AppleHostedModelPack.isConfigured(info: missing) { _ in true })
+        }
+        var off = complete
+        off["BAUsesAppleHosting"] = false
+        #expect(!AppleHostedModelPack.isConfigured(info: off) { _ in true })
+        #expect(!AppleHostedModelPack.isConfigured(info: [:]) { _ in true })
+        // The app itself carries the three keys, naming the group it shares
+        // with its widgets. On a simulator the store is never asked.
+        let info = Bundle.main.infoDictionary ?? [:]
+        #expect(info["BAAppGroupID"] as? String == "group.com.benjaminissa.issareader")
+        #expect(info["BAHasManagedAssetPacks"] as? Bool == true)
+        #expect(info["BAUsesAppleHosting"] as? Bool == true)
+        #if targetEnvironment(simulator)
+        #expect(AppleHostedModelPack.ifUsable() == nil)
+        #endif
     }
 
     @Test("Download errors translate to plain reader prose without internal paths")

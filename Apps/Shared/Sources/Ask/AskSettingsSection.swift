@@ -248,7 +248,7 @@ struct AskSettingsSection: View {
             for: availability, askEnabled: askEnabled, cloudOffered: cloudOffered, providers: providers,
         )
         guard searchModelOffered else { return base }
-        return base + " The optional search model is a one-time \(formattedModelSize) download from GitHub and runs on this \(AskDevice.noun) to find earlier scenes more accurately."
+        return base + " The optional search model is a one-time \(formattedModelSize) download, from Apple where it is available and otherwise from this project's GitHub Releases. It runs on this \(AskDevice.noun) to find earlier scenes more accurately."
     }
 
     private static func baseNote(

@@ -199,11 +199,19 @@ final class AskCoordinator {
                 self.embeddingModelState = .ready
             }
         } else if model == nil {
-            let client = CoreMLEmbeddingModel()
+            // The App Store's copy of the model first, where this build can
+            // ask for it; the GitHub Release otherwise.
+            let client = CoreMLEmbeddingModel(packSource: AppleHostedModelPack.ifUsable())
             client.sweepIncompleteDownloads()
+            // An earlier build's model has other digests and is of no use to
+            // this one. Gone before the row is drawn, so the row offers a
+            // download over an empty folder, not over 307 MB nothing reads.
+            client.removeStaleInstall()
             self.coreMLEmbedder = client
             self.injectedEmbedder = nil
             self.embeddingModelState = client.isInstalledOnDisk() ? .ready : .notInstalled
+            // And a store pack that a run which never finished left behind.
+            Task { await client.reconcileStorage() }
         } else {
             self.coreMLEmbedder = nil
             self.injectedEmbedder = nil
@@ -434,7 +442,9 @@ final class AskCoordinator {
         return injectedEmbedder ?? coreMLEmbedder
     }
 
-    /// Downloads the optional on-device search model (~307 MB) from GitHub Releases.
+    /// Downloads the optional on-device search model (~307 MB): from the App
+    /// Store's asset pack where it can be had, otherwise from this project's
+    /// GitHub Release. See `CoreMLEmbeddingModel.downloadModel`.
     func downloadEmbeddingModel() {
         guard isEmbeddingModelHardwareSupported, let client = coreMLEmbedder else { return }
         if case .downloading = embeddingModelState { return }

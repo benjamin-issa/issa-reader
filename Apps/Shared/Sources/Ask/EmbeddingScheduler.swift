@@ -723,7 +723,11 @@ final class EmbeddingScheduler {
     // MARK: - Prewarm, One-Time Compile Marker & Idle Unload
 
     private func compileMarkerKey(for modelID: String) -> String {
-        "ask.embeddingCompiled.\(modelID).\(ProcessInfo.processInfo.operatingSystemVersionString)"
+        // The installed files' own marker is part of the key: a model replaced
+        // by one with other digests keeps its ID but is compiled afresh, so it
+        // is owed the warm-up again.
+        let files = coreMLEmbedder?.installMarkerName ?? ""
+        return "ask.embeddingCompiled.\(modelID)\(files).\(ProcessInfo.processInfo.operatingSystemVersionString)"
     }
 
     private func hasCompileMarker(for modelID: String) -> Bool {

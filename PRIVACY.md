@@ -159,12 +159,14 @@ developer receives nothing, either way. If Apple's servers cannot be reached, or
 decline to answer, the question is answered on your device instead and the
 answer says so.
 
-**Optional one-time model download from GitHub Releases (`github.com`).** If
-you choose to download the optional on-device search model in Settings, the app
-fetches its pinned model files once over HTTPS from GitHub Releases and verifies
-their SHA-256 checksums on your device. No book text, question or account data
-is ever sent there, and once downloaded the model runs completely offline on
-your device.
+**Optional one-time model download, from Apple or from GitHub Releases
+(`github.com`).** If you choose to download the optional on-device search model
+in Settings, the app first asks the App Store for its files, as it does for the
+app itself. If Apple cannot supply them, the app fetches the same files over
+HTTPS from this project's GitHub Releases. Either way the files are checked
+against fixed SHA-256 checksums on your device before they are used. No book
+text, question or account data is sent to either, and once downloaded the model
+runs completely offline on your device.
 
 **3. An AI provider, only with your own key or ChatGPT account.** In Settings ›
 Advanced you can add an Anthropic or OpenAI API key of your own, or sign in with

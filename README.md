@@ -345,9 +345,18 @@ Each licence is next to the fonts in
 
 The optional on-device semantic search helper uses Google's
 [`google/embeddinggemma-2`](https://huggingface.co/google/embeddinggemma-2)
-(Apache 2.0; subject to Google's Gemma Prohibited Use Policy), converted to a
-single text-only CoreML INT8 package and verified by pinned SHA-256 digests on
-download.
+(Apache 2.0; subject to Google's Gemma Prohibited Use Policy).
+
+- **iPhone, iPad and Mac:** a single text-only Core ML INT8 package, built from
+  Google's weights by [`scripts/convert-embedding-model.py`](scripts/convert-embedding-model.py).
+  It is published as a GitHub Release of this repository and as an App Store
+  asset pack. The app asks Apple first and falls back to the release.
+- **Android:** Google's own LiteRT-LM build of the same model, republished
+  unmodified.
+
+Whichever way a file arrives, the app checks it against a SHA-256 digest built
+into the app before loading it. Where each model comes from, its digests, and
+how to rebuild or check it are recorded in [`Models/`](Models/).
 
 ## Licence
 

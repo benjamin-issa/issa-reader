@@ -20,12 +20,19 @@ public enum EmbeddingModelState: Sendable, Equatable {
 /// On-device INT8 CoreML runner for Google's `google/embeddinggemma-2`
 /// (Apache 2.0 license, upstream commit `f9972ac22e696a105c482202646979e33e4b5a1e`),
 /// converted to a single 512-token Apple Neural Engine package (~307 MB / 292.5 MiB
-/// text-only) and hosted via pinned GitHub Release assets.
+/// text-only). The files are built by `scripts/convert-embedding-model.py` and
+/// recorded in `Models/embeddinggemma-2-coreml-int8/`.
 ///
 /// Design invariants:
+/// - **Two ways in, one check:** The files come from the App Store's asset pack
+///   (`packSource`) when it can supply them and otherwise from this project's
+///   GitHub Release. Either way each file is held to `textManifest`'s exact
+///   byte size and SHA-256 digest before the model's folder exists, and the
+///   model is only ever loaded from that folder.
 /// - **Pinned release + SHA-256 verification:** Every URL points at a pinned
 ///   GitHub Release tag (`releaseTag`) matching `textManifest`'s exact byte sizes
 ///   and SHA-256 digests, so a release change can never silently corrupt downloads.
+///   The asset pack's ID is the same tag, for the same reason.
 /// - **Chunked disk streaming:** Uses `URLSession.download(for:delegate:)` rather
 ///   than byte-by-byte async iteration, hashes each file in 1 MB chunks off the
 ///   actor, checks free space first, and sweeps orphaned `.downloading-*` folders.
@@ -87,12 +94,17 @@ public actor CoreMLEmbeddingModel: EmbeddingModel {
 
     public static let defaultModelID = "embeddinggemma-2-coreml-int8"
     /// Pinned GitHub Release tag corresponding to `textManifest`'s digests.
-    public static let releaseTag = "embeddinggemma-2-coreml-int8-v1"
+    public static let releaseTag = "embeddinggemma-2-coreml-int8-v2"
     public static let defaultBaseURL = URL(
-        string: "https://github.com/xrishox/issa-reader/releases/download/\(releaseTag)/"
+        string: "https://github.com/benjamin-issa/issa-reader/releases/download/\(releaseTag)/"
     )!
+    /// The App Store asset pack holding the same nine files. Named after the
+    /// release, so files with other digests can never arrive under this ID.
+    public static let assetPackID = releaseTag
 
-    /// Exact pinned manifest of the 9 text-only files from `SHA256SUMS.txt`.
+    /// Exact pinned manifest of the 9 text-only files, as recorded in
+    /// `Models/embeddinggemma-2-coreml-int8/MANIFEST.tsv`. A test holds the two
+    /// to each other.
     public static let textManifest: [ManifestFile] = [
         ManifestFile(
             relativePath: "config.json",
@@ -104,13 +116,13 @@ public actor CoreMLEmbeddingModel: EmbeddingModel {
             relativePath: "text/EmbeddingGemma2Text.mlmodelc/analytics/coremldata.bin",
             remotePath: "analytics-coremldata.bin",
             sizeBytes: 243,
-            sha256: "b553ae93be8eb4ac40a37957355389b73c7ecc1893ba434cd4d2baf277344427",
+            sha256: "738bb31c8e4eb85e5037e9a6c3b647b60fe7c777ff22d30dcce379b450009867",
         ),
         ManifestFile(
             relativePath: "text/EmbeddingGemma2Text.mlmodelc/coremldata.bin",
             remotePath: "coremldata.bin",
             sizeBytes: 414,
-            sha256: "6030912ae65511bf47c52e3f4c296a870455b4d5051037283bdd41219db18c18",
+            sha256: "076c1c0436db5ba2ea54bddfb9284b26c1465e8a94a0253c77b4f4f8830c83e2",
         ),
         ManifestFile(
             relativePath: "text/EmbeddingGemma2Text.mlmodelc/metadata.json",
@@ -121,8 +133,8 @@ public actor CoreMLEmbeddingModel: EmbeddingModel {
         ManifestFile(
             relativePath: "text/EmbeddingGemma2Text.mlmodelc/model.mil",
             remotePath: "model.mil",
-            sizeBytes: 1_616_875,
-            sha256: "a2839bfb9d4fa2b943aaf826a3ef98af36cb47038fbd4253bc600608fd6c4b80",
+            sizeBytes: 1_616_874,
+            sha256: "4b4875c4436d8a43b3401f485fa157f69e2180ab2d2eed50158458a59fa9eaa5",
         ),
         ManifestFile(
             relativePath: "text/EmbeddingGemma2Text.mlmodelc/weights/weight.bin",
@@ -198,13 +210,41 @@ public actor CoreMLEmbeddingModel: EmbeddingModel {
     private static let documentPrefix = "title: none | text: "
     private static let queryPrefix = "task: search result | query: "
     private static let stagingPrefix = ".downloading-"
+    private static let packPendingSuffix = ".pack-pending"
+    /// How long a new download waits for an earlier attempt's pack to finish
+    /// being dropped before it gives the store a miss.
+    private static let packCleanupWait: Duration = .seconds(5)
+
+    /// How the store's part of a download shows in the one progress figure:
+    /// most of it for the bytes arriving, the rest for copying and checking.
+    private enum PackProgress {
+        static let arrivingShare = 0.90
+        static let checkingShare = 0.09
+
+        static func arriving(_ fraction: Double) -> Double {
+            min(1, max(0, fraction)) * arrivingShare
+        }
+
+        static func checking(_ fraction: Double) -> Double {
+            arrivingShare + min(1, max(0, fraction)) * checkingShare
+        }
+    }
 
     public nonisolated let modelID: String
     public nonisolated let modelDirectory: URL
+    /// The empty file inside an installed model's folder that names the
+    /// manifest it was checked against. See `isInstalledOnDisk()`.
+    public nonisolated let installMarkerName: String
     private let baseURL: URL
     private let manifest: [ManifestFile]
     private let session: URLSession
     private let ownsSession: Bool
+    private let packSource: (any EmbeddingModelPackSource)?
+    private let packStallTimeout: Duration
+    /// The store's copy being dropped after an attempt, successful or not. A
+    /// later attempt waits for it, so it cannot take that attempt's pack too.
+    private var packCleanup: Task<Void, Never>?
+    private var activeDownloads = 0
 
     /// Apple documents `MLModel` as safe for concurrent `prediction(from:)` calls;
     /// wrapped here so Swift 6 strict concurrency lets predictions suspend off
@@ -237,12 +277,17 @@ public actor CoreMLEmbeddingModel: EmbeddingModel {
         baseURL: URL = CoreMLEmbeddingModel.defaultBaseURL,
         manifest: [ManifestFile] = CoreMLEmbeddingModel.textManifest,
         session: URLSession? = nil,
+        packSource: (any EmbeddingModelPackSource)? = nil,
+        packStallTimeout: Duration = .seconds(45),
     ) {
         self.modelID = modelID
         self.modelDirectory = modelDirectory
             ?? StorageRoot.directory("AskModels").appending(path: modelID, directoryHint: .isDirectory)
         self.baseURL = baseURL
         self.manifest = manifest
+        self.installMarkerName = Self.installMarkerName(for: manifest)
+        self.packSource = packSource
+        self.packStallTimeout = packStallTimeout
         if let session {
             self.session = session
             self.ownsSession = false
@@ -264,11 +309,29 @@ public actor CoreMLEmbeddingModel: EmbeddingModel {
 
     // MARK: - Installation & Storage
 
+    /// `.manifest-` and the first 16 hex digits of a SHA-256 over the manifest's
+    /// paths, sizes and digests: a name that changes whenever any pin does.
+    static func installMarkerName(for manifest: [ManifestFile]) -> String {
+        var hasher = SHA256()
+        for item in manifest {
+            hasher.update(data: Data("\(item.relativePath)\t\(item.sizeBytes)\t\(item.sha256.lowercased())\n".utf8))
+        }
+        let hex = hasher.finalize().prefix(8).map { String(format: "%02x", $0) }.joined()
+        return ".manifest-\(hex)"
+    }
+
     /// Fast startup check verifying every manifest file exists with its exact
     /// expected byte count (full SHA-256 runs at install time; hashing ~307 MB
     /// on every launch would burn battery and stall reader open).
+    ///
+    /// Sizes alone cannot tell this build's files from another build's whose
+    /// pins differ but whose sizes do not, so the folder must also hold the
+    /// marker `downloadModel` leaves once every file has passed its SHA-256
+    /// against this manifest.
     public nonisolated func isInstalledOnDisk() -> Bool {
         let fm = FileManager.default
+        let marker = modelDirectory.appending(path: installMarkerName)
+        guard fm.fileExists(atPath: marker.path(percentEncoded: false)) else { return false }
         for item in manifest {
             let url = modelDirectory.appending(path: item.relativePath)
             guard let attrs = try? fm.attributesOfItem(atPath: url.path(percentEncoded: false)),
@@ -295,13 +358,51 @@ public actor CoreMLEmbeddingModel: EmbeddingModel {
         }
     }
 
-    /// Downloads all text-only model files using chunked `URLSession.download`
-    /// into a staging folder, verifies each file's SHA-256 in 1 MB chunks,
+    /// Deletes a model folder that is there but is not this build's model: one
+    /// an earlier build installed from files with other digests. Without this
+    /// it would sit unused, at about 307 MB, behind a row offering a download.
+    ///
+    /// Safe at any time: the folder only ever appears whole, by the swap at
+    /// the end of `downloadModel`, with its marker already inside.
+    @discardableResult
+    public nonisolated func removeStaleInstall() -> Bool {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: modelDirectory.path(percentEncoded: false)),
+              !isInstalledOnDisk()
+        else { return false }
+        do {
+            try fm.removeItem(at: modelDirectory)
+        } catch {
+            return false
+        }
+        IssaLog.info("ask embedding model stale install removed", ["model": modelID])
+        return true
+    }
+
+    /// Clears what an earlier run may have left behind: a half-finished
+    /// download, an older build's model, and a store pack that was fetched or
+    /// being fetched when the app went away. For launch; does nothing while a
+    /// download is running.
+    public func reconcileStorage() {
+        guard activeDownloads == 0 else { return }
+        sweepIncompleteDownloads()
+        removeStaleInstall()
+        if let packSource, FileManager.default.fileExists(atPath: packPendingMarker.path(percentEncoded: false)) {
+            discardPack(packSource)
+        }
+    }
+
+    /// Downloads all text-only model files into a staging folder, from the
+    /// store's pack when it can supply them and otherwise with chunked
+    /// `URLSession.download`, verifies each file's SHA-256 in 1 MB chunks,
     /// excludes the folder from iCloud backup, and atomically installs it.
     public func downloadModel(
         progress: (@Sendable (Double) -> Void)? = nil,
     ) async throws {
+        activeDownloads += 1
+        defer { activeDownloads -= 1 }
         sweepIncompleteDownloads()
+        removeStaleInstall()
 
         let parent = modelDirectory.deletingLastPathComponent()
         let fm = FileManager.default
@@ -322,18 +423,30 @@ public actor CoreMLEmbeddingModel: EmbeddingModel {
         Self.excludeFromBackup(staging)
         defer { try? fm.removeItem(at: staging) }
 
-        // Run network I/O and 1 MB SHA-256 hashing off-actor so `unloadModels()`
-        // and cancellation remain immediately responsive during a ~307 MB transfer.
-        try await Self.downloadManifest(
-            manifest,
-            baseURL: baseURL,
-            into: staging,
-            totalBytes: totalBytes,
-            session: session,
-            progress: progress,
-        )
+        // The store first. A miss leaves staging empty and falls through to the
+        // download; only cancellation and a full disk stop here.
+        var fromStore = false
+        if let packSource {
+            fromStore = try await stageFromPack(
+                packSource, into: staging, totalBytes: totalBytes, progress: progress,
+            )
+        }
+        if !fromStore {
+            // Run network I/O and 1 MB SHA-256 hashing off-actor so `unloadModels()`
+            // and cancellation remain immediately responsive during a ~307 MB transfer.
+            try await Self.downloadManifest(
+                manifest,
+                baseURL: baseURL,
+                into: staging,
+                totalBytes: totalBytes,
+                session: session,
+                progress: progress,
+            )
+        }
 
         try Task.checkCancellation()
+        // Every file has passed its SHA-256 by here, whichever way it came.
+        try Data().write(to: staging.appending(path: installMarkerName))
         unloadAll()
 
         if fm.fileExists(atPath: modelDirectory.path(percentEncoded: false)) {
@@ -342,8 +455,146 @@ public actor CoreMLEmbeddingModel: EmbeddingModel {
             try fm.moveItem(at: staging, to: modelDirectory)
         }
         Self.excludeFromBackup(modelDirectory)
+        // The model is in its own folder now, so the store's copy is a second one.
+        if fromStore, let packSource {
+            discardPack(packSource)
+        }
         progress?(1.0)
-        IssaLog.info("ask embedding model installed", ["model": modelID])
+        IssaLog.info("ask embedding model installed", [
+            "model": modelID,
+            "via": fromStore ? "store" : "github",
+        ])
+    }
+
+    // MARK: - The store's pack
+
+    /// Beside the model's folder while the store's pack may be on the device:
+    /// from just before it is asked for until it has been dropped. A launch
+    /// that finds it drops the pack (`reconcileStorage`).
+    private nonisolated var packPendingMarker: URL {
+        modelDirectory.deletingLastPathComponent()
+            .appending(path: "\(modelDirectory.lastPathComponent)\(Self.packPendingSuffix)")
+    }
+
+    /// Fills `staging` from the store's pack, with every file checked.
+    ///
+    /// - Returns: true when all of it is there; false when the store could not
+    ///   supply it (no such pack, an error, no progress for `packStallTimeout`,
+    ///   or bytes that fail their checks), in which case `staging` is empty
+    ///   again and the pack is being dropped.
+    /// - Throws: `CancellationError`, and `ModelError.insufficientStorage`,
+    ///   which the download could not get past either.
+    private func stageFromPack(
+        _ source: any EmbeddingModelPackSource,
+        into staging: URL,
+        totalBytes: Int64,
+        progress: (@Sendable (Double) -> Void)?,
+    ) async throws -> Bool {
+        if let cleanup = packCleanup {
+            do {
+                try await StallGuard.run(timeout: Self.packCleanupWait) { _ in await cleanup.value }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                IssaLog.info("ask embedding model store route skipped", ["model": modelID])
+                return false
+            }
+        }
+
+        try? Data().write(to: packPendingMarker)
+        do {
+            progress?(0)
+            try await StallGuard.run(timeout: packStallTimeout) { heartbeat in
+                try await source.makeAvailable { fraction in
+                    heartbeat()
+                    progress?(PackProgress.arriving(fraction))
+                }
+            }
+            try Task.checkCancellation()
+            try await Self.copyFromPack(
+                source,
+                manifest: manifest,
+                into: staging,
+                totalBytes: totalBytes,
+                stallTimeout: packStallTimeout,
+                progress: progress,
+            )
+            return true
+        } catch {
+            discardPack(source)
+            if error is CancellationError || Task.isCancelled {
+                throw CancellationError()
+            }
+            if let modelError = error as? ModelError, modelError == .insufficientStorage {
+                throw modelError
+            }
+            IssaLog.info("ask embedding model store route failed", [
+                "model": modelID,
+                "kind": String(describing: type(of: error)),
+            ])
+            Self.emptyDirectory(staging)
+            return false
+        }
+    }
+
+    /// Drops the store's copy without waiting for it: stops a fetch still
+    /// running, frees its storage, and clears the pending marker once done.
+    private func discardPack(_ source: any EmbeddingModelPackSource) {
+        let marker = packPendingMarker
+        let previous = packCleanup
+        packCleanup = Task.detached(priority: .utility) {
+            await previous?.value
+            await source.discard()
+            try? FileManager.default.removeItem(at: marker)
+        }
+    }
+
+    /// Copies each file out of the pack into `staging` (a clone on the same
+    /// volume, so it costs no extra space) and checks it exactly as a download is.
+    private static func copyFromPack(
+        _ source: any EmbeddingModelPackSource,
+        manifest: [ManifestFile],
+        into staging: URL,
+        totalBytes: Int64,
+        stallTimeout: Duration,
+        progress: (@Sendable (Double) -> Void)?,
+    ) async throws {
+        let fm = FileManager.default
+        var completedBytes: Int64 = 0
+
+        for item in manifest {
+            try Task.checkCancellation()
+            let relativePath = item.relativePath
+            let packURL = try await StallGuard.run(timeout: stallTimeout) { _ in
+                try await source.url(forRelativePath: relativePath)
+            }
+            let targetURL = staging.appending(path: relativePath)
+            try fm.createDirectory(at: targetURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if fm.fileExists(atPath: targetURL.path(percentEncoded: false)) {
+                try fm.removeItem(at: targetURL)
+            }
+            do {
+                try fm.copyItem(at: packURL, to: targetURL)
+            } catch let error as CocoaError where error.code == .fileWriteOutOfSpace {
+                throw ModelError.insufficientStorage
+            }
+
+            let verified = try verifyFile(at: targetURL, expectedSize: item.sizeBytes, expectedSHA256: item.sha256)
+            guard verified else {
+                throw ModelError.checksumMismatch
+            }
+
+            completedBytes += item.sizeBytes
+            progress?(PackProgress.checking(Double(completedBytes) / Double(totalBytes)))
+        }
+    }
+
+    private static func emptyDirectory(_ directory: URL) {
+        let fm = FileManager.default
+        guard let entries = try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) else { return }
+        for entry in entries {
+            try? fm.removeItem(at: entry)
+        }
     }
 
     /// Unloads the CoreML model and memory-mapped token table to free RAM on
@@ -370,6 +621,9 @@ public actor CoreMLEmbeddingModel: EmbeddingModel {
         unloadAll()
         sweepIncompleteDownloads()
         try? FileManager.default.removeItem(at: modelDirectory)
+        if let packSource, FileManager.default.fileExists(atPath: packPendingMarker.path(percentEncoded: false)) {
+            discardPack(packSource)
+        }
         IssaLog.info("ask embedding model removed", ["model": modelID])
     }
 
