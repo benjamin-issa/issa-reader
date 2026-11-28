@@ -364,10 +364,21 @@ final class AskCoordinator {
     /// model and agrees on the consent screen.
     func signInWithChatGPT() async throws(OpenAIOAuth.Failure) -> OpenAIOAuthSession {
         let auth = OpenAIBrowserAuth()
-        return try await auth.signIn(
-            hostID: keys.openAIHostID(),
-            existingClientID: keys.openAIClientID(),
-        )
+        // Whether this sign-in sends a client ID saved from an earlier one,
+        // and what its ending then says about that ID: see
+        // `AIKeys.signInFailed`.
+        let savedClientID = keys.openAIClientID()
+        do {
+            let session = try await auth.signIn(
+                hostID: keys.openAIHostID(),
+                existingClientID: savedClientID,
+            )
+            keys.signInWasAnswered()
+            return session
+        } catch {
+            keys.signInFailed(error, sentSavedClientID: savedClientID != nil)
+            throw error
+        }
     }
 
     /// Returns a current bearer token for a registered provider (refreshing an

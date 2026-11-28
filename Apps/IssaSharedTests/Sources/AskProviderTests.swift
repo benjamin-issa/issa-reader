@@ -332,6 +332,80 @@ struct AskProviderTests {
         #expect(keys.credentialGeneration(for: .openAI) != removed)
     }
 
+    // MARK: - The client ID a sign-in sends
+
+    @Test("two sign-ins in a row that sent the saved client ID and heard nothing back forget it")
+    func unansweredSignInsForgetTheClientID() throws {
+        let rig = try Rig()
+        defer { rig.cleanUp() }
+        let keys = rig.coordinator.keys
+        #expect(keys.registerOAuth(.openAI, session: Self.signIn("first"), model: Self.modelA))
+        #expect(keys.openAIClientID() == "oaiapp_test")
+
+        // One page the reader closed is a reader who changed their mind.
+        keys.signInFailed(.cancelled, sentSavedClientID: true)
+        #expect(keys.openAIClientID() == "oaiapp_test")
+        // An answer of any kind, even a refusal, says OpenAI knows the client:
+        // the count starts again.
+        keys.signInFailed(.providerError(code: "access_denied", description: nil), sentSavedClientID: true)
+        keys.signInFailed(.cancelled, sentSavedClientID: true)
+        #expect(keys.openAIClientID() == "oaiapp_test")
+        keys.signInWasAnswered()
+        keys.signInFailed(.cancelled, sentSavedClientID: true)
+        #expect(keys.openAIClientID() == "oaiapp_test")
+        // A page that never opened says nothing either way.
+        keys.signInFailed(.couldNotOpenBrowser("no window"), sentSavedClientID: true)
+        keys.signInFailed(.couldNotStartListener, sentSavedClientID: true)
+        #expect(keys.openAIClientID() == "oaiapp_test")
+
+        // The second in a row: OpenAI's own page is refusing the client, and
+        // the next sign-in registers afresh.
+        keys.signInFailed(.cancelled, sentSavedClientID: true)
+        #expect(keys.openAIClientID() == nil)
+
+        // With no saved ID sent there is nothing to forget, and no count kept:
+        // one closed page after the next ID is saved is still only one.
+        keys.signInFailed(.cancelled, sentSavedClientID: false)
+        keys.signInFailed(.cancelled, sentSavedClientID: false)
+        #expect(keys.registerOAuth(.openAI, session: Self.signIn("again"), model: Self.modelA))
+        keys.signInFailed(.cancelled, sentSavedClientID: true)
+        #expect(keys.openAIClientID() == "oaiapp_test")
+        // Saving an ID starts the count again as well.
+        #expect(keys.registerOAuth(.openAI, session: Self.signIn("once more"), model: Self.modelA))
+        keys.signInFailed(.cancelled, sentSavedClientID: true)
+        #expect(keys.openAIClientID() == "oaiapp_test")
+        keys.signInFailed(.cancelled, sentSavedClientID: true)
+        #expect(keys.openAIClientID() == nil)
+    }
+
+    @Test("OpenAI saying it does not know the client forgets the ID at once; so does signing out")
+    func refusedClientAndSignOutForgetTheClientID() throws {
+        let rig = try Rig()
+        defer { rig.cleanUp() }
+        let keys = rig.coordinator.keys
+        #expect(keys.registerOAuth(.openAI, session: Self.signIn("first"), model: Self.modelA))
+
+        // Any other refusal keeps it.
+        keys.signInFailed(.providerError(code: "access_denied", description: nil), sentSavedClientID: true)
+        keys.signInFailed(.tokenExchangeFailed(status: 500), sentSavedClientID: true)
+        #expect(keys.openAIClientID() == "oaiapp_test")
+        keys.signInFailed(.providerError(code: "invalid_client", description: nil), sentSavedClientID: true)
+        #expect(keys.openAIClientID() == nil)
+
+        // Signing out revokes the session, and with it perhaps the client.
+        #expect(keys.registerOAuth(.openAI, session: Self.signIn("second"), model: Self.modelA))
+        #expect(keys.openAIClientID() == "oaiapp_test")
+        keys.remove(.openAI)
+        #expect(keys.openAIClientID() == nil)
+
+        // Removing a key is not signing out of anything: another provider's
+        // key going leaves the ID where it was.
+        #expect(keys.registerOAuth(.openAI, session: Self.signIn("third"), model: Self.modelA))
+        rig.register(.anthropic)
+        keys.remove(.anthropic)
+        #expect(keys.openAIClientID() == "oaiapp_test")
+    }
+
     // MARK: - Where a question starts
 
     @Test("a new question starts on the device unless the reader set a default")

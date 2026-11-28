@@ -65,6 +65,11 @@ final class AIKeys {
     private static let registrationsKey = "issa.ask.providerKeys"
     private static let openAIHostIDKey = "issa.ask.openaiHostID"
     private static let openAIClientIDKey = "issa.ask.openaiClientID"
+    /// The count of sign-ins in a row that sent the client id and heard
+    /// nothing back, kept beside it.
+    private static let openAIClientIDUnansweredKey = "issa.ask.openaiClientIDUnanswered"
+    /// How many unanswered sign-ins in a row it takes to give a client id up.
+    static let unansweredSignInLimit = 2
 
     private static func oauthAccount(for kind: ProviderKind) -> String {
         "\(kind.rawValue).oauth"
@@ -155,6 +160,59 @@ final class AIKeys {
         defaults.string(forKey: Self.openAIClientIDKey).flatMap { $0.isEmpty ? nil : $0 }
     }
 
+    /// Forgets the client ID, when OpenAI may no longer know it: the next
+    /// sign-in registers afresh.
+    ///
+    /// It was kept for good, and sent with every sign-in. Once OpenAI stopped
+    /// accepting it (the reader removed the app in ChatGPT's settings, or a
+    /// sign-out's revocation ended it) every later sign-in met an error page
+    /// that redirects nowhere, and only deleting the app got past it.
+    func forgetOpenAIClientID() {
+        defaults.removeObject(forKey: Self.openAIClientIDKey)
+        defaults.removeObject(forKey: Self.openAIClientIDUnansweredKey)
+    }
+
+    /// A sign-in that sent the saved client ID ended with nothing coming back
+    /// from OpenAI: the reader closed the page.
+    ///
+    /// A client ID OpenAI no longer knows is refused on OpenAI's own page,
+    /// which redirects nowhere, so the app is never told: all it sees is a
+    /// page the reader closed. One such sign-in is a reader who changed their
+    /// mind. The second in a row forgets the ID (`unansweredSignInLimit`), so
+    /// the next attempt registers afresh instead of meeting the same page for
+    /// ever.
+    func signInWentUnanswered() {
+        guard openAIClientID() != nil else { return }
+        let unanswered = defaults.integer(forKey: Self.openAIClientIDUnansweredKey) + 1
+        if unanswered >= Self.unansweredSignInLimit {
+            IssaLog.info("ask sign-in client id forgotten after unanswered sign-ins")
+            forgetOpenAIClientID()
+        } else {
+            defaults.set(unanswered, forKey: Self.openAIClientIDUnansweredKey)
+        }
+    }
+
+    /// OpenAI answered a sign-in, with a code or with a refusal, so it knows
+    /// the client ID: the count starts again.
+    func signInWasAnswered() {
+        defaults.removeObject(forKey: Self.openAIClientIDUnansweredKey)
+    }
+
+    /// What a sign-in that did not finish says about the saved client ID.
+    ///
+    /// - Parameter sentSavedClientID: whether the sign-in sent a client ID
+    ///   saved from an earlier one, read before it began.
+    func signInFailed(_ failure: OpenAIOAuth.Failure, sentSavedClientID: Bool) {
+        if failure.needsNewClient {
+            // OpenAI said so itself, in its redirect.
+            forgetOpenAIClientID()
+        } else if failure.heardFromOpenAI {
+            signInWasAnswered()
+        } else if failure == .cancelled, sentSavedClientID {
+            signInWentUnanswered()
+        }
+    }
+
     /// A number that changes whenever `kind`'s credential is registered or
     /// removed, and not when a sign-in's tokens are renewed.
     ///
@@ -200,6 +258,7 @@ final class AIKeys {
         credentialChanges[kind, default: 0] += 1
         if !session.clientID.isEmpty, session.clientID != OpenAIOAuth.dynamicClientID {
             defaults.set(session.clientID, forKey: Self.openAIClientIDKey)
+            defaults.removeObject(forKey: Self.openAIClientIDUnansweredKey)
         }
         let added = stored.first { $0.kind == kind }?.added ?? Date()
         stored.removeAll { $0.kind == kind }
@@ -248,6 +307,11 @@ final class AIKeys {
 
     /// Deletes the key or OAuth session from the Keychain and forgets the registration.
     func remove(_ kind: ProviderKind) {
+        // Signing out of ChatGPT revokes the session, which may end the client
+        // it was issued to: the next sign-in does not send that client's ID.
+        if stored.contains(where: { $0.kind == kind && $0.authMethod == .chatGPTOAuth }) {
+            forgetOpenAIClientID()
+        }
         _ = keychain.delete(account: kind.rawValue)
         _ = keychain.delete(account: Self.oauthAccount(for: kind))
         credentialChanges[kind, default: 0] += 1

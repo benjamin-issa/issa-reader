@@ -85,6 +85,31 @@ struct OpenAIOAuthTests {
 
     // MARK: - Token exchange, refresh, and token provider
 
+    @Test("a failure says whether OpenAI still knows the client id, and whether OpenAI was heard from at all")
+    func failureSaysWhatItMeansForTheClientID() {
+        typealias Failure = OpenAIOAuth.Failure
+        #expect(Failure.providerError(code: "invalid_client", description: nil).needsNewClient)
+        #expect(Failure.providerError(code: "unauthorized_client", description: "unknown").needsNewClient)
+        #expect(!Failure.providerError(code: "access_denied", description: nil).needsNewClient)
+        for other: Failure in [
+            .cancelled, .stateMismatch, .missingCode, .missingClientID, .tokenExchangeFailed(status: 400),
+            .refreshFailed(status: 401), .unreachable, .couldNotStartListener, .couldNotOpenBrowser("no window"),
+        ] {
+            #expect(!other.needsNewClient)
+        }
+
+        // A tab the reader closed, or one that never opened, is no answer.
+        for silent: Failure in [.cancelled, .couldNotStartListener, .couldNotOpenBrowser("no window")] {
+            #expect(!silent.heardFromOpenAI)
+        }
+        for answered: Failure in [
+            .providerError(code: "access_denied", description: nil), .stateMismatch, .missingCode,
+            .missingClientID, .tokenExchangeFailed(status: 500), .unreachable,
+        ] {
+            #expect(answered.heardFromOpenAI)
+        }
+    }
+
     @Test("exchangeCode sends form-encoded PKCE request and decodes session + email")
     func exchangeCodeSuccess() async throws {
         let captured = CapturedRequests()
