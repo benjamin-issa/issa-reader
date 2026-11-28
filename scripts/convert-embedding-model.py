@@ -29,6 +29,36 @@ Outputs:
        - EmbeddingGemma2Text.mlmodelc/
   2) `<release-dir>/` (optional) — flattened GitHub Release assets + SHA256SUMS.txt
      matching `CoreMLEmbeddingModel.textManifest`.
+
+What is left out, which is what makes the package smaller and faster on a phone:
+  - Only the text tower is built. The vision and audio weights are never read.
+  - The token-embedding table is not in the Core ML graph. It ships beside it as
+    INT8 rows with one Float16 scale per row; the app looks rows up itself and
+    feeds `inputs_embeds`.
+  - One function at one sequence length (512), so the Neural Engine compiles a
+    single graph, with pooling and normalisation inside it.
+  - Weights are INT8 per channel and the graph computes in Float16.
+  Keep all four when changing this script.
+
+Pinned so that a rebuild can be checked against a published one:
+  - The three Hugging Face files are held to the SHA-256 digests in `HF_SHA256`,
+    whether they were just downloaded or were already on disk.
+  - `--egcm-dir` must be checked out at `EGCM_COMMIT`.
+  - coremltools stamps the day of conversion into the model's metadata. It is
+    set to `CONVERSION_DATE`, the day of the first conversion, so the stamp does
+    not change the output from one day to the next.
+  - The model's spec is written with its maps in sorted order, so the metadata
+    keys land in the same order on every run.
+  What still varies comes from the Core ML compiler, not from this script:
+  - `coremldata.bin` (414 bytes) holds the model's four metadata strings in an
+    order the compiler picks afresh on each run. Two runs of this script on one
+    Mac give the same other eight files and a `coremldata.bin` with the same
+    strings in a different order.
+  - `model.mil` records the compiler's version, so a different Xcode gives a
+    `model.mil` that differs in that one line.
+  The weights (`weight.bin`, `embeddings.int8`, the scales) depend on neither.
+  The files this project publishes, and their digests, are listed in
+  `Models/embeddinggemma-2-coreml-int8/`.
 """
 from __future__ import annotations
 
@@ -46,6 +76,18 @@ from pathlib import Path
 HF_REPO = "google/embeddinggemma-2"
 HF_REVISION = "f9972ac22e696a105c482202646979e33e4b5a1e"
 HF_FILES = ("config.json", "tokenizer.json", "model.safetensors")
+# SHA-256 of each file at HF_REVISION. Nothing is converted from a file that
+# does not match.
+HF_SHA256 = {
+    "config.json": "b8f1e9931b57fbc054acdb445c41765d55b0074c58d145fa82839941ad1b5bb3",
+    "tokenizer.json": "4d777ef5bdc1aa36227abdfb77c3e49e7b9c892d16e1b6bda41c393504828be4",
+    "model.safetensors": "197a32965d4b1105faf060417baa899e193fb73cd401f42ec9295234d5553d79",
+}
+EGCM_COMMIT = "a53192ec293ac9138cda9d0c84e7d8267bb60bf1"
+# The day of the first conversion, stamped into the model's metadata in place
+# of today's date so that a rebuild does not differ by it.
+CONVERSION_DATE = "2026-11-25"
+CONVERSION_DATE_KEY = "com.github.apple.coremltools.conversion_date"
 SEQ_LEN = 512
 
 # Exact mapping from on-device relative path -> flat GitHub Release asset name
@@ -76,12 +118,36 @@ def download_google_weights(dest: Path) -> None:
         target = dest / fname
         if target.exists() and target.stat().st_size > 0:
             print(f"  using cached {target}", flush=True)
-            continue
-        url = f"https://huggingface.co/{HF_REPO}/resolve/{HF_REVISION}/{fname}"
-        print(f"  downloading {url} ...", flush=True)
-        tmp = target.with_suffix(target.suffix + ".part")
-        urllib.request.urlretrieve(url, tmp)
-        tmp.replace(target)
+        else:
+            url = f"https://huggingface.co/{HF_REPO}/resolve/{HF_REVISION}/{fname}"
+            print(f"  downloading {url} ...", flush=True)
+            tmp = target.with_suffix(target.suffix + ".part")
+            urllib.request.urlretrieve(url, tmp)
+            tmp.replace(target)
+        digest = sha256_file(target)
+        if digest != HF_SHA256[fname]:
+            sys.exit(
+                f"error: {target} is not {HF_REPO}'s {fname} at {HF_REVISION[:12]}.\n"
+                f"  expected sha256 {HF_SHA256[fname]}\n"
+                f"  found    sha256 {digest}\n"
+                "  Delete it to download it again. Nothing was converted."
+            )
+        print(f"  verified {fname} ({digest[:12]}…)", flush=True)
+
+
+def require_pinned_egcm(egcm_dir: Path) -> None:
+    """Stops unless `egcm_dir` is a checkout of the pinned commit."""
+    found = subprocess.run(
+        ["git", "-C", str(egcm_dir), "rev-parse", "HEAD"],
+        capture_output=True, text=True,
+    )
+    head = found.stdout.strip()
+    if found.returncode != 0 or head != EGCM_COMMIT:
+        sys.exit(
+            f"error: {egcm_dir} is not a checkout of embeddinggemma-coreml at {EGCM_COMMIT[:12]}.\n"
+            f"  found: {head or found.stderr.strip() or 'not a git checkout'}\n"
+            f"  run: git -C {egcm_dir} checkout {EGCM_COMMIT}"
+        )
 
 
 def make_verification_sequences() -> list[tuple[str, "np.ndarray"]]:
@@ -113,6 +179,7 @@ def main() -> None:
                     help="Skip ANE cosine-similarity parity verification against FP32 PyTorch")
     args = ap.parse_args()
 
+    require_pinned_egcm(args.egcm_dir)
     sys.path.insert(0, str(args.egcm_dir.resolve()))
 
     import coremltools as ct
@@ -204,9 +271,20 @@ def main() -> None:
         )
     )
     ml_int8 = cto.linear_quantize_weights(ml_fp16, config=qcfg)
+    if CONVERSION_DATE_KEY in ml_int8.user_defined_metadata:
+        ml_int8.user_defined_metadata[CONVERSION_DATE_KEY] = CONVERSION_DATE
 
     pkg_path = args.out_dir / "EmbeddingGemma2Text.mlpackage"
     ml_int8.save(str(pkg_path))
+    # A protobuf map is written in no fixed order, so the same model saved twice
+    # can differ in the order of its metadata keys, and the compiled model's
+    # `coremldata.bin` and analytics hash then differ with it. Writing the spec
+    # again with its maps sorted makes a rebuild repeatable. Nothing in the
+    # model changes.
+    spec_path = pkg_path / "Data" / "com.apple.CoreML" / "model.mlmodel"
+    spec = ct.proto.Model_pb2.Model()
+    spec.ParseFromString(spec_path.read_bytes())
+    spec_path.write_bytes(spec.SerializeToString(deterministic=True))
     subprocess.run(
         ["xcrun", "coremlcompiler", "compile", str(pkg_path), str(text_dir)],
         check=True,

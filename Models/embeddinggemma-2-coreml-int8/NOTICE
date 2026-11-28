@@ -1,0 +1,24 @@
+EmbeddingGemma 2, Core ML INT8 text model
+Published by the Issa Reader project
+https://github.com/benjamin-issa/issa-reader
+
+This is a modified version of google/embeddinggemma-2 (revision
+f9972ac22e696a105c482202646979e33e4b5a1e): model weights, architecture and
+tokenizer by Google DeepMind, licensed under the Apache License, Version 2.0.
+https://huggingface.co/google/embeddinggemma-2
+
+Modifications (2026, xrishox and the Issa Reader project): only the text tower
+is kept. It is converted to Core ML for a fixed length of 512 tokens, computes
+in Float16 and stores its weights as INT8 per channel. The token-embedding
+table is stored beside the model as INT8 rows with one Float16 scale per row.
+tokenizer.json and config.json are redistributed unmodified.
+
+The conversion uses the PyTorch text tower of embeddinggemma-coreml
+(https://github.com/Delavalom/embeddinggemma-coreml, commit
+a53192ec293ac9138cda9d0c84e7d8267bb60bf1), Copyright 2026 Delavalom, licensed
+under the Apache License, Version 2.0.
+
+The upstream model card states: "Deployments must adhere to the Gemma
+Prohibited Use Policy" (https://ai.google.dev/gemma/prohibited_use_policy).
+
+A copy of the Apache License, Version 2.0 is in LICENSE-APACHE-2.0.txt.
