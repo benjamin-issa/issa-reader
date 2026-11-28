@@ -173,6 +173,12 @@ tests" on Android means all of these:
      puts there, so an arm64 emulator will do. With `--search-device <serial>`
      naming one (or on `--ask-device`, when that phone has the file) it runs
      there and must pass; otherwise the summary records it as NOT RUN.
+   - **The search model's pack.** Google Play delivers the model as an asset
+     pack, which no debug build is served. `scripts/android-pack-check.sh
+     <serial>` installs a bundle the way Play does, by bundletool's local
+     testing, and runs `PlayModelPackDeviceTest`: the model arrives from the
+     pack, is checked and installed, and the pack is removed. An arm64
+     emulator will do. `.build/android-pack-check/<label>.txt` is the record.
 2. **The real-alignment suites, with their files present.** `:epub`'s
    `RealAlignmentTest` and `RealAlignmentV3Test` read the same thirteen
    `/tmp/pw*.epub` files as item 2 above, copied from the same place. Under

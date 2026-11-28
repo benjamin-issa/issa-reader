@@ -289,19 +289,25 @@ itself and stops unless the pack holds that one file, at that size and
 SHA-256, and nothing else. A bundle is about 200 MB with the pack in it.
 
 Only a bundle Play installed can be served the pack, so a debug build and a
-sideloaded APK always take the GitHub path. To try the pack's path without
-Play, build the APKs from a bundle with bundletool's local testing, which
-stands in for Play on the device:
+sideloaded APK always take the GitHub path. bundletool's local testing stands
+in for Play on a device, and one script uses it to try the pack's path:
 
 ```bash
-bundletool build-apks --local-testing --bundle <bundle.aab> --output /tmp/issa.apks
-bundletool install-apks --apks /tmp/issa.apks
+scripts/android-pack-check.sh <adb serial>      # an arm64 emulator will do
 ```
 
-Then Download in Settings › Ask AI about this book installs the model from the
-pack, and the pack is gone from the app's storage afterwards. Internal testing
-is the first place Play itself delivers it: try Download there, on a phone,
-before a build is promoted.
+It builds the debug bundle with the file staged, installs it with
+`bundletool build-apks --local-testing` and `install-apks`, and runs
+`PlayModelPackDeviceTest` on the device: the model has to arrive from the pack
+(the download it could fall back to is pointed at nothing), match its size and
+SHA-256, load and embed, and leave no pack behind.
+`.build/android-pack-check/<label>.txt` is the record. It uninstalls the app
+from the device before and after.
+
+What it cannot show is Play itself, or the release build's own row. Internal
+testing is the first place Play delivers the pack: tap Download in Settings ›
+Ask AI about this book there, on a phone, before a build is promoted. The row
+needs Ask on and something that can answer, Gemini Nano or a key.
 
 A different model file is a new release tag, a new manifest and a new pin in
 `EmbeddingModelDownloader.kt`, together (`EmbeddingModelPinTest` holds the
