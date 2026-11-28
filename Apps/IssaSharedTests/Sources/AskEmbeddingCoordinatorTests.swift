@@ -222,5 +222,207 @@ struct AskEmbeddingCoordinatorTests {
         #expect(scheduler.isDriverRunning || totalCalls >= 2)
         scheduler.deactivateBook(bookB.bookUUID)
     }
+
+    // MARK: - A driver that has been stopped
+
+    /// A scheduler over its own index directory and defaults, deleted by `cleanUp()`.
+    @MainActor
+    private final class SchedulerBench {
+        let directory: URL
+        let defaults: UserDefaults
+        let suiteName: String
+        let store: AskIndexStore
+        let scheduler: EmbeddingScheduler
+
+        init(
+            embedder: any EmbeddingModel, coreML: CoreMLEmbeddingModel? = nil,
+            prewarm: (@Sendable (CoreMLEmbeddingModel) async -> Bool)? = nil,
+        ) throws {
+            directory = FileManager.default.temporaryDirectory
+                .appending(path: "issa-sched-\(UUID().uuidString)", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            suiteName = "issa.sched.\(UUID().uuidString)"
+            defaults = try #require(UserDefaults(suiteName: suiteName))
+            store = AskIndexStore(directory: directory)
+            scheduler = EmbeddingScheduler(
+                store: store,
+                preparer: AskEngine(model: ScriptedAnswerModel(), store: store, tools: [], turnstile: AskTurnstile()),
+                defaults: defaults,
+                coreMLEmbedder: coreML,
+                activeEmbedder: { embedder },
+                onIndexingBooksChanged: { _ in },
+                centre: NotificationCenter(),
+                prewarm: prewarm,
+            )
+        }
+
+        /// Whether any model has been marked as compiled in these defaults.
+        var hasCompileMarker: Bool {
+            defaults.dictionaryRepresentation().keys.contains { $0.hasPrefix("ask.embeddingCompiled.") }
+        }
+
+        func cleanUp() {
+            defaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: directory)
+        }
+    }
+
+    /// Waits for something that happens off the test's own task, for as long
+    /// as a machine running every other suite at once might need. Returns
+    /// whether it happened.
+    private static func eventually(_ condition: () async -> Bool) async -> Bool {
+        for _ in 0..<3_000 {
+            if await condition() { return true }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return await condition()
+    }
+
+    @Test("stopping the driver stops the batch it is in the middle of")
+    func stoppedDriverTakesItsBatchWithIt() async throws {
+        /// Embeds for as long as it is let, and says when it was told to stop.
+        actor PatientEmbedder: EmbeddingModel {
+            nonisolated let modelID = "patient-mock"
+            private(set) var started = 0
+            private(set) var cancelled = 0
+
+            func embed(_ texts: [String], mode: EmbeddingMode) async throws -> [[Float]] {
+                started += 1
+                do {
+                    try await Task.sleep(for: .seconds(20))
+                } catch {
+                    cancelled += 1
+                    throw error
+                }
+                return texts.map { _ in [1, 0, 0, 0] }
+            }
+        }
+
+        let embedder = PatientEmbedder()
+        let bench = try SchedulerBench(embedder: embedder)
+        defer { bench.cleanUp() }
+        let book = try AskCoordinatorTests.source(uuid: "stop-\(UUID().uuidString)")
+
+        // With the sheet open, so there is a pace whatever this Mac's thermal state.
+        bench.scheduler.askSheetOpened(bookUUID: book.bookUUID)
+        bench.scheduler.activateBook(source: book, chapterIndex: 2)
+        #expect(await Self.eventually { await embedder.started == 1 })
+
+        bench.scheduler.deactivateBook(book.bookUUID)
+        #expect(await Self.eventually { await embedder.cancelled == 1 }, "the batch outlived the driver that asked for it")
+        #expect(await embedder.started == 1)
+    }
+
+    @Test("a stopped driver whose batch could not be interrupted records nothing when it comes back")
+    func stoppedDriverLeavesSharedStateAlone() async throws {
+        /// A batch that cannot be interrupted: it ends when the test lets it,
+        /// whatever happens meanwhile to the task that asked for it.
+        actor StubbornEmbedder: EmbeddingModel {
+            nonisolated let modelID = "stubborn-mock"
+            private(set) var started = 0
+            private(set) var finished = 0
+            private var released = false
+            private var held: [CheckedContinuation<Void, Never>] = []
+
+            func embed(_ texts: [String], mode: EmbeddingMode) async throws -> [[Float]] {
+                started += 1
+                if !released {
+                    await withCheckedContinuation { held.append($0) }
+                }
+                finished += 1
+                return texts.map { _ in [1, 0, 0, 0] }
+            }
+
+            func release() {
+                released = true
+                for waiting in held { waiting.resume() }
+                held = []
+            }
+        }
+
+        let embedder = StubbornEmbedder()
+        let bench = try SchedulerBench(embedder: embedder)
+        defer { bench.cleanUp() }
+        let book = try AskCoordinatorTests.source(uuid: "late-\(UUID().uuidString)")
+
+        bench.scheduler.askSheetOpened(bookUUID: book.bookUUID)
+        bench.scheduler.activateBook(source: book, chapterIndex: 2)
+        #expect(await Self.eventually { await embedder.started == 1 })
+        bench.scheduler.deactivateBook(book.bookUUID)
+        #expect(!bench.scheduler.isDriverRunning)
+
+        // The batch finishes all the same, and its spans are in the store.
+        await embedder.release()
+        #expect(await Self.eventually { await embedder.finished >= 1 })
+        #expect(await Self.eventually {
+            ((try? await bench.store.embeddingProgress(in: book.bookUUID, modelID: embedder.modelID).embedded) ?? 0) > 0
+        })
+        // And the driver it belonged to, stopped meanwhile, wrote nothing of
+        // the scheduler's own on its way out.
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(!bench.hasCompileMarker)
+        #expect(!bench.scheduler.isDriverRunning)
+    }
+
+    @Test("a prewarm that was cancelled and finishes late does not end the one started after it")
+    func latePrewarmLeavesTheNextOneAlone() async throws {
+        /// A prewarm that was cancelled comes back at once, as the model's
+        /// own does; any other waits to be let go.
+        actor Prewarms {
+            private(set) var cameBackCancelled = 0
+            private(set) var waiting = 0
+            private var held: [CheckedContinuation<Void, Never>] = []
+
+            func run() async -> Bool {
+                guard !Task.isCancelled else {
+                    cameBackCancelled += 1
+                    return false
+                }
+                waiting += 1
+                await withCheckedContinuation { held.append($0) }
+                return false
+            }
+
+            func letGo() {
+                for prewarm in held { prewarm.resume() }
+                held = []
+            }
+        }
+
+        let root = FileManager.default.temporaryDirectory
+            .appending(path: "issa-prewarm-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let coreML = CoreMLEmbeddingModel(
+            modelDirectory: root.appending(path: "test-model", directoryHint: .isDirectory), modelID: "test-model",
+        )
+        let prewarms = Prewarms()
+        let bench = try SchedulerBench(embedder: coreML, coreML: coreML) { _ in await prewarms.run() }
+        defer { bench.cleanUp() }
+
+        // The first prewarm is cancelled before it has begun; the second is
+        // the one doing the loading.
+        bench.scheduler.askSheetOpened(bookUUID: "prewarm-book")
+        bench.scheduler.modelRemoved()
+        #expect(!bench.scheduler.isPrewarming)
+        bench.scheduler.askSheetOpened(bookUUID: "prewarm-book")
+        #expect(bench.scheduler.isPrewarming)
+
+        // The first has come back and the second is still at it. What the
+        // first then tells the scheduler follows it on the main actor, and is
+        // given a moment to land.
+        #expect(await Self.eventually {
+            let cameBack = await prewarms.cameBackCancelled
+            let waiting = await prewarms.waiting
+            return cameBack == 1 && waiting == 1
+        })
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(bench.scheduler.isPrewarming, "the cancelled prewarm ended the one that replaced it")
+
+        // And that one ends when it is done, by itself.
+        await prewarms.letGo()
+        #expect(await Self.eventually { bench.scheduler.isPrewarming == false })
+        bench.scheduler.askSheetClosed(bookUUID: "prewarm-book")
+        bench.scheduler.modelRemoved()
+    }
 }
 #endif
