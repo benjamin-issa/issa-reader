@@ -893,7 +893,7 @@ class AskCoordinator(
     val searchModelRow: SearchModelRow?
         get() {
             val size = searchModelSize ?: return null
-            return if (offersSearchModel) SearchModelRow(searchModelState, size) else null
+            return if (offersSearchModel) SearchModelRow(searchModelState, size, usable = searchModel?.isSupported == true) else null
         }
 
     /** Whether the reader is asked before the download starts: on a metered network it is their data to agree to. */
@@ -1245,7 +1245,8 @@ class AskCoordinator(
         val embedder = activeEmbedder
         return AskEngine.forQuestion(
             model, store, uuid, boundary, turnstile,
-            if (embedder != null) AskProfile.DEVICE.withSemantic(AskProfile.SemanticOptions.DEVICE) else AskProfile.DEVICE,
+            // The preset for this model's window: the compact one at 4K, the wide one above it.
+            if (embedder != null) AskProfile.DEVICE.withSemantic(AskProfile.SemanticOptions.device(model.contextSize)) else AskProfile.DEVICE,
             embedder = embedder,
         )
     }
@@ -1846,10 +1847,10 @@ class AskCoordinator(
         /**
          * Whether Settings shows the search model's row.
          *
-         * Wherever Ask is on and can answer; and always while the model is
-         * installed or downloading, so turning Ask off never strands the
-         * download with no way to remove it. Never where the runtime cannot
-         * run at all.
+         * Wherever Ask is on and can answer and the runtime can run; and
+         * always while the model is installed or downloading, so neither
+         * turning Ask off nor a device the runtime turns out not to run on
+         * strands the download with no way to remove it.
          */
         fun offersSearchModelRow(
             supported: Boolean,
@@ -1858,10 +1859,9 @@ class AskCoordinator(
             hasProvider: Boolean,
             state: EmbeddingModelState,
         ): Boolean {
-            if (!supported) return false
             return when (state) {
                 EmbeddingModelState.Ready, is EmbeddingModelState.Downloading -> true
-                EmbeddingModelState.NotInstalled, is EmbeddingModelState.Failed -> askEnabled && (deviceReady || hasProvider)
+                EmbeddingModelState.NotInstalled, is EmbeddingModelState.Failed -> supported && askEnabled && (deviceReady || hasProvider)
             }
         }
 

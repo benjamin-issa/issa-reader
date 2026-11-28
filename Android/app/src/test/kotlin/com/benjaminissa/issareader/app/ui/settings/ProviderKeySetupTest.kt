@@ -203,7 +203,7 @@ class ProviderKeySetupTest {
 
         says("ChatGPT subscription")
         compose.onNodeWithTag("aiKey.signInWithChatGPT").assertHasClickAction()
-        says("Sign in with ChatGPT")
+        says("Continue with ChatGPT")
         says("Use your ChatGPT Plus or Pro plan without an API key. Your session stays on this phone only.")
         says("Or use an API key")
         says("Create a key on the OpenAI platform, under API keys. Questions you ask are billed to that account. The key is kept on this phone only.")

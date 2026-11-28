@@ -321,7 +321,7 @@ private fun AddProviderKey(kind: ProviderKind, coordinator: AskCoordinator, onBa
                         } else {
                             row {
                                 ButtonRow(
-                                    "Sign in with ChatGPT",
+                                    "Continue with ChatGPT",
                                     onClick = {
                                         problem = null
                                         signInNotice = null

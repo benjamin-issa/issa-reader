@@ -74,5 +74,8 @@ sealed interface AskSettingsState {
  * size its download and its removal are written with.
  *
  * @param size the download as the app writes sizes, "164.6 MB".
+ * @param usable whether the runtime can run here. Where it cannot, a model
+ *   that is on the device all the same is shown as not used, and can only be
+ *   removed.
  */
-data class SearchModelRow(val state: EmbeddingModelState, val size: String)
+data class SearchModelRow(val state: EmbeddingModelState, val size: String, val usable: Boolean = true)

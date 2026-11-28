@@ -284,7 +284,10 @@ private fun SearchModelRowView(row: SearchModelRow, onDownload: () -> Unit, onCa
             horizontalArrangement = Arrangement.spacedBy(Metrics.spacing8),
         ) {
             Text(SearchModelCopy.TITLE, style = SystemText.body, color = Palette.ink, modifier = Modifier.weight(1f).padding(vertical = 10.dp))
-            Text(SearchModelCopy.READY, style = SystemText.footnote, color = Palette.inkSecondary, maxLines = 1)
+            Text(
+                if (row.usable) SearchModelCopy.READY else SearchModelCopy.notUsed(),
+                style = SystemText.footnote, color = Palette.inkSecondary, maxLines = 1,
+            )
             InlineAction(SearchModelCopy.REMOVE, Palette.alert, onRemove, Modifier.testTag("settings.ask.searchModel.remove"))
         }
         is EmbeddingModelState.Failed -> Column(Modifier.fillMaxWidth().testTag("settings.ask.searchModel.failed")) {

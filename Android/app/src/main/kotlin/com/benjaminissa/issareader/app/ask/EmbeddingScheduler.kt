@@ -703,20 +703,12 @@ class EmbeddingScheduler(
                     sessionWritten += written
                     updateThroughputBaseline(written, nanoTime() - burstStart)
                 } else if (tier == EmbeddingPolicy.Tier.LOOK_AHEAD) {
-                    // The reader went back, leaving spans before the target
-                    // that the counts above did not see, or the index was
-                    // rebuilt: one pass over everything settles which.
-                    val fallback = try {
-                        runBurst(uuid, embedder, AskIndexStore.EmbeddingScope.All, pace)
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (error: Throwable) {
-                        0
-                    }
-                    currentCoroutineContext().ensureActive()
-                    if (fallback <= 0) break
-                    if (sessionStart == null) sessionStart = burstStart
-                    sessionWritten += fallback
+                    // Spans counted as pending and none of them settled: the
+                    // index went or was replaced under the batch. Nothing
+                    // more is tried; whatever next wakes the loop counts
+                    // again, and a reader who went back is caught up by the
+                    // first tier on that pass.
+                    break
                 } else {
                     // Catch-up with spans pending and none settled: an index
                     // replaced under the batch, once. Twice running is a loop

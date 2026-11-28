@@ -14,6 +14,7 @@ import androidx.compose.ui.test.performClick
 import com.benjaminissa.issareader.app.TestTokens
 import com.benjaminissa.issareader.app.ask.AIKeys
 import com.benjaminissa.issareader.app.ask.AskCoordinator
+import com.benjaminissa.issareader.app.ask.AskDevice
 import com.benjaminissa.issareader.app.ask.AskHarness
 import com.benjaminissa.issareader.app.ask.AskSettingsState
 import com.benjaminissa.issareader.app.ask.CountingPlatform
@@ -299,11 +300,21 @@ class SearchModelRowTest {
     }
 
     @Test
-    fun `never a row where the runtime cannot run, even with a model on disk`() {
-        wired(installed = true, supported = false)
+    fun `where the runtime cannot run nothing is offered for download, and a model on disk can only be removed`() {
+        val wired = wired(installed = true, supported = false)
+        compose.onNodeWithTag("settings.ask.searchModel.ready").assertIsDisplayed()
+        compose.onNodeWithText("Not used on this ${AskDevice.noun}").assertIsDisplayed()
+        compose.onNodeWithText("Ready").assertDoesNotExist()
+        assertEquals(0, count("settings.ask.searchModel.download"))
+
+        compose.onNodeWithTag("settings.ask.searchModel.remove").performClick()
+        compose.onNodeWithText("Remove (164.6 MB)").performClick()
+        compose.waitUntil(5_000) { wired.model.removals.get() == 1 }
+        compose.waitForIdle()
+        // Gone, and not to be had again here: no row at all.
         assertEquals(0, count("settings.ask.searchModel.ready"))
         assertEquals(0, count("settings.ask.searchModel.download"))
-        compose.onNodeWithText("Hugging Face", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("GitHub", substring = true).assertDoesNotExist()
     }
 
     @Test

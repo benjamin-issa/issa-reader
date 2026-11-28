@@ -267,13 +267,13 @@ class EmbeddingSchedulerTest {
     }
 
     @Test
-    fun `look-ahead that settles nothing tries every pending span once, then leaves`() = runTest {
+    fun `look-ahead that settles nothing leaves at once, and is not tried another way`() = runTest {
         val rig = rig(read = 0, ahead = 16)
         rig.work.settlesNothing = true
         rig.scheduler.activateBook(third, chapterIndex = 5)
         runCurrent()
 
-        assertEquals(listOf(EmbeddingScope.AfterSpine(5), EmbeddingScope.All), scopes(rig))
+        assertEquals(listOf(EmbeddingScope.AfterSpine(5)), scopes(rig))
         assertFalse(rig.scheduler.isDriverRunning)
     }
 

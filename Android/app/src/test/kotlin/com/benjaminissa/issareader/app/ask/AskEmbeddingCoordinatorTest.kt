@@ -112,9 +112,15 @@ class AskEmbeddingCoordinatorTest {
         // Installed or downloading stays, so turning Ask off never strands it.
         assertTrue(offered(askEnabled = false, deviceReady = false, hasProvider = false, state = EmbeddingModelState.Ready))
         assertTrue(offered(askEnabled = false, deviceReady = false, hasProvider = false, state = EmbeddingModelState.Downloading(0.4)))
-        // Never where the runtime cannot run, whatever is on disk.
-        for (state in listOf(absent, failed, EmbeddingModelState.Ready, EmbeddingModelState.Downloading(0.4))) {
+        // Where the runtime cannot run there is nothing to download, with a key or without.
+        for (state in listOf(absent, failed)) {
             assertFalse("$state", offered(askEnabled = true, deviceReady = true, hasProvider = true, state = state, supported = false))
+            assertFalse("$state", offered(askEnabled = true, deviceReady = false, hasProvider = true, state = state, supported = false))
+        }
+        // But a model that is on such a device all the same keeps its row, so it can be removed.
+        for (state in listOf(EmbeddingModelState.Ready, EmbeddingModelState.Downloading(0.4))) {
+            assertTrue("$state", offered(askEnabled = true, deviceReady = false, hasProvider = true, state = state, supported = false))
+            assertTrue("$state", offered(askEnabled = false, deviceReady = false, hasProvider = false, state = state, supported = false))
         }
     }
 
@@ -230,16 +236,22 @@ class AskEmbeddingCoordinatorTest {
     }
 
     @Test
-    fun `a model installed where the runtime cannot run is never used, or offered`() = harness(supported = false).use { harness ->
+    fun `a model installed where the runtime cannot run is never used, and is offered only to be removed`() = harness(supported = false).use { harness ->
         harness.run {
             checked()
             assertNull(coordinator.activeEmbedder)
-            assertNull(coordinator.searchModelRow)
+            // The row is there, saying the model is not used, so its megabytes can be given back.
+            assertEquals(SearchModelRow(EmbeddingModelState.Ready, "164.6 MB", usable = false), coordinator.searchModelRow)
             ask()
             assertEquals(0, embedder.queries.get())
             coordinator.downloadSearchModel()
             settled()
             assertEquals(0, downloads!!.starts.get())
+
+            coordinator.removeSearchModel()
+            settled()
+            assertEquals(1, searchModel!!.removals.get())
+            assertNull("and once it is gone there is nothing to offer", coordinator.searchModelRow)
         }
     }
 
