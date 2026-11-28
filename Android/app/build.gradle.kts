@@ -72,6 +72,10 @@ android {
     }
     buildFeatures { compose = true }
     testOptions { unitTests.isIncludeAndroidResources = true }
+    // Ask's optional search model, which Google Play delivers on demand
+    // (`app.ask.PlayModelPack`). Only a bundle carries it; an APK built here
+    // does not, and the app then downloads the same file itself.
+    assetPacks += ":ask_search_model"
     packaging {
         resources.excludes += setOf("/META-INF/{AL2.0,LGPL2.1}", "META-INF/LICENSE*", "META-INF/NOTICE*")
         // The search model's runtime has native code for 64-bit processors
@@ -130,6 +134,8 @@ dependencies {
     // service, and the car library's connection state.
     implementation(libs.media3.session)
     implementation(libs.car.app)
+    // Google Play's delivery of the search model's asset pack.
+    implementation(libs.play.asset.delivery)
 
     testImplementation(project(":testing"))
     testImplementation(libs.robolectric)

@@ -187,8 +187,15 @@ object SearchModelCopy {
     fun mobileDataMessage(size: String): String =
         "The search model is $size. Downloading it now will use your mobile data."
 
-    /** Appended to the section's footer wherever the row is offered: where the download comes from. */
+    /** What the row says in place of "Ready" for a model on a device that cannot run it: it is there to be removed. */
+    fun notUsed(noun: String = AskDevice.noun): String = "Not used on this $noun"
+
+    /**
+     * Appended to the section's footer wherever the row is offered: where the
+     * download comes from. Swift's sentence, with the two places Android's
+     * file can come from where Swift names its one.
+     */
     fun footer(size: String, noun: String = AskDevice.noun): String =
-        " The optional search model is a one-time $size download from Hugging Face and runs on this $noun " +
-            "to find earlier scenes more accurately."
+        " The optional search model is a one-time $size download from Google Play where it is available, " +
+            "otherwise from this project's GitHub Releases, and runs on this $noun to find earlier scenes more accurately."
 }

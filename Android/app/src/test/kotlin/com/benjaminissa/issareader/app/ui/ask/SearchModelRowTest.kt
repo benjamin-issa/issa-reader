@@ -247,14 +247,17 @@ class SearchModelRowTest {
     fun `the row is offered with Ask on and the phone able to answer, with where it comes from in the footer`() {
         wired()
         compose.onNodeWithTag("settings.ask.searchModel.download").assertIsDisplayed()
-        compose.onNodeWithText("one-time 164.6 MB download from Hugging Face", substring = true).assertExists()
+        compose.onNodeWithText(
+            "one-time 164.6 MB download from Google Play where it is available, otherwise from this project's GitHub Releases",
+            substring = true,
+        ).assertExists()
     }
 
     @Test
     fun `no row with Ask off, or on with nothing that could answer, and no word of it in the footer`() {
         wired(askEnabled = false)
         assertEquals(0, count("settings.ask.searchModel.download"))
-        compose.onNodeWithText("Hugging Face", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("GitHub", substring = true).assertDoesNotExist()
     }
 
     @Test

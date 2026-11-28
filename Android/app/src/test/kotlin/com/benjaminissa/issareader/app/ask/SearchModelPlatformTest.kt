@@ -148,23 +148,46 @@ class SearchModelPlatformTest {
     // The hosts the download may reach
 
     @Test
-    fun `Hugging Face and its file host are HTTPS only and trust the system's authorities alone`() {
+    fun `GitHub and its file host are HTTPS only and trust the system's authorities alone`() {
         val config = listOf("src/main/res/xml/network_security_config.xml", "app/src/main/res/xml/network_security_config.xml")
             .map(::File).first { it.isFile }
         val document = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(config)
         fun Element.children(tag: String): List<Element> = getElementsByTagName(tag).let { found -> (0 until found.length).map { found.item(it) as Element } }
         val blocks = document.getElementsByTagName("domain-config").let { found -> (0 until found.length).map { found.item(it) as Element } }
-        val block = blocks.single { block -> block.children("domain").any { it.textContent.trim() == "huggingface.co" } }
+        val block = blocks.single { block -> block.children("domain").any { it.textContent.trim() == "github.com" } }
 
         assertEquals("false", block.getAttribute("cleartextTrafficPermitted"))
         assertEquals(listOf("system"), block.children("certificates").map { it.getAttribute("src") })
         val domains = block.children("domain")
-        // The redirect lands on a host under hf.co, so both are named with what is under them.
-        assertEquals(setOf("huggingface.co", "hf.co"), domains.map { it.textContent.trim() }.toSet())
+        // The redirect lands on a host under githubusercontent.com, so both are named with what is under them.
+        assertEquals(setOf("github.com", "githubusercontent.com"), domains.map { it.textContent.trim() }.toSet())
         assertTrue(domains.all { it.getAttribute("includeSubdomains") == "true" })
         // And the address the model is fetched from is one of them.
         val host = java.net.URI(com.benjaminissa.issareader.ask.android.LiteRtEmbeddingModel.DEFAULT_BASE_URL).host
-        assertEquals("huggingface.co", host)
+        assertEquals("github.com", host)
+        // Hugging Face is no longer anywhere the app downloads from.
+        val named = document.getElementsByTagName("domain").let { found -> (0 until found.length).map { found.item(it).textContent.trim() } }
+        assertTrue(named.none { "huggingface" in it || it == "hf.co" })
+        // The providers and the sign-in keep their own block, exact hosts only.
+        val providers = blocks.single { block -> block.children("domain").any { it.textContent.trim() == "auth.openai.com" } }
+        assertEquals("false", providers.getAttribute("cleartextTrafficPermitted"))
+        assertEquals(listOf("system"), providers.children("certificates").map { it.getAttribute("src") })
+        assertEquals(
+            setOf("api.anthropic.com", "api.openai.com", "auth.openai.com"),
+            providers.children("domain").map { it.textContent.trim() }.toSet(),
+        )
+    }
+
+    // The pack Play delivers
+
+    @Test
+    fun `the pack the app asks Play for is the one the bundle carries, with the app's own file in it`() {
+        val build = listOf("../ask_search_model/build.gradle.kts", "ask_search_model/build.gradle.kts").map(::File).first { it.isFile }.readText()
+        assertTrue(build, "packName = \"${PlayModelPack.PACK_NAME}\"" in build)
+        assertTrue("on demand, never with the install", "deliveryType = \"on-demand\"" in build)
+        assertTrue(PlayModelPack.PACK_NAME.matches(Regex("[A-Za-z][A-Za-z0-9_]*")))
+        val app = listOf("build.gradle.kts", "app/build.gradle.kts").map(::File).first { it.isFile && "assetPacks" in it.readText() }.readText()
+        assertTrue("assetPacks += \":${PlayModelPack.PACK_NAME}\"" in app)
     }
 
     // The runtime's notices

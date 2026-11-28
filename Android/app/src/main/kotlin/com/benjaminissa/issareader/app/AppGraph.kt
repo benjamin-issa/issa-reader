@@ -17,6 +17,7 @@ import com.benjaminissa.issareader.app.ask.AskNotifier
 import com.benjaminissa.issareader.app.ask.GeminiNanoPlatform
 import com.benjaminissa.issareader.app.ask.LiteRtSearchModel
 import com.benjaminissa.issareader.app.ask.NetworkCost
+import com.benjaminissa.issareader.app.ask.PlayModelPack
 import com.benjaminissa.issareader.app.ask.SearchModel
 import com.benjaminissa.issareader.app.ask.SearchModelDownloadWork
 import com.benjaminissa.issareader.app.download.WorkManagerTransferBackend
@@ -219,11 +220,18 @@ class AppGraph(
      * download every server shares — and the engine's compiled weights are in
      * the cache directory, which the system may clear. Building it reads one
      * file's size and loads nothing.
+     *
+     * The file comes from Google Play's asset pack where Play installed the
+     * app and can deliver it, and from this project's GitHub Release
+     * otherwise ([PlayModelPack]); nothing asks Play anything until the
+     * reader taps Download.
      */
     val searchModel: SearchModel = LiteRtSearchModel(
         LiteRtEmbeddingModel(
             modelDirectory = File(StorageRoot.directory("AskModels"), LiteRtEmbeddingModel.MODEL_ID),
             cacheDirectory = context.cacheDir,
+            pack = PlayModelPack(context, fileName = LiteRtEmbeddingModel.FILE_NAME),
+            isOnline = { NetworkCost.current(context).isOnline },
         ),
     )
 

@@ -829,14 +829,17 @@ class AskEmbeddingCoordinatorTest {
                 assertTrue(
                     footer,
                     footer.endsWith(
-                        " The optional search model is a one-time 164.6 MB download from Hugging Face and runs on this " +
-                            "${AskDevice.noun} to find earlier scenes more accurately.",
+                        " The optional search model is a one-time 164.6 MB download from Google Play where it is available, " +
+                            "otherwise from this project's GitHub Releases, and runs on this ${AskDevice.noun} " +
+                            "to find earlier scenes more accurately.",
                     ),
                 )
             }
         }
         harness(installed = false, askEnabled = false).use { harness ->
-            assertFalse(harness.coordinator.settingsFooter.contains("Hugging Face"))
+            val footer = harness.coordinator.settingsFooter
+            assertFalse(footer.contains("GitHub"))
+            assertFalse(footer.contains("Google Play"))
         }
         // With a key the two sentences follow one another.
         harness(installed = false).use { harness ->
