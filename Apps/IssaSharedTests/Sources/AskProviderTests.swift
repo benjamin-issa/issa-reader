@@ -107,6 +107,39 @@ struct AskProviderTests {
 
     // MARK: - Routing
 
+    @Test("a ChatGPT sign-in that is not on this device is asked for again, not a key")
+    func missingSignInIsNotCalledAKey() async throws {
+        let rig = try Rig()
+        defer { rig.cleanUp() }
+        let session = OpenAIOAuthSession(
+            accessToken: "access", refreshToken: "refresh", expiresAt: .distantFuture,
+            clientID: "oaiapp_test", hostID: "urn:uuid:test",
+        )
+        #expect(rig.coordinator.keys.registerOAuth(
+            .openAI, session: session,
+            model: ProviderModel(id: "model-a", displayName: "Model model-a", contextSize: 200_000),
+        ))
+        // What a restore from backup leaves: the registration, which travels,
+        // and no session, which is kept on one device only.
+        rig.keychain.delete(account: "openai.oauth")
+
+        let job = try await rig.ask(.openAI)
+        guard case let .failed(failure) = job.state else {
+            Issue.record("expected a failure, got \(job.state)")
+            return
+        }
+        let said = failure.message(deviceNoun: "iPhone", answerer: .openAI, chatGPTPlan: job.usesChatGPTPlan)
+        #expect(job.usesChatGPTPlan)
+        #expect(said.contains("ChatGPT sign-in"))
+        #expect(said.contains("Sign in again"))
+        #expect(!said.localizedCaseInsensitiveContains("key"))
+        #expect(await rig.providers[.openAI]!.received.isEmpty)
+
+        // A key that has gone is still asked for as a key.
+        #expect(AskCoordinator.missingCredential(for: .anthropic, chatGPTPlan: false, device: "iPhone")
+            == "Add your Anthropic key in Settings › Advanced to ask Anthropic.")
+    }
+
     @Test("without a key, a question for a provider is not sent anywhere")
     func noKeyNoSend() async throws {
         let rig = try Rig()

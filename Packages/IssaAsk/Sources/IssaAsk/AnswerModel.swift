@@ -352,7 +352,13 @@ public enum AskFailure: Error, Sendable, Hashable {
     ///     article and the answer is about *their* machine.
     ///   - answerer: where the question was sent, so the sentence blames the
     ///     right place.
-    public func message(deviceNoun: String, answerer: AskAnswerer = .device) -> String {
+    ///   - chatGPTPlan: whether the reader asks OpenAI through a ChatGPT
+    ///     sign-in, not a key. Such a reader has no key to check and no
+    ///     account credit: what failed them is their sign-in or their plan,
+    ///     and the four sentences about a key say so instead.
+    public func message(
+        deviceNoun: String, answerer: AskAnswerer = .device, chatGPTPlan: Bool = false,
+    ) -> String {
         let place = answerer.placeName
         switch self {
         case .declined:
@@ -393,13 +399,21 @@ public enum AskFailure: Error, Sendable, Hashable {
         case .cloudUnreachable:
             return "Couldn't reach Apple's servers. Check your connection and try again."
         case .keyRefused:
-            return "\(place) refused your key. Check it in Settings › Advanced."
+            return chatGPTPlan
+                ? "Your ChatGPT sign-in has expired or been removed. Sign in again in Settings › Advanced."
+                : "\(place) refused your key. Check it in Settings › Advanced."
         case .outOfCredit:
-            return "Your \(place) account is out of credit or has reached its spending limit."
+            return chatGPTPlan
+                ? "Your ChatGPT plan has reached its usage limit. Try again later."
+                : "Your \(place) account is out of credit or has reached its spending limit."
         case .rateLimited:
-            return "\(place) is limiting how often your key can ask. Try again in a minute."
+            return chatGPTPlan
+                ? "ChatGPT is limiting how often you can ask on your plan. Try again in a minute."
+                : "\(place) is limiting how often your key can ask. Try again in a minute."
         case .modelUnavailable:
-            return "The \(place) model you chose isn't available to your key. Choose another in Settings › Advanced."
+            return chatGPTPlan
+                ? "The \(place) model you chose isn't available on your ChatGPT plan. Choose another in Settings › Advanced."
+                : "The \(place) model you chose isn't available to your key. Choose another in Settings › Advanced."
         case .providerUnreachable:
             return "Couldn't reach \(place). Check your connection and try again."
         case let .other(message):

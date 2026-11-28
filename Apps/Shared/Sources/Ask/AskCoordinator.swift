@@ -723,11 +723,14 @@ final class AskCoordinator {
         // The reader's own key. Never fallen back from: a failure says why,
         // and the sheet offers the device where it can answer.
         if let kind = requested.provider {
+            // From what was registered, not from what can still be read: the
+            // reader whose sign-in has gone from the Keychain is exactly the
+            // one who needs to hear about a sign-in.
+            let chatGPTPlan = keys.registration(for: kind)?.authMethod == .chatGPTOAuth
+            job.usesChatGPTPlan = chatGPTPlan
             guard let provider = providerModel(for: kind) else {
                 IssaLog.info("ask not sent: no key", ["provider": kind.rawValue])
-                job.state = .failed(.other(
-                    "Add your \(kind.displayName) key in Settings › Advanced to ask \(kind.displayName)."
-                ))
+                job.state = .failed(.other(Self.missingCredential(for: kind, chatGPTPlan: chatGPTPlan)))
                 finished(job)
                 return job
             }
@@ -919,6 +922,21 @@ final class AskCoordinator {
     /// Everything the engine can throw, as something the sheet can say.
     static func failure(for error: any Error) -> AskFailure {
         error as? AskFailure ?? .other("Something went wrong answering that. Try again.")
+    }
+
+    /// What a reader is told when the provider they chose has nothing to ask
+    /// with on this device.
+    ///
+    /// The two readers need different words. One with a key registered and no
+    /// key in the Keychain adds it again. One who signed in with ChatGPT has
+    /// no key to add: the registration travels with a backup and the sign-in,
+    /// kept on one device only, does not.
+    static func missingCredential(
+        for kind: ProviderKind, chatGPTPlan: Bool, device: String = AskDevice.noun,
+    ) -> String {
+        chatGPTPlan
+            ? "Your ChatGPT sign-in isn't on this \(device). Sign in again in Settings › Advanced."
+            : "Add your \(kind.displayName) key in Settings › Advanced to ask \(kind.displayName)."
     }
 
     // MARK: - Leaving and coming back

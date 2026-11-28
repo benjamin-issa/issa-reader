@@ -218,6 +218,10 @@ enum OpenAIWire {
                 IssaLog.info("ask provider failed mid-answer", ["provider": "openai", "code": code ?? "none"])
                 switch code {
                 case "rate_limit_exceeded": throw AskFailure.rateLimited
+                // The plan's allowance can run out part-way through an answer
+                // as well as before one, and the reader is owed the same
+                // sentence, not "couldn't reach OpenAI".
+                case ProviderHTTP.chatGPTUsageLimitCode: throw AskFailure.other(ProviderHTTP.chatGPTUsageLimitMessage)
                 case let code? where ProviderHTTP.openAIOutOfCreditCodes.contains(code): throw AskFailure.outOfCredit
                 case "context_length_exceeded": throw AskFailure.tooMuchContext
                 default: throw AskFailure.providerUnreachable

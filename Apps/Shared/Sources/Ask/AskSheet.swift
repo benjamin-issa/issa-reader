@@ -552,7 +552,9 @@ struct AskSheet: View {
     private func failed(_ job: AskJob, _ failure: AskFailure) -> some View {
         VStack(alignment: .leading, spacing: Metrics.spacing16) {
             askedQuestion(job.question)
-            Text(failure.message(deviceNoun: AskDevice.noun, answerer: job.answeredBy))
+            Text(failure.message(
+                deviceNoun: AskDevice.noun, answerer: job.answeredBy, chatGPTPlan: job.usesChatGPTPlan,
+            ))
                 .font(Typography.body)
                 .foregroundStyle(Palette.ink)
                 .fixedSize(horizontal: false, vertical: true)

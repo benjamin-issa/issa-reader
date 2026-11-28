@@ -107,6 +107,10 @@ final class AskJob {
     /// The model a reader's own provider was asked with, for the pill.
     var providerModelName: String?
 
+    /// Whether the provider was asked through the reader's ChatGPT sign-in,
+    /// not a key, so a failure is worded for a sign-in and a plan.
+    var usesChatGPTPlan = false
+
     /// Whether the device answered a question the reader sent to Apple's servers.
     var fellBackToDevice: Bool { answerer == .cloud && answeredBy == .device }
 

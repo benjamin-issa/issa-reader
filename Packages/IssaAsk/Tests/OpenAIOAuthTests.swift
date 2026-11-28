@@ -167,6 +167,42 @@ struct OpenAIOAuthTests {
         #expect(captured.count == 1)
     }
 
+    @Test(
+        "a refresh the token endpoint could not serve is not a refused sign-in",
+        arguments: [(400, true), (401, true), (403, true), (408, false), (429, false), (500, false), (503, false)],
+    )
+    func refreshFailureIsNotAlwaysARefusal(status: Int, refused: Bool) async throws {
+        let httpSession = makeMockSession { _ in (status, Data("{}".utf8)) }
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let expired = OpenAIOAuthSession(
+            accessToken: "at_old", refreshToken: "rt_old", expiresAt: now.addingTimeInterval(-10),
+            clientID: "oaiapp_123", hostID: "urn:uuid:host-1",
+        )
+        let persisted = LockedBox<OpenAIOAuthSession?>(nil)
+        let provider = OpenAITokenProvider(session: expired, httpSession: httpSession) { persisted.set($0) }
+
+        await #expect(throws: refused ? AskFailure.keyRefused : AskFailure.providerUnreachable) {
+            _ = try await provider.accessToken(now: now)
+        }
+        // Either way the session the reader has is kept as it was.
+        #expect(persisted.get() == nil)
+        #expect(await provider.currentSession() == expired)
+    }
+
+    @Test("a refresh answered 200 with nothing usable in it is not a refused sign-in either")
+    func unreadableRefreshIsNotARefusal() async throws {
+        let httpSession = makeMockSession { _ in (200, Data("not json".utf8)) }
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let expired = OpenAIOAuthSession(
+            accessToken: "at_old", refreshToken: "rt_old", expiresAt: now.addingTimeInterval(-10),
+            clientID: "oaiapp_123", hostID: "urn:uuid:host-1",
+        )
+        let provider = OpenAITokenProvider(session: expired, httpSession: httpSession) { _ in }
+        await #expect(throws: AskFailure.providerUnreachable) {
+            _ = try await provider.accessToken(now: now)
+        }
+    }
+
     // MARK: - Catalog & error mapping
 
     @Test("ProviderCatalog parses Sign in with ChatGPT /v1/models format and filters visibility")
@@ -303,6 +339,30 @@ struct OpenAIOAuthTests {
         let text = failure.message(deviceNoun: "iPhone", answerer: .openAI)
         #expect(text.contains("ChatGPT plan"))
         #expect(text.contains("chatgpt.com"))
+    }
+
+    @Test("a reader on a ChatGPT sign-in is told about their sign-in and plan, never about a key")
+    func chatGPTPlanFailureWording() {
+        let keyed: [AskFailure] = [.keyRefused, .outOfCredit, .rateLimited, .modelUnavailable]
+        for failure in keyed {
+            let plan = failure.message(deviceNoun: "iPhone", answerer: .openAI, chatGPTPlan: true)
+            #expect(!plan.localizedCaseInsensitiveContains("key"), "\(failure): \(plan)")
+            #expect(!plan.contains("credit"), "\(failure): \(plan)")
+            #expect(plan.contains("ChatGPT"), "\(failure): \(plan)")
+            // With a key, the words are the ones they always were.
+            let key = failure.message(deviceNoun: "iPhone", answerer: .openAI)
+            #expect(key != plan)
+            #expect(!key.contains("ChatGPT"))
+        }
+        // An expired or revoked sign-in sends the reader to sign in again.
+        let refused = AskFailure.keyRefused.message(deviceNoun: "iPhone", answerer: .openAI, chatGPTPlan: true)
+        #expect(refused.contains("Sign in again"))
+        #expect(refused.contains("Settings › Advanced"))
+        // Failures that are not about a key read the same either way.
+        for failure in [AskFailure.providerUnreachable, .timedOut, .declined, .busy] {
+            #expect(failure.message(deviceNoun: "iPhone", answerer: .openAI, chatGPTPlan: true)
+                == failure.message(deviceNoun: "iPhone", answerer: .openAI))
+        }
     }
 
     private func queryMap(_ url: URL) -> [String: String] {
