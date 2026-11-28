@@ -11,6 +11,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
@@ -98,6 +100,9 @@ internal class EmbeddingModelDelivery(
     /** How many times in a row the network has failed under the store's delivery, in this process. */
     private val packNetworkFailures = AtomicInteger(0)
 
+    /** One delivery at a time, and no sweep of a leftover pack under one. */
+    private val turn = Mutex()
+
     /**
      * Installs the file, from the pack or by download; returns once it is in
      * place, at once if it already is.
@@ -108,17 +113,30 @@ internal class EmbeddingModelDelivery(
      * @throws EmbeddingModelError as [EmbeddingModelDownloader.download] does.
      */
     suspend fun deliver(onProgress: (Double) -> Unit = {}, beforeInstall: suspend () -> Unit = {}) {
-        if (pack != null && !files.isInstalledOnDisk() && fromPack(pack, onProgress, beforeInstall)) return
-        files.download(onProgress, beforeInstall)
-        discardLeftoverPack()
+        turn.withLock {
+            if (pack != null && !files.isInstalledOnDisk() && fromPack(pack, onProgress, beforeInstall)) return
+            files.download(onProgress, beforeInstall)
+            discardNoted()
+        }
     }
 
     /**
      * Removes a pack that an earlier attempt, or an earlier process, left on
      * the device. Does nothing unless one may be there, so it costs a launch
-     * one `stat`.
+     * one `stat`; and nothing while a delivery is running, whose pack is not
+     * left over: work an earlier process queued can be fetching it by the
+     * time the launch gets here.
      */
     suspend fun discardLeftoverPack() {
+        if (!turn.tryLock()) return
+        try {
+            discardNoted()
+        } finally {
+            turn.unlock()
+        }
+    }
+
+    private suspend fun discardNoted() {
         val pack = pack ?: return
         if (withContext(Dispatchers.IO) { packNote.exists() }) discard(pack)
     }

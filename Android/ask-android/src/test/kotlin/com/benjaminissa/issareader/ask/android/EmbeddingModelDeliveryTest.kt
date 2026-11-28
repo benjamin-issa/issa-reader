@@ -376,6 +376,28 @@ class EmbeddingModelDeliveryTest {
     }
 
     @Test
+    fun `the launch's sweep leaves a delivery that is running alone`() = runBlocking<Unit> {
+        // Work an earlier process queued, fetching again by the time the launch looks.
+        val release = CompletableDeferred<Unit>()
+        pack.holding(bytes)
+        pack.answer = {
+            release.await()
+            file
+        }
+        val job = launch(Dispatchers.Default) { delivery.deliver() }
+        pack.fetching.await()
+        assertTrue("the note of a pack is there while it is fetched", packNote.exists())
+
+        delivery.discardLeftoverPack()
+        assertEquals("not left over: it is being fetched", 0, pack.discards.get())
+
+        release.complete(Unit)
+        job.join()
+        assertInstalled()
+        assertEquals(0, requests.size)
+    }
+
+    @Test
     fun `a pack that would not be discarded is noted, and tried again`() = runBlocking<Unit> {
         val stubborn = object : ModelPackSource {
             var refuses = true

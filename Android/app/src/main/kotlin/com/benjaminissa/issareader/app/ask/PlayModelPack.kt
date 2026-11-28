@@ -12,7 +12,9 @@ import com.google.android.play.core.assetpacks.AssetPackState
 import com.google.android.play.core.assetpacks.AssetPackStateUpdateListener
 import com.google.android.play.core.assetpacks.model.AssetPackErrorCode
 import com.google.android.play.core.assetpacks.model.AssetPackStatus
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
@@ -107,9 +109,13 @@ class PlayModelPack(
     }
 
     override suspend fun discard() {
-        val play = client() ?: return
-        // A download Play is still making first, or it would go on behind the reader.
-        runCatching { play.cancel(listOf(packName)) }
+        // Off the caller's thread, which for a removal is the main one.
+        val play = withContext(Dispatchers.IO) {
+            client()?.also { play ->
+                // A download Play is still making first, or it would go on behind the reader.
+                runCatching { play.cancel(listOf(packName)) }
+            }
+        } ?: return
         // Bounded: a Play that never answers must not hold the model's removal up.
         withTimeoutOrNull(REMOVAL_TIMEOUT) {
             suspendCancellableCoroutine { continuation ->

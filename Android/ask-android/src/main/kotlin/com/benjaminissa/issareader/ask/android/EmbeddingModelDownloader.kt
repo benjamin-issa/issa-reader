@@ -43,7 +43,7 @@ internal data class EmbeddingModelFile(val name: String, val sizeBytes: Long, va
 
 /**
  * Fetches the search model's file, checks it and puts it in place:
- * `CoreMLEmbeddingModel.downloadModel`, for one file where that has eight.
+ * `CoreMLEmbeddingModel.downloadModel`, for one file where that has nine.
  *
  * The rules:
  *
