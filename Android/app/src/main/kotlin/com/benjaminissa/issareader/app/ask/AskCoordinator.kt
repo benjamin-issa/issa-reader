@@ -241,7 +241,7 @@ class AskCoordinator(
      */
     private fun gettingReady(): AskEngine? {
         if (deviceMayWarm) preparer()?.let { return it }
-        return if (keys.hasAny) indexer else null
+        return if (hasProviderOn) indexer else null
     }
 
     /** Whether Gemini Nano may be made and warmed: on this phone, not set aside, and not known to be unable. */
@@ -473,9 +473,14 @@ class AskCoordinator(
         get() {
             if (!supportedState && !keys.hasAny) return AskCopy.unsupported()
             if (!settings.askEnabled) return if (keys.hasAny) AskCopy.TURNED_OFF else turnedOff?.footer() ?: AskCopy.TURNED_OFF
-            // With a key the field is always there: the picker's caption says
-            // why the phone cannot answer, when it cannot ([deviceNotice]).
-            if (keys.hasAny) return null
+            // With a provider on the field is always there: the band says why
+            // the phone cannot answer, when it cannot ([deviceNotice]).
+            if (hasProviderOn) return null
+            // Accounts connected and every one switched off: what the phone can
+            // do is all there is, and where it can do nothing that is said
+            // rather than a field that fails on send.
+            if (!supportedState || deviceSetAside) return AskCopy.unsupported()
+            if (keys.hasAny) deviceProblem?.let { return it.footer() }
             return when (availability) {
                 null, AskAvailability.AVAILABLE -> null
                 AskAvailability.MODEL_DOWNLOADING, AskAvailability.MODEL_DOWNLOADABLE -> AskCopy.sheetStillDownloading()
@@ -892,7 +897,7 @@ class AskCoordinator(
             supported = searchModel?.isSupported == true,
             askEnabled = settings.askEnabled,
             deviceReady = isReady,
-            hasProvider = keys.hasAny,
+            hasProvider = hasProviderOn,
             state = searchModelState,
         )
 
@@ -1033,7 +1038,7 @@ class AskCoordinator(
      * that is not there.
      */
     val indexesInBackground: Boolean
-        get() = indexesInBackground(askEnabled = settings.askEnabled, deviceReady = isReady, hasProvider = keys.hasAny)
+        get() = indexesInBackground(askEnabled = settings.askEnabled, deviceReady = isReady, hasProvider = hasProviderOn)
 
     /**
      * The reader has this book open and laid out, at this chapter. Called as
@@ -1344,7 +1349,7 @@ class AskCoordinator(
      * Where a new question starts: the reader's choice while it is on,
      * otherwise the first place offered. Null when there is nowhere to ask.
      */
-    val defaultAnswerer: AskAnswerer? get() = AskDefaults.defaultAnswerer(settings.askDefaultAnswerer, offeredAnswerers)
+    val defaultAnswerer: AskAnswerer? get() = AskDefaults.defaultAnswerer(settings.askDefaultAnswerer, offeredAnswerers, keys.registered)
 
     /** The reader's providers that are connected and switched off: the Default picker's "Off". */
     val switchedOffProviders: List<ProviderKind> get() = AskDefaults.switchedOff(keys.registered, settings.askProvidersOff)
@@ -1425,18 +1430,40 @@ class AskCoordinator(
      * when it could not be stored, and nothing is registered then. A ChatGPT
      * sign-in the key replaces is revoked, by [keys].
      *
-     * Saved, the provider is switched on, and made the default when the
-     * reader asked for that ([makeDefault]).
+     * Saved, a provider newly connected is switched on, and made the
+     * default when the reader asked for that ([makeDefault]). One whose key
+     * or sign-in this replaces ([isReplacement]) keeps its switch as the
+     * reader left it, and is made the default, or stops being it, as
+     * [makeDefault] says; null leaves the default alone.
      */
-    fun registerKey(kind: ProviderKind, key: String, model: ProviderModel, makeDefault: Boolean = false): Boolean {
+    fun registerKey(kind: ProviderKind, key: String, model: ProviderModel, makeDefault: Boolean? = null): Boolean {
+        val replacing = isReplacement(kind)
         val replaced = signIn(kind)
         val saved = keys.register(kind, key, model)
         if (saved) {
             dropSignIn(kind, replaced)
-            AskDefaults.providerConnected(kind, makeDefault, settings)
+            connected(kind, replacing, makeDefault)
         }
         keysChanged()
         return saved
+    }
+
+    /**
+     * Whether connecting [kind] now would replace a key or sign-in the
+     * reader already has for it — registered, or saved here and no longer
+     * readable — rather than connect it anew.
+     */
+    fun isReplacement(kind: ProviderKind): Boolean = keys.registration(kind) != null || kind in keys.unreadable
+
+    /** Whether the reader's stored default names [kind], on or not. */
+    fun isStoredDefault(kind: ProviderKind): Boolean = settings.askDefaultAnswerer == kind.rawValue
+
+    private fun connected(kind: ProviderKind, replacing: Boolean, makeDefault: Boolean?) {
+        if (replacing) {
+            AskDefaults.providerReplaced(kind, makeDefault, settings)
+        } else {
+            AskDefaults.providerConnected(kind, makeDefault == true, settings)
+        }
     }
 
     /** Another model for a key or a sign-in already registered. */
@@ -1569,7 +1596,7 @@ class AskCoordinator(
      * when it could not be stored — nothing is registered then, and the
      * session, which nothing holds, is let go of ([discard]).
      */
-    fun finishChatGptSignIn(model: ProviderModel, makeDefault: Boolean = false): Boolean {
+    fun finishChatGptSignIn(model: ProviderModel, makeDefault: Boolean? = null): Boolean {
         val ready = pendingSignIn as? PendingSignIn.Ready ?: return false
         pendingSignIn = null
         val saved = registerSignIn(ProviderKind.OPENAI, ready.session, model, makeDefault)
@@ -1583,12 +1610,13 @@ class AskCoordinator(
      * before then stays as it was. An earlier sign-in it replaces is dropped
      * and not revoked: see [AIKeys.registerSignIn].
      */
-    fun registerSignIn(kind: ProviderKind, session: OpenAiOAuthSession, model: ProviderModel, makeDefault: Boolean = false): Boolean {
+    fun registerSignIn(kind: ProviderKind, session: OpenAiOAuthSession, model: ProviderModel, makeDefault: Boolean? = null): Boolean {
+        val replacing = isReplacement(kind)
         val replaced = signIn(kind)
         val saved = keys.registerSignIn(kind, session, model)
         if (saved) {
             dropSignIn(kind, replaced)
-            AskDefaults.providerConnected(kind, makeDefault, settings)
+            connected(kind, replacing, makeDefault)
         }
         keysChanged()
         return saved
@@ -1647,6 +1675,10 @@ class AskCoordinator(
         // A key is half of whether a book is indexed: the first one starts
         // it on a phone without Gemini Nano, and the last one going stops it.
         syncIndexing()
+        // An account connected while the switch is off for want of Gemini
+        // Nano: the reason it went off no longer stands — the account can
+        // answer — so the switch is offered to be turned on, not explained.
+        if (keys.hasAny && !settings.askEnabled) turnedOff = null
         if (keys.hasAny || !settings.askEnabled) return
         val reason = deviceProblem ?: if (!deviceSupported) AskSettingsState.Unsupported else null
         if (deviceSetAside) setDeviceAside(false)

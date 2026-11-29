@@ -113,7 +113,12 @@ internal fun ProviderKeyEntry(kind: ProviderKind, coordinator: AskCoordinator, o
     // outlined in the alert colour for that one.
     var refused by remember(kind) { mutableStateOf(false) }
     var chosen by remember(kind) { mutableStateOf<ProviderModel?>(null) }
-    var makeDefault by remember(kind) { mutableStateOf(true) }
+    // A new account starts as the default; a key that replaces one — a new
+    // key, one entered again, a key in place of a sign-in — starts where the
+    // reader left the default, and keeps its switch as it was.
+    var makeDefault by remember(kind) {
+        mutableStateOf(if (coordinator.isReplacement(kind)) coordinator.isStoredDefault(kind) else true)
+    }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
