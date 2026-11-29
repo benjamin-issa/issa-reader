@@ -207,7 +207,7 @@ class AskProviderTest {
                 assertEquals(listOf(ProviderKind.ANTHROPIC), keys.registered)
                 assertNull(tokens.read("openai"))
                 assertEquals("sk-ant-test-1", tokens.read("anthropic"))
-                assertNull("a default naming a removed key goes with it", settings.askDefaultProvider)
+                assertNull("a default naming a removed key goes with it", settings.askDefaultAnswerer)
                 val job = ask(AskAnswerer.OPENAI)
                 assertTrue(job.state is AskJob.State.Failed)
                 assertTrue(providers.getValue(ProviderKind.OPENAI).received.isEmpty())
@@ -223,16 +223,22 @@ class AskProviderTest {
         val settings = PlaybackSettings(InMemoryKeyValueStore(), SignOutCentre())
         try {
             val both = listOf(ProviderKind.ANTHROPIC, ProviderKind.OPENAI)
-            assertEquals(AskAnswerer.DEVICE, AskDefaults.answerer(settings, both, deviceSupported = true))
-            settings.askDefaultProvider = ProviderKind.OPENAI.rawValue
-            assertEquals(AskAnswerer.OPENAI, AskDefaults.answerer(settings, both, deviceSupported = true))
-            // A default naming a provider whose key has gone is ignored.
-            assertEquals(AskAnswerer.DEVICE, AskDefaults.answerer(settings, listOf(ProviderKind.ANTHROPIC), deviceSupported = true))
-            assertEquals(listOf(AskAnswerer.DEVICE, AskAnswerer.ANTHROPIC, AskAnswerer.OPENAI), AskDefaults.choices(both, deviceSupported = true))
-            // A phone that can never run Gemini Nano starts on the first key added.
-            settings.askDefaultProvider = null
-            assertEquals(AskAnswerer.OPENAI, AskDefaults.answerer(settings, listOf(ProviderKind.OPENAI, ProviderKind.ANTHROPIC), deviceSupported = false))
-            assertEquals(listOf(AskAnswerer.ANTHROPIC), AskDefaults.choices(listOf(ProviderKind.ANTHROPIC), deviceSupported = false))
+            fun start(registered: List<ProviderKind> = both, deviceSupported: Boolean = true): AskAnswerer? =
+                AskDefaults.defaultAnswerer(settings.askDefaultAnswerer, AskDefaults.offered(settings, registered, deviceSupported))
+            assertEquals("a question goes to a provider only because the reader chose it", AskAnswerer.DEVICE, start())
+            AskDefaults.setDefault(AskAnswerer.OPENAI, settings)
+            assertEquals(AskAnswerer.OPENAI, start())
+            // A default naming a provider whose key has gone is passed over.
+            assertEquals(AskAnswerer.DEVICE, start(listOf(ProviderKind.ANTHROPIC)))
+            assertEquals(
+                "OpenAI before Anthropic, whatever order they came in",
+                listOf(AskAnswerer.DEVICE, AskAnswerer.OPENAI, AskAnswerer.ANTHROPIC),
+                AskDefaults.offered(settings, both, deviceSupported = true),
+            )
+            // A phone that can never run Gemini Nano starts on the first provider offered.
+            settings.askDefaultAnswerer = null
+            assertEquals(AskAnswerer.OPENAI, start(deviceSupported = false))
+            assertEquals(listOf(AskAnswerer.ANTHROPIC), AskDefaults.offered(settings, listOf(ProviderKind.ANTHROPIC), deviceSupported = false))
         } finally {
             settings.close()
         }
@@ -245,12 +251,13 @@ class AskProviderTest {
             assertEquals(AskAnswerer.DEVICE, coordinator.defaultAnswerer)
             ask(AskAnswerer.ANTHROPIC)
             assertEquals("the device is still where a new question starts", AskAnswerer.DEVICE, coordinator.defaultAnswerer)
-            assertNull(settings.askDefaultProvider)
+            assertNull(settings.askDefaultAnswerer)
             // The Settings default is honoured.
             coordinator.setDefaultAnswerer(AskAnswerer.ANTHROPIC)
             assertEquals(AskAnswerer.ANTHROPIC, coordinator.defaultAnswerer)
             coordinator.setDefaultAnswerer(AskAnswerer.DEVICE)
-            assertNull(settings.askDefaultProvider)
+            assertEquals("device", settings.askDefaultAnswerer)
+            assertEquals(AskAnswerer.DEVICE, coordinator.defaultAnswerer)
         }
     }
 
@@ -265,7 +272,7 @@ class AskProviderTest {
                 assertTrue(settings.askEnabled)
                 assertTrue(coordinator.deviceSupported)
                 assertEquals(AskAnswerer.DEVICE, coordinator.defaultAnswerer)
-                assertEquals(listOf(AskAnswerer.DEVICE, AskAnswerer.ANTHROPIC), coordinator.answerChoices)
+                assertEquals(listOf(AskAnswerer.DEVICE, AskAnswerer.ANTHROPIC), coordinator.offeredAnswerers)
                 assertEquals(AskCopy.stillDownloading(), coordinator.deviceNotice)
                 assertTrue("the sheet takes a question for the key", coordinator.canAsk)
                 assertNull(coordinator.sheetNotice)
@@ -287,17 +294,39 @@ class AskProviderTest {
                 assertEquals(
                     "neither is Gemini Nano offered",
                     listOf(AskAnswerer.OPENAI, AskAnswerer.ANTHROPIC),
-                    coordinator.answerChoices,
+                    coordinator.offeredAnswerers,
                 )
                 assertTrue("the sparkle shows", coordinator.isOffered)
                 assertTrue(coordinator.canAsk)
                 assertTrue("the switch can be used", coordinator.isSupported)
                 assertTrue(coordinator.settingsState.isOn)
                 assertEquals(AskCopy.keysOnly(listOf(ProviderKind.OPENAI, ProviderKind.ANTHROPIC)), coordinator.settingsFooter)
-                assertTrue(text(ask(coordinator.defaultAnswerer))?.contains("(openai)") == true)
+                assertTrue(text(ask(coordinator.defaultAnswerer!!))?.contains("(openai)") == true)
                 // A Settings default naming a registered provider wins.
                 coordinator.setDefaultAnswerer(AskAnswerer.ANTHROPIC)
                 assertEquals(AskAnswerer.ANTHROPIC, coordinator.defaultAnswerer)
+                assertEquals("ML Kit is never asked anything", 0, platform.calls)
+            }
+        }
+    }
+
+    @Test
+    fun `a provider switched off brings nothing, and connecting it again turns it on`() {
+        val (defaults, tokens) = registeredBeforeLaunch(ProviderKind.ANTHROPIC)
+        val platform = CountingPlatform().apply { hasSystemService = false }
+        harness(platform = platform, defaults = defaults, keyStore = tokens).use { harness ->
+            harness.run {
+                assertTrue(coordinator.canAsk)
+                coordinator.setProvider(ProviderKind.ANTHROPIC, on = false)
+                assertFalse("a provider switched off brings nothing", coordinator.canAsk)
+                assertFalse(coordinator.isOffered)
+                assertNull(coordinator.defaultAnswerer)
+                assertEquals(listOf(ProviderKind.ANTHROPIC), coordinator.switchedOffProviders)
+                assertTrue("still connected, so the switch stays usable", coordinator.isSupported)
+                assertTrue(coordinator.registerKey(ProviderKind.ANTHROPIC, "sk-ant-test-2", claude, makeDefault = true))
+                assertTrue(coordinator.canAsk)
+                assertEquals(AskAnswerer.ANTHROPIC, coordinator.defaultAnswerer)
+                assertEquals("anthropic", settings.askDefaultAnswerer)
                 assertEquals("ML Kit is never asked anything", 0, platform.calls)
             }
         }

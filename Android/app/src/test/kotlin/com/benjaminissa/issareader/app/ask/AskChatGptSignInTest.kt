@@ -392,7 +392,7 @@ class AskChatGptSignInTest {
             assertNull(keyStore.read("openai.oauth"))
             assertNull(keys.signInSession(ProviderKind.OPENAI))
             assertNull(coordinator.signedInAccount(ProviderKind.OPENAI))
-            assertNull("the default that named it went with it", harness.settings.askDefaultProvider)
+            assertNull("the default that named it went with it", harness.settings.askDefaultAnswerer)
             assertEquals("oaiapp_issued", keys.openAiClientId())
             settled { revoked.isNotEmpty() }
             // The store revoked what it displaced; the token provider, retired, had nothing newer.
@@ -1301,12 +1301,12 @@ class AskChatGptSignInTest {
                 assertFalse(coordinator.deviceSupported)
                 assertTrue(coordinator.canAsk)
                 assertEquals(AskAnswerer.OPENAI, coordinator.defaultAnswerer)
-                assertEquals(listOf(AskAnswerer.OPENAI), coordinator.answerChoices)
+                assertEquals(listOf(AskAnswerer.OPENAI), coordinator.offeredAnswerers)
                 assertEquals(
                     AskCopy.keysOnly(listOf(ProviderKind.OPENAI), chatGptPlans = setOf(ProviderKind.OPENAI)),
                     coordinator.settingsFooter,
                 )
-                val job = ask(coordinator.defaultAnswerer)
+                val job = ask(coordinator.defaultAnswerer!!)
                 assertTrue("${job.state}", text(job)?.contains("(plan)") == true)
 
                 // Signed out, the phone is one that cannot ask again.

@@ -68,7 +68,7 @@ fun AskSettingsSection(coordinator: AskCoordinator, modifier: Modifier = Modifie
     val state = coordinator.settingsState
     // With a key of their own, the reader's default is one of every place a
     // question can go — still this phone unless they choose otherwise.
-    val choices = coordinator.answerChoices
+    val choices = coordinator.offeredAnswerers
     val offersDefault = coordinator.keys.hasAny && state.isOn && choices.size > 1
     AskSettingsSection(
         state,

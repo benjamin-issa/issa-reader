@@ -167,7 +167,7 @@ class AskSettingsSectionTest {
         compose.onNodeWithTag("settings.ask.defaultAnswerer").performClick()
         compose.onNodeWithText("Anthropic").performClick()
         compose.waitForIdle()
-        assertEquals(ProviderKind.ANTHROPIC.rawValue, settings.askDefaultProvider)
+        assertEquals(ProviderKind.ANTHROPIC.rawValue, settings.askDefaultAnswerer)
     }
 
     @Test

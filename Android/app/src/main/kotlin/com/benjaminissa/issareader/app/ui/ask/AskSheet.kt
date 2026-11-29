@@ -201,7 +201,7 @@ private fun AskSheetBody(
     // question, so choosing a provider once never quietly sends the next one
     // there too. Only ever more than the phone once a key is registered.
     val choice = remember(uuid) { AskChoice() }
-    val resetChoice = { choice.startOver(coordinator.defaultAnswerer) }
+    val resetChoice = { choice.startOver(coordinator.defaultAnswerer ?: AskAnswerer.DEVICE) }
 
     // Keyed on whether the book has finished opening. The sparkle can open
     // this sheet while the book is still laying out, when there is no file to
@@ -220,7 +220,7 @@ private fun AskSheetBody(
         // The default as it now stands — unless the reader has already picked:
         // a check, or the book finishing opening, landing after their pick
         // must not move the question somewhere they did not choose.
-        if (coordinator.job(uuid) == null) choice.offerDefault(coordinator.defaultAnswerer)
+        if (coordinator.job(uuid) == null) choice.offerDefault(coordinator.defaultAnswerer ?: AskAnswerer.DEVICE)
         // The index is built and the chips found wherever something can
         // answer. Nothing in this is a request to a provider: only Gemini Nano
         // is ever warmed (`AskCoordinator.prepare`).
@@ -231,7 +231,7 @@ private fun AskSheetBody(
 
     // The places this question could go: empty for nearly everyone, and then
     // the sheet is exactly what it was — no picker until a key is registered.
-    val choices = coordinator.answerChoices
+    val choices = coordinator.offeredAnswerers
     val answererChoice = if (!coordinator.keys.hasAny) {
         null
     } else {
