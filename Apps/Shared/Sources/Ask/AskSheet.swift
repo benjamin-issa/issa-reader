@@ -36,6 +36,7 @@ struct AskSheet: View {
     @Environment(AskCoordinator.self) private var coordinator
     @Environment(PlaybackSettings.self) private var settings
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     @State private var question = ""
     @State private var chips: [String] = AskSuggestions.chips(topNames: [])
@@ -419,33 +420,43 @@ struct AskSheet: View {
     }
 
     private var setupNudge: some View {
-        HStack(spacing: Metrics.spacing12) {
-            AskIconCircle(symbol: "sparkle", tone: Palette.Band.provider)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(AskAICopy.nudgeTitle)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Palette.ink)
-                Text(AskAICopy.nudgeBody)
-                    .font(.footnote)
-                    .foregroundStyle(Palette.inkSecondary)
+        // Side by side, as the design draws it; stacked at the accessibility
+        // text sizes, where a sentence, a button and a close button in one
+        // row leave the sentence a word per line.
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: Metrics.spacing12))
+            : AnyLayout(HStackLayout(spacing: Metrics.spacing12))
+        return layout {
+            HStack(spacing: Metrics.spacing12) {
+                AskIconCircle(symbol: "sparkle", tone: Palette.Band.provider)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(AskAICopy.nudgeTitle)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Palette.ink)
+                    Text(AskAICopy.nudgeBody)
+                        .font(.footnote)
+                        .foregroundStyle(Palette.inkSecondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityElement(children: .combine)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .fixedSize(horizontal: false, vertical: true)
-            .accessibilityElement(children: .combine)
-            Button(AskAICopy.nudgeSetUp) { openAskSettings() }
-                .buttonStyle(AskPrimaryButtonStyle(fullWidth: false))
-                .accessibilityIdentifier("ask.nudge.setUp")
-            Button {
-                settings.askSetupNudgeDismissed = true
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(Palette.inkSecondary)
-                    .frame(minWidth: 32, minHeight: 32)
+            HStack(spacing: Metrics.spacing12) {
+                Button(AskAICopy.nudgeSetUp) { openAskSettings() }
+                    .buttonStyle(AskPrimaryButtonStyle(fullWidth: false))
+                    .accessibilityIdentifier("ask.nudge.setUp")
+                Button {
+                    settings.askSetupNudgeDismissed = true
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(Palette.inkSecondary)
+                        .frame(minWidth: 32, minHeight: 32)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(AskAICopy.nudgeClose)
+                .accessibilityIdentifier("ask.nudge.close")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(AskAICopy.nudgeClose)
-            .accessibilityIdentifier("ask.nudge.close")
         }
         .padding(Metrics.spacing16)
         .background(Palette.Band.provider.fill.color, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
