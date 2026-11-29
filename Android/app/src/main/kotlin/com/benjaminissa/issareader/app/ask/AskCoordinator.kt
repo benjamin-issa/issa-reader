@@ -1403,9 +1403,13 @@ class AskCoordinator(
 
     /**
      * The registered key as Manage shows it, "sk-ant-…7Qx": read from the
-     * sealed store once as the page opens, and never kept or shown whole.
+     * sealed store once as the page opens — unsealed off the main thread —
+     * and never kept or shown whole.
      */
-    fun maskedKey(kind: ProviderKind): String? = keys.key(kind)?.let(AskAICopy::maskedKey)
+    suspend fun maskedKey(kind: ProviderKind): String? {
+        if (keys.registration(kind)?.isChatGptSignIn != false) return null
+        return withContext(Dispatchers.IO) { keys.sealedKey(kind) }?.let(AskAICopy::maskedKey)
+    }
 
     /** The models a key can use, newest first — which also checks the key. */
     suspend fun models(kind: ProviderKind, key: String): List<ProviderModel> = catalog(kind, key)

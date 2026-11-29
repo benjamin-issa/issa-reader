@@ -14,6 +14,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -61,10 +62,13 @@ class SearchModelActions(
  * again. Remembered by the screen that draws [dialogs].
  */
 internal class SearchModelFlow(
-    private val actions: SearchModelActions,
+    private val currentActions: () -> SearchModelActions,
     removal: MutableState<Boolean> = mutableStateOf(false),
     mobileData: MutableState<Boolean> = mutableStateOf(false),
 ) {
+    /** The screen's actions as it last drew them: a screen builds them anew each time. */
+    private val actions: SearchModelActions get() = currentActions()
+
     var confirmingRemoval by removal
     var confirmingMobileData by mobileData
 
@@ -144,7 +148,9 @@ internal class SearchModelFlow(
 internal fun rememberSearchModelFlow(actions: SearchModelActions): SearchModelFlow {
     val removal = rememberSaveable { mutableStateOf(false) }
     val mobileData = rememberSaveable { mutableStateOf(false) }
-    return remember(actions, removal, mobileData) { SearchModelFlow(actions, removal, mobileData) }
+    // One flow for the screen's life, reaching whichever actions it drew last.
+    val current by rememberUpdatedState(actions)
+    return remember(removal, mobileData) { SearchModelFlow({ current }, removal, mobileData) }
 }
 
 /**

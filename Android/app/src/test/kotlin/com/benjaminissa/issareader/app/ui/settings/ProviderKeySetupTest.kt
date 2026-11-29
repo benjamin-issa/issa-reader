@@ -666,6 +666,8 @@ class ProviderKeySetupTest {
         showManage(ProviderKind.ANTHROPIC)
 
         says(AskAICopy.MANAGE_SUB_KEY)
+        // Unsealed off the main thread, so shown a moment after the page.
+        compose.waitUntil(5_000) { compose.onAllNodes(hasText("sk-ant-…t-1"), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
         rowSays("aiKey.key", "sk-ant-…t-1")
         doesNotSay("sk-ant-test-1")
         says(AskAICopy.keyFactCost(ProviderKind.ANTHROPIC))

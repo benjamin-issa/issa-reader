@@ -41,6 +41,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.benjaminissa.issareader.app.ask.AIKeys
 import com.benjaminissa.issareader.app.ask.AskAICopy
+import com.benjaminissa.issareader.app.ask.AskCopy
 import com.benjaminissa.issareader.app.ask.AskCoordinator
 import com.benjaminissa.issareader.app.ask.AskDefaults
 import com.benjaminissa.issareader.app.ask.AskDevice
@@ -64,7 +65,6 @@ import com.benjaminissa.issareader.ui.NavigationRow
 import com.benjaminissa.issareader.ui.Palette
 import com.benjaminissa.issareader.ui.PaperRowFrame
 import com.benjaminissa.issareader.ui.SectionHeaderText
-import com.benjaminissa.issareader.ui.SettingsFooter
 import com.benjaminissa.issareader.ui.Symbols
 import com.benjaminissa.issareader.ui.SystemText
 import com.benjaminissa.issareader.ui.ToggleRow
@@ -332,7 +332,7 @@ private fun LazyListScope.askAIContent(state: AskAIPageState, actions: AskAIPage
     ) {
         row {
             ToggleRow(
-                title = AskAICopy.MASTER_TITLE,
+                title = AskCopy.SWITCH_TITLE,
                 checked = state.switchOn,
                 onCheckedChange = actions.toggle,
                 enabled = state.switchEnabled,
@@ -609,7 +609,3 @@ private fun SummaryChip(text: String, icon: Int, ground: androidx.compose.ui.gra
         Text(text, style = SystemText.footnote.copy(fontWeight = FontWeight.SemiBold), color = ink, maxLines = 1)
     }
 }
-
-/** Kept for the footer under a card section, where a section has one. */
-@Composable
-internal fun CardSectionFooter(text: String) = SettingsFooter(text, Modifier.padding(horizontal = 16.dp, vertical = Metrics.spacing8))

@@ -369,6 +369,7 @@ class AskAIScreenshotTest {
         coordinator.registerKey(ProviderKind.ANTHROPIC, "sk-ant-api03-test-7Qx", opus)
         coordinator.setProvider(ProviderKind.ANTHROPIC, on = false)
         show { ProviderManagePage(ProviderKind.ANTHROPIC, coordinator, onBack = {}, onChangeModel = {}, onKey = {}) }
+        compose.waitUntil(5_000) { compose.onAllNodes(androidx.compose.ui.test.hasText("sk-ant-…7Qx"), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
         capture("askai-22-manage-key-402")
     }
 

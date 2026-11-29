@@ -166,6 +166,14 @@ class AIKeys(
     }
 
     /**
+     * The sealed key for [kind] as stored, unsealed on the thread that calls
+     * it, as the app's other token reads are, so it can be kept off the main
+     * thread. For Manage's masked key alone, after the caller has checked on
+     * the main thread that [kind] is registered with a key.
+     */
+    fun sealedKey(kind: ProviderKind): String? = keyStore.read(kind.rawValue)
+
+    /**
      * The reader's ChatGPT sign-in as it was last saved. Null for a provider
      * registered with a key, or with nothing.
      *
@@ -551,16 +559,6 @@ object AskDefaults {
     }
 
     /**
-     * A provider's key or sign-in has gone: it is no longer anyone's default,
-     * and nothing is remembered about its switch.
-     */
-    fun providerRemoved(kind: ProviderKind, settings: PlaybackSettings) {
-        if (settings.askDefaultAnswerer == kind.rawValue) settings.askDefaultAnswerer = null
-        val off = settings.askProvidersOff.filter { it != kind.rawValue }
-        if (off != settings.askProvidersOff) settings.askProvidersOff = off
-    }
-
-    /**
      * A provider's key or sign-in has been replaced — a new key, a key
      * entered again, a key in place of a sign-in. Its switch is the reader's
      * and is left as it was; it is made the default, or stops being it, as
@@ -572,6 +570,16 @@ object AskDefaults {
             true -> setDefault(AskAnswerer.of(kind), settings)
             false -> if (settings.askDefaultAnswerer == kind.rawValue) settings.askDefaultAnswerer = null
         }
+    }
+
+    /**
+     * A provider's key or sign-in has gone: it is no longer anyone's default,
+     * and nothing is remembered about its switch.
+     */
+    fun providerRemoved(kind: ProviderKind, settings: PlaybackSettings) {
+        if (settings.askDefaultAnswerer == kind.rawValue) settings.askDefaultAnswerer = null
+        val off = settings.askProvidersOff.filter { it != kind.rawValue }
+        if (off != settings.askProvidersOff) settings.askProvidersOff = off
     }
 
     /**

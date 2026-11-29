@@ -84,7 +84,8 @@ object AskAICopy {
     // 02–05 Ask AI page
 
     const val PAGE_TITLE = "Ask AI"
-    const val MASTER_TITLE = "Ask AI about your books"
+    /** The switch's title: the one string the sheet's sentences quote ([AskCopy.SWITCH_TITLE]). */
+    const val MASTER_TITLE = AskCopy.SWITCH_TITLE
     const val MASTER_OFF_NOTE = "Turn on to see the Ask button while you read. Nothing is set up or sent until you do."
     const val DEFAULT_HEADER = "Start questions with"
     const val DEFAULT_ROW = "Default"
