@@ -25,7 +25,7 @@ public enum ProviderKind: String, Sendable, Hashable, Codable, CaseIterable {
     public var keyInstructions: String {
         switch self {
         case .anthropic:
-            "Create a key in the Anthropic Console, under API keys. Questions you ask are billed to that account."
+            "Create a key in the Claude Console, under API keys. Questions you ask are billed to that account."
         case .openAI:
             "Create a key on the OpenAI platform, under API keys. Questions you ask are billed to that account."
         }

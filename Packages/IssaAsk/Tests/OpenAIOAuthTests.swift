@@ -416,7 +416,7 @@ struct OpenAIOAuthTests {
         // An expired or revoked sign-in sends the reader to sign in again.
         let refused = AskFailure.keyRefused.message(deviceNoun: "iPhone", answerer: .openAI, chatGPTPlan: true)
         #expect(refused.contains("Sign in again"))
-        #expect(refused.contains("Settings › Advanced"))
+        #expect(refused.contains("Settings › Ask AI"))
         // Failures that are not about a key read the same either way.
         for failure in [AskFailure.providerUnreachable, .timedOut, .declined, .busy] {
             #expect(failure.message(deviceNoun: "iPhone", answerer: .openAI, chatGPTPlan: true)

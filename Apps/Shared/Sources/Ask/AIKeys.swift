@@ -134,7 +134,8 @@ final class AIKeys {
         return stored.first { $0.kind == kind }
     }
 
-    /// The key, read when a question is sent and at no other time.
+    /// The key, read when a question is sent, and for the last three
+    /// characters Settings shows of it. At no other time.
     func key(for kind: ProviderKind) -> String? {
         guard let reg = registration(for: kind), reg.authMethod == .apiKey else { return nil }
         return keychain.read(account: kind.rawValue)
@@ -491,30 +492,9 @@ enum AskDefaults {
     static func choiceTitle(_ answerer: AskAnswerer, model: String? = nil) -> String {
         switch answerer {
         case .device: "This \(AskDevice.noun)"
-        case .cloud: "Apple's servers"
+        case .cloud: "Apple’s servers"
         case .anthropic, .openAI:
             model.map { "\(answerer.placeName) · \($0)" } ?? answerer.placeName
-        }
-    }
-
-    /// The sentence under the picker: what leaves the device, and to whom.
-    static func caption(for answerer: AskAnswerer) -> String {
-        caption(for: answerer, authMethod: .apiKey)
-    }
-
-    static func caption(for answerer: AskAnswerer, authMethod: AIKeys.AuthMethod) -> String {
-        switch answerer {
-        case .device:
-            "Answered on this \(AskDevice.noun). Nothing leaves it."
-        case .cloud:
-            AskSheet.appleServersSentence
-        case .anthropic, .openAI:
-            switch authMethod {
-            case .apiKey:
-                "Sends your question and the book so far to \(answerer.placeName), using your key."
-            case .chatGPTOAuth:
-                "Sends your question and the book so far to \(answerer.placeName), using your ChatGPT plan."
-            }
         }
     }
 }

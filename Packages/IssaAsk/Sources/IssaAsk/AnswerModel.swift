@@ -400,8 +400,8 @@ public enum AskFailure: Error, Sendable, Hashable {
             return "Couldn't reach Apple's servers. Check your connection and try again."
         case .keyRefused:
             return chatGPTPlan
-                ? "Your ChatGPT sign-in has expired or been removed. Sign in again in Settings › Advanced."
-                : "\(place) refused your key. Check it in Settings › Advanced."
+                ? "Your ChatGPT sign-in has expired or been removed. Sign in again in Settings › Ask AI."
+                : "\(place) refused your key. Check it in Settings › Ask AI."
         case .outOfCredit:
             return chatGPTPlan
                 ? "Your ChatGPT plan has reached its usage limit. Try again later."
@@ -412,8 +412,8 @@ public enum AskFailure: Error, Sendable, Hashable {
                 : "\(place) is limiting how often your key can ask. Try again in a minute."
         case .modelUnavailable:
             return chatGPTPlan
-                ? "The \(place) model you chose isn't available on your ChatGPT plan. Choose another in Settings › Advanced."
-                : "The \(place) model you chose isn't available to your key. Choose another in Settings › Advanced."
+                ? "The \(place) model you chose isn't available on your ChatGPT plan. Choose another in Settings › Ask AI."
+                : "The \(place) model you chose isn't available to your key. Choose another in Settings › Ask AI."
         case .providerUnreachable:
             return "Couldn't reach \(place). Check your connection and try again."
         case let .other(message):

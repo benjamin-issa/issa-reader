@@ -1009,8 +1009,8 @@ final class AskCoordinator {
         for kind: ProviderKind, chatGPTPlan: Bool, device: String = AskDevice.noun,
     ) -> String {
         chatGPTPlan
-            ? "Your ChatGPT sign-in isn't on this \(device). Sign in again in Settings › Advanced."
-            : "Add your \(kind.displayName) key in Settings › Advanced to ask \(kind.displayName)."
+            ? "Your ChatGPT sign-in isn't on this \(device). Sign in again in Settings › Ask AI."
+            : "Add your \(kind.displayName) key in Settings › Ask AI to ask \(kind.displayName)."
     }
 
     // MARK: - Leaving and coming back
@@ -1240,7 +1240,7 @@ enum AskDevice {
     /// "Settings" in one breath is how somebody goes looking in the wrong one.
     static var appSwitchPath: String {
         #if os(macOS)
-        "Issa Reader › Settings › Reading"
+        "Issa Reader › Settings › Ask AI"
         #else
         "Issa Reader’s Settings tab"
         #endif
@@ -1261,7 +1261,7 @@ enum AskDevice {
     /// The switch's own label, which the sentence above quotes. One string, so
     /// a rename in Settings cannot leave the sheet pointing at a switch that no
     /// longer exists.
-    static let switchTitle = "Ask about your book"
+    static let switchTitle = "Ask AI about your books"
 
     /// How Apple Intelligence gets switched on, and what happens next.
     ///

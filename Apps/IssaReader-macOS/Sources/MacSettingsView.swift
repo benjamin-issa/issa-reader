@@ -8,18 +8,33 @@ import SwiftUI
 /// pushed list — a Mac reader expects preferences in a window, not a navigation
 /// stack.
 struct MacSettingsView: View {
+    /// Which tab is showing. Kept in the defaults so the Ask sheet's "Ask AI
+    /// Settings…" can open the window on Ask AI.
+    @AppStorage(SettingsWindowTab.storageKey) private var tab = SettingsWindowTab.reading.rawValue
+
     var body: some View {
-        TabView {
+        TabView(selection: $tab) {
             ReadingSettingsView()
                 .tabItem { Label("Reading", systemImage: "textformat") }
+                .tag(SettingsWindowTab.reading.rawValue)
+            // Ask AI's own page, as the phone's Settings pushes it: where
+            // questions can go, what each place is sent, and the reader's own
+            // accounts. In a stack of its own, for the pages it opens.
+            NavigationStack { AskAISettingsPage() }
+                .tabItem { Label("Ask AI", systemImage: "sparkles") }
+                .tag(SettingsWindowTab.askAI.rawValue)
             ControlsSettingsView()
                 .tabItem { Label("Controls", systemImage: "slider.horizontal.3") }
+                .tag(SettingsWindowTab.controls.rawValue)
             DownloadsView()
                 .tabItem { Label("Downloads", systemImage: "arrow.down.circle") }
+                .tag(SettingsWindowTab.downloads.rawValue)
             AccountSettingsView()
                 .tabItem { Label("Account", systemImage: "person.crop.circle") }
+                .tag(SettingsWindowTab.account.rawValue)
             AdvancedSettingsView()
                 .tabItem { Label("Advanced", systemImage: "wrench.and.screwdriver") }
+                .tag(SettingsWindowTab.advanced.rawValue)
         }
         .background(Palette.paper)
         // The window's own undo toast: the Downloads tab's rows and their

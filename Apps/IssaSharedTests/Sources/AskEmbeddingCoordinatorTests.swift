@@ -9,57 +9,48 @@ import Testing
 @Suite("AskEmbeddingCoordinatorTests")
 @MainActor
 struct AskEmbeddingCoordinatorTests {
-    @Test("Settings row hides Download when Ask cannot run, but keeps Remove visible if installed")
+    @Test("the search model card hides Download when Ask cannot run, but keeps Remove visible if installed")
     func settingsRowVisibility() {
         // Ask enabled & device ready -> offered.
-        #expect(AskSettingsSection.offersEmbeddingModelRow(
+        #expect(AskAISettingsPage.offersSearchModel(
             availability: .available, providers: [], askEnabled: true, modelState: .notInstalled,
         ))
         // Ask turned off while not installed -> hidden.
-        #expect(!AskSettingsSection.offersEmbeddingModelRow(
+        #expect(!AskAISettingsPage.offersSearchModel(
             availability: .available, providers: [], askEnabled: false, modelState: .notInstalled,
         ))
         // Ask turned off while already installed -> stays visible so ~307 MB is never stranded.
-        #expect(AskSettingsSection.offersEmbeddingModelRow(
+        #expect(AskAISettingsPage.offersSearchModel(
             availability: .available, providers: [], askEnabled: false, modelState: .ready,
         ))
         // Apple Intelligence off with no provider keys -> hidden when not installed.
-        #expect(!AskSettingsSection.offersEmbeddingModelRow(
+        #expect(!AskAISettingsPage.offersSearchModel(
             availability: .appleIntelligenceOff, providers: [], askEnabled: true, modelState: .notInstalled,
         ))
         // Provider key registered on eligible hardware without Apple Intelligence -> offered.
-        #expect(AskSettingsSection.offersEmbeddingModelRow(
+        #expect(AskAISettingsPage.offersSearchModel(
             availability: .unsupportedDevice, providers: [.openAI], askEnabled: true, modelState: .notInstalled,
             hardwareSupported: true,
         ))
         // Unsupported older hardware (< 6 GB RAM or < 16-core ANE) -> hidden when not installed,
         // so the app falls back cleanly to upstream.
-        #expect(!AskSettingsSection.offersEmbeddingModelRow(
+        #expect(!AskAISettingsPage.offersSearchModel(
             availability: .unsupportedDevice, providers: [.openAI], askEnabled: true, modelState: .notInstalled,
             hardwareSupported: false,
         ))
         // If a model was already on disk (e.g. installed before the gate existed or migrated
         // device) on unsupported hardware, keep the row visible so the reader can remove it.
-        #expect(AskSettingsSection.offersEmbeddingModelRow(
+        #expect(AskAISettingsPage.offersSearchModel(
             availability: .unsupportedDevice, providers: [.openAI], askEnabled: true, modelState: .ready,
             hardwareSupported: false,
         ))
     }
 
-    @Test("Settings footer names both places the one-time download can come from, when offered")
-    func settingsNoteDisclosure() {
-        let withoutRow = AskSettingsSection.note(
-            for: .available, askEnabled: true, cloudOffered: false, providers: [], searchModelOffered: false,
-        )
-        #expect(!withoutRow.contains("GitHub"))
-        #expect(!withoutRow.contains("search model"))
-
-        let withRow = AskSettingsSection.note(
-            for: .available, askEnabled: true, cloudOffered: false, providers: [], searchModelOffered: true,
-        )
-        #expect(withRow.contains("from Apple"))
-        #expect(withRow.contains("GitHub"))
-        #expect(withRow.contains(AskDevice.noun))
+    @Test("How it works names both places the one-time download can come from")
+    func searchModelSource() {
+        #expect(AskAICopy.searchPageSource.contains("From Apple"))
+        #expect(AskAICopy.searchPageSource.contains("GitHub"))
+        #expect(AskAICopy.searchFactLeaves.contains(AskDevice.noun))
     }
 
     @Test("the App Store's pack is asked for only by a build set up for it and in its app group")

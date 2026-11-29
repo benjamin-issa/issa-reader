@@ -192,7 +192,7 @@ public enum OpenAIOAuth {
             case let .tokenExchangeFailed(status):
                 return "ChatGPT signed you in but wouldn't finish (\(status)). Try again."
             case .refreshFailed:
-                return "Your ChatGPT sign-in expired. Sign in again in Settings › Advanced."
+                return "Your ChatGPT sign-in expired. Sign in again in Settings › Ask AI."
             case .unreachable:
                 return "Couldn't reach ChatGPT. Check your connection and try again."
             case .couldNotStartListener:

@@ -164,7 +164,7 @@ enum ProviderHTTP {
     }
 
     static func couldNotAsk(_ kind: ProviderKind) -> String {
-        "\(kind.displayName) couldn't take that question. Try again, or choose another model in Settings › Advanced."
+        "\(kind.displayName) couldn't take that question. Try again, or choose another model in Settings › Ask AI."
     }
 
     /// What a transport error means: a cancel is a cancel, silence is a

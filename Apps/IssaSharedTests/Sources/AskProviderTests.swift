@@ -137,7 +137,7 @@ struct AskProviderTests {
 
         // A key that has gone is still asked for as a key.
         #expect(AskCoordinator.missingCredential(for: .anthropic, chatGPTPlan: false, device: "iPhone")
-            == "Add your Anthropic key in Settings › Advanced to ask Anthropic.")
+            == "Add your Anthropic key in Settings › Ask AI to ask Anthropic.")
     }
 
     @Test("without a key, a question for a provider is not sent anywhere")
@@ -149,7 +149,7 @@ struct AskProviderTests {
             Issue.record("expected a failure, got \(job.state)")
             return
         }
-        #expect(failure.message(deviceNoun: "iPhone", answerer: .anthropic).contains("Settings › Advanced"))
+        #expect(failure.message(deviceNoun: "iPhone", answerer: .anthropic).contains("Settings › Ask AI"))
         #expect(await rig.device.received.isEmpty)
         #expect(await rig.cloud.received.isEmpty)
         #expect(await rig.providers[.anthropic]!.received.isEmpty)

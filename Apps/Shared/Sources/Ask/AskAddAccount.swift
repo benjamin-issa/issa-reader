@@ -1,0 +1,561 @@
+#if !os(tvOS)
+import IssaAsk
+import IssaCore
+import IssaUI
+import SwiftUI
+
+/// Where the "Add an AI account" sheet opens.
+enum AskAddAccountStart: Hashable, Identifiable {
+    /// The three ways to connect (08).
+    case options
+    /// ChatGPT's page, before signing in (09).
+    case chatGPT
+    /// A provider's key page (13, 16).
+    case key(ProviderKind)
+
+    var id: String {
+        switch self {
+        case .options: "options"
+        case .chatGPT: "chatGPT"
+        case let .key(kind): "key.\(kind.rawValue)"
+        }
+    }
+}
+
+/// A step inside the sheet.
+enum AskAddRoute: Hashable {
+    case chatGPT
+    case key(ProviderKind)
+    /// Choose a model, after signing in (11).
+    case chatGPTModels
+    /// Choose a model and agree, after the key was checked (14, 18).
+    case keyModels(ProviderKind)
+}
+
+/// What the sheet's steps share: the credential the provider accepted, the
+/// models it offers, and the reader's choices. Nothing in here is stored
+/// anywhere until the last step's button: the session or key lives in memory
+/// only, and goes with the sheet if the reader leaves.
+@Observable
+@MainActor
+final class AskConnectFlow {
+    var session: OpenAIOAuthSession?
+    var checkedKey: String?
+    var models: [ProviderModel] = []
+    var chosen: ProviderModel?
+    var makeDefault = true
+    var problem: String?
+    var isSigningIn = false
+    @ObservationIgnored var signIn: Task<Void, Never>?
+
+    /// Forgets everything a step had: the reader went back.
+    func reset() {
+        signIn?.cancel()
+        signIn = nil
+        session = nil
+        checkedKey = nil
+        models = []
+        chosen = nil
+        problem = nil
+        isSigningIn = false
+        makeDefault = true
+    }
+}
+
+/// "Add an AI account" (08), and every step after it, in one sheet.
+struct AskAddAccountSheet: View {
+    let start: AskAddAccountStart
+    @State private var path: [AskAddRoute] = []
+    @State private var flow = AskConnectFlow()
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack(path: $path) {
+            AskAddAccountOptions(path: $path)
+                .navigationDestination(for: AskAddRoute.self) { route in
+                    switch route {
+                    case .chatGPT:
+                        AskChatGPTConnect(path: $path)
+                    case let .key(kind):
+                        AskProviderKeyEntry(kind: kind, path: $path)
+                    case .chatGPTModels:
+                        AskProviderModelChoice(kind: .openAI, isChatGPT: true) { dismiss() }
+                    case let .keyModels(kind):
+                        AskProviderModelChoice(kind: kind, isChatGPT: false) { dismiss() }
+                    }
+                }
+        }
+        .environment(flow)
+        .tint(Palette.tangerineText.color)
+        #if os(macOS)
+        .frame(minWidth: 480, idealWidth: 520, minHeight: 600, idealHeight: 680)
+        #endif
+        .onAppear {
+            switch start {
+            case .options: break
+            case .chatGPT: path = [.chatGPT]
+            case let .key(kind): path = [.key(kind)]
+            }
+        }
+        // Going back to the start abandons whatever a step had in hand.
+        .onChange(of: path) { _, now in
+            if now.isEmpty { flow.reset() }
+        }
+        .onDisappear { flow.reset() }
+    }
+}
+
+/// The three ways to connect an account (08).
+private struct AskAddAccountOptions: View {
+    @Binding var path: [AskAddRoute]
+    @Environment(AskCoordinator.self) private var coordinator
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        let openAI = coordinator.keys.registration(for: .openAI)?.authMethod
+        List {
+            Section {
+                option(
+                    symbol: "person.badge.key", title: AskAICopy.addChatGPTTitle,
+                    subtitle: openAI == .apiKey ? AskAICopy.addReplacesKey : AskAICopy.addChatGPTSubtitle,
+                    id: "chatGPT",
+                ) { path.append(.chatGPT) }
+                option(
+                    symbol: "key", title: AskAICopy.addOpenAIKeyTitle,
+                    subtitle: openAI == .chatGPTOAuth ? AskAICopy.addReplacesChatGPT : AskAICopy.addOpenAIKeySubtitle,
+                    id: "openAIKey",
+                ) { path.append(.key(.openAI)) }
+                VStack(alignment: .leading, spacing: 10) {
+                    option(
+                        symbol: "key", title: AskAICopy.addAnthropicKeyTitle,
+                        subtitle: AskAICopy.addAnthropicKeySubtitle, id: "anthropicKey",
+                    ) { path.append(.key(.anthropic)) }
+                    AskAnthropicNote(showsHowToGetKey: false)
+                }
+            } header: {
+                Text(AskAICopy.addIntro)
+                    .font(.subheadline)
+                    .foregroundStyle(Palette.inkSecondary)
+                    .textCase(nil)
+            } footer: {
+                Text(AskAICopy.addFooter).foregroundStyle(Palette.inkSecondary)
+            }
+            .paperRowBackground()
+        }
+        .paperListBackground()
+        .navigationTitle(AskAICopy.addTitle)
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button(AskAICopy.cancel) { dismiss() }
+                    .accessibilityIdentifier("ask.add.cancel")
+            }
+        }
+        .accessibilityIdentifier("screen.ask.addAccount")
+    }
+
+    private func option(
+        symbol: String, title: String, subtitle: String, id: String, action: @escaping () -> Void,
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                AskIconCircle(symbol: symbol, tone: Palette.Band.provider, size: 36)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.body.weight(.semibold)).foregroundStyle(Palette.ink)
+                    Text(subtitle)
+                        .font(.footnote)
+                        .foregroundStyle(Palette.inkSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(Palette.inkTertiary)
+                    .accessibilityHidden(true)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("ask.add.\(id)")
+    }
+}
+
+/// Why Claude needs a key: Anthropic does not let other apps sign in with a
+/// Claude plan. With the links to say so and, on the key page, to get one.
+struct AskAnthropicNote: View {
+    var showsHowToGetKey: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Image(systemName: "info.circle")
+                    .font(.footnote)
+                    .foregroundStyle(Palette.inkSecondary)
+                    .accessibilityHidden(true)
+                Text(AskAICopy.anthropicWhy)
+                    .font(.footnote)
+                    .foregroundStyle(Palette.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: 16) {
+                Link(AskAICopy.anthropicWhyLink, destination: AskAICopy.anthropicWhyURL)
+                    .accessibilityIdentifier("ask.anthropic.why")
+                if showsHowToGetKey {
+                    Link(AskAICopy.anthropicHowToGetKey, destination: AskAICopy.keyGetKeyURL(.anthropic))
+                }
+            }
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(Palette.tangerineText.color)
+            .padding(.leading, 24)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Palette.surfaceRaised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+}
+
+// MARK: - 09–10 ChatGPT
+
+/// ChatGPT, before signing in (09) and while the browser is up (10).
+///
+/// The reader reads what is sent, and agrees, before the sign-in starts; the
+/// session it brings back is held here, in memory, until they have chosen a
+/// model and pressed Connect (11).
+private struct AskChatGPTConnect: View {
+    @Binding var path: [AskAddRoute]
+    @Environment(AskCoordinator.self) private var coordinator
+    @Environment(AskConnectFlow.self) private var flow
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                AskPageTitle(title: AskAICopy.chatGPTTitle, intro: AskAICopy.chatGPTIntro)
+                VStack(alignment: .leading, spacing: 12) {
+                    AskRoute(destination: ProviderKind.openAI.displayName, symbol: "building.2", tone: Palette.Band.provider)
+                    AskDisclosureBand(disclosure: .chatGPT)
+                    VStack(alignment: .leading, spacing: 8) {
+                        AskFactRow(fact: AskFact(symbol: "creditcard", text: AskAICopy.chatGPTFactCost))
+                        AskFactRow(fact: AskFact(symbol: "clock", text: AskAICopy.factWhen))
+                        AskFactRow(fact: AskFact(symbol: "person", text: AskAICopy.chatGPTFactSignIn))
+                    }
+                    AskGovernedBy.provider(.openAI)
+                }
+                .askCard()
+                if flow.isSigningIn {
+                    HStack(spacing: 12) {
+                        ProgressView()
+                        Text(AskAICopy.chatGPTSigningIn).foregroundStyle(Palette.ink)
+                        Spacer(minLength: 8)
+                        Button(AskAICopy.cancel) { cancel() }
+                            .buttonStyle(AskTextButtonStyle())
+                            .accessibilityIdentifier("ask.chatGPT.cancel")
+                    }
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 14)
+                    .askRowGroup()
+                    .accessibilityIdentifier("ask.chatGPT.signingIn")
+                } else {
+                    VStack(spacing: 4) {
+                        Button(AskAICopy.chatGPTAgree) { signIn() }
+                            .buttonStyle(AskPrimaryButtonStyle())
+                            .accessibilityIdentifier("ask.chatGPT.agree")
+                        Button(AskAICopy.useKeyInstead) { path.append(.key(.openAI)) }
+                            .buttonStyle(AskTextButtonStyle())
+                            .padding(.vertical, 12)
+                            .accessibilityIdentifier("ask.chatGPT.useKey")
+                    }
+                }
+                if let problem = flow.problem {
+                    AskProblem(text: problem)
+                }
+                Text(flow.isSigningIn ? AskAICopy.chatGPTSigningInFooter : AskAICopy.chatGPTFooter)
+                    .font(.footnote)
+                    .foregroundStyle(Palette.inkSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 4)
+            }
+            .padding(16)
+        }
+        .background(Palette.paper)
+        .navigationTitle(AskAICopy.chatGPTTitle)
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(removing: .title)
+        #endif
+        .accessibilityIdentifier("screen.ask.chatGPT")
+    }
+
+    private func signIn() {
+        flow.problem = nil
+        flow.isSigningIn = true
+        flow.signIn = Task {
+            defer { flow.isSigningIn = false }
+            do {
+                let session = try await coordinator.signInWithChatGPT()
+                let models = try await coordinator.models(for: .openAI, key: session.accessToken)
+                guard !Task.isCancelled else { return }
+                flow.session = session
+                flow.models = models
+                flow.chosen = models.first { $0.id == ProviderKind.openAI.preferredModelID } ?? models.first
+                path.append(.chatGPTModels)
+            } catch let failure as OpenAIOAuth.Failure {
+                flow.problem = failure == .cancelled ? nil : failure.userMessage
+            } catch {
+                guard !Task.isCancelled else { return }
+                flow.problem = error.providerMessage(.openAI)
+            }
+        }
+    }
+
+    private func cancel() {
+        flow.signIn?.cancel()
+        flow.signIn = nil
+        flow.isSigningIn = false
+    }
+}
+
+// MARK: - 13, 16, 17 Keys
+
+/// A provider's key: what it sends, then the key itself, checked with the
+/// provider before anything else. A refused key says so under the field,
+/// scrolled into view; nothing is stored here.
+private struct AskProviderKeyEntry: View {
+    let kind: ProviderKind
+    @Binding var path: [AskAddRoute]
+    @Environment(AskCoordinator.self) private var coordinator
+    @Environment(AskConnectFlow.self) private var flow
+    @State private var key = ""
+    @State private var isChecking = false
+    @FocusState private var fieldFocused: Bool
+
+    var body: some View {
+        ScrollViewReader { scroller in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    AskPageTitle(title: AskAICopy.keyTitle(kind), intro: nil)
+                    if kind == .anthropic { AskAnthropicNote(showsHowToGetKey: true) }
+                    VStack(alignment: .leading, spacing: 12) {
+                        AskDisclosureBand(disclosure: .key(kind))
+                        VStack(alignment: .leading, spacing: 8) {
+                            AskFactRow(fact: AskFact(symbol: "creditcard", text: AskAICopy.keyFactCost(kind)))
+                            AskFactRow(fact: AskFact(symbol: "clock", text: AskAICopy.factWhen))
+                        }
+                        AskGovernedBy.provider(kind)
+                    }
+                    .askCard()
+                    AskSectionHeader(title: AskAICopy.keyHeader).padding(.horizontal, -16).padding(.bottom, -16)
+                    VStack(alignment: .leading, spacing: 0) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(AskAICopy.keyField)
+                                .font(.footnote)
+                                .foregroundStyle(Palette.inkSecondary)
+                            SecureField(AskAICopy.keyPlaceholder(kind), text: $key)
+                                .autocorrectionDisabled()
+                                #if os(iOS)
+                                .textInputAutocapitalization(.never)
+                                #endif
+                                .textContentType(.password)
+                                .focused($fieldFocused)
+                                .disabled(isChecking)
+                                .accessibilityLabel(AskAICopy.keyField)
+                                .accessibilityIdentifier("aiKey.field")
+                        }
+                        .padding(12)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(flow.problem == nil ? Palette.border : Palette.alert, lineWidth: flow.problem == nil ? 1 : 2),
+                        )
+                        .padding(16)
+                        if let problem = flow.problem {
+                            AskProblem(text: problem)
+                                .padding(.horizontal, 16)
+                                .padding(.bottom, 12)
+                                .id("problem")
+                        }
+                        HStack(spacing: 12) {
+                            PasteButton(payloadType: String.self) { strings in
+                                guard let pasted = strings.first else { return }
+                                Task { @MainActor in
+                                    key = pasted.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    ProviderKeyClipboard.clearAfterPaste()
+                                }
+                            }
+                            .disabled(isChecking)
+                            .accessibilityIdentifier("aiKey.paste")
+                            Spacer(minLength: 0)
+                            Button {
+                                check(scroller)
+                            } label: {
+                                if isChecking { ProgressView() } else { Text(AskAICopy.keyCheck) }
+                            }
+                            .buttonStyle(AskPrimaryButtonStyle(fullWidth: false))
+                            .disabled(key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isChecking)
+                            .accessibilityIdentifier("aiKey.check")
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 16)
+                    }
+                    .askRowGroup()
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(AskAICopy.keyFooter(kind))
+                            .font(.footnote)
+                            .foregroundStyle(Palette.inkSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Link(AskAICopy.keyGetKey, destination: AskAICopy.keyGetKeyURL(kind))
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(Palette.tangerineText.color)
+                    }
+                    .padding(.horizontal, 4)
+                }
+                .padding(16)
+            }
+        }
+        .background(Palette.paper)
+        .navigationTitle(AskAICopy.keyTitle(kind))
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(removing: .title)
+        #endif
+        .accessibilityIdentifier("screen.ask.key.\(kind.rawValue)")
+        .onAppear { flow.problem = nil }
+    }
+
+    private func check(_ scroller: ScrollViewProxy) {
+        let candidate = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        flow.problem = nil
+        isChecking = true
+        Task {
+            defer { isChecking = false }
+            do {
+                let models = try await coordinator.models(for: kind, key: candidate)
+                flow.checkedKey = candidate
+                flow.models = models
+                flow.chosen = models.first { $0.id == kind.preferredModelID } ?? models.first
+                path.append(.keyModels(kind))
+            } catch {
+                flow.problem = error.providerMessage(kind)
+                // Where it can be seen: at the largest text sizes the field's
+                // section reaches below the screen.
+                withAnimation { scroller.scrollTo("problem", anchor: .center) }
+            }
+        }
+    }
+}
+
+// MARK: - 11, 14, 18 Model and agree
+
+/// The model, whether new questions start here, and the button that stores
+/// the credential — the first moment anything is saved.
+private struct AskProviderModelChoice: View {
+    let kind: ProviderKind
+    let isChatGPT: Bool
+    let onConnected: () -> Void
+    @Environment(AskCoordinator.self) private var coordinator
+    @Environment(PlaybackSettings.self) private var settings
+    @Environment(AskConnectFlow.self) private var flow
+
+    var body: some View {
+        @Bindable var flow = flow
+        List {
+            ProviderModelList(kind: kind, models: flow.models, chosen: $flow.chosen, isChatGPTPlan: isChatGPT)
+            Section {
+                Toggle(isOn: $flow.makeDefault) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(AskAICopy.makeDefaultTitle).foregroundStyle(Palette.ink)
+                        Text(AskAICopy.makeDefaultSubtitle(isChatGPT ? AskAICopy.chatGPTTitle : kind.displayName))
+                            .font(.footnote)
+                            .foregroundStyle(Palette.inkSecondary)
+                    }
+                }
+                .tint(Palette.tangerine)
+                .accessibilityIdentifier("ask.model.makeDefault")
+            } footer: {
+                if !isChatGPT {
+                    Text(AskAICopy.keyConsent(kind))
+                        .font(.footnote)
+                        .foregroundStyle(Palette.ink)
+                }
+            }
+            .paperRowBackground()
+            Section {
+                Button(isChatGPT ? AskAICopy.chatGPTConnect : AskAICopy.keyAgree) { connect() }
+                    .buttonStyle(AskPrimaryButtonStyle())
+                    .disabled(flow.chosen == nil)
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets())
+                    .accessibilityIdentifier("aiKey.agree")
+                if let problem = flow.problem {
+                    AskProblem(text: problem)
+                        .listRowBackground(Color.clear)
+                }
+            }
+        }
+        .paperListBackground()
+        .navigationTitle(AskAICopy.modelTitle)
+        .accessibilityIdentifier("screen.ask.model")
+    }
+
+    private func connect() {
+        guard let model = flow.chosen else { return }
+        let saved: Bool
+        if isChatGPT, let session = flow.session {
+            saved = coordinator.keys.registerOAuth(.openAI, session: session, model: model)
+        } else if let key = flow.checkedKey, !key.isEmpty {
+            saved = coordinator.keys.register(kind, key: key, model: model)
+        } else {
+            saved = false
+        }
+        guard saved else {
+            flow.problem = isChatGPT
+                ? "Your ChatGPT sign-in couldn't be saved on this \(AskDevice.noun). Try again."
+                : "The key couldn't be saved on this \(AskDevice.noun). Try again."
+            return
+        }
+        AskDefaults.providerConnected(isChatGPT ? .openAI : kind, makeDefault: flow.makeDefault, settings: settings)
+        flow.reset()
+        onConnected()
+    }
+}
+
+// MARK: - Shared pieces
+
+/// A page's own large title, and the sentence under it.
+struct AskPageTitle: View {
+    let title: String
+    let intro: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title)
+                .font(.largeTitle.weight(.bold))
+                .foregroundStyle(Palette.ink)
+                .accessibilityAddTraits(.isHeader)
+            if let intro {
+                Text(intro)
+                    .foregroundStyle(Palette.inkSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.horizontal, 4)
+    }
+}
+
+/// Something the provider or the Keychain refused, in the alert colour.
+struct AskProblem: View {
+    let text: String
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: "exclamationmark.triangle")
+                .accessibilityHidden(true)
+            Text(text).fixedSize(horizontal: false, vertical: true)
+        }
+        .font(.footnote)
+        .foregroundStyle(Palette.alert)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityIdentifier("aiKey.problem")
+    }
+}
+#endif
