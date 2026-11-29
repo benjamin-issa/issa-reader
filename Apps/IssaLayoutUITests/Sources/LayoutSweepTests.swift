@@ -666,6 +666,14 @@ final class LayoutSweepTests: XCTestCase {
                 app.collectionViews.firstMatch.swipeUp(velocity: .slow)
             }
         }
+        // Scrolls down to a row the screen has not reached. A lazy list has not
+        // made such a row yet, so waiting for it without scrolling fails on a
+        // page that is working.
+        func reveal(_ element: XCUIElement) {
+            for _ in 0..<8 where !(element.waitForExistence(timeout: 2) && element.isHittable) {
+                app.swipeUp(velocity: .slow)
+            }
+        }
         revealOpenAIRow()
         XCTAssertTrue(openAIRow.waitForExistence(timeout: 15), "no OpenAI row in Advanced")
         capture(app, "settingsAIKeys")
@@ -676,10 +684,19 @@ final class LayoutSweepTests: XCTestCase {
         field.tap()
         field.typeText("bad-key")
         app.buttons["aiKey.check"].firstMatch.tap()
-        XCTAssertTrue(app.staticTexts["aiKey.problem"].firstMatch.waitForExistence(timeout: 10),
-                      "a refused key says so")
+        // The refusal is the last row of the key's section. On the OpenAI page
+        // the ChatGPT sign-in comes first, and at the largest text sizes that
+        // puts the refusal below the screen: scrolled to there, and only
+        // there, so the other widths' pictures are of the page as it opens.
+        let problem = app.staticTexts["aiKey.problem"].firstMatch
+        if !problem.waitForExistence(timeout: 10) { reveal(problem) }
+        XCTAssertTrue(problem.exists, "a refused key says so")
         capture(app, "aiKeyEnter")
 
+        // And back up to the field, which that scroll may have taken away.
+        for _ in 0..<8 where !(field.exists && field.isHittable) {
+            app.swipeDown(velocity: .slow)
+        }
         field.tap()
         field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 10) + "sk-proj-fixture")
         app.buttons["aiKey.check"].firstMatch.tap()
@@ -695,11 +712,6 @@ final class LayoutSweepTests: XCTestCase {
         // scrolling, and failed on a page that was working.
         let consent = app.descendants(matching: .any)
             .matching(NSPredicate(format: "label ==[c] %@", "Before you add this key")).firstMatch
-        func reveal(_ element: XCUIElement) {
-            for _ in 0..<8 where !(element.waitForExistence(timeout: 2) && element.isHittable) {
-                app.swipeUp(velocity: .slow)
-            }
-        }
         XCTAssertTrue(consent.waitForExistence(timeout: 10), "a consent step comes before anything is saved")
         capture(app, "aiKeyConsent")
         let agree = app.buttons["aiKey.agree"].firstMatch
