@@ -16,6 +16,7 @@ import com.benjaminissa.issareader.render.ReaderStyle
 import com.benjaminissa.issareader.render.ReaderStyleOverride
 import com.benjaminissa.issareader.render.ReaderTheme
 import kotlinx.serialization.KSerializer
+import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 
@@ -114,20 +115,51 @@ class PlaybackSettings(
         }
 
     /**
-     * The reader's own provider a new question starts on, when they chose one
-     * as the default in Settings. Null — Gemini Nano — unless they did.
+     * Where a new question starts, when the reader chose: `"device"`, or one
+     * of their own providers by its raw name (`ProviderKind.rawValue`). Null
+     * until they choose, which starts questions on the phone where it can
+     * answer.
      *
-     * Stored as the provider's name and nothing else; the key is sealed in
-     * no-backup storage. A default naming a provider whose key has since gone
-     * is ignored where it is read (`AskDefaults.answerer`), not here, because
-     * these preferences travel in a backup and the key does not.
+     * A name and nothing else; the key is sealed in no-backup storage. A
+     * default naming a place that is not on — a provider whose key has since
+     * gone, or one the reader switched off — is passed over where it is read
+     * (`AskDefaults`), not here, because these preferences travel in a backup
+     * and keys do not.
+     *
+     * Read after [migrateAskDefaults] has carried the setting it replaces
+     * over: the constructor runs that before this property is initialised.
      */
-    private var askDefaultProviderState by mutableStateOf(defaults.getString(ASK_DEFAULT_PROVIDER_KEY))
-    var askDefaultProvider: String?
-        get() = askDefaultProviderState
+    private var askDefaultAnswererState by mutableStateOf(migratedAskDefault(defaults))
+    var askDefaultAnswerer: String?
+        get() = askDefaultAnswererState
         set(value) {
-            askDefaultProviderState = value
-            defaults.putString(ASK_DEFAULT_PROVIDER_KEY, value)
+            askDefaultAnswererState = value
+            defaults.putString(ASK_DEFAULT_ANSWERER_KEY, value)
+        }
+
+    /**
+     * The reader's own providers they have switched off, by raw name. A
+     * provider stays connected while it is off; it is only left out of the
+     * places a question can go. A provider newly connected is on.
+     */
+    private var askProvidersOffState by mutableStateOf(load(stringListSerializer, ASK_PROVIDERS_OFF_KEY) ?: emptyList())
+    var askProvidersOff: List<String>
+        get() = askProvidersOffState
+        set(value) {
+            askProvidersOffState = value
+            persist(stringListSerializer, value, ASK_PROVIDERS_OFF_KEY)
+        }
+
+    /**
+     * Whether the reader closed the Ask sheet's prompt to connect an account
+     * of their own. Once closed, it is not shown again.
+     */
+    private var askSetupNudgeDismissedState by mutableStateOf(defaults.getBoolean(ASK_SETUP_NUDGE_DISMISSED_KEY))
+    var askSetupNudgeDismissed: Boolean
+        get() = askSetupNudgeDismissedState
+        set(value) {
+            askSetupNudgeDismissedState = value
+            defaults.putBoolean(ASK_SETUP_NUDGE_DISMISSED_KEY, value)
         }
 
     /**
@@ -371,7 +403,15 @@ class PlaybackSettings(
         const val RATE_KEY = "issa.playbackRate"
         const val PROGRESS_SCOPE_KEY = "issa.progressScope"
         const val ASK_ENABLED_KEY = "issa.askAboutBook"
-        const val ASK_DEFAULT_PROVIDER_KEY = "issa.ask.defaultProvider"
+        const val ASK_DEFAULT_ANSWERER_KEY = "issa.ask.defaultAnswerer"
+        const val ASK_PROVIDERS_OFF_KEY = "issa.ask.providersOff"
+        const val ASK_SETUP_NUDGE_DISMISSED_KEY = "issa.ask.setupNudgeDismissed"
+
+        /**
+         * Written by builds up to 1.9.0 (13): the provider a question started
+         * on. Read once, by [migrateAskDefaults], and removed.
+         */
+        const val LEGACY_DEFAULT_PROVIDER_KEY = "issa.ask.defaultProvider"
         const val PAGE_TURN_KEY = "issa.pageTurn"
         const val SHOWS_BOOK_TITLE_KEY = "issa.showBookTitle"
         const val EINK_MODE_KEY = "issa.einkMode"
@@ -380,6 +420,32 @@ class PlaybackSettings(
 
         private val bookStylesSerializer = MapSerializer(String.serializer(), ReaderStyleOverride.serializer())
         private val trimsSerializer = MapSerializer(String.serializer(), Int.serializer())
+        private val stringListSerializer = ListSerializer(String.serializer())
+
+        /**
+         * Carries the setting that decided where a question started, in
+         * builds up to 1.9.0 (13), over to the one that replaces it. Once: the
+         * old key is removed as it finishes, so a second launch finds nothing
+         * to do.
+         *
+         * A reader who made a provider their default keeps it; a default
+         * already written by this build is left alone. Swift's carries Apple's
+         * servers over as well, which Android never had. Static so a test can
+         * run it on a store of its own, twice.
+         */
+        fun migrateAskDefaults(store: KeyValueStore) {
+            val provider = store.getString(LEGACY_DEFAULT_PROVIDER_KEY) ?: return
+            if (store.getString(ASK_DEFAULT_ANSWERER_KEY) == null && provider.isNotEmpty()) {
+                store.putString(ASK_DEFAULT_ANSWERER_KEY, provider)
+            }
+            store.remove(LEGACY_DEFAULT_PROVIDER_KEY)
+        }
+
+        /** The stored default, read after the old setting has been carried over. */
+        private fun migratedAskDefault(store: KeyValueStore): String? {
+            migrateAskDefaults(store)
+            return store.getString(ASK_DEFAULT_ANSWERER_KEY)
+        }
 
         /** A stored level snapped onto the ladder, or null for a book at the recorded level after all. */
         internal fun legalTrim(stored: Int): Int? = VolumeTrim.clamped(stored).takeIf { it != 0 }

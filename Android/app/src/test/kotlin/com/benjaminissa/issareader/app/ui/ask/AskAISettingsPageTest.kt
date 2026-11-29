@@ -1,0 +1,331 @@
+package com.benjaminissa.issareader.app.ui.ask
+
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isToggleable
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import com.benjaminissa.issareader.app.TestTokens
+import com.benjaminissa.issareader.app.ask.AIKeys
+import com.benjaminissa.issareader.app.ask.AskAICopy
+import com.benjaminissa.issareader.app.ask.AskCopy
+import com.benjaminissa.issareader.app.ask.AskCoordinator
+import com.benjaminissa.issareader.app.ask.AskHarness
+import com.benjaminissa.issareader.app.ask.CountingPlatform
+import com.benjaminissa.issareader.app.ask.NoKeys
+import com.benjaminissa.issareader.app.model.PlaybackSettings
+import com.benjaminissa.issareader.app.model.SignOutCentre
+import com.benjaminissa.issareader.app.ui.settings.SettingsRoutes
+import com.benjaminissa.issareader.ask.AskAvailability
+import com.benjaminissa.issareader.ask.AskIndexStore
+import com.benjaminissa.issareader.ask.ProviderKind
+import com.benjaminissa.issareader.ask.ProviderModel
+import com.benjaminissa.issareader.ask.android.MlKitStartup
+import com.benjaminissa.issareader.core.InMemoryKeyValueStore
+import com.benjaminissa.issareader.ui.IssaTheme
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/**
+ * Ask AI's page, drawn: opening it with Ask off asks Gemini Nano nothing, the
+ * switch is where it is first asked, several places can be on at once and
+ * one is the default, and each account's row is two controls.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(qualifiers = "w402dp-h2600dp-xxhdpi")
+class AskAISettingsPageTest {
+    @get:Rule val compose = createComposeRule()
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+    private val directory = AskHarness.temporaryDirectory()
+    private val defaults = InMemoryKeyValueStore()
+    private val settings = PlaybackSettings(defaults, SignOutCentre())
+    private val navigated = mutableListOf<String>()
+
+    private fun coordinator(platform: CountingPlatform, keys: AIKeys = AIKeys(NoKeys, defaults)) = AskCoordinator(
+        settings = settings,
+        platform = platform,
+        defaults = defaults,
+        scope = scope,
+        store = AskIndexStore(directory),
+        centre = SignOutCentre(),
+        keys = keys,
+    )
+
+    /** Keys registered in this test's own preferences, over an in-memory store. */
+    private fun keysWith(vararg kinds: ProviderKind): AIKeys = AIKeys(TestTokens(), defaults).also { keys ->
+        for (kind in kinds) {
+            keys.register(kind, "sk-test-1", ProviderModel(id = "m-${kind.rawValue}", displayName = "Model ${kind.displayName}", contextSize = 200_000))
+        }
+    }
+
+    private fun show(coordinator: AskCoordinator, eink: Boolean = false) {
+        compose.setContent {
+            IssaTheme(darkTheme = false, eink = eink) { AskAISettingsPage(coordinator, onBack = {}, onNavigate = { navigated += it }) }
+        }
+        compose.waitForIdle()
+    }
+
+    private val masterSwitch get() = compose.onNode(isToggleable() and hasAnyAncestor(hasTestTag("settings.ask.toggle")))
+
+    private fun exists(tag: String): Boolean = compose.onAllNodes(hasTestTag(tag), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+
+    @After
+    fun tearDown() {
+        scope.cancel()
+        settings.close()
+        directory.deleteRecursively()
+    }
+
+    @Test
+    fun `opening Ask AI with Ask off asks Gemini Nano nothing, and shows only the switch`() {
+        val platform = CountingPlatform()
+        show(coordinator(platform))
+
+        masterSwitch.assertIsOff()
+        compose.onNodeWithText(AskAICopy.MASTER_TITLE).assertExists()
+        compose.onNodeWithText(AskAICopy.MASTER_OFF_NOTE).assertExists()
+        assertFalse("nothing set up while it is off", exists("settings.ask.card.accounts"))
+        assertFalse(exists("settings.ask.defaultAnswerer"))
+        assertEquals(0, platform.calls)
+        assertFalse(MlKitStartup.isStarted)
+    }
+
+    @Test
+    fun `the switch is where the phone is first asked, and on, the page is whole`() {
+        val platform = CountingPlatform(availability = AskAvailability.AVAILABLE)
+        show(coordinator(platform))
+
+        compose.onNodeWithTag("settings.ask.toggle").performClick()
+        compose.waitUntil(5_000) { platform.availabilityCalls == 1 }
+        compose.waitForIdle()
+
+        masterSwitch.assertIsOn()
+        assertTrue(settings.askEnabled)
+        assertEquals("only the availability is read; the model waits for a question", 0, platform.modelCalls)
+        compose.onNodeWithText(AskAICopy.SPOILERS).assertExists()
+        // First time: this phone is the default, and nothing is connected.
+        compose.onNode(hasTestTag("settings.ask.defaultAnswerer") and hasText("This phone", substring = true)).assertExists()
+        compose.onNodeWithText(AskAICopy.bandDevice()).assertExists()
+        compose.onNodeWithText(AskAICopy.governedGoogle.text).assertExists()
+        compose.onNodeWithText(AskAICopy.BAND_ACCOUNTS).assertExists()
+        compose.onNodeWithText(AskAICopy.governedAccounts.text).assertExists()
+        compose.onNodeWithText(AskAICopy.accountSubNone(ProviderKind.OPENAI)).assertExists()
+        compose.onNodeWithText(AskAICopy.accountSubNone(ProviderKind.ANTHROPIC)).assertExists()
+    }
+
+    @Test
+    fun `a phone that cannot answer turns the switch back off, and offers an account as the way on`() {
+        val platform = CountingPlatform(availability = AskAvailability.UNSUPPORTED_DEVICE)
+        show(coordinator(platform))
+
+        compose.onNodeWithTag("settings.ask.toggle").performClick()
+        compose.waitUntil(5_000) { platform.availabilityCalls == 1 }
+        compose.waitForIdle()
+
+        masterSwitch.assertIsOff()
+        assertFalse(settings.askEnabled)
+        compose.onNodeWithText(AskAICopy.defaultNoteNone()).assertExists()
+        compose.onNodeWithText(AskAICopy.deviceUnavailableBand()).assertExists()
+        compose.onNodeWithText(AskAICopy.DEVICE_UNAVAILABLE_FACT).assertExists()
+        assertTrue(exists("settings.ask.account.openai"))
+    }
+
+    @Test
+    fun `without the system AI service the switch is disabled and nothing is asked, but an account can be added`() {
+        val platform = CountingPlatform().also { it.hasSystemService = false }
+        show(coordinator(platform))
+
+        masterSwitch.assertIsOff().assertIsNotEnabled()
+        compose.onNodeWithTag("settings.ask.toggle").performClick()
+        compose.waitForIdle()
+        assertFalse(settings.askEnabled)
+        assertEquals(0, platform.calls)
+        assertFalse(MlKitStartup.isStarted)
+
+        // Anthropic's Add goes straight to its key, which is the only way in.
+        compose.onNodeWithTag("settings.ask.account.anthropic").performClick()
+        assertEquals(listOf(SettingsRoutes.askAiKey(ProviderKind.ANTHROPIC)), navigated)
+    }
+
+    @Test
+    fun `with the system AI service the switch is enabled`() {
+        show(coordinator(CountingPlatform()))
+        masterSwitch.assertIsEnabled()
+    }
+
+    @Test
+    fun `with keys, the default is one of every place that is on, chosen in the picker`() {
+        settings.askEnabled = true
+        val coordinator = coordinator(CountingPlatform(), keysWith(ProviderKind.ANTHROPIC, ProviderKind.OPENAI))
+        show(coordinator)
+
+        compose.onNodeWithTag("settings.ask.defaultAnswerer").performClick()
+        compose.waitForIdle()
+        // The default first, then the rest in their order: the phone, OpenAI, Anthropic.
+        compose.onNodeWithTag("settings.ask.defaultPicker").assertExists()
+        compose.onNodeWithText(AskAICopy.pickerChipDevice()).assertExists()
+        compose.onNodeWithText(AskAICopy.pickerChipProvider(ProviderKind.OPENAI)).assertExists()
+        compose.onNodeWithText(AskAICopy.pickerChipProvider(ProviderKind.ANTHROPIC)).assertExists()
+
+        // The last of three, by identity.
+        compose.onNodeWithTag("settings.ask.defaultPicker.anthropic").performClick()
+        compose.onNodeWithTag("settings.ask.defaultPicker.ok", useUnmergedTree = true).performClick()
+        compose.waitForIdle()
+        assertEquals("anthropic", settings.askDefaultAnswerer)
+        compose.onNode(hasTestTag("settings.ask.defaultAnswerer") and hasText("Anthropic", substring = true)).assertExists()
+        // Its row says so, and OpenAI's does not.
+        compose.onNode(hasTestTag("ask.badge.default") and hasAnyAncestor(hasTestTag("settings.ask.account.anthropic")), useUnmergedTree = true).assertExists()
+        compose.onNode(hasTestTag("ask.badge.default") and hasAnyAncestor(hasTestTag("settings.ask.account.openai")), useUnmergedTree = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun `Cancel in the picker keeps the default where it was`() {
+        settings.askEnabled = true
+        show(coordinator(CountingPlatform(), keysWith(ProviderKind.OPENAI)))
+
+        compose.onNodeWithTag("settings.ask.defaultAnswerer").performClick()
+        compose.onNodeWithTag("settings.ask.defaultPicker.openai").performClick()
+        compose.onNodeWithText(AskAICopy.CANCEL).performClick()
+        compose.waitForIdle()
+        assertNull(settings.askDefaultAnswerer)
+    }
+
+    @Test
+    fun `each account's switch is its own, and turning off the default falls back`() {
+        settings.askEnabled = true
+        val coordinator = coordinator(CountingPlatform(), keysWith(ProviderKind.OPENAI, ProviderKind.ANTHROPIC))
+        coordinator.setDefaultAnswerer(com.benjaminissa.issareader.ask.AskAnswerer.ANTHROPIC)
+        show(coordinator)
+
+        // The second row's switch, found by what TalkBack says of it.
+        val anthropicSwitch = compose.onNode(hasContentDescription(AskAICopy.accountSwitch(ProviderKind.ANTHROPIC)) and isToggleable())
+        anthropicSwitch.assertIsOn()
+        anthropicSwitch.performClick()
+        compose.waitForIdle()
+
+        assertEquals(listOf("anthropic"), settings.askProvidersOff)
+        assertTrue("the other is untouched", coordinator.isProviderOn(ProviderKind.OPENAI))
+        compose.onNode(hasTestTag("settings.ask.defaultAnswerer") and hasText("This phone", substring = true)).assertExists()
+
+        // The picker lists it as off, and it cannot be chosen.
+        compose.onNodeWithTag("settings.ask.defaultAnswerer").performClick()
+        compose.onNodeWithText(AskAICopy.PICKER_OFF_SUB).assertExists()
+        compose.onNodeWithTag("settings.ask.defaultPicker.anthropic").assertIsNotEnabled()
+    }
+
+    @Test
+    fun `an account row is two controls, the name opening Manage and the switch only switching`() {
+        settings.askEnabled = true
+        show(coordinator(CountingPlatform(), keysWith(ProviderKind.OPENAI, ProviderKind.ANTHROPIC)))
+
+        compose.onNodeWithTag("settings.ask.account.anthropic.manage").performClick()
+        assertEquals(listOf(SettingsRoutes.askAiManage(ProviderKind.ANTHROPIC)), navigated)
+        assertTrue("the switch did not move", settings.askProvidersOff.isEmpty())
+
+        val manage = compose.onNodeWithTag("settings.ask.account.anthropic.manage").fetchSemanticsNode()
+        assertFalse("the name is not the switch", manage.config.contains(SemanticsProperties.ToggleableState))
+    }
+
+    @Test
+    fun `OpenAI's Add asks which way in, and the sheet leads to each`() {
+        settings.askEnabled = true
+        show(coordinator(CountingPlatform()))
+
+        compose.onNodeWithTag("settings.ask.account.openai").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText(AskAICopy.ADD_TITLE).assertExists()
+        compose.onNodeWithText(AskAICopy.ANTHROPIC_WHY).assertExists()
+        compose.onNodeWithTag("addAccount.openaiKey").performClick()
+        compose.waitForIdle()
+        assertEquals(listOf(SettingsRoutes.askAiKey(ProviderKind.OPENAI)), navigated)
+    }
+
+    @Test
+    fun `on a phone without the system AI service, a key makes the switch usable and the key is the default`() {
+        val platform = CountingPlatform().also { it.hasSystemService = false }
+        val coordinator = coordinator(platform, keysWith(ProviderKind.ANTHROPIC))
+        show(coordinator)
+
+        masterSwitch.assertIsEnabled()
+        compose.onNodeWithTag("settings.ask.toggle").performClick()
+        compose.waitForIdle()
+        assertTrue(settings.askEnabled)
+        masterSwitch.assertIsOn()
+        compose.onNodeWithText(AskAICopy.deviceUnavailableBand()).assertExists()
+        compose.onNode(hasTestTag("settings.ask.defaultAnswerer") and hasText("Anthropic", substring = true)).assertExists()
+        assertEquals(0, platform.calls)
+        assertFalse(MlKitStartup.isStarted)
+    }
+
+    @Test
+    fun `the Settings row says where questions start`() {
+        val coordinator = coordinator(CountingPlatform(), keysWith(ProviderKind.OPENAI))
+        assertEquals(AskAICopy.SETTINGS_SUB_OFF, AskAIPageState.settingsSubtitle(coordinator, noun = "phone"))
+        settings.askEnabled = true
+        assertEquals("Starts with This phone", AskAIPageState.settingsSubtitle(coordinator, noun = "phone"))
+        coordinator.setDefaultAnswerer(com.benjaminissa.issareader.ask.AskAnswerer.OPENAI)
+        assertEquals("Starts with OpenAI", AskAIPageState.settingsSubtitle(coordinator, noun = "phone"))
+
+        val bare = coordinator(CountingPlatform())
+        assertEquals("Answers on this phone · Add ChatGPT or Claude", AskAIPageState.settingsSubtitle(bare, noun = "phone"))
+    }
+
+    @Test
+    fun `with nowhere to ask, the Settings row and the Default row say None yet`() {
+        // A key, switched off, on a phone without Gemini Nano: on, and nowhere to ask.
+        val platform = CountingPlatform().also { it.hasSystemService = false }
+        val coordinator = coordinator(platform, keysWith(ProviderKind.ANTHROPIC))
+        coordinator.setEnabled(true)
+        coordinator.setProvider(ProviderKind.ANTHROPIC, on = false)
+        assertEquals(AskAICopy.DEFAULT_NONE, AskAIPageState.settingsSubtitle(coordinator, noun = "phone"))
+        show(coordinator)
+        compose.onNode(hasTestTag("settings.ask.defaultAnswerer") and hasText(AskAICopy.DEFAULT_NONE, substring = true)).assertExists()
+        compose.onNodeWithText(AskAICopy.defaultNoteNone()).assertExists()
+        // None yet goes to adding an account.
+        compose.onNodeWithTag("settings.ask.defaultAnswerer").performClick()
+        compose.onNodeWithText(AskAICopy.ADD_TITLE).assertExists()
+    }
+
+    @Test
+    fun `while Gemini Nano downloads, the phone's card says so under its band`() {
+        val platform = CountingPlatform(availability = AskAvailability.MODEL_DOWNLOADING)
+        settings.askEnabled = true
+        val coordinator = coordinator(platform)
+        coordinator.checkAvailability()
+        compose.waitUntil(5_000) { platform.availabilityCalls == 1 }
+        show(coordinator)
+        compose.onNodeWithText(AskCopy.stillDownloading()).assertExists()
+        compose.onNodeWithText(AskAICopy.bandDevice()).assertExists()
+    }
+
+    @Test
+    fun `the disabled switch still reads in E-Ink mode`() {
+        show(coordinator(CountingPlatform().also { it.hasSystemService = false }), eink = true)
+        masterSwitch.assertIsNotEnabled()
+        compose.onNodeWithText(AskAICopy.defaultNoteNone()).assertExists()
+        compose.onNode(SemanticsMatcher.expectValue(SemanticsProperties.TestTag, "ask.band.warning"), useUnmergedTree = true).assertExists()
+    }
+}

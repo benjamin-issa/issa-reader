@@ -4,6 +4,8 @@ import com.benjaminissa.issareader.app.ask.AskHarness.Companion.boundary
 import com.benjaminissa.issareader.app.ask.AskHarness.Companion.source
 import com.benjaminissa.issareader.app.TestTokens
 import com.benjaminissa.issareader.app.model.PlaybackSettings
+import com.benjaminissa.issareader.app.ui.ask.AskAIPageState
+import com.benjaminissa.issareader.app.ui.ask.AskDisclosure
 import com.benjaminissa.issareader.app.model.SignOutCentre
 import com.benjaminissa.issareader.ask.AskAnswerer
 import com.benjaminissa.issareader.ask.AskAvailability
@@ -98,7 +100,7 @@ class AskProviderTest {
         harness.run {
             val job = ask(AskAnswerer.ANTHROPIC)
             val failure = (job.state as AskJob.State.Failed).failure
-            assertTrue(failure.message("phone", AskAnswerer.ANTHROPIC).contains("Settings › Advanced"))
+            assertTrue(failure.message("phone", AskAnswerer.ANTHROPIC).contains("Settings › Ask AI"))
             assertTrue(model.received.isEmpty())
             assertTrue(providers.getValue(ProviderKind.ANTHROPIC).received.isEmpty())
             assertTrue("no provider model was even built", built.isEmpty())
@@ -165,10 +167,10 @@ class AskProviderTest {
     @Test
     fun `the failure sentences name the provider`() {
         val expected = mapOf(
-            AskFailure.KeyRefused to "Anthropic refused your key. Check it in Settings › Advanced.",
+            AskFailure.KeyRefused to "Anthropic refused your key. Check it in Settings › Ask AI.",
             AskFailure.OutOfCredit to "Your Anthropic account is out of credit or has reached its spending limit.",
             AskFailure.RateLimited to "Anthropic is limiting how often your key can ask. Try again in a minute.",
-            AskFailure.ModelUnavailable to "The Anthropic model you chose isn't available to your key. Choose another in Settings › Advanced.",
+            AskFailure.ModelUnavailable to "The Anthropic model you chose isn't available to your key. Choose another in Settings › Ask AI.",
             AskFailure.ProviderUnreachable to "Couldn't reach Anthropic. Check your connection and try again.",
             AskFailure.Declined to "Anthropic declined to answer that one.",
         )
@@ -207,7 +209,7 @@ class AskProviderTest {
                 assertEquals(listOf(ProviderKind.ANTHROPIC), keys.registered)
                 assertNull(tokens.read("openai"))
                 assertEquals("sk-ant-test-1", tokens.read("anthropic"))
-                assertNull("a default naming a removed key goes with it", settings.askDefaultProvider)
+                assertNull("a default naming a removed key goes with it", settings.askDefaultAnswerer)
                 val job = ask(AskAnswerer.OPENAI)
                 assertTrue(job.state is AskJob.State.Failed)
                 assertTrue(providers.getValue(ProviderKind.OPENAI).received.isEmpty())
@@ -223,16 +225,22 @@ class AskProviderTest {
         val settings = PlaybackSettings(InMemoryKeyValueStore(), SignOutCentre())
         try {
             val both = listOf(ProviderKind.ANTHROPIC, ProviderKind.OPENAI)
-            assertEquals(AskAnswerer.DEVICE, AskDefaults.answerer(settings, both, deviceSupported = true))
-            settings.askDefaultProvider = ProviderKind.OPENAI.rawValue
-            assertEquals(AskAnswerer.OPENAI, AskDefaults.answerer(settings, both, deviceSupported = true))
-            // A default naming a provider whose key has gone is ignored.
-            assertEquals(AskAnswerer.DEVICE, AskDefaults.answerer(settings, listOf(ProviderKind.ANTHROPIC), deviceSupported = true))
-            assertEquals(listOf(AskAnswerer.DEVICE, AskAnswerer.ANTHROPIC, AskAnswerer.OPENAI), AskDefaults.choices(both, deviceSupported = true))
-            // A phone that can never run Gemini Nano starts on the first key added.
-            settings.askDefaultProvider = null
-            assertEquals(AskAnswerer.OPENAI, AskDefaults.answerer(settings, listOf(ProviderKind.OPENAI, ProviderKind.ANTHROPIC), deviceSupported = false))
-            assertEquals(listOf(AskAnswerer.ANTHROPIC), AskDefaults.choices(listOf(ProviderKind.ANTHROPIC), deviceSupported = false))
+            fun start(registered: List<ProviderKind> = both, deviceSupported: Boolean = true): AskAnswerer? =
+                AskDefaults.defaultAnswerer(settings.askDefaultAnswerer, AskDefaults.offered(settings, registered, deviceSupported))
+            assertEquals("a question goes to a provider only because the reader chose it", AskAnswerer.DEVICE, start())
+            AskDefaults.setDefault(AskAnswerer.OPENAI, settings)
+            assertEquals(AskAnswerer.OPENAI, start())
+            // A default naming a provider whose key has gone is passed over.
+            assertEquals(AskAnswerer.DEVICE, start(listOf(ProviderKind.ANTHROPIC)))
+            assertEquals(
+                "OpenAI before Anthropic, whatever order they came in",
+                listOf(AskAnswerer.DEVICE, AskAnswerer.OPENAI, AskAnswerer.ANTHROPIC),
+                AskDefaults.offered(settings, both, deviceSupported = true),
+            )
+            // A phone that can never run Gemini Nano starts on the first provider offered.
+            settings.askDefaultAnswerer = null
+            assertEquals(AskAnswerer.OPENAI, start(deviceSupported = false))
+            assertEquals(listOf(AskAnswerer.ANTHROPIC), AskDefaults.offered(settings, listOf(ProviderKind.ANTHROPIC), deviceSupported = false))
         } finally {
             settings.close()
         }
@@ -245,12 +253,13 @@ class AskProviderTest {
             assertEquals(AskAnswerer.DEVICE, coordinator.defaultAnswerer)
             ask(AskAnswerer.ANTHROPIC)
             assertEquals("the device is still where a new question starts", AskAnswerer.DEVICE, coordinator.defaultAnswerer)
-            assertNull(settings.askDefaultProvider)
+            assertNull(settings.askDefaultAnswerer)
             // The Settings default is honoured.
             coordinator.setDefaultAnswerer(AskAnswerer.ANTHROPIC)
             assertEquals(AskAnswerer.ANTHROPIC, coordinator.defaultAnswerer)
             coordinator.setDefaultAnswerer(AskAnswerer.DEVICE)
-            assertNull(settings.askDefaultProvider)
+            assertEquals("device", settings.askDefaultAnswerer)
+            assertEquals(AskAnswerer.DEVICE, coordinator.defaultAnswerer)
         }
     }
 
@@ -265,7 +274,7 @@ class AskProviderTest {
                 assertTrue(settings.askEnabled)
                 assertTrue(coordinator.deviceSupported)
                 assertEquals(AskAnswerer.DEVICE, coordinator.defaultAnswerer)
-                assertEquals(listOf(AskAnswerer.DEVICE, AskAnswerer.ANTHROPIC), coordinator.answerChoices)
+                assertEquals(listOf(AskAnswerer.DEVICE, AskAnswerer.ANTHROPIC), coordinator.offeredAnswerers)
                 assertEquals(AskCopy.stillDownloading(), coordinator.deviceNotice)
                 assertTrue("the sheet takes a question for the key", coordinator.canAsk)
                 assertNull(coordinator.sheetNotice)
@@ -287,17 +296,41 @@ class AskProviderTest {
                 assertEquals(
                     "neither is Gemini Nano offered",
                     listOf(AskAnswerer.OPENAI, AskAnswerer.ANTHROPIC),
-                    coordinator.answerChoices,
+                    coordinator.offeredAnswerers,
                 )
                 assertTrue("the sparkle shows", coordinator.isOffered)
                 assertTrue(coordinator.canAsk)
                 assertTrue("the switch can be used", coordinator.isSupported)
                 assertTrue(coordinator.settingsState.isOn)
-                assertEquals(AskCopy.keysOnly(listOf(ProviderKind.OPENAI, ProviderKind.ANTHROPIC)), coordinator.settingsFooter)
-                assertTrue(text(ask(coordinator.defaultAnswerer))?.contains("(openai)") == true)
+                // The phone's card warns, with no line of its own under the band.
+                assertNull(coordinator.deviceNote)
+                assertFalse(AskAIPageState.of(coordinator, noun = "phone").device.available)
+                assertTrue(text(ask(coordinator.defaultAnswerer!!))?.contains("(openai)") == true)
                 // A Settings default naming a registered provider wins.
                 coordinator.setDefaultAnswerer(AskAnswerer.ANTHROPIC)
                 assertEquals(AskAnswerer.ANTHROPIC, coordinator.defaultAnswerer)
+                assertEquals("ML Kit is never asked anything", 0, platform.calls)
+            }
+        }
+    }
+
+    @Test
+    fun `a provider switched off brings nothing, and connecting it again turns it on`() {
+        val (defaults, tokens) = registeredBeforeLaunch(ProviderKind.ANTHROPIC)
+        val platform = CountingPlatform().apply { hasSystemService = false }
+        harness(platform = platform, defaults = defaults, keyStore = tokens).use { harness ->
+            harness.run {
+                assertTrue(coordinator.canAsk)
+                coordinator.setProvider(ProviderKind.ANTHROPIC, on = false)
+                assertFalse("a provider switched off brings nothing", coordinator.canAsk)
+                assertFalse(coordinator.isOffered)
+                assertNull(coordinator.defaultAnswerer)
+                assertEquals(listOf(ProviderKind.ANTHROPIC), coordinator.switchedOffProviders)
+                assertTrue("still connected, so the switch stays usable", coordinator.isSupported)
+                assertTrue(coordinator.registerKey(ProviderKind.ANTHROPIC, "sk-ant-test-2", claude, makeDefault = true))
+                assertTrue(coordinator.canAsk)
+                assertEquals(AskAnswerer.ANTHROPIC, coordinator.defaultAnswerer)
+                assertEquals("anthropic", settings.askDefaultAnswerer)
                 assertEquals("ML Kit is never asked anything", 0, platform.calls)
             }
         }
@@ -355,7 +388,7 @@ class AskProviderTest {
                     coordinator.checkAvailability()?.join()
                     assertTrue(settings.askEnabled)
                     assertEquals(AskCopy.needsSystemUpdate(), coordinator.deviceNotice)
-                    assertTrue(coordinator.settingsFooter.startsWith(AskCopy.needsSystemUpdate()))
+                    assertEquals("said under the phone's band", AskCopy.needsSystemUpdate(), coordinator.deviceNote)
                 }
             }
         }
@@ -512,16 +545,32 @@ class AskProviderTest {
     }
 
     @Test
-    fun `with a key, the Settings footer says where questions can go`() = harness().use { harness ->
+    fun `the set-up prompt is offered until an account is connected, or the reader closes it`() = harness().use { harness ->
         harness.run {
-            assertEquals(AskSettingsState.On.footer(), coordinator.settingsFooter)
+            assertTrue(coordinator.offersSetupNudge)
             register(ProviderKind.ANTHROPIC)
-            assertEquals(AskCopy.promise() + AskCopy.providerSentence(listOf(ProviderKind.ANTHROPIC)), coordinator.settingsFooter)
-            assertTrue(coordinator.settingsFooter.contains("go to Anthropic, with the text of the book up to where you've read"))
+            assertFalse("an account of their own", coordinator.offersSetupNudge)
+            coordinator.removeKey(ProviderKind.ANTHROPIC)
+            assertTrue(coordinator.offersSetupNudge)
+            coordinator.dismissSetupNudge()
+            assertFalse(coordinator.offersSetupNudge)
+            assertTrue("remembered", settings.askSetupNudgeDismissed)
+        }
+    }
+
+    @Test
+    fun `with a key, Ask AI's page says where questions can go`() = harness().use { harness ->
+        harness.run {
+            assertEquals("Answers on this phone · Add ChatGPT or Claude", AskAIPageState.settingsSubtitle(coordinator, noun = "phone"))
+            register(ProviderKind.ANTHROPIC)
+            val row = AskAIPageState.of(coordinator, noun = "phone").accounts.single { it.kind == ProviderKind.ANTHROPIC }
+            assertTrue(row.connected && row.isOn && !row.isDefault)
+            assertEquals("API key · Claude Test", row.subtitle)
+            assertEquals("Starts with This phone", AskAIPageState.settingsSubtitle(coordinator, noun = "phone"))
+            assertEquals("Sent to Anthropic, using your key", AskDisclosure.caption(AskAnswerer.ANTHROPIC).heading)
+            assertEquals("Sent to Anthropic when you ask with this key", AskDisclosure.key(ProviderKind.ANTHROPIC).heading)
             // What goes where, and nothing said on the provider's behalf.
-            assertFalse(coordinator.settingsFooter.contains("says"))
-            assertFalse(coordinator.settingsFooter.contains("30 days"))
-            assertEquals("Sends your question and the book so far to Anthropic, using your key.", AskDefaults.caption(AskAnswerer.ANTHROPIC))
+            assertEquals("Governed by Anthropic’s privacy policy.", AskAICopy.governedOne(ProviderKind.ANTHROPIC).text)
         }
     }
 

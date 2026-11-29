@@ -85,6 +85,7 @@ internal val IconRowDivider = 50.dp
  * collapsing as it scrolls, or inline — with a back button when it was pushed.
  *
  * @param listTag the list's test tag, the Swift view's `accessibilityIdentifier`.
+ * @param titleAccessory drawn after a large title: Ask AI's Beta capsule.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalComposeUiApi::class)
 @Composable
@@ -96,6 +97,7 @@ internal fun SettingsPage(
     listTag: String? = null,
     actions: @Composable RowScope.() -> Unit = {},
     overlay: @Composable BoxScope.() -> Unit = {},
+    titleAccessory: (@Composable () -> Unit)? = null,
     content: LazyListScope.() -> Unit,
 ) {
     val behavior = if (largeTitle) {
@@ -111,7 +113,7 @@ internal fun SettingsPage(
         containerColor = Palette.paper,
         topBar = {
             if (largeTitle) {
-                LargeTitleBar(title, behavior, onBack = onBack, actions = actions)
+                LargeTitleBar(title, behavior, onBack = onBack, actions = actions, titleAccessory = titleAccessory)
             } else {
                 InlineTitleBar(title, onBack = onBack, actions = actions, scrollBehavior = behavior)
             }

@@ -3,6 +3,8 @@ package com.benjaminissa.issareader.app.ask
 import com.benjaminissa.issareader.app.TestTokens
 import com.benjaminissa.issareader.app.ask.AskHarness.Companion.boundary
 import com.benjaminissa.issareader.app.ask.AskHarness.Companion.source
+import com.benjaminissa.issareader.app.ui.ask.AskAIPageState
+import com.benjaminissa.issareader.app.ui.ask.AskDisclosure
 import com.benjaminissa.issareader.app.ui.ask.AskOriginLabel
 import com.benjaminissa.issareader.app.ui.ask.AskOriginState
 import com.benjaminissa.issareader.ask.AskAnswer
@@ -392,7 +394,7 @@ class AskChatGptSignInTest {
             assertNull(keyStore.read("openai.oauth"))
             assertNull(keys.signInSession(ProviderKind.OPENAI))
             assertNull(coordinator.signedInAccount(ProviderKind.OPENAI))
-            assertNull("the default that named it went with it", harness.settings.askDefaultProvider)
+            assertNull("the default that named it went with it", harness.settings.askDefaultAnswerer)
             assertEquals("oaiapp_issued", keys.openAiClientId())
             settled { revoked.isNotEmpty() }
             // The store revoked what it displaced; the token provider, retired, had nothing newer.
@@ -1084,7 +1086,7 @@ class AskChatGptSignInTest {
                 assertNull("the next sign-in registers afresh", keys.openAiClientId())
                 assertNull(defaults.getString(AIKeys.OPENAI_CLIENT_ID_KEY))
                 assertEquals(
-                    "Your ChatGPT sign-in expired. Sign in again in Settings › Advanced.",
+                    "Your ChatGPT sign-in expired. Sign in again in Settings › Ask AI.",
                     AskFailure.SignInExpired.message("phone", AskAnswerer.OPENAI),
                 )
                 // And it does: the browser is asked with no client id.
@@ -1177,7 +1179,7 @@ class AskChatGptSignInTest {
                 val job = ask()
                 val failure = (job.state as AskJob.State.Failed).failure
                 assertEquals(
-                    "Your ChatGPT sign-in isn't on this phone any more. Sign in again in Settings › Advanced.",
+                    "Your ChatGPT sign-in isn't on this phone any more. Sign in again in Settings › Ask AI.",
                     failure.message("phone", AskAnswerer.OPENAI),
                 )
                 assertEquals(AskCopy.signInGone(noun = "phone"), failure.message("phone", AskAnswerer.OPENAI))
@@ -1192,19 +1194,15 @@ class AskChatGptSignInTest {
 
     @Test
     fun `the caption and the pill say plan where they would say key`() {
-        assertEquals(
-            "Sends your question and the book so far to OpenAI, using your ChatGPT plan.",
-            AskDefaults.caption(AskAnswerer.OPENAI, noun = "phone", chatGptPlan = true),
-        )
-        assertEquals(
-            "Sends your question and the book so far to OpenAI, using your key.",
-            AskDefaults.caption(AskAnswerer.OPENAI, noun = "phone"),
-        )
+        assertEquals("Sent to OpenAI, using your ChatGPT plan", AskDisclosure.caption(AskAnswerer.OPENAI, chatGptPlan = true, noun = "phone").heading)
+        assertEquals("Sent to OpenAI, using your key", AskDisclosure.caption(AskAnswerer.OPENAI, noun = "phone").heading)
+        assertTrue("both say what is sent", AskDisclosure.caption(AskAnswerer.OPENAI, chatGptPlan = true).carriesLabels)
         assertEquals(
             "a plan is not said of the phone",
-            AskDefaults.caption(AskAnswerer.DEVICE, noun = "phone"),
-            AskDefaults.caption(AskAnswerer.DEVICE, noun = "phone", chatGptPlan = true),
+            AskDisclosure.caption(AskAnswerer.DEVICE, noun = "phone"),
+            AskDisclosure.caption(AskAnswerer.DEVICE, chatGptPlan = true, noun = "phone"),
         )
+        assertEquals("Answered on this phone. Issa Reader sends nothing.", AskDisclosure.caption(AskAnswerer.DEVICE, noun = "phone").heading)
 
         val before = AskOriginLabel.forState(AskOriginState.Unanswered(AskAnswerer.OPENAI), "GPT-6.2 Sol", chatGptPlan = true)!!
         assertEquals("the glyph is the key's still: only the words change", "key", before.glyph)
@@ -1231,60 +1229,18 @@ class AskChatGptSignInTest {
     }
 
     @Test
-    fun `the settings footer says plan for a sign-in, key for a key, and both for both`() {
-        val both = listOf(ProviderKind.ANTHROPIC, ProviderKind.OPENAI)
-        val openAi = listOf(ProviderKind.OPENAI)
-        val plan = setOf(ProviderKind.OPENAI)
-
-        assertEquals(
-            " Questions you send to OpenAI go there with the text of the book up to where you've read, using your ChatGPT plan. " +
-                "Accounts are in Settings › Advanced.",
-            AskCopy.providerSentence(openAi, plan),
-        )
-        assertEquals(
-            " Questions you send with your own key or ChatGPT plan go to Anthropic and OpenAI, with the text of the book up to " +
-                "where you've read. Accounts are in Settings › Advanced.",
-            AskCopy.providerSentence(both, plan),
-        )
-        assertEquals(
-            "as it has always said, with only keys",
-            " Questions you send with your own key go to Anthropic and OpenAI, with the text of the book up to where you've read. " +
-                "Keys are in Settings › Advanced.",
-            AskCopy.providerSentence(both),
-        )
-        assertEquals("", AskCopy.providerSentence(emptyList(), plan))
-
-        assertEquals(
-            "This phone can't run Gemini Nano, so your questions and the text of the book up to where you've read are sent to " +
-                "OpenAI, using your ChatGPT plan. Accounts are in Settings › Advanced. Answers can contain spoilers and mistakes.",
-            AskCopy.keysOnly(openAi, noun = "phone", chatGptPlans = plan),
-        )
-        assertEquals(
-            "This phone can't run Gemini Nano, so your questions and the text of the book up to where you've read are sent to " +
-                "Anthropic and OpenAI, using your own key or ChatGPT plan. Accounts are in Settings › Advanced. Answers can " +
-                "contain spoilers and mistakes.",
-            AskCopy.keysOnly(both, noun = "phone", chatGptPlans = plan),
-        )
-        assertEquals(
-            "This phone can't run Gemini Nano, so your questions and the text of the book up to where you've read are sent to " +
-                "OpenAI, using your own key. Keys are in Settings › Advanced. Answers can contain spoilers and mistakes.",
-            AskCopy.keysOnly(openAi, noun = "phone"),
-        )
-    }
-
-    @Test
-    fun `the coordinator's footer follows what is registered`() = SignedIn().use { test ->
+    fun `Ask AI's page says ChatGPT for a sign-in, key for a key`() = SignedIn().use { test ->
         test.run {
             signInAndAgree()
-            assertTrue(coordinator.settingsFooter, coordinator.settingsFooter.endsWith("using your ChatGPT plan. Accounts are in Settings › Advanced."))
+            fun row(kind: ProviderKind) = AskAIPageState.of(coordinator, noun = "phone").accounts.single { it.kind == kind }
+            assertTrue(row(ProviderKind.OPENAI).subtitle, row(ProviderKind.OPENAI).subtitle.startsWith("ChatGPT account · "))
 
             assertTrue(coordinator.registerKey(ProviderKind.ANTHROPIC, "sk-ant-test-1", claude))
-            assertTrue(coordinator.settingsFooter, "your own key or ChatGPT plan" in coordinator.settingsFooter)
-            assertTrue(coordinator.settingsFooter.endsWith("Accounts are in Settings › Advanced."))
+            assertTrue(row(ProviderKind.ANTHROPIC).subtitle.startsWith("API key · "))
 
             coordinator.removeKey(ProviderKind.OPENAI)
-            assertTrue(coordinator.settingsFooter, coordinator.settingsFooter.endsWith("Keys are in Settings › Advanced."))
-            assertFalse("ChatGPT" in coordinator.settingsFooter)
+            assertEquals("ChatGPT account or API key", row(ProviderKind.OPENAI).subtitle)
+            assertFalse(row(ProviderKind.OPENAI).connected)
         }
     }
 
@@ -1301,12 +1257,10 @@ class AskChatGptSignInTest {
                 assertFalse(coordinator.deviceSupported)
                 assertTrue(coordinator.canAsk)
                 assertEquals(AskAnswerer.OPENAI, coordinator.defaultAnswerer)
-                assertEquals(listOf(AskAnswerer.OPENAI), coordinator.answerChoices)
-                assertEquals(
-                    AskCopy.keysOnly(listOf(ProviderKind.OPENAI), chatGptPlans = setOf(ProviderKind.OPENAI)),
-                    coordinator.settingsFooter,
-                )
-                val job = ask(coordinator.defaultAnswerer)
+                assertEquals(listOf(AskAnswerer.OPENAI), coordinator.offeredAnswerers)
+                assertEquals("Starts with OpenAI", AskAIPageState.settingsSubtitle(coordinator, noun = "phone"))
+                assertFalse("the phone's card warns", AskAIPageState.of(coordinator, noun = "phone").device.available)
+                val job = ask(coordinator.defaultAnswerer!!)
                 assertTrue("${job.state}", text(job)?.contains("(plan)") == true)
 
                 // Signed out, the phone is one that cannot ask again.

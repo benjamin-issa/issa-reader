@@ -215,7 +215,7 @@ sealed interface AskEvent {
  * Where a question is answered.
  *
  * Gemini Nano on the phone, unless the reader registered a key of their own
- * in Settings › Advanced and chose that provider for the question. Android
+ * in Settings › Ask AI and chose that provider for the question. Android
  * has no counterpart to Apple's servers.
  */
 enum class AskAnswerer(val rawValue: String) {
@@ -399,15 +399,15 @@ sealed class AskFailure(message: String) : Exception(message) {
             QuotaExceeded -> "$ASSISTANT has answered a lot of questions from this app recently. Try again shortly."
             BackgroundBlocked -> "$ASSISTANT only answers while the app is open. Your question will be answered when you come back."
             NeedsSystemUpdate -> "$ASSISTANT needs a system update on this $deviceNoun before it can answer. Check for updates in Settings."
-            KeyRefused -> "$place refused your key. Check it in Settings › Advanced."
+            KeyRefused -> "$place refused your key. Check it in Settings › Ask AI."
             OutOfCredit -> "Your $place account is out of credit or has reached its spending limit."
             RateLimited -> "$place is limiting how often your key can ask. Try again in a minute."
-            ModelUnavailable -> "The $place model you chose isn't available to your key. Choose another in Settings › Advanced."
+            ModelUnavailable -> "The $place model you chose isn't available to your key. Choose another in Settings › Ask AI."
             ProviderUnreachable -> "Couldn't reach $place. Check your connection and try again."
-            SignInExpired -> "Your ChatGPT sign-in expired. Sign in again in Settings › Advanced."
+            SignInExpired -> "Your ChatGPT sign-in expired. Sign in again in Settings › Ask AI."
             PlanLimitReached -> "You've reached your ChatGPT plan's usage limit for now. Try again later, or choose another way to answer."
             PlanRateLimited -> "ChatGPT is limiting how often you can ask. Try again in a minute."
-            PlanModelUnavailable -> "The model you chose isn't part of your ChatGPT plan. Choose another in Settings › Advanced."
+            PlanModelUnavailable -> "The model you chose isn't part of your ChatGPT plan. Choose another in Settings › Ask AI."
             is Other -> sentence
         }
     }

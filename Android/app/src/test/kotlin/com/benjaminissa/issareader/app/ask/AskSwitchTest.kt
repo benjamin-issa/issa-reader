@@ -139,7 +139,7 @@ class AskSwitchTest {
                     assertEquals(
                         "$availability",
                         "Gemini Nano is still downloading its model to this phone. Asking will work once it finishes. " +
-                            "To hide the button, turn off Ask about your book in Settings.",
+                            "To hide the button, turn off Ask AI about your books in Settings.",
                         coordinator.sheetNotice,
                     )
                 }
@@ -151,7 +151,7 @@ class AskSwitchTest {
     fun `the copy that needs a system update, and the one that is off, are asked for the way out as they should be`() {
         assertEquals(
             "Gemini Nano needs a system update on this phone before it can answer. Check for updates in Settings, then come back. " +
-                "To hide the button, turn off Ask about your book in Settings.",
+                "To hide the button, turn off Ask AI about your books in Settings.",
             AskCopy.sheetNeedsSystemUpdate("phone"),
         )
         // With the switch already off the sentence would point at a thing already done.

@@ -14,6 +14,8 @@ object Symbols {
     @DrawableRes val arrowClockwise: Int = R.drawable.ms_refresh
     /** `arrow.down.circle` */
     @DrawableRes val arrowDownCircle: Int = R.drawable.ms_arrow_circle_down
+    /** `arrow.down.to.line` */
+    @DrawableRes val arrowDownToLine: Int = R.drawable.ms_download
     /** `arrow.right` */
     @DrawableRes val arrowRight: Int = R.drawable.ms_arrow_forward
     /** `arrow.up.arrow.down` */
@@ -36,6 +38,10 @@ object Symbols {
     @DrawableRes val booksVertical: Int = R.drawable.ms_library_books
     /** `books.vertical.fill` */
     @DrawableRes val booksVerticalFill: Int = R.drawable.ms_library_books_fill
+    /** `bubble.left` */
+    @DrawableRes val bubbleLeft: Int = R.drawable.ms_chat_bubble
+    /** `building.2` */
+    @DrawableRes val building2: Int = R.drawable.ms_apartment
     /** `chart.bar.fill` */
     @DrawableRes val chartBarFill: Int = R.drawable.ms_equalizer_fill
     /** `checkmark` */
@@ -44,6 +50,8 @@ object Symbols {
     @DrawableRes val checkmarkCircle: Int = R.drawable.ms_check_circle
     /** `checkmark.circle.fill` */
     @DrawableRes val checkmarkCircleFill: Int = R.drawable.ms_check_circle_fill
+    /** `checkmark.shield` */
+    @DrawableRes val checkmarkShield: Int = R.drawable.ms_shield
     /** `chevron.down` */
     @DrawableRes val chevronDown: Int = R.drawable.ms_keyboard_arrow_down
     /** `chevron.forward` */
@@ -58,6 +66,8 @@ object Symbols {
     @DrawableRes val circleFill: Int = R.drawable.ms_circle_fill
     /** `clock` */
     @DrawableRes val clock: Int = R.drawable.ms_schedule
+    /** `creditcard` */
+    @DrawableRes val creditcard: Int = R.drawable.ms_credit_card
     /** `doc` */
     @DrawableRes val doc: Int = R.drawable.ms_draft
     /** `doc.on.doc` */
@@ -84,6 +94,8 @@ object Symbols {
     @DrawableRes val headphones: Int = R.drawable.ms_headphones
     /** `highlighter` */
     @DrawableRes val highlighter: Int = R.drawable.ms_ink_highlighter
+    /** `icloud.slash` */
+    @DrawableRes val icloudSlash: Int = R.drawable.ms_cloud_off
     /** `info.circle` */
     @DrawableRes val infoCircle: Int = R.drawable.ms_info
     /** `ipad` */
@@ -94,6 +106,8 @@ object Symbols {
     @DrawableRes val key: Int = R.drawable.ms_key
     /** `list.bullet` */
     @DrawableRes val listBullet: Int = R.drawable.ms_format_list_bulleted
+    /** `lock` */
+    @DrawableRes val lock: Int = R.drawable.ms_lock
     /** `magnifyingglass` */
     @DrawableRes val magnifyingglass: Int = R.drawable.ms_search
     /** `minus` */

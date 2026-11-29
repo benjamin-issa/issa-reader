@@ -1,0 +1,287 @@
+package com.benjaminissa.issareader.app.ask
+
+import com.benjaminissa.issareader.ask.ProviderKind
+
+/**
+ * A sentence with links in it: the words in order, some of them a link.
+ * [text] is what it says, read aloud and checked by the copy rules as one
+ * sentence.
+ */
+data class LinkedSentence(val parts: List<Part>) {
+    data class Part(val text: String, val url: String? = null)
+
+    val text: String get() = parts.joinToString("") { it.text }
+}
+
+/**
+ * Every word Ask AI's settings, its accounts and the Ask sheet's caption say,
+ * from the design's copy deck (`COPY.md`, the Android column), in one place so
+ * the screens cannot come to word one fact two ways — and so the copy rules
+ * can be tested against all of it ([disclosures]).
+ *
+ * The rules, which every sentence here keeps: it says what Issa Reader sends
+ * and to whom, or it points to a privacy policy. It never says what another
+ * company does with what it is sent, and never promises that the book's
+ * title, author or chapter names are left out.
+ *
+ * Curly apostrophes and the ellipsis character, as the deck writes them.
+ */
+object AskAICopy {
+    // Shared pieces
+
+    /** The green band: nothing is sent from this phone. */
+    fun bandDevice(noun: String = AskDevice.noun): String = "Answered on this $noun. Issa Reader sends nothing."
+    const val BAND_ACCOUNTS = "Sent to the account you ask with"
+    fun bandProvider(kind: ProviderKind): String = "Sent to ${kind.displayName} when you ask with it"
+    const val BAND_CHATGPT = "Sent to OpenAI when you ask with ChatGPT"
+    fun bandKey(kind: ProviderKind): String = "Sent to ${kind.displayName} when you ask with this key"
+    const val LABEL_QUESTION = "Your question"
+    const val LABEL_BOOK = "The book so far"
+
+    /** "Governed by OpenAI’s privacy policy.", the policy linked. */
+    fun governedOne(kind: ProviderKind): LinkedSentence = LinkedSentence(
+        listOf(
+            LinkedSentence.Part("Governed by "),
+            LinkedSentence.Part("${kind.displayName}’s privacy policy", kind.privacyPolicyUrl),
+            LinkedSentence.Part("."),
+        ),
+    )
+
+    /** The accounts card's: both policies, each linked by its company's name. */
+    val governedAccounts: LinkedSentence = LinkedSentence(
+        listOf(
+            LinkedSentence.Part("Governed by "),
+            LinkedSentence.Part("OpenAI’s", ProviderKind.OPENAI.privacyPolicyUrl),
+            LinkedSentence.Part(" or "),
+            LinkedSentence.Part("Anthropic’s", ProviderKind.ANTHROPIC.privacyPolicyUrl),
+            LinkedSentence.Part(" privacy policy."),
+        ),
+    )
+
+    /** Google's privacy policy, which Gemini Nano is governed by as part of Android. */
+    const val GOOGLE_PRIVACY_URL = "https://policies.google.com/privacy"
+
+    /** The phone's card: Gemini Nano is Android's, and Google's policy governs it. */
+    val governedGoogle: LinkedSentence = LinkedSentence(
+        listOf(
+            LinkedSentence.Part("Gemini Nano is part of Android, governed by "),
+            LinkedSentence.Part("Google’s privacy policy", GOOGLE_PRIVACY_URL),
+            LinkedSentence.Part("."),
+        ),
+    )
+
+    const val BADGE_DEFAULT = "DEFAULT"
+    const val SPOILERS = "Answers stay within what you’ve read, but they can include spoilers and mistakes."
+
+    // 01 Settings row
+
+    const val SETTINGS_HEADER = "Ask AI"
+    const val SETTINGS_ROW = "Ask AI"
+    fun settingsSubNone(noun: String = AskDevice.noun): String = "Answers on this $noun · Add ChatGPT or Claude"
+    fun settingsSubDefault(place: String): String = "Starts with $place"
+    const val SETTINGS_SUB_OFF = "Off"
+
+    // 02–05 Ask AI page
+
+    const val PAGE_TITLE = "Ask AI"
+    const val MASTER_TITLE = "Ask AI about your books"
+    const val MASTER_OFF_NOTE = "Turn on to see the Ask button while you read. Nothing is set up or sent until you do."
+    const val DEFAULT_HEADER = "Start questions with"
+    const val DEFAULT_ROW = "Default"
+    const val DEFAULT_NONE = "None yet"
+    const val DEFAULT_NOTE = "You can pick a different place each time you ask."
+    fun defaultNoteNone(noun: String = AskDevice.noun): String = "Add an AI account to ask on this $noun."
+    const val PLACES_HEADER = "Where answers come from"
+    fun deviceTitle(noun: String = AskDevice.noun): String = "On this $noun"
+    const val DEVICE_SUB = "Gemini Nano"
+    const val DEVICE_TRAILING = "Always on"
+    const val FACT_FREE = "Free"
+    const val FACT_OFFLINE = "Works offline"
+    const val DEVICE_UNAVAILABLE_TRAILING = "Unavailable"
+    fun deviceUnavailableBand(noun: String = AskDevice.noun): String = "Gemini Nano isn’t available on this $noun."
+    const val DEVICE_UNAVAILABLE_FACT = "You can still ask with your own AI account."
+    const val ACCOUNTS_TITLE = "Your AI accounts"
+    const val ACCOUNTS_SUB = "ChatGPT, OpenAI or Anthropic"
+    const val ACCOUNTS_FACT_COST = "Uses your ChatGPT plan, or billed to your API key"
+    const val ACCOUNTS_FACT_FALLBACK = "If it can’t answer, you’re told. It’s never sent elsewhere."
+    fun accountsNote(noun: String = AskDevice.noun): String = "Keys and sign-ins stay on this $noun. The switch decides which ones Ask offers."
+    fun accountSubNone(kind: ProviderKind): String = when (kind) {
+        ProviderKind.OPENAI -> "ChatGPT account or API key"
+        ProviderKind.ANTHROPIC -> "API key"
+    }
+    fun accountSubChatGpt(model: String): String = "ChatGPT account · $model"
+    fun accountSubKey(model: String): String = "API key · $model"
+    const val ACCOUNT_SIGN_IN_AGAIN = "Sign in again"
+    const val ACCOUNT_KEY_AGAIN = "Enter key again"
+    const val ACCOUNT_ADD = "Add"
+    fun accountSwitch(kind: ProviderKind): String = "Use ${kind.displayName} in Ask AI"
+    const val BETTER_HEADER = "Better answers"
+
+    // 06 Default picker
+
+    const val PICKER_TITLE = "Start questions with"
+    const val PICKER_INTRO = "You can pick a different place each time you ask."
+    fun pickerChipDevice(noun: String = AskDevice.noun): String = "Answered on this $noun"
+    fun pickerChipProvider(kind: ProviderKind): String = "Sent to ${kind.displayName}"
+    const val PICKER_OFF_SUB = "Turned off"
+    const val CANCEL = "Cancel"
+    const val OK = "OK"
+
+    // 08 Add an AI account
+
+    const val ADD_TITLE = "Add an AI account"
+    const val ADD_INTRO = "Ask with a model from an account you already have."
+    const val ADD_CHATGPT_TITLE = "ChatGPT account"
+    const val ADD_CHATGPT_SUB = "Use your ChatGPT Plus or Pro plan. No key needed."
+    fun addKeyTitle(kind: ProviderKind): String = "${kind.displayName} API key"
+    fun addKeySub(kind: ProviderKind): String = "Billed to your ${kind.displayName} account, per question."
+    const val ANTHROPIC_WHY = "Claude needs an API key. Anthropic doesn’t let other apps sign in with a Claude plan."
+    const val WHY = "Why?"
+    const val WHY_URL = "https://code.claude.com/docs/en/legal-and-compliance"
+    const val ADD_FOOTER = "Each one shows what it sends before you connect. ChatGPT and an OpenAI key can’t both be connected."
+    const val REPLACES_CHATGPT = "Replaces your ChatGPT sign-in"
+    const val REPLACES_KEY = "Replaces your OpenAI key"
+
+    // 09–11 ChatGPT
+
+    const val CHATGPT_TITLE = "ChatGPT"
+    const val CHATGPT_INTRO = "Use your ChatGPT Plus or Pro plan for Ask AI."
+    const val CHATGPT_FACT_COST = "Counts toward your ChatGPT plan’s usage limit"
+    const val FACT_WHEN = "Only when you ask with it, or make it your default"
+    fun chatGptFactSignIn(noun: String = AskDevice.noun): String = "Your sign-in stays on this $noun"
+    const val CHATGPT_AGREE = "Agree and Sign In"
+    const val USE_KEY_INSTEAD = "Use an API Key Instead"
+    const val CHATGPT_FOOTER = "You’ll sign in on OpenAI’s website. Nothing about your books is sent until you ask."
+    const val SIGNING_IN = "Signing in with ChatGPT…"
+    const val SIGNING_IN_FOOTER = "Finish signing in on OpenAI’s website, then come back here."
+    const val MODEL_TITLE = "Choose a model"
+    const val MODEL_HEADER_PLAN = "Models your ChatGPT plan can use"
+    const val MODEL_TESTED = "Tested with Issa Reader"
+    const val MODEL_FOOTER_PLAN = "Larger models answer better and use more of your plan’s limit."
+    const val MAKE_DEFAULT_TITLE = "Make it my default"
+
+    /** @param name "ChatGPT", "OpenAI" or "Anthropic": what the reader is connecting. */
+    fun makeDefaultSub(name: String): String = "Start new questions with $name."
+    const val CHATGPT_CONNECT = "Connect ChatGPT"
+
+    // 13–18 API keys
+
+    fun keyTitle(kind: ProviderKind): String = "${kind.displayName} API key"
+    fun keyFactCost(kind: ProviderKind): String = "Billed to your ${kind.displayName} account, per question"
+    const val KEY_HEADER = "Your key"
+    const val KEY_FIELD_LABEL = "API key"
+    fun keyPlaceholder(kind: ProviderKind): String = when (kind) {
+        ProviderKind.OPENAI -> "sk-proj-…"
+        ProviderKind.ANTHROPIC -> "sk-ant-…"
+    }
+    const val PASTE = "Paste"
+    const val CHECK_KEY = "Check Key"
+
+    /** Where to make a key, and that it stays here; "Get a key" linked to the provider's page. */
+    fun keyFooter(kind: ProviderKind, noun: String = AskDevice.noun): LinkedSentence = LinkedSentence(
+        listOf(
+            LinkedSentence.Part(
+                when (kind) {
+                    ProviderKind.OPENAI -> "Create a key on the OpenAI platform, under API keys. It stays on this $noun. "
+                    ProviderKind.ANTHROPIC -> "Create a key in the Claude Console, under API keys. It stays on this $noun. "
+                },
+            ),
+            LinkedSentence.Part(GET_KEY, getKeyUrl(kind)),
+        ),
+    )
+    const val GET_KEY = "Get a key"
+    fun getKeyUrl(kind: ProviderKind): String = when (kind) {
+        ProviderKind.OPENAI -> "https://platform.openai.com/api-keys"
+        ProviderKind.ANTHROPIC -> "https://platform.claude.com/docs/en/get-api-key"
+    }
+    const val HOW_TO_GET_KEY = "How to get a key"
+    const val MODEL_HEADER_KEY = "Models your key can use"
+    const val MODEL_FOOTER_KEY = "Larger models answer better and cost more per question."
+    fun keyConsent(kind: ProviderKind): String =
+        "When you ask with this key, your question and the book up to where you are are sent to ${kind.displayName}."
+    const val KEY_AGREE = "Agree and Add Key"
+
+    // 20–22 Manage
+
+    const val MANAGE_SUB_CHATGPT = "Signed in with ChatGPT"
+    const val MANAGE_SUB_KEY = "API key"
+    const val MANAGE_USE = "Use in Ask AI"
+    const val MANAGE_DEFAULT = "Default"
+    const val MANAGE_DEFAULT_YES = "Yes"
+    const val MANAGE_MAKE_DEFAULT = "Make Default"
+    const val MANAGE_MAKE_DEFAULT_OFF = "Turn it on first."
+    const val MANAGE_ACCOUNT = "Account"
+    const val MANAGE_KEY = "Key"
+    const val MANAGE_MODEL = "Model"
+    const val MANAGE_HEADER = "When you ask with it"
+    const val SIGN_OUT_CHATGPT = "Sign out of ChatGPT"
+    const val REPLACE_KEY = "Replace Key"
+    const val REMOVE_KEY = "Remove Key"
+    fun manageFooterSignIn(noun: String = AskDevice.noun): String = "Your sign-in stays on this $noun only."
+    fun manageFooterKey(noun: String = AskDevice.noun): String = "Your key stays on this $noun only."
+    const val SIGN_OUT_TITLE = "Sign out of ChatGPT?"
+    const val SIGN_OUT_BODY = "Questions can’t be sent to OpenAI until you connect again."
+    const val SIGN_OUT_CONFIRM = "Sign out"
+
+    /** The removal's question, today's sentence: its first half the dialog's title. */
+    fun removeKeyTitle(kind: ProviderKind, noun: String = AskDevice.noun): String = "Remove the ${kind.displayName} key from this $noun?"
+
+    /** And its second half, the dialog's body. */
+    fun removeKeyBody(kind: ProviderKind): String = "Questions can't be sent to ${kind.displayName} until you add one again."
+
+    /** A key as Manage shows it: its first characters and last three, never the whole. */
+    fun maskedKey(key: String): String {
+        val trimmed = key.trim()
+        if (trimmed.length < 12) return "…"
+        val head = when {
+            trimmed.startsWith("sk-ant-") -> "sk-ant-"
+            trimmed.startsWith("sk-proj-") -> "sk-proj-"
+            else -> trimmed.take(3)
+        }
+        return "$head…${trimmed.takeLast(3)}"
+    }
+
+    // 26–27 Ask sheet
+
+    const val ANSWER_WITH = "Answer with"
+    const val MENU_DEFAULT_SUB = "Default"
+    const val MENU_SETTINGS = "Ask AI Settings…"
+    const val CAPTION_CHATGPT = "Sent to OpenAI, using your ChatGPT plan"
+    fun captionKey(kind: ProviderKind): String = "Sent to ${kind.displayName}, using your key"
+    const val NUDGE_TITLE = "Want stronger answers?"
+    const val NUDGE_BODY = "Use your ChatGPT or Claude account."
+    const val NUDGE_SET_UP = "Set Up"
+    const val NUDGE_CLOSE = "Not now"
+
+    /**
+     * Every sentence the screens can show that says where a question goes, or
+     * what it is sent with, or whose policy governs it: the cards, the bands,
+     * the consent screens, the sheet's captions, and the notes beside them.
+     * What the copy rules are held to (`AskCopyRulesTest`).
+     */
+    fun disclosures(noun: String = AskDevice.noun): List<String> {
+        val providers = ProviderKind.entries
+        return listOf(
+            bandDevice(noun), BAND_ACCOUNTS, BAND_CHATGPT, LABEL_QUESTION, LABEL_BOOK,
+            governedAccounts.text, governedGoogle.text, SPOILERS,
+            settingsSubNone(noun), MASTER_OFF_NOTE, DEFAULT_NOTE, defaultNoteNone(noun),
+            FACT_FREE, FACT_OFFLINE, deviceUnavailableBand(noun), DEVICE_UNAVAILABLE_FACT,
+            ACCOUNTS_FACT_COST, ACCOUNTS_FACT_FALLBACK, accountsNote(noun),
+            pickerChipDevice(noun), PICKER_INTRO, PICKER_OFF_SUB,
+            ADD_INTRO, ADD_CHATGPT_SUB, ANTHROPIC_WHY, ADD_FOOTER, REPLACES_CHATGPT, REPLACES_KEY,
+            CHATGPT_INTRO, CHATGPT_FACT_COST, FACT_WHEN, chatGptFactSignIn(noun), CHATGPT_FOOTER, SIGNING_IN_FOOTER,
+            MODEL_FOOTER_PLAN, MODEL_FOOTER_KEY,
+            MANAGE_MAKE_DEFAULT_OFF, manageFooterSignIn(noun), manageFooterKey(noun), SIGN_OUT_BODY,
+            CAPTION_CHATGPT, NUDGE_BODY,
+            AskCopy.promise(noun),
+            SearchModelCopy.factLeaves(noun), SearchModelCopy.FACT_TOKENS, SearchModelCopy.pageLeaves(noun),
+            SearchModelCopy.PAGE_TOKENS, SearchModelCopy.SOURCE, SearchModelCopy.MOBILE_DATA_NOTE,
+        ) + providers.flatMap { kind ->
+            listOf(
+                bandProvider(kind), bandKey(kind), governedOne(kind).text, accountSubNone(kind),
+                pickerChipProvider(kind), addKeySub(kind), keyFactCost(kind), keyFooter(kind, noun).text,
+                keyConsent(kind), captionKey(kind), removeKeyTitle(kind, noun), removeKeyBody(kind),
+            )
+        }
+    }
+}

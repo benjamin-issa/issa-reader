@@ -152,7 +152,37 @@ data class NetworkCost(
  */
 object SearchModelCopy {
     const val TITLE = "On-device search model"
+
+    /** The notification's title while the download runs. */
     const val DOWNLOADING = "Downloading search model…"
+
+    // The card on the Ask AI page and its "How it works" page, in the
+    // design's copy deck's words.
+
+    /** "164.6 MB · one-time download", under the card's title before there is a model. */
+    fun subtitle(size: String): String = "$size · one-time download"
+    const val RECOMMENDED = "Recommended"
+    const val FACT_PASSAGES = "Finds the passages a question needs, for better answers"
+    fun factLeaves(noun: String = AskDevice.noun): String = "Runs on this $noun. Doesn’t change what can leave it."
+    const val FACT_TOKENS = "Can use fewer of your AI account’s tokens"
+    fun downloadPill(size: String): String = "Download · $size"
+    const val HOW_IT_WORKS = "How it works"
+    const val PAGE_TITLE = "Search model"
+    const val PAGE_PASSAGES = "Prepares your books so Ask AI can find the passages a question needs."
+    const val PAGE_BETTER = "Better passages, better answers. Issa Reader recommends it."
+    fun pageLeaves(noun: String = AskDevice.noun): String = "Runs on this $noun. It doesn’t change what can leave it."
+    const val PAGE_TOKENS = "With your own AI account, it can use fewer tokens on long books."
+    const val SIZE = "Size"
+    const val ONE_TIME = "One-time download"
+    const val SOURCE = "From Google Play, or from Issa Reader’s GitHub releases."
+    const val MOBILE_DATA_NOTE = "On mobile data, you’ll be asked first."
+
+    /** The card while the download runs. */
+    const val DOWNLOADING_ROW = "Downloading…"
+
+    /** The card while a book is being indexed with the model. */
+    const val PREPARING = "Indexing this book for search"
+    const val FAILED = "Couldn’t download"
     const val READY = "Ready"
     const val REMOVE = "Remove"
     const val CANCEL = "Cancel"
@@ -189,13 +219,4 @@ object SearchModelCopy {
 
     /** What the row says in place of "Ready" for a model on a device that cannot run it: it is there to be removed. */
     fun notUsed(noun: String = AskDevice.noun): String = "Not used on this $noun"
-
-    /**
-     * Appended to the section's footer wherever the row is offered: where the
-     * download comes from. Swift's sentence, with the two places Android's
-     * file can come from where Swift names its one.
-     */
-    fun footer(size: String, noun: String = AskDevice.noun): String =
-        " The optional search model is a one-time $size download from Google Play where it is available, " +
-            "otherwise from this project's GitHub Releases, and runs on this $noun to find earlier scenes more accurately."
 }
