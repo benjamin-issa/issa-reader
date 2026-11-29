@@ -653,6 +653,11 @@ final class LayoutSweepTests: XCTestCase {
         XCTAssertTrue(advanced.waitForExistence(timeout: 15), "no Advanced disclosure")
         advanced.tap()
         let openAIRow = app.descendants(matching: .any)["settings.aiKey.openai"].firstMatch
+        // What the OpenAI row says with nothing set up. It offers the ChatGPT
+        // sign-in as well as a key, so it does not read "Add key…" as the
+        // Anthropic row does: checked for that, this test failed at every
+        // width on a row that was right.
+        let openAIUnset = "Sign in or add key"
         // Scrolled to on the way in and again on each way back: on a short
         // screen (the Duo's outer display) the list comes back with the row
         // below the fold, where a lazy list has not made it yet.
@@ -708,7 +713,8 @@ final class LayoutSweepTests: XCTestCase {
         app.goBack()
         revealOpenAIRow()
         XCTAssertTrue(openAIRow.waitForExistence(timeout: 10))
-        XCTAssertTrue(openAIRow.label.contains("Add key"), "cancelling saved a key")
+        XCTAssertTrue(openAIRow.label.contains(openAIUnset),
+                      "cancelling saved a key: the row reads “\(openAIRow.label)”")
 
         // Then agree.
         openAIRow.tap()
@@ -746,7 +752,8 @@ final class LayoutSweepTests: XCTestCase {
         confirm.tap()
         revealOpenAIRow()
         XCTAssertTrue(openAIRow.waitForExistence(timeout: 10))
-        XCTAssertTrue(openAIRow.label.contains("Add key"), "the key was not removed")
+        XCTAssertTrue(openAIRow.label.contains(openAIUnset),
+                      "the key was not removed: the row reads “\(openAIRow.label)”")
     }
 
     // MARK: - The reader's chrome
