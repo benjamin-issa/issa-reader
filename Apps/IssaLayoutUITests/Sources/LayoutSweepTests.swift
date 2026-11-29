@@ -651,9 +651,12 @@ final class LayoutSweepTests: XCTestCase {
         guard openAskAISettings(app) else { return }
         capture(app, "askAI")
 
-        // Apple's servers: not on until the reader agrees.
+        // Apple's servers: not on until the reader agrees. Required, not
+        // checked if present: the one path off the device must be seen to
+        // wait for consent on every run.
         let servers = app.switches["settings.ask.appleServers"].firstMatch
-        if servers.waitForExistence(timeout: 5) {
+        XCTAssertTrue(servers.waitForExistence(timeout: 10), "Apple's servers' card is missing")
+        if servers.exists {
             reveal(servers, in: app)
             XCTAssertEqual(servers.value as? String, "0", "off unless the reader turns them on")
             tapSwitch(servers)
@@ -743,6 +746,19 @@ final class LayoutSweepTests: XCTestCase {
         confirm.tap()
         XCTAssertTrue(addOpenAI.waitForExistence(timeout: 10), "the key was not removed")
 
+        // The last row, too, and by identity: Anthropic's Add opens
+        // Anthropic's key page, not OpenAI's.
+        let addAnthropic = app.buttons["settings.ask.account.anthropic.add"].firstMatch
+        reveal(addAnthropic, in: app)
+        addAnthropic.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["screen.ask.key.anthropic"].waitForExistence(timeout: 10),
+                      "Anthropic's Add did not open Anthropic's key page")
+        XCTAssertFalse(app.descendants(matching: .any)["screen.ask.key.openai"].exists)
+        app.goBack()
+        let cancelAdd = app.buttons["ask.add.cancel"].firstMatch
+        XCTAssertTrue(cancelAdd.waitForExistence(timeout: 10))
+        cancelAdd.tap()
+
         // Ask off: only the switch is left.
         for _ in 0..<10 where !app.switches["settings.ask.toggle"].firstMatch.isHittable {
             app.swipeDown(velocity: .fast)
@@ -769,6 +785,19 @@ final class LayoutSweepTests: XCTestCase {
         let anthropic = app.switches["settings.ask.account.anthropic.switch"].firstMatch
         reveal(anthropic, in: app)
         XCTAssertEqual(anthropic.value as? String, "0", "Anthropic starts switched off")
+        // The last row, by identity: its switch and its page are Anthropic's.
+        tapSwitch(anthropic)
+        XCTAssertEqual(anthropic.value as? String, "1", "Anthropic's switch did not turn it on")
+        XCTAssertEqual(app.switches["settings.ask.account.openai.switch"].firstMatch.value as? String, "1",
+                       "turning Anthropic on moved OpenAI's switch")
+        let manageAnthropic = app.buttons["settings.ask.account.anthropic.manage"].firstMatch
+        reveal(manageAnthropic, in: app)
+        manageAnthropic.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["screen.ask.manage.anthropic"].waitForExistence(timeout: 10),
+                      "Anthropic's row did not open Anthropic's page")
+        app.goBack()
+        tapSwitch(anthropic)
+        XCTAssertEqual(anthropic.value as? String, "0")
 
         for _ in 0..<10 where !app.descendants(matching: .any)["settings.ask.default"].firstMatch.isHittable {
             app.swipeDown(velocity: .fast)

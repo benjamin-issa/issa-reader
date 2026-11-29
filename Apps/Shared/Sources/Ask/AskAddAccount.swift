@@ -47,11 +47,15 @@ final class AskConnectFlow {
     var problem: String?
     var isSigningIn = false
     @ObservationIgnored var signIn: Task<Void, Never>?
+    /// Which sign-in is the current one. A sign-in cancelled and started
+    /// again must not have the first one's ending speak for the second.
+    @ObservationIgnored var signInID: UUID?
 
     /// Forgets everything a step had: the reader went back.
     func reset() {
         signIn?.cancel()
         signIn = nil
+        signInID = nil
         session = nil
         checkedKey = nil
         models = []
@@ -88,7 +92,9 @@ struct AskAddAccountSheet: View {
         .environment(flow)
         .tint(Palette.tangerineText.color)
         #if os(macOS)
-        .frame(minWidth: 480, idealWidth: 520, minHeight: 600, idealHeight: 680)
+        // Inside the 560 × 520 Settings window: a sheet taller than its window
+        // is cut off, with the step's button out of reach. Each step scrolls.
+        .frame(minWidth: 460, idealWidth: 500, minHeight: 440, idealHeight: 480)
         #endif
         .onAppear {
             switch start {
@@ -285,25 +291,32 @@ private struct AskChatGPTConnect: View {
         .toolbar(removing: .title)
         #endif
         .accessibilityIdentifier("screen.ask.chatGPT")
+        // Another step's refusal (a key, say) is not ChatGPT's.
+        .onAppear { if !flow.isSigningIn { flow.problem = nil } }
     }
 
     private func signIn() {
+        let id = UUID()
         flow.problem = nil
         flow.isSigningIn = true
+        flow.signInID = id
         flow.signIn = Task {
-            defer { flow.isSigningIn = false }
+            // Only the sign-in still current may change the page: one the
+            // reader cancelled, and then started again, has no say.
+            defer { if flow.signInID == id { flow.isSigningIn = false } }
             do {
                 let session = try await coordinator.signInWithChatGPT()
                 let models = try await coordinator.models(for: .openAI, key: session.accessToken)
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, flow.signInID == id, path.last == .chatGPT else { return }
                 flow.session = session
                 flow.models = models
                 flow.chosen = models.first { $0.id == ProviderKind.openAI.preferredModelID } ?? models.first
                 path.append(.chatGPTModels)
             } catch let failure as OpenAIOAuth.Failure {
+                guard flow.signInID == id else { return }
                 flow.problem = failure == .cancelled ? nil : failure.userMessage
             } catch {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, flow.signInID == id else { return }
                 flow.problem = error.providerMessage(.openAI)
             }
         }
@@ -312,6 +325,7 @@ private struct AskChatGPTConnect: View {
     private func cancel() {
         flow.signIn?.cancel()
         flow.signIn = nil
+        flow.signInID = nil
         flow.isSigningIn = false
     }
 }
@@ -328,6 +342,9 @@ private struct AskProviderKeyEntry: View {
     @Environment(AskConnectFlow.self) private var flow
     @State private var key = ""
     @State private var isChecking = false
+    /// The check under way, so leaving the page stops it rather than letting
+    /// it push the next step over wherever the reader went.
+    @State private var checking: Task<Void, Never>?
     @FocusState private var fieldFocused: Bool
 
     var body: some View {
@@ -420,21 +437,34 @@ private struct AskProviderKeyEntry: View {
         #endif
         .accessibilityIdentifier("screen.ask.key.\(kind.rawValue)")
         .onAppear { flow.problem = nil }
+        .onDisappear {
+            // Only when the reader went back: on the way forward, the check
+            // has already finished.
+            if !path.contains(.key(kind)) {
+                checking?.cancel()
+                checking = nil
+            }
+        }
     }
 
     private func check(_ scroller: ScrollViewProxy) {
         let candidate = key.trimmingCharacters(in: .whitespacesAndNewlines)
         flow.problem = nil
         isChecking = true
-        Task {
+        checking?.cancel()
+        checking = Task {
             defer { isChecking = false }
             do {
                 let models = try await coordinator.models(for: kind, key: candidate)
+                // Still on this page: a reader who went back while the key was
+                // being checked does not have the next step pushed over them.
+                guard !Task.isCancelled, path.last == .key(kind) else { return }
                 flow.checkedKey = candidate
                 flow.models = models
                 flow.chosen = models.first { $0.id == kind.preferredModelID } ?? models.first
                 path.append(.keyModels(kind))
             } catch {
+                guard !Task.isCancelled, path.last == .key(kind) else { return }
                 flow.problem = error.providerMessage(kind)
                 // Where it can be seen: at the largest text sizes the field's
                 // section reaches below the screen.
@@ -455,6 +485,13 @@ private struct AskProviderModelChoice: View {
     @Environment(AskCoordinator.self) private var coordinator
     @Environment(PlaybackSettings.self) private var settings
     @Environment(AskConnectFlow.self) private var flow
+    /// Whether this replaces a key or sign-in the reader already had — read
+    /// once, before anything is stored. A replacement keeps the provider's
+    /// switch as the reader left it, and starts "Make it my default" at
+    /// whether it is the default now.
+    @State private var replacing: Bool?
+
+    private var target: ProviderKind { isChatGPT ? .openAI : kind }
 
     var body: some View {
         @Bindable var flow = flow
@@ -495,6 +532,13 @@ private struct AskProviderModelChoice: View {
         .paperListBackground()
         .navigationTitle(AskAICopy.modelTitle)
         .accessibilityIdentifier("screen.ask.model")
+        .onAppear {
+            guard replacing == nil else { return }
+            let had = coordinator.keys.registration(for: target) != nil
+                || coordinator.keys.unreadableRegistration(for: target) != nil
+            replacing = had
+            flow.makeDefault = had ? settings.askDefaultAnswerer == target.rawValue : true
+        }
     }
 
     private func connect() {
@@ -513,7 +557,18 @@ private struct AskProviderModelChoice: View {
                 : "The key couldn't be saved on this \(AskDevice.noun). Try again."
             return
         }
-        AskDefaults.providerConnected(isChatGPT ? .openAI : kind, makeDefault: flow.makeDefault, settings: settings)
+        if replacing == true {
+            // A new key or sign-in for an account the reader already had: its
+            // switch stays where they left it, and only the default follows
+            // the switch on this page.
+            if flow.makeDefault {
+                AskDefaults.setDefault(AskAnswerer(target), settings: settings)
+            } else if settings.askDefaultAnswerer == target.rawValue {
+                settings.askDefaultAnswerer = nil
+            }
+        } else {
+            AskDefaults.providerConnected(target, makeDefault: flow.makeDefault, settings: settings)
+        }
         flow.reset()
         onConnected()
     }

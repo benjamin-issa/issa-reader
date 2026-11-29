@@ -6,9 +6,9 @@ import Observation
 
 /// The reader's own AI keys: which providers they registered, with which model.
 ///
-/// Advanced and opt-in. Nothing here exists until a reader adds a key in
-/// Settings › Advanced and agrees to the screen that says what will be sent,
-/// and to whom. Until then the Ask sheet has no picker and nothing changes.
+/// Opt-in. Nothing here exists until a reader adds a key or signs in, in
+/// Settings › Ask AI, and agrees to the screen that says what will be sent,
+/// and to whom.
 ///
 /// - **The key is in the Keychain, on this device only**
 ///   (`AfterFirstUnlockThisDeviceOnly`, under its own service). It is never
@@ -423,11 +423,24 @@ enum AskDefaults {
         )
     }
 
-    /// Where a new question starts: the reader's choice while it is on,
-    /// otherwise the first place offered. Nil when nothing is offered — a
-    /// device that cannot run Apple Intelligence, with no provider on.
-    static func defaultAnswerer(stored: String?, offered: [AskAnswerer]) -> AskAnswerer? {
+    /// Where a new question starts: the reader's choice while it is on;
+    /// otherwise the device where it can answer; otherwise the first of the
+    /// reader's providers they added that is on. Nil when nothing is offered —
+    /// a device that cannot run Apple Intelligence, with no provider on.
+    ///
+    /// The first *added*, not the first listed: that is where a question on
+    /// such a device went before the default could be chosen here, and a
+    /// reader who never chose must not find their questions billed to another
+    /// company after an update.
+    ///
+    /// - Parameter registered: the reader's providers in the order they were
+    ///   added (`AIKeys.registered`).
+    static func defaultAnswerer(
+        stored: String?, offered: [AskAnswerer], registered: [ProviderKind] = [],
+    ) -> AskAnswerer? {
         if let chosen = answerer(settingsValue: stored), offered.contains(chosen) { return chosen }
+        if offered.contains(.device) { return .device }
+        if let first = registered.map(AskAnswerer.init).first(where: offered.contains) { return first }
         return offered.first
     }
 

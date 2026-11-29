@@ -62,7 +62,7 @@ final class AskCoordinator {
     /// the reader has asked something.
     private let preparer: AskEngine
 
-    /// The reader's own AI keys, from Settings › Advanced.
+    /// The reader's own AI keys, from Settings › Ask AI.
     let keys: AIKeys
     /// Builds the model for a reader's key. Injectable so a test can answer
     /// from a script instead of a provider.
@@ -1232,8 +1232,9 @@ enum AskDevice {
     }
 
     /// Where Issa Reader's own switch for Ask is, which is not the same place on
-    /// the two platforms either: the phone's Settings is a tab of the app, the
-    /// Mac's is a window with Reading among its tabs (`MacSettingsView`).
+    /// the two platforms either: on the phone, the Ask AI page under the
+    /// app's Settings tab; on the Mac, the Ask AI tab of the Settings window
+    /// (`MacSettingsView`).
     ///
     /// Named as the app's own, never as plain "Settings", because the sentence
     /// that uses it also names `settingsPath` — the system's — and two
@@ -1242,7 +1243,7 @@ enum AskDevice {
         #if os(macOS)
         "Issa Reader › Settings › Ask AI"
         #else
-        "Issa Reader’s Settings tab"
+        "Issa Reader’s Settings › Ask AI"
         #endif
     }
 

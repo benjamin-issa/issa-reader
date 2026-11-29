@@ -58,6 +58,7 @@ struct AskAISettingsRow: View {
                     deviceSupported: AskDefaults.supported(availability),
                     cloudOffered: availability.isReady && cloud.offersSwitch,
                 ),
+                registered: coordinator.keys.registered,
             ),
         )
     }
@@ -101,7 +102,7 @@ struct AskAISettingsPage: View {
     }
 
     private var defaultPlace: AskAnswerer? {
-        AskDefaults.defaultAnswerer(stored: settings.askDefaultAnswerer, offered: offered)
+        AskDefaults.defaultAnswerer(stored: settings.askDefaultAnswerer, offered: offered, registered: coordinator.keys.registered)
     }
 
     var body: some View {
@@ -130,17 +131,20 @@ struct AskAISettingsPage: View {
                         if showsAppleCard { appleCard }
                         accountsCard
                     }
-                    if Self.offersSearchModel(
-                        availability: availability, providers: registered, askEnabled: settings.askEnabled,
-                        modelState: coordinator.embeddingModelState,
-                        hardwareSupported: coordinator.isEmbeddingModelHardwareSupported,
-                    ) {
-                        AskSectionHeader(title: AskAICopy.betterHeader)
-                        AskSearchModelCard()
-                    }
                 } else {
                     AskSectionNote(text: AskAICopy.masterOffNote)
                         .accessibilityIdentifier("settings.ask.offNote")
+                }
+                // Outside the switch: with Ask off, a model already downloaded
+                // or still downloading keeps its card, so ~307 MB is never left
+                // on the device with no Remove and no Cancel.
+                if Self.offersSearchModel(
+                    availability: availability, providers: registered, askEnabled: settings.askEnabled,
+                    modelState: coordinator.embeddingModelState,
+                    hardwareSupported: coordinator.isEmbeddingModelHardwareSupported,
+                ) {
+                    AskSectionHeader(title: AskAICopy.betterHeader)
+                    AskSearchModelCard()
                 }
             }
             .padding(.horizontal, 16)
@@ -205,7 +209,11 @@ struct AskAISettingsPage: View {
                 Text(AskAICopy.defaultRow).foregroundStyle(Palette.ink)
                 Spacer()
                 if offered.isEmpty {
-                    Button(AskAICopy.defaultNone) { addAccount = .options }
+                    if registered.isEmpty {
+                        Button(AskAICopy.defaultNone) { addAccount = .options }
+                    } else {
+                        Text(AskAICopy.defaultNone).foregroundStyle(Palette.inkSecondary)
+                    }
                 } else {
                     Picker(AskAICopy.defaultRow, selection: defaultBinding) {
                         ForEach(AskDefaults.defaultFirst(offered, default: defaultPlace), id: \.self) {
@@ -220,11 +228,15 @@ struct AskAISettingsPage: View {
             .padding(.horizontal, 18)
             .padding(.vertical, 10)
             #else
-            if let defaultPlace {
+            if defaultPlace != nil || !registered.isEmpty {
+                // With accounts connected but every one switched off there is
+                // no default, and the picker is where that is explained: its
+                // Off section says how to turn one back on. Adding the same
+                // account again would only replace its key.
                 NavigationLink {
                     AskDefaultPicker().settingsPage()
                 } label: {
-                    defaultRowLabel(AskDefaults.choiceTitle(defaultPlace))
+                    defaultRowLabel(defaultPlace.map { AskDefaults.choiceTitle($0) } ?? AskAICopy.defaultNone)
                 }
             } else {
                 Button { addAccount = .options } label: { defaultRowLabel(AskAICopy.defaultNone) }
@@ -234,7 +246,7 @@ struct AskAISettingsPage: View {
         .buttonStyle(.plain)
         .askRowGroup()
         .accessibilityIdentifier("settings.ask.default")
-        AskSectionNote(text: defaultPlace == nil ? AskAICopy.defaultNoteNone : AskAICopy.defaultNote)
+        AskSectionNote(text: defaultPlace == nil && registered.isEmpty ? AskAICopy.defaultNoteNone : AskAICopy.defaultNote)
     }
 
     private func defaultRowLabel(_ value: String) -> some View {
@@ -562,7 +574,7 @@ struct AskDefaultPicker: View {
     }
 
     var body: some View {
-        let chosen = AskDefaults.defaultAnswerer(stored: settings.askDefaultAnswerer, offered: offered)
+        let chosen = AskDefaults.defaultAnswerer(stored: settings.askDefaultAnswerer, offered: offered, registered: coordinator.keys.registered)
         let off = AskDefaults.switchedOff(registered: coordinator.keys.registered, providersOff: settings.askProvidersOff)
         List {
             Section {
@@ -696,6 +708,11 @@ struct AskAppleServersConsent: View {
         .background(Palette.paper)
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
+        #if os(macOS)
+        // A scroller in a Mac sheet takes no height from what it holds, and
+        // without one the sheet folds to nothing over Turn On.
+        .frame(minWidth: 440, idealWidth: 480, minHeight: 440, idealHeight: 480)
+        #endif
         .accessibilityIdentifier("screen.ask.appleServers")
     }
 }

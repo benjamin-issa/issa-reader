@@ -216,17 +216,21 @@ struct AskSectionNote: View {
 /// The primary button: white on dark tangerine, full width.
 struct AskPrimaryButtonStyle: ButtonStyle {
     var fullWidth = true
+    /// A button that cannot be pressed says so: "Check Key" with the field
+    /// empty looked exactly like one that could.
+    @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.headline)
             .foregroundStyle(.white)
+            .opacity(isEnabled ? 1 : 0.7)
             .multilineTextAlignment(.center)
             .padding(.horizontal, 20)
             .padding(.vertical, 14)
             .frame(maxWidth: fullWidth ? .infinity : nil)
             .background(
-                Palette.tangerineButton.color.opacity(configuration.isPressed ? 0.8 : 1),
+                Palette.tangerineButton.color.opacity(isEnabled ? (configuration.isPressed ? 0.8 : 1) : 0.35),
                 in: RoundedRectangle(cornerRadius: 14, style: .continuous),
             )
             .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -236,10 +240,11 @@ struct AskPrimaryButtonStyle: ButtonStyle {
 /// A text button in the dark tangerine.
 struct AskTextButtonStyle: ButtonStyle {
     var color: Color = Palette.tangerineText.color
+    @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .foregroundStyle(color.opacity(configuration.isPressed ? 0.6 : 1))
+            .foregroundStyle(color.opacity(!isEnabled ? 0.45 : configuration.isPressed ? 0.6 : 1))
             .contentShape(Rectangle())
     }
 }

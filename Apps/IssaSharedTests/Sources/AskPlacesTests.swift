@@ -167,8 +167,14 @@ struct AskPlacesTests {
         #expect(AskDefaults.defaultAnswerer(stored: "anthropic", offered: [.device, .openAI]) == .device)
         #expect(AskDefaults.defaultAnswerer(stored: "cloud", offered: [.device]) == .device)
         #expect(AskDefaults.defaultAnswerer(stored: "mistral", offered: all) == .device)
-        // No device: the first provider; nothing at all: nowhere.
+        // No device: the first provider the reader added that is on, not the
+        // first listed; nothing at all: nowhere.
         #expect(AskDefaults.defaultAnswerer(stored: "device", offered: [.openAI, .anthropic]) == .openAI)
+        #expect(AskDefaults.defaultAnswerer(
+            stored: nil, offered: [.openAI, .anthropic], registered: [.anthropic, .openAI]) == .anthropic)
+        #expect(AskDefaults.defaultAnswerer(
+            stored: nil, offered: [.openAI], registered: [.anthropic, .openAI]) == .openAI,
+            "the first added is switched off: the next")
         #expect(AskDefaults.defaultAnswerer(stored: nil, offered: []) == nil)
     }
 

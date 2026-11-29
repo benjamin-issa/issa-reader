@@ -97,7 +97,7 @@ struct AskSheet: View {
 
     /// Where a new question starts.
     private var defaultChoice: AskAnswerer? {
-        AskDefaults.defaultAnswerer(stored: settings.askDefaultAnswerer, offered: choices)
+        AskDefaults.defaultAnswerer(stored: settings.askDefaultAnswerer, offered: choices, registered: coordinator.keys.registered)
     }
 
     /// The model the pill names, for a question going to a reader's provider.
@@ -345,6 +345,12 @@ struct AskSheet: View {
         }
         .onChange(of: choice) { _, now in
             if now == .cloud { coordinator.prepareCloud() }
+        }
+        // A place switched off while the sheet is open — from another window
+        // on the Mac or the iPad — is no longer where this question goes, and
+        // the band must not keep naming it: back to the default.
+        .onChange(of: choices) { _, now in
+            if !now.contains(choice) { resetAnswerer() }
         }
     }
 
@@ -643,12 +649,16 @@ struct AskSheet: View {
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: Metrics.spacing16) {
                 // The place the reader chose, again — not wherever the switch
-                // in Settings happens to point now.
-                Button("Try again") {
-                    coordinator.ask(job.question, in: model, answerer: job.answerer)
+                // in Settings happens to point now. Not offered once that
+                // place has been switched off: the reader turned it off, and
+                // a retry must not send the book there anyway.
+                if choices.contains(job.answerer) {
+                    Button("Try again") {
+                        coordinator.ask(job.question, in: model, answerer: job.answerer)
+                    }
+                    .font(Typography.callout.weight(.semibold))
+                    .foregroundStyle(Palette.tangerine)
                 }
-                .font(Typography.callout.weight(.semibold))
-                .foregroundStyle(Palette.tangerine)
                 // Apple's servers or the reader's provider refused, ran out or
                 // could not be reached: the device may well answer, and asking
                 // it is the reader's call — where it can answer at all.

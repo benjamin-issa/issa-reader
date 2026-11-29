@@ -26,6 +26,7 @@ struct AskProviderManagePage: View {
                 deviceSupported: AskDefaults.supported(availability),
                 cloudOffered: availability.isReady && cloud.offersSwitch,
             ),
+            registered: coordinator.keys.registered,
         ) == AskAnswerer(kind)
     }
 
@@ -93,7 +94,6 @@ struct AskProviderManagePage: View {
                             }
                             .buttonStyle(AskTextButtonStyle())
                             .disabled(!isOn)
-                            .opacity(isOn ? 1 : 0.5)
                             .accessibilityIdentifier("aiKey.makeDefault")
                             if !isOn {
                                 Text(AskAICopy.manageMakeDefaultOff)
@@ -162,8 +162,23 @@ struct AskProviderManagePage: View {
                 .askCard()
 
                 VStack(alignment: .leading, spacing: 0) {
+                    if isChatGPT {
+                        // An expired or revoked sign-in is still kept until
+                        // the reader signs out, and the errors send them here
+                        // to sign in again: this is where they can.
+                        Button(AskAICopy.accountSignInAgain) { replacing = .chatGPT }
+                            .buttonStyle(AskTextButtonStyle())
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 14)
+                            .accessibilityIdentifier("aiKey.signInAgain")
+                        divider
+                    }
                     Button(isChatGPT ? AskAICopy.useKeyInstead : AskAICopy.manageReplaceKey) {
-                        replacing = .key(kind)
+                        // OpenAI's key can be replaced by a ChatGPT sign-in as
+                        // well as another key: its options, which say which
+                        // one replaces the other.
+                        replacing = (kind == .openAI && !isChatGPT) ? .options : .key(kind)
                     }
                     .buttonStyle(AskTextButtonStyle())
                     .frame(maxWidth: .infinity, alignment: .leading)

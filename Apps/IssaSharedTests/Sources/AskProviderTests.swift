@@ -444,7 +444,8 @@ struct AskProviderTests {
         let offered = AskDefaults.offered(
             settings: settings, registered: [.anthropic, .openAI], deviceSupported: false, cloudOffered: true,
         )
-        #expect(AskDefaults.defaultAnswerer(stored: nil, offered: offered) == .openAI)
+        #expect(AskDefaults.defaultAnswerer(stored: nil, offered: offered, registered: [.anthropic, .openAI])
+            == .anthropic, "the first added, as before the default could be chosen")
         #expect(offered == [.openAI, .anthropic],
                 "neither the device nor Apple's servers are offered where the device cannot run Apple Intelligence")
 

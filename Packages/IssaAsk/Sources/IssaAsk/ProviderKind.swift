@@ -1,7 +1,7 @@
 import Foundation
 
 /// An AI provider a reader can register their own key for, in Settings ›
-/// Advanced.
+/// Ask AI.
 ///
 /// Never a default and never the mainstream path: a reader who adds a key has
 /// chosen to send their questions, and the passages of the book needed to
