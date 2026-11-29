@@ -68,6 +68,7 @@ private struct AddProviderKey: View {
     let kind: ProviderKind
     let onDone: () -> Void
     @Environment(AskCoordinator.self) private var coordinator
+    @Environment(PlaybackSettings.self) private var settings
 
     private enum Credential: Equatable {
         case apiKey(String)
@@ -254,6 +255,7 @@ private struct AddProviderKey: View {
                     saved = false
                 }
                 if saved {
+                    AskDefaults.providerConnected(kind, makeDefault: false, settings: settings)
                     key = ""
                     checked = nil
                     onDone()
@@ -319,7 +321,7 @@ private struct ManageProviderKey: View {
                         : "Remove the \(kind.displayName) key from this \(AskDevice.noun)? Questions can't be sent to \(kind.displayName) until you add one again.")
                     Button(isOAuth ? "Sign Out" : "Remove Key", role: .destructive) {
                         coordinator.removeKey(kind)
-                        if settings.askDefaultProvider == kind.rawValue { settings.askDefaultProvider = nil }
+                        AskDefaults.providerRemoved(kind, settings: settings)
                         dismiss()
                     }
                     .accessibilityIdentifier("aiKey.remove.confirm")

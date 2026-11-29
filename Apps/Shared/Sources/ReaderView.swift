@@ -896,11 +896,14 @@ public struct ReaderView: View {
     /// touching this app again, and a control that vanishes and reappears is
     /// harder to find than one that explains itself when tapped.
     ///
-    /// A reader's own AI key shows it too, on any device: it is the one thing
-    /// that brings Ask to hardware that cannot run Apple Intelligence.
+    /// A reader's own AI account shows it too, on any device, while it is
+    /// switched on: it is the one thing that brings Ask to hardware that
+    /// cannot run Apple Intelligence.
     private var showsAskPill: Bool {
         guard settings.askEnabled else { return false }
-        if ask.keys.hasAny { return true }
+        if AskDefaults.hasProviderOn(registered: ask.keys.registered, providersOff: settings.askProvidersOff) {
+            return true
+        }
         switch askAvailability {
         case .available, .appleIntelligenceOff, .modelDownloading: return true
         case .unsupportedDevice, .unsupportedOnThisPlatform: return false

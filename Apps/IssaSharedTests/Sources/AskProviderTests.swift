@@ -236,7 +236,10 @@ struct AskProviderTests {
         let (_, suite) = SharedFixtures.scratchDefaults()
         defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
         let settings = PlaybackSettings(suiteName: suite)
-        #expect(AskDefaults.answerer(settings: settings, registered: [.anthropic], deviceSupported: true, cloudUsable: false) == .device,
+        let offered = AskDefaults.offered(
+            settings: settings, registered: [.anthropic], deviceSupported: true, cloudOffered: false,
+        )
+        #expect(AskDefaults.defaultAnswerer(stored: settings.askDefaultAnswerer, offered: offered) == .device,
                 "a question goes to a provider only because the reader chose it")
         #expect(AskDefaults.supported(.modelDownloading) && AskDefaults.supported(.appleIntelligenceOff))
         #expect(!AskDefaults.supported(.unsupportedDevice))
@@ -414,13 +417,22 @@ struct AskProviderTests {
         defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
         let settings = PlaybackSettings(suiteName: suite)
         let both: [ProviderKind] = [.anthropic, .openAI]
-        #expect(AskDefaults.answerer(settings: settings, registered: both, deviceSupported: true, cloudUsable: true) == .device)
-        settings.askUsesAppleServers = true
-        #expect(AskDefaults.answerer(settings: settings, registered: both, deviceSupported: true, cloudUsable: true) == .cloud)
-        settings.askDefaultProvider = ProviderKind.openAI.rawValue
-        #expect(AskDefaults.answerer(settings: settings, registered: both, deviceSupported: true, cloudUsable: true) == .openAI)
-        // A default naming a provider whose key has gone is ignored.
-        #expect(AskDefaults.answerer(settings: settings, registered: [.anthropic], deviceSupported: true, cloudUsable: true) == .cloud)
+        func start(_ registered: [ProviderKind] = both) -> AskAnswerer? {
+            AskDefaults.defaultAnswerer(
+                stored: settings.askDefaultAnswerer,
+                offered: AskDefaults.offered(
+                    settings: settings, registered: registered, deviceSupported: true, cloudOffered: true,
+                ),
+            )
+        }
+        #expect(start() == .device)
+        settings.askAppleServersOn = true
+        AskDefaults.setDefault(.cloud, settings: settings)
+        #expect(start() == .cloud)
+        AskDefaults.setDefault(.openAI, settings: settings)
+        #expect(start() == .openAI)
+        // A default naming a provider whose key has gone is passed over.
+        #expect(start([.anthropic]) == .device)
     }
 
     @Test("on a device that cannot answer, a key is what answers: the first added")
@@ -428,15 +440,21 @@ struct AskProviderTests {
         let (_, suite) = SharedFixtures.scratchDefaults()
         defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
         let settings = PlaybackSettings(suiteName: suite)
-        #expect(AskDefaults.answerer(settings: settings, registered: [.openAI, .anthropic], deviceSupported: false, cloudUsable: false) == .openAI)
-        #expect(AskDefaults.choices(registered: [.anthropic], deviceSupported: false, cloudUsable: true) == [.anthropic],
+        settings.askAppleServersOn = true
+        let offered = AskDefaults.offered(
+            settings: settings, registered: [.anthropic, .openAI], deviceSupported: false, cloudOffered: true,
+        )
+        #expect(AskDefaults.defaultAnswerer(stored: nil, offered: offered) == .openAI)
+        #expect(offered == [.openAI, .anthropic],
                 "neither the device nor Apple's servers are offered where the device cannot run Apple Intelligence")
 
         let rig = try Rig(deviceReady: false)
         defer { rig.cleanUp() }
-        #expect(!rig.coordinator.canAsk(deviceReady: false))
+        #expect(!rig.coordinator.canAsk(deviceReady: false, providersOff: []))
         rig.register(.anthropic)
-        #expect(rig.coordinator.canAsk(deviceReady: false))
+        #expect(rig.coordinator.canAsk(deviceReady: false, providersOff: []))
+        #expect(!rig.coordinator.canAsk(deviceReady: false, providersOff: ["anthropic"]),
+                "a provider switched off brings nothing")
     }
 
     @Test("getting ready never warms an unready device model or contacts a provider")

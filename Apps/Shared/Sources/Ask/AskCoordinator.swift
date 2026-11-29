@@ -321,9 +321,12 @@ final class AskCoordinator {
     func deviceAvailability() -> AskAvailability { deviceAvailabilityProvider() }
 
     /// Where a question can be asked from here: the device when it is ready,
-    /// or a reader's own key when there is one. A key unlocks Ask on a device
-    /// that cannot run Apple Intelligence; Apple's servers never do.
-    func canAsk(deviceReady: Bool) -> Bool { deviceReady || keys.hasAny }
+    /// or a reader's own provider when one is connected and switched on. A
+    /// provider unlocks Ask on a device that cannot run Apple Intelligence;
+    /// Apple's servers never do.
+    func canAsk(deviceReady: Bool, providersOff: [String]) -> Bool {
+        deviceReady || AskDefaults.hasProviderOn(registered: keys.registered, providersOff: providersOff)
+    }
 
     /// The model for a registered provider, built once per credential and model.
     private func providerModel(for kind: ProviderKind) -> (model: any AnswerModel, entry: ProviderModel)? {

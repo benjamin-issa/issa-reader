@@ -73,16 +73,24 @@ struct AskSheet: View {
     /// sheet is exactly what it was: no picker until a key is registered.
     private var providers: [ProviderKind] { coordinator.keys.registered }
 
-    /// Whether anything here can answer: the device, or a reader's own key —
-    /// which brings Ask to a device that cannot run Apple Intelligence.
-    private var canAsk: Bool { coordinator.canAsk(deviceReady: availability.isReady) }
+    /// Whether anything here can answer: the device, or a reader's own
+    /// provider — which brings Ask to a device that cannot run Apple
+    /// Intelligence.
+    private var canAsk: Bool {
+        coordinator.canAsk(deviceReady: availability.isReady, providersOff: settings.askProvidersOff)
+    }
 
-    /// The places this question could go, for the picker.
+    /// The places this question could go, for the picker: those that are on.
     private var choices: [AskAnswerer] {
-        AskDefaults.choices(
-            registered: providers, deviceSupported: AskDefaults.supported(availability),
-            cloudUsable: availability.isReady && cloud.isUsable,
+        AskDefaults.offered(
+            settings: settings, registered: providers, deviceSupported: AskDefaults.supported(availability),
+            cloudOffered: availability.isReady && cloud.offersSwitch,
         )
+    }
+
+    /// Where a new question starts.
+    private var defaultChoice: AskAnswerer? {
+        AskDefaults.defaultAnswerer(stored: settings.askDefaultAnswerer, offered: choices)
     }
 
     /// The model the pill names, for a question going to a reader's provider.
@@ -122,11 +130,7 @@ struct AskSheet: View {
     /// The question's starting choice: the reader's default, where the servers
     /// can take a question at all.
     private func resetAnswerer() {
-        choice = AskDefaults.answerer(
-            settings: settings, registered: providers,
-            deviceSupported: AskDefaults.supported(availability),
-            cloudUsable: availability.isReady && cloud.isUsable,
-        )
+        choice = defaultChoice ?? .device
         if choice == .cloud { coordinator.prepareCloud() }
     }
 
@@ -253,12 +257,7 @@ struct AskSheet: View {
                 }
                 .accessibilityIdentifier("ask.field")
 
-            if providers.isEmpty {
-                // 1.8.0's switch, unchanged, for every reader without a key.
-                if cloud.offersSwitch {
-                    appleServersSwitch
-                }
-            } else if choices.count > 1 {
+            if choices.count > 1 {
                 answererPicker
             } else {
                 // One place only — a key on a device that cannot run Apple
@@ -316,38 +315,6 @@ struct AskSheet: View {
         .onAppear {
             fieldFocused = true
             resetAnswerer()
-        }
-    }
-
-    /// "Use Apple's servers", and the one sentence that says what that means.
-    ///
-    /// Worded for a reader rather than an engineer: what leaves the device (the
-    /// question and passages of this book) and where it goes (Apple). What
-    /// Apple does with it is Apple's to say, on the page Settings links to.
-    /// "Private Cloud Compute" is Apple's name for it and lives in the pill.
-    private var appleServersSwitch: some View {
-        let useAppleServers = Binding(
-            get: { choice == .cloud },
-            set: { choice = $0 ? .cloud : .device },
-        )
-        return VStack(alignment: .leading, spacing: Metrics.spacing4) {
-            Toggle(isOn: useAppleServers) {
-                Text("Use Apple's servers")
-                    .font(Typography.callout)
-                    .foregroundStyle(Palette.ink)
-            }
-            .toggleStyle(.switch)
-            .tint(Palette.tangerine)
-            .disabled(!cloud.isUsable)
-            .accessibilityIdentifier("ask.appleServers")
-            Text(Self.appleServersCaption(for: cloud))
-                .font(Typography.footnote)
-                .foregroundStyle(Palette.inkTertiary)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("ask.appleServers.caption")
-        }
-        .onChange(of: choice) { _, now in
-            if now == .cloud { coordinator.prepareCloud() }
         }
     }
 

@@ -260,8 +260,8 @@ struct AskAnswererTests {
     func settingOffByDefault() {
         let suite = "test.\(UUID().uuidString)"
         defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
-        #expect(!PlaybackSettings(suiteName: suite).askUsesAppleServers)
-        #expect(UserDefaults(suiteName: suite)?.object(forKey: "issa.ask.appleServersByDefault") == nil)
+        #expect(!PlaybackSettings(suiteName: suite).askAppleServersOn)
+        #expect(UserDefaults(suiteName: suite)?.object(forKey: "issa.ask.appleServersOn") == nil)
     }
 
     @Test("the default is what a relaunch restores, and independent of Ask itself",
@@ -270,10 +270,10 @@ struct AskAnswererTests {
         let suite = "test.\(UUID().uuidString)"
         defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
         let settings = PlaybackSettings(suiteName: suite)
-        settings.askUsesAppleServers = on
+        settings.askAppleServersOn = on
         settings.askEnabled = !on
         let relaunched = PlaybackSettings(suiteName: suite)
-        #expect(relaunched.askUsesAppleServers == on)
+        #expect(relaunched.askAppleServersOn == on)
         #expect(relaunched.askEnabled == !on)
     }
 

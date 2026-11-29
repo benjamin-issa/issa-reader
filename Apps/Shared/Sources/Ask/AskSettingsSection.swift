@@ -29,8 +29,9 @@ struct AskSettingsSection: View {
         let offersCloud = Self.offersCloudSwitch(
             availability: availability, cloud: cloud, askEnabled: settings.askEnabled,
         )
-        let choices = AskDefaults.choices(
-            registered: providers, deviceSupported: AskDefaults.supported(availability), cloudUsable: offersCloud,
+        let choices = AskDefaults.offered(
+            settings: settings, registered: providers, deviceSupported: AskDefaults.supported(availability),
+            cloudOffered: offersCloud,
         )
         let offersSearchModel = Self.offersEmbeddingModelRow(
             availability: availability, providers: providers,
@@ -48,14 +49,14 @@ struct AskSettingsSection: View {
             }
             if providers.isEmpty {
                 if offersCloud {
-                    Toggle(Self.cloudSwitchTitle, isOn: $settings.askUsesAppleServers)
+                    Toggle(Self.cloudSwitchTitle, isOn: $settings.askAppleServersOn)
                         .accessibilityIdentifier("settings.ask.appleServers")
                 }
             } else if settings.askEnabled, choices.count > 1 {
                 // With a key of their own, the reader's default is one of every
                 // place a question can go — still this device unless they
                 // choose otherwise.
-                Picker("Answer with", selection: defaultAnswerer(providers: providers, cloudOffered: offersCloud)) {
+                Picker("Answer with", selection: defaultAnswerer(choices: choices)) {
                     ForEach(choices, id: \.self) { answerer in
                         Text(AskDefaults.choiceTitle(answerer)).tag(answerer)
                     }
@@ -209,26 +210,10 @@ struct AskSettingsSection: View {
 
     /// The reader's default, as the picker shows it, and what choosing one
     /// writes back: Apple's servers by their own switch, a provider by name.
-    private func defaultAnswerer(providers: [ProviderKind], cloudOffered: Bool) -> Binding<AskAnswerer> {
+    private func defaultAnswerer(choices: [AskAnswerer]) -> Binding<AskAnswerer> {
         Binding(
-            get: {
-                AskDefaults.answerer(
-                    settings: settings, registered: providers,
-                    deviceSupported: AskDefaults.supported(availability), cloudUsable: cloudOffered,
-                )
-            },
-            set: { answerer in
-                switch answerer {
-                case .device:
-                    settings.askUsesAppleServers = false
-                    settings.askDefaultProvider = nil
-                case .cloud:
-                    settings.askUsesAppleServers = true
-                    settings.askDefaultProvider = nil
-                case .anthropic, .openAI:
-                    settings.askDefaultProvider = answerer.provider?.rawValue
-                }
-            },
+            get: { AskDefaults.defaultAnswerer(stored: settings.askDefaultAnswerer, offered: choices) ?? .device },
+            set: { AskDefaults.setDefault($0, settings: settings) },
         )
     }
 
