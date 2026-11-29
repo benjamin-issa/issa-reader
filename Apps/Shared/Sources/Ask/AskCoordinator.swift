@@ -3,6 +3,7 @@ import Foundation
 import IssaAsk
 import IssaCore
 import Observation
+import Synchronization
 #if canImport(UIKit)
 import UIKit
 #elseif canImport(AppKit)
@@ -106,7 +107,31 @@ final class AskCoordinator {
     /// Apple Neural Engine) to run the on-device search model cleanly.
     let isEmbeddingModelHardwareSupported: Bool
     /// Observable installation state of the optional on-device search model.
-    private(set) var embeddingModelState: EmbeddingModelState = .notInstalled
+    ///
+    /// The device is held awake for exactly as long as this says a download
+    /// is running, so every way a download ends lets go of it: finishing,
+    /// failing, Cancel and Remove all leave `.downloading`.
+    private(set) var embeddingModelState: EmbeddingModelState = .notInstalled {
+        didSet { holdAwakeWhileDownloading() }
+    }
+    /// Whether the device is being held awake for the download right now.
+    @ObservationIgnored private(set) var holdsAwakeForDownload = false
+    /// Takes and gives back the hold. Injectable because the real one is a
+    /// flag on `UIApplication` that the display tests assert on.
+    private let downloadWake: @MainActor (Bool) -> Void
+    /// The last of the running download's progress reports to be shown, by
+    /// its place among them. See `DownloadProgressSteps`.
+    @ObservationIgnored private var embeddingDownloadStep = 0
+    /// Whether any window of the app is still in front, asked when one of
+    /// them goes to the background. A test's to replace: a running app's
+    /// scenes cannot be arranged from one.
+    @ObservationIgnored var isAnyWindowInFront: @MainActor () -> Bool = {
+        #if os(iOS)
+        SceneForeground.isAnyForeground(UIApplication.shared.connectedScenes.map { SceneForeground.SceneState($0) })
+        #else
+        false
+        #endif
+    }
     /// Books currently running a background embedding pass (only populated when
     /// unembedded read spans remain, so already-indexed books never flash a spinner).
     private(set) var indexingBooks: Set<String> = []
@@ -149,6 +174,7 @@ final class AskCoordinator {
         deviceAvailability: (@MainActor () -> AskAvailability)? = nil,
         embeddingModel: (any EmbeddingModel)? = nil,
         embeddingHardwareSupported: Bool? = nil,
+        downloadWake: (@MainActor (Bool) -> Void)? = nil,
         // Injectable for the same reason `PlaybackSettings`'s is: this observer
         // registers with `object: nil`, so a sign-out posted by any suite in a
         // parallel test run purged the index of every coordinator alive
@@ -184,6 +210,7 @@ final class AskCoordinator {
         }
         self.catalog = catalog ?? { kind, key in try await ProviderCatalog.models(kind, key: key) }
         deviceAvailabilityProvider = deviceAvailability ?? { AskAvailability.current() }
+        self.downloadWake = downloadWake ?? DownloadWake().hold
 
         let hardwareSupported = embeddingHardwareSupported
             ?? (embeddingModel != nil ? true : CoreMLEmbeddingModel.isSupportedOnCurrentDevice())
@@ -199,11 +226,19 @@ final class AskCoordinator {
                 self.embeddingModelState = .ready
             }
         } else if model == nil {
-            let client = CoreMLEmbeddingModel()
+            // The App Store's copy of the model first, where this build can
+            // ask for it; the GitHub Release otherwise.
+            let client = CoreMLEmbeddingModel(packSource: AppleHostedModelPack.ifUsable())
             client.sweepIncompleteDownloads()
+            // An earlier build's model has other digests and is of no use to
+            // this one. Gone before the row is drawn, so the row offers a
+            // download over an empty folder, not over 307 MB nothing reads.
+            client.removeStaleInstall()
             self.coreMLEmbedder = client
             self.injectedEmbedder = nil
             self.embeddingModelState = client.isInstalledOnDisk() ? .ready : .notInstalled
+            // And a store pack that a run which never finished left behind.
+            Task { await client.reconcileStorage() }
         } else {
             self.coreMLEmbedder = nil
             self.injectedEmbedder = nil
@@ -319,7 +354,14 @@ final class AskCoordinator {
             // Key the cache on stable `clientID` + `hostID` (not the rotating
             // refresh token) so silent rotations keep reusing the exact same
             // single-flight `OpenAITokenProvider` actor.
-            let credentialID = "oauth:\(oauth.clientID):\(oauth.hostID)"
+            //
+            // And on how many times the sign-in has been saved or removed. A
+            // reader told their sign-in had expired signs in again with the
+            // same client, host and model, and without this the second
+            // sign-in was answered with the first one's token provider and
+            // its dead tokens, until the app was next launched.
+            let generation = keys.credentialGeneration(for: kind)
+            let credentialID = "oauth:\(oauth.clientID):\(oauth.hostID):\(generation)"
             if let cached = providerModels[kind], cached.registration == registration,
                cached.credentialID == credentialID {
                 return (cached.model, registration.model)
@@ -327,7 +369,9 @@ final class AskCoordinator {
             let keysStore = keys
             let tokenProvider = OpenAITokenProvider(session: oauth) { updated in
                 Task { @MainActor in
-                    keysStore.updateOAuthSession(updated, for: kind)
+                    // Nothing, once this sign-in has been replaced or removed:
+                    // its renewed tokens are not the kept session's.
+                    keysStore.updateOAuthSession(updated, for: kind, generation: generation)
                 }
             }
             let model = ProviderAnswerModel(
@@ -347,10 +391,21 @@ final class AskCoordinator {
     /// model and agrees on the consent screen.
     func signInWithChatGPT() async throws(OpenAIOAuth.Failure) -> OpenAIOAuthSession {
         let auth = OpenAIBrowserAuth()
-        return try await auth.signIn(
-            hostID: keys.openAIHostID(),
-            existingClientID: keys.openAIClientID(),
-        )
+        // Whether this sign-in sends a client ID saved from an earlier one,
+        // and what its ending then says about that ID: see
+        // `AIKeys.signInFailed`.
+        let savedClientID = keys.openAIClientID()
+        do {
+            let session = try await auth.signIn(
+                hostID: keys.openAIHostID(),
+                existingClientID: savedClientID,
+            )
+            keys.signInWasAnswered()
+            return session
+        } catch {
+            keys.signInFailed(error, sentSavedClientID: savedClientID != nil)
+            throw error
+        }
     }
 
     /// Returns a current bearer token for a registered provider (refreshing an
@@ -434,7 +489,9 @@ final class AskCoordinator {
         return injectedEmbedder ?? coreMLEmbedder
     }
 
-    /// Downloads the optional on-device search model (~307 MB) from GitHub Releases.
+    /// Downloads the optional on-device search model (~307 MB): from the App
+    /// Store's asset pack where it can be had, otherwise from this project's
+    /// GitHub Release. See `CoreMLEmbeddingModel.downloadModel`.
     func downloadEmbeddingModel() {
         guard isEmbeddingModelHardwareSupported, let client = coreMLEmbedder else { return }
         if case .downloading = embeddingModelState { return }
@@ -445,11 +502,21 @@ final class AskCoordinator {
         embeddingModelState = .downloading(progress: 0)
 
         let removalToAwait = pendingModelRemoval
+        // The download reports every few kilobytes, and each report used to
+        // become a main-actor task of its own: thousands of them, landing in
+        // no particular order, so the figure on the row stepped backwards.
+        // Only a whole percent more than the last is passed on, numbered as
+        // it is, and one that lands after a later one is not shown.
+        let steps = DownloadProgressSteps()
+        embeddingDownloadStep = 0
         let reportProgress: @Sendable (Double) -> Void = { [weak self] fraction in
+            guard let step = steps.step(for: fraction) else { return }
             Task { @MainActor [weak self] in
                 guard let self, self.embeddingDownloadToken == token,
-                      case .downloading = self.embeddingModelState
+                      case .downloading = self.embeddingModelState,
+                      step > self.embeddingDownloadStep
                 else { return }
+                self.embeddingDownloadStep = step
                 self.embeddingModelState = .downloading(progress: fraction)
             }
         }
@@ -508,6 +575,20 @@ final class AskCoordinator {
                 await client.removeModel()
             }
         }
+    }
+
+    /// Holds the device awake while `embeddingModelState` says the model is
+    /// downloading, and lets go when it stops saying so.
+    ///
+    /// The 307 MB takes minutes and the reader has nothing to touch
+    /// meanwhile, so the phone locked part-way and the transfer stopped with
+    /// it: a download that outlasted Auto-Lock finished only for a reader who
+    /// kept touching the screen.
+    private func holdAwakeWhileDownloading() {
+        let downloading = if case .downloading = embeddingModelState { true } else { false }
+        guard downloading != holdsAwakeForDownload else { return }
+        holdsAwakeForDownload = downloading
+        downloadWake(downloading)
     }
 
     /// Called by `ReaderView` when its scene becomes active, avoiding a firing-
@@ -713,11 +794,14 @@ final class AskCoordinator {
         // The reader's own key. Never fallen back from: a failure says why,
         // and the sheet offers the device where it can answer.
         if let kind = requested.provider {
+            // From what was registered, not from what can still be read: the
+            // reader whose sign-in has gone from the Keychain is exactly the
+            // one who needs to hear about a sign-in.
+            let chatGPTPlan = keys.registration(for: kind)?.authMethod == .chatGPTOAuth
+            job.usesChatGPTPlan = chatGPTPlan
             guard let provider = providerModel(for: kind) else {
                 IssaLog.info("ask not sent: no key", ["provider": kind.rawValue])
-                job.state = .failed(.other(
-                    "Add your \(kind.displayName) key in Settings › Advanced to ask \(kind.displayName)."
-                ))
+                job.state = .failed(.other(Self.missingCredential(for: kind, chatGPTPlan: chatGPTPlan)))
                 finished(job)
                 return job
             }
@@ -911,6 +995,21 @@ final class AskCoordinator {
         error as? AskFailure ?? .other("Something went wrong answering that. Try again.")
     }
 
+    /// What a reader is told when the provider they chose has nothing to ask
+    /// with on this device.
+    ///
+    /// The two readers need different words. One with a key registered and no
+    /// key in the Keychain adds it again. One who signed in with ChatGPT has
+    /// no key to add: the registration travels with a backup and the sign-in,
+    /// kept on one device only, does not.
+    static func missingCredential(
+        for kind: ProviderKind, chatGPTPlan: Bool, device: String = AskDevice.noun,
+    ) -> String {
+        chatGPTPlan
+            ? "Your ChatGPT sign-in isn't on this \(device). Sign in again in Settings › Advanced."
+            : "Add your \(kind.displayName) key in Settings › Advanced to ask \(kind.displayName)."
+    }
+
     // MARK: - Leaving and coming back
 
     var hasWorkingJob: Bool { jobs.values.contains { $0.state.isWorking } }
@@ -927,7 +1026,14 @@ final class AskCoordinator {
     /// logging "ask job finished quietly". Leaving the app mid-question is
     /// exactly who the notification is for; the flag is set here too.
     func appDidEnterBackground() {
-        embeddingScheduler.appDidEnterBackground(hasWorkingJob: hasWorkingJob)
+        // Told once for every window that goes, and one window going is not
+        // the app going. On an iPad with two of them, closing one stopped the
+        // indexing and unloaded the model under a reader still reading in the
+        // other, and nothing started them again: that window never became
+        // active, because it never stopped being.
+        if !isAnyWindowInFront() {
+            embeddingScheduler.appDidEnterBackground(hasWorkingJob: hasWorkingJob)
+        }
         #if os(iOS)
         guard hasWorkingJob else { return }
         // Before the assertion guard, so a second backgrounding while one is
@@ -1036,6 +1142,66 @@ final class AskCoordinator {
 }
 
 // MARK: -
+
+/// Which of a download's progress reports are worth showing, and in what
+/// order: the first to reach each whole percent, and the last.
+///
+/// A class with a lock, because the reports arrive on the download's own
+/// threads and the closure that receives them is `@Sendable`.
+final class DownloadProgressSteps: Sendable {
+    private let state = Mutex((percent: -1, step: 0))
+
+    /// The place of `fraction` among the reports worth showing, counting from
+    /// one, or nil for a report that is not: one within the whole percent
+    /// already shown, or behind it.
+    ///
+    /// The end is always worth showing. So is a report of nothing at all
+    /// after something: that is the download starting again by its other
+    /// route, the store's pack having failed part-way, and a figure left
+    /// standing where the pack stopped would look like a download that had.
+    func step(for fraction: Double) -> Int? {
+        let percent = Int((min(1, max(0, fraction)) * 100).rounded(.down))
+        return state.withLock { state in
+            let startsAgain = fraction <= 0 && state.percent > 0
+            guard percent > state.percent || fraction >= 1 || startsAgain else { return nil }
+            state.percent = percent
+            state.step += 1
+            return state.step
+        }
+    }
+}
+
+/// What keeps the device awake while the search model downloads.
+///
+/// On the phone and the iPad, the display's idle timer, through `IdleTimer`
+/// so that an open book's hold on it and this one do not undo each other. On
+/// the Mac, an activity that keeps the system from idle sleep and the app
+/// from being napped; the display may still sleep there.
+@MainActor
+final class DownloadWake {
+    #if os(macOS)
+    private var activity: (any NSObjectProtocol)?
+    #endif
+
+    func hold(_ held: Bool) {
+        #if os(iOS)
+        IdleTimer.hold(held, for: .searchModelDownload)
+        #elseif os(macOS)
+        if held {
+            guard activity == nil else { return }
+            activity = ProcessInfo.processInfo.beginActivity(
+                // User-initiated work, which is also what keeps the Mac from
+                // idle sleep while it runs.
+                options: [.userInitiated, .idleSystemSleepDisabled],
+                reason: "Downloading the search model",
+            )
+        } else if let activity {
+            ProcessInfo.processInfo.endActivity(activity)
+            self.activity = nil
+        }
+        #endif
+    }
+}
 
 /// "iPhone", "iPad" or "Mac" — the machine the reader is holding.
 ///

@@ -100,6 +100,12 @@ enum ProviderHTTP {
         var lowered: String { (message ?? "").lowercased() }
     }
 
+    /// What OpenAI calls a ChatGPT plan that has used up its shared allowance.
+    /// Not out of credit: there is no credit, and the allowance comes back.
+    static let chatGPTUsageLimitCode = "subscription_sharing_usage_limit_exceeded"
+    static let chatGPTUsageLimitMessage =
+        "Your ChatGPT plan has reached its shared usage limit for now. Manage your usage at chatgpt.com or try again later."
+
     /// OpenAI's codes for an account that cannot pay for another question.
     /// All arrive as 429, which is why the code is read before the status.
     static let openAIOutOfCreditCodes: Set<String> = [
@@ -136,10 +142,8 @@ enum ProviderHTTP {
             default: return .other(couldNotAsk(kind))
             }
         case .openAI:
-            if error.code == "subscription_sharing_usage_limit_exceeded" {
-                return .other(
-                    "Your ChatGPT plan has reached its shared usage limit for now. Manage your usage at chatgpt.com or try again later."
-                )
+            if error.code == chatGPTUsageLimitCode {
+                return .other(chatGPTUsageLimitMessage)
             }
             if let code = error.code, openAIOutOfCreditCodes.contains(code) { return .outOfCredit }
             if error.type == "insufficient_quota" { return .outOfCredit }

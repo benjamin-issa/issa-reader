@@ -897,7 +897,15 @@ public actor AskIndexStore {
         }
     }
 
-    private static func saveSpanVectors(_ batch: [(Int64, [Float])], in queue: DatabaseQueue) throws {
+    /// Stores a batch's vectors, and marks the spans it set aside.
+    ///
+    /// A span set aside takes a zero-length BLOB. That is not NULL, so the
+    /// span is no longer pending and counts as done in `embeddingProgress`;
+    /// and it decodes to no vector at all, so `embeddedSpans` leaves it out.
+    /// It is simply never searched by meaning, as it would not have been.
+    private static func saveSpanVectors(
+        _ batch: [(Int64, [Float])], settingAside setAside: [Int64] = [], in queue: DatabaseQueue,
+    ) throws {
         try queue.write { db in
             for (id, vector) in batch {
                 try db.execute(
@@ -905,7 +913,98 @@ public actor AskIndexStore {
                     arguments: [EmbeddingMath.encodeFloat32(vector), id],
                 )
             }
+            for id in setAside {
+                try db.execute(sql: "UPDATE embed_span SET vec = zeroblob(0) WHERE id = ?", arguments: [id])
+            }
         }
+    }
+
+    /// A sentence any working embedder can embed. Asked only when a batch
+    /// gives no other sign of whether the model itself is in order.
+    static let embeddingControlText = "The quick brown fox jumps over the lazy dog."
+
+    private struct BatchOutcome {
+        var vectors: [(Int64, [Float])] = []
+        /// Spans that failed twice while the model was shown to work.
+        var setAside: [Int64] = []
+    }
+
+    /// Embeds a batch, and decides what to do about a span the model cannot
+    /// embed.
+    ///
+    /// Without this, one such span held up its book for good. The embedder
+    /// fails a whole batch for one bad span, the batch was never stored, and
+    /// the same spans came back first on every later pass; nothing after them
+    /// was ever indexed, and a question past that point quietly went without
+    /// the search model.
+    ///
+    /// So a span that fails in its batch is asked again on its own, and one
+    /// that fails again is set aside, but only when something has shown the
+    /// model itself to be working: another span of this batch, or else
+    /// `embeddingControlText`. When nothing has, the fault is the model's (it
+    /// was unloaded mid-batch, say, or its files have gone), every span is
+    /// left pending for a later pass, and the first error is thrown as before.
+    private static func embedSettling(
+        _ batch: [PendingSpan], with embedder: any EmbeddingModel,
+    ) async throws -> BatchOutcome {
+        var outcome = BatchOutcome()
+        var doubtful: [PendingSpan] = []
+        var firstError: (any Error)?
+        do {
+            let vectors = try await embedder.embed(batch.map(\.text), mode: .document)
+            // A reply of the wrong length cannot be matched to its spans.
+            guard vectors.count == batch.count else { return outcome }
+            for (span, vector) in zip(batch, vectors) {
+                if EmbeddingMath.isValidVector(vector) {
+                    outcome.vectors.append((span.id, vector))
+                } else {
+                    doubtful.append(span)
+                }
+            }
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            firstError = error
+            doubtful = batch
+        }
+        guard !doubtful.isEmpty else { return outcome }
+
+        var failedTwice: [PendingSpan] = []
+        for span in doubtful {
+            try Task.checkCancellation()
+            do {
+                let reply = try await embedder.embed([span.text], mode: .document)
+                if reply.count == 1, EmbeddingMath.isValidVector(reply[0]) {
+                    outcome.vectors.append((span.id, reply[0]))
+                } else {
+                    failedTwice.append(span)
+                }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                failedTwice.append(span)
+            }
+        }
+        guard !failedTwice.isEmpty else { return outcome }
+
+        var modelWorks = !outcome.vectors.isEmpty
+        if !modelWorks {
+            try Task.checkCancellation()
+            do {
+                let control = try await embedder.embed([embeddingControlText], mode: .document)
+                modelWorks = control.count == 1 && EmbeddingMath.isValidVector(control[0])
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                modelWorks = false
+            }
+        }
+        if modelWorks {
+            outcome.setAside = failedTwice.map(\.id)
+        } else if let firstError {
+            throw firstError
+        }
+        return outcome
     }
 
     /// Returns `(embedded, total)` span counts for `bookUUID` (optionally up to
@@ -953,6 +1052,10 @@ public actor AskIndexStore {
     /// cooldown sleeps never block live Ask catch-up. Verifies file identity
     /// across the `await embedder.embed(...)` suspension so an index rebuild
     /// mid-batch can never write vectors to mismatched row IDs.
+    ///
+    /// - Returns: how many spans the batch settled: embedded, or set aside as
+    ///   ones the model cannot embed (`embedSettling`). Zero when nothing is
+    ///   pending, or nothing could be settled.
     @discardableResult
     public func embedNextBatch(
         in bookUUID: String,
@@ -977,23 +1080,24 @@ public actor AskIndexStore {
         )
         if batch.isEmpty { return 0 }
 
-        // Inference suspends off-lock; save completed vectors before propagating
-        // cancellation so finished Neural Engine work is never thrown away.
-        let vectors = try await embedder.embed(batch.map(\.text), mode: .document)
-        guard vectors.count == batch.count else { return 0 }
-
-        let validPairs: [(Int64, [Float])] = zip(batch, vectors).compactMap { span, vector in
-            EmbeddingMath.isValidVector(vector) ? (span.id, vector) : nil
-        }
-        guard !validPairs.isEmpty else { return 0 }
+        // Inference suspends off-lock. A span the model cannot embed is set
+        // aside there, so it does not come back first on every later pass.
+        let outcome = try await Self.embedSettling(batch, with: embedder)
+        guard !outcome.vectors.isEmpty || !outcome.setAside.isEmpty else { return 0 }
 
         // Re-check file identity so a concurrent index rebuild (new inode) never
         // receives vectors computed against the replaced database's row IDs.
         if let writeQueue = try queue(for: bookUUID),
            open[bookUUID]?.identity == expectedIdentity {
-            try Self.saveSpanVectors(validPairs, in: writeQueue)
+            try Self.saveSpanVectors(outcome.vectors, settingAside: outcome.setAside, in: writeQueue)
             removeSpanCacheEntry(SpanCacheKey(bookUUID: bookUUID, modelID: embedder.modelID))
-            return validPairs.count
+            if !outcome.setAside.isEmpty {
+                IssaLog.info("ask embedding spans set aside", [
+                    "model": embedder.modelID,
+                    "count": String(outcome.setAside.count),
+                ])
+            }
+            return outcome.vectors.count + outcome.setAside.count
         }
         return 0
     }

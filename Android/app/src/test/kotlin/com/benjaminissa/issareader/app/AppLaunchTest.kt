@@ -85,7 +85,13 @@ class AppLaunchTest {
     fun `the app's own links arriving signed out do not take it down`() {
         val launched = launch()
         waitFor("the sign-in screen") { showing("screen.signIn") }
-        for (link in listOf("issareader://book/11111111-1111-4111-8111-111111111111", "issareader://continue")) {
+        val links = listOf(
+            "issareader://book/11111111-1111-4111-8111-111111111111",
+            "issareader://continue",
+            // Where the browser is sent when a ChatGPT sign-in is over.
+            "issareader://openai-auth/done",
+        )
+        for (link in links) {
             // The launcher-mode singleTask activity takes a link as a new intent.
             launched.newIntent(Intent(Intent.ACTION_VIEW, Uri.parse(link)).setPackage(context.packageName))
             shadowOf(Looper.getMainLooper()).idle()

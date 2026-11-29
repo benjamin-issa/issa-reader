@@ -5,6 +5,7 @@
 #
 #   scripts/android-release-tests.sh                       # every module's suites
 #   scripts/android-release-tests.sh --ask-device SERIAL   # and the real-model Ask suites on that phone
+#   scripts/android-release-tests.sh --search-device SERIAL   # and the search model's suite on that device
 #
 # Every module's JVM and Robolectric suites run through Gradle, one module at
 # a time, reading the same captured responses and books as the Swift suites
@@ -27,6 +28,12 @@
 # the summary records them as not run, which the release rule allows only
 # when no Gemini Nano phone is to hand.
 #
+# The search model's suite (LiteRtEmbeddingModelDeviceTest) needs only the
+# model's file on the device, which scripts/android-push-ask-model.sh puts
+# there, so an arm64 emulator will do. It runs with the others on --ask-device
+# when that phone has the file, or by itself on --search-device; on a device
+# without the file it is left out by name and recorded as not run.
+#
 # Logs and the verdicts land in .build/android-release-tests/: one log per
 # module and summary.txt with a PASS or FAIL per module. Exits 1 if any failed.
 
@@ -35,7 +42,7 @@ SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 ROOT="$PWD"
 
-usage() { sed -n '5,6p' "$SELF" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '5,7p' "$SELF" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 
 # Module and the Gradle task that runs its suites.
 MODULES=(
@@ -45,9 +52,11 @@ MODULES=(
   "app:testDebugUnitTest"
 )
 ASK_DEVICE=""
+SEARCH_DEVICE=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --ask-device) [ $# -ge 2 ] || usage; ASK_DEVICE="$2"; shift ;;
+    --search-device) [ $# -ge 2 ] || usage; SEARCH_DEVICE="$2"; shift ;;
     -h|--help) usage ;;
     *) echo "error: unknown argument $1" >&2; usage ;;
   esac
@@ -141,21 +150,50 @@ for entry in "${MODULES[@]}"; do
   judge ":$module" "$module/build/test-results/$task" "$OUT/$module.log" "$status"
 done
 
+ASK_SUITES=com.benjaminissa.issareader.ask.android
+SEARCH_SUITE=$ASK_SUITES.LiteRtEmbeddingModelDeviceTest
+# Where scripts/android-push-ask-model.sh puts the search model's file.
+SEARCH_MODEL=/data/local/tmp/issa-ask-models/embeddinggemma-2-text-270m.litertlm
+has_search_model() { adb -s "$1" shell "[ -f $SEARCH_MODEL ] && echo present" 2>/dev/null | grep -q present; }
+SEARCH_RAN=0
+
 if [ -n "$ASK_DEVICE" ]; then
   echo "▸ real-model Ask suites on $ASK_DEVICE"
   # The two opt-in recorders are left out by name, as the Swift run leaves out
-  # AskScorecardTests and RethinkExperiments: unasked, they would skip.
+  # AskScorecardTests and RethinkExperiments: unasked, they would skip. So is
+  # the search model's suite on a phone that does not have its file.
+  LEFT_OUT="$ASK_SUITES.AskScorecardTest,$ASK_SUITES.RethinkExperiments"
+  if has_search_model "$ASK_DEVICE"; then SEARCH_RAN=1; else LEFT_OUT="$LEFT_OUT,$SEARCH_SUITE"; fi
   rm -rf ask-android/build/outputs/androidTest-results/connected
   set +e
   ANDROID_SERIAL="$ASK_DEVICE" ./gradlew :ask-android:connectedDebugAndroidTest \
       -Pandroid.testInstrumentationRunnerArguments.ISSA_RELEASE_RUN=1 \
-      -Pandroid.testInstrumentationRunnerArguments.notClass=com.benjaminissa.issareader.ask.android.AskScorecardTest,com.benjaminissa.issareader.ask.android.RethinkExperiments \
+      -Pandroid.testInstrumentationRunnerArguments.notClass="$LEFT_OUT" \
       --console=plain > "$OUT/ask-device.log" 2>&1
   status=$?
   set -e
   judge "Ask on $ASK_DEVICE" "ask-android/build/outputs/androidTest-results/connected/debug" "$OUT/ask-device.log" "$status"
 else
   note "real-model Ask suites: no Gemini Nano phone named (--ask-device); the release rule allows this only when none is to hand"
+fi
+
+if [ -n "$SEARCH_DEVICE" ] && { [ "$SEARCH_RAN" = 0 ] || [ "$SEARCH_DEVICE" != "$ASK_DEVICE" ]; }; then
+  echo "▸ search model suite on $SEARCH_DEVICE"
+  # Named, so it must run: without the file there the suite fails, and says
+  # which script puts it there.
+  rm -rf ask-android/build/outputs/androidTest-results/connected
+  set +e
+  ANDROID_SERIAL="$SEARCH_DEVICE" ./gradlew :ask-android:connectedDebugAndroidTest \
+      -Pandroid.testInstrumentationRunnerArguments.ISSA_RELEASE_RUN=1 \
+      -Pandroid.testInstrumentationRunnerArguments.class="$SEARCH_SUITE" \
+      --console=plain > "$OUT/search-device.log" 2>&1
+  status=$?
+  set -e
+  judge "search model on $SEARCH_DEVICE" "ask-android/build/outputs/androidTest-results/connected/debug" "$OUT/search-device.log" "$status"
+  SEARCH_RAN=1
+fi
+if [ "$SEARCH_RAN" = 0 ]; then
+  note "search model suite: its file is on no device named (scripts/android-push-ask-model.sh, then --search-device or --ask-device)"
 fi
 
 exit "$FAILED"

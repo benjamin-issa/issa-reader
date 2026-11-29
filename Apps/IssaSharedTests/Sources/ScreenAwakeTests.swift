@@ -190,6 +190,34 @@ struct ScreenAwakeAssertionTests {
             "an idle timer left disabled is the flat battery this is scoped to avoid")
     }
 
+    /// The search model's download holds the display too. A reader starts it
+    /// and goes back to their book, so the two holds overlap, and neither
+    /// letting go may let go for the other.
+    @Test("a book closing does not let the phone lock under a download, nor a download ending under a book")
+    func twoReasonsDoNotUndoEachOther() {
+        let book = ScreenAwakeAssertion()
+        let download = DownloadWake()
+
+        // The download starts, then a book is opened and closed again.
+        download.hold(true)
+        #expect(UIApplication.shared.isIdleTimerDisabled)
+        book.apply(true)
+        book.apply(false)
+        #expect(UIApplication.shared.isIdleTimerDisabled, "the download is still running")
+        #expect(IdleTimer.isHeld(for: .searchModelDownload))
+
+        // A book is open when the download ends.
+        book.apply(true)
+        download.hold(false)
+        #expect(UIApplication.shared.isIdleTimerDisabled, "the book is still open")
+        #expect(!IdleTimer.isHeld(for: .searchModelDownload))
+
+        book.apply(false)
+        #expect(
+            !UIApplication.shared.isIdleTimerDisabled,
+            "an idle timer left disabled is the flat battery this is scoped to avoid")
+    }
+
     /// `apply(_:)` is driven by a rate observer that fires on every play,
     /// pause, rate change and chapter boundary. Re-asserting an unchanged value
     /// at UIKit on each of those is work for nothing.

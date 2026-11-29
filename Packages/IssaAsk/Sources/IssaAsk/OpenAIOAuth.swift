@@ -153,6 +153,26 @@ public enum OpenAIOAuth {
         case couldNotStartListener
         case couldNotOpenBrowser(String)
 
+        /// Whether OpenAI's answer says it no longer knows the client id this
+        /// device was issued (`invalid_client`, `unauthorized_client`). The
+        /// app forgets the id, so the next sign-in registers afresh.
+        public var needsNewClient: Bool {
+            if case let .providerError(code, _) = self {
+                return code == "invalid_client" || code == "unauthorized_client"
+            }
+            return false
+        }
+
+        /// Whether OpenAI was heard from at all before the sign-in failed:
+        /// true of every failure but the ones that end before the browser
+        /// comes back with an answer.
+        public var heardFromOpenAI: Bool {
+            switch self {
+            case .cancelled, .couldNotStartListener, .couldNotOpenBrowser: false
+            default: true
+            }
+        }
+
         public var userMessage: String {
             switch self {
             case .cancelled:
@@ -440,12 +460,25 @@ public actor OpenAITokenProvider {
         return updated.accessToken
     }
 
+    /// Whether the token endpoint's answer to a refresh means the sign-in
+    /// itself is no good: a 4xx about the request, such as `invalid_grant`.
+    /// Not 408 or 429, which are about the moment; not a 5xx; and not a 2xx
+    /// whose body could not be read.
+    static func refusesSignIn(_ status: Int) -> Bool {
+        (400..<500).contains(status) && status != 408 && status != 429
+    }
+
     private func mapRefreshErrors<T>(_ body: () async throws -> T) async throws -> T {
         do {
             return try await body()
         } catch let failure as OpenAIOAuth.Failure {
             switch failure {
             case .unreachable:
+                throw AskFailure.providerUnreachable
+            case let .refreshFailed(status) where !Self.refusesSignIn(status):
+                // The token endpoint being busy, broken or unreadable says
+                // nothing about the sign-in, which is still good. Calling it
+                // refused sends the reader to sign in again for nothing.
                 throw AskFailure.providerUnreachable
             default:
                 throw AskFailure.keyRefused

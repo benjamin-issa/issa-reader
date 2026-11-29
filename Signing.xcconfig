@@ -17,13 +17,21 @@
 ISSA_TEAM_ID = D8455BV6NN
 ISSA_BUNDLE_ID = com.benjaminissa.issareader
 
-// The two App Store profiles Release pins to by name. macOS and tvOS sign
-// manually because automatic signing mints a Development profile first and a
-// Development profile enumerates device UDIDs, which this team has for iOS
-// and no other platform — see docs/RELEASE.md. Both were created through the
-// App Store Connect API; a fork creates its own and names them here.
+// The App Store profiles Release pins to by name. Every platform's Release
+// signs manually, with profiles created through the App Store Connect API; a
+// fork creates its own and names them here. See docs/RELEASE.md for why none
+// of them leaves it to automatic signing.
 ISSA_MACOS_PROFILE = macOS Store Provisioning Profile: com.benjaminissa.issareader
 ISSA_TVOS_PROFILE = tvOS Store Provisioning Profile: com.benjaminissa.issareader
+ISSA_IOS_PROFILE = iOS Store Provisioning Profile: com.benjaminissa.issareader
+ISSA_IOS_WIDGETS_PROFILE = iOS Store Provisioning Profile: com.benjaminissa.issareader.widgets
+
+// The same for the asset downloader extension (IssaAssetDownloader-iOS and
+// -macOS), which the apps embed to use Apple-hosted asset packs. One App ID
+// serves both, and it has to be in the app's group, which only the developer
+// website can arrange.
+ISSA_IOS_ASSETS_PROFILE = iOS Store Provisioning Profile: com.benjaminissa.issareader.assetdownloader
+ISSA_MACOS_ASSETS_PROFILE = macOS Store Provisioning Profile: com.benjaminissa.issareader.assetdownloader
 
 // The Mac Debug build signs with Developer ID and a Developer ID profile
 // (no devices), because only a profile gives it the application identifier the

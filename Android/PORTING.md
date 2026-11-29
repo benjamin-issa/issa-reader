@@ -15,7 +15,7 @@ be found and made on the other. This file is how the two line up.
 | `Packages/IssaPlayback` (logic) | `:playback` | `com.benjaminissa.issareader.playback` | JVM |
 | `Packages/IssaPlayback` (AVFoundation parts) | `:playback-android` | `com.benjaminissa.issareader.playback.android` | Android |
 | `Packages/IssaAsk` (engine) | `:ask` | `com.benjaminissa.issareader.ask` | JVM |
-| `Packages/IssaAsk` (`SystemAnswerModel`) | `:ask-android` | `com.benjaminissa.issareader.ask.android` | Android |
+| `Packages/IssaAsk` (`SystemAnswerModel`, `CoreMLEmbeddingModel`) | `:ask-android` | `com.benjaminissa.issareader.ask.android` | Android |
 | `Packages/IssaUI` | `:ui` | `com.benjaminissa.issareader.ui` | Android |
 | `Apps/Shared`, `Apps/IssaReader-iOS`, `Apps/IssaWidgets` | `:app` | `com.benjaminissa.issareader.app` | Android app |
 
@@ -48,6 +48,233 @@ media session; one `MediaLibraryService` is both.
 Android Auto adds voice search (`app.media.VoiceSearch`), which CarPlay
 never had, and names the controller behind each command, which iOS never
 did (`playback.android.ControllerSurfaces`).
+
+## The search model
+
+Ask's optional search model, which finds earlier scenes by meaning, is the
+same model on both platforms, EmbeddingGemma, in two builds.
+
+| Swift | Kotlin |
+| --- | --- |
+| `EmbeddingModel`, `EmbeddingMode`, `EmbeddingMath`, `SemanticRetriever` | the same names, in `:ask` |
+| `EmbeddingModelState` | `ask.android.EmbeddingModelState` |
+| `CoreMLEmbeddingModel`: loading, unloading, `embed` | `ask.android.LiteRtEmbeddingModel` |
+| `CoreMLEmbeddingModel.downloadModel`, `removeModel`, `isInstalledOnDisk` | the same class, over `EmbeddingModelDelivery` (Play's pack first) and `EmbeddingModelDownloader` (the download) |
+| `CoreMLEmbeddingModel.ModelError` | `EmbeddingModelError`, with the same sentences |
+| Core ML's `MLModel` | `EmbeddingRuntime`, the seam the JVM suites script; `LiteRtEmbeddingRuntime` is LiteRT-LM's `EmbeddingEngine` |
+| `GemmaTokenizer`, the token table, the sequence-length buckets | nothing: the tokeniser is inside the model's file, and the engine takes text |
+
+**Why not the Apple file.** The Apple apps download a Core ML conversion
+(nine files, 307 MB), which only Core ML can run. Google publishes the same
+model built for its own on-device runtime, LiteRT-LM
+(`litert-community/embeddinggemma-2-text-270m-litert-lm`): one 165 MB file
+with the tokeniser inside it, Apache-2.0. Android uses that file exactly as
+Google published it, with no conversion of this project's own. Taking it means
+no tokeniser to port and keep in step with the Swift one, and a runtime Google
+maintains for Android (`com.google.ai.edge.litertlm:litertlm-android`).
+Against the full-precision model its vectors measure a cosine of 0.98 to 0.99
+on every text of the fixture
+(`Packages/IssaAsk/Tests/Fixtures/embedding-*.json`), on the desktop build of
+the runtime and on an arm64 emulator alike.
+
+**Where the file comes from.** Its record is
+`Models/embeddinggemma-2-litertlm/` (`MANIFEST.tsv`: the name, 164,626,432
+bytes, the SHA-256), and `EmbeddingModelPinTest` holds the app's pin to it.
+The file reaches a phone one of two ways, and is held to that size and
+SHA-256 in the model's own folder before it is loaded whichever it was:
+
+- **Google Play, first.** The release bundle carries the file as an on-demand
+  asset pack (`:ask_search_model`, staged by
+  `scripts/android-fetch-ask-model.sh --stage`, checked in the built bundle by
+  `scripts/android-release.sh`). `app.ask.PlayModelPack` asks Play for it when
+  the reader taps Download, behind `ask.android.ModelPackSource`, an interface
+  with nothing of Play in it. What Play hands over is moved out of the pack
+  into `AskModels/` (a rename; Android denies an app a hard link, and a copy
+  would need the file's size twice over), checked there, installed, and the
+  pack removed, so the model is stored once and never loaded from Play's path.
+- **This project's GitHub Release, otherwise** (`embeddinggemma-2-litertlm-v1`,
+  the same bytes): for an install Play did not make or does not recognise, a
+  pack Play does not have, any error of Play's own, a delivery waiting for
+  Wi-Fi or for a confirmation (the reader was already asked by the app), a
+  status this build does not know, a delivery that says nothing new for two
+  minutes, and bytes that fail the check. `PlayModelPack.classify` is the
+  table, and `EmbeddingModelDeliveryTest` holds the rest against a scripted
+  store. Three things do not end in the download: Play saying there is no
+  room, which is reported as that; a network failure under Play, which the
+  work retries as no connection and which becomes the download's only the
+  second time, with the phone online; and the reader's Cancel, which stops
+  Play too.
+
+Swift downloads its own file from a GitHub Release alone.
+
+**The two platforms' vectors need not match, and do not.** A book's vectors
+are made on the device that searches them, kept in that device's index, and
+never synced. Each is stored with the id of the model that made it
+(`embeddinggemma-2-coreml-int8` there, `embeddinggemma-2-text-270m-litertlm`
+here), and a question is only ever scored against vectors of the model that
+embedded it. What the platforms share is the prompts (`title: none | text: `
+and `task: search result | query: `), the 512-token window, and everything
+above the model: the spans, the fusion, the fallback to the keyword search.
+
+What differs from the Swift model, and why:
+
+- **One file, and a download that is continued.** Swift downloads nine files
+  into a fresh staging folder and starts again after a failure. Here the one
+  file is written to a `.part` that a failed or cancelled attempt leaves
+  behind, and the next attempt asks for the rest (`Range`, `If-Range`); a part
+  is dropped after a week, when it is of another release, or when it fails
+  its size or SHA-256. Free space is asked for what is still to come plus the
+  same 128 MB.
+- **A span the model fails on is set aside.** In Swift a span whose vector is
+  not one, or a batch the model throws on, stays pending and is tried again on
+  every pass. Here a span that fails twice, with the model shown to be working
+  in between (another span of the batch, or a control text), is set aside so
+  the rest of the book is embedded; a fault of the model itself stops the
+  batch and blames no span (`AskIndexStore.embed`). The `embed_span` table
+  keeps a `dim` column for the mark, which Swift's no longer has.
+- **A question's own vector is checked.** One that is not finite, is all
+  zeros, or is not the spans' dimension sends the question to the keyword
+  search; Swift checks only that it is not empty.
+- **Over-long text.** Swift's tokeniser cuts a text at 512 tokens. The engine
+  here refuses one instead, saying how many tokens it was, and nothing else
+  can count them; the text is shortened in proportion to that count and tried
+  again, so a little less than 512 tokens is kept.
+- **The CPU.** Swift runs on the Neural Engine. Here the engine's CPU backend
+  is used on every phone: its GPU backend needs OpenCL declared in the
+  manifest and behaves differently per vendor, and the CPU path is the one
+  measured. So the build takes the runtime and the one native library it
+  links, and leaves out what only the other backends need: the GPU
+  accelerator, and LiteRT's own Kotlin API (`litert-api`), which would add
+  permissions and vendor libraries to the manifest
+  (`ask-android/build.gradle.kts`). Play's asset delivery, which that API
+  also brings, is in the app on its own account now, for the pack above.
+- **An unload is its own failure.** A call the model is unloaded or removed
+  under fails with `EmbeddingFault.Unloaded`, never a
+  `CancellationException`, so the question falls back to the keyword search;
+  a cancelled caller never loads the model.
+- **The model failing is not a text failing.** A model that is not installed,
+  will not load, runs out of memory loading, or is found closed throws
+  `EmbeddingFault.Unavailable`, with the `EmbeddingModelError` that has the
+  reader's sentence as its cause. Both are `EmbeddingFault.Systemic`, which
+  the index never sets a span aside for. `EmbeddingModelError.InferenceFailed`
+  is thrown only when the engine ran and one text is what failed.
+- **A file that stops loading is checked.** The engine aborts the process on a
+  file cut short and answers from altered weights without complaint, so only
+  a file at its exact size is ever loaded, and one that fails to load is
+  hashed again: damaged, it is deleted and reported as such.
+- **64-bit only, and no other floor.** The runtime ships native code for
+  arm64 and x86-64. `LiteRtEmbeddingModel.isSupportedOnThisDevice()` is false
+  in a 32-bit process, where the model is not offered. Swift's floor is Core
+  ML's: 6 GB of memory and a 16-core Neural Engine, neither of which this
+  runtime asks for. It runs on the CPU and has been measured at about 300 MB
+  loaded, on an emulator with 2 GB. Whether Android wants a memory floor of
+  its own is not decided; none is applied. As in Swift, a model that is on a
+  device the runtime cannot use keeps its Settings row, marked "Not used on
+  this phone", so it can be removed.
+- **The engine's own cache.** The first load writes about 70 MB of compiled
+  weights to the app's cache directory (`AskModels/<model id>/`), which makes
+  later loads quick; the system may clear it, and removing the model deletes
+  it.
+- **Memory.** Loaded, the engine holds about 300 MB of native memory, measured
+  on an arm64 emulator. Unloading returns all of it, which is what `unload`
+  and `unloadIfIdle` are for.
+
+### The search model in the app
+
+| Swift | Kotlin |
+| --- | --- |
+| `EmbeddingPolicy`, `EmbeddingScheduler` | the same names, in `app.ask` (`EmbeddingScheduler.kt`) |
+| `ProcessInfo.thermalState`, Low Power Mode, `UIDevice`'s battery | `EmbeddingEnvironment`: `AndroidEmbeddingEnvironment` over `PowerManager` and the sticky battery broadcast |
+| the scheduler's `store` and `preparer` | `EmbeddingWork`, the seam the loop's suite scripts; `StoreEmbeddingWork` is `AskIndexStore` |
+| `AskCoordinator`'s `coreMLEmbedder`, `embeddingModelState`, `downloadEmbeddingModel`, `removeEmbeddingModel` | `SearchModel` (`LiteRtSearchModel` over `LiteRtEmbeddingModel`), `searchModelState`, `downloadSearchModel`, `removeSearchModel` |
+| the download's `Task` | `SearchModelDownloads`: `SearchModelDownloadWork` and its `SearchModelDownloadWorker`, on WorkManager |
+| the row's strings, in the view | `SearchModelCopy`; `NetworkCost` has no Swift counterpart |
+| the row in `AskSettingsSection`, `offersEmbeddingModelRow` | the row in `ui.ask.AskSettingsSection`, `AskCoordinator.offersSearchModelRow` |
+| `ReaderView`'s `ProgressView` beside the sparkle | `ui.ask.IndexingMark` |
+
+The policy is Swift's number for number, and the loop keeps the three rules
+its suite was written for: a loop tidies up only after itself, a stop reaches
+the batch, and a model that cannot embed pauses the loop. Gemini Nano is asked
+with the semantic preset for its own window
+(`AskProfile.SemanticOptions.device(contextSize)`), a provider with
+`PROVIDER`, and a provider's `searchBook` finds by meaning too, as in Swift;
+there is no `cloud` preset, as there are no Apple's servers. What differs, and
+why:
+
+- **Heat has seven steps here.** `PowerManager.currentThermalStatus`: none and
+  light are nominal, moderate is fair, severe is serious, and critical,
+  emergency and shutdown are critical. Battery Saver stands for Low Power
+  Mode. The charge is read before each burst from the sticky
+  `ACTION_BATTERY_CHANGED`, not listened to; what starts a paused loop again
+  is the charger's own broadcast, Battery Saver's, and the thermal listener.
+  A phone plugged in and holding at a charge limit counts as on the mains.
+- **The handle is the loop's own `Job`.** Swift gives each loop an id and
+  compares it; here a loop clears the handle only while the handle is that
+  loop (`driver === self`), which is the same promise
+  (`schedulerStopRestartDoesNotClearNewDriver` is `EmbeddingSchedulerTest`'s
+  "a stopped loop that exits late leaves its successor's handle alone"). The
+  batch runs inside the loop's coroutine (`withContext`), so stopping the loop
+  cancels it with no handler to forward the cancellation.
+- **Catch-up is given one empty burst.** A burst that settles nothing ends
+  look-ahead at once, as in Swift. In catch-up it ends the loop only the
+  second time running (`EmbeddingPolicy.ZERO_PROGRESS_LIMIT`): an index
+  replaced under one batch is not a reason to stop.
+- **Priority is the thread's.** Swift gives a burst a task priority. Here a
+  batch carries a `ThreadPriority` element, which lowers whichever thread the
+  work is resumed on for as long as it has it — the model's own inference
+  thread included — and puts it back after: default for a reader in the Ask
+  sheet, less favourable for the rest, and Android's background priority for
+  the unread chapters on battery. How much that slows the runtime's own
+  worker threads is not measured.
+- **No compile marker.** Swift remembers per OS build that Core ML has
+  compiled the model, and warms it once ahead of the first question. LiteRT-LM
+  keeps its compiled weights in the cache directory and makes them again when
+  the system has cleared it; there is nothing to remember, so the model is
+  loaded ahead only as the Ask sheet opens.
+- **The idle minute asks before it unloads.** The scheduler does not count a
+  question to a reader's provider, which embeds its own text. After a minute
+  without work it calls `unloadIfIdle`, and waits the same again if the model
+  was used meanwhile. Memory pressure with a question in flight does the
+  same for "this instant"; with none, and when the app goes to the background
+  with none, the model is unloaded at once.
+- **The coordinator knows which book is open.** Swift's `ReaderView` calls
+  `indexEmbeddingsInBackground` on each change to what the gate reads. The
+  switch, Gemini Nano's availability and the keys are all the coordinator's
+  own here, so the reader says only which book and chapter it is showing
+  (`readerShowing`, `readerClosed`) and the coordinator asks the gate again
+  whenever one of its halves changes (`syncIndexing`); the loop asks it too,
+  on every pass.
+- **The index is built without Gemini Nano's engine.** A book is indexed for a
+  reader who only has a key, and nothing may call ML Kit while it need not:
+  the scheduler prepares through the coordinator's index-only engine.
+- **The download is WorkManager's.** Swift's is a task of the coordinator's
+  that ends with the process. Here it is one unique request, kept and never
+  replaced, running as foreground data-sync work under "Downloading search
+  model…" in the books' own notification channel. It wants any connection
+  when the reader was asked about mobile data and agreed, and an unmetered
+  one when it was begun on Wi-Fi, so it waits for Wi-Fi again and does not
+  move to mobile data unasked; a worker stopped for that reason stops Play's
+  delivery with it. A connection that drops is tried again by itself up to
+  four times, from what was kept, with a wait that doubles from thirty
+  seconds; a worker Android stops runs again when it may; and work an earlier
+  process left is found at launch. The row says "downloading" for as long as
+  the work is queued or running.
+- **The reader is asked before mobile data is spent.** Swift starts the
+  download on whatever network there is. Here nothing is started with no
+  network, or while Data Saver holds this app's background data back on a
+  metered one, and the row says which; on a metered network without Data
+  Saver the reader is asked first (`NetworkCost`).
+- **Cancel frees what arrived.** The work's own failures keep the partial
+  file; the reader's Cancel waits for the attempt to unwind and then removes
+  it, with Play's pack if there is one, and a download started meanwhile
+  waits for that.
+- **The mark is drawn over the bar.** Twelve points wide, in the margin of the
+  sparkle's own square, given no width in the row: in E-Ink mode seven
+  48-point squares leave a 360-point bar four points to spare. E-Ink mode
+  draws it still, as an open ring.
+- **No 32-bit library.** LiteRT ships `libLiteRt.so` for 32-bit ARM and the
+  runtime that links it does not; `:app` leaves that one file out of the
+  package.
 
 ## Types
 
@@ -161,6 +388,10 @@ with a sentence redrawing, is only known on a real one.
 | IssaPlayback `GainTapPerTapStateTests` `retainBalance` | Checks the `Unmanaged` retain/release balance of the tap's client info. Kotlin has no manual retain counts. |
 | IssaAsk `SearchBookToolTests` (all 14) | `SearchBookTool`, the `FoundationModels.Tool` wrapper, is not ported: ML Kit's Prompt API has no tool calling, so `AskEngine.usesSearchTool` is false and Gemini Nano is offered no tool. `BookSearchTool`, which a reader's own provider calls over HTTP, is ported and covered by `ProviderWireTest` and `ProviderCountingTest`; the engine's handling of excerpts a tool showed is covered by `AskEngineTest` with a stand-in tool. |
 | IssaAsk `FailureTableTests`: `currentTable`, `legacyTable`, `toolCallUnwraps` | They assert FoundationModels' two error families and `ToolCallError`. `:ask-android`'s `FailureTableTest` asserts the ML Kit `GenAiException` table in their place, and unwrapping a cause chain stands in for the tool-call unwrap. |
+| IssaAsk `GemmaTokenizerTests` (both tests) and `GemmaTokenizerParityTests.huggingFaceParity` | There is no tokeniser to port: Google's LiteRT-LM file carries its own, and `EmbeddingEngine` is handed text. What a tokeniser's truncation did is `EmbeddingTruncationTest`'s, against the engine's refusal of an over-long text. |
+| IssaAsk `CoreMLEmbeddingModelTests`: `halfFloatRoundTrip`, `coreMLHardwareEligibilityGate` | Core ML's half-precision buffers, and Core ML's hardware floor (6 GB of memory, a 16-core Neural Engine). The engine here takes a string and returns `float`s, and its only floor is a 64-bit process ("The search model", above); `LiteRtEmbeddingModelDeviceTest` asserts that on a device, and `AskEmbeddingCoordinatorTest` and `SearchModelRowTest` hold what an unsupported device is and is not offered. The rest of the suite is ported: `unalignedFloat32Decode` is `:ask`'s (`SemanticRetrieverTest`, on `EmbeddingMath`); `missingDirectoryRefusesEmbed` and `vectorValidation` are `EmbeddingResidencyTest` and `EmbeddingRequestTest` (and `EmbeddingMath.isValidVector` in `SemanticRetrieverTest`); `downloadVerificationAndFailureModes` is `EmbeddingModelDownloaderTest`, against `mockwebserver3` in place of a `URLProtocol`, with `EmbeddingModelDeliveryTest` for Play's pack and `EmbeddingModelPinTest` for the pin; `CoreMLLiveTests.liveANEInference` is the device suite `LiteRtEmbeddingModelDeviceTest`, which reads a file pushed by `scripts/android-push-ask-model.sh` rather than downloading 165 MB in a test. |
+| IssaAsk `SemanticRetrieverTests.profileCodableCompatibility`: the JSON half | It decodes an `AskProfile` saved before the `semantic` field existed. The Kotlin profile is never serialised, so there is nothing saved to read. The other half, that laying spans over a profile changes nothing else about it, is `SemanticRetrieverTest`'s. The suite's other twelve tests are ported there by name of what they hold, `recapQuestionsRespectSemanticBudget`, `bookSearchToolUsesSemanticWhenReady` and `deviceSemanticPresetAdaptsToContextWindow` among them. |
+| IssaSharedTests `AskEmbeddingCoordinatorTests` | All five are ported, across `AskEmbeddingCoordinatorTest` (the row's rule, the footer, plain failures), `EmbeddingPolicyTest` (the pacing matrix) and `EmbeddingSchedulerTest` (a stopped loop and its successor). The footer names Google Play and GitHub where Swift's names GitHub, and the rule's hardware case is Android's: a 32-bit process. |
 | IssaAsk `RethinkExperiments`: variants T, TR, H, P1, S, SR and Z; the probe's capability lines; per-session token usage; the prewarm "same session" mode | They need tool calling, guided generation (`@Generable`), reasoning levels, `LanguageModelSession.usage` or a session to prewarm, none of which the Prompt API offers as used here. The other variants, the probe and the cold/shipped prewarm comparison are ported as an opt-in device suite. |
 | App `ReaderInsetsTests` (all eight) | Every case is the Mac's toolbar reserve (`ReaderInsets.mac`): a window whose toolbar has not attached yet, full screen, a negative measurement. The Android reader has no window toolbar; it draws its own bar over the page, as the iPhone does. `ReaderInsetsTest` checks the rule that takes the place of the iPhone's sampled safe area instead: the edges are read ignoring whether the bars are showing, so hiding them with the chrome cannot move the page. |
 | App `FontImportTests`, `BookFontImportTests`: the picked file as a security-scoped URL | A document grant is read through the content resolver; `FontImport.adopt(fileName, bytes)` is the import after that read, and the suites drive it. A face the app does not ship is made in the test by renaming a bundled file's family in place, since the repository carries no other font. |
@@ -186,3 +417,4 @@ with a sentence redrawing, is only known on a real one.
 | `AskStatusBadge`'s bounce when an answer arrives | SF Symbols' `.bounce` effect. The Android badge and sparkle pulse while working and carry the accent dot when ready, as the iPhone's do; the one-off bounce is not drawn. |
 | 1.5.2's Ask-on-by-default (`d184805`: `askEnabled` reads an absent key as on) | Ask stays **off by default on Android**. ML Kit reports diagnostics to Google from its first call, and `PRIVACY-ANDROID.md` promises it is not started until Ask is on; 1.5.2 turned Ask on by default on Apple devices, where nothing leaves the device. Only the copy is ported: the sheet of a model still downloading, or needing a system update, ends with "To hide the button, turn off Ask about your book in Settings." (`AskCopy.HIDE_BUTTON`). |
 | 1.8.0's own AI keys (`ProviderKind`, `ProviderHTTP`, `AnthropicWire`, `OpenAIWire`, `ProviderAnswerModel`, `BookIdentityScrubber`, `AIKeys`, `ProviderKeySetup`) | Ported to `:ask` and `app.ask`/`app.ui.settings`, hand-written over OkHttp as Swift's are over `URLSession` — the official Java SDKs added 16.6 MB to the release APK (OpenAI's alone 15.2 MB). Four differences. **The search is a provider's alone**: `BookSearchTool` is ported for a reader's own provider (4 calls, 8 passages, 3,000 tokens; the wires' tool loops with thinking replay, `tool_choice` none once spent, OpenAI's items and `function_call_output`); Gemini Nano is still never offered it. **The study's setup**: a provider is asked with everything read so far (`AskProfile.provider(model, kind)`, the 1.8.0 provider study's choice) in its maker's own prompt style — Claude's tagged documents, GPT's sandwich with the reminder — with the cacheable prefix marked (`cache_control`, `prompt_cache_breakpoint`) and the rules in OpenAI's `developer` message; the budget is the model's whole window, packed from the estimate scaled to the provider's tokeniser (`tokenScale`) and, above 200,000 tokens, re-packed to the provider's own count (`exactTokenCount`), with `AskPromptBuilder.cutNote` when anything was left out. `AskProfile.provider` takes a provider, not nil (the shipped-prompt comparison is the study's, not the app's). **No Apple's servers**: the picker lists this phone and the registered providers. **The switch stays the gate**: a key makes the Settings switch usable on a phone without AICore, and every path that turned Ask back off (no AICore, ML Kit's "unsupported", a needed update, a failed download or model, two checks that never returned) only sets Gemini Nano aside while a key is registered; the breaker's set-aside is kept in the install's store, as the switch's off is without a key. Keys are sealed by `KeystoreTokenStorage` under their own alias (`issa.askkeys`) in `noBackupFilesDir/AskKeys`; `AskProviderTest`, `ProviderWireTest` and `BookIdentityScrubberTest` hold it; Swift's `appleReminder` is not ported (no Apple model here). |
+| 1.9.0's Sign in with ChatGPT (`OpenAIOAuth`, `OpenAITokenProvider`, `OpenAIBrowserAuth`, and the sign-in halves of `AIKeys`, `AskCoordinator` and `ProviderKeySetup`) | Ported to `:ask` (`OpenAiOAuth.kt`: the protocol, the wire and the single-flight token provider) and to `app.platform`, `app.ask` and `app.ui.settings`. The steps and the wording are the iPhone's ("Continue with ChatGPT"), the endpoints, client id, scopes and parameters are Swift's exactly, and a plan at its shared usage limit is told so in Swift's sentence. Nine differences. **The browser is a Custom Tab, and the listener is a `ServerSocket`** (`platform.OpenAiBrowserAuth`): bound to `127.0.0.1` by number on a port the system chose, reading at most 16 KiB of one request per connection, each connection on a thread of its own so a browser's idle preconnection cannot hold up the answer. There is no `ASWebAuthenticationSession` to close itself, so the listener's `302` to `issareader://openai-auth/done` — for a refusal as well as a success — is what brings the app back, `AppModel.open` treats that link as nothing to do, and the app also brings itself forward once the answer is in. **A request without the sign-in's `state` is refused and the wait goes on** (`OpenAiLoopback.reply`): any app on the phone can reach a loopback port, so only the browser the page was opened in can end the sign-in; an `error` without the state is ignored too, and no reply quotes a request. OpenAI's `error_description` is never shown. **A foreground service holds the process** (`OpenAiSignInService`, data sync, "Waiting for ChatGPT sign-in…"): with the tab in front the app has nothing on screen and Android would freeze it, listener and all; a service the system refuses is a listener that could not start. **The sign-in under way is the coordinator's** (`AskCoordinator.pendingSignIn`), not the screen's: the activity can be rebuilt while the browser is in front, and the screen it comes back to finds the sign-in where it had got to. Leaving the screen abandons it; "Cancel" is offered while it waits, since nothing tells the app a tab was closed. **The account's address is not in the preferences**, which travel in a backup, as it is no longer in Swift's: Settings reads it from the sealed session (`AIKeys.accountEmail`). The session is one string in `noBackupFilesDir/AskKeys` under `openai.oauth`, beside the keys and under their Keystore alias; a key and a sign-in for OpenAI are never both kept. **A session is revoked only when no sign-in is kept** (`AIKeys`' `revoker` and `discardSession`): on sign-out, when a key is saved over a sign-in, and for a session the reader never kept while none is saved. An old sign-in replaced by a new one, and a new one backed out of while another is saved, are dropped and left to expire, because it is not known whether OpenAI revokes by token or by everything granted to the client. The coordinator keeps the one `OpenAiTokenProvider` for a sign-in, retires it on sign-out or replacement, and lets go of tokens renewed since; a renewal landing after that writes nothing back. **A client id OpenAI refuses on its own page is given up after two unanswered sign-ins in a row** (`AIKeys.signInWentUnanswered`): that page redirects nowhere, so all the app sees is a closed tab or the wait running out. **A sealed session that stops reading back is asked for again** (`AIKeys.needsSignInAgain`), as a key is: nothing is deleted, and a question says the sign-in is not on this phone any more. **A signed-in reader is never told about a key.** Swift reports a session OpenAI will not renew, or a plan out of usage, in a key's sentences ("refused your key"). Here they are failures of their own (`AskFailure.SignInExpired`, `PlanLimitReached`, `PlanRateLimited`, `PlanModelUnavailable`), a refresh the token endpoint could not answer (a server error, a rate limit) is "couldn't reach" rather than an expired sign-in, and a 401 names the token that was refused so a second question does not refresh a second time. Swift's `OpenAIOAuthTests` are all in `OpenAiOAuthTest` and `OpenAiTokenProviderTest`, `tokenProviderCoalescesConcurrentRefreshes` as "many questions at once with an expiring token refresh it once". `OpenAiOAuthTest` and `OpenAiTokenProviderTest` hold the protocol; `OpenAiLoopbackTest`, `OpenAiBrowserAuthTest` and `OpenAiSignInServiceTest` the listener, a whole sign-in against a local server, and the service; `AIKeysSignInTest`, `AskChatGptSignInTest` and `ProviderKeySetupTest` the storage, the coordinator and the screens. |

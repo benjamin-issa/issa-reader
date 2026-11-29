@@ -1,6 +1,8 @@
 package com.benjaminissa.issareader.ask
 
 import com.benjaminissa.issareader.core.diagnostics.IssaLog
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 /**
  * Everything between a reader's question and the excerpts the model is shown.
@@ -117,7 +119,24 @@ class AskRetriever(
 
     // Asking
 
-    suspend fun retrieve(question: String, limit: Int = Limits.excerpts): Retrieval {
+    suspend fun retrieve(question: String, limit: Int = Limits.excerpts): Retrieval =
+        retrieveWithSemantic(question, limit, semanticRetriever = null, semanticOptions = null).retrieval
+
+    /** What [retrieveWithSemantic] decided, and whether the excerpts are semantic spans. */
+    data class SemanticRetrieval(val retrieval: Retrieval, val usedSemantic: Boolean)
+
+    /**
+     * The engine's one way in: the same unmet-word guard, the same recap and
+     * the same kinship fast path as ever, and only then — when a retriever and
+     * its options are handed in — the semantic spans. [Retrieval] is unchanged
+     * for every other caller.
+     */
+    suspend fun retrieveWithSemantic(
+        question: String,
+        limit: Int = Limits.excerpts,
+        semanticRetriever: SemanticRetriever?,
+        semanticOptions: AskProfile.SemanticOptions?,
+    ): SemanticRetrieval {
         // The book's own names, bounded by the position, so an invented one the
         // general-purpose finder misses ("Cheshire", "Ryn") is still recognised
         // as a name — and a character not yet met is still not.
@@ -139,15 +158,92 @@ class AskRetriever(
         val unmet = store.unmetWords(terms.nameCandidates, bookUuid, boundary)
         // Retrieval is skipped when the answer is already known to be "not
         // yet": it would only cost a query whose results are thrown away.
-        if (unmet.isNotEmpty()) return Retrieval.NotYet(unmet)
+        if (unmet.isNotEmpty()) return SemanticRetrieval(Retrieval.NotYet(unmet), usedSemantic = false)
 
         if (terms.isRecap) {
+            // A recap that names someone or something ("What has happened to
+            // Alice so far?", "Remind me what happened at the bridge") is a
+            // search, and with the spans on it is answered from them — the
+            // spans of the reader's chapter come with every such answer —
+            // rather than from the last passages read, or the whole book for
+            // a profile that sends it.
+            val isTargetedRecap = namesATopic(terms)
+            if (isTargetedRecap && semanticRetriever != null && semanticOptions != null) {
+                try {
+                    val semantic = semanticRetriever.retrieveIfReady(
+                        sanitisedQuestion = QueryTerms.sanitise(question),
+                        knownNames = known,
+                        bookNames = bookNames,
+                        options = semanticOptions,
+                        fallbackLimit = limit,
+                    )
+                    if (!semantic.isNullOrEmpty()) {
+                        return SemanticRetrieval(Retrieval.Found(semantic, QuestionKind.Recap), usedSemantic = true)
+                    }
+                } catch (failure: Exception) {
+                    // As below: a cancelled question stops here, and anything
+                    // else is the embedder's failure, not the reader's.
+                    currentCoroutineContext().ensureActive()
+                    IssaLog.info("ask semantic recap fell back", mapOf("kind" to failure.javaClass.simpleName))
+                }
+            }
+
+            // "What has happened so far?" names nothing: the last passages
+            // read, in order, exactly as without the spans.
             val recap = store.recapPassages(bookUuid, boundary, limit)
             // A reader who opens the sheet before reading a word. The recap is
             // the first chip on it, so this is one tap away — and without the
             // guard it ran a generation over no excerpts at all.
-            if (recap.isEmpty()) return Retrieval.NotYet(emptyList())
-            return Retrieval.Found(recapRanked(recap), QuestionKind.Recap)
+            if (recap.isEmpty()) return SemanticRetrieval(Retrieval.NotYet(emptyList()), usedSemantic = false)
+            return SemanticRetrieval(Retrieval.Found(recapRanked(recap), QuestionKind.Recap), usedSemantic = false)
+        }
+
+        val kind = terms.kind
+        // Semantic spans, when the engine has an embedder: spans of about 210
+        // words, fused with the keyword search. Nothing comes back while more
+        // than `inlineEmbeddingCap` spans of what has been read are still to
+        // embed, and the keyword retrieval below then answers as it always has.
+        if (semanticRetriever != null && semanticOptions != null) {
+            // The deterministic kinship answer — the book's own sentence, cited
+            // exactly — comes before the spans, so turning them on never costs
+            // a reader the one answer that needs no model. Without an embedder
+            // it is asked where it always was, below.
+            kinshipAnswer(terms, evidence = { evidence(terms, limit) }, known)?.let { return it }
+            try {
+                val semantic = semanticRetriever.retrieveIfReady(
+                    sanitisedQuestion = QueryTerms.sanitise(question),
+                    knownNames = known,
+                    bookNames = bookNames,
+                    options = semanticOptions,
+                    fallbackLimit = limit,
+                )
+                if (!semantic.isNullOrEmpty()) {
+                    // "Who is X?" keeps the earliest passages that introduce X
+                    // beside the semantic hits, so on a long book an
+                    // introduction is never displaced by later scenes.
+                    if (kind is QuestionKind.Identity) {
+                        val introductions = try {
+                            evidence(terms, limit = 2)
+                        } catch (_: Exception) {
+                            // The spans answer without them, as they would for
+                            // any other kind of question.
+                            currentCoroutineContext().ensureActive()
+                            emptyList()
+                        }
+                        val merged = mergingIdentityIntros(EvidenceFinder.ranked(introductions), semantic)
+                        return SemanticRetrieval(Retrieval.Found(merged, kind), usedSemantic = true)
+                    }
+                    return SemanticRetrieval(Retrieval.Found(semantic, kind), usedSemantic = true)
+                }
+            } catch (failure: Exception) {
+                // A cancelled question stops here. Anything else — the model
+                // would not load, a batch failed, the embedder's own timeout,
+                // which arrives as a cancellation this coroutine never asked
+                // for — is the embedder's failure, and the reader is answered
+                // from the keyword retrieval instead.
+                currentCoroutineContext().ensureActive()
+                IssaLog.info("ask semantic retrieval fell back", mapOf("kind" to failure.javaClass.simpleName))
+            }
         }
 
         var found = evidence(terms, limit)
@@ -156,23 +252,39 @@ class AskRetriever(
             // paragraph that mentions them than the sentinel.
             found = general(terms, subject = null, limit = limit)
         }
-        if (found.isEmpty()) return Retrieval.NotYet(emptyList())
+        if (found.isEmpty()) return SemanticRetrieval(Retrieval.NotYet(emptyList()), usedSemantic = false)
 
-        val kind = terms.kind
-        if (allowsFastPath && kind is QuestionKind.Kinship) {
-            val answer = KinshipExtractor.answer(
-                subject = kind.subject, relation = kind.relation, form = kind.form, evidence = found,
-                knownNames = known.map { NameFinder.Name.key(it) }.toSet(),
-            )
-            if (answer != null) {
-                IssaLog.info("ask answered from the book's own sentence")
-                return Retrieval.Answered(answer, EvidenceFinder.ranked(found))
-            }
-        }
+        val settled = found
+        kinshipAnswer(terms, evidence = { settled }, known)?.let { return it }
+
         val ranked = EvidenceFinder.ranked(found)
-        if (recencyPassages <= 0) return Retrieval.Found(ranked, terms.kind)
+        if (recencyPassages <= 0) return SemanticRetrieval(Retrieval.Found(ranked, terms.kind), usedSemantic = false)
         val recent = store.recapPassages(bookUuid, boundary, recencyPassages)
-        return Retrieval.Found(withRecency(ranked, inReadersChapter(recent, boundary)), terms.kind)
+        return SemanticRetrieval(
+            Retrieval.Found(withRecency(ranked, inReadersChapter(recent, boundary)), terms.kind),
+            usedSemantic = false,
+        )
+    }
+
+    /**
+     * "Who is X's brother?" answered from the book's own sentence, where the
+     * fast path is allowed and the evidence states it; null otherwise, and
+     * for every other kind of question, without the evidence being fetched.
+     */
+    private suspend fun kinshipAnswer(
+        terms: QueryTerms,
+        evidence: suspend () -> List<Evidence>,
+        known: List<String>,
+    ): SemanticRetrieval? {
+        val kind = terms.kind
+        if (!allowsFastPath || kind !is QuestionKind.Kinship) return null
+        val found = evidence()
+        val answer = KinshipExtractor.answer(
+            subject = kind.subject, relation = kind.relation, form = kind.form, evidence = found,
+            knownNames = known.map { NameFinder.Name.key(it) }.toSet(),
+        ) ?: return null
+        IssaLog.info("ask answered from the book's own sentence")
+        return SemanticRetrieval(Retrieval.Answered(answer, EvidenceFinder.ranked(found)), usedSemantic = false)
     }
 
     /**
@@ -298,6 +410,91 @@ class AskRetriever(
     }
 
     companion object {
+        /**
+         * The words a recap is asked in — "What has happened so far?", "Catch
+         * me up", "Summarize the story" — which say nothing of whom or what
+         * it is about.
+         *
+         * Any word that is not here makes a recap a search, so the list has
+         * to hold the ordinary ways of asking for one, not only its verbs:
+         * how much ("everything", "the last chapter"), up to when ("up to
+         * now", "until this point"), and the asking itself ("what I've read",
+         * "can I get"). Without those, "Recap the last chapter" and
+         * "Summarize everything so far" were searched for the words "last"
+         * and "everything" and answered from whichever scenes matched, in
+         * place of the story in order. None of them names anyone or anything
+         * in a book. The Swift list is the same (`AskRetriever.genericRecapWords`),
+         * and the two are changed together.
+         */
+        private val genericRecapWords = setOf(
+            "happened", "happen", "happening", "recap", "summarise", "summarize",
+            "summary", "catch", "remind", "read", "reading", "story", "book",
+            "chapter", "give", "brief", "quick", "short", "events", "plot",
+            // How much of it.
+            "everything", "anything", "whole", "entire", "main", "important",
+            "last", "previous", "latest", "recent", "few", "couple", "past",
+            "chapters", "page", "pages", "part", "parts", "section", "sections",
+            "things", "thing", "stuff", "points", "details", "overview",
+            // Up to when.
+            "now", "point", "until", "since", "beginning", "start", "time",
+            "recently", "lately", "already", "yet", "today", "currently",
+            // The asking.
+            "i've", "i'm", "i'd", "we've", "get", "got", "need", "want", "like",
+            "know", "let", "show", "write", "make", "help", "going", "gone",
+            "went", "occurred", "briefly", "quickly", "basically",
+        )
+
+        /**
+         * Whether a recap question names someone or something, and so is a
+         * search and not the story in order.
+         *
+         * A word names nothing when it is one a recap is asked in
+         * ([genericRecapWords]) or carries no signal at all
+         * ([QueryTerms.stopWords]). That goes for the question's names too,
+         * because [QueryTerms] calls a word a name whenever the book's name
+         * table has it, or has a name beginning with it: a book with "The
+         * Queen" in it makes "the" a name, one that opens a sentence with
+         * "Quick!" makes "quick" one, and every recap with either word in it
+         * was a search.
+         *
+         * A name the reader wrote as one, with its capital, always counts,
+         * whatever the word: a character may be called Will.
+         */
+        internal fun namesATopic(terms: QueryTerms): Boolean {
+            fun saysNothing(word: String) = word in genericRecapWords || word in QueryTerms.stopWords
+            val named = terms.names.any { name ->
+                val lowered = name.lowercasedSwift()
+                name != lowered || !saysNothing(lowered)
+            }
+            return named || terms.terms.any { !saysNothing(it.lowercasedSwift()) }
+        }
+
+        /**
+         * The semantic spans for a "Who is X?" question, with the passages
+         * that first introduce X among them at the top priority.
+         *
+         * An introduction a span already covers is left out rather than sent
+         * twice, and the whole is put back into reading order.
+         */
+        internal fun mergingIdentityIntros(
+            intros: List<PassageRanker.Ranked>,
+            semantic: List<PassageRanker.Ranked>,
+        ): List<PassageRanker.Ranked> {
+            if (intros.isEmpty()) return semantic
+            val combined = semantic.toMutableList()
+            for (intro in intros) {
+                val passage = intro.passage
+                val alreadyCovered = semantic.any {
+                    it.passage.spineIndex == passage.spineIndex &&
+                        passage.start >= it.passage.start && passage.end <= it.passage.end
+                }
+                if (!alreadyCovered) combined.add(PassageRanker.Ranked(intro.retrieved, priority = 0))
+            }
+            return combined.sortedWith(
+                compareBy({ it.passage.spineIndex }, { it.passage.start }, { it.passage.ordinal }),
+            )
+        }
+
         /**
          * The recent passages that are in the spine item the reader is in.
          *

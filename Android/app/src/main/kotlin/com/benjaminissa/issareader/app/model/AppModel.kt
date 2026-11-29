@@ -1655,6 +1655,11 @@ class AppModel(
      * notification: the book, with its answer's sheet) and
      * `issareader://continue` — the latter is Android's "Continue reading":
      * the book the widget shows.
+     *
+     * `issareader://openai-auth/done` is where the browser is sent when a
+     * ChatGPT sign-in is over. Arriving is all it is for: the link brought the
+     * app forward, and the sign-in's answer came by its own way
+     * (`OpenAiBrowserAuth`), so nothing in the link is read.
      */
     fun open(url: URI): Boolean {
         if (url.scheme != "issareader") return false
@@ -1671,6 +1676,7 @@ class AppModel(
                 answerLinks?.invoke(uuid) ?: requestBook(uuid, PendingBook.Destination.READ)
                 true
             }
+            "openai-auth" -> true
             "continue" -> {
                 val notice = intentInbox.continueReading()
                 if (notice != null) {

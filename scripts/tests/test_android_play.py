@@ -11,9 +11,13 @@ What they hold the client to:
     track asked for, and commits the edit;
   - a command that fails part-way deletes its edit rather than committing half
     of it;
+  - every commit asks Play to refuse it while a release is in review, never to
+    cancel the review, and a refused commit leaves nothing behind;
+  - a bundle is sent as a stream of its stated length, never read whole;
   - listing text over Play's limits is refused before anything is sent.
 """
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -44,6 +48,10 @@ class Stub(BaseHTTPRequestHandler):
     seen = []
     queries = []
     fail_track = False
+    # Play's answer to a commit made while changes are in review.
+    fail_commit = False
+    # What arrived at the upload host: each body's length, its SHA-256, and how it was framed.
+    uploads = []
 
     def log_message(self, *args):
         pass
@@ -62,6 +70,12 @@ class Stub(BaseHTTPRequestHandler):
 
     def record(self):
         raw = self.body()
+        if "/upload/" in self.path:
+            Stub.uploads.append({
+                "length": len(raw), "sha256": hashlib.sha256(raw).hexdigest(),
+                "content_length": self.headers.get("Content-Length"),
+                "transfer_encoding": self.headers.get("Transfer-Encoding"),
+            })
         try:
             parsed = json.loads(raw) if raw else None
         except ValueError:
@@ -76,6 +90,8 @@ class Stub(BaseHTTPRequestHandler):
             return self.reply({"id": "edit-1"})
         if "/bundles" in self.path:
             return self.reply({"versionCode": 7})
+        if Stub.fail_commit and ":commit" in self.path:
+            return self.reply({"error": {"message": "Changes cannot be committed while a release is in review."}}, 409)
         return self.reply({})
 
     def do_PUT(self):
@@ -111,6 +127,8 @@ class AndroidPlayTests(unittest.TestCase):
         Stub.seen = []
         Stub.queries = []
         Stub.fail_track = False
+        Stub.fail_commit = False
+        Stub.uploads = []
         self.tmp = tempfile.TemporaryDirectory()
         self.dir = Path(self.tmp.name)
 
@@ -173,6 +191,83 @@ class AndroidPlayTests(unittest.TestCase):
             play.upload(self.bundle(), ["alpha"], None)
         self.assertFalse(any(path.endswith(":commit") for _, path, _ in Stub.seen))
         self.assertEqual(Stub.seen[-1][0], "DELETE")
+
+    def commits(self):
+        return [(path, query) for method, path, query in Stub.queries if method == "POST" and path.endswith(":commit")]
+
+    def listing_directory(self):
+        locale = self.dir / "en-US"
+        locale.mkdir()
+        (locale / "title.txt").write_text("Issa Reader")
+        (locale / "short_description.txt").write_text("short")
+        (locale / "full_description.txt").write_text("full")
+        return self.dir
+
+    def test_every_commit_fails_rather_than_cancel_a_review_in_progress(self):
+        # Play's default for a commit made while changes are in review is to
+        # cancel the review and submit the new changes. Every command that
+        # commits says otherwise, in the commit's own query.
+        commands = {
+            "upload": lambda: play.upload(self.bundle(), ["internal", "alpha"], None),
+            "upload --publish": lambda: play.upload(self.bundle(), ["internal"], None, publish=True),
+            "promote": lambda: play.promote(12, ["alpha"], None),
+            "listing": lambda: play.listing(self.listing_directory()),
+        }
+        for name, command in commands.items():
+            Stub.queries = []
+            command()
+            commits = self.commits()
+            self.assertEqual(len(commits), 1, name)
+            path, query = commits[0]
+            self.assertEqual(query, "changesInReviewBehavior=ERROR_IF_IN_REVIEW", name)
+        # And nothing commits without it: the one place a commit is made.
+        source = Path(HERE, "..", "android-play.py").read_text()
+        self.assertEqual(source.count(":commit"), 1)
+        self.assertIn('call("POST", self.path(f":commit?{IN_REVIEW}"))', source)
+        self.assertEqual(play.IN_REVIEW, "changesInReviewBehavior=ERROR_IF_IN_REVIEW")
+
+    def test_status_reads_through_an_edit_and_commits_nothing(self):
+        play.status()
+        self.assertEqual(self.commits(), [])
+        self.assertEqual(Stub.seen[-1][0], "DELETE")
+
+    def test_a_commit_play_refuses_leaves_no_edit_and_says_why(self):
+        Stub.fail_commit = True
+        with self.assertRaises(play.PlayError) as raised:
+            play.promote(12, ["production"], None)
+        self.assertEqual(raised.exception.status, 409)
+        self.assertIn("in review", str(raised.exception))
+        self.assertIn("Nothing was committed", str(raised.exception))
+        # Asked once, refused, and the edit thrown away: no second commit, with or without the flag.
+        self.assertEqual(len(self.commits()), 1)
+        self.assertEqual(Stub.seen[-1][:2], ("DELETE", f"/androidpublisher/v3/applications/{play.PACKAGE}/edits/edit-1"))
+
+    def test_a_bundle_is_sent_as_a_stream_of_its_stated_length(self):
+        # Larger than any one block the client sends, and never read whole:
+        # sent as one block of bytes, the timeout would bound the whole
+        # transfer, which a bundle carrying the search model's pack outgrows.
+        content = os.urandom(3 * 1024 * 1024 + 17)
+        path = self.dir / "large.aab"
+        path.write_bytes(content)
+        whole = Path.read_bytes
+        Path.read_bytes = lambda self: (_ for _ in ()).throw(AssertionError("the bundle was read whole"))
+        try:
+            play.upload(path, ["internal"], None)
+        finally:
+            Path.read_bytes = whole
+        self.assertEqual(len(Stub.uploads), 1)
+        sent = Stub.uploads[0]
+        self.assertEqual(sent["length"], len(content))
+        self.assertEqual(sent["sha256"], hashlib.sha256(content).hexdigest())
+        self.assertEqual(sent["content_length"], str(len(content)))
+        self.assertIsNone(sent["transfer_encoding"], "sent in chunks, which Play's upload host is not promised to take")
+        self.assertEqual(len(self.commits()), 1)
+
+    def test_an_upload_waits_longer_than_ten_minutes_for_play(self):
+        # How long the line may stand still, and Play may take over a bundle
+        # of some 200 MB once it has it. Not a cap on the transfer: see above.
+        self.assertGreaterEqual(play.UPLOAD_TIMEOUT, 1800)
+        self.assertEqual(play.TIMEOUT, 60)
 
     def test_listing_text_over_the_limits_is_refused_before_anything_is_sent(self):
         locale = self.dir / "en-US"

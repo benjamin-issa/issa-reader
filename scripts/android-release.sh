@@ -10,6 +10,14 @@
 # release the Play Console then sends for review. See docs/RELEASE.md,
 # "Android".
 #
+# The bundle carries Ask's optional search model as an on-demand asset pack,
+# ask_search_model. The model's file is not in the repository:
+# scripts/android-fetch-ask-model.sh fetches it from this project's GitHub
+# Release if this machine does not have it, checks it against
+# Models/embeddinggemma-2-litertlm/MANIFEST.tsv and stages it before the
+# build, and the bundle that was built is then read back: without that one
+# file in the pack, at its pinned size and SHA-256, nothing is produced.
+#
 # The version name is the Apple apps' MARKETING_VERSION, read from project.yml
 # by the build itself, unless Android/version.properties names an Android-only
 # release with versionName; the build number is in that same file.
@@ -69,6 +77,11 @@ fi
 [ -n "$version" ] || version="$apple"
 echo "▸ Issa Reader for Android $version ($next)"
 
+# The search model's file, into the asset pack's folder, checked against its
+# manifest. Fetched from the release only where this machine has no copy.
+echo "▸ staging the search model's file for the asset pack"
+"$ROOT/scripts/android-fetch-ask-model.sh" --stage >/dev/null
+
 cd "$ROOT/Android"
 ./gradlew :app:bundleRelease --console=plain
 
@@ -98,6 +111,37 @@ if leaks:
 print(f"  no fixture code in {len(dexes)} dex file(s)")
 PY
 
+# The search model's pack, in the bundle that ships: the one file the
+# manifest names, at its size and SHA-256, and nothing else. Read out of the
+# bundle itself, not out of the folder it was staged in.
+PACK_NOTE=$(python3 -I - "$AAB" "$ROOT/Models/embeddinggemma-2-litertlm/MANIFEST.tsv" ask_search_model <<'PY'
+import hashlib, sys, zipfile
+bundle, manifest, pack = sys.argv[1:4]
+rows = [line.split("\t") for line in open(manifest).read().splitlines()[1:] if line.strip()]
+if len(rows) != 1:
+    sys.exit(f"error: {manifest} names {len(rows)} files, and the pack holds exactly one")
+name, _, size, sha256 = rows[0]
+archive = zipfile.ZipFile(bundle)
+assets = [entry for entry in archive.infolist() if entry.filename.startswith(f"{pack}/assets/") and not entry.is_dir()]
+if not assets:
+    sys.exit(f"error: the bundle's asset pack {pack} holds no assets; the search model would reach no one through Play")
+names = [entry.filename[len(f"{pack}/assets/"):] for entry in assets]
+if names != [name]:
+    sys.exit(f"error: the bundle's asset pack {pack} holds {', '.join(names)}; it must hold {name} and nothing else")
+entry = assets[0]
+if entry.file_size != int(size):
+    sys.exit(f"error: {name} in the bundle is {entry.file_size} bytes, and the pinned file is {size}")
+digest = hashlib.sha256()
+with archive.open(entry) as stream:
+    for block in iter(lambda: stream.read(1 << 20), b""):
+        digest.update(block)
+if digest.hexdigest() != sha256:
+    sys.exit(f"error: {name} in the bundle is not the pinned file (SHA-256 {digest.hexdigest()})")
+print(f"{pack}: {name}, {entry.file_size} bytes, sha256 {sha256[:16]}")
+PY
+)
+echo "  search model in $PACK_NOTE"
+
 cd "$ROOT"
 OUT="$ROOT/.build/android-release"
 mkdir -p "$OUT"
@@ -109,6 +153,7 @@ cp "$AAB" "$OUT/$name.aab"
   echo "commit       $(git rev-parse --short HEAD 2>/dev/null || echo unknown)$([ -z "$(git status --porcelain -- . ':!Android/version.properties' 2>/dev/null)" ] || echo ' (dirty)')"
   echo "when         $(date -u +%Y-%m-%dT%H:%M:%SZ)"
   echo "signed by    ${KEY_ALIAS:-unknown alias}"
+  echo "asset pack   $PACK_NOTE"
   echo "bundle       $OUT/$name.aab"
 } > "$OUT/$name.txt"
 cat "$OUT/$name.txt"

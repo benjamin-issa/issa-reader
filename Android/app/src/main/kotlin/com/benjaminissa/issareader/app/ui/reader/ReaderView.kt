@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.tappableElementIgnoringVisibility
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -113,6 +114,8 @@ import com.benjaminissa.issareader.app.ui.ask.AskPillState
 import com.benjaminissa.issareader.app.ui.ask.AskSheet
 import com.benjaminissa.issareader.app.ui.ask.AskSparkle
 import com.benjaminissa.issareader.app.ui.ask.AskStatusBadge
+import com.benjaminissa.issareader.app.ui.ask.IndexingMark
+import com.benjaminissa.issareader.app.ui.ask.IndexingMarkSize
 import com.benjaminissa.issareader.app.ui.ask.pillState
 import com.benjaminissa.issareader.app.ui.ask.showsBadge
 import com.benjaminissa.issareader.app.ui.settings.ReadingSettings
@@ -219,6 +222,14 @@ fun ReaderView(
     // A tapped answer opens its book's reader with the answer's sheet up.
     environment.ask?.let { ask ->
         LaunchedEffect(ask.reopenRequest, uuid) { if (ask.takeReopenRequest(uuid)) sheet = ReaderSheetKind.ASK }
+        // The search model indexes the book that is open, up to the chapter
+        // the reader is in and never past it: told as the book becomes ready
+        // (or is come back to, kept open by its narration) and for every
+        // chapter turned, and told when the reader leaves. Whether it is
+        // indexed at all is the coordinator's to decide, each time.
+        val ready = model.phase == ReaderModel.Phase.Ready
+        LaunchedEffect(ask, model, ready, model.chapterIndex) { if (ready) ask.readerShowing(model) }
+        DisposableEffect(ask, model) { onDispose { ask.readerClosed(uuid) } }
     }
 
     // Puts the settings, this book's own departures from them, and the face
@@ -370,6 +381,7 @@ fun ReaderView(
             model, edges.top,
             showsAsk = showsAsk,
             askState = askState,
+            indexing = showsAsk && ask != null && ask.isIndexing(uuid),
             onClose = onClose,
             onSheet = { sheet = it },
             stopNarrationEnabled = model.hasNarrationMarker && environment.app?.isHandingOffToReader(model.book.uuid) != true,
@@ -921,6 +933,7 @@ private fun TopBar(
     top: Dp,
     showsAsk: Boolean,
     askState: AskPillState,
+    indexing: Boolean,
     onClose: () -> Unit,
     onSheet: (ReaderSheetKind) -> Unit,
     stopNarrationEnabled: Boolean,
@@ -955,17 +968,32 @@ private fun TopBar(
         BarGlyph(Symbols.chevronLeft, "Back to the book", theme, enabled = visible, iconSize = 32.dp, onClick = onClose)
         Spacer(Modifier.weight(1f))
         if (showsAsk) {
-            // The sparkle says its state with the glyph: a pulse while an
-            // answer is being worked out, the accent's dot when one waits.
-            BarGlyph(
-                Symbols.sparkles, askState.label, theme, enabled = visible, modifier = Modifier.testTag("reader.ask"),
-                glyph = {
-                    Box(Modifier.clearAndSetSemantics {}) {
-                        AskSparkle(askState, tint = theme.text.color, dot = theme.accent.color)
-                    }
-                },
-            ) {
-                onSheet(ReaderSheetKind.ASK)
+            Box(contentAlignment = Alignment.CenterStart) {
+                // The sparkle says its state with the glyph: a pulse while an
+                // answer is being worked out, the accent's dot when one waits.
+                BarGlyph(
+                    Symbols.sparkles, askState.label, theme, enabled = visible, modifier = Modifier.testTag("reader.ask"),
+                    glyph = {
+                        Box(Modifier.clearAndSetSemantics {}) {
+                            AskSparkle(askState, tint = theme.text.color, dot = theme.accent.color)
+                        }
+                    },
+                ) {
+                    onSheet(ReaderSheetKind.ASK)
+                }
+                // The book being caught up for the search model: a mark
+                // beside the sparkle, drawn over the bar and given no width
+                // of its own, so nothing in the row moves or folds for it.
+                // It stands in the margin the sparkle's square has around
+                // its glyph, and no further left than the row has to spare.
+                if (indexing) {
+                    IndexingMark(
+                        theme,
+                        Modifier
+                            .offset(x = (barGlyphWidth - 24.dp) / 2 - IndexingMarkSize - 1.dp)
+                            .testTag("reader.ask.indexing"),
+                    )
+                }
             }
         }
         if (fit.showsFind) {

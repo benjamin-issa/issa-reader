@@ -1,0 +1,15 @@
+EmbeddingGemma 2, LiteRT-LM text model
+Republished unmodified by the Issa Reader project
+https://github.com/benjamin-issa/issa-reader
+
+embeddinggemma-2-text-270m.litertlm is Google's own Android build of
+google/embeddinggemma-2, taken from
+https://huggingface.co/litert-community/embeddinggemma-2-text-270m-litert-lm
+at revision 9be6e8b90982095dc05c2bd162e4b954ee4dbac7 and licensed under the
+Apache License, Version 2.0. The file is redistributed byte for byte; its
+SHA-256 is 2d079ee2f6f066b1f368e8d7c819f55214eaef1d0513b312321901f30ab286fb.
+
+The upstream model card states: "Deployments must adhere to the Gemma
+Prohibited Use Policy" (https://ai.google.dev/gemma/prohibited_use_policy).
+
+A copy of the Apache License, Version 2.0 is in LICENSE-APACHE-2.0.txt.

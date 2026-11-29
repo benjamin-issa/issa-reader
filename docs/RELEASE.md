@@ -50,11 +50,12 @@ scripts/asc-api.py get '/v1/profiles'
 ## Signing as somebody else
 
 Every Apple-account-specific value is in **`Signing.xcconfig`**: the team, the
-bundle identifier, and the names of the two App Store profiles that Release pins
-to. `project.yml` refers to them as `$(ISSA_TEAM_ID)`, `$(ISSA_BUNDLE_ID)`,
-`$(ISSA_MACOS_PROFILE)` and `$(ISSA_TVOS_PROFILE)`, and `scripts/release.sh`
-reads the same file to fill in the export plists, which carry no identity of
-their own.
+bundle identifier, and the names of the App Store profiles that Release pins
+to. `project.yml` refers to them as `$(ISSA_TEAM_ID)`, `$(ISSA_BUNDLE_ID)` and
+`$(ISSA_…_PROFILE)`, one for each thing that is signed (the three apps, the
+iPhone widgets, and the asset downloader extension on iPhone and Mac), and
+`scripts/release.sh` reads the same file to fill in the export plists, which
+carry no identity of their own.
 
 To build under a different account, do not edit that file — create
 `Signing.local.xcconfig` beside it. It is gitignored, `#include?`d last, and
@@ -66,31 +67,55 @@ ISSA_BUNDLE_ID = com.yourname.issareader
 ```
 
 The team identifier alone is enough to build and run. Shipping needs your own
-App ID and profiles, and the App Group in the three `.entitlements` files plus
-`CurrentBookSnapshot.appGroup` has to be renamed to match — those four are
-literal strings on both sides of a container lookup, so they are changed
-together or not at all.
+App IDs and profiles, and the App Group has to be renamed to match everywhere
+it is written. It is a literal string on both sides of a container lookup, so
+these are changed together or not at all:
 
-## One team, one App ID, three different signing stories
+- the `.entitlements` files of the iPhone app, the widgets, the Mac app
+  (Release and Eval) and the asset downloader extension (iPhone and Mac);
+- `CurrentBookSnapshot.appGroup`;
+- `BAAppGroupID` in the iPhone and Mac apps' `Info.plist`.
+
+## One team, one App ID, every Release signed by hand
 
 The App ID is `UNIVERSAL`, so a single record and a single Apple Distribution
-certificate cover all three platforms. How each archive is signed is not
-uniform, and the reason is the same in two of the three cases: **automatic
-signing mints a Development profile before it reaches the distribution one, and
-a Development profile enumerates device UDIDs.** This team has registered iOS
-devices and no others.
+certificate cover all three platforms. Every platform's Release configuration
+signs manually, with an App Store profile created through the App Store Connect
+API and named in `Signing.xcconfig`. Debug builds are left to automatic signing,
+which is all a simulator needs.
 
-| Platform | Signing | Why |
+| Platform | Release signs | Profiles |
 | --- | --- | --- |
-| iOS | automatic | there are registered iOS devices, so automatic works |
-| tvOS | manual, pinned to `$(ISSA_TVOS_PROFILE)` | no registered Apple TV |
-| macOS | manual, pinned to `$(ISSA_MACOS_PROFILE)` | no registered Mac |
+| iOS | the app, the widgets, the asset downloader | `$(ISSA_IOS_PROFILE)`, `$(ISSA_IOS_WIDGETS_PROFILE)`, `$(ISSA_IOS_ASSETS_PROFILE)` |
+| tvOS | the app | `$(ISSA_TVOS_PROFILE)` |
+| macOS | the app, the asset downloader | `$(ISSA_MACOS_PROFILE)`, `$(ISSA_MACOS_ASSETS_PROFILE)` |
+
+Automatic signing is not used for a release because of what it needs:
+
+- **It mints a Development profile before it reaches the distribution one, and
+  a Development profile enumerates device UDIDs.** This team has registered iOS
+  devices and no others, which is why tvOS and macOS never could use it.
+- **It mints profiles through an Apple account signed in to Xcode.**
+  `xcodebuild` cannot borrow that account, and the API key does not stand in
+  for it: with nothing signed in, a target that needs a profile fails with
+  "Authentication failed: Make sure a bearer token was provided". iOS used
+  automatic signing until 1.9.0 and only ever worked off profiles Xcode had
+  cached. The asset downloader extension, new in that release, had none, and
+  could not be archived until iOS was moved to the same footing as the others.
+
+An extension has to be signed with the certificate its app is, so an app and
+its extensions change style together.
 
 macOS needs one thing the other two do not: **a Mac Installer Distribution
 certificate**, because a Mac App Store upload is a signed `.pkg` and the `.app`
 inside it is signed with a different identity. `-allowProvisioningUpdates` will
-*not* create that certificate for you. Both macOS credentials were made through
-the API on 2026-09-02:
+*not* create that certificate for you.
+
+A profile is one API call. The type is `IOS_APP_STORE`, `TVOS_APP_STORE` or
+`MAC_APP_STORE`; the bundle identifier's record comes from
+`scripts/asc-api.py get '/v1/bundleIds?filter[identifier]=…'` and the
+certificates' from `/v1/certificates`. A Mac profile lists two certificates, the
+others one:
 
 ```
 # profile — note BOTH certificates. With only the distribution one, the export
@@ -115,8 +140,10 @@ security import k.p12 -k ~/Library/Keychains/login.keychain-db -f pkcs12 -P … 
   -T /usr/bin/productbuild -T /usr/bin/productsign -T /usr/bin/codesign -T /usr/bin/xcodebuild
 ```
 
-Downloaded profiles go in `~/Library/Developer/Xcode/UserData/Provisioning Profiles/`
-with the extension `.provisionprofile` on macOS (`.mobileprovision` elsewhere).
+The reply's `profileContent` is the profile, base64-encoded. Decoded, it goes in
+`~/Library/Developer/Xcode/UserData/Provisioning Profiles/`, named by the
+reply's `uuid`, with the extension `.provisionprofile` on macOS
+(`.mobileprovision` elsewhere).
 
 `scripts/export/macos.plist` pins **both** identities explicitly. Left to choose,
 Xcode picked the installer certificate to sign the app with and failed with
@@ -129,7 +156,16 @@ carries no such risk.
 
 ## The things no API can do
 
-Two steps exist only as a checkbox in a web page. Both have cost real time.
+Three steps exist only as a checkbox in a web page. All have cost real time.
+
+- **Putting an App ID in an App Group.** The API can register an App ID
+  (`POST /v1/bundleIds`) and turn on its App Groups capability
+  (`POST /v1/bundleIdCapabilities`, `APP_GROUPS`), but not say *which* group:
+  the capability's `settings` are always null. Identifiers → the App ID →
+  App Groups → **Configure** → tick the group → Continue → Save → Confirm. Do
+  this before creating the App ID's profiles: saving it invalidates any that
+  exist, and a profile made earlier grants no `group.` identifier at all. The
+  asset downloader extension needed this in 1.9.0.
 
 - **CarPlay.** Identifiers → the App ID → **Capabilities** tab → "CarPlay Audio
   App" → tick → Save. Not the *Capability Requests* tab, which is where you ask
@@ -183,6 +219,56 @@ is the only way all three can carry the same number.
 - A Release-signed build **will not launch on this machine** (`Launchd job spawn
   failed`): Gatekeeper refuses a Mac App Store signature outside the store. Test
   the sandboxed behaviour in the Debug build, which carries the same sandbox.
+
+## The search model
+
+Ask's optional search model is not in the app. A reader who wants it downloads
+it once, and the files reach the device one of two ways. The app asks the App
+Store for them first, as an Apple-hosted asset pack, and falls back to this
+repository's GitHub Release. Either way each file is held to a size and a
+SHA-256 digest compiled into the app (`CoreMLEmbeddingModel.textManifest`)
+before the model's folder exists, and the model is only ever loaded from that
+folder. Android does the same with Google Play and its own file; see "Android"
+below.
+
+What the files are, where they come from and how to rebuild them is in
+[`Models/`](../Models/). `scripts/package-search-model.sh` does the rest:
+
+```
+scripts/package-search-model.sh fetch     # the files, from the public release, checked
+scripts/package-search-model.sh package   # the asset pack, with Apple's ba-package
+scripts/package-search-model.sh upload    # to App Store Connect
+scripts/package-search-model.sh status
+```
+
+**A pack is not part of a build.** It is uploaded once and serves every build
+that asks for its ID, so a release does nothing here unless the model changes.
+
+**Who can use an uploaded pack:**
+
+| Testers | What the pack needs |
+| --- | --- |
+| Internal TestFlight | nothing: the latest processed version is used |
+| External TestFlight | its own TestFlight review. App Store Connect → the app → TestFlight → the asset pack → Submit for Review, after a build has been submitted. No API does this. Approved once, it serves every later build |
+| The App Store | to be added to an app version's submission, and reviewed with it. The first time, it must go in with a version; later it can go alone |
+
+Until a pack is approved for the testers a build went to, the store has no pack
+for them, and the app takes the files from the GitHub Release. Apple's delivery
+has its own failures too (fetches that hang, packs that never unpack), and they
+end the same way. That fallback is why none of this holds a release up.
+
+**The extension.** Apple-hosted packs only work in an app that embeds a
+downloader extension, in the app's App Group, and carries three keys in its
+`Info.plist` (`BAAppGroupID`, `BAHasManagedAssetPacks`, `BAUsesAppleHosting`).
+That is `IssaAssetDownloader-iOS` and `-macOS`. `scripts/release.sh` fails an
+iPhone or Mac archive that lacks the extension or any of the keys, or whose
+extension will not load on the oldest system the app supports: each of those
+would leave every reader on the fallback with nothing to show for it.
+
+**A different model** is a new release tag and a new pack ID, never new files
+under an old one: every build already published holds the digests of the files
+it was built for and would refuse anything else. Convert, record the files in
+`Models/`, publish the release, change the pins, then package and upload.
 
 ## Before a release: the test run
 
@@ -256,17 +342,62 @@ scripts/android-release.sh                # raise the build number, build the bu
 scripts/android-release.sh --build 18     # build this number, no raise
 ```
 
-That raises `versionCode` in `Android/version.properties` by one, builds
-`:app:bundleRelease` (R8-minified, signed with the upload key), checks that the
-bundle is signed and that no dex file holds the UI-test fixture, and leaves
-`IssaReader-<version>-<build>.aab`, its R8 mapping and a note of what was built
-in `.build/android-release/`. The version name is normally not Android's own:
+That raises `versionCode` in `Android/version.properties` by one, stages the
+search model's file for its asset pack (below), builds `:app:bundleRelease`
+(R8-minified, signed with the upload key), checks that the bundle is signed,
+that no dex file holds the UI-test fixture and that the asset pack holds the
+model's file, and leaves `IssaReader-<version>-<build>.aab`, its R8 mapping and
+a note of what was built in `.build/android-release/`. The version name is
+normally not Android's own:
 the build reads `MARKETING_VERSION` from `project.yml`, so one release carries
 one number on every platform. An Android-only release sets `versionName` in
 `version.properties`, which wins (1.6.2, E-Ink mode, is the first); delete that
 line once the Apple apps reach the number. The build number is Android's own
 counter, because Play counts per app and refuses any number it has seen. Commit
 `version.properties` with the release.
+
+**The search model's asset pack (from 1.9.0).** Ask's optional search model
+is one 165 MB file, Google's own, recorded in
+`Models/embeddinggemma-2-litertlm/` and published as this project's GitHub
+Release `embeddinggemma-2-litertlm-v1`. It is not in the repository. The
+bundle carries it as an on-demand Play asset pack, `ask_search_model`
+(`Android/ask_search_model`), which Play delivers when a reader taps Download
+in Settings; where Play cannot, the app downloads the same file from the
+GitHub Release, and either way holds it to the manifest's size and SHA-256
+before loading it.
+
+`android-release.sh` runs `scripts/android-fetch-ask-model.sh --stage` before
+it builds: the file is fetched from the release if this machine has no copy
+(into `.build/ask-models/`, or use the one `ISSA_ASK_MODEL_FILE` names),
+checked against `MANIFEST.tsv`, and placed in the pack's
+`src/main/assets/`, which git ignores. After the build it reads the bundle
+itself and stops unless the pack holds that one file, at that size and
+SHA-256, and nothing else. A bundle is about 200 MB with the pack in it.
+
+Only a bundle Play installed can be served the pack, so a debug build and a
+sideloaded APK always take the GitHub path. bundletool's local testing stands
+in for Play on a device, and one script uses it to try the pack's path:
+
+```bash
+scripts/android-pack-check.sh <adb serial>      # an arm64 emulator will do
+```
+
+It builds the debug bundle with the file staged, installs it with
+`bundletool build-apks --local-testing` and `install-apks`, and runs
+`PlayModelPackDeviceTest` on the device: the model has to arrive from the pack
+(the download it could fall back to is pointed at nothing), match its size and
+SHA-256, load and embed, and leave no pack behind.
+`.build/android-pack-check/<label>.txt` is the record. It uninstalls the app
+from the device before and after.
+
+What it cannot show is Play itself, or the release build's own row. Internal
+testing is the first place Play delivers the pack: tap Download in Settings ›
+Ask AI about this book there, on a phone, before a build is promoted. The row
+needs Ask on and something that can answer, Gemini Nano or a key.
+
+A different model file is a new release tag, a new manifest and a new pin in
+`EmbeddingModelDownloader.kt`, together (`EmbeddingModelPinTest` holds the
+last two to each other); never a new file under a tag that has shipped.
 
 Uploading is `scripts/android-play.py`, the Play Developer API's twin of
 `asc-api.py`. It signs in as the service account in
@@ -291,6 +422,18 @@ own phone; the closed track is the one Google reviews. Sending it for review is 
 overview), once the app's declarations below are complete. The Console is also
 where the testers and the staged rollout are chosen. The tracks are `internal`,
 `alpha` (closed testing), `beta` (open testing) and `production`.
+
+**A commit never cancels a review.** Every change `android-play.py` makes is
+committed with `changesInReviewBehavior=ERROR_IF_IN_REVIEW`. Play's own
+default, when a release of the app is in review, is to cancel that review and
+submit the new changes in its place, silently. With the flag the commit is
+refused instead, the script deletes its edit and says so, and the release in
+review is left alone: wait for the review to finish and run the command again.
+`status` commits nothing and is always safe.
+
+The bundle is sent as a stream, so the upload's timeout (30 minutes) bounds a
+stalled connection and Play's own processing of the bundle, not the transfer
+of all 200 MB.
 
 **Production needs a closed test first.** The Play developer account is a
 personal one created after November 2023, so Google requires a closed test with
@@ -364,6 +507,38 @@ that takes a request and a wait.
     - collection: optional, because it starts only when the reader turns Ask
       on;
     - encrypted in transit: yes.
+  - **The search model's download (from 1.9.0).** The file reaches the phone
+    one of two ways when the reader asks for it, and the app sends nothing of
+    the reader's with either: no account of the app's, nothing about a book or
+    a question. The model then runs on the phone, and what it computes stays
+    in the book's index on the phone, which the form does not count as
+    collected.
+    - *From GitHub*, where Play does not deliver it. GitHub sees the IP
+      address the request came from, as any file host does, which the form
+      asks about only where an address is used to work out a location, and
+      here it is not. No answer changes for this.
+    - *From Google Play*, as an asset pack. The app now contains Play's asset
+      delivery library, and Google's
+      [disclosure for it](https://developer.android.com/guide/playcore/asset-delivery#terms-data-safety)
+      says the library collects device metadata and the application's version,
+      to serve the right pack and to keep installed packs across an update,
+      encrypted, shared with no third party. Google adds that how to answer
+      the form for it is the developer's decision. Decide it before the first
+      build with the pack is sent for review; the form has not been changed
+      for it.
+  - **Sign in with ChatGPT (from 1.9.0).** Answer it as a reader's own API key
+    is answered, because it is the same transfer by another credential: the
+    reader's question and the book up to their place, sent to OpenAI only when
+    they choose to, under their own account, after a screen that says what
+    will be sent and to whom. Two things are new, and neither goes to the
+    developer. The sign-in sends OpenAI a random identifier made for this
+    installation, and OpenAI returns the account's email address, which is
+    kept on the phone only and shown in Settings. If questions sent with a
+    reader's own key are declared on the form, declare the same for the
+    sign-in and add the identifier under "Device or other IDs" with the
+    purpose "App functionality"; if they are not, on the ground that the
+    reader sends them to their own account, the sign-in does not change that
+    answer. Either way the two are answered alike.
   - **Deletion.** The developer holds no data, so there is nothing to request
     deleted. Point to PRIVACY-ANDROID.md.
   - **Privacy policy URL.** PRIVACY-ANDROID.md as published (the Apple apps keep PRIVACY.md).
@@ -372,7 +547,12 @@ that takes a request and a wait.
   - `mediaPlayback`: audiobook and read-along narration that keeps playing with
     the screen off (ticked as "Media playback");
   - `dataSync`: book and audio downloads the reader started, which run to the
-    end with the app closed (ticked as network processing, "Other").
+    end with the app closed (ticked as network processing, "Other"). From
+    1.9.0 the same type covers two more things the reader starts: the search
+    model's download, which runs the same way under its own notification, and
+    the short wait while they sign in with ChatGPT in their browser. If Play
+    asks for the declaration again, its description names all three; the
+    book download's video still shows the type in use.
 
   App content shows nothing to declare until a release is previewed; the
   release's preview then refuses to save without it. The videos are
@@ -398,7 +578,14 @@ one command:
 ```bash
 scripts/android-release-tests.sh                        # every module's suites
 scripts/android-release-tests.sh --ask-device SERIAL    # and the real-model Ask suites on that phone
+scripts/android-release-tests.sh --search-device SERIAL # and the search model's suite on that device
 ```
+
+The search model's suite needs the model's file on the device, which
+`scripts/android-push-ask-model.sh SERIAL` puts there (fetching it first, with
+`android-fetch-ask-model.sh`, if this machine has no copy); an arm64 emulator
+will do. `python3 scripts/tests/test_android_play.py` holds the upload script
+to its rules against a stub, and talks to nothing at Google.
 
 `.build/android-release-tests/summary.txt` is the record. The parity goldens
 it checks are written on the Mac:

@@ -1,0 +1,866 @@
+package com.benjaminissa.issareader.app.ask
+
+import com.benjaminissa.issareader.app.TestTokens
+import com.benjaminissa.issareader.app.ask.AskHarness.Companion.boundary
+import com.benjaminissa.issareader.app.ask.AskHarness.Companion.source
+import com.benjaminissa.issareader.ask.AskAnswerer
+import com.benjaminissa.issareader.ask.AskAvailability
+import com.benjaminissa.issareader.ask.EmbeddingModel
+import com.benjaminissa.issareader.ask.ProviderKind
+import com.benjaminissa.issareader.ask.ProviderModel
+import com.benjaminissa.issareader.ask.ScriptedAnswerModel
+import com.benjaminissa.issareader.ask.android.EmbeddingModelError
+import com.benjaminissa.issareader.ask.android.EmbeddingModelState
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * The optional search model, as the coordinator wires it: Swift's
+ * `AskEmbeddingCoordinatorTests`, with what is Android's own — a download
+ * that is work outside the coordinator, Data Saver, and a phone whose own
+ * model may not be there at all.
+ */
+class AskEmbeddingCoordinatorTest {
+    private val gpt = ProviderModel(id = "gpt-test", displayName = "GPT Test", contextSize = 1_000_000, supportsEffort = true)
+    private val claude = ProviderModel(id = "claude-test", displayName = "Claude Test", contextSize = 200_000, supportsEffort = true)
+
+    private fun harness(
+        installed: Boolean = true,
+        supported: Boolean = true,
+        askEnabled: Boolean = true,
+        availability: AskAvailability = AskAvailability.AVAILABLE,
+        hasSystemService: Boolean = true,
+        turns: List<ScriptedAnswerModel.Turn> = listOf(ScriptedAnswerModel.Turn.answer("Alice followed a white rabbit.\nSources: 1")),
+        networkCost: NetworkCost = NetworkCost(),
+        downloadActive: Boolean = false,
+        embedder: EmbeddingModel = CountingEmbedder(),
+    ): AskHarness {
+        val device = ScriptedAnswerModel(turns)
+        val model = FakeSearchModel(installed = installed, isSupported = supported, embedder = embedder)
+        return AskHarness(
+            askEnabled = askEnabled,
+            model = device,
+            platform = CountingPlatform(availability = availability, model = device).also { it.hasSystemService = hasSystemService },
+            keyStore = TestTokens(),
+            searchModel = model,
+            downloads = FakeDownloads(model, active = downloadActive),
+            networkCost = networkCost,
+        )
+    }
+
+    private val AskHarness.embedder: CountingEmbedder get() = searchModel!!.embedder as CountingEmbedder
+
+    /** Reads this phone's availability, as the app does coming forward: what makes Gemini Nano "ready". */
+    private suspend fun AskHarness.checked() {
+        coordinator.checkAvailability()?.join()
+    }
+
+    private suspend fun AskHarness.ask(answerer: AskAnswerer = AskAnswerer.DEVICE, uuid: String = "alice-uuid"): AskJob {
+        val job = coordinator.ask("What did Alice follow?", source(uuid), boundary(), answerer)!!
+        job.task?.join()
+        return job
+    }
+
+    private suspend fun AskHarness.waitUntil(what: String, condition: suspend () -> Boolean) {
+        val deadline = System.nanoTime() + 20_000_000_000
+        while (!condition()) {
+            check(System.nanoTime() < deadline) { "timed out waiting for $what" }
+            delay(10)
+        }
+    }
+
+    private suspend fun AskHarness.settled() {
+        coordinator.searchModelStarting()?.join()
+        coordinator.searchModelSettling()?.join()
+        // The model's own word arrives through a collector, a turn later.
+        delay(20)
+    }
+
+    // The two pure rules
+
+    @Test
+    fun `a book is indexed only with Ask switched on and something to answer with`() {
+        assertTrue(AskCoordinator.indexesInBackground(askEnabled = true, deviceReady = true, hasProvider = false))
+        assertTrue(AskCoordinator.indexesInBackground(askEnabled = true, deviceReady = false, hasProvider = true))
+        assertFalse(AskCoordinator.indexesInBackground(askEnabled = false, deviceReady = true, hasProvider = true))
+        assertFalse(AskCoordinator.indexesInBackground(askEnabled = true, deviceReady = false, hasProvider = false))
+    }
+
+    @Test
+    fun `the row is offered where Ask can answer, and always while there is a model to remove`() {
+        fun offered(askEnabled: Boolean, deviceReady: Boolean, hasProvider: Boolean, state: EmbeddingModelState, supported: Boolean = true) =
+            AskCoordinator.offersSearchModelRow(supported, askEnabled, deviceReady, hasProvider, state)
+        val absent = EmbeddingModelState.NotInstalled
+        val failed = EmbeddingModelState.Failed("no")
+
+        // Ask on and the phone ready, or a key registered where it is not.
+        assertTrue(offered(askEnabled = true, deviceReady = true, hasProvider = false, state = absent))
+        assertTrue(offered(askEnabled = true, deviceReady = false, hasProvider = true, state = absent))
+        assertTrue(offered(askEnabled = true, deviceReady = true, hasProvider = false, state = failed))
+        // Ask off, or on with nothing that could answer: not offered.
+        assertFalse(offered(askEnabled = false, deviceReady = true, hasProvider = true, state = absent))
+        assertFalse(offered(askEnabled = true, deviceReady = false, hasProvider = false, state = absent))
+        assertFalse(offered(askEnabled = false, deviceReady = false, hasProvider = false, state = failed))
+        // Installed or downloading stays, so turning Ask off never strands it.
+        assertTrue(offered(askEnabled = false, deviceReady = false, hasProvider = false, state = EmbeddingModelState.Ready))
+        assertTrue(offered(askEnabled = false, deviceReady = false, hasProvider = false, state = EmbeddingModelState.Downloading(0.4)))
+        // Where the runtime cannot run there is nothing to download, with a key or without.
+        for (state in listOf(absent, failed)) {
+            assertFalse("$state", offered(askEnabled = true, deviceReady = true, hasProvider = true, state = state, supported = false))
+            assertFalse("$state", offered(askEnabled = true, deviceReady = false, hasProvider = true, state = state, supported = false))
+        }
+        // But a model that is on such a device all the same keeps its row, so it can be removed.
+        for (state in listOf(EmbeddingModelState.Ready, EmbeddingModelState.Downloading(0.4))) {
+            assertTrue("$state", offered(askEnabled = true, deviceReady = false, hasProvider = true, state = state, supported = false))
+            assertTrue("$state", offered(askEnabled = false, deviceReady = false, hasProvider = false, state = state, supported = false))
+        }
+    }
+
+    /** Everything the row can say under "Try again": a sentence for a reader, with no file, path or runtime in it. */
+    @Test
+    fun `what the row says of a failure is plain prose`() {
+        val sentences = listOf(
+            EmbeddingModelError.ModelNotInstalled(), EmbeddingModelError.InsufficientStorage(), EmbeddingModelError.CorruptAsset(),
+            EmbeddingModelError.ChecksumMismatch(), EmbeddingModelError.DownloadFailed(statusCode = 503), EmbeddingModelError.Offline(),
+            EmbeddingModelError.InferenceFailed(),
+        ).map { it.userFacingMessage } + SearchModelCopy.OFFLINE + SearchModelCopy.DATA_SAVER
+        for (sentence in sentences) {
+            assertTrue(sentence, sentence.endsWith("."))
+            for (internal in listOf("/", ".litertlm", ".part", "LiteRT", "503", "sha", "SHA", "Exception")) {
+                assertFalse("\"$internal\" in: $sentence", internal in sentence)
+            }
+        }
+        assertEquals("the one sentence for no route, whichever side says it", EmbeddingModelError.Offline().userFacingMessage, SearchModelCopy.OFFLINE)
+    }
+
+    // Asking
+
+    @Test
+    fun `without a search model nothing about Ask changes`() = AskHarness().use { harness ->
+        harness.run {
+            checked()
+            assertNull(coordinator.activeEmbedder)
+            assertNull(coordinator.searchModelRow)
+            assertFalse(coordinator.offersSearchModel)
+            assertEquals(AskCopy.promise(), coordinator.settingsFooter)
+            val job = ask()
+            assertTrue(job.state.isAnswered)
+            // Nothing to download, cancel or remove, and none of it throws.
+            coordinator.downloadSearchModel()
+            coordinator.cancelSearchModelDownload()
+            coordinator.removeSearchModel()
+            coordinator.handleMemoryPressure()
+        }
+    }
+
+    @Test
+    fun `a model that is not installed is never asked for a vector`() = harness(installed = false).use { harness ->
+        harness.run {
+            checked()
+            coordinator.registerKey(ProviderKind.OPENAI, "sk-test-1", gpt)
+            assertNull(coordinator.activeEmbedder)
+            assertTrue(ask(AskAnswerer.DEVICE).state.isAnswered)
+            assertTrue(ask(AskAnswerer.OPENAI, uuid = "other-uuid").state.isAnswered)
+            coordinator.readerShowing(source(), chapterIndex = 3)
+            delay(200)
+
+            assertEquals(0, embedder.queries.get())
+            assertEquals(0, embedder.documents.get())
+            assertFalse(searchModel!!.isResident)
+        }
+    }
+
+    @Test
+    fun `with the model ready a question to the phone's own model is found scenes by meaning`() = harness().use { harness ->
+        harness.run {
+            checked()
+            assertSame(searchModel!!.embedder, coordinator.activeEmbedder)
+            val job = ask()
+            assertTrue(job.state.isAnswered)
+            assertEquals("the question itself is embedded, once", 1, embedder.queries.get())
+            assertTrue("what the reader has read was embedded for it", embedder.documents.get() > 0)
+            assertEquals(1, model.received.size)
+        }
+    }
+
+    /** OpenAI, the second provider: the one asked is the one that answers, and with the scenes. */
+    @Test
+    fun `with the model ready a question to the reader's provider is found scenes by meaning too`() = harness().use { harness ->
+        harness.run {
+            checked()
+            coordinator.registerKey(ProviderKind.ANTHROPIC, "sk-ant-test-1", claude)
+            coordinator.registerKey(ProviderKind.OPENAI, "sk-test-1", gpt)
+
+            val job = ask(AskAnswerer.OPENAI)
+            assertTrue(job.state.isAnswered)
+            assertEquals(1, embedder.queries.get())
+            assertTrue(embedder.documents.get() > 0)
+            assertEquals(1, providers.getValue(ProviderKind.OPENAI).received.size)
+            assertTrue("the question went to the provider that was not asked", providers.getValue(ProviderKind.ANTHROPIC).received.isEmpty())
+            assertTrue("nor to the phone's model", model.received.isEmpty())
+        }
+    }
+
+    @Test
+    fun `the same question is asked the old way before the model is there, and with it after`() = harness(
+        installed = false,
+        turns = listOf(
+            ScriptedAnswerModel.Turn.answer("Alice followed a white rabbit.\nSources: 1"),
+            ScriptedAnswerModel.Turn.answer("Alice followed a white rabbit.\nSources: 1"),
+        ),
+    ).use { harness ->
+        harness.run {
+            checked()
+            ask()
+            assertEquals(0, embedder.queries.get())
+
+            coordinator.downloadSearchModel()
+            settled()
+            downloads!!.succeed()
+            settled()
+            assertEquals(EmbeddingModelState.Ready, coordinator.searchModelState)
+            assertNotNull(coordinator.activeEmbedder)
+
+            ask()
+            assertEquals(1, embedder.queries.get())
+            assertEquals(2, model.received.size)
+        }
+    }
+
+    @Test
+    fun `a model installed where the runtime cannot run is never used, and is offered only to be removed`() = harness(supported = false).use { harness ->
+        harness.run {
+            checked()
+            assertNull(coordinator.activeEmbedder)
+            // The row is there, saying the model is not used, so its megabytes can be given back.
+            assertEquals(SearchModelRow(EmbeddingModelState.Ready, "164.6 MB", usable = false), coordinator.searchModelRow)
+            ask()
+            assertEquals(0, embedder.queries.get())
+            coordinator.downloadSearchModel()
+            settled()
+            assertEquals(0, downloads!!.starts.get())
+
+            coordinator.removeSearchModel()
+            settled()
+            assertEquals(1, searchModel!!.removals.get())
+            assertNull("and once it is gone there is nothing to offer", coordinator.searchModelRow)
+        }
+    }
+
+    // Signing out
+
+    @Test
+    fun `signing out of the server takes the account's indexes and leaves the model`() = harness().use { harness ->
+        harness.run {
+            checked()
+            val account = source("account-book")
+            val own = source("device-book")
+            coordinator.readerShowing(account, chapterIndex = 2)
+            assertTrue(coordinator.isIndexingInBackground("account-book"))
+
+            centre.post(setOf("another-device-book", "device-book"))
+            delay(50)
+
+            assertEquals("the model is one download for every server", 0, searchModel!!.removals.get())
+            assertTrue(searchModel.installed)
+            assertEquals(EmbeddingModelState.Ready, coordinator.searchModelState)
+            assertNotNull(coordinator.activeEmbedder)
+            assertFalse("the account's book is no longer indexed", coordinator.isIndexingInBackground("account-book"))
+
+            // A book of the device's own, kept, is indexed as before.
+            coordinator.readerShowing(own, chapterIndex = 2)
+            centre.post(setOf("another-device-book", "device-book"))
+            assertTrue(coordinator.isIndexingInBackground("device-book"))
+        }
+    }
+
+    // Indexing the open book
+
+    @Test
+    fun `the book open in the reader is indexed up to the reader's chapter and then beyond`() = harness().use { harness ->
+        harness.run {
+            checked()
+            val book = source()
+            coordinator.readerShowing(book, chapterIndex = 2)
+            assertTrue(coordinator.isIndexingInBackground(book.bookUuid))
+
+            var readSpans = 0
+            waitUntil("the chapters read to be embedded") {
+                val read = coordinator.store.embeddingProgress(book.bookUuid, embedder.modelId, upToSpine = 2)
+                readSpans = read.total
+                read.total > 0 && read.embedded == read.total
+            }
+            // And the unread chapters after them, without being asked.
+            waitUntil("the unread chapters to be begun") {
+                coordinator.store.embeddingProgress(book.bookUuid, embedder.modelId).embedded > readSpans
+            }
+            assertEquals("indexing is not a question", 0, embedder.queries.get())
+            assertEquals("and never a call to the phone's model", 0, platform.modelCalls)
+        }
+    }
+
+    @Test
+    fun `a book is not indexed with Ask off or nothing to answer, and is with both`() {
+        // Ask switched off, the model installed.
+        harness(askEnabled = false).use { harness ->
+            harness.run {
+                coordinator.readerShowing(source(), chapterIndex = 3)
+                assertFalse(coordinator.isIndexingInBackground("alice-uuid"))
+                delay(200)
+                assertEquals(0, embedder.documents.get())
+            }
+        }
+        // Ask on, and nothing that could answer: no Gemini Nano, no key.
+        harness(availability = AskAvailability.MODEL_DOWNLOADING).use { harness ->
+            harness.run {
+                checked()
+                coordinator.readerShowing(source(), chapterIndex = 3)
+                assertFalse(coordinator.isIndexingInBackground("alice-uuid"))
+                delay(200)
+                assertEquals(0, embedder.documents.get())
+            }
+        }
+        // Ask on and Gemini Nano ready.
+        harness().use { harness ->
+            harness.run {
+                checked()
+                coordinator.readerShowing(source(), chapterIndex = 3)
+                assertTrue(coordinator.isIndexingInBackground("alice-uuid"))
+                waitUntil("the first spans") { embedder.documents.get() > 0 }
+            }
+        }
+        // A phone with no Gemini Nano at all, and a key: the key answers, so the book is indexed.
+        harness(hasSystemService = false, askEnabled = false).use { harness ->
+            harness.run {
+                coordinator.registerKey(ProviderKind.OPENAI, "sk-test-1", gpt)
+                coordinator.setEnabled(true)
+                coordinator.readerShowing(source(), chapterIndex = 3)
+                assertTrue(coordinator.isIndexingInBackground("alice-uuid"))
+                waitUntil("the first spans") { embedder.documents.get() > 0 }
+                assertEquals("indexing asked ML Kit for something", 0, platform.calls)
+            }
+        }
+    }
+
+    @Test
+    fun `a book already open starts being indexed when the phone turns out to be ready`() = harness().use { harness ->
+        harness.run {
+            // Opened before the check has come back: not known to be ready yet.
+            coordinator.readerShowing(source(), chapterIndex = 3)
+            assertFalse(coordinator.isIndexingInBackground("alice-uuid"))
+            checked()
+            assertTrue(coordinator.isIndexingInBackground("alice-uuid"))
+        }
+    }
+
+    @Test
+    fun `switching Ask off stops the book being indexed, and on starts it again`() = harness().use { harness ->
+        harness.run {
+            checked()
+            coordinator.readerShowing(source(), chapterIndex = 3)
+            assertTrue(coordinator.isIndexingInBackground("alice-uuid"))
+
+            coordinator.setEnabled(false)
+            assertFalse(coordinator.isIndexingInBackground("alice-uuid"))
+
+            coordinator.setEnabled(true)
+            checked()
+            assertTrue(coordinator.isIndexingInBackground("alice-uuid"))
+        }
+    }
+
+    @Test
+    fun `the last key going stops a book only a key could answer about, and the first one starts it`() =
+        harness(hasSystemService = false, askEnabled = false).use { harness ->
+            harness.run {
+                coordinator.registerKey(ProviderKind.ANTHROPIC, "sk-ant-test-1", claude)
+                coordinator.registerKey(ProviderKind.OPENAI, "sk-test-1", gpt)
+                coordinator.setEnabled(true)
+                coordinator.readerShowing(source(), chapterIndex = 3)
+                assertTrue(coordinator.isIndexingInBackground("alice-uuid"))
+
+                // One of two: something can still answer.
+                coordinator.removeKey(ProviderKind.ANTHROPIC)
+                assertTrue(coordinator.isIndexingInBackground("alice-uuid"))
+                coordinator.removeKey(ProviderKind.OPENAI)
+                assertFalse(coordinator.isIndexingInBackground("alice-uuid"))
+            }
+        }
+
+    @Test
+    fun `leaving a book stops that book, and no other`() = harness().use { harness ->
+        harness.run {
+            checked()
+            coordinator.readerShowing(source("third-book"), chapterIndex = 3)
+
+            coordinator.readerClosed("first-book")
+            coordinator.readerClosed("second-book")
+            assertTrue(coordinator.isIndexingInBackground("third-book"))
+
+            coordinator.readerClosed("third-book")
+            assertFalse(coordinator.isIndexingInBackground("third-book"))
+            // And it does not come back when the phone is next asked about.
+            checked()
+            coordinator.appDidBecomeActive()
+            assertFalse(coordinator.isIndexingInBackground("third-book"))
+        }
+    }
+
+    @Test
+    fun `a download deleted stops its book being indexed`() = harness().use { harness ->
+        harness.run {
+            checked()
+            coordinator.readerShowing(source("second-book"), chapterIndex = 3)
+            coordinator.remove("first-book")
+            assertTrue(coordinator.isIndexingInBackground("second-book"))
+            coordinator.remove("second-book")
+            assertFalse(coordinator.isIndexingInBackground("second-book"))
+        }
+    }
+
+    /**
+     * Against the real index, with a model that waits where it would be
+     * working: the stop has to reach a batch that is inside the store.
+     */
+    @Test
+    fun `the reader's mark shows for the book being caught up, and leaving it stops the batch in flight`() {
+        val held = HeldEmbedder()
+        harness(embedder = held).use { harness ->
+            harness.run {
+                checked()
+                coordinator.readerShowing(source("third-book"), chapterIndex = 2)
+                waitUntil("catch-up to be inside the model") { held.begun.get() > 0 }
+                waitUntil("the mark") { coordinator.isIndexing("third-book") }
+                assertFalse("the mark is this book's", coordinator.isIndexing("first-book"))
+                assertFalse(coordinator.isIndexing("second-book"))
+
+                // Closing some other book changes nothing.
+                coordinator.readerClosed("second-book")
+                assertTrue(coordinator.isIndexing("third-book"))
+
+                coordinator.readerClosed("third-book")
+                assertFalse(coordinator.isIndexing("third-book"))
+                waitUntil("the batch to be stopped") { held.cancelled.get() >= 1 }
+                // And a batch that was stopped asks the model for nothing more.
+                val begun = held.begun.get()
+                held.releaseAll()
+                delay(200)
+                assertEquals(begun, held.begun.get())
+            }
+        }
+    }
+
+    @Test
+    fun `the mark never shows while the phone's own model is working out an answer`() {
+        val held = HeldEmbedder()
+        harness(
+            embedder = held,
+            turns = listOf(ScriptedAnswerModel.Turn(partials = listOf("Alice"), holdsAfterPartials = 1)),
+        ).use { harness ->
+            harness.run {
+                checked()
+                // A question about another book, which the search model has no part in yet.
+                searchModel!!.installed = false
+                searchModel.refreshState()
+                delay(20)
+                coordinator.ask("What did Alice follow?", source("asked-book"), boundary())
+                model.waitUntilHolding()
+                searchModel.installed = true
+                searchModel.refreshState()
+                delay(20)
+
+                coordinator.readerShowing(source("third-book"), chapterIndex = 2)
+                delay(900)
+                assertFalse(coordinator.isIndexing("third-book"))
+                assertEquals("nothing is indexed under an answer", 0, held.begun.get())
+
+                // The answer done, the book is caught up, and marked.
+                coordinator.cancel("asked-book")
+                waitUntil("the mark") { coordinator.isIndexing("third-book") }
+                model.release()
+            }
+        }
+    }
+
+    @Test
+    fun `opening the Ask sheet loads the model while the reader types`() = harness().use { harness ->
+        harness.run {
+            checked()
+            coordinator.prepare(source())
+            waitUntil("the model to be loaded") { searchModel!!.prewarms.get() == 1 }
+            assertTrue(searchModel!!.isResident)
+
+            // Ask off: the sheet says so, and nothing is loaded for it.
+            coordinator.setEnabled(false)
+            searchModel.unload()
+            coordinator.prepare(source("other-uuid"))
+            delay(100)
+            assertEquals(1, searchModel.prewarms.get())
+        }
+    }
+
+    // Memory
+
+    @Test
+    fun `going to the background unloads the model unless a question is using it`() = harness(
+        turns = listOf(ScriptedAnswerModel.Turn(partials = listOf("Alice"), holdsAfterPartials = 1)),
+    ).use { harness ->
+        harness.run {
+            checked()
+            searchModel!!.isResident = true
+            coordinator.ask("What did Alice follow?", source(), boundary())
+            model.waitUntilHolding()
+            coordinator.appDidEnterBackground()
+            assertEquals("unloaded under a question", 0, searchModel.unloads.get())
+
+            coordinator.appDidBecomeActive()
+            coordinator.cancel("alice-uuid")
+            coordinator.appDidEnterBackground()
+            assertEquals(1, searchModel.unloads.get())
+            model.release()
+        }
+    }
+
+    @Test
+    fun `memory pressure unloads the model, and spares one a question is using`() = harness(
+        turns = listOf(ScriptedAnswerModel.Turn(partials = listOf("Alice"), holdsAfterPartials = 1)),
+    ).use { harness ->
+        harness.run {
+            checked()
+            searchModel!!.isResident = true
+            coordinator.handleMemoryPressure()
+            assertEquals(1, searchModel.unloads.get())
+
+            searchModel.isResident = true
+            searchModel.idle = false
+            coordinator.ask("What did Alice follow?", source(), boundary())
+            model.waitUntilHolding()
+            coordinator.handleMemoryPressure()
+            assertEquals("pulled out from under a question", 1, searchModel.unloads.get())
+            assertTrue(searchModel.isResident)
+            model.release()
+        }
+    }
+
+    // The row, and the download behind it
+
+    @Test
+    fun `Download queues the work once and the row follows it to Ready`() = harness(installed = false).use { harness ->
+        harness.run {
+            checked()
+            assertEquals(SearchModelRow(EmbeddingModelState.NotInstalled, "164.6 MB"), coordinator.searchModelRow)
+
+            coordinator.downloadSearchModel()
+            assertEquals("downloading from the tap", EmbeddingModelState.Downloading(0.0), coordinator.searchModelState)
+            // A second tap is the same download.
+            coordinator.downloadSearchModel()
+            settled()
+            coordinator.downloadSearchModel()
+            settled()
+            assertEquals(1, downloads!!.starts.get())
+            assertTrue(coordinator.searchModelState is EmbeddingModelState.Downloading)
+
+            downloads.succeed()
+            settled()
+            assertEquals(EmbeddingModelState.Ready, coordinator.searchModelState)
+            assertEquals(1, searchModel!!.peakDownloads.get())
+        }
+    }
+
+    @Test
+    fun `the row shows how far the download has got, and keeps it between two attempts`() = harness(installed = false).use { harness ->
+        harness.run {
+            checked()
+            val held = CompletableDeferred<Unit>()
+            searchModel!!.onDownload = { report ->
+                report(0.42)
+                held.await()
+                throw EmbeddingModelError.DownloadFailed()
+            }
+            coordinator.downloadSearchModel()
+            settled()
+            val attempt = scope.launch { runCatching { searchModel.download(null) } }
+            waitUntil("the percent") { coordinator.searchModelState == EmbeddingModelState.Downloading(0.42) }
+
+            // The attempt fails and the work will try again: still downloading, at the same percent.
+            held.complete(Unit)
+            attempt.join()
+            delay(20)
+            assertEquals(EmbeddingModelState.Downloading(0.42), coordinator.searchModelState)
+        }
+    }
+
+    @Test
+    fun `a download that gives up says why, keeps what arrived, and Try again goes on`() = harness(installed = false).use { harness ->
+        harness.run {
+            checked()
+            coordinator.downloadSearchModel()
+            settled()
+            downloads!!.fail(EmbeddingModelError.DownloadFailed(), partial = 80_000_000)
+            settled()
+
+            assertEquals(EmbeddingModelState.Failed(EmbeddingModelError.DownloadFailed().userFacingMessage), coordinator.searchModelState)
+            assertEquals("a failure keeps the partial file for the next attempt", 80_000_000, searchModel!!.partialBytes)
+            assertEquals(0, searchModel.removals.get())
+            assertNull(coordinator.activeEmbedder)
+
+            // Try again is the same button's work.
+            coordinator.downloadSearchModel()
+            settled()
+            assertEquals(2, downloads.starts.get())
+            assertTrue(coordinator.searchModelState is EmbeddingModelState.Downloading)
+            assertEquals(80_000_000, searchModel.partialBytes)
+        }
+    }
+
+    @Test
+    fun `Cancel stops the download, frees what had arrived, and the row goes back at once`() = harness(installed = false).use { harness ->
+        harness.run {
+            checked()
+            coordinator.downloadSearchModel()
+            settled()
+            searchModel!!.partialBytes = 60_000_000
+
+            coordinator.cancelSearchModelDownload()
+            assertEquals("not installed from the tap", EmbeddingModelState.NotInstalled, coordinator.searchModelState)
+            settled()
+
+            assertEquals(1, downloads!!.cancels.get())
+            assertEquals("Cancel left 60 MB behind with no way to remove it", 0, searchModel.partialBytes)
+            assertEquals(1, searchModel.removals.get())
+            assertEquals(EmbeddingModelState.NotInstalled, coordinator.searchModelState)
+            assertFalse(downloads.isActive.value)
+        }
+    }
+
+    @Test
+    fun `a download started as another is cancelled waits for it to unwind`() = harness(installed = false).use { harness ->
+        harness.run {
+            checked()
+            coordinator.downloadSearchModel()
+            settled()
+
+            // The attempt that was running takes its time going.
+            val unwinding = CompletableDeferred<Unit>()
+            downloads!!.cancelGate = unwinding
+            coordinator.cancelSearchModelDownload()
+            coordinator.downloadSearchModel()
+            delay(100)
+            assertEquals("a new attempt began under the old one's clean-up", listOf("start"), downloads.events.toList())
+            assertEquals("downloading again, as far as the reader can see", EmbeddingModelState.Downloading(0.0), coordinator.searchModelState)
+
+            unwinding.complete(Unit)
+            settled()
+            assertEquals(listOf("start", "cancelled", "start"), downloads.events.toList())
+            assertTrue(coordinator.searchModelState is EmbeddingModelState.Downloading)
+            assertTrue(downloads.isActive.value)
+        }
+    }
+
+    @Test
+    fun `a cancel that lands as the download finishes keeps the model`() = harness(installed = false).use { harness ->
+        harness.run {
+            checked()
+            coordinator.downloadSearchModel()
+            settled()
+            val unwinding = CompletableDeferred<Unit>()
+            downloads!!.cancelGate = unwinding
+            coordinator.cancelSearchModelDownload()
+            // Installed in the moment between the tap and the work stopping.
+            searchModel!!.download(null)
+            unwinding.complete(Unit)
+            settled()
+
+            assertEquals(0, searchModel.removals.get())
+            assertEquals(EmbeddingModelState.Ready, coordinator.searchModelState)
+            assertNotNull(coordinator.activeEmbedder)
+        }
+    }
+
+    @Test
+    fun `a download an earlier process left waiting shows as downloading`() = harness(installed = false, downloadActive = true).use { harness ->
+        harness.run {
+            assertTrue(coordinator.searchModelState is EmbeddingModelState.Downloading)
+            // Shown though Ask is off: there is something to cancel.
+            coordinator.setEnabled(false)
+            assertNotNull(coordinator.searchModelRow)
+            // And not started a second time.
+            coordinator.downloadSearchModel()
+            settled()
+            assertEquals(0, downloads!!.starts.get())
+        }
+    }
+
+    @Test
+    fun `with no network nothing is queued and the row says so`() = harness(installed = false, networkCost = NetworkCost(isOnline = false)).use { harness ->
+        harness.run {
+            checked()
+            assertFalse("there is nothing to agree to", coordinator.searchModelNeedsMobileDataConsent())
+            coordinator.downloadSearchModel()
+            settled()
+
+            assertEquals(0, downloads!!.starts.get())
+            assertEquals(EmbeddingModelState.Failed("No internet connection. Try again when you're back online."), coordinator.searchModelState)
+
+            // Back online, Try again starts it and the sentence goes.
+            networkCost = NetworkCost()
+            coordinator.downloadSearchModel()
+            settled()
+            assertEquals(1, downloads.starts.get())
+            assertTrue(coordinator.searchModelState is EmbeddingModelState.Downloading)
+        }
+    }
+
+    @Test
+    fun `with Data Saver holding background data back nothing is queued and the row names it`() = harness(
+        installed = false,
+        networkCost = NetworkCost(isMetered = true, restrictsBackgroundData = true),
+    ).use { harness ->
+        harness.run {
+            checked()
+            assertFalse("told why, not asked to spend the data Data Saver is saving", coordinator.searchModelNeedsMobileDataConsent())
+            coordinator.downloadSearchModel()
+            settled()
+
+            assertEquals(0, downloads!!.starts.get())
+            val failed = coordinator.searchModelState as EmbeddingModelState.Failed
+            assertEquals("Data Saver is on. Turn it off or join Wi‑Fi to download the search model.", failed.message)
+        }
+    }
+
+    @Test
+    fun `on a metered network the reader is asked first, and on Wi-Fi not`() {
+        harness(installed = false, networkCost = NetworkCost(isMetered = true)).use { assertTrue(it.coordinator.searchModelNeedsMobileDataConsent()) }
+        harness(installed = false, networkCost = NetworkCost()).use { assertFalse(it.coordinator.searchModelNeedsMobileDataConsent()) }
+    }
+
+    /** A download begun on Wi-Fi was never asked about mobile data, and is not to move there by itself. */
+    @Test
+    fun `the work may use a metered network only when the reader was asked and agreed`() {
+        harness(installed = false, networkCost = NetworkCost()).use { harness ->
+            harness.run {
+                checked()
+                coordinator.downloadSearchModel()
+                settled()
+                assertEquals(listOf(false), downloads!!.startedOverMetered.toList())
+            }
+        }
+        // On mobile data the row asks first; this is what "Download" in that question calls.
+        harness(installed = false, networkCost = NetworkCost(isMetered = true)).use { harness ->
+            harness.run {
+                checked()
+                assertTrue(coordinator.searchModelNeedsMobileDataConsent())
+                coordinator.downloadSearchModel()
+                settled()
+                assertEquals(listOf(true), downloads!!.startedOverMetered.toList())
+            }
+        }
+    }
+
+    @Test
+    fun `Remove takes the model away at once, and it can be downloaded again`() = harness().use { harness ->
+        harness.run {
+            checked()
+            coordinator.readerShowing(source(), chapterIndex = 3)
+            waitUntil("indexing to begin") { embedder.documents.get() > 0 }
+
+            coordinator.removeSearchModel()
+            assertEquals("not installed from the tap", EmbeddingModelState.NotInstalled, coordinator.searchModelState)
+            assertNull("nothing asks with it from here", coordinator.activeEmbedder)
+            settled()
+
+            assertEquals(1, searchModel!!.removals.get())
+            assertFalse(searchModel.installed)
+            assertTrue(searchModel.unloads.get() >= 1)
+            assertEquals(EmbeddingModelState.NotInstalled, coordinator.searchModelState)
+            // Nothing more is embedded with a model that has gone.
+            delay(100)
+            val embedded = embedder.documents.get()
+            delay(200)
+            assertEquals(embedded, embedder.documents.get())
+            ask()
+            assertEquals(0, embedder.queries.get())
+
+            coordinator.downloadSearchModel()
+            settled()
+            downloads!!.succeed()
+            settled()
+            assertEquals(EmbeddingModelState.Ready, coordinator.searchModelState)
+            assertNotNull(coordinator.activeEmbedder)
+        }
+    }
+
+    @Test
+    fun `Remove while a download is running stops the download too`() = harness(installed = false).use { harness ->
+        harness.run {
+            checked()
+            coordinator.downloadSearchModel()
+            settled()
+            searchModel!!.partialBytes = 10_000_000
+
+            coordinator.removeSearchModel()
+            settled()
+            assertEquals(1, downloads!!.cancels.get())
+            assertEquals(0, searchModel.partialBytes)
+            assertFalse(downloads.isActive.value)
+            assertEquals(EmbeddingModelState.NotInstalled, coordinator.searchModelState)
+        }
+    }
+
+    @Test
+    fun `a model found damaged is no longer asked, and the row says to download it again`() = harness().use { harness ->
+        harness.run {
+            checked()
+            searchModel!!.reportDamaged()
+            delay(50)
+            assertNull(coordinator.activeEmbedder)
+            assertEquals(
+                EmbeddingModelState.Failed("The search model files look damaged. Try downloading them again."),
+                coordinator.searchModelState,
+            )
+        }
+    }
+
+    // The footer
+
+    @Test
+    fun `the footer says where the download comes from wherever the row is offered, and only there`() {
+        harness(installed = false).use { harness ->
+            harness.run {
+                checked()
+                val footer = coordinator.settingsFooter
+                assertTrue(footer.startsWith(AskCopy.promise()))
+                assertTrue(
+                    footer,
+                    footer.endsWith(
+                        " The optional search model is a one-time 164.6 MB download from Google Play where it is available, " +
+                            "otherwise from this project's GitHub Releases, and runs on this ${AskDevice.noun} " +
+                            "to find earlier scenes more accurately.",
+                    ),
+                )
+            }
+        }
+        harness(installed = false, askEnabled = false).use { harness ->
+            val footer = harness.coordinator.settingsFooter
+            assertFalse(footer.contains("GitHub"))
+            assertFalse(footer.contains("Google Play"))
+        }
+        // With a key the two sentences follow one another.
+        harness(installed = false).use { harness ->
+            harness.run {
+                checked()
+                coordinator.registerKey(ProviderKind.OPENAI, "sk-test-1", gpt)
+                val footer = coordinator.settingsFooter
+                assertTrue(footer, footer.contains("go to OpenAI") && footer.endsWith("to find earlier scenes more accurately."))
+            }
+        }
+    }
+}

@@ -6,6 +6,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
+import com.benjaminissa.issareader.app.TestTokens
+import com.benjaminissa.issareader.app.ask.AIKeys
+import com.benjaminissa.issareader.app.ask.AskCoordinator
+import com.benjaminissa.issareader.app.ask.AskHarness
+import com.benjaminissa.issareader.app.ask.CountingPlatform
+import com.benjaminissa.issareader.app.model.PlaybackSettings
+import com.benjaminissa.issareader.app.model.SignOutCentre
 import com.benjaminissa.issareader.app.ui.local.LocalBookInfoContent
 import com.benjaminissa.issareader.app.ui.local.LocalBooksContent
 import com.benjaminissa.issareader.app.ui.local.LocalSettingsContent
@@ -18,6 +25,11 @@ import com.benjaminissa.issareader.app.ui.settings.LicenceTextScreen
 import com.benjaminissa.issareader.app.ui.shell.LocalAppEnvironment
 import com.benjaminissa.issareader.app.ui.settings.ReadingSettingsScreen
 import com.benjaminissa.issareader.app.ui.settings.SettingsRootList
+import com.benjaminissa.issareader.ask.AskIndexStore
+import com.benjaminissa.issareader.ask.OpenAiOAuthSession
+import com.benjaminissa.issareader.ask.ProviderKind
+import com.benjaminissa.issareader.ask.ProviderModel
+import com.benjaminissa.issareader.core.InMemoryKeyValueStore
 import com.benjaminissa.issareader.core.download.BookContentService
 import com.benjaminissa.issareader.core.download.DownloadsInventory
 import com.benjaminissa.issareader.playback.ControlSurface
@@ -27,12 +39,17 @@ import com.benjaminissa.issareader.render.ReaderTheme
 import com.benjaminissa.issareader.ui.IssaTheme
 import com.benjaminissa.issareader.ui.Palette
 import com.github.takahirom.roborazzi.captureRoboImage
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import org.junit.After
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import java.time.Instant
 
 /**
  * The Settings tree, the player and "On this phone", drawn from a small fixed
@@ -94,6 +111,55 @@ class SettingsScreenshotTest {
     @Test
     @Config(qualifiers = "w402dp-h1640dp-xxhdpi")
     fun settingsRootAdvancedWhole() = shot("settings-advanced-whole-402") { Root(advanced = true) }
+
+    /**
+     * Advanced with Ask's own rows in it: "Your own AI accounts", with a key
+     * for Anthropic and a ChatGPT sign-in for OpenAI, and Ask's footer saying
+     * where each sends a question.
+     */
+    @Test
+    @Config(qualifiers = "w402dp-h2200dp-xxhdpi")
+    fun settingsRootAdvancedAccounts() {
+        val directory = AskHarness.temporaryDirectory()
+        val defaults = InMemoryKeyValueStore()
+        val askSettings = PlaybackSettings(defaults, SignOutCentre()).also { it.askEnabled = true }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val ask = AskCoordinator(
+            settings = askSettings,
+            platform = CountingPlatform(),
+            defaults = defaults,
+            scope = scope,
+            store = AskIndexStore(directory),
+            centre = SignOutCentre(),
+            keys = AIKeys(TestTokens(), defaults),
+        )
+        try {
+            ask.registerKey(ProviderKind.ANTHROPIC, "sk-ant-test-1", ProviderModel("claude-opus-5-5", "Claude Opus 5.5", 1_000_000))
+            ask.registerSignIn(
+                ProviderKind.OPENAI,
+                OpenAiOAuthSession("at_1", "rt_1", Instant.now().plusSeconds(3600), "oaiapp_issued", "urn:uuid:host-1", "reader@example.com"),
+                ProviderModel("gpt-6.2-sol", "GPT-6.2 Sol", 1_050_000),
+            )
+            shot("settings-advanced-accounts-402") {
+                SettingsRootList(
+                    app = fixture.app,
+                    settings = fixture.settings,
+                    nowPlaying = fixture.nowPlaying,
+                    local = fixture.local,
+                    account = SettingsFixture.account,
+                    onNavigate = {},
+                    onOpenLocalBooks = {},
+                    initiallyAdvanced = true,
+                    ask = ask,
+                )
+            }
+        } finally {
+            ask.close()
+            askSettings.close()
+            scope.cancel()
+            directory.deleteRecursively()
+        }
+    }
 
     @Test
     fun settingsRootDark() = shot("settings-402-dark", dark = true) { Root() }

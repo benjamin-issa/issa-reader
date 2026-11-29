@@ -508,6 +508,33 @@ struct OpenAIWireTests {
             #expect(thrown as? AskFailure == expected)
         }
     }
+
+    @Test("a ChatGPT plan's limit reached part-way through an answer says so, as it does before one")
+    func usageLimitMidAnswer() async {
+        let limit = "subscription_sharing_usage_limit_exceeded"
+        for body in [
+            SSE.openAI([
+                ["type": "response.output_text.delta", "delta": "Half"],
+                ["type": "response.failed", "response": ["error": ["code": limit, "message": "limit reached"]]],
+            ]),
+            SSE.openAI([["type": "error", "code": limit, "message": "limit reached"]]),
+        ] {
+            let (session, _) = StubProvider.session([.init(body: body)])
+            let model = ProviderAnswerModel(kind: .openAI, model: gpt, key: "k", session: session)
+            let thrown = await failure(model.answer(instructions: "R", prompt: "P", tools: [], options: .init()))
+            guard case let .other(said)? = thrown as? AskFailure else {
+                Issue.record("expected the plan's own sentence, got \(String(describing: thrown))")
+                continue
+            }
+            #expect(said.contains("ChatGPT plan"))
+            #expect(said.contains("usage limit"))
+            // The same sentence the reader gets when the limit is met up front.
+            let upFront = ProviderHTTP.failure(.openAI, ProviderHTTP.APIError(
+                status: 429, body: Data("{\"error\":{\"code\":\"\(limit)\",\"message\":\"limit reached\"}}".utf8),
+            ))
+            #expect(upFront == .other(said))
+        }
+    }
 }
 
 @Suite("Provider plumbing")

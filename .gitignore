@@ -38,3 +38,8 @@ docs/screenshots/sweep/*
 # The Android sweep's, by `scripts/android-layout-sweep.sh`, the same way.
 docs/screenshots/android-sweep/*
 !docs/screenshots/android-sweep/_sheets/
+
+# Ask's search model for Android, staged for the Play asset pack by
+# `scripts/android-fetch-ask-model.sh --stage`: 165 MB, and published as a
+# GitHub Release rather than committed (Models/embeddinggemma-2-litertlm).
+Android/ask_search_model/src/main/assets/

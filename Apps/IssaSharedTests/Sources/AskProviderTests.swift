@@ -107,6 +107,39 @@ struct AskProviderTests {
 
     // MARK: - Routing
 
+    @Test("a ChatGPT sign-in that is not on this device is asked for again, not a key")
+    func missingSignInIsNotCalledAKey() async throws {
+        let rig = try Rig()
+        defer { rig.cleanUp() }
+        let session = OpenAIOAuthSession(
+            accessToken: "access", refreshToken: "refresh", expiresAt: .distantFuture,
+            clientID: "oaiapp_test", hostID: "urn:uuid:test",
+        )
+        #expect(rig.coordinator.keys.registerOAuth(
+            .openAI, session: session,
+            model: ProviderModel(id: "model-a", displayName: "Model model-a", contextSize: 200_000),
+        ))
+        // What a restore from backup leaves: the registration, which travels,
+        // and no session, which is kept on one device only.
+        rig.keychain.delete(account: "openai.oauth")
+
+        let job = try await rig.ask(.openAI)
+        guard case let .failed(failure) = job.state else {
+            Issue.record("expected a failure, got \(job.state)")
+            return
+        }
+        let said = failure.message(deviceNoun: "iPhone", answerer: .openAI, chatGPTPlan: job.usesChatGPTPlan)
+        #expect(job.usesChatGPTPlan)
+        #expect(said.contains("ChatGPT sign-in"))
+        #expect(said.contains("Sign in again"))
+        #expect(!said.localizedCaseInsensitiveContains("key"))
+        #expect(await rig.providers[.openAI]!.received.isEmpty)
+
+        // A key that has gone is still asked for as a key.
+        #expect(AskCoordinator.missingCredential(for: .anthropic, chatGPTPlan: false, device: "iPhone")
+            == "Add your Anthropic key in Settings › Advanced to ask Anthropic.")
+    }
+
     @Test("without a key, a question for a provider is not sent anywhere")
     func noKeyNoSend() async throws {
         let rig = try Rig()
@@ -225,6 +258,152 @@ struct AskProviderTests {
             return
         }
         #expect(await rig.providers[.openAI]!.received.isEmpty)
+    }
+
+    // MARK: - Signing in to ChatGPT again
+
+    private static let modelA = ProviderModel(id: "model-a", displayName: "Model model-a", contextSize: 200_000)
+
+    /// A sign-in good for long enough that nothing asks OpenAI to renew it.
+    /// Every one has the same client and host, as a second sign-in on one
+    /// device does.
+    private static func signIn(_ token: String) -> OpenAIOAuthSession {
+        OpenAIOAuthSession(
+            accessToken: token, refreshToken: "refresh-\(token)", expiresAt: .distantFuture,
+            clientID: "oaiapp_test", hostID: "urn:uuid:test",
+        )
+    }
+
+    @Test("signing in to ChatGPT again uses the new sign-in's tokens, with the same client and model")
+    func reSignInUsesItsOwnTokens() async throws {
+        let rig = try Rig()
+        defer { rig.cleanUp() }
+        let keys = rig.coordinator.keys
+        #expect(keys.registerOAuth(.openAI, session: Self.signIn("first"), model: Self.modelA))
+        #expect(try await rig.coordinator.validToken(for: .openAI) == "first")
+
+        // As the consent screen saves it: straight to the key store, with the
+        // model the reader had before.
+        #expect(keys.registerOAuth(.openAI, session: Self.signIn("second"), model: Self.modelA))
+        #expect(try await rig.coordinator.validToken(for: .openAI) == "second")
+        // And asked for again, it is the same sign-in still.
+        #expect(try await rig.coordinator.validToken(for: .openAI) == "second")
+
+        // Signed out and in again: the sign-in of before is not what answers.
+        // (Through the key store, which is what `removeKey` calls once it has
+        // asked OpenAI to revoke the session; a test asks OpenAI nothing.)
+        keys.remove(.openAI)
+        #expect(try await rig.coordinator.validToken(for: .openAI) == nil)
+        #expect(keys.registerOAuth(.openAI, session: Self.signIn("third"), model: Self.modelA))
+        #expect(try await rig.coordinator.validToken(for: .openAI) == "third")
+    }
+
+    @Test("tokens renewed for a sign-in that has since been replaced are not written over the new one")
+    func staleRenewalIsNotSaved() throws {
+        let rig = try Rig()
+        defer { rig.cleanUp() }
+        let keys = rig.coordinator.keys
+        #expect(keys.registerOAuth(.openAI, session: Self.signIn("first"), model: Self.modelA))
+        let first = keys.credentialGeneration(for: .openAI)
+
+        // Its own renewal is kept, and renewing is not a new credential.
+        keys.updateOAuthSession(Self.signIn("first-renewed"), for: .openAI, generation: first)
+        #expect(keys.oauthSession(for: .openAI)?.accessToken == "first-renewed")
+        #expect(keys.credentialGeneration(for: .openAI) == first)
+        // Nor is another model for the same sign-in.
+        keys.choose(ProviderModel(id: "model-b", displayName: "Model B", contextSize: 200_000), for: .openAI)
+        #expect(keys.credentialGeneration(for: .openAI) == first)
+
+        // Signed in again: a renewal of the first sign-in, landing late, is dropped.
+        #expect(keys.registerOAuth(.openAI, session: Self.signIn("second"), model: Self.modelA))
+        let second = keys.credentialGeneration(for: .openAI)
+        #expect(second != first)
+        keys.updateOAuthSession(Self.signIn("first-renewed-again"), for: .openAI, generation: first)
+        #expect(keys.oauthSession(for: .openAI)?.accessToken == "second")
+        #expect(keys.credentialGeneration(for: .anthropic) == 0, "one provider's sign-in is not another's")
+
+        // Signed out, then a key: each is a credential of its own.
+        keys.remove(.openAI)
+        let removed = keys.credentialGeneration(for: .openAI)
+        #expect(removed != second)
+        keys.updateOAuthSession(Self.signIn("second-renewed"), for: .openAI, generation: second)
+        #expect(rig.keychain.read(account: "openai.oauth") == nil, "a renewal does not bring back a sign-out")
+        #expect(keys.register(.openAI, key: "key-openai", model: Self.modelA))
+        #expect(keys.credentialGeneration(for: .openAI) != removed)
+    }
+
+    // MARK: - The client ID a sign-in sends
+
+    @Test("two sign-ins in a row that sent the saved client ID and heard nothing back forget it")
+    func unansweredSignInsForgetTheClientID() throws {
+        let rig = try Rig()
+        defer { rig.cleanUp() }
+        let keys = rig.coordinator.keys
+        #expect(keys.registerOAuth(.openAI, session: Self.signIn("first"), model: Self.modelA))
+        #expect(keys.openAIClientID() == "oaiapp_test")
+
+        // One page the reader closed is a reader who changed their mind.
+        keys.signInFailed(.cancelled, sentSavedClientID: true)
+        #expect(keys.openAIClientID() == "oaiapp_test")
+        // An answer of any kind, even a refusal, says OpenAI knows the client:
+        // the count starts again.
+        keys.signInFailed(.providerError(code: "access_denied", description: nil), sentSavedClientID: true)
+        keys.signInFailed(.cancelled, sentSavedClientID: true)
+        #expect(keys.openAIClientID() == "oaiapp_test")
+        keys.signInWasAnswered()
+        keys.signInFailed(.cancelled, sentSavedClientID: true)
+        #expect(keys.openAIClientID() == "oaiapp_test")
+        // A page that never opened says nothing either way.
+        keys.signInFailed(.couldNotOpenBrowser("no window"), sentSavedClientID: true)
+        keys.signInFailed(.couldNotStartListener, sentSavedClientID: true)
+        #expect(keys.openAIClientID() == "oaiapp_test")
+
+        // The second in a row: OpenAI's own page is refusing the client, and
+        // the next sign-in registers afresh.
+        keys.signInFailed(.cancelled, sentSavedClientID: true)
+        #expect(keys.openAIClientID() == nil)
+
+        // With no saved ID sent there is nothing to forget, and no count kept:
+        // one closed page after the next ID is saved is still only one.
+        keys.signInFailed(.cancelled, sentSavedClientID: false)
+        keys.signInFailed(.cancelled, sentSavedClientID: false)
+        #expect(keys.registerOAuth(.openAI, session: Self.signIn("again"), model: Self.modelA))
+        keys.signInFailed(.cancelled, sentSavedClientID: true)
+        #expect(keys.openAIClientID() == "oaiapp_test")
+        // Saving an ID starts the count again as well.
+        #expect(keys.registerOAuth(.openAI, session: Self.signIn("once more"), model: Self.modelA))
+        keys.signInFailed(.cancelled, sentSavedClientID: true)
+        #expect(keys.openAIClientID() == "oaiapp_test")
+        keys.signInFailed(.cancelled, sentSavedClientID: true)
+        #expect(keys.openAIClientID() == nil)
+    }
+
+    @Test("OpenAI saying it does not know the client forgets the ID at once; so does signing out")
+    func refusedClientAndSignOutForgetTheClientID() throws {
+        let rig = try Rig()
+        defer { rig.cleanUp() }
+        let keys = rig.coordinator.keys
+        #expect(keys.registerOAuth(.openAI, session: Self.signIn("first"), model: Self.modelA))
+
+        // Any other refusal keeps it.
+        keys.signInFailed(.providerError(code: "access_denied", description: nil), sentSavedClientID: true)
+        keys.signInFailed(.tokenExchangeFailed(status: 500), sentSavedClientID: true)
+        #expect(keys.openAIClientID() == "oaiapp_test")
+        keys.signInFailed(.providerError(code: "invalid_client", description: nil), sentSavedClientID: true)
+        #expect(keys.openAIClientID() == nil)
+
+        // Signing out revokes the session, and with it perhaps the client.
+        #expect(keys.registerOAuth(.openAI, session: Self.signIn("second"), model: Self.modelA))
+        #expect(keys.openAIClientID() == "oaiapp_test")
+        keys.remove(.openAI)
+        #expect(keys.openAIClientID() == nil)
+
+        // Removing a key is not signing out of anything: another provider's
+        // key going leaves the ID where it was.
+        #expect(keys.registerOAuth(.openAI, session: Self.signIn("third"), model: Self.modelA))
+        rig.register(.anthropic)
+        keys.remove(.anthropic)
+        #expect(keys.openAIClientID() == "oaiapp_test")
     }
 
     // MARK: - Where a question starts

@@ -6,25 +6,33 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.benjaminissa.issareader.app.ask.AskCoordinator
+import com.benjaminissa.issareader.app.ask.SearchModelCopy
 import com.benjaminissa.issareader.render.ReaderTheme
 import com.benjaminissa.issareader.ui.EInk
 import com.benjaminissa.issareader.ui.Palette
@@ -130,6 +138,42 @@ fun AskStatusBadge(theme: ReaderTheme, state: AskPillState, modifier: Modifier =
             tint = accent,
             modifier = Modifier.size(15.dp).alpha(pulse(state == AskPillState.WORKING)),
         )
+    }
+}
+
+/** How wide and tall [IndexingMark] is. */
+val IndexingMarkSize: Dp = 12.dp
+
+/**
+ * The mark beside the reader's sparkle while the open book is being caught up
+ * for the search model: a small spinner, as the iPhone's bar has.
+ *
+ * Shown only for catch-up — the chapters the reader has read — and only once
+ * it has run for long enough that a chapter's worth never flashes it; the
+ * unread chapters are indexed with no mark at all. E-Ink mode draws it still,
+ * as an open ring: a panel cannot show anything turning.
+ */
+@Composable
+fun IndexingMark(theme: ReaderTheme, modifier: Modifier = Modifier) {
+    val still = theme.isEInk || !LocalAskMotion.current
+    val color = if (theme.isEInk) theme.text.color else theme.textTertiary.color
+    Box(modifier.size(IndexingMarkSize).semantics { contentDescription = SearchModelCopy.INDEXING }) {
+        if (still) {
+            Canvas(Modifier.fillMaxSize()) {
+                val stroke = 1.5.dp.toPx()
+                drawArc(
+                    color,
+                    startAngle = -90f,
+                    sweepAngle = 270f,
+                    useCenter = false,
+                    topLeft = Offset(stroke / 2, stroke / 2),
+                    size = Size(size.width - stroke, size.height - stroke),
+                    style = Stroke(stroke),
+                )
+            }
+        } else {
+            CircularProgressIndicator(color = color, strokeWidth = 1.5.dp, modifier = Modifier.fillMaxSize())
+        }
     }
 }
 

@@ -525,6 +525,56 @@ struct SemanticRetrieverTests {
         #expect(await embedder.queries() == queriesBeforeGeneric)
     }
 
+    /// The questions Android's `SemanticRetrieverTest` asks, one for one.
+    @Test(
+        "a recap asked in ordinary words is the story in order; one that names someone or something is a search",
+        arguments: [
+            ("What has happened so far?", false),
+            ("Recap the last chapter", false),
+            ("Summarize everything so far", false),
+            ("What has happened up to now?", false),
+            ("Summarise what I've read", false),
+            ("Summarise what I\u{2019}ve read", false),
+            ("Can I get a quick recap of the last few pages?", false),
+            ("Give me a short summary of the story so far", false),
+            ("What has happened to Alice so far?", true),
+            ("Recap what the Queen has done", true),
+            ("Remind me what happened at the trial", true),
+        ],
+    )
+    func genericRecapsAreNotSearches(question: String, isSearch: Bool) async throws {
+        let (store, source, directory) = try await AskFixture.preparedStore()
+        defer { AskFixture.remove(directory) }
+
+        let embedder = ScriptedEmbeddingModel()
+        let lateSpine = source.package.spine.count - 1
+        let boundary = ReadingBoundary(spineIndex: lateSpine, charOffset: 500, pageNumber: 1)
+        _ = try await store.ensureEmbeddings(in: source.bookUUID, embedder: embedder, upToSpine: lateSpine)
+        let queriesBefore = await embedder.queries()
+
+        let retriever = AskRetriever(store: store, bookUUID: source.bookUUID, boundary: boundary)
+        let layered = try await retriever.retrieveWithSemantic(
+            question: question,
+            semanticRetriever: SemanticRetriever(
+                store: store, bookUUID: source.bookUUID, boundary: boundary, embedder: embedder,
+            ),
+            semanticOptions: .provider,
+        )
+
+        #expect(layered.usedSemantic == isSearch)
+        #expect(await embedder.queries() == queriesBefore + (isSearch ? 1 : 0))
+        if !isSearch {
+            // Exactly the recap a reader without the search model gets.
+            guard case let .evidence(found, kind: .recap) = layered.retrieval,
+                  case let .evidence(plain, kind: .recap) = try await retriever.retrieve(question: question)
+            else {
+                Issue.record("expected the recap's passages, got \(layered.retrieval)")
+                return
+            }
+            #expect(found == plain)
+        }
+    }
+
     @Test("BookSearchTool uses semantic retrieval when embeddings are ready and falls back to FTS5")
     func bookSearchToolUsesSemanticWhenReady() async throws {
         let (store, source, directory) = try await AskFixture.preparedStore()

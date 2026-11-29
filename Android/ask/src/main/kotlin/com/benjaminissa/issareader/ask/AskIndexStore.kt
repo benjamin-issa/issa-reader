@@ -20,6 +20,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -101,6 +102,24 @@ class AskIndexStore(
      */
     private val building = HashMap<String, CompletableDeferred<Unit>>()
 
+    /**
+     * Decoded span vectors, for the last [MAX_CACHED_SPAN_BOOKS] books asked
+     * about, least recently used first. A reader asks several questions in a
+     * row about one book, and decoding every BLOB of it each time is pure
+     * cost; more than two books' worth is memory a phone would rather have
+     * back.
+     */
+    private val spanVectorCache = LinkedHashMap<SpanCacheKey, List<EmbeddedSpan>>(4, 0.75f, true)
+
+    private data class SpanCacheKey(val bookUuid: String, val modelId: String)
+
+    /**
+     * Books with an embedding batch in flight, and the signal its waiters wait
+     * on — [building]'s twin, so a background indexing pass and a question's
+     * inline catch-up never embed the same pending spans twice.
+     */
+    private val embedding = HashMap<String, CompletableDeferred<Unit>>()
+
     private suspend fun <T> isolated(block: () -> T): T = withContext(io) { mutex.withLock { block() } }
 
     // Locations
@@ -152,6 +171,7 @@ class AskIndexStore(
                 // Claimed before the lock is released, so nothing can slip in
                 // between the check above and the build.
                 open.remove(uuid)?.database?.close()
+                clearSpanCache(uuid)
                 building[uuid] = CompletableDeferred()
                 Decision.Build
             } }
@@ -373,7 +393,8 @@ class AskIndexStore(
      * Every word of every name in this book's name table — **the whole book,
      * not bounded by the reader's position.**
      *
-     * The one read in this file that does not go through [readClause], and on
+     * One of the two reads in this file that do not go through [readClause]
+     * (the other hands an embedder its spans, [nextPendingSpans]), and on
      * purpose: it never chooses what the model or the reader sees. It answers
      * "could this lower-case word in the question be somebody?", so the
      * spoiler probe — which is bounded — can be asked about it. "who is the
@@ -393,6 +414,333 @@ class AskIndexStore(
         keys.flatMap { key -> QueryTerms.tokens(key).map(QueryTerms::strippingPossessive) }.toSet()
     }
 
+    // Semantic spans
+
+    /** Which of a book's pending spans one embedding batch takes. */
+    sealed interface EmbeddingScope {
+        /** Catching up: the spans in chapters up to and including [spineIndex]. */
+        data class UpToSpine(val spineIndex: Int) : EmbeddingScope
+
+        /** Looking ahead, quietly: the unread chapters strictly after [spineIndex]. */
+        data class AfterSpine(val spineIndex: Int) : EmbeddingScope
+
+        /** Every pending span, in book order. */
+        data object All : EmbeddingScope
+    }
+
+    /**
+     * How far a book's spans have got.
+     *
+     * @property embedded the spans that are finished: embedded, or set aside
+     *   because the model could not embed them (see [embedNextBatch]).
+     * @property total every span, finished or pending.
+     */
+    data class EmbeddingProgress(val embedded: Int, val total: Int)
+
+    /**
+     * The finished and total span counts for a book, optionally only up to a
+     * chapter.
+     *
+     * @param ensureSpans writes the span rows first if the book has none for
+     *   this model — SQL over the passages, and no inference.
+     */
+    suspend fun embeddingProgress(
+        bookUuid: String,
+        modelId: String,
+        upToSpine: Int? = null,
+        ensureSpans: Boolean = false,
+    ): EmbeddingProgress = isolated {
+        val database = database(bookUuid) ?: return@isolated EmbeddingProgress(0, 0)
+        if (ensureSpans) populateEmbedSpans(modelId, database)
+        embeddingProgress(modelId, upToSpine, database)
+    }
+
+    /**
+     * Embeds at most one small batch for [scope] and gives the book's
+     * in-flight claim straight back, so a scheduler resting between batches
+     * never holds up a question's own catch-up.
+     *
+     * The file is checked to be the same one either side of the model call,
+     * which runs off the lock: an index rebuilt meanwhile has new row ids, and
+     * vectors computed for the old ones must never be written over them.
+     *
+     * **A span the model fails on does not hold up the rest of the book**, and
+     * a span is not written off for the model's bad moment. A span fails when
+     * the model throws on it, or answers it with something that is not a
+     * vector ([usable]). It is set aside — a zero-length `vec` with `dim = 0`,
+     * which leaves the pending set and which no read of the vectors ever
+     * returns — only when it has failed twice in one call: once with its
+     * batch, and once more on its own after the model has been shown to work,
+     * by another span of the batch getting a vector or, when none did, by the
+     * model embedding [SemanticRetriever.Limits.controlText]. When the model
+     * cannot do that either, or says it cannot work at all
+     * ([EmbeddingFault.Systemic]), the fault is the model's and no span's:
+     * nothing is set aside and the failure is thrown. The steps are in [embed].
+     *
+     * @return how many spans this batch finished: vectors stored, plus spans
+     *   set aside. Zero means nothing in [scope] was pending, or the index
+     *   went or was replaced meanwhile — never that the model failed, which is
+     *   thrown.
+     */
+    suspend fun embedNextBatch(
+        bookUuid: String,
+        embedder: EmbeddingModel,
+        scope: EmbeddingScope = EmbeddingScope.All,
+        maxSpans: Int = SemanticRetriever.Limits.indexingBatchSize,
+    ): Int {
+        while (true) {
+            // Not cancellable, for the reason `prepare` gives: a claim made
+            // must reach the try below, whose finally releases it.
+            val inFlight = withContext(NonCancellable) { isolated {
+                embedding[bookUuid] ?: run {
+                    embedding[bookUuid] = CompletableDeferred()
+                    null
+                }
+            } }
+            if (inFlight == null) break
+            inFlight.await()
+        }
+        try {
+            currentCoroutineContext().ensureActive()
+            val claimed = isolated {
+                val database = database(bookUuid) ?: return@isolated null
+                val identity = open[bookUuid]?.identity ?: return@isolated null
+                populateEmbedSpans(embedder.modelId, database)
+                identity to nextPendingSpans(embedder.modelId, scope, maxOf(1, maxSpans), database)
+            } ?: return 0
+            val (identity, batch) = claimed
+            if (batch.isEmpty()) return 0
+
+            val embedded = embed(batch, embedder)
+            // Saved before a cancellation is passed on, so inference that
+            // finished is never thrown away.
+            val finished = if (embedded.isEmpty) 0 else withContext(NonCancellable) { isolated {
+                val database = database(bookUuid)
+                if (database == null || open[bookUuid]?.identity != identity) return@isolated 0
+                saveSpanVectors(embedded.vectors, embedded.setAside, database)
+                spanVectorCache.remove(SpanCacheKey(bookUuid, embedder.modelId))
+                embedded.vectors.size + embedded.setAside.size
+            } }
+            currentCoroutineContext().ensureActive()
+            embedded.stoppedBy?.let { throw it }
+            return finished
+        } finally {
+            withContext(NonCancellable) { isolated { embedding.remove(bookUuid)?.complete(Unit) } }
+        }
+    }
+
+    /**
+     * What came of one batch: the vectors to store, the spans to set aside,
+     * and what stopped it short, to be thrown once the vectors are stored.
+     */
+    private class EmbeddedBatch(
+        val vectors: List<Pair<Long, FloatArray>>,
+        val setAside: List<Long>,
+        val stoppedBy: Exception? = null,
+    ) {
+        val isEmpty: Boolean get() = vectors.isEmpty() && setAside.isEmpty()
+    }
+
+    /**
+     * One batch through the model, and the verdict on each of its spans.
+     *
+     * 1. The batch is embedded in one call. A reply with the wrong number of
+     *    vectors is a failure of the call, like a throw
+     *    ([EmbeddingFault.WrongVectorCount]).
+     * 2. If the call failed, each span is embedded on its own — except in a
+     *    batch of one, whose span has just been tried on its own. A span whose
+     *    own call throws, or does not answer with exactly one vector, has
+     *    failed once.
+     * 3. Whichever way the vectors came, one that is not usable ([usable])
+     *    is a span that has failed once, too.
+     * 4. No span failed: the vectors are stored.
+     * 5. Otherwise the model must be shown to work before any span is blamed.
+     *    A usable vector from another span of this batch shows it. With none,
+     *    the model is asked for the control text: a vector back shows it, and
+     *    anything else means the model is at fault — the first failure is
+     *    thrown (the call's own in step 1, or [EmbeddingFault.InvalidVectors]
+     *    when the call answered and nothing in the answer was a vector) and
+     *    nothing is set aside.
+     * 6. Each span that failed is then tried once more, on its own. A vector
+     *    of the batch's dimension — or of the control vector's, when the batch
+     *    produced none — is stored. A second failure sets the span aside.
+     *
+     * **A systemic failure is never any of these.** The model saying it cannot
+     * work ([EmbeddingFault.Systemic]) and the caller being cancelled stop the
+     * batch where it is, at any step, the control text included: the usable
+     * vectors already in hand are stored, nothing is set aside — not even a
+     * span that had already failed twice — nothing more is asked of the model,
+     * and the failure is thrown. A model unloaded half-way through a batch and
+     * loaded again by the control text was otherwise a batch of good spans
+     * written off for good.
+     *
+     * A cancellation the caller did not ask for — the model's own timeout —
+     * is the model throwing on what it was given.
+     */
+    private suspend fun embed(batch: List<PendingSpan>, embedder: EmbeddingModel): EmbeddedBatch {
+        suspend fun alone(span: PendingSpan): FloatArray? =
+            embedder.embed(listOf(span.text), EmbeddingMode.DOCUMENT).singleOrNull()
+
+        var fault: Exception? = null
+        val whole = try {
+            val vectors = embedder.embed(batch.map { it.text }, EmbeddingMode.DOCUMENT)
+            if (vectors.size != batch.size) throw EmbeddingFault.WrongVectorCount(batch.size, vectors.size)
+            vectors
+        } catch (failure: Exception) {
+            // Nothing is in hand yet, so there is nothing to store first.
+            if (stopsTheBatch(failure)) {
+                currentCoroutineContext().ensureActive()
+                throw failure
+            }
+            fault = failure
+            null
+        }
+
+        val replies: List<FloatArray?> = when {
+            whole != null -> whole
+            batch.size == 1 -> listOf(null)
+            else -> {
+                val single = ArrayList<FloatArray?>()
+                for (span in batch) {
+                    val vector = try {
+                        alone(span)
+                    } catch (failure: Exception) {
+                        if (stopsTheBatch(failure)) return EmbeddedBatch(judged(batch, single).first, emptyList(), failure)
+                        null
+                    }
+                    single.add(vector)
+                }
+                single
+            }
+        }
+
+        val (usable, failed) = judged(batch, replies)
+        if (failed.isEmpty()) return EmbeddedBatch(usable, emptyList())
+
+        // A batch with a usable vector in it has a dimension, so the control
+        // text is asked for exactly when no span has shown the model to work.
+        val dimension = expectedDimension(replies)
+            ?: (controlVector(embedder) ?: throw fault ?: EmbeddingFault.InvalidVectors()).size
+
+        val vectors = usable.toMutableList()
+        val setAside = ArrayList<Long>()
+        for (span in failed) {
+            val vector = try {
+                alone(span)
+            } catch (failure: Exception) {
+                if (stopsTheBatch(failure)) return EmbeddedBatch(vectors, emptyList(), failure)
+                null
+            }
+            if (vector != null && EmbeddingMath.isValidVector(vector) && vector.size == dimension) {
+                vectors.add(span.id to vector)
+            } else {
+                setAside.add(span.id)
+            }
+        }
+        return EmbeddedBatch(vectors, setAside)
+    }
+
+    /** Whether a failure is the model's as a whole, or the caller's cancellation, rather than one text's. */
+    private suspend fun stopsTheBatch(failure: Exception): Boolean =
+        failure is EmbeddingFault.Systemic || !currentCoroutineContext().isActive
+
+    /**
+     * The model's vector for something no book contains, or null when it has
+     * none to give: it threw on it, or answered with what is not a vector.
+     */
+    private suspend fun controlVector(embedder: EmbeddingModel): FloatArray? = try {
+        embedder.embed(listOf(SemanticRetriever.Limits.controlText), EmbeddingMode.DOCUMENT).singleOrNull()
+            ?.takeIf { EmbeddingMath.isValidVector(it) }
+    } catch (failure: Exception) {
+        if (stopsTheBatch(failure)) {
+            currentCoroutineContext().ensureActive()
+            throw failure
+        }
+        null
+    }
+
+    /**
+     * Embeds batch after batch until the spans up to [upToSpine] (or all of
+     * them) are finished, [shouldContinue] says to stop, or the caller is
+     * cancelled. Each batch is its own transaction, so a pass that is stopped
+     * anywhere resumes where it left off. A model that is failing throws, as
+     * [embedNextBatch] does: a pass that returns has left nothing pending
+     * that it was allowed to reach.
+     *
+     * @return how many spans this pass finished: stored, or set aside.
+     */
+    suspend fun ensureEmbeddings(
+        bookUuid: String,
+        embedder: EmbeddingModel,
+        upToSpine: Int? = null,
+        batchSize: Int = SemanticRetriever.Limits.indexingBatchSize,
+        shouldContinue: (() -> Boolean)? = null,
+    ): Int {
+        val scope = upToSpine?.let { EmbeddingScope.UpToSpine(it) } ?: EmbeddingScope.All
+        var totalFinished = 0
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            if (shouldContinue != null && !shouldContinue()) break
+            val finished = embedNextBatch(bookUuid, embedder, scope, batchSize)
+            if (finished == 0) break
+            totalFinished += finished
+            currentCoroutineContext().ensureActive()
+        }
+        return totalFinished
+    }
+
+    /**
+     * The embedded spans that begin before the boundary, in book order, for
+     * [SemanticRetriever] to score off this store's lock.
+     *
+     * A span the reader is part-way through is admitted whole here — its
+     * vector is one number per dimension, not text — and what is shown of it
+     * is cut at the boundary by [reconstructSpans].
+     */
+    suspend fun embeddedSpans(bookUuid: String, modelId: String, before: ReadingBoundary): List<EmbeddedSpan> = isolated {
+        // First, because opening a handle is what notices a replaced file and
+        // drops the vectors cached for the old one.
+        val database = database(bookUuid) ?: return@isolated emptyList()
+        val key = SpanCacheKey(bookUuid, modelId)
+        val all = spanVectorCache[key] ?: embeddedSpans(modelId, database).also { storeSpanCache(it, key) }
+        all.filter {
+            it.spineIndex < before.spineIndex ||
+                (it.spineIndex == before.spineIndex && it.startOffset < before.charOffset)
+        }
+    }
+
+    /**
+     * The text of the chosen spans, through the same bounded read as every
+     * other retrieval: the passages of each span that begin before the
+     * boundary, the one the reader is standing in cut to what they have read.
+     * A span with nothing left is dropped.
+     */
+    suspend fun reconstructSpans(
+        selected: List<SemanticRetriever.Selected>,
+        bookUuid: String,
+        before: ReadingBoundary,
+    ): List<PassageRanker.Ranked> {
+        if (selected.isEmpty()) return emptyList()
+        return isolated {
+            val database = database(bookUuid) ?: return@isolated emptyList()
+            database.read { db -> selected.mapNotNull { reconstructed(it, before, db) } }
+        }
+    }
+
+    /** Drops every decoded vector from memory. For when the system asks for memory back. */
+    suspend fun clearAllSpanCaches(): Unit = isolated { spanVectorCache.clear() }
+
+    private fun storeSpanCache(spans: List<EmbeddedSpan>, key: SpanCacheKey) {
+        if (key !in spanVectorCache) {
+            while (spanVectorCache.size >= MAX_CACHED_SPAN_BOOKS) spanVectorCache.remove(spanVectorCache.keys.first())
+        }
+        spanVectorCache[key] = spans
+    }
+
+    private fun clearSpanCache(bookUuid: String) {
+        spanVectorCache.keys.removeAll { it.bookUuid == bookUuid }
+    }
+
     // Deletion
 
     /**
@@ -402,6 +750,7 @@ class AskIndexStore(
      */
     suspend fun remove(bookUuid: String): Unit = isolated {
         open.remove(bookUuid)?.database?.close()
+        clearSpanCache(bookUuid)
         val url = indexUrl(bookUuid)
         for (candidate in listOf(url, buildingUrl(url))) {
             for (file in withCompanions(candidate)) file.delete()
@@ -412,6 +761,7 @@ class AskIndexStore(
     suspend fun removeAll() {
         isolated {
             closeAll()
+            spanVectorCache.clear()
             directory.deleteRecursively()
         }
     }
@@ -430,6 +780,7 @@ class AskIndexStore(
             for (uuid in open.keys.toList()) {
                 if (uuid !in keeping) open.remove(uuid)?.database?.close()
             }
+            spanVectorCache.keys.removeAll { it.bookUuid !in keeping }
             val keptNames = HashSet<String>()
             for (uuid in keeping) {
                 val url = indexUrl(uuid)
@@ -481,6 +832,7 @@ class AskIndexStore(
             // No file, so nothing a handle could still be valid for. Dropping
             // it here is what makes `remove` safe to race with, too.
             open.remove(bookUuid)?.database?.close()
+            clearSpanCache(bookUuid)
             return null
         }
         val cached = open[bookUuid]
@@ -489,6 +841,9 @@ class AskIndexStore(
             cached.database.close()
             open.remove(bookUuid)
         }
+        // A handle opened afresh is a file this store has not read vectors
+        // from: whatever is cached for the book came from the one before it.
+        clearSpanCache(bookUuid)
         val database = openDatabase(url)
         open[bookUuid] = OpenIndex(database, identity)
         return database
@@ -776,11 +1131,14 @@ class AskIndexStore(
          * The one bounded read of the passage table.
          *
          * [readClause] decides which rows come back and [truncated] cuts the
-         * one the reader is standing in, and nothing in this file reads a
-         * passage any other way: the search, the recap (no pattern) and the
-         * unmet-word probe (book order, limit 1) are all this.
+         * one the reader is standing in, and nothing in this file hands a
+         * passage's text to the model or the reader any other way: the search,
+         * the recap (no pattern), the unmet-word probe (book order, limit 1)
+         * and a semantic span's text ([within], book order) are all this.
          *
          * @param pattern null for every passage, which is a recap.
+         * @param within only the passages of this run of one chapter — a
+         *   semantic span's — and still only those of them before the boundary.
          */
         internal fun bounded(
             pattern: FtsPattern?,
@@ -788,13 +1146,15 @@ class AskIndexStore(
             order: Scan,
             limit: Int,
             db: SqliteDatabase.Access,
+            within: PassageRun? = null,
         ): List<RetrievedPassage> {
             require(pattern != null || order != Scan.RELEVANCE) { "bm25 needs a pattern" }
-            val matching = if (pattern == null) {
+            var matching = if (pattern == null) {
                 "WHERE"
             } else {
                 "JOIN passage_fts ON passage_fts.rowid = passage.rowid WHERE passage_fts MATCH ? AND"
             }
+            if (within != null) matching += " passage.spineIndex = ? AND passage.ordinal >= ? AND passage.ordinal <= ? AND"
             val sql = """
                 SELECT passage.spineIndex AS spineIndex, passage.ordinal AS ordinal,
                        passage.start AS start, passage."end" AS "end",
@@ -807,6 +1167,7 @@ class AskIndexStore(
             """.trimIndent()
             val arguments = ArrayList<Any>()
             if (pattern != null) arguments.add(pattern.rawPattern)
+            if (within != null) arguments.addAll(listOf(within.spineIndex, within.startOrdinal, within.endOrdinal))
             arguments.addAll(readArguments(before))
             arguments.add(limit)
             return db.query(sql, *arguments.toTypedArray()) { row ->
@@ -817,6 +1178,9 @@ class AskIndexStore(
                 )
             }.mapNotNull { truncated(it, before) }
         }
+
+        /** Consecutive passages of one chapter, by their ordinals, both ends included. */
+        internal data class PassageRun(val spineIndex: Int, val startOrdinal: Int, val endOrdinal: Int)
 
         /** A passage row as SQLite returned it. */
         internal data class Row(
@@ -945,6 +1309,328 @@ class AskIndexStore(
                 }
             }
             return NameFinder.merge(rows).take(limit).map { it.name }
+        }
+
+        // Semantic spans
+
+        /** How many books' decoded vectors are kept in memory at once. */
+        internal const val MAX_CACHED_SPAN_BOOKS = 2
+
+        private fun hasEmbedSpans(db: SqliteDatabase.Access): Boolean =
+            db.queryOne("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'embed_span'") { 1 } != null
+
+        /**
+         * Creates the `embed_span` table when it is first wanted, rather than
+         * in [migrator].
+         *
+         * A migration would mean a new `IndexKey.currentSchemaVersion`, and
+         * with it every reader's every index parsed again from its EPUB on the
+         * next launch — to add a table most of them will never fill, because
+         * they have not downloaded an embedding model.
+         *
+         * `vec` is NULL while a span is pending, the vector once it is
+         * embedded, and zero bytes long with `dim = 0` for a span set aside as
+         * one the model cannot embed.
+         */
+        internal fun ensureEmbedSpanTable(db: SqliteDatabase.Access) {
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS embed_span (" +
+                    "id INTEGER PRIMARY KEY AUTOINCREMENT, " +
+                    "spineIndex INTEGER NOT NULL, " +
+                    "spanOrdinal INTEGER NOT NULL, " +
+                    "startOrdinal INTEGER NOT NULL, " +
+                    "endOrdinal INTEGER NOT NULL, " +
+                    "startOffset INTEGER NOT NULL, " +
+                    "endOffset INTEGER NOT NULL, " +
+                    "words INTEGER NOT NULL, " +
+                    "model TEXT NOT NULL, " +
+                    "dim INTEGER NOT NULL DEFAULT 0, " +
+                    "vec BLOB, " +
+                    "UNIQUE(spineIndex, spanOrdinal, model))",
+            )
+            db.execute("CREATE INDEX IF NOT EXISTS embed_span_pos ON embed_span(model, spineIndex, startOffset)")
+            db.execute(
+                "CREATE INDEX IF NOT EXISTS embed_span_pending ON embed_span(model, spineIndex, spanOrdinal) " +
+                    "WHERE vec IS NULL",
+            )
+        }
+
+        /** Where one passage lies, and how long it is: what grouping reads of it. */
+        internal data class PassagePosition(
+            val spineIndex: Int,
+            val ordinal: Int,
+            val start: Int,
+            val end: Int,
+            val words: Int,
+        )
+
+        /** A run of passages that will be embedded as one span. */
+        internal data class SpanGroup(
+            val spineIndex: Int,
+            val spanOrdinal: Int,
+            val startOrdinal: Int,
+            val endOrdinal: Int,
+            val startOffset: Int,
+            val endOffset: Int,
+            val words: Int,
+        )
+
+        /**
+         * Groups a book's passages, in book order, into spans of 175 to 250
+         * words that do not overlap and never cross a chapter.
+         *
+         * A passage joins the span being built while the two together stay
+         * within the maximum, or while the span is still short of the minimum
+         * — so one long passage after a short run makes a span over the
+         * maximum rather than leave a fragment behind. The last span of a
+         * chapter is whatever is left.
+         */
+        internal fun spanGroups(passages: List<PassagePosition>): List<SpanGroup> {
+            fun starting(passage: PassagePosition, spanOrdinal: Int) = SpanGroup(
+                spineIndex = passage.spineIndex, spanOrdinal = spanOrdinal,
+                startOrdinal = passage.ordinal, endOrdinal = passage.ordinal,
+                startOffset = passage.start, endOffset = passage.end, words = passage.words,
+            )
+            val groups = ArrayList<SpanGroup>()
+            var group: SpanGroup? = null
+            for (passage in passages) {
+                val current = group
+                group = when {
+                    current == null -> starting(passage, spanOrdinal = 0)
+                    passage.spineIndex != current.spineIndex -> {
+                        groups.add(current)
+                        starting(passage, spanOrdinal = 0)
+                    }
+                    current.words + passage.words <= SemanticRetriever.Limits.spanMaxWords ||
+                        current.words < SemanticRetriever.Limits.spanMinWords ->
+                        current.copy(endOrdinal = passage.ordinal, endOffset = passage.end, words = current.words + passage.words)
+                    else -> {
+                        groups.add(current)
+                        starting(passage, spanOrdinal = current.spanOrdinal + 1)
+                    }
+                }
+            }
+            group?.let(groups::add)
+            return groups
+        }
+
+        /**
+         * Writes this model's span rows for a book that has none: pointers
+         * into the passages, with no vector yet. Asking again changes nothing.
+         *
+         * Looked for with a read first, so a book whose spans are there — the
+         * case on every batch but the first — never opens a write transaction.
+         */
+        internal fun populateEmbedSpans(modelId: String, database: SqliteDatabase) {
+            val alreadyReady = database.read { db ->
+                hasEmbedSpans(db) &&
+                    db.queryOne("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'embed_span_pending'") { 1 } != null &&
+                    db.queryOne("SELECT 1 FROM embed_span WHERE model = ? LIMIT 1", modelId) { 1 } != null
+            }
+            if (alreadyReady) return
+
+            database.write { db ->
+                ensureEmbedSpanTable(db)
+                val existing = db.queryOne("SELECT COUNT(*) FROM embed_span WHERE model = ?", modelId) { it.long(0) } ?: 0
+                if (existing > 0) return@write
+                val passages = db.query(
+                    "SELECT spineIndex, ordinal, start, \"end\", words FROM passage ORDER BY spineIndex, ordinal",
+                ) { row ->
+                    PassagePosition(
+                        spineIndex = row.int("spineIndex"), ordinal = row.int("ordinal"),
+                        start = row.int("start"), end = row.int("end"), words = row.int("words"),
+                    )
+                }
+                for (group in spanGroups(passages)) {
+                    db.execute(
+                        "INSERT OR IGNORE INTO embed_span(spineIndex, spanOrdinal, startOrdinal, endOrdinal, " +
+                            "startOffset, endOffset, words, model, dim, vec) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NULL)",
+                        group.spineIndex, group.spanOrdinal, group.startOrdinal, group.endOrdinal,
+                        group.startOffset, group.endOffset, group.words, modelId,
+                    )
+                }
+            }
+        }
+
+        /** A span waiting for its vector: its row, and the text the model is to embed. */
+        internal class PendingSpan(val id: Long, val text: String)
+
+        /**
+         * The next spans without a vector, in book order, with their text.
+         *
+         * **Not bounded by the reader's position**, and on purpose: looking
+         * ahead is what lets a reader ask the moment they reach a chapter.
+         * This text goes to the embedder on the device and nowhere else. What
+         * the answering model or the reader is shown of a span is read again,
+         * bounded, by [reconstructed].
+         */
+        internal fun nextPendingSpans(
+            modelId: String,
+            scope: EmbeddingScope,
+            limit: Int,
+            database: SqliteDatabase,
+        ): List<PendingSpan> = database.read { db ->
+            if (!hasEmbedSpans(db)) return@read emptyList()
+            val (inScope, spine) = when (scope) {
+                is EmbeddingScope.UpToSpine -> " AND spineIndex <= ?" to scope.spineIndex
+                is EmbeddingScope.AfterSpine -> " AND spineIndex > ?" to scope.spineIndex
+                EmbeddingScope.All -> "" to null
+            }
+            val arguments = listOfNotNull<Any>(modelId, spine, limit)
+            val pending = db.query(
+                "SELECT id, spineIndex, startOrdinal, endOrdinal FROM embed_span " +
+                    "WHERE model = ? AND vec IS NULL$inScope ORDER BY spineIndex, spanOrdinal LIMIT ?",
+                *arguments.toTypedArray(),
+            ) { row -> row.long("id") to PassageRun(row.int("spineIndex"), row.int("startOrdinal"), row.int("endOrdinal")) }
+            pending.map { (id, run) ->
+                val texts = db.query(
+                    "SELECT text FROM passage WHERE spineIndex = ? AND ordinal >= ? AND ordinal <= ? ORDER BY ordinal",
+                    run.spineIndex, run.startOrdinal, run.endOrdinal,
+                ) { it.string(0) }
+                PendingSpan(id, joined(texts))
+            }
+        }
+
+        /** A span's passages as one text: each trimmed, the empty ones dropped, a blank line between. */
+        internal fun joined(texts: List<String>): String =
+            texts.map { it.trimmingWhitespaceAndNewlines() }.filter { it.isNotEmpty() }.joinToString("\n\n")
+
+        /**
+         * The dimension a set of vectors agrees on: the commonest length among
+         * those that are vectors at all ([EmbeddingMath.isValidVector]), the earliest of
+         * them winning a tie. Null when none is.
+         */
+        internal fun expectedDimension(vectors: List<FloatArray?>): Int? {
+            val counts = LinkedHashMap<Int, Int>()
+            for (vector in vectors) {
+                if (vector != null && EmbeddingMath.isValidVector(vector)) counts.merge(vector.size, 1, Int::plus)
+            }
+            return counts.entries.maxByOrNull { it.value }?.key
+        }
+
+        /**
+         * Which of one batch's replies can be stored: a vector at all, and of
+         * the dimension the batch agrees on. A model that answers one span in
+         * 768 numbers and the next in 256 has not embedded them into one
+         * space, and a cosine between the two means nothing.
+         */
+        internal fun usable(replies: List<FloatArray?>): List<Boolean> {
+            val dimension = expectedDimension(replies)
+            return replies.map { it != null && EmbeddingMath.isValidVector(it) && it.size == dimension }
+        }
+
+        /**
+         * One pass's replies, sorted: the usable vectors against their rows,
+         * and the spans that have none. [replies] may be shorter than [batch],
+         * for a pass that was stopped part-way.
+         */
+        internal fun judged(
+            batch: List<PendingSpan>,
+            replies: List<FloatArray?>,
+        ): Pair<List<Pair<Long, FloatArray>>, List<PendingSpan>> {
+            val usable = usable(replies)
+            val vectors = ArrayList<Pair<Long, FloatArray>>()
+            val failed = ArrayList<PendingSpan>()
+            for ((index, reply) in replies.withIndex()) {
+                if (reply != null && usable[index]) vectors.add(batch[index].id to reply) else failed.add(batch[index])
+            }
+            return vectors to failed
+        }
+
+        /**
+         * Stores one batch's vectors, and marks the spans set aside, in one
+         * transaction.
+         *
+         * A span set aside is written as `zeroblob(0)` rather than bound as an
+         * empty array: it has to be a BLOB of no bytes and not NULL, because
+         * NULL is what pending means. And only over a pending row, so a mark
+         * can never replace a vector.
+         */
+        internal fun saveSpanVectors(vectors: List<Pair<Long, FloatArray>>, setAside: List<Long>, database: SqliteDatabase) {
+            database.write { db ->
+                for ((id, vector) in vectors) {
+                    db.execute(
+                        "UPDATE embed_span SET dim = ?, vec = ? WHERE id = ?",
+                        vector.size, EmbeddingMath.encodeFloat32(vector), id,
+                    )
+                }
+                for (id in setAside) {
+                    db.execute("UPDATE embed_span SET dim = 0, vec = zeroblob(0) WHERE id = ? AND vec IS NULL", id)
+                }
+            }
+        }
+
+        internal fun embeddingProgress(modelId: String, upToSpine: Int?, database: SqliteDatabase): EmbeddingProgress =
+            database.read { db ->
+                if (!hasEmbedSpans(db)) return@read EmbeddingProgress(0, 0)
+                val (inScope, arguments) = if (upToSpine != null) {
+                    " AND spineIndex <= ?" to arrayOf<Any?>(modelId, upToSpine)
+                } else {
+                    "" to arrayOf<Any?>(modelId)
+                }
+                val total = db.queryOne("SELECT COUNT(*) FROM embed_span WHERE model = ?$inScope", *arguments) { it.long(0) } ?: 0
+                // A span set aside has a `vec` too, of no bytes: it is finished,
+                // and counting it pending would leave the book for ever short.
+                val done = db.queryOne(
+                    "SELECT COUNT(*) FROM embed_span WHERE model = ?$inScope AND vec IS NOT NULL", *arguments,
+                ) { it.long(0) } ?: 0
+                EmbeddingProgress(embedded = done.toInt(), total = total.toInt())
+            }
+
+        /**
+         * Every embedded span of a book, in book order — the whole book's, for
+         * the cache; the boundary is applied by the caller on every read.
+         * `dim > 0` leaves out the spans set aside, which have no vector.
+         */
+        internal fun embeddedSpans(modelId: String, database: SqliteDatabase): List<EmbeddedSpan> = database.read { db ->
+            if (!hasEmbedSpans(db)) return@read emptyList()
+            db.query(
+                "SELECT spineIndex, spanOrdinal, startOrdinal, endOrdinal, startOffset, endOffset, vec FROM embed_span " +
+                    "WHERE model = ? AND vec IS NOT NULL AND dim > 0 ORDER BY spineIndex, spanOrdinal",
+                modelId,
+            ) { row ->
+                val vector = EmbeddingMath.decodeFloat32(row.blob("vec"))
+                if (vector.isEmpty()) {
+                    null
+                } else {
+                    EmbeddedSpan(
+                        spineIndex = row.int("spineIndex"), spanOrdinal = row.int("spanOrdinal"),
+                        startOrdinal = row.int("startOrdinal"), endOrdinal = row.int("endOrdinal"),
+                        startOffset = row.int("startOffset"), endOffset = row.int("endOffset"),
+                        vector = vector,
+                    )
+                }
+            }.filterNotNull()
+        }
+
+        /**
+         * One chosen span as an excerpt: its passages before the boundary as
+         * one text, placed where the first of them starts and the last ends.
+         */
+        internal fun reconstructed(
+            item: SemanticRetriever.Selected,
+            boundary: ReadingBoundary,
+            db: SqliteDatabase.Access,
+        ): PassageRanker.Ranked? {
+            val span = item.span
+            val run = PassageRun(span.spineIndex, span.startOrdinal, span.endOrdinal)
+            val parts = bounded(
+                pattern = null, before = boundary, order = Scan.BOOK_ORDER,
+                limit = span.endOrdinal - span.startOrdinal + 1, db = db, within = run,
+            )
+            if (parts.isEmpty()) return null
+            val text = joined(parts.map { it.passage.text })
+            if (text.isEmpty()) return null
+            val passage = Passage(
+                spineIndex = span.spineIndex,
+                ordinal = parts.first().passage.ordinal,
+                start = parts.first().passage.start,
+                end = parts.last().passage.end,
+                words = PassageChunker.wordCount(text),
+                text = text,
+            )
+            val retrieved = RetrievedPassage(passage, bm25 = 0.0, isTruncated = parts.any { it.isTruncated })
+            return PassageRanker.Ranked(retrieved, item.priority)
         }
 
         // Schema

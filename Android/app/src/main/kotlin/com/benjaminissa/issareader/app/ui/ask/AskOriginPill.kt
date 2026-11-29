@@ -43,8 +43,8 @@ import com.benjaminissa.issareader.ui.Typography
  * never compete with the answer it sits beneath.
  */
 @Composable
-fun AskOriginPill(state: AskOriginState, modifier: Modifier = Modifier, providerModel: String? = null) {
-    val label = AskOriginLabel.forState(state, providerModel) ?: return
+fun AskOriginPill(state: AskOriginState, modifier: Modifier = Modifier, providerModel: String? = null, chatGptPlan: Boolean = false) {
+    val label = AskOriginLabel.forState(state, providerModel, chatGptPlan) ?: return
     Row(
         modifier
             .askPill(Palette.surface)
@@ -125,19 +125,24 @@ data class AskOriginLabel(
         private const val KEY = "key"
         private const val ASSISTANT = AskFailure.ASSISTANT
 
+        /** Whose account the provider answers on. */
+        private fun account(chatGptPlan: Boolean): String = if (chatGptPlan) "with your ChatGPT plan" else "with your key"
+
         /**
          * Null where nothing should be said at all.
          *
          * @param providerModel the model a reader's own key answers with —
          *   named after the company, because the company is who receives the
          *   text.
+         * @param chatGptPlan whether that provider is asked through the
+         *   reader's ChatGPT sign-in, which is not a key.
          */
-        fun forState(state: AskOriginState, providerModel: String? = null): AskOriginLabel? = when (state) {
+        fun forState(state: AskOriginState, providerModel: String? = null, chatGptPlan: Boolean = false): AskOriginLabel? = when (state) {
             is AskOriginState.Unanswered -> state.answerer.provider?.let { provider ->
                 AskOriginLabel(
                     glyph = KEY,
                     phrase = providerModel?.let { "${provider.displayName} · $it" } ?: provider.displayName,
-                    spoken = "Answers are worked out by ${provider.displayName}, with your key",
+                    spoken = "Answers are worked out by ${provider.displayName}, ${account(chatGptPlan)}",
                 )
             } ?: AskOriginLabel(
                 // No verb in the past tense anywhere in it: before there are any
@@ -152,7 +157,7 @@ data class AskOriginLabel(
                     AskOriginLabel(
                         glyph = KEY,
                         phrase = "Answered by $name",
-                        spoken = "Answered by ${provider.displayName}, with your key",
+                        spoken = "Answered by ${provider.displayName}, ${account(chatGptPlan)}",
                     )
                 } ?: AskOriginLabel(
                     glyph = SPARKLES,

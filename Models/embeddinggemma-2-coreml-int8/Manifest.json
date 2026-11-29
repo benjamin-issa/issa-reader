@@ -1,0 +1,49 @@
+{
+	"assetPackID": "embeddinggemma-2-coreml-int8-v2",
+	"downloadPolicy": {
+		"onDemand": {}
+	},
+	"fileSelectors": [
+		{
+			"fileSource": "config.json",
+			"fileDestination": "embeddinggemma-2-coreml-int8/config.json"
+		},
+		{
+			"fileSource": "analytics-coremldata.bin",
+			"fileDestination": "embeddinggemma-2-coreml-int8/text/EmbeddingGemma2Text.mlmodelc/analytics/coremldata.bin"
+		},
+		{
+			"fileSource": "coremldata.bin",
+			"fileDestination": "embeddinggemma-2-coreml-int8/text/EmbeddingGemma2Text.mlmodelc/coremldata.bin"
+		},
+		{
+			"fileSource": "metadata.json",
+			"fileDestination": "embeddinggemma-2-coreml-int8/text/EmbeddingGemma2Text.mlmodelc/metadata.json"
+		},
+		{
+			"fileSource": "model.mil",
+			"fileDestination": "embeddinggemma-2-coreml-int8/text/EmbeddingGemma2Text.mlmodelc/model.mil"
+		},
+		{
+			"fileSource": "weight.bin",
+			"fileDestination": "embeddinggemma-2-coreml-int8/text/EmbeddingGemma2Text.mlmodelc/weights/weight.bin"
+		},
+		{
+			"fileSource": "embeddings.int8",
+			"fileDestination": "embeddinggemma-2-coreml-int8/text/embeddings.int8"
+		},
+		{
+			"fileSource": "embeddings.int8.scale.f16",
+			"fileDestination": "embeddinggemma-2-coreml-int8/text/embeddings.int8.scale.f16"
+		},
+		{
+			"fileSource": "tokenizer.json",
+			"fileDestination": "embeddinggemma-2-coreml-int8/text/tokenizer.json"
+		}
+	],
+	"platforms": [
+		"iOS",
+		"macOS"
+	],
+	"sourceRoot": "../../.build/search-model/embeddinggemma-2-coreml-int8-v2"
+}

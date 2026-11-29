@@ -47,13 +47,64 @@ BUNDLE_ID=$(signing_value ISSA_BUNDLE_ID)
 [ -n "$TEAM_ID" ] || { echo "ISSA_TEAM_ID is not set in Signing.xcconfig" >&2; exit 1; }
 [ -n "$BUNDLE_ID" ] || { echo "ISSA_BUNDLE_ID is not set in Signing.xcconfig" >&2; exit 1; }
 
-# The App Store profile each manually-signed platform pins to, by name.
+# The App Store profile each platform's app pins to, by name.
 profile_for() {
     case "$1" in
+        ios)   signing_value ISSA_IOS_PROFILE ;;
         macos) signing_value ISSA_MACOS_PROFILE ;;
         tvos)  signing_value ISSA_TVOS_PROFILE ;;
         *)     printf '' ;;
     esac
+}
+
+# The App Store profiles of the extensions a platform's app embeds, one per
+# line as "<bundle identifier suffix> <profile name>". A manual export has to
+# be told the profile of everything it signs.
+extension_profiles_for() {
+    case "$1" in
+        ios)
+            printf 'widgets %s\n' "$(signing_value ISSA_IOS_WIDGETS_PROFILE)"
+            printf 'assetdownloader %s\n' "$(signing_value ISSA_IOS_ASSETS_PROFILE)"
+            ;;
+        macos)
+            printf 'assetdownloader %s\n' "$(signing_value ISSA_MACOS_ASSETS_PROFILE)"
+            ;;
+    esac
+}
+
+# The platforms whose app uses Apple-hosted asset packs. tvOS has no Ask.
+needs_asset_downloader() {
+    case "$1" in ios|macos) return 0 ;; *) return 1 ;; esac
+}
+
+# Prints what is wrong with an archive's asset-pack plumbing and fails, or
+# prints nothing and succeeds. See the call for why each thing is checked.
+asset_downloader_problem() {
+    local archive="$1" app="" candidate plist ext extplist key value count=0 point minimum
+    for candidate in "$archive"/Products/Applications/*.app; do
+        [ -d "$candidate" ] && { app="$candidate"; break; }
+    done
+    [ -n "$app" ] || { echo "no application in the archive"; return 1; }
+    if [ -f "$app/Contents/Info.plist" ]; then plist="$app/Contents/Info.plist"; else plist="$app/Info.plist"; fi
+    for key in BAAppGroupID BAHasManagedAssetPacks BAUsesAppleHosting; do
+        value=$(/usr/libexec/PlistBuddy -c "Print :$key" "$plist" 2>/dev/null) || value=""
+        [ -n "$value" ] && [ "$value" != false ] || { echo "the app's Info.plist lacks $key"; return 1; }
+    done
+    for ext in "$app"/Extensions/*.appex "$app"/Contents/Extensions/*.appex; do
+        [ -d "$ext" ] || continue
+        if [ -f "$ext/Contents/Info.plist" ]; then extplist="$ext/Contents/Info.plist"; else extplist="$ext/Info.plist"; fi
+        point=$(/usr/libexec/PlistBuddy -c 'Print :EXAppExtensionAttributes:EXExtensionPointIdentifier' "$extplist" 2>/dev/null) || point=""
+        [ "$point" = com.apple.background-asset-downloader-extension ] || continue
+        count=$((count + 1))
+        minimum=$(/usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$extplist" 2>/dev/null \
+            || /usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$extplist" 2>/dev/null) || minimum=""
+        case "$minimum" in
+            26.0|26.0.0) ;;
+            *) echo "the asset downloader extension's minimum system is '${minimum:-unset}', not 26.0"; return 1 ;;
+        esac
+    done
+    [ "$count" -eq 1 ] || { echo "found $count asset downloader extensions in the app, expected 1"; return 1; }
+    return 0
 }
 
 # The string that must never reach a shipping binary. It is the launch
@@ -282,9 +333,14 @@ for platform in "${REQUESTED[@]}"; do
         # bundle that cannot be read.
         shopt -s nullglob
         scanned=0
+        # `Extensions/` as well as `PlugIns/`: an ExtensionKit extension, which
+        # the asset downloader is, is embedded there, and a scan that only knew
+        # the older folder would pass it by unread.
         for bundle in "$archive"/Products/Applications/*.app \
                       "$archive"/Products/Applications/*.app/PlugIns/*.appex \
-                      "$archive"/Products/Applications/*.app/Contents/PlugIns/*.appex; do
+                      "$archive"/Products/Applications/*.app/Contents/PlugIns/*.appex \
+                      "$archive"/Products/Applications/*.app/Extensions/*.appex \
+                      "$archive"/Products/Applications/*.app/Contents/Extensions/*.appex; do
             # A bundle that will not say what its binary is, or that names one
             # that is not there, fails the release. Skipping it is what the old
             # glob did, and doing nothing quietly is the failure being fixed.
@@ -322,6 +378,24 @@ for platform in "${REQUESTED[@]}"; do
             continue
         fi
         echo "  fixture guard: $scanned binar$([ "$scanned" = 1 ] && echo y || echo ies) clean"
+
+        # Apple-hosted asset packs deliver Ask's search model on iPhone, iPad
+        # and Mac, and they need three things in the archive that nothing else
+        # would notice missing: the downloader extension, the app's three
+        # Background Assets keys, and an extension that loads on the oldest
+        # system the app supports. Without any one of them the store route
+        # fails on the device and the app quietly falls back to its own
+        # download, so a release that lost one would look healthy.
+        if needs_asset_downloader "$platform"; then
+            if problem=$(asset_downloader_problem "$archive"); then
+                echo "  asset pack guard: extension and keys present"
+            else
+                echo "  ERROR: $problem"
+                RESULTS+=("$platform: asset pack guard: $problem")
+                FAILED=1
+                continue
+            fi
+        fi
     else
         echo "  ARCHIVE FAILED — $log"
         grep -m 5 "error:" "$log" | sed 's/^/    /' || true
@@ -349,6 +423,16 @@ for platform in "${REQUESTED[@]}"; do
     if [ -n "$profile" ]; then
         /usr/libexec/PlistBuddy -c "Add :provisioningProfiles dict" "$plist" >/dev/null
         /usr/libexec/PlistBuddy -c "Add :provisioningProfiles:$BUNDLE_ID string $profile" "$plist" >/dev/null
+        while read -r suffix extension_profile; do
+            [ -n "$suffix" ] || continue
+            if [ -z "$extension_profile" ]; then
+                echo "  ERROR: no profile is named in Signing.xcconfig for $BUNDLE_ID.$suffix"
+                RESULTS+=("$platform: no profile named for $BUNDLE_ID.$suffix")
+                FAILED=1
+                continue 2
+            fi
+            /usr/libexec/PlistBuddy -c "Add :provisioningProfiles:$BUNDLE_ID.$suffix string $extension_profile" "$plist" >/dev/null
+        done < <(extension_profiles_for "$platform")
     fi
 
     export_log="$WORK/$platform-export.log"

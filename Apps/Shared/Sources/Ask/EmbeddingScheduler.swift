@@ -198,6 +198,9 @@ final class EmbeddingScheduler {
     private let coreMLEmbedder: CoreMLEmbeddingModel?
     private let activeEmbedderProvider: @MainActor () -> (any EmbeddingModel)?
     private let onIndexingBooksChanged: @MainActor (Set<String>) -> Void
+    /// Loads the model ahead of a question, and says whether it is loaded.
+    /// The model's own `prewarm`, unless a test says how long one takes.
+    private let prewarm: @Sendable (CoreMLEmbeddingModel) async -> Bool
 
     private var activeBook: ActiveBook?
     private var openAskSheets: Set<String> = []
@@ -208,6 +211,9 @@ final class EmbeddingScheduler {
     private var driverID: UUID?
     private var sleepTask: Task<Void, Never>?
     private var prewarmTask: Task<Void, Never>?
+    /// Which prewarm `prewarmTask` is, for one that finishes late to know it
+    /// has been replaced.
+    private var prewarmID: UUID?
     private var idleUnloadTask: Task<Void, Never>?
     private var spinnerDebounceTask: Task<Void, Never>?
     #if os(iOS)
@@ -250,6 +256,7 @@ final class EmbeddingScheduler {
         activeEmbedder: @escaping @MainActor () -> (any EmbeddingModel)?,
         onIndexingBooksChanged: @escaping @MainActor (Set<String>) -> Void,
         centre: NotificationCenter = .default,
+        prewarm: (@Sendable (CoreMLEmbeddingModel) async -> Bool)? = nil,
     ) {
         self.store = store
         self.preparer = preparer
@@ -257,6 +264,7 @@ final class EmbeddingScheduler {
         self.coreMLEmbedder = coreMLEmbedder
         self.activeEmbedderProvider = activeEmbedder
         self.onIndexingBooksChanged = onIndexingBooksChanged
+        self.prewarm = prewarm ?? { await $0.prewarm() }
 
         #if os(iOS)
         batteryStateObserver.centre = centre
@@ -409,6 +417,10 @@ final class EmbeddingScheduler {
     /// stop-then-restart race tests).
     var isDriverRunning: Bool { driverTask != nil }
 
+    /// True while a prewarm is counted as running (exposed for the same
+    /// tests: an earlier prewarm finishing late must not end this early).
+    var isPrewarming: Bool { prewarmTask != nil }
+
     private func ensureDriverRunningOrWake() {
         guard isAppActive, activeBook != nil, activeEmbedderProvider() != nil else { return }
         #if os(iOS)
@@ -505,6 +517,10 @@ final class EmbeddingScheduler {
             } catch {
                 break
             }
+            // Stopped while the counts were read: nothing below is this
+            // driver's to do. It would write the spinner, the compile marker
+            // and the sleep handle, which by now may be the next driver's.
+            guard !Task.isCancelled else { break }
 
             let readMissing = max(0, readProgress.total - readProgress.embedded)
             let bookMissing = max(0, bookProgress.total - bookProgress.embedded)
@@ -565,15 +581,25 @@ final class EmbeddingScheduler {
                 // Execute each burst in a bounded child task at the tier's exact
                 // QoS so look-ahead runs on Efficiency cores without inheriting
                 // any earlier `.userInitiated` elevation.
+                //
+                // It is a task of its own, so stopping the driver does not
+                // reach it unless it is told: a driver that is stopped takes
+                // its batch with it, and a batch that was cancelled embeds
+                // nothing more.
                 let store = self.store
-                written = try await Task(priority: pace.priority) {
+                let burst = Task(priority: pace.priority) {
                     try await store.embedNextBatch(
                         in: uuid,
                         embedder: embedder,
                         scope: scope,
                         maxSpans: pace.batchSize,
                     )
-                }.value
+                }
+                written = try await withTaskCancellationHandler {
+                    try await burst.value
+                } onCancel: {
+                    burst.cancel()
+                }
             } catch is CancellationError {
                 break
             } catch {
@@ -582,6 +608,11 @@ final class EmbeddingScheduler {
                 ])
                 break
             }
+            // Stopped while the batch ran, which a batch that cannot be
+            // interrupted outlasts. What it wrote is in the store; the rest
+            // of this pass is the scheduler's own state, and not this
+            // driver's any more.
+            guard !Task.isCancelled else { break }
 
             if written > 0 {
                 if sessionStart == nil { sessionStart = burstStart }
@@ -723,7 +754,11 @@ final class EmbeddingScheduler {
     // MARK: - Prewarm, One-Time Compile Marker & Idle Unload
 
     private func compileMarkerKey(for modelID: String) -> String {
-        "ask.embeddingCompiled.\(modelID).\(ProcessInfo.processInfo.operatingSystemVersionString)"
+        // The installed files' own marker is part of the key: a model replaced
+        // by one with other digests keeps its ID but is compiled afresh, so it
+        // is owed the warm-up again.
+        let files = coreMLEmbedder?.installMarkerName ?? ""
+        return "ask.embeddingCompiled.\(modelID)\(files).\(ProcessInfo.processInfo.operatingSystemVersionString)"
     }
 
     private func hasCompileMarker(for modelID: String) -> Bool {
@@ -749,11 +784,17 @@ final class EmbeddingScheduler {
         guard prewarmTask == nil else { return }
         cancelIdleUnload()
         let modelID = client.modelID
-        prewarmTask = Task(priority: priority) { [weak self] in
-            let ok = await client.prewarm()
+        let id = UUID()
+        prewarmID = id
+        prewarmTask = Task(priority: priority) { [weak self, prewarm] in
+            let ok = await prewarm(client)
             await MainActor.run {
-                guard let self else { return }
+                // A prewarm that was cancelled finishes late, and must not
+                // clear the handle of the one started after it: the idle
+                // unload would then be armed under a model still loading.
+                guard let self, self.prewarmID == id else { return }
                 self.prewarmTask = nil
+                self.prewarmID = nil
                 if ok {
                     self.recordCompileMarker(for: modelID)
                 }
@@ -769,6 +810,7 @@ final class EmbeddingScheduler {
     private func cancelPrewarm() {
         prewarmTask?.cancel()
         prewarmTask = nil
+        prewarmID = nil
     }
 
     private func scheduleIdleUnloadIfIdle() {
