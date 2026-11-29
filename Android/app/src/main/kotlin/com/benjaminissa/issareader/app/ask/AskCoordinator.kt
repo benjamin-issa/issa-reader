@@ -133,7 +133,7 @@ class AskCoordinator(
      */
     private val isInPlaceUpgrade: () -> Boolean = { false },
     /**
-     * The reader's own AI keys, from Settings › Advanced. A coordinator built
+     * The reader's own AI keys, from Settings › Ask AI. A coordinator built
      * without any — every test that is not about them — has a store with
      * nothing in it, which reads nothing.
      */
@@ -454,7 +454,7 @@ class AskCoordinator(
             if (!supportedState && !keys.hasAny) return AskSettingsState.Unsupported
             if (!settings.askEnabled) return turnedOff ?: AskSettingsState.Off
             // A key answers whatever Gemini Nano is doing: the switch stays on,
-            // and the footer ([settingsFooter]) says why the phone cannot.
+            // and the phone's card on Ask AI's page says why it cannot.
             if (keys.hasAny && (!deviceSupported || deviceProblem != null)) return AskSettingsState.On
             download?.let { return AskSettingsState.Downloading(it.fraction) }
             return when (availability) {
@@ -508,25 +508,22 @@ class AskCoordinator(
         }
 
     /**
-     * The sentence under the Settings section: [settingsState]'s, and — with a
-     * key — where its questions go. On a phone that cannot run Gemini Nano
-     * the key is the only thing that answers, so it says that instead of
-     * "isn't available here".
+     * The line under the phone's band on the Ask AI page while Gemini Nano is
+     * on its way or needs the reader — downloading, needing a system update,
+     * a download that failed — or null when it can answer, has not been asked
+     * yet, or will never answer here (the card says that in its band).
      */
-    val settingsFooter: String
+    val deviceNote: String?
         get() {
-            val size = searchModelSize
-            // Wherever the search model's row is offered, where its download comes from.
-            return if (size != null && offersSearchModel) askFooter + SearchModelCopy.footer(size) else askFooter
-        }
-
-    private val askFooter: String
-        get() {
-            val providers = keys.registered
-            if (providers.isEmpty()) return settingsState.footer()
-            val plans = keys.registrations.filter { it.isChatGptSignIn }.mapTo(HashSet()) { it.kind }
-            if (!deviceSupported) return AskCopy.keysOnly(providers, chatGptPlans = plans)
-            return (deviceProblem?.footer() ?: settingsState.footer()) + AskCopy.providerSentence(providers, plans)
+            if (!settings.askEnabled || !deviceSupported) return null
+            deviceProblem?.let { return it.footer() }
+            download?.let { return AskCopy.downloading(it.fraction) }
+            return when (availability) {
+                AskAvailability.MODEL_DOWNLOADING -> AskCopy.stillDownloading()
+                AskAvailability.MODEL_DOWNLOADABLE -> AskCopy.downloading(null)
+                AskAvailability.NEEDS_SYSTEM_UPDATE -> AskCopy.needsSystemUpdate()
+                else -> null
+            }
         }
 
     /**
@@ -1086,6 +1083,9 @@ class AskCoordinator(
      */
     fun isIndexing(bookUuid: String): Boolean = bookUuid in indexingBooks
 
+    /** Whether any book is being caught up just now: the search model's card says it is preparing one. */
+    val isIndexingAnyBook: Boolean get() = indexingBooks.isNotEmpty()
+
     private val hasWorkingOnDeviceJob: Boolean
         get() = jobsState.values.any { it.state.isWorking && it.answerer == AskAnswerer.DEVICE }
 
@@ -1222,7 +1222,7 @@ class AskCoordinator(
                     if (keys.needsSignInAgain(provider)) {
                         AskFailure.Other(AskCopy.signInGone())
                     } else {
-                        AskFailure.Other("Add your ${provider.displayName} key in Settings › Advanced to ask ${provider.displayName}.")
+                        AskFailure.Other("Add your ${provider.displayName} key in Settings › Ask AI to ask ${provider.displayName}.")
                     },
                 )
                 finished(job)
@@ -1349,6 +1349,17 @@ class AskCoordinator(
     /** The reader's providers that are connected and switched off: the Default picker's "Off". */
     val switchedOffProviders: List<ProviderKind> get() = AskDefaults.switchedOff(keys.registered, settings.askProvidersOff)
 
+    /**
+     * Whether the Ask sheet offers to set up an account of the reader's own:
+     * none is connected, and the reader has not closed the offer before.
+     */
+    val offersSetupNudge: Boolean get() = !settings.askSetupNudgeDismissed && keys.registered.isEmpty() && keys.unreadable.isEmpty()
+
+    /** The reader closed the offer: it is not made again. */
+    fun dismissSetupNudge() {
+        settings.askSetupNudgeDismissed = true
+    }
+
     /** Whether the reader has [kind] switched on in Ask, connected or not. */
     fun isProviderOn(kind: ProviderKind): Boolean = kind.rawValue !in settings.askProvidersOff
 
@@ -1384,6 +1395,12 @@ class AskCoordinator(
         if (keys.registration(kind)?.isChatGptSignIn != true) return null
         return signInTokens[kind]?.currentSession()?.accountEmail?.takeIf { it.isNotEmpty() } ?: keys.accountEmail(kind)
     }
+
+    /**
+     * The registered key as Manage shows it, "sk-ant-…7Qx": read from the
+     * sealed store once as the page opens, and never kept or shown whole.
+     */
+    fun maskedKey(kind: ProviderKind): String? = keys.key(kind)?.let(AskAICopy::maskedKey)
 
     /** The models a key can use, newest first — which also checks the key. */
     suspend fun models(kind: ProviderKind, key: String): List<ProviderModel> = catalog(kind, key)

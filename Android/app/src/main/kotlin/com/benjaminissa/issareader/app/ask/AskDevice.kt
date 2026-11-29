@@ -2,7 +2,6 @@ package com.benjaminissa.issareader.app.ask
 
 import com.benjaminissa.issareader.app.local.LocalDevice
 import com.benjaminissa.issareader.ask.AskFailure
-import com.benjaminissa.issareader.ask.ProviderKind
 
 /**
  * "phone" or "tablet" — the machine the reader is holding.
@@ -27,16 +26,16 @@ object AskCopy {
     const val ASSISTANT = AskFailure.ASSISTANT
 
     /**
-     * The promise under the switch: where the answer is worked out, and how
-     * far it can be trusted. The iPhone's available-state footer, and — on
-     * Android — the footer while the switch is off as well: nothing can be
-     * asked of ML Kit until the reader turns Ask on, so there is nothing yet
-     * to say about this phone in particular.
+     * The promise about this phone: where the answer is worked out, whose
+     * policy governs the model, and how far it can be trusted. The phone's
+     * card says the first two (`AskAISettingsPage`), and the switch the last.
+     *
+     * It once described what Google's diagnostics hold. That is Google's to
+     * say, not this app's: the design's rule is to say what Issa Reader sends
+     * and point at the policy that governs the rest.
      */
     fun promise(noun: String = AskDevice.noun): String =
-        "Questions answered on this $noun are not sent anywhere. While Ask is on, the on-device " +
-            "model sends Google diagnostics about its own use, never your questions, the answers or your books. " +
-            "Answers try to stay within what you've read, but they can contain spoilers and mistakes."
+        "${AskAICopy.bandDevice(noun)} ${AskAICopy.governedGoogle.text} ${AskAICopy.SPOILERS}"
 
     /** The system is downloading the model on its own. The iPhone's `modelDownloading` sentence. */
     fun stillDownloading(noun: String = AskDevice.noun): String =
@@ -58,7 +57,7 @@ object AskCopy {
      * string, so a rename in Settings cannot leave the sheet pointing at a
      * switch that no longer exists.
      */
-    const val SWITCH_TITLE = "Ask about your book"
+    const val SWITCH_TITLE = "Ask AI about your books"
 
     /**
      * How to take the button away again, said wherever the sheet explains why
@@ -84,60 +83,12 @@ object AskCopy {
      * one.
      */
     fun signInGone(noun: String = AskDevice.noun): String =
-        "Your ChatGPT sign-in isn't on this $noun any more. Sign in again in Settings › Advanced."
-
-    /**
-     * The footer on a phone that cannot run Gemini Nano, where a reader's own
-     * key is the only thing that answers. Swift's, about Apple Intelligence.
-     *
-     * @param chatGptPlans the providers among [providers] the reader asks
-     *   through a ChatGPT sign-in, which is not a key and is not billed as one.
-     */
-    fun keysOnly(providers: List<ProviderKind>, noun: String = AskDevice.noun, chatGptPlans: Set<ProviderKind> = emptySet()): String =
-        "This $noun can't run $ASSISTANT, so your questions and the text of the book up to where you've read are " +
-            "sent to ${names(providers)}, using ${means(providers, chatGptPlans)}. ${whereKept(providers, chatGptPlans)} " +
-            "Answers can contain spoilers and mistakes."
-
-    /**
-     * Said after the footer whenever a key is registered, or a ChatGPT
-     * sign-in: where its questions go.
-     */
-    fun providerSentence(providers: List<ProviderKind>, chatGptPlans: Set<ProviderKind> = emptySet()): String {
-        if (providers.isEmpty()) return ""
-        val planned = providers.filter { it in chatGptPlans }
-        // Nothing but a sign-in: no key to speak of.
-        if (planned.size == providers.size) {
-            return " Questions you send to ${names(providers)} go there with the text of the book up to where you've read, " +
-                "using your ChatGPT plan. ${whereKept(providers, chatGptPlans)}"
-        }
-        return " Questions you send with ${means(providers, chatGptPlans)} go to ${names(providers)}, with the text of the book up to " +
-            "where you've read. ${whereKept(providers, chatGptPlans)}"
-    }
-
-    /** What the reader asks with: a key, a ChatGPT plan, or one of each. */
-    private fun means(providers: List<ProviderKind>, chatGptPlans: Set<ProviderKind>): String {
-        val planned = providers.count { it in chatGptPlans }
-        return when (planned) {
-            0 -> "your own key"
-            providers.size -> "your ChatGPT plan"
-            else -> "your own key or ChatGPT plan"
-        }
-    }
-
-    /** Where to change it: "Keys" while there are only keys, as it has always said. */
-    private fun whereKept(providers: List<ProviderKind>, chatGptPlans: Set<ProviderKind>): String =
-        if (providers.none { it in chatGptPlans }) "Keys are in Settings › Advanced." else "Accounts are in Settings › Advanced."
-
-    /** "Anthropic", "Anthropic and OpenAI": `ListFormatter`'s English. */
-    private fun names(providers: List<ProviderKind>): String {
-        val names = providers.map { it.displayName }
-        return if (names.size <= 2) names.joinToString(" and ") else names.dropLast(1).joinToString(", ") + " and " + names.last()
-    }
+        "Your ChatGPT sign-in isn't on this $noun any more. Sign in again in Settings › Ask AI."
 
     /**
      * The sheet, opened with the switch off. The iPhone's "Apple Intelligence
      * is turned off" sentence, about the app's own switch: on Android that is
      * the one thing between the reader and an answer.
      */
-    const val TURNED_OFF = "Ask about your book is turned off. Turn it on in Settings, then come back."
+    const val TURNED_OFF = "$SWITCH_TITLE is turned off. Turn it on in Settings, then come back."
 }

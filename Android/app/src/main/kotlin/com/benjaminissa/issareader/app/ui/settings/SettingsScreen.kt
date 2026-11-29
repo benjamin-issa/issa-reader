@@ -30,7 +30,8 @@ import com.benjaminissa.issareader.app.local.LocalLibrary
 import com.benjaminissa.issareader.app.model.AppModel
 import com.benjaminissa.issareader.app.model.NowPlayingController
 import com.benjaminissa.issareader.app.model.PlaybackSettings
-import com.benjaminissa.issareader.app.ui.ask.askSettingsSection
+import com.benjaminissa.issareader.app.ui.ask.askAIRoutes
+import com.benjaminissa.issareader.app.ui.ask.askAIRow
 import com.benjaminissa.issareader.app.ui.shell.AppEnvironment
 import com.benjaminissa.issareader.app.ui.shell.LocalAppEnvironment
 import com.benjaminissa.issareader.ask.ProviderKind
@@ -70,16 +71,25 @@ internal object SettingsRoutes {
     const val DIAGNOSTICS = "settings/diagnostics"
     const val FONTS = "settings/fonts"
     const val LICENCE = "settings/fonts/{id}"
-    const val AI_KEY = "settings/aikey/{provider}"
-    const val AI_KEY_MODEL = "settings/aikey/{provider}/model"
+
+    /** Ask AI's page, and what it leads to. */
+    const val ASK_AI = "settings/askai"
+    const val ASK_AI_SEARCH = "settings/askai/search"
+    const val ASK_AI_CHATGPT = "settings/askai/chatgpt"
+    const val ASK_AI_KEY = "settings/askai/key/{provider}"
+    const val ASK_AI_MANAGE = "settings/askai/manage/{provider}"
+    const val ASK_AI_MODEL = "settings/askai/manage/{provider}/model"
 
     fun licence(id: String): String = "settings/fonts/$id"
 
-    /** One provider's key, in Advanced. */
-    fun aiKey(kind: ProviderKind): String = "settings/aikey/${kind.rawValue}"
+    /** Adding, or replacing, one provider's key. */
+    fun askAiKey(kind: ProviderKind): String = "settings/askai/key/${kind.rawValue}"
 
-    /** The model list for one provider's key. */
-    fun aiKeyModel(kind: ProviderKind): String = "settings/aikey/${kind.rawValue}/model"
+    /** One connected account. */
+    fun askAiManage(kind: ProviderKind): String = "settings/askai/manage/${kind.rawValue}"
+
+    /** The model list for one connected account. */
+    fun askAiModel(kind: ProviderKind): String = "settings/askai/manage/${kind.rawValue}/model"
 }
 
 /** The Settings tab: the list, and every screen it pushes. */
@@ -113,18 +123,7 @@ fun SettingsScreen(onOpenLocalBooks: () -> Unit) {
         composable(SettingsRoutes.LICENCE) { entry ->
             LicenceTextScreen(entry.arguments?.getString("id").orEmpty(), onBack = back)
         }
-        composable(SettingsRoutes.AI_KEY) { entry ->
-            val kind = ProviderKind.fromRawValue(entry.arguments?.getString("provider"))
-            val ask = environment.ask
-            if (kind != null && ask != null) {
-                ProviderKeyScreen(kind, ask, onBack = back, onChangeModel = { navigation.navigate(SettingsRoutes.aiKeyModel(kind)) })
-            }
-        }
-        composable(SettingsRoutes.AI_KEY_MODEL) { entry ->
-            val kind = ProviderKind.fromRawValue(entry.arguments?.getString("provider"))
-            val ask = environment.ask
-            if (kind != null && ask != null) ChangeProviderModelScreen(kind, ask, onBack = back)
-        }
+        environment.ask?.let { ask -> askAIRoutes(navigation, ask, onExit = back) }
     }
 }
 
@@ -212,15 +211,15 @@ internal fun SettingsRootList(
 
         // Between reading and the machinery, because that is what it is: a
         // reading feature, off by default, that most readers will decide about
-        // once and never revisit.
-        if (ask != null) askSettingsSection(ask)
+        // once and never revisit. One row, to a page of its own.
+        if (ask != null) askAIRow(ask, onNavigate)
 
         // Server internals and log export serve self-hosters and support, not
         // the general reader, so they collapse one tap down rather than
         // competing with Account / Library / Playback for attention.
         paperSection(key = "advanced") {
             row { AdvancedDisclosure(expanded = advanced, onToggle = { advanced = !advanced }) }
-            if (advanced) advancedSettingsRows(account, local, onNavigate, onOpenLocalBooks, ask)
+            if (advanced) advancedSettingsRows(account, local, onNavigate, onOpenLocalBooks)
         }
 
         paperSection(key = "signOut") {
@@ -311,15 +310,14 @@ internal fun AdvancedDisclosure(expanded: Boolean, onToggle: () -> Unit) {
 
 /**
  * What "Advanced" holds: server capabilities, for self-hosters; the books on
- * this phone; the reader's own AI keys, for the few who want Ask answered
- * there; and the log, for support. Swift's `AdvancedSettingsRows`.
+ * this phone; and the log, for support. Swift's `AdvancedSettingsRows`. The
+ * reader's own AI accounts are on Ask AI's page now.
  */
 internal fun PaperSectionScope.advancedSettingsRows(
     account: SettingsAccount?,
     local: LocalLibrary?,
     onNavigate: (String) -> Unit,
     onOpenLocalBooks: () -> Unit,
-    ask: AskCoordinator? = null,
 ) {
     if (account != null) {
         val capabilities = account.capabilities
@@ -347,9 +345,6 @@ internal fun PaperSectionScope.advancedSettingsRows(
         row { FootnoteRow("Features your server does not provide are computed on this device instead.") }
     }
     if (local != null) localBooksRows(local, onOpenLocalBooks)
-    // A reader's own Anthropic or OpenAI key for Ask. Here, and not beside
-    // Ask's own switch, because it is for the few who want it.
-    if (ask != null) providerKeyRows(ask, onNavigate)
     row {
         NavigationRow(
             "Export logs",

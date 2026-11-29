@@ -24,9 +24,8 @@ import java.util.UUID
 /**
  * The reader's own AI keys: which providers they registered, with which model.
  *
- * Advanced and opt-in. Nothing here exists until a reader adds a key in
- * Settings › Advanced and agrees to the screen that says what will be sent,
- * and to whom. Until then the Ask sheet has no picker and nothing changes.
+ * Opt-in. Nothing here exists until a reader adds a key in Settings › Ask AI
+ * and agrees to the screen that says what will be sent, and to whom.
  *
  * - **The key is sealed on this phone only**: a file in `noBackupFilesDir`,
  *   encrypted with an Android Keystore key under its own alias. It is never
@@ -156,7 +155,11 @@ class AIKeys(
 
     fun registration(kind: ProviderKind): Registration? = registrations.firstOrNull { it.kind == kind }
 
-    /** The key, read when a question is sent and at no other time. Null for a provider the reader signed in to. */
+    /**
+     * The key, read when a question is sent, and when Manage shows its first
+     * and last few characters (`AskCoordinator.maskedKey`) — at no other time.
+     * Null for a provider the reader signed in to.
+     */
     fun key(kind: ProviderKind): String? {
         if (registration(kind)?.authMethod != AuthMethod.API_KEY) return null
         return keyStore.read(kind.rawValue)
@@ -564,21 +567,12 @@ object AskDefaults {
         -> false
     }
 
-    /** The picker's label for a place. */
-    fun choiceTitle(answerer: AskAnswerer, model: String? = null, noun: String = AskDevice.noun): String = when (answerer) {
-        AskAnswerer.DEVICE -> "This $noun · ${AskCopy.ASSISTANT}"
-        AskAnswerer.ANTHROPIC, AskAnswerer.OPENAI -> model?.let { "${answerer.placeName} · $it" } ?: answerer.placeName
-    }
-
     /**
-     * The sentence under the picker: what leaves the phone, and to whom.
-     *
-     * @param chatGptPlan whether the reader asks this provider through a
-     *   ChatGPT sign-in, not with a key.
+     * A place as the Default picker and the Ask sheet's menu list it: "This
+     * phone", or a provider with its model, "OpenAI · GPT-6.2 Sol".
      */
-    fun caption(answerer: AskAnswerer, noun: String = AskDevice.noun, chatGptPlan: Boolean = false): String = when (answerer) {
-        AskAnswerer.DEVICE -> "Answered on this $noun. Your question isn't sent anywhere."
-        AskAnswerer.ANTHROPIC, AskAnswerer.OPENAI ->
-            "Sends your question and the book so far to ${answerer.placeName}, using your ${if (chatGptPlan) "ChatGPT plan" else "key"}."
+    fun choiceTitle(answerer: AskAnswerer, model: String? = null, noun: String = AskDevice.noun): String = when (answerer) {
+        AskAnswerer.DEVICE -> "This $noun"
+        AskAnswerer.ANTHROPIC, AskAnswerer.OPENAI -> model?.let { "${answerer.placeName} · $it" } ?: answerer.placeName
     }
 }

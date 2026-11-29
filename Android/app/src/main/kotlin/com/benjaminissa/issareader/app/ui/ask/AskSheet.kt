@@ -37,6 +37,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -72,6 +73,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.benjaminissa.issareader.app.ask.AskAICopy
 import com.benjaminissa.issareader.app.ask.AskCoordinator
 import com.benjaminissa.issareader.app.ask.AskDefaults
 import com.benjaminissa.issareader.app.ask.AskDevice
@@ -93,6 +95,7 @@ import com.benjaminissa.issareader.ui.PaperSheet
 import com.benjaminissa.issareader.ui.Symbols
 import com.benjaminissa.issareader.ui.Typography
 import com.benjaminissa.issareader.ui.WaitingIndicator
+import com.benjaminissa.issareader.ui.einkOutline
 import kotlinx.coroutines.launch
 
 /**
@@ -202,6 +205,8 @@ private fun AskSheetBody(
     // there too. Only ever more than the phone once a key is registered.
     val choice = remember(uuid) { AskChoice() }
     val resetChoice = { choice.startOver(coordinator.defaultAnswerer ?: AskAnswerer.DEVICE) }
+    // Ask AI's page, over the book, from the menu or the set-up prompt.
+    var showingSettings by remember(uuid) { mutableStateOf(false) }
 
     // Keyed on whether the book has finished opening. The sparkle can open
     // this sheet while the book is still laying out, when there is no file to
@@ -229,22 +234,25 @@ private fun AskSheetBody(
         chips = coordinator.suggestions(model)
     }
 
-    // The places this question could go: empty for nearly everyone, and then
-    // the sheet is exactly what it was — no picker until a key is registered.
-    val choices = coordinator.offeredAnswerers
-    val answererChoice = if (!coordinator.keys.hasAny) {
+    // The places this question could go, the default first: only those that
+    // are on. Empty only where nothing can answer, and the sheet then says so.
+    val default = coordinator.defaultAnswerer
+    val choices = AskDefaults.defaultFirst(coordinator.offeredAnswerers, default)
+    val answererChoice = if (choices.isEmpty()) {
         null
     } else {
-        val chosen = if (choice.answerer in choices) choice.answerer else choices.firstOrNull() ?: AskAnswerer.DEVICE
+        val chosen = if (choice.answerer in choices) choice.answerer else default ?: choices.first()
         AskAnswererChoice(
             choices = choices,
             chosen = chosen,
+            default = default,
             title = { AskDefaults.choiceTitle(it, coordinator.providerModelName(it)) },
+            band = AskDisclosure.caption(chosen, chatGptPlan = coordinator.usesChatGptPlan(chosen)),
             // Gemini Nano chosen while it cannot answer yet says why, rather
             // than the question going somewhere the reader did not pick.
-            caption = (if (chosen == AskAnswerer.DEVICE) coordinator.deviceNotice else null)
-                ?: AskDefaults.caption(chosen, chatGptPlan = coordinator.usesChatGptPlan(chosen)),
+            notice = if (chosen == AskAnswerer.DEVICE) coordinator.deviceNotice else null,
             onChoose = choice::pick,
+            onOpenSettings = { showingSettings = true },
         )
     }
 
@@ -269,7 +277,7 @@ private fun AskSheetBody(
                 val answerer = answererChoice?.chosen ?: AskAnswerer.DEVICE
                 // Gemini Nano, chosen while it cannot answer yet: the caption
                 // already says why, and the question stays in the field.
-                if (answererChoice != null && answerer == AskAnswerer.DEVICE && coordinator.deviceNotice != null) {
+                if (answererChoice?.notice != null) {
                     return@send false
                 }
                 if (coordinator.ask(asked, model, answerer) == null) {
@@ -299,7 +307,24 @@ private fun AskSheetBody(
         providerModel = job?.providerModelName ?: coordinator.providerModelName(answererChoice?.chosen ?: AskAnswerer.DEVICE),
         // As the question was sent, once there is one; as it would be sent, before.
         chatGptPlan = job?.providerUsesChatGptPlan ?: coordinator.usesChatGptPlan(answererChoice?.chosen ?: AskAnswerer.DEVICE),
+        setupNudge = if (coordinator.offersSetupNudge) {
+            SetupNudge(onSetUp = { showingSettings = true }, onDismiss = coordinator::dismissSetupNudge)
+        } else {
+            null
+        },
     )
+
+    if (showingSettings) {
+        AskAISettingsOverlay(
+            coordinator,
+            onClose = {
+                showingSettings = false
+                // A default changed on the page is where the question starts,
+                // unless the reader had picked already.
+                choice.offerDefault(coordinator.defaultAnswerer ?: AskAnswerer.DEVICE)
+            },
+        )
+    }
 }
 
 /**
@@ -332,17 +357,27 @@ internal class AskChoice(initial: AskAnswerer = AskAnswerer.DEVICE) {
 }
 
 /**
- * Where the question goes, once the reader has a key of their own: the
- * places it could go, the one chosen, and the sentence that says what that
- * means.
+ * Where the question goes: the places that are on, the default first, the
+ * one chosen, and the band that says what that means.
+ *
+ * @param title a place as the menu lists it, with its model.
+ * @param notice why Gemini Nano, chosen, cannot answer yet: said in place of
+ *   the band, and the question is not sent.
  */
 internal class AskAnswererChoice(
     val choices: List<AskAnswerer>,
     val chosen: AskAnswerer,
+    val default: AskAnswerer?,
     val title: (AskAnswerer) -> String,
-    val caption: String,
+    val band: AskDisclosure,
+    val notice: String? = null,
     val onChoose: (AskAnswerer) -> Unit,
+    val onOpenSettings: () -> Unit = {},
+    val noun: String = AskDevice.noun,
 )
+
+/** The prompt at the foot of the compose state, for a reader with no account of their own. */
+internal class SetupNudge(val onSetUp: () -> Unit, val onDismiss: () -> Unit)
 
 /** What the sheet's controls do, so the drawing can be shown without a reader or a coordinator behind it. */
 internal class AskSheetActions(
@@ -381,6 +416,8 @@ internal class AskSheetActions(
  *   reader's own provider.
  * @param chatGptPlan whether that provider is asked through the reader's
  *   ChatGPT sign-in, for the pill to say "plan" where it would say "key".
+ * @param setupNudge the set-up prompt, drawn at the foot of the compose state
+ *   only, or null.
  */
 @Composable
 internal fun AskSheetContent(
@@ -398,17 +435,17 @@ internal fun AskSheetContent(
     answererChoice: AskAnswererChoice? = null,
     providerModel: String? = null,
     chatGptPlan: Boolean = false,
+    setupNudge: SetupNudge? = null,
 ) {
     // What the pill at the foot has to say, when it has anything: nothing for
     // a notice or a failure, which have nothing to disclose, and nothing for a
-    // withheld answer, which no machine wrote. Not nothing for the composer:
-    // the reader deciding whether to type is the one who most needs to know
-    // the answer will be worked out here.
+    // withheld answer, which no machine wrote. Nothing for the composer
+    // either: the band under "Answer with" says where the question goes.
     val originState: AskOriginState? = if (!isReady || notice != null) {
         null
     } else {
         when (val state = job?.state) {
-            null -> AskOriginState.Unanswered(answererChoice?.chosen ?: AskAnswerer.DEVICE)
+            null -> null
             is AskJob.State.Working -> AskOriginState.Unanswered(job.answerer)
             is AskJob.State.Answered ->
                 if (state.answer.origin == AskAnswer.Origin.WITHHELD) null else AskOriginState.Answered(state.answer.origin, job.answerer)
@@ -455,6 +492,11 @@ internal fun AskSheetContent(
         if (originState != null) {
             Spacer(Modifier.height(Metrics.spacing16))
             AskOriginPill(originState, providerModel = providerModel, chatGptPlan = chatGptPlan)
+        }
+        // The compose state only: never while working, or with an answer.
+        if (setupNudge != null && notice == null && job == null && isReady) {
+            Spacer(Modifier.height(Metrics.spacing16))
+            SetupNudgeCard(setupNudge)
         }
     }
 }
@@ -591,15 +633,16 @@ private fun Compose(
 }
 
 /**
- * Where this question goes, once the reader has a key of their own: this
- * phone, or their provider. A menu, because the places do not fit a phone's
- * width side by side at the larger text sizes — and never a menu of one: with
- * a single place (a key on a phone without Gemini Nano) only the sentence
- * saying where the question goes is shown.
+ * Where this question goes: "Answer with" and a menu, wherever more than one
+ * place is on — the default first, marked, then the rest, then the way to
+ * Ask AI's page — and under it the band that says what the chosen place is
+ * sent. A menu, because the places do not fit a phone's width side by side
+ * at the larger text sizes; and never a menu of one: with one place only the
+ * band is shown.
  */
 @Composable
 private fun AnswererPicker(choice: AskAnswererChoice) {
-    Column(verticalArrangement = Arrangement.spacedBy(Metrics.spacing4)) {
+    Column(verticalArrangement = Arrangement.spacedBy(Metrics.spacing12)) {
         if (choice.choices.size > 1) {
             var open by remember { mutableStateOf(false) }
             Box {
@@ -613,18 +656,18 @@ private fun AnswererPicker(choice: AskAnswererChoice) {
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(Metrics.spacing8),
                 ) {
-                    Text("Answer with", style = Typography.callout, color = Palette.ink)
+                    Text(AskAICopy.ANSWER_WITH, style = Typography.callout, color = Palette.ink)
                     Spacer(Modifier.weight(1f))
                     Text(
-                        choice.title(choice.chosen),
+                        AskDefaults.choiceTitle(choice.chosen, model = null, noun = choice.noun),
                         style = if (Palette.isEInk) Typography.callout.copy(fontWeight = FontWeight.SemiBold) else Typography.callout,
-                        color = Palette.tangerine,
+                        color = Palette.accentText,
                         maxLines = 2,
                     )
                     Icon(
                         painterResource(Symbols.chevronUpChevronDown),
                         contentDescription = null,
-                        tint = Palette.tangerine,
+                        tint = Palette.accentText,
                         modifier = Modifier.size(16.dp),
                     )
                 }
@@ -632,20 +675,29 @@ private fun AnswererPicker(choice: AskAnswererChoice) {
                     for (place in choice.choices) {
                         DropdownMenuItem(
                             text = {
-                                Text(
-                                    choice.title(place),
-                                    style = if (place == choice.chosen && Palette.isEInk) {
-                                        Typography.body.copy(fontWeight = FontWeight.SemiBold)
-                                    } else {
-                                        Typography.body
-                                    },
-                                    color = Palette.ink,
-                                )
+                                Column {
+                                    Text(
+                                        choice.title(place),
+                                        style = if (place == choice.chosen && Palette.isEInk) {
+                                            Typography.body.copy(fontWeight = FontWeight.SemiBold)
+                                        } else {
+                                            Typography.body
+                                        },
+                                        color = Palette.ink,
+                                    )
+                                    if (place == choice.default) {
+                                        Text(AskAICopy.MENU_DEFAULT_SUB, style = Typography.footnote, color = Palette.inkSecondary)
+                                    }
+                                }
                             },
-                            trailingIcon = if (place == choice.chosen) {
-                                { Icon(painterResource(Symbols.checkmark), contentDescription = "Selected", tint = Palette.tangerine) }
-                            } else {
-                                null
+                            leadingIcon = {
+                                // The check where the iPhone's menu puts it, and
+                                // room kept for it on the others, so the names line up.
+                                Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
+                                    if (place == choice.chosen) {
+                                        Icon(painterResource(Symbols.checkmark), contentDescription = "Selected", tint = Palette.ink)
+                                    }
+                                }
                             },
                             onClick = {
                                 open = false
@@ -654,15 +706,64 @@ private fun AnswererPicker(choice: AskAnswererChoice) {
                             modifier = Modifier.testTag("ask.answerer.${place.rawValue}"),
                         )
                     }
+                    HorizontalDivider(color = Palette.border, modifier = Modifier.padding(vertical = Metrics.spacing4))
+                    DropdownMenuItem(
+                        text = { Text(AskAICopy.MENU_SETTINGS, style = Typography.body, color = Palette.ink) },
+                        leadingIcon = { Icon(painterResource(Symbols.gearshape), contentDescription = null, tint = Palette.inkSecondary) },
+                        onClick = {
+                            open = false
+                            choice.onOpenSettings()
+                        },
+                        modifier = Modifier.testTag("ask.answerer.settings"),
+                    )
                 }
             }
         }
-        Text(
-            choice.caption,
-            style = Typography.footnote,
-            color = Palette.inkTertiary,
-            modifier = Modifier.testTag("ask.answerer.caption"),
-        )
+        val notice = choice.notice
+        if (notice != null) {
+            Text(notice, style = Typography.footnote, color = Palette.inkSecondary, modifier = Modifier.testTag("ask.answerer.caption"))
+        } else {
+            AskDisclosureBand(choice.band, Modifier.testTag("ask.answerer.caption"))
+        }
+    }
+}
+
+/**
+ * "Want stronger answers?": for a reader with no account of their own, at the
+ * foot of the compose state, with the way to set one up and the way to say no
+ * for good.
+ */
+@Composable
+private fun SetupNudgeCard(nudge: SetupNudge) {
+    val shape = RoundedCornerShape(if (Palette.isEInk) EInk.radius else Metrics.radiusLarge + 4.dp)
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(Palette.bandProvider)
+            .einkOutline(shape)
+            .padding(start = Metrics.spacing12, end = Metrics.spacing4, top = Metrics.spacing12, bottom = Metrics.spacing12)
+            .testTag("ask.setupNudge"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        AskCircleIcon(Symbols.sparkles, CircleTints.accent, size = 32.dp, glyph = 18.dp)
+        Column(Modifier.weight(1f).semantics(mergeDescendants = true) {}, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(AskAICopy.NUDGE_TITLE, style = Typography.callout.copy(fontWeight = FontWeight.SemiBold), color = Palette.ink)
+            Text(AskAICopy.NUDGE_BODY, style = Typography.footnote, color = Palette.inkSecondary)
+        }
+        AskPill(AskAICopy.NUDGE_SET_UP, nudge.onSetUp, minHeight = 40.dp, horizontalPadding = 14.dp, modifier = Modifier.testTag("ask.setupNudge.setUp"))
+        Box(
+            Modifier
+                .size(if (Palette.isEInk) EInk.target else 40.dp)
+                .clip(CircleShape)
+                .clickable(role = Role.Button, onClick = nudge.onDismiss)
+                .semantics { contentDescription = AskAICopy.NUDGE_CLOSE }
+                .testTag("ask.setupNudge.close"),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(painterResource(Symbols.xmark), contentDescription = null, tint = Palette.inkSecondary, modifier = Modifier.size(20.dp))
+        }
     }
 }
 

@@ -4,6 +4,8 @@ import com.benjaminissa.issareader.app.ask.AskHarness.Companion.boundary
 import com.benjaminissa.issareader.app.ask.AskHarness.Companion.source
 import com.benjaminissa.issareader.app.TestTokens
 import com.benjaminissa.issareader.app.model.PlaybackSettings
+import com.benjaminissa.issareader.app.ui.ask.AskAIPageState
+import com.benjaminissa.issareader.app.ui.ask.AskDisclosure
 import com.benjaminissa.issareader.app.model.SignOutCentre
 import com.benjaminissa.issareader.ask.AskAnswerer
 import com.benjaminissa.issareader.ask.AskAvailability
@@ -98,7 +100,7 @@ class AskProviderTest {
         harness.run {
             val job = ask(AskAnswerer.ANTHROPIC)
             val failure = (job.state as AskJob.State.Failed).failure
-            assertTrue(failure.message("phone", AskAnswerer.ANTHROPIC).contains("Settings › Advanced"))
+            assertTrue(failure.message("phone", AskAnswerer.ANTHROPIC).contains("Settings › Ask AI"))
             assertTrue(model.received.isEmpty())
             assertTrue(providers.getValue(ProviderKind.ANTHROPIC).received.isEmpty())
             assertTrue("no provider model was even built", built.isEmpty())
@@ -165,10 +167,10 @@ class AskProviderTest {
     @Test
     fun `the failure sentences name the provider`() {
         val expected = mapOf(
-            AskFailure.KeyRefused to "Anthropic refused your key. Check it in Settings › Advanced.",
+            AskFailure.KeyRefused to "Anthropic refused your key. Check it in Settings › Ask AI.",
             AskFailure.OutOfCredit to "Your Anthropic account is out of credit or has reached its spending limit.",
             AskFailure.RateLimited to "Anthropic is limiting how often your key can ask. Try again in a minute.",
-            AskFailure.ModelUnavailable to "The Anthropic model you chose isn't available to your key. Choose another in Settings › Advanced.",
+            AskFailure.ModelUnavailable to "The Anthropic model you chose isn't available to your key. Choose another in Settings › Ask AI.",
             AskFailure.ProviderUnreachable to "Couldn't reach Anthropic. Check your connection and try again.",
             AskFailure.Declined to "Anthropic declined to answer that one.",
         )
@@ -300,7 +302,9 @@ class AskProviderTest {
                 assertTrue(coordinator.canAsk)
                 assertTrue("the switch can be used", coordinator.isSupported)
                 assertTrue(coordinator.settingsState.isOn)
-                assertEquals(AskCopy.keysOnly(listOf(ProviderKind.OPENAI, ProviderKind.ANTHROPIC)), coordinator.settingsFooter)
+                // The phone's card warns, with no line of its own under the band.
+                assertNull(coordinator.deviceNote)
+                assertFalse(AskAIPageState.of(coordinator, noun = "phone").device.available)
                 assertTrue(text(ask(coordinator.defaultAnswerer!!))?.contains("(openai)") == true)
                 // A Settings default naming a registered provider wins.
                 coordinator.setDefaultAnswerer(AskAnswerer.ANTHROPIC)
@@ -384,7 +388,7 @@ class AskProviderTest {
                     coordinator.checkAvailability()?.join()
                     assertTrue(settings.askEnabled)
                     assertEquals(AskCopy.needsSystemUpdate(), coordinator.deviceNotice)
-                    assertTrue(coordinator.settingsFooter.startsWith(AskCopy.needsSystemUpdate()))
+                    assertEquals("said under the phone's band", AskCopy.needsSystemUpdate(), coordinator.deviceNote)
                 }
             }
         }
@@ -541,16 +545,32 @@ class AskProviderTest {
     }
 
     @Test
-    fun `with a key, the Settings footer says where questions can go`() = harness().use { harness ->
+    fun `the set-up prompt is offered until an account is connected, or the reader closes it`() = harness().use { harness ->
         harness.run {
-            assertEquals(AskSettingsState.On.footer(), coordinator.settingsFooter)
+            assertTrue(coordinator.offersSetupNudge)
             register(ProviderKind.ANTHROPIC)
-            assertEquals(AskCopy.promise() + AskCopy.providerSentence(listOf(ProviderKind.ANTHROPIC)), coordinator.settingsFooter)
-            assertTrue(coordinator.settingsFooter.contains("go to Anthropic, with the text of the book up to where you've read"))
+            assertFalse("an account of their own", coordinator.offersSetupNudge)
+            coordinator.removeKey(ProviderKind.ANTHROPIC)
+            assertTrue(coordinator.offersSetupNudge)
+            coordinator.dismissSetupNudge()
+            assertFalse(coordinator.offersSetupNudge)
+            assertTrue("remembered", settings.askSetupNudgeDismissed)
+        }
+    }
+
+    @Test
+    fun `with a key, Ask AI's page says where questions can go`() = harness().use { harness ->
+        harness.run {
+            assertEquals("Answers on this phone · Add ChatGPT or Claude", AskAIPageState.settingsSubtitle(coordinator, noun = "phone"))
+            register(ProviderKind.ANTHROPIC)
+            val row = AskAIPageState.of(coordinator, noun = "phone").accounts.single { it.kind == ProviderKind.ANTHROPIC }
+            assertTrue(row.connected && row.isOn && !row.isDefault)
+            assertEquals("API key · Claude Test", row.subtitle)
+            assertEquals("Starts with This phone", AskAIPageState.settingsSubtitle(coordinator, noun = "phone"))
+            assertEquals("Sent to Anthropic, using your key", AskDisclosure.caption(AskAnswerer.ANTHROPIC).heading)
+            assertEquals("Sent to Anthropic when you ask with this key", AskDisclosure.key(ProviderKind.ANTHROPIC).heading)
             // What goes where, and nothing said on the provider's behalf.
-            assertFalse(coordinator.settingsFooter.contains("says"))
-            assertFalse(coordinator.settingsFooter.contains("30 days"))
-            assertEquals("Sends your question and the book so far to Anthropic, using your key.", AskDefaults.caption(AskAnswerer.ANTHROPIC))
+            assertEquals("Governed by Anthropic’s privacy policy.", AskAICopy.governedOne(ProviderKind.ANTHROPIC).text)
         }
     }
 

@@ -1,6 +1,5 @@
 package com.benjaminissa.issareader.app.ui.ask
 
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -16,7 +15,7 @@ import com.benjaminissa.issareader.app.ask.AIKeys
 import com.benjaminissa.issareader.app.ask.AskCoordinator
 import com.benjaminissa.issareader.app.ask.AskDevice
 import com.benjaminissa.issareader.app.ask.AskHarness
-import com.benjaminissa.issareader.app.ask.AskSettingsState
+import com.benjaminissa.issareader.app.ask.AskAICopy
 import com.benjaminissa.issareader.app.ask.CountingPlatform
 import com.benjaminissa.issareader.app.ask.FakeDownloads
 import com.benjaminissa.issareader.app.ask.FakeSearchModel
@@ -49,12 +48,13 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 /**
- * The search model's row in Settings: its four states in the iPhone's words
+ * The search model's card on Ask AI's page: its states in the design's words
  * with the Android download's size, when it is there at all, and the two
  * questions it asks before it spends the reader's data or deletes 164 MB.
+ * At the narrowest phone's width, tall enough to hold the whole page.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(qualifiers = "w360dp-h800dp-xxhdpi")
+@Config(qualifiers = "w360dp-h2600dp-xxhdpi")
 class SearchModelRowTest {
     @get:Rule val compose = createComposeRule()
 
@@ -81,9 +81,12 @@ class SearchModelRowTest {
         remove = { asked += "remove" },
     )
 
-    private fun show(state: EmbeddingModelState) = compose.setContent {
+    private fun show(state: EmbeddingModelState, preparing: Boolean = false) = compose.setContent {
         IssaTheme(darkTheme = false) {
-            AskSettingsSection(AskSettingsState.On, onToggle = {}, searchModel = SearchModelRow(state, size), searchModelActions = actions())
+            AskAISettingsContent(
+                AskAIPageState(switchOn = true, searchModel = SearchModelRow(state, size), searchPreparing = preparing),
+                AskAIPageActions(searchModel = actions(), howItWorks = { asked += "how" }),
+            )
         }
     }
 
@@ -92,23 +95,31 @@ class SearchModelRowTest {
     // The four states
 
     @Test
-    fun `not installed, the row is one button with the size on it`() {
+    fun `not installed, the card says why it is recommended, with the size on its Download`() {
         show(EmbeddingModelState.NotInstalled)
         compose.onNodeWithText("On-device search model").assertIsDisplayed()
-        compose.onNodeWithText("Download (164.6 MB)").assertIsDisplayed()
+        compose.onNodeWithText("164.6 MB · one-time download").assertIsDisplayed()
+        compose.onNodeWithText("Recommended").assertIsDisplayed()
+        compose.onNodeWithText("Finds the passages a question needs, for better answers").assertIsDisplayed()
+        compose.onNodeWithText("Runs on this ${AskDevice.noun}. Doesn’t change what can leave it.").assertIsDisplayed()
+        compose.onNodeWithText("Can use fewer of your AI account’s tokens").assertIsDisplayed()
+        compose.onNodeWithText("Download · 164.6 MB").assertIsDisplayed()
 
         compose.onNodeWithTag("settings.ask.searchModel.download").performClick()
         assertEquals(listOf("download"), asked)
         assertEquals("nothing to ask on Wi-Fi", 0, count("settings.ask.searchModel.mobileData.download"))
+
+        compose.onNodeWithTag("settings.ask.searchModel.howItWorks").performClick()
+        assertEquals(listOf("download", "how"), asked)
     }
 
     @Test
-    fun `downloading, the row says how far and offers Cancel`() {
+    fun `downloading, the card says how far and offers Cancel`() {
         show(EmbeddingModelState.Downloading(0.42))
-        compose.onNodeWithText("Downloading search model…").assertIsDisplayed()
+        compose.onNodeWithText("Downloading…").assertIsDisplayed()
         compose.onNodeWithText("42%").assertIsDisplayed()
         compose.onNodeWithText("Cancel").assertIsDisplayed()
-        compose.onNodeWithText("On-device search model").assertDoesNotExist()
+        compose.onNodeWithText("Recommended").assertDoesNotExist()
 
         compose.onNodeWithTag("settings.ask.searchModel.cancel").performClick()
         assertEquals(listOf("cancel"), asked)
@@ -118,7 +129,7 @@ class SearchModelRowTest {
     fun `the percentage is the nearest whole one`() {
         var state: EmbeddingModelState by mutableStateOf(EmbeddingModelState.Downloading(0.0))
         compose.setContent {
-            IssaTheme(darkTheme = false) { AskSettingsSection(AskSettingsState.On, onToggle = {}, searchModel = SearchModelRow(state, size)) }
+            IssaTheme(darkTheme = false) { AskAISettingsContent(AskAIPageState(switchOn = true, searchModel = SearchModelRow(state, size)), AskAIPageActions()) }
         }
         compose.onNodeWithText("0%").assertIsDisplayed()
         state = EmbeddingModelState.Downloading(0.996)
@@ -151,10 +162,18 @@ class SearchModelRowTest {
     }
 
     @Test
+    fun `while a book is indexed with it, the card says so`() {
+        show(EmbeddingModelState.Ready, preparing = true)
+        compose.onNodeWithText("Indexing this book for search").assertIsDisplayed()
+        assertEquals(1, count("settings.ask.searchModel.preparing"))
+    }
+
+    @Test
     fun `failed, the row offers Try again with the reason under it`() {
         val reason = EmbeddingModelError.InsufficientStorage().userFacingMessage
         show(EmbeddingModelState.Failed(reason))
         compose.onNodeWithText("On-device search model").assertIsDisplayed()
+        compose.onNodeWithText("Couldn’t download").assertIsDisplayed()
         compose.onNodeWithText("Try again").assertIsDisplayed()
         compose.onNodeWithText("Not enough free storage to download the search model.").assertIsDisplayed()
 
@@ -164,9 +183,9 @@ class SearchModelRowTest {
 
     @Test
     fun `no row where none is offered`() {
-        compose.setContent { IssaTheme(darkTheme = false) { AskSettingsSection(AskSettingsState.On, onToggle = {}) } }
+        compose.setContent { IssaTheme(darkTheme = false) { AskAISettingsContent(AskAIPageState(switchOn = true), AskAIPageActions()) } }
         compose.onNodeWithText("On-device search model").assertDoesNotExist()
-        compose.onNodeWithText("Downloading search model…").assertDoesNotExist()
+        compose.onNodeWithText(AskAICopy.BETTER_HEADER).assertDoesNotExist()
     }
 
     // Mobile data
@@ -216,6 +235,7 @@ class SearchModelRowTest {
         askEnabled: Boolean = true,
         availability: AskAvailability = AskAvailability.AVAILABLE,
         keys: AIKeys = AIKeys(NoKeys, defaults),
+        howItWorks: Boolean = false,
     ): Wired {
         settings.askEnabled = askEnabled
         val model = FakeSearchModel(installed = installed, isSupported = supported)
@@ -235,7 +255,11 @@ class SearchModelRowTest {
         )
         wired = Wired(coordinator, model, downloads)
         runBlocking { coordinator.checkAvailability()?.join() }
-        compose.setContent { IssaTheme(darkTheme = false) { LazyColumn { askSettingsSection(coordinator) } } }
+        compose.setContent {
+            IssaTheme(darkTheme = false) {
+                if (howItWorks) SearchModelPage(coordinator, onBack = {}) else AskAISettingsPage(coordinator, onBack = {}, onNavigate = {})
+            }
+        }
         compose.waitForIdle()
         return wired
     }
@@ -245,17 +269,21 @@ class SearchModelRowTest {
     }
 
     @Test
-    fun `the row is offered with Ask on and the phone able to answer, with where it comes from in the footer`() {
+    fun `the card is offered with Ask on and the phone able to answer`() {
         wired()
         compose.onNodeWithTag("settings.ask.searchModel.download").assertIsDisplayed()
-        compose.onNodeWithText(
-            "one-time 164.6 MB download from Google Play where it is available, otherwise from this project's GitHub Releases",
-            substring = true,
-        ).assertExists()
     }
 
     @Test
-    fun `no row with Ask off, or on with nothing that could answer, and no word of it in the footer`() {
+    fun `its page says where it comes from`() {
+        wired(howItWorks = true)
+        compose.onNodeWithText("From Google Play, or from Issa Reader’s GitHub releases.").assertExists()
+        compose.onNodeWithText("On mobile data, you’ll be asked first.").assertExists()
+        compose.onNodeWithText("Download (164.6 MB)").assertExists()
+    }
+
+    @Test
+    fun `no card with Ask off, or on with nothing that could answer, and no word of it on the page`() {
         wired(askEnabled = false)
         assertEquals(0, count("settings.ask.searchModel.download"))
         compose.onNodeWithText("GitHub", substring = true).assertDoesNotExist()
@@ -296,7 +324,7 @@ class SearchModelRowTest {
         compose.waitUntil(5_000) { wired.model.removals.get() == 1 }
         compose.waitForIdle()
         compose.onNodeWithTag("settings.ask.searchModel.download").assertIsDisplayed()
-        compose.onNodeWithText("Download (164.6 MB)").assertIsDisplayed()
+        compose.onNodeWithText("Download · 164.6 MB").assertIsDisplayed()
     }
 
     @Test

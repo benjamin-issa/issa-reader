@@ -263,7 +263,7 @@ object OpenAiOAuth {
                     } else {
                         "ChatGPT signed you in but wouldn't finish ($status). Try again."
                     }
-                is RefreshFailed -> "Your ChatGPT sign-in expired. Sign in again in Settings › Advanced."
+                is RefreshFailed -> "Your ChatGPT sign-in expired. Sign in again in Settings › Ask AI."
                 Unreachable -> "Couldn't reach ChatGPT. Check your connection and try again."
                 CouldNotStartListener -> "Couldn't start the local sign-in callback on this device. Try again or use an API key."
                 is CouldNotOpenBrowser -> reason
@@ -661,7 +661,7 @@ class OpenAiTokenProvider(
 
     companion object {
         /** What a reader is told when a renewed sign-in could not be stored. */
-        const val NOT_SAVED = "Couldn't save your ChatGPT sign-in. Try again, or sign in again in Settings › Advanced."
+        const val NOT_SAVED = "Couldn't save your ChatGPT sign-in. Try again, or sign in again in Settings › Ask AI."
 
         /**
          * Whether a failed refresh means the sign-in is over. OpenAI says so

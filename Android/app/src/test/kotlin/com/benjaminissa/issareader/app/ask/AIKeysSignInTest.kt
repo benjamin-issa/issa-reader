@@ -2,7 +2,7 @@ package com.benjaminissa.issareader.app.ask
 
 import com.benjaminissa.issareader.app.TestTokens
 import com.benjaminissa.issareader.app.platform.KeystoreTokenStorage
-import com.benjaminissa.issareader.app.ui.settings.providerRowPrompt
+import com.benjaminissa.issareader.app.ui.ask.AskAIPageState
 import com.benjaminissa.issareader.app.ui.settings.signInNotSaved
 import com.benjaminissa.issareader.app.ui.settings.signInUnreadable
 import com.benjaminissa.issareader.ask.OpenAiOAuthSession
@@ -512,7 +512,7 @@ class AIKeysSignInTest {
         assertTrue(keys.needsSignInAgain(ProviderKind.OPENAI))
         assertFalse("it was never a key", keys.needsKeyAgain(ProviderKind.OPENAI))
         assertFalse(keys.needsSignInAgain(ProviderKind.ANTHROPIC))
-        assertEquals("Sign in again…", providerRowPrompt(ProviderKind.OPENAI, keys))
+        assertEquals("Sign in again", AskAIPageState.accountRow(ProviderKind.OPENAI, keys).subtitle)
         assertEquals("the registration was forgotten", registration, defaults.getString(AIKeys.REGISTRATIONS_KEY))
         assertTrue("the sealed session was deleted", sealed.isNotEmpty() && sealed.all { it.exists() })
 
@@ -538,21 +538,22 @@ class AIKeysSignInTest {
         assertTrue(keys.needsSignInAgain(ProviderKind.OPENAI))
     }
 
-    /** What Advanced says on each provider's row, and for a sign-in it cannot read. */
+    /** What Ask AI's page says on each provider's row, and for a sign-in it cannot read. */
     @Test
     fun `the rows say what can be done there`() {
         val tokens = TestTokens()
         val defaults = InMemoryKeyValueStore()
         val keys = AIKeys(tokens, defaults)
-        assertEquals("Sign in or add key…", providerRowPrompt(ProviderKind.OPENAI, keys))
-        assertEquals("Add key…", providerRowPrompt(ProviderKind.ANTHROPIC, keys))
+        assertEquals("ChatGPT account or API key", AskAIPageState.accountRow(ProviderKind.OPENAI, keys).subtitle)
+        assertEquals("API key", AskAIPageState.accountRow(ProviderKind.ANTHROPIC, keys).subtitle)
 
         // A key that no longer reads back, on the row that is not the first.
         assertTrue(keys.register(ProviderKind.OPENAI, "sk-test-1", gpt))
         tokens.delete("openai")
         keys.refresh()
-        assertEquals("Enter key again…", providerRowPrompt(ProviderKind.OPENAI, keys))
-        assertEquals("Add key…", providerRowPrompt(ProviderKind.ANTHROPIC, keys))
+        assertEquals("Enter key again", AskAIPageState.accountRow(ProviderKind.OPENAI, keys).subtitle)
+        assertTrue(AskAIPageState.accountRow(ProviderKind.OPENAI, keys).needsAgain)
+        assertEquals("API key", AskAIPageState.accountRow(ProviderKind.ANTHROPIC, keys).subtitle)
 
         assertEquals(
             "Your ChatGPT sign-in can't be read on this tablet any more. Sign in again to keep using it.",
