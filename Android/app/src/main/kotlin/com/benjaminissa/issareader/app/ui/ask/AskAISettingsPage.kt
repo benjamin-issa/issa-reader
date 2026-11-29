@@ -45,6 +45,7 @@ import com.benjaminissa.issareader.app.ask.AskCoordinator
 import com.benjaminissa.issareader.app.ask.AskDefaults
 import com.benjaminissa.issareader.app.ask.AskDevice
 import com.benjaminissa.issareader.app.ask.AskSettingsState
+import com.benjaminissa.issareader.app.ask.PendingSignIn
 import com.benjaminissa.issareader.app.ask.SearchModelRow
 import com.benjaminissa.issareader.app.local.LocalDevice
 import com.benjaminissa.issareader.app.ui.settings.AddAIAccountSheet
@@ -103,6 +104,7 @@ internal data class DeviceCardModel(
  * @param defaultPlace the default's short name, or null for "None yet".
  * @param searchModel the search model's card, null where it is not offered
  *   (`AskCoordinator.offersSearchModelRow`).
+ * @param hasAccounts whether any account is connected, on or off.
  */
 internal data class AskAIPageState(
     val switchOn: Boolean,
@@ -115,6 +117,12 @@ internal data class AskAIPageState(
     val searchModel: SearchModelRow? = null,
     val searchPreparing: Boolean = false,
     val noun: String = AskDevice.noun,
+    /**
+     * Whether any account is connected, on or off: with one, "None yet" means
+     * every account is switched off, and the Default row opens the picker
+     * that says so rather than offering to add another.
+     */
+    val hasAccounts: Boolean = accounts.any { it.connected },
 ) {
     companion object {
         /** The page as the coordinator stands. */
@@ -216,6 +224,15 @@ internal class AskAIPageActions(
 internal fun AskAISettingsPage(coordinator: AskCoordinator, onBack: () -> Unit, onNavigate: (String) -> Unit) {
     // A key that would not read at launch counts once it reads.
     LaunchedEffect(Unit) { coordinator.refreshKeys() }
+    // A ChatGPT sign-in under way with no screen showing it — the screen went
+    // with an activity rebuilt while the browser was in front — is taken up
+    // where it had got to, so its session is shown, kept or let go of, and
+    // never left issued and forgotten. The ChatGPT screen lets go of one
+    // whenever it is left, so the page meets one only in that case.
+    LaunchedEffect(Unit) {
+        val pending = coordinator.pendingSignIn
+        if (pending == PendingSignIn.SigningIn || pending is PendingSignIn.Ready) onNavigate(SettingsRoutes.ASK_AI_CHATGPT)
+    }
     var adding by rememberSaveable { mutableStateOf(false) }
     var choosingDefault by rememberSaveable { mutableStateOf(false) }
     val state = AskAIPageState.of(coordinator)
@@ -237,7 +254,10 @@ internal fun AskAISettingsPage(coordinator: AskCoordinator, onBack: () -> Unit, 
         state,
         AskAIPageActions(
             toggle = coordinator::setEnabled,
-            openDefault = { if (coordinator.defaultAnswerer == null) adding = true else choosingDefault = true },
+            // With nothing connected there is nothing to choose: the way to
+            // add something. With accounts all switched off, the picker,
+            // whose Off section says why none can be chosen.
+            openDefault = { if (coordinator.defaultAnswerer == null && !coordinator.keys.hasAny) adding = true else choosingDefault = true },
             add = ::add,
             manage = { onNavigate(SettingsRoutes.askAiManage(it)) },
             setProvider = coordinator::setProvider,
@@ -328,7 +348,7 @@ private fun LazyListScope.askAIContent(state: AskAIPageState, actions: AskAIPage
         if (state.switchOn) paperSection(
             key = "askai.default",
             header = AskAICopy.DEFAULT_HEADER,
-            footer = if (state.defaultPlace == null) AskAICopy.defaultNoteNone(noun) else AskAICopy.DEFAULT_NOTE,
+            footer = if (state.defaultPlace == null && !state.hasAccounts) AskAICopy.defaultNoteNone(noun) else AskAICopy.DEFAULT_NOTE,
         ) {
             row {
                 NavigationRow(
@@ -431,6 +451,9 @@ private fun AccountsCard(rows: List<AccountRowModel>, actions: AskAIPageActions,
 internal fun LazyListScope.askAIRow(coordinator: AskCoordinator, onNavigate: (String) -> Unit) {
     paperSection(key = "settings.ask", header = AskAICopy.SETTINGS_HEADER, headerContent = { BetaPill() }) {
         row {
+            // A key that would not read at launch counts once it reads, as
+            // Settings opens: the row says where questions start.
+            LaunchedEffect(coordinator) { coordinator.refreshKeys() }
             AskAIRow(AskAIPageState.settingsSubtitle(coordinator)) { onNavigate(SettingsRoutes.ASK_AI) }
         }
     }
