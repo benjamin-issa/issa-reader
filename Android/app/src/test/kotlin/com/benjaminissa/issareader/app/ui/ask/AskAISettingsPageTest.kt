@@ -21,6 +21,8 @@ import com.benjaminissa.issareader.app.ask.AskAICopy
 import com.benjaminissa.issareader.app.ask.AskCopy
 import com.benjaminissa.issareader.app.ask.AskCoordinator
 import com.benjaminissa.issareader.app.ask.AskHarness
+import com.benjaminissa.issareader.app.ask.ChatGptSignIn
+import com.benjaminissa.issareader.app.ask.OpenAiSignInBrowser
 import com.benjaminissa.issareader.app.ask.CountingPlatform
 import com.benjaminissa.issareader.app.ask.NoKeys
 import com.benjaminissa.issareader.app.model.PlaybackSettings
@@ -36,6 +38,7 @@ import com.benjaminissa.issareader.ui.IssaTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -64,7 +67,7 @@ class AskAISettingsPageTest {
     private val settings = PlaybackSettings(defaults, SignOutCentre())
     private val navigated = mutableListOf<String>()
 
-    private fun coordinator(platform: CountingPlatform, keys: AIKeys = AIKeys(NoKeys, defaults)) = AskCoordinator(
+    private fun coordinator(platform: CountingPlatform, keys: AIKeys = AIKeys(NoKeys, defaults), chatGpt: ChatGptSignIn = ChatGptSignIn()) = AskCoordinator(
         settings = settings,
         platform = platform,
         defaults = defaults,
@@ -72,6 +75,7 @@ class AskAISettingsPageTest {
         store = AskIndexStore(directory),
         centre = SignOutCentre(),
         keys = keys,
+        chatGpt = chatGpt,
     )
 
     /** Keys registered in this test's own preferences, over an in-memory store. */
@@ -254,13 +258,50 @@ class AskAISettingsPageTest {
         settings.askEnabled = true
         show(coordinator(CountingPlatform()))
 
-        compose.onNodeWithTag("settings.ask.account.openai").performClick()
-        compose.waitForIdle()
-        compose.onNodeWithText(AskAICopy.ADD_TITLE).assertExists()
+        fun openSheet() {
+            compose.onNodeWithTag("settings.ask.account.openai").performClick()
+            compose.waitForIdle()
+            compose.onNodeWithText(AskAICopy.ADD_TITLE).assertExists()
+        }
+
+        // Each of the three, the last and the first included, by where it leads.
+        openSheet()
         compose.onNodeWithText(AskAICopy.ANTHROPIC_WHY).assertExists()
+        compose.onNodeWithTag("addAccount.anthropicKey").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText(AskAICopy.ADD_TITLE).assertDoesNotExist()
+        openSheet()
         compose.onNodeWithTag("addAccount.openaiKey").performClick()
         compose.waitForIdle()
-        assertEquals(listOf(SettingsRoutes.askAiKey(ProviderKind.OPENAI)), navigated)
+        openSheet()
+        compose.onNodeWithTag("addAccount.chatgpt").performClick()
+        compose.waitForIdle()
+        assertEquals(
+            listOf(SettingsRoutes.askAiKey(ProviderKind.ANTHROPIC), SettingsRoutes.askAiKey(ProviderKind.OPENAI), SettingsRoutes.ASK_AI_CHATGPT),
+            navigated,
+        )
+    }
+
+    @Test
+    fun `a ChatGPT sign-in no screen is showing is taken up as the page opens`() {
+        settings.askEnabled = true
+        val coordinator = coordinator(
+            CountingPlatform(),
+            chatGpt = ChatGptSignIn(browser = OpenAiSignInBrowser { _, _, _ -> awaitCancellation() }, catalog = { emptyList() }),
+        )
+        // As after the activity was rebuilt with the browser in front: the
+        // sign-in is under way, and the screen that showed it has gone.
+        coordinator.startChatGptSignIn()
+        show(coordinator)
+        assertEquals(listOf(SettingsRoutes.ASK_AI_CHATGPT), navigated)
+        coordinator.abandonChatGptSignIn()
+    }
+
+    @Test
+    fun `with no sign-in under way, opening the page goes nowhere`() {
+        settings.askEnabled = true
+        show(coordinator(CountingPlatform()))
+        assertTrue(navigated.isEmpty())
     }
 
     @Test
@@ -294,7 +335,7 @@ class AskAISettingsPageTest {
     }
 
     @Test
-    fun `with nowhere to ask, the Settings row and the Default row say None yet`() {
+    fun `with every account switched off, None yet opens the picker that says why`() {
         // A key, switched off, on a phone without Gemini Nano: on, and nowhere to ask.
         val platform = CountingPlatform().also { it.hasSystemService = false }
         val coordinator = coordinator(platform, keysWith(ProviderKind.ANTHROPIC))
@@ -303,10 +344,47 @@ class AskAISettingsPageTest {
         assertEquals(AskAICopy.DEFAULT_NONE, AskAIPageState.settingsSubtitle(coordinator, noun = "phone"))
         show(coordinator)
         compose.onNode(hasTestTag("settings.ask.defaultAnswerer") and hasText(AskAICopy.DEFAULT_NONE, substring = true)).assertExists()
-        compose.onNodeWithText(AskAICopy.defaultNoteNone()).assertExists()
-        // None yet goes to adding an account.
+        compose.onNodeWithText(AskAICopy.DEFAULT_NOTE).assertExists()
+        compose.onNodeWithText(AskAICopy.defaultNoteNone()).assertDoesNotExist()
         compose.onNodeWithTag("settings.ask.defaultAnswerer").performClick()
-        compose.onNodeWithText(AskAICopy.ADD_TITLE).assertExists()
+        compose.onNodeWithTag("settings.ask.defaultPicker").assertExists()
+        compose.onNodeWithText(AskAICopy.PICKER_OFF_SUB).assertExists()
+        compose.onNodeWithText(AskAICopy.ADD_TITLE).assertDoesNotExist()
+    }
+
+    @Test
+    fun `with nothing connected and nowhere to ask, None yet offers an account`() {
+        // No AI service and no account: the stranded page, switched off.
+        val platform = CountingPlatform().also { it.hasSystemService = false }
+        val coordinator = coordinator(platform, AIKeys(TestTokens(), defaults))
+        show(coordinator)
+        compose.onNodeWithText(AskAICopy.defaultNoteNone()).assertExists()
+        // Connecting one makes the switch the way on, not a reason it is off.
+        assertTrue(coordinator.registerKey(ProviderKind.ANTHROPIC, "sk-ant-test-2", ProviderModel("m", "Model", 200_000)))
+        compose.waitForIdle()
+        masterSwitch.assertIsEnabled().assertIsOff()
+        compose.onNodeWithText(AskAICopy.MASTER_OFF_NOTE).assertExists()
+        compose.onNodeWithText(AskCopy.unsupported()).assertDoesNotExist()
+    }
+
+    @Test
+    fun `opening Settings reads the keys again`() {
+        val tokens = TestTokens()
+        val keys = AIKeys(tokens, defaults)
+        keys.register(ProviderKind.ANTHROPIC, "sk-ant-test-1", ProviderModel("m", "Model", 200_000))
+        // The Keystore would not give the key back at launch.
+        tokens.delete("anthropic")
+        keys.refresh()
+        settings.askEnabled = true
+        val coordinator = coordinator(CountingPlatform(), keys)
+        assertTrue(coordinator.keys.registered.isEmpty())
+        tokens.write("sk-ant-test-1", "anthropic")
+        compose.setContent {
+            IssaTheme(darkTheme = false) { androidx.compose.foundation.lazy.LazyColumn { askAIRow(coordinator) { navigated += it } } }
+        }
+        compose.waitForIdle()
+        assertEquals(listOf(ProviderKind.ANTHROPIC), coordinator.keys.registered)
+        compose.onNodeWithText("Starts with This phone").assertExists()
     }
 
     @Test

@@ -205,8 +205,10 @@ private fun AskSheetBody(
     // there too. Only ever more than the phone once a key is registered.
     val choice = remember(uuid) { AskChoice() }
     val resetChoice = { choice.startOver(coordinator.defaultAnswerer ?: AskAnswerer.DEVICE) }
-    // Ask AI's page, over the book, from the menu or the set-up prompt.
-    var showingSettings by remember(uuid) { mutableStateOf(false) }
+    // Ask AI's page, over the book, from the menu or the set-up prompt. Kept
+    // across the activity being rebuilt, as its own stack is; a ChatGPT
+    // sign-in it lost track of anyway is taken up when the page next opens.
+    var showingSettings by rememberSaveable(uuid) { mutableStateOf(false) }
 
     // Keyed on whether the book has finished opening. The sparkle can open
     // this sheet while the book is still laying out, when there is no file to

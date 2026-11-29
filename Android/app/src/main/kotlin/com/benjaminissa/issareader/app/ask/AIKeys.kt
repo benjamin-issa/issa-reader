@@ -166,6 +166,14 @@ class AIKeys(
     }
 
     /**
+     * The sealed key for [kind] as stored, unsealed on the thread that calls
+     * it, as the app's other token reads are, so it can be kept off the main
+     * thread. For Manage's masked key alone, after the caller has checked on
+     * the main thread that [kind] is registered with a key.
+     */
+    fun sealedKey(kind: ProviderKind): String? = keyStore.read(kind.rawValue)
+
+    /**
      * The reader's ChatGPT sign-in as it was last saved. Null for a provider
      * registered with a key, or with nothing.
      *
@@ -443,12 +451,13 @@ object NoKeys : TokenPersisting {
  * There are no Apple's servers here, so Swift's second place is not.
  *
  * The default is the place the reader chose, while it is on; otherwise the
- * first place on the list — the phone where it can answer, and on a phone
- * that can **never** run Gemini Nano the first provider, because there it is
- * the only thing that can. A phone whose Gemini Nano is merely still
- * downloading keeps the phone as its default: a question goes elsewhere only
- * because the reader chose it, and the sheet says why the phone cannot answer
- * yet rather than quietly sending it on.
+ * phone where it can answer, and on a phone that can **never** run Gemini
+ * Nano the provider the reader added first, because there it is the only
+ * thing that can — the one builds up to 1.9.0 (13) started on, so nobody is
+ * moved to another bill by the lists' order. A phone whose Gemini Nano is
+ * merely still downloading keeps the phone as its default: a question goes
+ * elsewhere only because the reader chose it, and the sheet says why the
+ * phone cannot answer yet rather than quietly sending it on.
  */
 object AskDefaults {
     /**
@@ -489,14 +498,19 @@ object AskDefaults {
         offered(registered, settings.askProvidersOff, deviceSupported)
 
     /**
-     * Where a new question starts: the reader's choice while it is on,
-     * otherwise the first place offered. Null when nothing is offered — a
-     * phone that cannot run Gemini Nano, with no provider on.
+     * Where a new question starts: the reader's choice while it is on;
+     * otherwise the phone, where it is offered; otherwise the provider the
+     * reader added first of those that are on. Null when nothing is offered —
+     * a phone that cannot run Gemini Nano, with no provider on.
+     *
+     * @param registered the reader's providers in the order they were added
+     *   (`AIKeys.registered`), not the order lists show them in.
      */
-    fun defaultAnswerer(stored: String?, offered: List<AskAnswerer>): AskAnswerer? {
+    fun defaultAnswerer(stored: String?, offered: List<AskAnswerer>, registered: List<ProviderKind>): AskAnswerer? {
         val chosen = answerer(stored)
         if (chosen != null && chosen in offered) return chosen
-        return offered.firstOrNull()
+        if (AskAnswerer.DEVICE in offered) return AskAnswerer.DEVICE
+        return registered.map(AskAnswerer::of).firstOrNull { it in offered }
     }
 
     /**
@@ -542,6 +556,20 @@ object AskDefaults {
     fun providerConnected(kind: ProviderKind, makeDefault: Boolean, settings: PlaybackSettings) {
         setProvider(kind, on = true, settings = settings)
         if (makeDefault) setDefault(AskAnswerer.of(kind), settings)
+    }
+
+    /**
+     * A provider's key or sign-in has been replaced — a new key, a key
+     * entered again, a key in place of a sign-in. Its switch is the reader's
+     * and is left as it was; it is made the default, or stops being it, as
+     * the reader said. Null leaves the default alone.
+     */
+    fun providerReplaced(kind: ProviderKind, makeDefault: Boolean?, settings: PlaybackSettings) {
+        when (makeDefault) {
+            null -> Unit
+            true -> setDefault(AskAnswerer.of(kind), settings)
+            false -> if (settings.askDefaultAnswerer == kind.rawValue) settings.askDefaultAnswerer = null
+        }
     }
 
     /**

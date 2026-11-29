@@ -238,6 +238,58 @@ class ProviderKeySetupTest {
         assertTrue("connected is on", coordinator.isProviderOn(ProviderKind.OPENAI))
     }
 
+    /**
+     * Replace Key, or a key entered again: "Make it my default" starts where
+     * the reader left the default, and the account's switch stays as it was.
+     */
+    @Test
+    fun `a replacement key starts at the default as it stands, and keeps the account's switch`() {
+        assertTrue(coordinator.registerKey(ProviderKind.ANTHROPIC, "sk-ant-test-1", opus))
+        coordinator.setProvider(ProviderKind.ANTHROPIC, on = false)
+        showKey(ProviderKind.ANTHROPIC)
+        compose.onNodeWithTag("aiKey.field").performTextInput("sk-ant-test-2")
+        compose.onNodeWithTag("aiKey.check").performClick()
+        listed.complete(listOf(opus))
+        compose.waitUntil(5_000) { exists("aiKey.agree") }
+
+        compose.onNode(hasTestTag("aiKey.makeDefault") and isToggleable()).assertIsOff()
+        compose.onNodeWithTag("aiKey.agree").performClick()
+        compose.waitForIdle()
+
+        assertEquals("sk-ant-test-2", tokens.read("anthropic"))
+        assertEquals("still off, as the reader left it", listOf("anthropic"), settings.askProvidersOff)
+        assertNull(settings.askDefaultAnswerer)
+    }
+
+    @Test
+    fun `a replacement key for the default starts as the default`() {
+        assertTrue(coordinator.registerKey(ProviderKind.ANTHROPIC, "sk-ant-test-1", opus, makeDefault = true))
+        showKey(ProviderKind.ANTHROPIC)
+        compose.onNodeWithTag("aiKey.field").performTextInput("sk-ant-test-2")
+        compose.onNodeWithTag("aiKey.check").performClick()
+        listed.complete(listOf(opus))
+        compose.waitUntil(5_000) { exists("aiKey.agree") }
+
+        compose.onNode(hasTestTag("aiKey.makeDefault") and isToggleable()).assertIsOn()
+        // Turned off here, it stops being the default.
+        compose.onNode(hasTestTag("aiKey.makeDefault") and isToggleable()).performClick()
+        compose.onNodeWithTag("aiKey.agree").performClick()
+        compose.waitForIdle()
+        assertNull(settings.askDefaultAnswerer)
+        assertTrue(coordinator.isProviderOn(ProviderKind.ANTHROPIC))
+    }
+
+    @Test
+    fun `a sign-in in place of OpenAI's key starts at the default as it stands`() {
+        assertTrue(coordinator.registerKey(ProviderKind.OPENAI, "sk-test-1", sol))
+        signInToTheList()
+        compose.onNode(hasTestTag("aiKey.makeDefault") and isToggleable()).assertIsOff()
+        compose.onNodeWithTag("aiKey.agree").performClick()
+        compose.waitForIdle()
+        assertTrue(coordinator.keys.registration(ProviderKind.OPENAI)!!.isChatGptSignIn)
+        assertNull(settings.askDefaultAnswerer)
+    }
+
     @Test
     fun `a key the provider refuses is said under the field, in the alert colour, and nothing is saved`() {
         showKey(ProviderKind.ANTHROPIC)
@@ -614,6 +666,8 @@ class ProviderKeySetupTest {
         showManage(ProviderKind.ANTHROPIC)
 
         says(AskAICopy.MANAGE_SUB_KEY)
+        // Unsealed off the main thread, so shown a moment after the page.
+        compose.waitUntil(5_000) { compose.onAllNodes(hasText("sk-ant-…t-1"), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
         rowSays("aiKey.key", "sk-ant-…t-1")
         doesNotSay("sk-ant-test-1")
         says(AskAICopy.keyFactCost(ProviderKind.ANTHROPIC))

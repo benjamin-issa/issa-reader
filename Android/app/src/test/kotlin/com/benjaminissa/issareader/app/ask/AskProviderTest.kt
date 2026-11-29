@@ -226,7 +226,7 @@ class AskProviderTest {
         try {
             val both = listOf(ProviderKind.ANTHROPIC, ProviderKind.OPENAI)
             fun start(registered: List<ProviderKind> = both, deviceSupported: Boolean = true): AskAnswerer? =
-                AskDefaults.defaultAnswerer(settings.askDefaultAnswerer, AskDefaults.offered(settings, registered, deviceSupported))
+                AskDefaults.defaultAnswerer(settings.askDefaultAnswerer, AskDefaults.offered(settings, registered, deviceSupported), registered)
             assertEquals("a question goes to a provider only because the reader chose it", AskAnswerer.DEVICE, start())
             AskDefaults.setDefault(AskAnswerer.OPENAI, settings)
             assertEquals(AskAnswerer.OPENAI, start())
@@ -237,9 +237,10 @@ class AskProviderTest {
                 listOf(AskAnswerer.DEVICE, AskAnswerer.OPENAI, AskAnswerer.ANTHROPIC),
                 AskDefaults.offered(settings, both, deviceSupported = true),
             )
-            // A phone that can never run Gemini Nano starts on the first provider offered.
+            // A phone that can never run Gemini Nano starts on the provider
+            // added first, as it always has, whatever order the lists show.
             settings.askDefaultAnswerer = null
-            assertEquals(AskAnswerer.OPENAI, start(deviceSupported = false))
+            assertEquals(AskAnswerer.ANTHROPIC, start(deviceSupported = false))
             assertEquals(listOf(AskAnswerer.ANTHROPIC), AskDefaults.offered(settings, listOf(ProviderKind.ANTHROPIC), deviceSupported = false))
         } finally {
             settings.close()
@@ -315,7 +316,7 @@ class AskProviderTest {
     }
 
     @Test
-    fun `a provider switched off brings nothing, and connecting it again turns it on`() {
+    fun `a provider switched off brings nothing until it is switched on again`() {
         val (defaults, tokens) = registeredBeforeLaunch(ProviderKind.ANTHROPIC)
         val platform = CountingPlatform().apply { hasSystemService = false }
         harness(platform = platform, defaults = defaults, keyStore = tokens).use { harness ->
@@ -327,7 +328,10 @@ class AskProviderTest {
                 assertNull(coordinator.defaultAnswerer)
                 assertEquals(listOf(ProviderKind.ANTHROPIC), coordinator.switchedOffProviders)
                 assertTrue("still connected, so the switch stays usable", coordinator.isSupported)
+                // A new key for it leaves its switch where the reader put it.
                 assertTrue(coordinator.registerKey(ProviderKind.ANTHROPIC, "sk-ant-test-2", claude, makeDefault = true))
+                assertFalse(coordinator.canAsk)
+                coordinator.setProvider(ProviderKind.ANTHROPIC, on = true)
                 assertTrue(coordinator.canAsk)
                 assertEquals(AskAnswerer.ANTHROPIC, coordinator.defaultAnswerer)
                 assertEquals("anthropic", settings.askDefaultAnswerer)
@@ -542,6 +546,78 @@ class AskProviderTest {
         assertFalse(keys.register(ProviderKind.ANTHROPIC, "sk-ant-test-1", claude))
         assertFalse(keys.hasAny)
         assertNull(defaults.getString(AIKeys.REGISTRATIONS_KEY))
+    }
+
+    @Test
+    fun `on a phone without Gemini Nano, an upgrader's questions stay with the provider they added first`() {
+        val (defaults, tokens) = registeredBeforeLaunch(ProviderKind.ANTHROPIC, ProviderKind.OPENAI)
+        val platform = CountingPlatform().apply { hasSystemService = false }
+        harness(platform = platform, defaults = defaults, keyStore = tokens).use { harness ->
+            harness.run {
+                assertEquals(AskAnswerer.ANTHROPIC, coordinator.defaultAnswerer)
+                assertEquals("the menu keeps its own order", listOf(AskAnswerer.OPENAI, AskAnswerer.ANTHROPIC), coordinator.offeredAnswerers)
+            }
+        }
+    }
+
+    @Test
+    fun `with every account switched off on a phone without Gemini Nano, the sheet says nothing can answer and nothing is indexed`() {
+        val (defaults, tokens) = registeredBeforeLaunch(ProviderKind.ANTHROPIC)
+        val platform = CountingPlatform().apply { hasSystemService = false }
+        harness(platform = platform, defaults = defaults, keyStore = tokens).use { harness ->
+            harness.run {
+                assertNull(coordinator.sheetNotice)
+                assertTrue(coordinator.indexesInBackground)
+                coordinator.setProvider(ProviderKind.ANTHROPIC, on = false)
+                assertEquals(AskCopy.unsupported(), coordinator.sheetNotice)
+                assertFalse("no book indexed for nothing to ask", coordinator.indexesInBackground)
+                assertFalse(coordinator.canAsk)
+                assertTrue("still connected, so the switch stays on", settings.askEnabled)
+                assertEquals("ML Kit is never asked anything", 0, platform.calls)
+            }
+        }
+    }
+
+    @Test
+    fun `replacing a key keeps its switch where the reader left it`() = harness().use { harness ->
+        harness.run {
+            register(ProviderKind.ANTHROPIC)
+            coordinator.setProvider(ProviderKind.ANTHROPIC, on = false)
+            assertTrue(coordinator.isReplacement(ProviderKind.ANTHROPIC))
+            assertTrue(coordinator.registerKey(ProviderKind.ANTHROPIC, "sk-ant-test-2", claude, makeDefault = true))
+            assertFalse("a replaced key does not switch the account back on", coordinator.isProviderOn(ProviderKind.ANTHROPIC))
+            assertTrue(coordinator.isStoredDefault(ProviderKind.ANTHROPIC))
+            assertEquals("off, it is passed over", AskAnswerer.DEVICE, coordinator.defaultAnswerer)
+
+            coordinator.setProvider(ProviderKind.ANTHROPIC, on = true)
+            assertTrue(coordinator.registerKey(ProviderKind.ANTHROPIC, "sk-ant-test-3", claude, makeDefault = false))
+            assertFalse("no longer the default, as the reader said", coordinator.isStoredDefault(ProviderKind.ANTHROPIC))
+            assertTrue(coordinator.isProviderOn(ProviderKind.ANTHROPIC))
+
+            // A new connection is switched on whatever was remembered.
+            assertFalse(coordinator.isReplacement(ProviderKind.OPENAI))
+            settings.askProvidersOff = listOf("openai")
+            assertTrue(coordinator.registerKey(ProviderKind.OPENAI, "sk-test-1", gpt, makeDefault = false))
+            assertTrue(coordinator.isProviderOn(ProviderKind.OPENAI))
+        }
+    }
+
+    @Test
+    fun `an account connected while Ask is off for want of Gemini Nano makes the switch the way on`() {
+        val platform = CountingPlatform().apply { hasSystemService = false }
+        harness(platform = platform, askEnabled = false).use { harness ->
+            harness.run {
+                coordinator.setEnabled(true)
+                assertFalse(settings.askEnabled)
+                assertEquals(AskSettingsState.Unsupported, coordinator.settingsState)
+                register(ProviderKind.ANTHROPIC)
+                assertEquals("the reason it went off no longer stands", AskSettingsState.Off, coordinator.settingsState)
+                assertTrue(coordinator.isSupported)
+                coordinator.setEnabled(true)
+                assertTrue(settings.askEnabled)
+                assertEquals(0, platform.calls)
+            }
+        }
     }
 
     @Test

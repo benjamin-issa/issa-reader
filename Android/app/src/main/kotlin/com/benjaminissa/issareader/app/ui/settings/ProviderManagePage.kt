@@ -88,7 +88,9 @@ internal fun ProviderManagePage(
     // Read from the sign-in, or the sealed key, once as the page opens; kept
     // nowhere else.
     val account = remember(registration) { if (chatGptPlan) coordinator.signedInAccount(kind) else null }
-    val masked = remember(registration) { if (chatGptPlan) null else coordinator.maskedKey(kind) }
+    // The key unsealed off the main thread, and shown as "…" until it is.
+    var masked by remember(registration) { mutableStateOf<String?>(null) }
+    LaunchedEffect(registration) { masked = coordinator.maskedKey(kind) }
 
     SettingsPage(title = kind.displayName, onBack = onBack, largeTitle = false, listTag = "screen.aiKey") {
         item(key = "manage.header") {

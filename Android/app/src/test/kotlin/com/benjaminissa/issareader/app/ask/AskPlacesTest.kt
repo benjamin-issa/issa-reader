@@ -138,18 +138,60 @@ class AskPlacesTest {
     // The default
 
     @Test
-    fun `the stored default while it is on, otherwise the first place offered`() {
+    fun `the stored default while it is on, otherwise the phone`() {
         val all = listOf(AskAnswerer.DEVICE, AskAnswerer.OPENAI, AskAnswerer.ANTHROPIC)
-        assertEquals(AskAnswerer.DEVICE, AskDefaults.defaultAnswerer(null, all))
-        assertEquals(AskAnswerer.OPENAI, AskDefaults.defaultAnswerer("openai", all))
-        assertEquals(AskAnswerer.ANTHROPIC, AskDefaults.defaultAnswerer("anthropic", all))
+        val both = listOf(openAi, anthropic)
+        assertEquals(AskAnswerer.DEVICE, AskDefaults.defaultAnswerer(null, all, both))
+        assertEquals(AskAnswerer.OPENAI, AskDefaults.defaultAnswerer("openai", all, both))
+        assertEquals(AskAnswerer.ANTHROPIC, AskDefaults.defaultAnswerer("anthropic", all, both))
         // Off, not connected, or a name nothing knows: the fallback.
-        assertEquals(AskAnswerer.DEVICE, AskDefaults.defaultAnswerer("anthropic", listOf(AskAnswerer.DEVICE, AskAnswerer.OPENAI)))
-        assertEquals("Apple's servers are not a place here", AskAnswerer.DEVICE, AskDefaults.defaultAnswerer("cloud", all))
-        assertEquals(AskAnswerer.DEVICE, AskDefaults.defaultAnswerer("mistral", all))
-        // No phone: the first provider; nothing at all: nowhere.
-        assertEquals(AskAnswerer.OPENAI, AskDefaults.defaultAnswerer("device", listOf(AskAnswerer.OPENAI, AskAnswerer.ANTHROPIC)))
-        assertNull(AskDefaults.defaultAnswerer(null, emptyList()))
+        assertEquals(AskAnswerer.DEVICE, AskDefaults.defaultAnswerer("anthropic", listOf(AskAnswerer.DEVICE, AskAnswerer.OPENAI), both))
+        assertEquals("Apple's servers are not a place here", AskAnswerer.DEVICE, AskDefaults.defaultAnswerer("cloud", all, both))
+        assertEquals(AskAnswerer.DEVICE, AskDefaults.defaultAnswerer("mistral", all, both))
+        // Nothing at all: nowhere.
+        assertNull(AskDefaults.defaultAnswerer(null, emptyList(), emptyList()))
+        assertNull(AskDefaults.defaultAnswerer(null, emptyList(), both))
+    }
+
+    /**
+     * On a phone that cannot run Gemini Nano, builds up to 1.9.0 (13) started
+     * a question on the provider the reader added first. The fallback keeps
+     * that, whatever order the lists show the providers in, so an upgrade
+     * never moves the reader's questions to another bill.
+     */
+    @Test
+    fun `with no phone to fall back on, the provider added first that is on`() {
+        val offered = listOf(AskAnswerer.OPENAI, AskAnswerer.ANTHROPIC)
+        assertEquals(AskAnswerer.ANTHROPIC, AskDefaults.defaultAnswerer(null, offered, registered = listOf(anthropic, openAi)))
+        assertEquals(AskAnswerer.OPENAI, AskDefaults.defaultAnswerer(null, offered, registered = listOf(openAi, anthropic)))
+        assertEquals(AskAnswerer.ANTHROPIC, AskDefaults.defaultAnswerer("device", offered, registered = listOf(anthropic, openAi)))
+        // The first added is off: the next added that is on.
+        assertEquals(AskAnswerer.OPENAI, AskDefaults.defaultAnswerer(null, listOf(AskAnswerer.OPENAI), registered = listOf(anthropic, openAi)))
+        // A choice that is on still wins.
+        assertEquals(AskAnswerer.OPENAI, AskDefaults.defaultAnswerer("openai", offered, registered = listOf(anthropic, openAi)))
+        // The lists keep their own order regardless.
+        assertEquals(offered, AskDefaults.offered(listOf(anthropic, openAi), emptyList(), deviceSupported = false))
+    }
+
+    @Test
+    fun `replacing a key keeps its switch, and sets or clears the default as asked`() {
+        val settings = settings()
+        AskDefaults.setProvider(anthropic, on = false, settings = settings)
+        AskDefaults.providerReplaced(anthropic, makeDefault = true, settings = settings)
+        assertEquals("anthropic", settings.askDefaultAnswerer)
+        assertEquals("the switch is the reader's", listOf("anthropic"), settings.askProvidersOff)
+
+        AskDefaults.providerReplaced(anthropic, makeDefault = false, settings = settings)
+        assertNull(settings.askDefaultAnswerer)
+
+        // Another provider's default is not touched, and null touches nothing.
+        AskDefaults.setDefault(AskAnswerer.OPENAI, settings)
+        AskDefaults.providerReplaced(anthropic, makeDefault = false, settings = settings)
+        assertEquals("openai", settings.askDefaultAnswerer)
+        AskDefaults.providerReplaced(openAi, makeDefault = null, settings = settings)
+        assertEquals("openai", settings.askDefaultAnswerer)
+        assertEquals(listOf("anthropic"), settings.askProvidersOff)
+        settings.close()
     }
 
     @Test
@@ -178,7 +220,7 @@ class AskPlacesTest {
         val settings = settings()
         val registered = listOf(openAi, anthropic)
         fun start(): AskAnswerer? =
-            AskDefaults.defaultAnswerer(settings.askDefaultAnswerer, AskDefaults.offered(settings, registered, deviceSupported = true))
+            AskDefaults.defaultAnswerer(settings.askDefaultAnswerer, AskDefaults.offered(settings, registered, deviceSupported = true), registered)
         AskDefaults.setDefault(AskAnswerer.ANTHROPIC, settings)
         assertEquals(AskAnswerer.ANTHROPIC, start())
         AskDefaults.setProvider(anthropic, on = false, settings = settings)
