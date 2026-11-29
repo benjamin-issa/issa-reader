@@ -120,7 +120,6 @@ struct AskDisclosureBand: View {
         // it: Your question, The book so far."
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityText)
-        .accessibilityIdentifier("ask.band")
     }
 
     private var accessibilityText: String {

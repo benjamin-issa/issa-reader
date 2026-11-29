@@ -485,7 +485,6 @@ struct AskAccountRow: View {
                 .padding(.vertical, 10)
             }
         }
-        .accessibilityIdentifier("settings.ask.account.\(kind.rawValue)")
     }
 
     private func connected(_ registration: AIKeys.Registration) -> some View {
