@@ -261,6 +261,8 @@ fun BackButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
  *
  * @param navigationIcon what stands where the back button would, for a root
  *   screen that has a button there of its own.
+ * @param titleAccessory drawn after the title, in both its sizes: Ask AI's
+ *   Beta capsule.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -271,6 +273,7 @@ fun LargeTitleBar(
     onBack: (() -> Unit)? = null,
     navigationIcon: @Composable () -> Unit = { if (onBack != null) BackButton(onBack, Modifier.padding(start = Metrics.spacing8)) },
     actions: @Composable RowScope.() -> Unit = {},
+    titleAccessory: (@Composable () -> Unit)? = null,
 ) {
     val expandedStyle = MaterialTheme.typography.headlineMedium
     LargeTopAppBar(
@@ -279,7 +282,15 @@ fun LargeTitleBar(
             // headlineMedium, and the collapsed one in the inline bar, which
             // stays where Material centres it.
             val expanded = LocalTextStyle.current.fontSize == expandedStyle.fontSize
-            Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = if (expanded) Modifier.offset(y = LargeTitleDrop) else Modifier)
+            val drop = if (expanded) Modifier.offset(y = LargeTitleDrop) else Modifier
+            if (titleAccessory == null) {
+                Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = drop)
+            } else {
+                Row(drop, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Metrics.spacing8)) {
+                    Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                    titleAccessory()
+                }
+            }
         },
         modifier = modifier,
         navigationIcon = navigationIcon,
