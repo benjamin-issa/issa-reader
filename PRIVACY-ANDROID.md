@@ -16,19 +16,19 @@ means of obtaining it.
 Issa Reader can also open EPUB books you choose from your own files, with no
 server at all. Those books, and your place in them, stay on your device.
 
-If you turn on "Ask AI about this book", Google's ML Kit library, which runs the
+If you turn on "Ask AI about your books", Google's ML Kit library, which runs the
 on-device model that answers, sends Google diagnostics about its own use. It
 never sends your questions, the answers or your books. It is off unless you
 turn it on.
 
-If you add your own Anthropic or OpenAI API key in Settings › Advanced, or (from
+If you add your own Anthropic or OpenAI API key in Settings › Ask AI, or (from
 version 1.9.0) sign in there with your ChatGPT account, a question you choose to
 send to that provider goes there, with the book you are reading up to your
 place, under your account with them. Nothing changes unless you add a key or
 sign in.
 
 From version 1.9.0 you can also download an optional search model, which runs
-on your device and helps "Ask AI about this book" find earlier scenes. It is
+on your device and helps "Ask AI about your books" find earlier scenes. It is
 delivered once by Google Play where Play can supply it, and otherwise downloaded
 once from this project's releases on GitHub. Neither learns anything about your
 books or your questions; each sees only the download itself.
@@ -48,7 +48,7 @@ so they are named up front.
 | **Issa Reader** (this app) | Software that runs on your Android device. Published by the developer named at the end of this policy. Collects nothing. |
 | **Your Storyteller server** | A computer you or somebody you know operates, at an address you type into the app. It holds your library and your reading position. **It is not operated by the developer of Issa Reader.** |
 | **Google** | Distributes the app through Google Play, and provides system features the app uses. Google's own privacy policy governs anything Google receives. |
-| **An AI provider you choose** (optional) | Anthropic or OpenAI, only if you add your own API key in Settings › Advanced or, from version 1.9.0, sign in there with your ChatGPT account. Their privacy policy governs what they receive, under your account with them. |
+| **An AI provider you choose** (optional) | Anthropic or OpenAI, only if you add your own API key in Settings › Ask AI or, from version 1.9.0, sign in there with your ChatGPT account. Their privacy policy governs what they receive, under your account with them. |
 
 This policy covers the first only. What your server does with your data is
 governed by whoever runs it — which, for most people using Issa Reader, is
@@ -98,7 +98,7 @@ described in the next section.
   is never written to the log. The provider and model you chose for each are
   kept with your preferences, which are backed up; a backup restored to another
   device brings those and not the key. Signing out of your server does not
-  remove a key; removing it in Settings › Advanced, or uninstalling the app,
+  remove a key; removing it in Settings › Ask AI, or uninstalling the app,
   does.
 - **Your ChatGPT sign-in, if you use one** (from version 1.9.0), held the same
   way and under the same rules — encrypted with a key held in the Android
@@ -131,13 +131,13 @@ described in the next section.
   book, holding that book's own words so the app can search what you have
   already read. It is built on your device the first time you ask a question
   about that book or, from version 1.9.0, once you have downloaded the optional
-  search model, when you open a book with "Ask AI about this book" turned on.
+  search model, when you open a book with "Ask AI about your books" turned on.
   It is excluded from backup, and is deleted when you delete the
   download, remove a book you added from your files, or sign out (books from
   your server). Your questions and the answers are never written down: they
   exist while the sheet is open and are gone when you close it.
 - **An optional on-device search model** (from version 1.9.0), if you choose to
-  download it in Settings › Ask AI about this book (about 165 MB, excluded from
+  download it in Settings › Ask AI (about 165 MB, excluded from
   backup). It runs entirely on your device to match questions with earlier
   passages in what you have already read; what it works out about a book is
   kept in that book's text index, above, and nowhere else. It can be removed at
@@ -165,7 +165,7 @@ and audio, and record how far through a book you are. It contacts no server othe
 than the address you enter. What that server logs or retains is determined by its
 operator and by the Storyteller software, not by this app.
 
-**2. Google, only if you turn on "Ask AI about this book".** The model that
+**2. Google, only if you turn on "Ask AI about your books".** The model that
 answers runs on your device, through Google's ML Kit library, and ML Kit reports
 diagnostics about its own use to Google. According to Google's
 [ML Kit data disclosure](https://developers.google.com/ml-kit/android-data-disclosure),
@@ -185,7 +185,7 @@ all of this stops when you turn the feature off.
 not to the widget or the launcher's shortcuts. They are read from the copy on
 your device, and nothing about them leaves it.
 
-**"Ask AI about this book" sends your questions nowhere unless you choose a
+**"Ask AI about your books" sends your questions nowhere unless you choose a
 provider of your own (3, below).** It is answered by Gemini Nano, the on-device
 model behind Android's AICore, running on the device in your hand. Your
 question, and the excerpts from your own book that it is answered from, are
@@ -222,16 +222,16 @@ downloaded the model runs completely offline on your device. The download
 carries on if you leave the app, under a notification that says so; on mobile
 data the app asks before it starts.
 
-**3. An AI provider, only with your own key or sign-in.** In Settings › Advanced you can add
+**3. An AI provider, only with your own key or sign-in.** In Settings › Ask AI you can add
 an Anthropic or OpenAI API key of your own. Nothing about Ask changes until you
 do. Adding one shows what will be sent and to whom, and saves nothing until you
 agree. After that, a question goes to that provider only when you choose it in
 the Ask screen, or make it your default in Settings: the question and the book
 you are reading, up to your place. It is sent over HTTPS, to Anthropic's or
 OpenAI's own API address and nowhere else, under your account and billed to it.
-The app asks OpenAI not to store the conversation. What each provider keeps of
-what it receives, and for how long, is governed by its own privacy policy (see
-*Third parties*, below) and your account with it. Nothing is sent to a provider
+Each connected account has a switch in Settings › Ask AI that leaves it out of
+the Ask screen without disconnecting it. Governed by each provider's privacy
+policy (see *Third parties*, below) and your account with it. Nothing is sent to a provider
 before you ask it something. On a device that cannot run Gemini Nano, a
 key you add is what answers. If the provider cannot answer, the app says why; it
 never sends the question somewhere else on its own. The developer receives
@@ -251,12 +251,10 @@ to. As with a key, the app shows what will be sent and to whom before anything
 is saved, and after that a question goes to OpenAI only when you choose it: the
 question and the book you are reading, up to your place. Those requests count
 toward your ChatGPT plan's usage limits. They are made under your ChatGPT
-account, not an API account, so nothing said above about a key is promised for
-them: what OpenAI keeps of them, for how long, and whether it uses them to
-improve its models are governed by
-[OpenAI's privacy policy](https://openai.com/policies/privacy-policy/) and by
-the data controls in your ChatGPT account's own settings, which are yours to
-check and to change. Signing out in Settings › Advanced deletes the tokens from
+account, not an API account. Governed by
+[OpenAI's privacy policy](https://openai.com/policies/privacy-policy/) and the
+data controls in your ChatGPT account's own settings, which are yours to check
+and to change. Signing out in Settings › Ask AI deletes the tokens from
 your device and asks OpenAI to revoke them. The developer receives nothing.
 
 **If you choose to share a diagnostics log**, the export goes wherever *you* send
@@ -270,7 +268,7 @@ developer.
 Google Play's policy requires that any third party receiving user data offer
 equivalent protection. **The only third party that receives anything from this
 app on its own account is Google, and only the ML Kit diagnostics described
-above, once you turn on "Ask AI about this book".** Google's own privacy policy
+above, once you turn on "Ask AI about your books".** Google's own privacy policy
 governs them. The others are yours to make: a question you choose to send to an AI
 provider with your own key or sign-in, which goes to your own account with them
 under their terms, and the search model's download, if you ask for it. For
@@ -317,9 +315,9 @@ can:
 - delete individual downloads under **Downloads & storage**;
 - remove a book you added from your files under **On this phone**;
 - remove an AI key you added, or sign out of ChatGPT, under **Settings ›
-  Advanced**; signing out of ChatGPT also asks OpenAI to revoke the tokens it
+  Ask AI**; signing out of ChatGPT also asks OpenAI to revoke the tokens it
   issued;
-- remove the optional search model under **Settings › Ask AI about this book**
+- remove the optional search model under **Settings › Ask AI**
   ("Remove" on its row), which deletes its file from your device;
 - uninstall the app, which removes all of its storage — token, cache, downloads,
   preferences, widget snapshot and log;
@@ -327,7 +325,7 @@ can:
 
 **At Google:** what Google keeps of the ML Kit diagnostics is governed by its
 own privacy policy. The developer holds none of them and cannot delete them;
-turning "Ask AI about this book" off stops any more being sent.
+turning "Ask AI about your books" off stops any more being sent.
 
 **At an AI provider you added a key for, or signed in to:** what it keeps of the
 questions you sent it is governed by its own policy and your account with it;
