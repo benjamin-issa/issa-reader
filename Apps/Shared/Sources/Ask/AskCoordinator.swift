@@ -1211,6 +1211,15 @@ final class DownloadWake {
 /// Every sentence this feature shows names it, because "this device" reads as a
 /// support article and the promise being made is about *their* machine.
 enum AskDevice {
+    /// The device's own symbol, for the card that says it answers here.
+    static var symbol: String {
+        switch noun {
+        case "Mac": "laptopcomputer"
+        case "iPad": "ipad"
+        default: "iphone"
+        }
+    }
+
     static var noun: String {
         #if os(macOS)
         "Mac"

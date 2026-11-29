@@ -53,7 +53,9 @@ enum AskAICopy {
     // MARK: - 02–05 The page
 
     static let pageTitle = "Ask AI"
-    static let masterTitle = "Ask AI about your books"
+    /// The switch's title: the one string the sheet's way to hide the button
+    /// quotes (`AskDevice.switchTitle`), so the two cannot drift apart.
+    static var masterTitle: String { AskDevice.switchTitle }
     static let masterOffNote = "Turn on to see the Ask button while you read. Nothing is set up or sent until you do."
     static let defaultHeader = "Start questions with"
     static let defaultRow = "Default"

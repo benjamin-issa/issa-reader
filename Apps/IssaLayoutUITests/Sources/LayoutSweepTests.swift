@@ -661,6 +661,13 @@ final class LayoutSweepTests: XCTestCase {
             XCTAssertEqual(servers.value as? String, "0", "off unless the reader turns them on")
             tapSwitch(servers)
             let turnOn = app.buttons["ask.appleServers.turnOn"].firstMatch
+            // Once more if the first tap landed while the page was still
+            // settling from the scroll (seen once on the 17 Pro): the switch
+            // cannot turn on without the sheet, so a second tap is safe.
+            if !turnOn.waitForExistence(timeout: 5) {
+                XCTAssertEqual(servers.value as? String, "0", "Apple's servers turned on without asking")
+                tapSwitch(servers)
+            }
             XCTAssertTrue(turnOn.waitForExistence(timeout: 10), "turning them on asks first")
             capture(app, "askAppleServers")
             app.buttons["ask.appleServers.notNow"].firstMatch.tap()

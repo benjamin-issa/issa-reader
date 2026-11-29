@@ -110,18 +110,24 @@ struct AskAISettingsPage: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 title
-                Toggle(isOn: $settings.askEnabled) {
-                    Label {
-                        Text(AskAICopy.masterTitle).foregroundStyle(Palette.ink)
-                    } icon: {
-                        Image(systemName: "sparkle").foregroundStyle(Palette.tangerinePressed)
-                    }
+                // The switch at the row's end on every platform: the Mac's
+                // own switch style sits right after its label.
+                HStack(spacing: 12) {
+                    Image(systemName: "sparkle")
+                        .foregroundStyle(Palette.tangerinePressed)
+                        .accessibilityHidden(true)
+                    Text(AskAICopy.masterTitle)
+                        .foregroundStyle(Palette.ink)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Toggle(AskAICopy.masterTitle, isOn: $settings.askEnabled)
+                        .toggleStyle(.switch)
+                        .labelsHidden()
+                        .tint(Palette.tangerine)
+                        .accessibilityIdentifier("settings.ask.toggle")
                 }
-                .tint(Palette.tangerine)
                 .padding(.horizontal, 18)
                 .padding(.vertical, 12)
                 .askRowGroup()
-                .accessibilityIdentifier("settings.ask.toggle")
                 if settings.askEnabled {
                     AskSectionNote(text: AskAICopy.spoilers)
                     defaultSection
@@ -283,7 +289,7 @@ struct AskAISettingsPage: View {
     private var deviceCard: some View {
         let supported = deviceSupported
         return AskPlaceCard(
-            symbol: "iphone",
+            symbol: AskDevice.symbol,
             tone: supported ? Palette.Band.device : Palette.Band.warning,
             title: AskAICopy.deviceTitle,
             isDefault: defaultPlace == .device,
@@ -369,6 +375,7 @@ struct AskAISettingsPage: View {
             identifier: "settings.ask.place.apple",
         ) {
             Toggle(AskAICopy.appleSwitch, isOn: on)
+                .toggleStyle(.switch)
                 .labelsHidden()
                 .tint(Palette.tangerine)
                 .disabled(!usable)
@@ -520,6 +527,7 @@ struct AskAccountRow: View {
                 .frame(width: 1, height: 32)
                 .accessibilityHidden(true)
             Toggle(AskAICopy.accountSwitch(kind), isOn: on)
+                .toggleStyle(.switch)
                 .labelsHidden()
                 .tint(Palette.tangerine)
                 .accessibilityLabel(AskAICopy.accountSwitch(kind))

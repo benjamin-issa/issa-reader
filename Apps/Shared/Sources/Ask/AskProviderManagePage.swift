@@ -75,6 +75,7 @@ struct AskProviderManagePage: View {
 
                 VStack(spacing: 0) {
                     Toggle(AskAICopy.manageUse, isOn: on)
+                        .toggleStyle(.switch)
                         .tint(Palette.tangerine)
                         .foregroundStyle(Palette.ink)
                         .padding(.horizontal, 18)

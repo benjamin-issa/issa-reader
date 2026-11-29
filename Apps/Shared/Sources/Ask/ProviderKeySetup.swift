@@ -74,7 +74,9 @@ struct ProviderModelList: View {
     var isChatGPTPlan: Bool = false
 
     var body: some View {
-        Section {
+        // Through `SettingsSection`, so the footer wraps on the Mac rather
+        // than stopping at one line.
+        SettingsSection(note: isChatGPTPlan ? AskAICopy.modelFooterPlan : AskAICopy.modelFooterKey) {
             ForEach(models) { model in
                 Button {
                     chosen = model
@@ -101,10 +103,6 @@ struct ProviderModelList: View {
             }
         } header: {
             Text(isChatGPTPlan ? AskAICopy.modelHeaderPlan : AskAICopy.modelHeaderKey)
-        } footer: {
-            Text(isChatGPTPlan
-                ? AskAICopy.modelFooterPlan
-                : AskAICopy.modelFooterKey)
         }
     }
 }

@@ -75,7 +75,10 @@ struct AskAddAccountSheet: View {
 
     var body: some View {
         NavigationStack(path: $path) {
-            AskAddAccountOptions(path: $path)
+            // The sheet's own dismiss, handed down: on the Mac, a dismiss read
+            // inside the stack's root did not close the sheet, and Cancel and
+            // Escape did nothing.
+            AskAddAccountOptions(path: $path, onCancel: { dismiss() })
                 .navigationDestination(for: AskAddRoute.self) { route in
                     switch route {
                     case .chatGPT:
@@ -114,13 +117,13 @@ struct AskAddAccountSheet: View {
 /// The three ways to connect an account (08).
 private struct AskAddAccountOptions: View {
     @Binding var path: [AskAddRoute]
+    let onCancel: () -> Void
     @Environment(AskCoordinator.self) private var coordinator
-    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         let openAI = coordinator.keys.registration(for: .openAI)?.authMethod
         List {
-            Section {
+            SettingsSection(note: AskAICopy.addFooter) {
                 option(
                     symbol: "person.badge.key", title: AskAICopy.addChatGPTTitle,
                     subtitle: openAI == .apiKey ? AskAICopy.addReplacesKey : AskAICopy.addChatGPTSubtitle,
@@ -143,8 +146,6 @@ private struct AskAddAccountOptions: View {
                     .font(.subheadline)
                     .foregroundStyle(Palette.inkSecondary)
                     .textCase(nil)
-            } footer: {
-                Text(AskAICopy.addFooter).foregroundStyle(Palette.inkSecondary)
             }
             .paperRowBackground()
         }
@@ -155,7 +156,7 @@ private struct AskAddAccountOptions: View {
         #endif
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
-                Button(AskAICopy.cancel) { dismiss() }
+                Button(AskAICopy.cancel) { onCancel() }
                     .accessibilityIdentifier("ask.add.cancel")
             }
         }
@@ -497,7 +498,7 @@ private struct AskProviderModelChoice: View {
         @Bindable var flow = flow
         List {
             ProviderModelList(kind: kind, models: flow.models, chosen: $flow.chosen, isChatGPTPlan: isChatGPT)
-            Section {
+            SettingsSection(note: isChatGPT ? nil : AskAICopy.keyConsent(kind)) {
                 Toggle(isOn: $flow.makeDefault) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(AskAICopy.makeDefaultTitle).foregroundStyle(Palette.ink)
@@ -506,14 +507,9 @@ private struct AskProviderModelChoice: View {
                             .foregroundStyle(Palette.inkSecondary)
                     }
                 }
+                .toggleStyle(.switch)
                 .tint(Palette.tangerine)
                 .accessibilityIdentifier("ask.model.makeDefault")
-            } footer: {
-                if !isChatGPT {
-                    Text(AskAICopy.keyConsent(kind))
-                        .font(.footnote)
-                        .foregroundStyle(Palette.ink)
-                }
             }
             .paperRowBackground()
             Section {
