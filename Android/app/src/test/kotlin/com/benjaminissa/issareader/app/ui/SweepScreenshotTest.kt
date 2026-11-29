@@ -1,14 +1,34 @@
 package com.benjaminissa.issareader.app.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import com.benjaminissa.issareader.app.NoMotion
+import com.benjaminissa.issareader.app.ask.AskDefaults
+import com.benjaminissa.issareader.app.ui.ask.AskAnswererChoice
+import com.benjaminissa.issareader.app.ui.ask.AskDisclosure
+import com.benjaminissa.issareader.app.ui.ask.AskSheetActions
+import com.benjaminissa.issareader.app.ui.ask.AskSheetContent
+import com.benjaminissa.issareader.app.ui.ask.LocalAskMotion
+import com.benjaminissa.issareader.app.ui.ask.SetupNudge
+import com.benjaminissa.issareader.ask.AskAnswerer
+import com.benjaminissa.issareader.ask.AskSuggestions
+import com.benjaminissa.issareader.ui.IssaTheme
+import com.benjaminissa.issareader.ui.Palette
 import com.benjaminissa.issareader.app.model.AppModel
 import com.benjaminissa.issareader.app.ui.fixture.AppDriver
 import com.benjaminissa.issareader.app.ui.fixture.FixtureServer
@@ -137,6 +157,95 @@ abstract class SweepScreenshotTest(private val device: Sweep.Device, private val
         driver.tab("Settings")
         driver.waitForNode(hasTestTag("screen.settings"))
         capture("settings")
+    }
+
+    /** Ask AI's page from its Settings row: off as the app ships, then on with nothing connected. */
+    @Test
+    fun askAI() {
+        driver.launch(signedIn = true, eink = eink)
+        driver.tab("Settings")
+        driver.waitForNode(hasTestTag("screen.settings"))
+        compose.onNodeWithTag("screen.settings").performScrollToNode(hasTestTag("settings.askAI"))
+        compose.onNodeWithTag("settings.askAI").performClick()
+        driver.waitForNode(hasTestTag("screen.askAI"))
+        capture("askAIOff")
+        compose.onNodeWithTag("settings.ask.toggle").performClick()
+        driver.waitFor { driver.environment.settings.askEnabled && driver.exists(hasTestTag("settings.ask.card.device")) }
+        capture("askAI")
+    }
+
+    /**
+     * The Ask sheet's compose state at this width, as the reader opens it
+     * with no account of their own: the phone's band under "Answer with", and
+     * the set-up prompt at its foot. Drawn on its own, over paper, without a
+     * book behind it.
+     */
+    @Test
+    fun askSheet() {
+        compose.setContent {
+            IssaTheme(darkTheme = false, eink = eink) {
+                CompositionLocalProvider(LocalAskMotion provides false) {
+                    Column(Modifier.fillMaxSize().background(Palette.paper)) {
+                        Spacer(Modifier.height(AppDriver.STATUS_BAR))
+                        AskSheetContent(
+                            notice = null,
+                            isReady = true,
+                            job = null,
+                            chips = AskSuggestions.chips(listOf("Alice", "White Rabbit")),
+                            question = "",
+                            onQuestionChange = {},
+                            isStillOpening = false,
+                            actions = AskSheetActions(),
+                            focusesField = false,
+                            answererChoice = AskAnswererChoice(
+                                choices = listOf(AskAnswerer.DEVICE),
+                                chosen = AskAnswerer.DEVICE,
+                                default = AskAnswerer.DEVICE,
+                                title = { AskDefaults.choiceTitle(it) },
+                                band = AskDisclosure.caption(AskAnswerer.DEVICE),
+                                onChoose = {},
+                            ),
+                            setupNudge = SetupNudge({}, {}),
+                        )
+                    }
+                }
+            }
+        }
+        capture("askSheet")
+    }
+
+    /** The same with OpenAI chosen through a ChatGPT plan: the menu's face and the band that says what is sent. */
+    @Test
+    fun askSheetProvider() {
+        compose.setContent {
+            IssaTheme(darkTheme = false, eink = eink) {
+                CompositionLocalProvider(LocalAskMotion provides false) {
+                    Column(Modifier.fillMaxSize().background(Palette.paper)) {
+                        Spacer(Modifier.height(AppDriver.STATUS_BAR))
+                        AskSheetContent(
+                            notice = null,
+                            isReady = true,
+                            job = null,
+                            chips = AskSuggestions.chips(listOf("Alice", "White Rabbit")),
+                            question = "Who is the White Rabbit?",
+                            onQuestionChange = {},
+                            isStillOpening = false,
+                            actions = AskSheetActions(),
+                            focusesField = false,
+                            answererChoice = AskAnswererChoice(
+                                choices = listOf(AskAnswerer.OPENAI, AskAnswerer.DEVICE),
+                                chosen = AskAnswerer.OPENAI,
+                                default = AskAnswerer.OPENAI,
+                                title = { AskDefaults.choiceTitle(it, if (it == AskAnswerer.OPENAI) "GPT-6.2 Sol" else null) },
+                                band = AskDisclosure.caption(AskAnswerer.OPENAI, chatGptPlan = true),
+                                onChoose = {},
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+        capture("askSheetProvider")
     }
 
     @Test
