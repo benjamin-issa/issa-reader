@@ -2,6 +2,7 @@ package com.benjaminissa.issareader.app.ask
 
 import com.benjaminissa.issareader.app.TestTokens
 import com.benjaminissa.issareader.app.platform.KeystoreTokenStorage
+import com.benjaminissa.issareader.app.ui.ask.AccountMethod
 import com.benjaminissa.issareader.app.ui.ask.AskAIPageState
 import com.benjaminissa.issareader.app.ui.settings.signInNotSaved
 import com.benjaminissa.issareader.app.ui.settings.signInUnreadable
@@ -512,7 +513,10 @@ class AIKeysSignInTest {
         assertTrue(keys.needsSignInAgain(ProviderKind.OPENAI))
         assertFalse("it was never a key", keys.needsKeyAgain(ProviderKind.OPENAI))
         assertFalse(keys.needsSignInAgain(ProviderKind.ANTHROPIC))
-        assertEquals("Sign in again", AskAIPageState.accountRow(ProviderKind.OPENAI, keys).subtitle)
+        assertEquals("Sign in again", AskAIPageState.accountRow(AccountMethod.CHATGPT, keys).subtitle)
+        assertTrue(AskAIPageState.accountRow(AccountMethod.CHATGPT, keys).needsAgain)
+        // A key in its place would replace it.
+        assertEquals("Replaces your ChatGPT sign-in", AskAIPageState.accountRow(AccountMethod.OPENAI_KEY, keys).subtitle)
         assertEquals("the registration was forgotten", registration, defaults.getString(AIKeys.REGISTRATIONS_KEY))
         assertTrue("the sealed session was deleted", sealed.isNotEmpty() && sealed.all { it.exists() })
 
@@ -538,22 +542,56 @@ class AIKeysSignInTest {
         assertTrue(keys.needsSignInAgain(ProviderKind.OPENAI))
     }
 
-    /** What Ask AI's page says on each provider's row, and for a sign-in it cannot read. */
+    /**
+     * What Ask AI's page says on each of its three rows — a ChatGPT account,
+     * an OpenAI key, an Anthropic key — and for a key it cannot read.
+     */
     @Test
     fun `the rows say what can be done there`() {
         val tokens = TestTokens()
         val defaults = InMemoryKeyValueStore()
         val keys = AIKeys(tokens, defaults)
-        assertEquals("ChatGPT account or API key", AskAIPageState.accountRow(ProviderKind.OPENAI, keys).subtitle)
-        assertEquals("API key", AskAIPageState.accountRow(ProviderKind.ANTHROPIC, keys).subtitle)
+        fun row(method: AccountMethod) = AskAIPageState.accountRow(method, keys)
+        assertEquals(
+            listOf("ChatGPT account", "OpenAI API key", "Anthropic API key"),
+            AccountMethod.entries.map { row(it).title },
+        )
+        assertEquals("Use your ChatGPT Plus or Pro plan. No key needed.", row(AccountMethod.CHATGPT).subtitle)
+        assertEquals("Billed to your OpenAI account, per question.", row(AccountMethod.OPENAI_KEY).subtitle)
+        assertEquals("Billed to your Anthropic account, per question.", row(AccountMethod.ANTHROPIC_KEY).subtitle)
+        assertTrue(AccountMethod.entries.none { row(it).connected || row(it).needsAgain })
+
+        // An OpenAI key: its row is the account; ChatGPT says it replaces it;
+        // Anthropic's is as it was.
+        assertTrue(keys.register(ProviderKind.OPENAI, "sk-test-1", gpt))
+        assertTrue(row(AccountMethod.OPENAI_KEY).connected)
+        assertEquals("OpenAI", row(AccountMethod.OPENAI_KEY).title)
+        assertFalse(row(AccountMethod.CHATGPT).connected)
+        assertEquals("Replaces your OpenAI key", row(AccountMethod.CHATGPT).subtitle)
+        assertEquals("ChatGPT account", row(AccountMethod.CHATGPT).title)
+        assertEquals("Billed to your Anthropic account, per question.", row(AccountMethod.ANTHROPIC_KEY).subtitle)
 
         // A key that no longer reads back, on the row that is not the first.
-        assertTrue(keys.register(ProviderKind.OPENAI, "sk-test-1", gpt))
         tokens.delete("openai")
         keys.refresh()
-        assertEquals("Enter key again", AskAIPageState.accountRow(ProviderKind.OPENAI, keys).subtitle)
-        assertTrue(AskAIPageState.accountRow(ProviderKind.OPENAI, keys).needsAgain)
-        assertEquals("API key", AskAIPageState.accountRow(ProviderKind.ANTHROPIC, keys).subtitle)
+        assertEquals("Enter key again", row(AccountMethod.OPENAI_KEY).subtitle)
+        assertTrue(row(AccountMethod.OPENAI_KEY).needsAgain)
+        assertEquals("Replaces your OpenAI key", row(AccountMethod.CHATGPT).subtitle)
+        assertFalse(row(AccountMethod.CHATGPT).needsAgain)
+        assertEquals("Billed to your Anthropic account, per question.", row(AccountMethod.ANTHROPIC_KEY).subtitle)
+
+        // A ChatGPT sign-in in its place: that row is the account, and the
+        // key says it replaces the sign-in.
+        assertTrue(keys.registerSignIn(ProviderKind.OPENAI, session(), gpt))
+        assertTrue(row(AccountMethod.CHATGPT).connected)
+        assertFalse(row(AccountMethod.OPENAI_KEY).connected || row(AccountMethod.OPENAI_KEY).needsAgain)
+        assertEquals("Replaces your ChatGPT sign-in", row(AccountMethod.OPENAI_KEY).subtitle)
+
+        // The last row, by identity: Anthropic's own key.
+        assertTrue(keys.register(ProviderKind.ANTHROPIC, "sk-ant-test-1", gpt))
+        assertTrue(row(AccountMethod.ANTHROPIC_KEY).connected)
+        assertEquals("Anthropic", row(AccountMethod.ANTHROPIC_KEY).title)
+        assertTrue("OpenAI's sign-in is untouched", row(AccountMethod.CHATGPT).connected)
 
         assertEquals(
             "Your ChatGPT sign-in can't be read on this tablet any more. Sign in again to keep using it.",

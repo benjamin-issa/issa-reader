@@ -146,8 +146,9 @@ class AskAIScreenshotTest {
         defaultPlace = "OpenAI",
         device = DeviceCardModel(available = true, isDefault = false),
         accounts = listOf(
-            AccountRowModel(ProviderKind.OPENAI, AskAICopy.accountSubChatGpt("GPT-6.2 Sol"), connected = true, isDefault = true),
-            AccountRowModel(ProviderKind.ANTHROPIC, AskAICopy.accountSubKey("Claude Opus 5.5"), connected = true, isOn = false),
+            AccountRowModel(AccountMethod.CHATGPT, AskAICopy.accountSubChatGpt("GPT-6.2 Sol"), connected = true, isDefault = true),
+            AccountRowModel(AccountMethod.OPENAI_KEY, AskAICopy.REPLACES_CHATGPT, connected = false),
+            AccountRowModel(AccountMethod.ANTHROPIC_KEY, AskAICopy.accountSubKey("Claude Opus 5.5"), connected = true, isOn = false),
         ),
         searchModel = SearchModelRow(EmbeddingModelState.Ready, SIZE),
         noun = "phone",

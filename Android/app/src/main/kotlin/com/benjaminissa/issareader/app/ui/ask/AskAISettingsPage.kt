@@ -113,7 +113,7 @@ internal data class AskAIPageState(
     val showsPlaces: Boolean = switchOn,
     val defaultPlace: String? = null,
     val device: DeviceCardModel = DeviceCardModel(available = true, isDefault = defaultPlace == null),
-    val accounts: List<AccountRowModel> = AskDefaults.providerOrder.map { AccountRowModel(it, AskAICopy.accountSubNone(it), connected = false) },
+    val accounts: List<AccountRowModel> = AccountMethod.entries.map { AccountRowModel(it, it.subtitle, connected = false) },
     val searchModel: SearchModelRow? = null,
     val searchPreparing: Boolean = false,
     val noun: String = AskDevice.noun,
@@ -135,8 +135,9 @@ internal data class AskAIPageState(
             // the switch alone would be a dead end, so the accounts are shown
             // as well — connecting one is what makes the switch usable.
             val stranded = !on && !keys.hasAny && state == AskSettingsState.Unsupported
-            val accounts = AskDefaults.providerOrder.map { kind ->
-                accountRow(kind, keys, isDefault = on && default == AskAnswerer.of(kind), isOn = coordinator.isProviderOn(kind))
+            val accounts = AccountMethod.entries.map { method ->
+                val kind = method.kind
+                accountRow(method, keys, isDefault = on && default == AskAnswerer.of(kind), isOn = coordinator.isProviderOn(kind))
             }
             return AskAIPageState(
                 switchOn = on,
@@ -163,15 +164,25 @@ internal data class AskAIPageState(
         }
 
         /**
-         * One provider's row: what it is connected with and its model; or,
-         * for a key or sign-in registered here that no longer reads back, the
-         * way to enter it again rather than an offer to add one.
+         * One way to connect, as its row (Swift's `AskAISettingsPage.accountSlots`).
+         *
+         * Connected this way, the account: what it is connected with and its
+         * model. Connected this way once, with a key or sign-in that no longer
+         * reads back, the way to enter it again. Otherwise the way itself, with
+         * its own Add — and, since ChatGPT and an OpenAI key are never both
+         * kept, with the other one connected, that it replaces it.
+         *
+         * @param isDefault whether the provider is the default; only a
+         *   connected row shows it.
          */
-        fun accountRow(kind: ProviderKind, keys: AIKeys, isDefault: Boolean = false, isOn: Boolean = true): AccountRowModel {
+        fun accountRow(method: AccountMethod, keys: AIKeys, isDefault: Boolean = false, isOn: Boolean = true): AccountRowModel {
+            val kind = method.kind
             val registration = keys.registration(kind)
+            val lostSignIn = keys.needsSignInAgain(kind)
+            val lostKey = keys.needsKeyAgain(kind)
             return when {
-                registration != null -> AccountRowModel(
-                    kind,
+                registration != null && registration.isChatGptSignIn == method.isChatGptSignIn -> AccountRowModel(
+                    method,
                     if (registration.isChatGptSignIn) {
                         AskAICopy.accountSubChatGpt(registration.model.displayName)
                     } else {
@@ -181,9 +192,24 @@ internal data class AskAIPageState(
                     isDefault = isDefault,
                     isOn = isOn,
                 )
-                keys.needsSignInAgain(kind) -> AccountRowModel(kind, AskAICopy.ACCOUNT_SIGN_IN_AGAIN, connected = false, needsAgain = true)
-                keys.needsKeyAgain(kind) -> AccountRowModel(kind, AskAICopy.ACCOUNT_KEY_AGAIN, connected = false, needsAgain = true)
-                else -> AccountRowModel(kind, AskAICopy.accountSubNone(kind), connected = false)
+                method.isChatGptSignIn && lostSignIn ->
+                    AccountRowModel(method, AskAICopy.ACCOUNT_SIGN_IN_AGAIN, connected = false, isDefault = isDefault, needsAgain = true)
+                !method.isChatGptSignIn && lostKey ->
+                    AccountRowModel(method, AskAICopy.ACCOUNT_KEY_AGAIN, connected = false, isDefault = isDefault, needsAgain = true)
+                else -> {
+                    // How this provider is connected another way, if it is.
+                    val otherIsSignIn = registration?.isChatGptSignIn ?: when {
+                        lostSignIn -> true
+                        lostKey -> false
+                        else -> null
+                    }
+                    val subtitle = when {
+                        method == AccountMethod.CHATGPT && otherIsSignIn == false -> AskAICopy.REPLACES_KEY
+                        method == AccountMethod.OPENAI_KEY && otherIsSignIn == true -> AskAICopy.REPLACES_CHATGPT
+                        else -> method.subtitle
+                    }
+                    AccountRowModel(method, subtitle, connected = false)
+                }
             }
         }
 
@@ -208,7 +234,7 @@ internal data class AskAIPageState(
 internal class AskAIPageActions(
     val toggle: (Boolean) -> Unit = {},
     val openDefault: () -> Unit = {},
-    val add: (ProviderKind) -> Unit = {},
+    val add: (AccountMethod) -> Unit = {},
     val manage: (ProviderKind) -> Unit = {},
     val setProvider: (ProviderKind, Boolean) -> Unit = { _, _ -> },
     val howItWorks: () -> Unit = {},
@@ -237,17 +263,11 @@ internal fun AskAISettingsPage(coordinator: AskCoordinator, onBack: () -> Unit, 
     var choosingDefault by rememberSaveable { mutableStateOf(false) }
     val state = AskAIPageState.of(coordinator)
 
-    fun add(kind: ProviderKind) {
-        val keys = coordinator.keys
-        when {
-            // A key or a sign-in this phone can no longer read: straight to
-            // entering it again, as Advanced's row did.
-            keys.needsSignInAgain(kind) -> onNavigate(SettingsRoutes.ASK_AI_CHATGPT)
-            keys.needsKeyAgain(kind) -> onNavigate(SettingsRoutes.askAiKey(kind))
-            // OpenAI can be reached two ways, so it asks which; Anthropic only one.
-            kind == ProviderKind.OPENAI -> adding = true
-            else -> onNavigate(SettingsRoutes.askAiKey(kind))
-        }
+    // Each way in opens its own page: a reader who chose an OpenAI key is not
+    // asked to choose again. A key or sign-in this phone can no longer read
+    // is entered again the same way.
+    fun add(method: AccountMethod) {
+        onNavigate(if (method.isChatGptSignIn) SettingsRoutes.ASK_AI_CHATGPT else SettingsRoutes.askAiKey(method.kind))
     }
 
     AskAISettingsContent(

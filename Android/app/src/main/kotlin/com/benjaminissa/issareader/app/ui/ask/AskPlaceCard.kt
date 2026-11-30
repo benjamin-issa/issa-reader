@@ -312,34 +312,61 @@ internal fun TextAction(title: String, onClick: () -> Unit, modifier: Modifier =
 }
 
 /**
- * One of the reader's providers, as the accounts card lists it.
+ * One of the three ways to connect an account, as the accounts card lists
+ * them (Swift's `AskAccountMethod`): each is its own row, and its Add opens
+ * its own page.
  *
- * @param subtitle what it is connected with and which model, or what to do.
- * @param connected whether a key or a sign-in reads back for it.
- * @param needsAgain whether one was saved here and no longer reads back: the
- *   subtitle is then in the alert colour, and the row opens the add flow.
+ * @param tag the end of the Add row's test tag, `settings.ask.add.<tag>`.
+ */
+internal enum class AccountMethod(val kind: ProviderKind, val isChatGptSignIn: Boolean, val tag: String) {
+    CHATGPT(ProviderKind.OPENAI, isChatGptSignIn = true, tag = "chatgpt"),
+    OPENAI_KEY(ProviderKind.OPENAI, isChatGptSignIn = false, tag = "openaiKey"),
+    ANTHROPIC_KEY(ProviderKind.ANTHROPIC, isChatGptSignIn = false, tag = "anthropicKey"),
+    ;
+
+    val title: String get() = if (isChatGptSignIn) AskAICopy.ADD_CHATGPT_TITLE else AskAICopy.addKeyTitle(kind)
+
+    /** What it costs, as the Add an AI account sheet says it. */
+    val subtitle: String get() = if (isChatGptSignIn) AskAICopy.ADD_CHATGPT_SUB else AskAICopy.addKeySub(kind)
+}
+
+/**
+ * One way to connect, as the accounts card lists it.
+ *
+ * @param subtitle what it is connected with and which model; what to do; or,
+ *   not connected, what it costs or what it replaces.
+ * @param connected whether a key or a sign-in reads back for it this way.
+ * @param needsAgain whether one was saved here this way and no longer reads
+ *   back: the subtitle is then in the alert colour, and the row opens the
+ *   way to enter it again.
  */
 internal data class AccountRowModel(
-    val kind: ProviderKind,
+    val method: AccountMethod,
     val subtitle: String,
     val connected: Boolean,
     val isDefault: Boolean = false,
     val isOn: Boolean = true,
     val needsAgain: Boolean = false,
-)
+) {
+    val kind: ProviderKind get() = method.kind
+
+    /** The account's provider once there is one; the way to connect until then. */
+    val title: String get() = if (connected || needsAgain) kind.displayName else method.title
+}
 
 /**
  * The account rows, on a raised inset with a hairline between them.
  *
  * A connected row is two controls and two TalkBack elements: the name and
  * subtitle, which open Manage, and after a hairline the switch that decides
- * whether Ask offers it. A row not connected is one button, Add.
+ * whether Ask offers it. A row not connected is one button, Add, opening
+ * that way's own page.
  */
 @Composable
 internal fun AccountRows(
     rows: List<AccountRowModel>,
     onOpen: (ProviderKind) -> Unit,
-    onAdd: (ProviderKind) -> Unit,
+    onAdd: (AccountMethod) -> Unit,
     onToggle: (ProviderKind, Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -370,7 +397,7 @@ internal fun AccountRows(
 private fun AccountRow(
     row: AccountRowModel,
     onOpen: (ProviderKind) -> Unit,
-    onAdd: (ProviderKind) -> Unit,
+    onAdd: (AccountMethod) -> Unit,
     onToggle: (ProviderKind, Boolean) -> Unit,
 ) {
     val tag = "settings.ask.account.${row.kind.rawValue}"
@@ -380,11 +407,11 @@ private fun AccountRow(
         Row(
             Modifier
                 .fillMaxWidth()
-                .clickable(role = Role.Button, onClick = { onAdd(row.kind) })
+                .clickable(role = Role.Button, onClick = { onAdd(row.method) })
                 .padding(horizontal = 12.dp, vertical = 10.dp)
                 .heightIn(min = 44.dp)
                 .semantics(mergeDescendants = true) {}
-                .testTag(tag),
+                .testTag(if (row.needsAgain) tag else "settings.ask.add.${row.method.tag}"),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -450,8 +477,10 @@ private fun AccountRow(
 private fun AccountName(row: AccountRowModel, modifier: Modifier) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(Metrics.spacing8), verticalArrangement = Arrangement.spacedBy(2.dp), itemVerticalAlignment = Alignment.CenterVertically) {
-            Text(row.kind.displayName, style = SystemText.callout.copy(fontWeight = FontWeight.SemiBold), color = Palette.ink)
-            if (row.isDefault) DefaultBadge()
+            Text(row.title, style = SystemText.callout.copy(fontWeight = FontWeight.SemiBold), color = Palette.ink)
+            // An Add row is not the account, even beside the other way into
+            // the default's provider.
+            if (row.isDefault && (row.connected || row.needsAgain)) DefaultBadge()
         }
         Text(
             row.subtitle,

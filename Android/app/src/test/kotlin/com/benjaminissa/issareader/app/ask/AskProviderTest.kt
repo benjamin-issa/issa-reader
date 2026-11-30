@@ -4,6 +4,7 @@ import com.benjaminissa.issareader.app.ask.AskHarness.Companion.boundary
 import com.benjaminissa.issareader.app.ask.AskHarness.Companion.source
 import com.benjaminissa.issareader.app.TestTokens
 import com.benjaminissa.issareader.app.model.PlaybackSettings
+import com.benjaminissa.issareader.app.ui.ask.AccountMethod
 import com.benjaminissa.issareader.app.ui.ask.AskAIPageState
 import com.benjaminissa.issareader.app.ui.ask.AskDisclosure
 import com.benjaminissa.issareader.app.model.SignOutCentre
@@ -639,7 +640,7 @@ class AskProviderTest {
         harness.run {
             assertEquals("Answers on this phone · Add ChatGPT or Claude", AskAIPageState.settingsSubtitle(coordinator, noun = "phone"))
             register(ProviderKind.ANTHROPIC)
-            val row = AskAIPageState.of(coordinator, noun = "phone").accounts.single { it.kind == ProviderKind.ANTHROPIC }
+            val row = AskAIPageState.of(coordinator, noun = "phone").accounts.single { it.method == AccountMethod.ANTHROPIC_KEY }
             assertTrue(row.connected && row.isOn && !row.isDefault)
             assertEquals("API key · Claude Test", row.subtitle)
             assertEquals("Starts with This phone", AskAIPageState.settingsSubtitle(coordinator, noun = "phone"))

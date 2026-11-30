@@ -106,10 +106,6 @@ object AskAICopy {
     const val ACCOUNTS_FACT_COST = "Uses your ChatGPT plan, or billed to your API key"
     const val ACCOUNTS_FACT_FALLBACK = "If it can’t answer, you’re told. It’s never sent elsewhere."
     fun accountsNote(noun: String = AskDevice.noun): String = "Keys and sign-ins stay on this $noun. The switch decides which ones Ask offers."
-    fun accountSubNone(kind: ProviderKind): String = when (kind) {
-        ProviderKind.OPENAI -> "ChatGPT account or API key"
-        ProviderKind.ANTHROPIC -> "API key"
-    }
     fun accountSubChatGpt(model: String): String = "ChatGPT account · $model"
     fun accountSubKey(model: String): String = "API key · $model"
     const val ACCOUNT_SIGN_IN_AGAIN = "Sign in again"
@@ -279,7 +275,7 @@ object AskAICopy {
             SearchModelCopy.PAGE_TOKENS, SearchModelCopy.SOURCE, SearchModelCopy.MOBILE_DATA_NOTE,
         ) + providers.flatMap { kind ->
             listOf(
-                bandProvider(kind), bandKey(kind), governedOne(kind).text, accountSubNone(kind),
+                bandProvider(kind), bandKey(kind), governedOne(kind).text,
                 pickerChipProvider(kind), addKeySub(kind), keyFactCost(kind), keyFooter(kind, noun).text,
                 keyConsent(kind), captionKey(kind), removeKeyTitle(kind, noun), removeKeyBody(kind),
             )

@@ -3,6 +3,7 @@ package com.benjaminissa.issareader.app.ask
 import com.benjaminissa.issareader.app.TestTokens
 import com.benjaminissa.issareader.app.ask.AskHarness.Companion.boundary
 import com.benjaminissa.issareader.app.ask.AskHarness.Companion.source
+import com.benjaminissa.issareader.app.ui.ask.AccountMethod
 import com.benjaminissa.issareader.app.ui.ask.AskAIPageState
 import com.benjaminissa.issareader.app.ui.ask.AskDisclosure
 import com.benjaminissa.issareader.app.ui.ask.AskOriginLabel
@@ -1232,15 +1233,20 @@ class AskChatGptSignInTest {
     fun `Ask AI's page says ChatGPT for a sign-in, key for a key`() = SignedIn().use { test ->
         test.run {
             signInAndAgree()
-            fun row(kind: ProviderKind) = AskAIPageState.of(coordinator, noun = "phone").accounts.single { it.kind == kind }
-            assertTrue(row(ProviderKind.OPENAI).subtitle, row(ProviderKind.OPENAI).subtitle.startsWith("ChatGPT account · "))
+            fun row(method: AccountMethod) = AskAIPageState.of(coordinator, noun = "phone").accounts.single { it.method == method }
+            assertTrue(row(AccountMethod.CHATGPT).subtitle, row(AccountMethod.CHATGPT).subtitle.startsWith("ChatGPT account · "))
+            assertTrue(row(AccountMethod.CHATGPT).connected)
+            // The key is still offered, and says what it would replace.
+            assertEquals("Replaces your ChatGPT sign-in", row(AccountMethod.OPENAI_KEY).subtitle)
+            assertFalse(row(AccountMethod.OPENAI_KEY).connected)
 
             assertTrue(coordinator.registerKey(ProviderKind.ANTHROPIC, "sk-ant-test-1", claude))
-            assertTrue(row(ProviderKind.ANTHROPIC).subtitle.startsWith("API key · "))
+            assertTrue(row(AccountMethod.ANTHROPIC_KEY).subtitle.startsWith("API key · "))
 
             coordinator.removeKey(ProviderKind.OPENAI)
-            assertEquals("ChatGPT account or API key", row(ProviderKind.OPENAI).subtitle)
-            assertFalse(row(ProviderKind.OPENAI).connected)
+            assertEquals("Use your ChatGPT Plus or Pro plan. No key needed.", row(AccountMethod.CHATGPT).subtitle)
+            assertFalse(row(AccountMethod.CHATGPT).connected)
+            assertEquals("Billed to your OpenAI account, per question.", row(AccountMethod.OPENAI_KEY).subtitle)
         }
     }
 

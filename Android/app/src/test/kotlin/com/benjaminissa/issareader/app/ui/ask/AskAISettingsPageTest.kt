@@ -136,8 +136,11 @@ class AskAISettingsPageTest {
         compose.onNodeWithText(AskAICopy.governedGoogle.text).assertExists()
         compose.onNodeWithText(AskAICopy.BAND_ACCOUNTS).assertExists()
         compose.onNodeWithText(AskAICopy.governedAccounts.text).assertExists()
-        compose.onNodeWithText(AskAICopy.accountSubNone(ProviderKind.OPENAI)).assertExists()
-        compose.onNodeWithText(AskAICopy.accountSubNone(ProviderKind.ANTHROPIC)).assertExists()
+        // The three ways in, each its own row, with what it costs.
+        for (method in AccountMethod.entries) {
+            compose.onNode(hasTestTag("settings.ask.add.${method.tag}") and hasText(method.title, substring = true)).assertExists()
+            compose.onNode(hasTestTag("settings.ask.add.${method.tag}") and hasText(method.subtitle, substring = true)).assertExists()
+        }
     }
 
     @Test
@@ -154,7 +157,8 @@ class AskAISettingsPageTest {
         compose.onNodeWithText(AskAICopy.defaultNoteNone()).assertExists()
         compose.onNodeWithText(AskAICopy.deviceUnavailableBand()).assertExists()
         compose.onNodeWithText(AskAICopy.DEVICE_UNAVAILABLE_FACT).assertExists()
-        assertTrue(exists("settings.ask.account.openai"))
+        assertTrue(exists("settings.ask.add.chatgpt"))
+        assertTrue(exists("settings.ask.add.anthropicKey"))
     }
 
     @Test
@@ -170,7 +174,7 @@ class AskAISettingsPageTest {
         assertFalse(MlKitStartup.isStarted)
 
         // Anthropic's Add goes straight to its key, which is the only way in.
-        compose.onNodeWithTag("settings.ask.account.anthropic").performClick()
+        compose.onNodeWithTag("settings.ask.add.anthropicKey").performClick()
         assertEquals(listOf(SettingsRoutes.askAiKey(ProviderKind.ANTHROPIC)), navigated)
     }
 
@@ -254,32 +258,48 @@ class AskAISettingsPageTest {
     }
 
     @Test
-    fun `OpenAI's Add asks which way in, and the sheet leads to each`() {
+    fun `each way in is its own row, and its Add opens its own page, never the choice again`() {
         settings.askEnabled = true
         show(coordinator(CountingPlatform()))
 
-        fun openSheet() {
-            compose.onNodeWithTag("settings.ask.account.openai").performClick()
-            compose.waitForIdle()
-            compose.onNodeWithText(AskAICopy.ADD_TITLE).assertExists()
-        }
-
-        // Each of the three, the last and the first included, by where it leads.
-        openSheet()
-        compose.onNodeWithText(AskAICopy.ANTHROPIC_WHY).assertExists()
-        compose.onNodeWithTag("addAccount.anthropicKey").performClick()
+        // The last, the middle and the first, by where each leads.
+        compose.onNodeWithTag("settings.ask.add.anthropicKey").performClick()
         compose.waitForIdle()
-        compose.onNodeWithText(AskAICopy.ADD_TITLE).assertDoesNotExist()
-        openSheet()
-        compose.onNodeWithTag("addAccount.openaiKey").performClick()
+        compose.onNodeWithTag("settings.ask.add.openaiKey").performClick()
         compose.waitForIdle()
-        openSheet()
-        compose.onNodeWithTag("addAccount.chatgpt").performClick()
+        compose.onNodeWithTag("settings.ask.add.chatgpt").performClick()
         compose.waitForIdle()
         assertEquals(
             listOf(SettingsRoutes.askAiKey(ProviderKind.ANTHROPIC), SettingsRoutes.askAiKey(ProviderKind.OPENAI), SettingsRoutes.ASK_AI_CHATGPT),
             navigated,
         )
+        // None of them asked which way again (1.9.0 (73) did, from OpenAI's
+        // Add, and listed Anthropic's key there).
+        assertFalse(exists("screen.addAccount"))
+        compose.onNodeWithText(AskAICopy.ADD_TITLE).assertDoesNotExist()
+    }
+
+    @Test
+    fun `with an OpenAI key connected, ChatGPT stays offered, saying it replaces the key`() {
+        settings.askEnabled = true
+        val coordinator = coordinator(CountingPlatform(), keysWith(ProviderKind.OPENAI))
+        coordinator.setDefaultAnswerer(com.benjaminissa.issareader.ask.AskAnswerer.OPENAI)
+        show(coordinator)
+
+        assertTrue("the key is the account", exists("settings.ask.account.openai.manage"))
+        assertFalse("the connected key is offered again", exists("settings.ask.add.openaiKey"))
+        compose.onNode(hasTestTag("settings.ask.add.chatgpt") and hasText(AskAICopy.REPLACES_KEY, substring = true)).assertExists()
+        assertTrue(exists("settings.ask.add.anthropicKey"))
+        // The default's badge is on the account's row, not on ChatGPT's Add.
+        compose.onNode(hasTestTag("ask.badge.default") and hasAnyAncestor(hasTestTag("settings.ask.account.openai")), useUnmergedTree = true)
+            .assertExists()
+        compose.onNode(hasTestTag("ask.badge.default") and hasAnyAncestor(hasTestTag("settings.ask.add.chatgpt")), useUnmergedTree = true)
+            .assertDoesNotExist()
+
+        compose.onNodeWithTag("settings.ask.add.chatgpt").performClick()
+        compose.waitForIdle()
+        assertEquals(listOf(SettingsRoutes.ASK_AI_CHATGPT), navigated)
+        assertFalse(exists("screen.addAccount"))
     }
 
     @Test
