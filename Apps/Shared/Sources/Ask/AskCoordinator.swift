@@ -62,7 +62,7 @@ final class AskCoordinator {
     /// the reader has asked something.
     private let preparer: AskEngine
 
-    /// The reader's own AI keys, from Settings › Advanced.
+    /// The reader's own AI keys, from Settings › Ask AI.
     let keys: AIKeys
     /// Builds the model for a reader's key. Injectable so a test can answer
     /// from a script instead of a provider.
@@ -321,9 +321,12 @@ final class AskCoordinator {
     func deviceAvailability() -> AskAvailability { deviceAvailabilityProvider() }
 
     /// Where a question can be asked from here: the device when it is ready,
-    /// or a reader's own key when there is one. A key unlocks Ask on a device
-    /// that cannot run Apple Intelligence; Apple's servers never do.
-    func canAsk(deviceReady: Bool) -> Bool { deviceReady || keys.hasAny }
+    /// or a reader's own provider when one is connected and switched on. A
+    /// provider unlocks Ask on a device that cannot run Apple Intelligence;
+    /// Apple's servers never do.
+    func canAsk(deviceReady: Bool, providersOff: [String]) -> Bool {
+        deviceReady || AskDefaults.hasProviderOn(registered: keys.registered, providersOff: providersOff)
+    }
 
     /// The model for a registered provider, built once per credential and model.
     private func providerModel(for kind: ProviderKind) -> (model: any AnswerModel, entry: ProviderModel)? {
@@ -1006,8 +1009,8 @@ final class AskCoordinator {
         for kind: ProviderKind, chatGPTPlan: Bool, device: String = AskDevice.noun,
     ) -> String {
         chatGPTPlan
-            ? "Your ChatGPT sign-in isn't on this \(device). Sign in again in Settings › Advanced."
-            : "Add your \(kind.displayName) key in Settings › Advanced to ask \(kind.displayName)."
+            ? "Your ChatGPT sign-in isn't on this \(device). Sign in again in Settings › Ask AI."
+            : "Add your \(kind.displayName) key in Settings › Ask AI to ask \(kind.displayName)."
     }
 
     // MARK: - Leaving and coming back
@@ -1208,6 +1211,15 @@ final class DownloadWake {
 /// Every sentence this feature shows names it, because "this device" reads as a
 /// support article and the promise being made is about *their* machine.
 enum AskDevice {
+    /// The device's own symbol, for the card that says it answers here.
+    static var symbol: String {
+        switch noun {
+        case "Mac": "laptopcomputer"
+        case "iPad": "ipad"
+        default: "iphone"
+        }
+    }
+
     static var noun: String {
         #if os(macOS)
         "Mac"
@@ -1229,17 +1241,18 @@ enum AskDevice {
     }
 
     /// Where Issa Reader's own switch for Ask is, which is not the same place on
-    /// the two platforms either: the phone's Settings is a tab of the app, the
-    /// Mac's is a window with Reading among its tabs (`MacSettingsView`).
+    /// the two platforms either: on the phone, the Ask AI page under the
+    /// app's Settings tab; on the Mac, the Ask AI tab of the Settings window
+    /// (`MacSettingsView`).
     ///
     /// Named as the app's own, never as plain "Settings", because the sentence
     /// that uses it also names `settingsPath` — the system's — and two
     /// "Settings" in one breath is how somebody goes looking in the wrong one.
     static var appSwitchPath: String {
         #if os(macOS)
-        "Issa Reader › Settings › Reading"
+        "Issa Reader › Settings › Ask AI"
         #else
-        "Issa Reader’s Settings tab"
+        "Issa Reader’s Settings › Ask AI"
         #endif
     }
 
@@ -1258,7 +1271,7 @@ enum AskDevice {
     /// The switch's own label, which the sentence above quotes. One string, so
     /// a rename in Settings cannot leave the sheet pointing at a switch that no
     /// longer exists.
-    static let switchTitle = "Ask about your book"
+    static let switchTitle = "Ask AI about your books"
 
     /// How Apple Intelligence gets switched on, and what happens next.
     ///

@@ -244,29 +244,66 @@ fun NavigationRow(title: String, onClick: () -> Unit, modifier: Modifier = Modif
     }
 }
 
-/** A row with a Material switch in the accent colour. */
+/**
+ * A row with a Material switch in the accent colour.
+ *
+ * @param checkThumb whether the thumb carries a check while on, as Material 3
+ *   draws it: Ask AI's switches do, the older rows do not.
+ * @param iconTint the leading icon's colour.
+ */
 @Composable
-fun ToggleRow(title: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit, modifier: Modifier = Modifier, icon: Int? = null, enabled: Boolean = true) {
+fun ToggleRow(
+    title: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    icon: Int? = null,
+    enabled: Boolean = true,
+    checkThumb: Boolean = false,
+    iconTint: Color = Palette.ink,
+) {
     PaperRowFrame(modifier, onClick = if (enabled) ({ onCheckedChange(!checked) }) else null, role = Role.Switch) {
-        icon?.let { RowIcon(it) }
+        icon?.let { RowIcon(it, tint = iconTint) }
         Text(title, style = SystemText.body, color = if (enabled) Palette.ink else Palette.inkTertiary, modifier = Modifier.weight(1f))
-        if (Palette.isEInk) {
-            EInkSwitch(checked, onCheckedChange, enabled)
-        } else {
-            Switch(
-                checked = checked,
-                onCheckedChange = onCheckedChange,
-                enabled = enabled,
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = Color.White,
-                    checkedTrackColor = Palette.tangerine,
-                    checkedBorderColor = Palette.tangerine,
-                    uncheckedThumbColor = Palette.inkQuaternary,
-                    uncheckedTrackColor = Palette.surfaceRaised,
-                    uncheckedBorderColor = Palette.borderStrong,
-                ),
-            )
-        }
+        PaperSwitch(checked, onCheckedChange, enabled = enabled, checkThumb = checkThumb)
+    }
+}
+
+/**
+ * The switch [ToggleRow] draws, on its own: Material's in the accent, or E-Ink
+ * mode's drawn one. A null [onCheckedChange] leaves the toggling to whatever
+ * holds it, as a row that toggles as a whole does.
+ */
+@Composable
+fun PaperSwitch(
+    checked: Boolean,
+    onCheckedChange: ((Boolean) -> Unit)?,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    checkThumb: Boolean = false,
+) {
+    if (Palette.isEInk) {
+        EInkSwitch(checked, onCheckedChange, enabled, modifier)
+    } else {
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            modifier = modifier,
+            enabled = enabled,
+            thumbContent = if (checkThumb && checked) {
+                { Icon(painterResource(Symbols.checkmark), contentDescription = null, tint = Palette.tangerinePressed, modifier = Modifier.size(SwitchDefaults.IconSize)) }
+            } else {
+                null
+            },
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color.White,
+                checkedTrackColor = Palette.tangerine,
+                checkedBorderColor = Palette.tangerine,
+                uncheckedThumbColor = Palette.inkQuaternary,
+                uncheckedTrackColor = Palette.surfaceRaised,
+                uncheckedBorderColor = Palette.borderStrong,
+            ),
+        )
     }
 }
 

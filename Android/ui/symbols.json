@@ -303,5 +303,33 @@
   "key": [
     "key",
     false
+  ],
+  "lock": [
+    "lock",
+    false
+  ],
+  "creditcard": [
+    "credit_card",
+    false
+  ],
+  "icloud.slash": [
+    "cloud_off",
+    false
+  ],
+  "checkmark.shield": [
+    "shield",
+    false
+  ],
+  "bubble.left": [
+    "chat_bubble",
+    false
+  ],
+  "building.2": [
+    "apartment",
+    false
+  ],
+  "arrow.down.to.line": [
+    "download",
+    false
   ]
 }

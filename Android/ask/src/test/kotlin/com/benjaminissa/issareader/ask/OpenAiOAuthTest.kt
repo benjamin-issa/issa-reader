@@ -584,7 +584,7 @@ class OpenAiOAuthTest {
             OpenAiOAuth.Failure.MissingCode to "ChatGPT didn't finish signing in. Try again.",
             OpenAiOAuth.Failure.MissingClientId to "ChatGPT didn't finish signing in. Try again.",
             OpenAiOAuth.Failure.TokenExchangeFailed(400) to "ChatGPT signed you in but wouldn't finish (400). Try again.",
-            OpenAiOAuth.Failure.RefreshFailed(400) to "Your ChatGPT sign-in expired. Sign in again in Settings › Advanced.",
+            OpenAiOAuth.Failure.RefreshFailed(400) to "Your ChatGPT sign-in expired. Sign in again in Settings › Ask AI.",
             OpenAiOAuth.Failure.Unreachable to "Couldn't reach ChatGPT. Check your connection and try again.",
             OpenAiOAuth.Failure.CouldNotStartListener to
                 "Couldn't start the local sign-in callback on this device. Try again or use an API key.",
@@ -743,7 +743,7 @@ class OpenAiOAuthTest {
         val refused = failure(withKey())
         assertEquals(AskFailure.KeyRefused, refused)
         assertEquals(1, server.requestCount)
-        assertEquals("OpenAI refused your key. Check it in Settings › Advanced.", (refused as AskFailure).message("phone", AskAnswerer.OPENAI))
+        assertEquals("OpenAI refused your key. Check it in Settings › Ask AI.", (refused as AskFailure).message("phone", AskAnswerer.OPENAI))
     }
 
     @Test
@@ -846,7 +846,7 @@ class OpenAiOAuthTest {
             refusal(400, code = "context_length_exceeded") to AskFailure.TooMuchContext,
             refusal(503, type = "service_unavailable_error") to AskFailure.Busy,
             refusal(502, type = "server_error") to AskFailure.ProviderUnreachable,
-            refusal(400) to AskFailure.Other("OpenAI couldn't take that question. Try again, or choose another model in Settings › Advanced."),
+            refusal(400) to AskFailure.Other("OpenAI couldn't take that question. Try again, or choose another model in Settings › Ask AI."),
             // A plan that runs out part-way through an answer.
             stream(sse("""{"type":"response.failed","response":{"error":{"code":"subscription_sharing_usage_limit_exceeded"}}}""")) to
                 AskFailure.Other(ProviderHttp.CHATGPT_USAGE_LIMIT),
@@ -863,7 +863,7 @@ class OpenAiOAuthTest {
         }
 
         assertEquals(
-            "Your ChatGPT sign-in expired. Sign in again in Settings › Advanced.",
+            "Your ChatGPT sign-in expired. Sign in again in Settings › Ask AI.",
             AskFailure.SignInExpired.message("phone", AskAnswerer.OPENAI),
         )
         assertEquals(
@@ -872,7 +872,7 @@ class OpenAiOAuthTest {
         )
         assertEquals("ChatGPT is limiting how often you can ask. Try again in a minute.", AskFailure.PlanRateLimited.message("phone", AskAnswerer.OPENAI))
         assertEquals(
-            "The model you chose isn't part of your ChatGPT plan. Choose another in Settings › Advanced.",
+            "The model you chose isn't part of your ChatGPT plan. Choose another in Settings › Ask AI.",
             AskFailure.PlanModelUnavailable.message("phone", AskAnswerer.OPENAI),
         )
         assertEquals("the two places that say a sign-in expired say it alike", OpenAiOAuth.Failure.RefreshFailed(400).userMessage, AskFailure.SignInExpired.message("phone"))
@@ -884,14 +884,14 @@ class OpenAiOAuthTest {
     @Test
     fun `a reader with a key is told what they were always told`() {
         val table = listOf(
-            refusal(401) to "OpenAI refused your key. Check it in Settings › Advanced.",
-            refusal(403) to "OpenAI refused your key. Check it in Settings › Advanced.",
+            refusal(401) to "OpenAI refused your key. Check it in Settings › Ask AI.",
+            refusal(403) to "OpenAI refused your key. Check it in Settings › Ask AI.",
             // Only a plan is ever sent this code, and whoever is, is told about the plan.
             refusal(429, code = "subscription_sharing_usage_limit_exceeded") to ProviderHttp.CHATGPT_USAGE_LIMIT,
             refusal(429, code = "insufficient_quota", type = "insufficient_quota") to
                 "Your OpenAI account is out of credit or has reached its spending limit.",
             refusal(429, type = "requests") to "OpenAI is limiting how often your key can ask. Try again in a minute.",
-            refusal(404, code = "model_not_found") to "The OpenAI model you chose isn't available to your key. Choose another in Settings › Advanced.",
+            refusal(404, code = "model_not_found") to "The OpenAI model you chose isn't available to your key. Choose another in Settings › Ask AI.",
         )
         for ((response, sentence) in table) {
             server.enqueue(response)
@@ -984,7 +984,7 @@ class OpenAiOAuthTest {
         server.enqueue(refusal(401))
         told += failure()
         assertEquals(ProviderCatalog.Failure.SignInExpired, told.last())
-        assertEquals("Your ChatGPT sign-in expired. Sign in again in Settings › Advanced.", told.last().message(ProviderKind.OPENAI))
+        assertEquals("Your ChatGPT sign-in expired. Sign in again in Settings › Ask AI.", told.last().message(ProviderKind.OPENAI))
         assertEquals(1, server.requestCount)
 
         // Refused again with the refreshed token.

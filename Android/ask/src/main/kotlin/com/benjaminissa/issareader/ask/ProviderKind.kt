@@ -32,7 +32,7 @@ enum class ProviderKind(val rawValue: String) {
      */
     val keyInstructions: String
         get() = when (this) {
-            ANTHROPIC -> "Create a key in the Anthropic Console, under API keys. Questions you ask are billed to that account."
+            ANTHROPIC -> "Create a key in the Claude Console, under API keys. Questions you ask are billed to that account."
             OPENAI -> "Create a key on the OpenAI platform, under API keys. Questions you ask are billed to that account."
         }
 

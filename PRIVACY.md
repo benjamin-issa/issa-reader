@@ -1,6 +1,6 @@
 # Privacy Policy — Issa Reader
 
-**Effective 28 November 2026.**
+**Effective 30 November 2026.**
 
 ## The short version
 
@@ -16,12 +16,13 @@ means of obtaining it.
 Issa Reader can also open EPUB books you choose from your own files, with no
 server at all. Those books, and your place in them, stay on your device.
 
-"Ask AI about this book" answers on your device unless you choose otherwise. If
-you turn on "Use Apple's servers", a question and the passages from before your
-place needed to answer it go to Apple's Private Cloud Compute. If you add your
-own Anthropic or OpenAI API key in Settings › Advanced, a question you choose to
-send to that provider goes there, with the book you are reading up to your place,
-under your account with them. Nothing changes unless you turn one of these on.
+"Ask AI about your books" answers on your device unless you choose otherwise. If
+you turn on Apple's servers in Settings › Ask AI, a question you send there goes
+to Apple's Private Cloud Compute, with the book you are reading up to your place.
+If you connect your own Anthropic or OpenAI account in Settings › Ask AI, a
+question you send to that provider goes there, with the book you are reading up
+to your place, under your account with them. Nothing changes unless you turn one
+of these on.
 
 The rest of this document says exactly what that means, because Apple's
 [App Store Review Guideline 5.1.1(i)](https://developer.apple.com/app-store/review/guidelines/#privacy)
@@ -38,7 +39,7 @@ so they are named up front.
 | **Issa Reader** (this app) | Software that runs on your Apple devices. Published by the developer named at the end of this policy. Collects nothing. |
 | **Your Storyteller server** | A computer you or somebody you know operates, at an address you type into the app. It holds your library and your reading position. **It is not operated by the developer of Issa Reader.** |
 | **Apple** | Distributes the app, and provides system features the app uses. Apple's own privacy policy governs anything Apple receives. |
-| **An AI provider you choose** (optional) | Anthropic or OpenAI, only if you add your own API key in Settings › Advanced. Their privacy policy governs what they receive, under your account with them. |
+| **An AI provider you choose** (optional) | Anthropic or OpenAI, only if you add your own API key in Settings › Ask AI. Their privacy policy governs what they receive, under your account with them. |
 
 This policy covers the first only. What your server does with your data is
 governed by whoever runs it — which, for most people using Issa Reader, is
@@ -110,7 +111,7 @@ described in the next section.
 
 Deleting the app deletes all of the above. One exception on the Mac: macOS keeps
 Keychain items after an app is deleted, so remove your AI keys or ChatGPT
-sign-in in Settings › Advanced before deleting the app from a Mac.
+sign-in in Settings › Ask AI before deleting the app from a Mac.
 
 ## What the app sends, and to whom
 
@@ -134,7 +135,7 @@ off in system settings. The developer receives nothing from it.
 not to Handoff, Spotlight or the widget. They are read from the copy on your
 device, and nothing about them leaves it.
 
-**"Ask AI about this book" keeps everything on your device unless you choose
+**"Ask AI about your books" keeps everything on your device unless you choose
 otherwise, one question at a time.** By default it is answered by Apple's
 Foundation Models framework — the on-device model behind Apple Intelligence —
 running on the device in your hand. Your question, and the excerpts from your own
@@ -144,16 +145,13 @@ Intelligence the feature is on until you turn it off in Settings; where the
 hardware cannot run the model, the feature is not offered — unless you add your
 own AI key (below), which is then what answers.
 
-**"Use Apple's servers" is off until you turn it on.** It appears under the
-question box, for that one question, and in Settings, to make it the starting
-point for new questions. With it on, the question and the excerpts of the book
-needed to answer it are sent to Apple's Private Cloud Compute servers, which
-answer it and send the answer back. That is all that is sent: never the book's
-title, its author or a chapter name, and the excerpts come only from the part of
-the book before your place. Apple's model cannot search or browse for anything
-else. What Apple does with what it receives is governed by Apple's privacy
-policy; see
-[Apple Intelligence & Privacy](https://www.apple.com/legal/privacy/data/en/intelligence-engine/).
+**Apple's servers are off until you turn them on.** You turn them on in
+Settings › Ask AI, after a screen that says what they are sent; from then on
+they are one of the places the Ask screen offers for a question, and you can
+make them the starting point for new questions. A question you send there goes
+to Apple's Private Cloud Compute servers with the book you are reading, up to
+your place, and the answer comes back. Nothing from after your place is sent.
+Governed by [Apple's privacy policy](https://www.apple.com/legal/privacy/).
 Requests count against a daily allowance tied to your Apple Account. The
 developer receives nothing, either way. If Apple's servers cannot be reached, or
 decline to answer, the question is answered on your device instead and the
@@ -169,15 +167,15 @@ text, question or account data is sent to either, and once downloaded the model
 runs completely offline on your device.
 
 **3. An AI provider, only with your own key or ChatGPT account.** In Settings ›
-Advanced you can add an Anthropic or OpenAI API key of your own, or sign in with
+Ask AI you can add an Anthropic or OpenAI API key of your own, or sign in with
 your ChatGPT account (`auth.openai.com`) to use your ChatGPT plan. Nothing about
 Ask changes until you do. Adding one shows what will be sent and to whom, and
 saves nothing until you agree. After that, a question goes to that provider only
 when you choose it in the Ask screen, or make it your default in Settings: the
 question and the book you are reading, up to your place. It is sent under your
-account (billed to your API account or counted toward your ChatGPT plan). The
-app asks OpenAI not to store the conversation. What each provider keeps of what
-it receives, and for how long, is governed by its own privacy policy
+account (billed to your API account or counted toward your ChatGPT plan). Each
+connected account has a switch in Settings › Ask AI that leaves it out of the
+Ask screen without disconnecting it. Governed by each provider's privacy policy
 ([Anthropic](https://www.anthropic.com/legal/privacy),
 [OpenAI](https://openai.com/policies/privacy-policy/)) and your account with
 it. On a device that cannot run Apple
@@ -203,9 +201,9 @@ completeness:
 
 - **GRDB** — a database library. Runs entirely on your device; sends nothing.
 - **Apple** — distributes the app and provides Handoff, Keychain, Spotlight and
-  the widget system. Governed by Apple's own privacy policy. If you turn on "Use
-  Apple's servers" for a question, Apple's Private Cloud Compute answers it, as
-  described above.
+  the widget system. Governed by Apple's own privacy policy. If you turn on
+  Apple's servers and send a question there, Apple's Private Cloud Compute
+  answers it, as described above.
 - **Anthropic and OpenAI** — receive nothing unless you add your own key and
   send a question to them, as described above.
 - **Your server operator** — receives the data described above because you

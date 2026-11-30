@@ -467,44 +467,28 @@ struct AskCoordinatorTests {
         #expect(!AskDevice.hideButtonSentence.contains("Apple Intelligence"))
     }
 
-    @Test("the switch is offered whenever the device could answer, and only then")
-    func switchIsOfferedWhereTheButtonIs() {
-        #expect(AskSettingsSection.offersSwitch(for: .available))
-        #expect(AskSettingsSection.offersSwitch(for: .modelDownloading))
-        // The reader's only way to hide a sparkle that cannot answer yet.
-        #expect(AskSettingsSection.offersSwitch(for: .appleIntelligenceOff))
-        #expect(!AskSettingsSection.offersSwitch(for: .unsupportedDevice))
-        #expect(!AskSettingsSection.offersSwitch(for: .unsupportedOnThisPlatform))
-    }
-
-    @Test("Settings' footer says both things while Apple Intelligence is off")
-    func footerSaysBothThings() {
-        let footer = AskSettingsSection.footer(for: .appleIntelligenceOff, askEnabled: true)
-        #expect(footer.contains(AskDevice.settingsPath))
-        #expect(footer.contains("hide the button"))
-        #expect(AskSettingsSection.footer(for: .modelDownloading, askEnabled: true)
-            .contains("hide the button"))
-    }
-
-    /// With the switch already off there is no button, so no advice to hide it;
-    /// what the footer says about Apple Intelligence is unchanged.
-    @Test("Settings' footer stops telling a reader to hide a button they have hidden")
-    func footerDropsTheAdviceOnceAskIsOff() {
-        let off = AskSettingsSection.footer(for: .appleIntelligenceOff, askEnabled: false)
+    @Test("the Ask AI page says what the reader can do while Apple Intelligence is not ready")
+    func deviceCardSaysWhatToDo() throws {
+        let off = try #require(AskAISettingsPage.deviceNotReadySentence(for: .appleIntelligenceOff))
         #expect(off.contains(AskDevice.settingsPath))
-        #expect(!off.contains("hide the button"))
-        #expect(!off.contains("turn this off"))
-        let downloading = AskSettingsSection.footer(for: .modelDownloading, askEnabled: false)
+        // The switch is on the same page: no advice to go and find it.
+        #expect(!off.contains("hide"))
+        let downloading = try #require(AskAISettingsPage.deviceNotReadySentence(for: .modelDownloading))
         #expect(downloading.contains("Asking will work once it finishes."))
-        #expect(!downloading.contains("hide the button"))
-        #expect(!downloading.hasSuffix(" "))
+        #expect(AskAISettingsPage.deviceNotReadySentence(for: .available) == nil)
+        #expect(AskAISettingsPage.deviceNotReadySentence(for: .unsupportedDevice) == nil)
+    }
+
+    @Test("the sheet's way to hide the button quotes the switch by its new name")
+    func hideSentenceQuotesTheSwitch() {
+        #expect(AskDevice.switchTitle == "Ask AI about your books")
+        #expect(AskDevice.hideButtonSentence.contains("“Ask AI about your books”"))
     }
 
     @Test("a device that can never answer is not told how to hide a button it never sees")
     func unsupportedDevicesAreNotToldToHideAnything() {
         for availability in [AskAvailability.unsupportedDevice, .unsupportedOnThisPlatform] {
             #expect(!AskSheet.unavailableSentence(for: availability).contains(AskDevice.switchTitle))
-            #expect(!AskSettingsSection.footer(for: availability, askEnabled: true).contains("hide"))
         }
     }
 }

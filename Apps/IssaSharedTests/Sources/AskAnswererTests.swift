@@ -260,8 +260,8 @@ struct AskAnswererTests {
     func settingOffByDefault() {
         let suite = "test.\(UUID().uuidString)"
         defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
-        #expect(!PlaybackSettings(suiteName: suite).askUsesAppleServers)
-        #expect(UserDefaults(suiteName: suite)?.object(forKey: "issa.ask.appleServersByDefault") == nil)
+        #expect(!PlaybackSettings(suiteName: suite).askAppleServersOn)
+        #expect(UserDefaults(suiteName: suite)?.object(forKey: "issa.ask.appleServersOn") == nil)
     }
 
     @Test("the default is what a relaunch restores, and independent of Ask itself",
@@ -270,25 +270,27 @@ struct AskAnswererTests {
         let suite = "test.\(UUID().uuidString)"
         defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
         let settings = PlaybackSettings(suiteName: suite)
-        settings.askUsesAppleServers = on
+        settings.askAppleServersOn = on
         settings.askEnabled = !on
         let relaunched = PlaybackSettings(suiteName: suite)
-        #expect(relaunched.askUsesAppleServers == on)
+        #expect(relaunched.askAppleServersOn == on)
         #expect(relaunched.askEnabled == !on)
     }
 
     // MARK: - Words
 
-    @Test("the switch's caption says what leaves the device and where it goes")
+    @Test("the band under the menu says what leaves the device and where it goes")
     func captionSaysWhatLeaves() {
-        let caption = AskSheet.appleServersCaption(
-            for: .available(CloudQuota(isLimitReached: false, isApproachingLimit: false, resetDate: nil)))
-        #expect(caption.contains("question"))
-        #expect(caption.contains("passages"))
-        #expect(caption.contains("Apple"))
-        // What leaves and to whom, and nothing said on Apple's behalf.
-        #expect(!caption.contains("doesn't keep"))
-        #expect(!caption.contains("PCC"))
+        let apple = AskDisclosure.caption(for: .cloud, authMethod: .apiKey)
+        #expect(apple.heading == "Sent to Apple when you ask with it")
+        #expect(apple.showsLabels, "the question and the book so far are named")
+        let device = AskDisclosure.caption(for: .device, authMethod: .apiKey)
+        #expect(device.heading.hasPrefix("Nothing leaves your"))
+        #expect(!device.showsLabels)
+        #expect(AskDisclosure.caption(for: .openAI, authMethod: .chatGPTOAuth).heading
+            == "Sent to OpenAI, using your ChatGPT plan")
+        #expect(AskDisclosure.caption(for: .anthropic, authMethod: .apiKey).heading
+            == "Sent to Anthropic, using your key")
     }
 
     /// No time is promised: in the 1.8.0 study the reset Apple reported moved
@@ -297,50 +299,19 @@ struct AskAnswererTests {
     @Test("a spent allowance says so, offers the device, and promises no time")
     func captionWhenSpent() throws {
         let reset = try #require(Calendar.current.date(byAdding: .minute, value: 15, to: .now))
-        let caption = AskSheet.appleServersCaption(for: .limitReached(resetDate: reset))
+        let caption = try #require(AskSheet.cloudLimitSentence(for: .limitReached(resetDate: reset)))
         #expect(caption.contains("answers from Apple's servers"))
         #expect(caption.contains("Try again later"))
         #expect(caption.contains("answer on this"))
         #expect(!caption.contains(reset.formatted(date: .omitted, time: .shortened)))
+        #expect(AskSheet.cloudLimitSentence(for: .unavailable(reason: "test")) == nil)
     }
 
-    @Test("Settings explains the default, links Apple's page, and offers it only where it works")
-    func settingsCopy() {
-        let footer = AskSettingsSection.footer(for: .available, askEnabled: true, cloudOffered: true)
-        #expect(footer.contains("nothing leaves it"))
-        #expect(footer.contains("your question and parts of the book are sent to Apple"))
-        // What leaves and to whom, and nothing said on Apple's behalf: what
-        // Apple does with it is on the page the link opens.
-        #expect(!footer.contains("Apple says"))
-        #expect(!footer.contains("aren't stored"))
-        #expect(!footer.contains("PCC"))
-        #expect(AskSettingsSection.cloudLinkTitle == "About Apple's AI Servers")
-        #expect(AskSettingsSection.privateCloudComputeURL.host() == "www.apple.com")
-        let usable = CloudAvailability.available(
-            CloudQuota(isLimitReached: false, isApproachingLimit: false, resetDate: nil))
-        #expect(AskSettingsSection.offersCloudSwitch(availability: .available, cloud: usable, askEnabled: true))
-        #expect(!AskSettingsSection.offersCloudSwitch(availability: .available, cloud: usable, askEnabled: false))
-        #expect(!AskSettingsSection.offersCloudSwitch(
-            availability: .available, cloud: .unavailable(reason: "test"), askEnabled: true))
-        #expect(!AskSettingsSection.offersCloudSwitch(
-            availability: .appleIntelligenceOff, cloud: usable, askEnabled: true))
-    }
-
-    @Test("with a key, Settings says what goes to the provider, and nothing on its behalf")
-    func settingsCopyWithAKey() {
-        let withDevice = AskSettingsSection.note(
-            for: .available, askEnabled: true, cloudOffered: false, providers: [.anthropic])
-        #expect(withDevice.contains("nothing leaves it"))
-        #expect(withDevice.contains("go to Anthropic, with the text of the book up to where you've read"))
-        let keyOnly = AskSettingsSection.note(
-            for: .unsupportedDevice, askEnabled: true, cloudOffered: false, providers: [.anthropic])
-        #expect(keyOnly.contains("sent to Anthropic, using your own key"))
-        for footer in [withDevice, keyOnly] {
-            #expect(footer.contains("Settings › Advanced"))
-            #expect(!footer.contains("says"))
-            #expect(!footer.contains("30 days"))
-            #expect(!footer.contains("train"))
-        }
+    @Test("Apple's servers are named by the policy that governs them, not described")
+    func appleServersCard() {
+        #expect(AskAICopy.applePrivacyURL.host() == "www.apple.com")
+        #expect(AskAICopy.bandApple == "Sent to Apple when you ask with it")
+        #expect(AskAICopy.appleConsentTitle == "Use Apple’s servers?")
     }
 
     @Test("failures name the place that was asked")

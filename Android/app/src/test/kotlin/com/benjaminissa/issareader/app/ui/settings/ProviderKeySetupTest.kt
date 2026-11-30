@@ -7,7 +7,12 @@ import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.isToggleable
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -17,6 +22,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import com.benjaminissa.issareader.app.TestTokens
 import com.benjaminissa.issareader.app.ask.AIKeys
+import com.benjaminissa.issareader.app.ask.AskAICopy
 import com.benjaminissa.issareader.app.ask.AskCoordinator
 import com.benjaminissa.issareader.app.ask.AskHarness
 import com.benjaminissa.issareader.app.ask.ChatGptSignIn
@@ -34,7 +40,6 @@ import com.benjaminissa.issareader.ask.ProviderModel
 import com.benjaminissa.issareader.core.InMemoryKeyValueStore
 import com.benjaminissa.issareader.core.auth.TokenPersisting
 import com.benjaminissa.issareader.ui.IssaTheme
-import com.benjaminissa.issareader.ui.PaperSection
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -55,9 +60,10 @@ import java.util.Collections
 
 /**
  * Adding a key: what the provider checked is what is saved, and nothing can
- * change it while it is being checked. And signing in with ChatGPT, through
- * the same steps: nothing saved before the reader agrees, and nothing left
- * issued when they back out. Keys, tokens and addresses are fakes.
+ * change it while it is being checked. Signing in with ChatGPT: what is sent
+ * is agreed to before the browser opens, nothing is saved before "Connect
+ * ChatGPT", and nothing is left issued when the reader backs out. And
+ * managing either. Keys, tokens and addresses are fakes.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(qualifiers = "w402dp-h1960dp-xxhdpi")
@@ -126,14 +132,32 @@ class ProviderKeySetupTest {
     }
 
     private var backs = 0
+    private var dones = 0
+    private var keyPages = 0
 
-    private fun show(kind: ProviderKind) {
+    private fun showKey(kind: ProviderKind) {
         compose.setContent {
-            IssaTheme(darkTheme = false) { ProviderKeyScreen(kind, coordinator, onBack = { backs += 1 }, onChangeModel = {}) }
+            IssaTheme(darkTheme = false) { ProviderKeyEntry(kind, coordinator, onBack = { backs += 1 }, onDone = { dones += 1 }) }
         }
     }
 
-    private fun exists(tag: String): Boolean = compose.onAllNodes(hasTestTag(tag)).fetchSemanticsNodes().isNotEmpty()
+    private fun showChatGpt() {
+        compose.setContent {
+            IssaTheme(darkTheme = false) {
+                ChatGPTConnect(coordinator, onBack = { backs += 1 }, onUseKey = { keyPages += 1 }, onDone = { dones += 1 })
+            }
+        }
+    }
+
+    private fun showManage(kind: ProviderKind) {
+        compose.setContent {
+            IssaTheme(darkTheme = false) {
+                ProviderManagePage(kind, coordinator, onBack = { backs += 1 }, onChangeModel = {}, onKey = { keyPages += 1 })
+            }
+        }
+    }
+
+    private fun exists(tag: String): Boolean = compose.onAllNodes(hasTestTag(tag), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
 
     private fun says(text: String) = compose.onNodeWithText(text).assertExists()
 
@@ -144,130 +168,222 @@ class ProviderKeySetupTest {
         compose.onNode(hasTestTag(tag) and (hasText(text) or hasAnyDescendant(hasText(text))), useUnmergedTree = true).assertExists()
     }
 
-    /** Signs in as far as the list of the plan's models. */
+    /** Agrees, and signs in as far as the list of the plan's models. */
     private fun signInToTheList(answer: OpenAiOAuthSession = session()) {
-        show(ProviderKind.OPENAI)
+        showChatGpt()
         compose.onNodeWithTag("aiKey.signInWithChatGPT").performClick()
         compose.waitForIdle()
         browserAnswer.complete(answer)
-        compose.waitUntil(5_000) { exists("aiKey.continue") }
-    }
-
-    /** Signs in and agrees, landing on the screen that manages the sign-in. */
-    private fun signInAndAgree(answer: OpenAiOAuthSession = session()) {
-        signInToTheList(answer)
-        compose.onNodeWithTag("aiKey.continue").performClick()
-        compose.onNodeWithTag("aiKey.agree").performClick()
-        compose.waitUntil(5_000) { exists("aiKey.replace") }
+        compose.waitUntil(5_000) { exists("aiKey.model.gpt-6.2-sol") }
     }
 
     // A key
 
     @Test
     fun `the key checked is the key saved, and neither the field nor paste works while it is checked`() {
-        show(ProviderKind.ANTHROPIC)
+        showKey(ProviderKind.ANTHROPIC)
+        // What it is for, before the key: what is sent, to whom, and whose policy.
+        says(AskAICopy.bandKey(ProviderKind.ANTHROPIC))
+        says(AskAICopy.keyFactCost(ProviderKind.ANTHROPIC))
+        says(AskAICopy.ANTHROPIC_WHY)
+        says(AskAICopy.WHY)
+        says(AskAICopy.HOW_TO_GET_KEY)
+        says(AskAICopy.governedOne(ProviderKind.ANTHROPIC).text)
+        says(AskAICopy.keyFooter(ProviderKind.ANTHROPIC).text)
+
         compose.onNodeWithTag("aiKey.field").performTextInput("sk-ant-test-1")
         compose.onNodeWithTag("aiKey.check").performClick()
         compose.waitForIdle()
 
         compose.onNodeWithTag("aiKey.field").assertIsNotEnabled()
-        compose.onNodeWithTag("aiKey.paste").assertHasNoClickAction()
+        compose.onNodeWithTag("aiKey.paste").assertIsNotEnabled()
         assertNull("nothing is saved before Agree", tokens.read("anthropic"))
 
         listed.complete(listOf(opus))
-        compose.waitUntil(5_000) { exists("aiKey.continue") }
-        compose.onNodeWithText("Tested with Issa Reader").assertExists()
-        says("Models your key can use")
-        says("Larger models answer better and cost more per question.")
-        compose.onNodeWithTag("aiKey.continue").performClick()
-        assertNull("nor before the consent screen is agreed to", tokens.read("anthropic"))
-        says("Before you add this key")
+        compose.waitUntil(5_000) { exists("aiKey.agree") }
+        says(AskAICopy.MODEL_TESTED)
+        says(AskAICopy.MODEL_HEADER_KEY)
+        says(AskAICopy.MODEL_FOOTER_KEY)
+        says(AskAICopy.makeDefaultSub("Anthropic"))
+        compose.onNode(hasTestTag("aiKey.makeDefault") and isToggleable()).assertIsOn()
+        says(AskAICopy.keyConsent(ProviderKind.ANTHROPIC))
+        assertNull("nor before the consent is agreed to", tokens.read("anthropic"))
         compose.onNodeWithTag("aiKey.agree").performClick()
         compose.waitForIdle()
 
         assertEquals(listOf("sk-ant-test-1"), checked.toList())
         assertEquals("sk-ant-test-1", tokens.read("anthropic"))
         assertEquals("Claude Opus 5.5", coordinator.keys.registration(ProviderKind.ANTHROPIC)?.model?.displayName)
-        // A key's own screen, with nothing of ChatGPT on it.
-        says("Replace key…")
-        says("Questions you send to Anthropic go there with the book so far, billed to your account.")
-        doesNotSay("Account")
-        says("Remove key…")
+        assertEquals("made the default, as the switch said", "anthropic", settings.askDefaultAnswerer)
+        assertEquals(1, dones)
+    }
+
+    @Test
+    fun `with Make it my default off, the key is added and the default stays`() {
+        showKey(ProviderKind.OPENAI)
+        compose.onNodeWithTag("aiKey.field").performTextInput("sk-test-1")
+        compose.onNodeWithTag("aiKey.check").performClick()
+        listed.complete(listOf(luna, sol))
+        compose.waitUntil(5_000) { exists("aiKey.agree") }
+        // The preferred model is chosen, wherever it is in the list.
+        compose.onNodeWithTag("aiKey.model.gpt-6.2-sol").assertIsSelected()
+
+        compose.onNode(hasTestTag("aiKey.makeDefault") and isToggleable()).performClick()
+        compose.onNode(hasTestTag("aiKey.makeDefault") and isToggleable()).assertIsOff()
+        compose.onNodeWithTag("aiKey.agree").performClick()
+        compose.waitForIdle()
+
+        assertEquals(sol, coordinator.keys.registration(ProviderKind.OPENAI)?.model)
+        assertNull(settings.askDefaultAnswerer)
+        assertTrue("connected is on", coordinator.isProviderOn(ProviderKind.OPENAI))
+    }
+
+    /**
+     * Replace Key, or a key entered again: "Make it my default" starts where
+     * the reader left the default, and the account's switch stays as it was.
+     */
+    @Test
+    fun `a replacement key starts at the default as it stands, and keeps the account's switch`() {
+        assertTrue(coordinator.registerKey(ProviderKind.ANTHROPIC, "sk-ant-test-1", opus))
+        coordinator.setProvider(ProviderKind.ANTHROPIC, on = false)
+        showKey(ProviderKind.ANTHROPIC)
+        compose.onNodeWithTag("aiKey.field").performTextInput("sk-ant-test-2")
+        compose.onNodeWithTag("aiKey.check").performClick()
+        listed.complete(listOf(opus))
+        compose.waitUntil(5_000) { exists("aiKey.agree") }
+
+        compose.onNode(hasTestTag("aiKey.makeDefault") and isToggleable()).assertIsOff()
+        compose.onNodeWithTag("aiKey.agree").performClick()
+        compose.waitForIdle()
+
+        assertEquals("sk-ant-test-2", tokens.read("anthropic"))
+        assertEquals("still off, as the reader left it", listOf("anthropic"), settings.askProvidersOff)
+        assertNull(settings.askDefaultAnswerer)
+    }
+
+    @Test
+    fun `a replacement key for the default starts as the default`() {
+        assertTrue(coordinator.registerKey(ProviderKind.ANTHROPIC, "sk-ant-test-1", opus, makeDefault = true))
+        showKey(ProviderKind.ANTHROPIC)
+        compose.onNodeWithTag("aiKey.field").performTextInput("sk-ant-test-2")
+        compose.onNodeWithTag("aiKey.check").performClick()
+        listed.complete(listOf(opus))
+        compose.waitUntil(5_000) { exists("aiKey.agree") }
+
+        compose.onNode(hasTestTag("aiKey.makeDefault") and isToggleable()).assertIsOn()
+        // Turned off here, it stops being the default.
+        compose.onNode(hasTestTag("aiKey.makeDefault") and isToggleable()).performClick()
+        compose.onNodeWithTag("aiKey.agree").performClick()
+        compose.waitForIdle()
+        assertNull(settings.askDefaultAnswerer)
+        assertTrue(coordinator.isProviderOn(ProviderKind.ANTHROPIC))
+    }
+
+    @Test
+    fun `a sign-in in place of OpenAI's key starts at the default as it stands`() {
+        assertTrue(coordinator.registerKey(ProviderKind.OPENAI, "sk-test-1", sol))
+        signInToTheList()
+        compose.onNode(hasTestTag("aiKey.makeDefault") and isToggleable()).assertIsOff()
+        compose.onNodeWithTag("aiKey.agree").performClick()
+        compose.waitForIdle()
+        assertTrue(coordinator.keys.registration(ProviderKind.OPENAI)!!.isChatGptSignIn)
+        assertNull(settings.askDefaultAnswerer)
+    }
+
+    @Test
+    fun `a key the provider refuses is said under the field, in the alert colour, and nothing is saved`() {
+        showKey(ProviderKind.ANTHROPIC)
+        compose.onNodeWithTag("aiKey.field").performTextInput("sk-ant-wrong")
+        compose.onNodeWithTag("aiKey.check").performClick()
+        listed.completeExceptionally(ProviderCatalog.Failure.KeyRefused)
+        compose.waitUntil(5_000) { exists("aiKey.problem") }
+
+        rowSays("aiKey.problem", "Anthropic didn't accept that key. Check it was copied whole.")
+        assertNull(tokens.read("anthropic"))
+        assertFalse(coordinator.keys.hasAny)
+        // And it can be checked again.
+        compose.onNodeWithTag("aiKey.check").assertHasClickAction()
+    }
+
+    @Test
+    fun `back from the models returns to the key, which is still there`() {
+        showKey(ProviderKind.ANTHROPIC)
+        compose.onNodeWithTag("aiKey.field").performTextInput("sk-ant-test-1")
+        compose.onNodeWithTag("aiKey.check").performClick()
+        listed.complete(listOf(opus))
+        compose.waitUntil(5_000) { exists("aiKey.agree") }
+
+        compose.onNodeWithContentDescription("Back").performClick()
+        compose.waitForIdle()
+        assertTrue(exists("aiKey.field"))
+        assertEquals("the page was not left", 0, backs)
+        assertNull(tokens.read("anthropic"))
+    }
+
+    @Test
+    fun `OpenAI's key page is a key's alone`() {
+        showKey(ProviderKind.OPENAI)
+        says(AskAICopy.bandKey(ProviderKind.OPENAI))
+        says(AskAICopy.keyFooter(ProviderKind.OPENAI).text)
+        assertFalse(exists("aiKey.signInWithChatGPT"))
+        doesNotSay(AskAICopy.ANTHROPIC_WHY)
+        assertTrue(exists("aiKey.field"))
     }
 
     // Signing in with ChatGPT
 
     @Test
-    fun `OpenAI's screen offers the sign-in above the key`() {
-        show(ProviderKind.OPENAI)
+    fun `ChatGPT says what it sends before the browser opens`() {
+        showChatGpt()
 
-        says("ChatGPT subscription")
+        says(AskAICopy.CHATGPT_INTRO)
+        says(AskAICopy.BAND_CHATGPT)
+        says(AskAICopy.CHATGPT_FACT_COST)
+        says(AskAICopy.FACT_WHEN)
+        says(AskAICopy.chatGptFactSignIn())
+        says(AskAICopy.governedOne(ProviderKind.OPENAI).text)
+        says(AskAICopy.CHATGPT_FOOTER)
         compose.onNodeWithTag("aiKey.signInWithChatGPT").assertHasClickAction()
-        says("Continue with ChatGPT")
-        says("Use your ChatGPT Plus or Pro plan without an API key. Your session stays on this phone only.")
-        says("Or use an API key")
-        says("Create a key on the OpenAI platform, under API keys. Questions you ask are billed to that account. The key is kept on this phone only.")
-        assertTrue(exists("aiKey.field"))
+        assertEquals("nothing opened before Agree", 0, browserOpened)
         assertFalse("no problem before anything was tried", exists("aiKey.signIn.problem"))
+
+        compose.onNodeWithTag("aiKey.useKeyInstead").performClick()
+        assertEquals(1, keyPages)
     }
 
     @Test
-    fun `Anthropic's screen has no sign-in`() {
-        show(ProviderKind.ANTHROPIC)
-
-        assertFalse(exists("aiKey.signInWithChatGPT"))
-        doesNotSay("ChatGPT subscription")
-        doesNotSay("Or use an API key")
-        assertTrue(exists("aiKey.field"))
-    }
-
-    @Test
-    fun `signing in goes through the plan's models and the consent screen, and nothing is saved before Agree`() {
-        show(ProviderKind.OPENAI)
+    fun `signing in goes through the plan's models, and nothing is saved before Connect`() {
+        showChatGpt()
         compose.onNodeWithTag("aiKey.signInWithChatGPT").performClick()
         compose.waitForIdle()
 
-        // The browser is open: the screen says so, offers the way out, and takes no key meanwhile.
-        says("Signing in with ChatGPT…")
+        // The browser is open: the page says so, and offers the way out.
+        says(AskAICopy.SIGNING_IN)
+        says(AskAICopy.SIGNING_IN_FOOTER)
         compose.onNodeWithTag("aiKey.signIn.cancel").assertHasClickAction()
         assertFalse(exists("aiKey.signInWithChatGPT"))
-        compose.onNodeWithTag("aiKey.field").assertIsNotEnabled()
-        compose.onNodeWithTag("aiKey.paste").assertHasNoClickAction()
-        compose.onNodeWithTag("aiKey.check").assertHasNoClickAction()
         assertEquals(1, browserOpened)
 
         browserAnswer.complete(session())
-        compose.waitUntil(5_000) { exists("aiKey.continue") }
+        compose.waitUntil(5_000) { exists("aiKey.model.gpt-6.2-sol") }
 
         // The plan's list, in the plan's words, with the preferred model chosen whatever its place in it.
-        says("Models your ChatGPT plan can use")
-        says("Larger models answer better and use more of your weekly shared limit.")
-        doesNotSay("Models your key can use")
+        says(AskAICopy.MODEL_HEADER_PLAN)
+        says(AskAICopy.MODEL_FOOTER_PLAN)
+        doesNotSay(AskAICopy.MODEL_HEADER_KEY)
+        says(AskAICopy.makeDefaultSub("ChatGPT"))
         compose.onNodeWithTag("aiKey.model.gpt-6.2-sol").assertIsSelected()
-        assertEquals("both are models the app was tested with", 2, compose.onAllNodes(hasText("Tested with Issa Reader")).fetchSemanticsNodes().size)
+        assertEquals("both are models the app was tested with", 2, compose.onAllNodes(hasText(AskAICopy.MODEL_TESTED)).fetchSemanticsNodes().size)
         assertNull("nothing is saved by signing in", tokens.read("openai.oauth"))
         assertFalse(coordinator.keys.hasAny)
 
         // The other row of the two, and it is that one that is chosen.
         compose.onNodeWithTag("aiKey.model.gpt-6-luna").performClick()
         compose.onNodeWithTag("aiKey.model.gpt-6-luna").assertIsSelected()
-        compose.onNodeWithTag("aiKey.continue").performClick()
-
-        says("Before you connect ChatGPT")
-        says("When you ask with ChatGPT, your question and the text of the book up to where you've read are sent to OpenAI.")
-        says("OpenAI decides how that is stored and used. Issa Reader has no control over it. Read OpenAI's privacy policy before you agree.")
-        says(
-            "Nothing goes to OpenAI unless you choose it for a question or make it your default. Questions count toward your " +
-                "ChatGPT plan's shared usage limit.",
-        )
-        says("OpenAI's privacy policy")
-        says("Agree and connect ChatGPT")
-        doesNotSay("Before you add this key")
-        assertNull("nor by reaching the consent screen", tokens.read("openai.oauth"))
         assertNull(defaults.getString(AIKeys.REGISTRATIONS_KEY))
 
         compose.onNodeWithTag("aiKey.agree").performClick()
-        compose.waitUntil(5_000) { exists("aiKey.replace") }
+        compose.waitForIdle()
 
         val registration = coordinator.keys.registration(ProviderKind.OPENAI)!!
         assertTrue(registration.isChatGptSignIn)
@@ -275,64 +391,25 @@ class ProviderKeySetupTest {
         assertEquals("at_1", OpenAiOAuthSession.fromJson(tokens.read("openai.oauth")!!)?.accessToken)
         assertNull(tokens.read("openai"))
         assertFalse("the account is not in the preferences", defaults.getString(AIKeys.REGISTRATIONS_KEY)!!.contains("example.com"))
+        assertEquals("the default, as the switch said", "openai", settings.askDefaultAnswerer)
         assertTrue(revoked.isEmpty())
         assertNull(coordinator.pendingSignIn)
+        assertEquals(1, dones)
     }
 
     @Test
-    fun `a sign-in is managed as a sign-in — the account, reconnecting, and signing out`() {
-        signInAndAgree()
-
-        rowSays("aiKey.account", "Account")
-        rowSays("aiKey.account", email)
-        rowSays("aiKey.changeModel", "GPT-6.2 Sol")
-        says("Reconnect or use API key…")
-        says("Questions you send to OpenAI go there with the book so far, using your ChatGPT plan.")
-        says("Sign out of ChatGPT…")
-        doesNotSay("Replace key…")
-        doesNotSay("Remove key…")
-
-        compose.onNodeWithTag("aiKey.remove").performClick()
-        says("Sign out of ChatGPT on this phone? Questions can't be sent to OpenAI until you sign in or add a key again.")
-        says("Sign out")
-        says("Keep it")
-        compose.onNodeWithTag("aiKey.remove.keep").performClick()
-        says("Sign out of ChatGPT…")
-        assertTrue("kept", coordinator.keys.registration(ProviderKind.OPENAI)!!.isChatGptSignIn)
-        assertTrue(revoked.isEmpty())
-
-        compose.onNodeWithTag("aiKey.remove").performClick()
-        compose.onNodeWithTag("aiKey.remove.confirm").performClick()
-        compose.waitUntil(5_000) { revoked.isNotEmpty() }
-
-        assertFalse(coordinator.keys.hasAny)
-        assertNull(tokens.read("openai.oauth"))
-        assertEquals(listOf("rt_1"), revoked.map { it.refreshToken })
-        assertEquals("the screen was left", 1, backs)
-    }
-
-    @Test
-    fun `an account OpenAI gave no address for is called ChatGPT`() {
-        signInAndAgree(session(email = null))
-
-        rowSays("aiKey.account", "ChatGPT")
-    }
-
-    @Test
-    fun `reconnecting offers the sign-in and the key again, and looking gives nothing up`() {
-        signInAndAgree()
-
-        compose.onNodeWithTag("aiKey.replace").performClick()
-
-        assertTrue(exists("aiKey.signInWithChatGPT"))
-        assertTrue(exists("aiKey.field"))
+    fun `with Make it my default off, ChatGPT connects and the default stays`() {
+        signInToTheList()
+        compose.onNode(hasTestTag("aiKey.makeDefault") and isToggleable()).performClick()
+        compose.onNodeWithTag("aiKey.agree").performClick()
+        compose.waitForIdle()
         assertTrue(coordinator.keys.registration(ProviderKind.OPENAI)!!.isChatGptSignIn)
-        assertTrue(revoked.isEmpty())
+        assertNull(settings.askDefaultAnswerer)
     }
 
     @Test
     fun `cancelling while the browser is open goes back to the button, and says nothing`() {
-        show(ProviderKind.OPENAI)
+        showChatGpt()
         compose.onNodeWithTag("aiKey.signInWithChatGPT").performClick()
         compose.waitForIdle()
 
@@ -340,9 +417,8 @@ class ProviderKeySetupTest {
         compose.waitForIdle()
 
         assertTrue(exists("aiKey.signInWithChatGPT"))
-        doesNotSay("Signing in with ChatGPT…")
+        doesNotSay(AskAICopy.SIGNING_IN)
         assertFalse(exists("aiKey.signIn.problem"))
-        assertFalse(exists("aiKey.problem"))
         assertNull(coordinator.pendingSignIn)
         // An answer arriving for a sign-in already cancelled changes nothing.
         browserAnswer.complete(session())
@@ -353,7 +429,7 @@ class ProviderKeySetupTest {
 
     @Test
     fun `a sign-in the reader cancelled in the browser says nothing`() {
-        show(ProviderKind.OPENAI)
+        showChatGpt()
         compose.onNodeWithTag("aiKey.signInWithChatGPT").performClick()
         browserAnswer.completeExceptionally(OpenAiOAuth.Failure.Cancelled)
         compose.waitUntil(5_000) { exists("aiKey.signInWithChatGPT") }
@@ -364,14 +440,13 @@ class ProviderKeySetupTest {
 
     @Test
     fun `a sign-in OpenAI refused says so under the button, never in OpenAI's words`() {
-        show(ProviderKind.OPENAI)
+        showChatGpt()
         compose.onNodeWithTag("aiKey.signInWithChatGPT").performClick()
         browserAnswer.completeExceptionally(OpenAiOAuth.Failure.ProviderError("server_error", "Call 555 0100 now"))
         compose.waitUntil(5_000) { exists("aiKey.signIn.problem") }
 
         rowSays("aiKey.signIn.problem", "ChatGPT sign-in failed (server_error). Try again.")
         doesNotSay("Call 555 0100 now")
-        assertFalse("it is not a problem with a key", exists("aiKey.problem"))
         // And the reader can try again.
         compose.onNodeWithTag("aiKey.signInWithChatGPT").assertHasClickAction()
     }
@@ -379,7 +454,7 @@ class ProviderKeySetupTest {
     @Test
     fun `a plan with no model the app can ask says so, and the session is revoked`() {
         planModels = { throw ProviderCatalog.Failure.PlanHasNoModels }
-        show(ProviderKind.OPENAI)
+        showChatGpt()
         compose.onNodeWithTag("aiKey.signInWithChatGPT").performClick()
         browserAnswer.complete(session())
         compose.waitUntil(5_000) { exists("aiKey.signIn.problem") }
@@ -390,11 +465,10 @@ class ProviderKeySetupTest {
     }
 
     @Test
-    fun `Cancel on the consent screen revokes what was issued and saves nothing`() {
+    fun `back from the models revokes what was issued and saves nothing`() {
         signInToTheList()
-        compose.onNodeWithTag("aiKey.continue").performClick()
 
-        compose.onNodeWithTag("aiKey.cancel").performClick()
+        compose.onNodeWithContentDescription("Back").performClick()
         compose.waitUntil(5_000) { revoked.isNotEmpty() }
 
         assertEquals(listOf("rt_1"), revoked.map { it.refreshToken })
@@ -402,6 +476,7 @@ class ProviderKeySetupTest {
         assertFalse(coordinator.keys.hasAny)
         assertNull(defaults.getString(AIKeys.OPENAI_CLIENT_ID_KEY))
         assertTrue("back where it started", exists("aiKey.signInWithChatGPT"))
+        assertEquals("the page was not left", 0, backs)
     }
 
     /**
@@ -410,25 +485,22 @@ class ProviderKeySetupTest {
      * revoking the new might end it.
      */
     @Test
-    fun `Cancel on the consent screen while a sign-in is kept revokes nothing, and the reader is still signed in`() {
+    fun `backing out of the models while a sign-in is kept revokes nothing, and the reader is still signed in`() {
         assertTrue(coordinator.registerSignIn(ProviderKind.OPENAI, session(), sol))
-        show(ProviderKind.OPENAI)
-        compose.onNodeWithTag("aiKey.replace").performClick()
+        showChatGpt()
         compose.onNodeWithTag("aiKey.signInWithChatGPT").performClick()
         compose.waitForIdle()
         browserAnswer.complete(
             OpenAiOAuthSession("at_b", "rt_b", Instant.now().plusSeconds(3600), clientId = "oaiapp_issued", hostId = "urn:uuid:host-1", accountEmail = email),
         )
-        compose.waitUntil(5_000) { exists("aiKey.continue") }
-        compose.onNodeWithTag("aiKey.continue").performClick()
+        compose.waitUntil(5_000) { exists("aiKey.model.gpt-6.2-sol") }
 
-        compose.onNodeWithTag("aiKey.cancel").performClick()
-        compose.waitUntil(5_000) { exists("aiKey.replace") }
+        compose.onNodeWithContentDescription("Back").performClick()
+        compose.waitForIdle()
 
         assertTrue("a session was revoked while a sign-in is kept", revoked.isEmpty())
         assertNull(coordinator.pendingSignIn)
         assertEquals("at_1", coordinator.keys.signInSession(ProviderKind.OPENAI)?.accessToken)
-        rowSays("aiKey.account", email)
     }
 
     @Test
@@ -437,16 +509,15 @@ class ProviderKeySetupTest {
         var showing by mutableStateOf(true)
         compose.setContent {
             IssaTheme(darkTheme = false) {
-                if (showing) ProviderKeyScreen(ProviderKind.OPENAI, coordinator, onBack = {}, onChangeModel = {})
+                if (showing) ChatGPTConnect(coordinator, onBack = {}, onUseKey = {}, onDone = {})
             }
         }
-        compose.onNodeWithTag("aiKey.replace").performClick()
         compose.onNodeWithTag("aiKey.signInWithChatGPT").performClick()
         compose.waitForIdle()
         browserAnswer.complete(
             OpenAiOAuthSession("at_b", "rt_b", Instant.now().plusSeconds(3600), clientId = "oaiapp_issued", hostId = "urn:uuid:host-1", accountEmail = email),
         )
-        compose.waitUntil(5_000) { exists("aiKey.continue") }
+        compose.waitUntil(5_000) { exists("aiKey.model.gpt-6.2-sol") }
 
         showing = false
         compose.waitForIdle()
@@ -461,15 +532,14 @@ class ProviderKeySetupTest {
         var showing by mutableStateOf(true)
         compose.setContent {
             IssaTheme(darkTheme = false) {
-                if (showing) ProviderKeyScreen(ProviderKind.OPENAI, coordinator, onBack = {}, onChangeModel = {})
+                if (showing) ChatGPTConnect(coordinator, onBack = {}, onUseKey = {}, onDone = {})
             }
         }
         compose.onNodeWithTag("aiKey.signInWithChatGPT").performClick()
         browserAnswer.complete(session())
-        compose.waitUntil(5_000) { exists("aiKey.continue") }
+        compose.waitUntil(5_000) { exists("aiKey.model.gpt-6.2-sol") }
         assertTrue(coordinator.pendingSignIn is PendingSignIn.Ready)
 
-        // Back, from the list of models.
         showing = false
         compose.waitForIdle()
 
@@ -483,7 +553,7 @@ class ProviderKeySetupTest {
         var showing by mutableStateOf(true)
         compose.setContent {
             IssaTheme(darkTheme = false) {
-                if (showing) ProviderKeyScreen(ProviderKind.OPENAI, coordinator, onBack = {}, onChangeModel = {})
+                if (showing) ChatGPTConnect(coordinator, onBack = {}, onUseKey = {}, onDone = {})
             }
         }
         compose.onNodeWithTag("aiKey.signInWithChatGPT").performClick()
@@ -504,20 +574,19 @@ class ProviderKeySetupTest {
     fun `a screen rebuilt while the browser was in front finds the sign-in where it had got to`() {
         // As after the phone was turned in the browser: the screen is new, the sign-in is not.
         coordinator.startChatGptSignIn()
-        show(ProviderKind.OPENAI)
+        showChatGpt()
 
-        says("Signing in with ChatGPT…")
+        says(AskAICopy.SIGNING_IN)
         assertEquals("and no second page was opened", 1, browserOpened)
 
         browserAnswer.complete(session())
-        compose.waitUntil(5_000) { exists("aiKey.continue") }
-        says("Models your ChatGPT plan can use")
+        compose.waitUntil(5_000) { exists("aiKey.model.gpt-6.2-sol") }
+        says(AskAICopy.MODEL_HEADER_PLAN)
     }
 
     @Test
     fun `a sign-in that cannot be sealed says so, is revoked, and registers nothing`() {
         signInToTheList()
-        compose.onNodeWithTag("aiKey.continue").performClick()
         tokens.refuses = true
 
         compose.onNodeWithTag("aiKey.agree").performClick()
@@ -527,6 +596,115 @@ class ProviderKeySetupTest {
         assertFalse(coordinator.keys.hasAny)
         assertEquals(listOf("rt_1"), revoked.map { it.refreshToken })
         assertTrue(exists("aiKey.signInWithChatGPT"))
+        assertEquals(0, dones)
+    }
+
+    @Test
+    fun `a sign-in this phone can no longer read says so as the screen opens`() {
+        assertTrue(coordinator.registerSignIn(ProviderKind.OPENAI, session(), sol))
+        tokens.delete("openai.oauth")
+        coordinator.refreshKeys()
+
+        showChatGpt()
+
+        rowSays("aiKey.signIn.problem", "Your ChatGPT sign-in can't be read on this phone any more. Sign in again to keep using it.")
+        assertTrue(exists("aiKey.signInWithChatGPT"))
+    }
+
+    // Managing an account
+
+    @Test
+    fun `a sign-in is managed as a sign-in — the account, a key instead, and signing out`() {
+        assertTrue(coordinator.registerSignIn(ProviderKind.OPENAI, session(), sol, makeDefault = true))
+        showManage(ProviderKind.OPENAI)
+
+        says(AskAICopy.MANAGE_SUB_CHATGPT)
+        rowSays("aiKey.default", AskAICopy.MANAGE_DEFAULT_YES)
+        rowSays("aiKey.account", AskAICopy.MANAGE_ACCOUNT)
+        rowSays("aiKey.account", email)
+        rowSays("aiKey.changeModel", "GPT-6.2 Sol")
+        says(AskAICopy.MANAGE_HEADER)
+        says(AskAICopy.bandProvider(ProviderKind.OPENAI))
+        says(AskAICopy.CHATGPT_FACT_COST)
+        says(AskAICopy.manageFooterSignIn())
+        doesNotSay(AskAICopy.REPLACE_KEY)
+        doesNotSay(AskAICopy.REMOVE_KEY)
+
+        compose.onNodeWithTag("aiKey.replace").performClick()
+        assertEquals("a key instead, and nothing given up by looking", 1, keyPages)
+        assertTrue(revoked.isEmpty())
+
+        compose.onNodeWithTag("aiKey.remove").performClick()
+        says(AskAICopy.SIGN_OUT_TITLE)
+        says(AskAICopy.SIGN_OUT_BODY)
+        compose.onNodeWithText(AskAICopy.CANCEL).performClick()
+        compose.waitForIdle()
+        assertTrue("kept", coordinator.keys.registration(ProviderKind.OPENAI)!!.isChatGptSignIn)
+        assertTrue(revoked.isEmpty())
+
+        compose.onNodeWithTag("aiKey.remove").performClick()
+        compose.onNodeWithTag("aiKey.remove.confirm", useUnmergedTree = true).performClick()
+        compose.waitUntil(5_000) { revoked.isNotEmpty() }
+
+        assertFalse(coordinator.keys.hasAny)
+        assertNull(tokens.read("openai.oauth"))
+        assertEquals(listOf("rt_1"), revoked.map { it.refreshToken })
+        assertNull("no longer anyone's default", settings.askDefaultAnswerer)
+        assertEquals("the page was left, once", 1, backs)
+    }
+
+    @Test
+    fun `an account OpenAI gave no address for is called ChatGPT`() {
+        assertTrue(coordinator.registerSignIn(ProviderKind.OPENAI, session(email = null), sol))
+        showManage(ProviderKind.OPENAI)
+        rowSays("aiKey.account", "ChatGPT")
+    }
+
+    @Test
+    fun `a key is managed as a key — masked, replaced, removed`() {
+        assertTrue(coordinator.registerKey(ProviderKind.ANTHROPIC, "sk-ant-test-1", opus))
+        showManage(ProviderKind.ANTHROPIC)
+
+        says(AskAICopy.MANAGE_SUB_KEY)
+        // Unsealed off the main thread, so shown a moment after the page.
+        compose.waitUntil(5_000) { compose.onAllNodes(hasText("sk-ant-…t-1"), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+        rowSays("aiKey.key", "sk-ant-…t-1")
+        doesNotSay("sk-ant-test-1")
+        says(AskAICopy.keyFactCost(ProviderKind.ANTHROPIC))
+        says(AskAICopy.manageFooterKey())
+        doesNotSay(AskAICopy.SIGN_OUT_CHATGPT)
+
+        compose.onNodeWithTag("aiKey.replace").performClick()
+        assertEquals(1, keyPages)
+
+        compose.onNodeWithTag("aiKey.remove").performClick()
+        says(AskAICopy.removeKeyTitle(ProviderKind.ANTHROPIC))
+        says(AskAICopy.removeKeyBody(ProviderKind.ANTHROPIC))
+        compose.onNodeWithTag("aiKey.remove.confirm", useUnmergedTree = true).performClick()
+        compose.waitForIdle()
+        assertFalse(coordinator.keys.hasAny)
+        assertNull(tokens.read("anthropic"))
+        assertEquals(1, backs)
+    }
+
+    @Test
+    fun `switched off, an account cannot be made the default, and says why`() {
+        assertTrue(coordinator.registerKey(ProviderKind.ANTHROPIC, "sk-ant-test-1", opus))
+        showManage(ProviderKind.ANTHROPIC)
+
+        compose.onNode(isToggleable() and hasAnyAncestor(hasTestTag("aiKey.use"))).assertIsOn()
+        compose.onNodeWithTag("aiKey.makeDefault").performClick()
+        compose.waitForIdle()
+        assertEquals("anthropic", settings.askDefaultAnswerer)
+        rowSays("aiKey.default", AskAICopy.MANAGE_DEFAULT_YES)
+
+        compose.onNode(isToggleable() and hasAnyAncestor(hasTestTag("aiKey.use"))).performClick()
+        compose.waitForIdle()
+        assertEquals(listOf("anthropic"), settings.askProvidersOff)
+        rowSays("aiKey.makeDefault", AskAICopy.MANAGE_MAKE_DEFAULT_OFF)
+        compose.onNodeWithTag("aiKey.makeDefault").performClick()
+        assertEquals("still stored, and passed over while off", "anthropic", settings.askDefaultAnswerer)
+        assertEquals(com.benjaminissa.issareader.ask.AskAnswerer.DEVICE, coordinator.defaultAnswerer)
     }
 
     // Changing the model
@@ -538,8 +716,8 @@ class ProviderKeySetupTest {
         compose.setContent { IssaTheme(darkTheme = false) { ChangeProviderModelScreen(ProviderKind.OPENAI, coordinator, onBack = { backed += 1 }) } }
         compose.waitUntil(5_000) { exists("aiKey.useModel") }
 
-        says("Models your ChatGPT plan can use")
-        says("Larger models answer better and use more of your weekly shared limit.")
+        says(AskAICopy.MODEL_HEADER_PLAN)
+        says(AskAICopy.MODEL_FOOTER_PLAN)
         compose.onNodeWithTag("aiKey.model.gpt-6.2-sol").assertIsSelected()
         compose.onNodeWithTag("aiKey.useModel").assertHasNoClickAction()
 
@@ -575,65 +753,7 @@ class ProviderKeySetupTest {
         compose.setContent { IssaTheme(darkTheme = false) { ChangeProviderModelScreen(ProviderKind.OPENAI, coordinator, onBack = {}) } }
 
         compose.waitUntil(5_000) {
-            compose.onAllNodes(hasText("Your ChatGPT sign-in expired. Sign in again in Settings › Advanced.")).fetchSemanticsNodes().isNotEmpty()
+            compose.onAllNodes(hasText("Your ChatGPT sign-in expired. Sign in again in Settings › Ask AI.")).fetchSemanticsNodes().isNotEmpty()
         }
-    }
-
-    // A sign-in that no longer reads back
-
-    @Test
-    fun `a sign-in this phone can no longer read says so as the screen opens`() {
-        assertTrue(coordinator.registerSignIn(ProviderKind.OPENAI, session(), sol))
-        tokens.delete("openai.oauth")
-        coordinator.refreshKeys()
-
-        show(ProviderKind.OPENAI)
-
-        rowSays("aiKey.signIn.problem", "Your ChatGPT sign-in can't be read on this phone any more. Sign in again to keep using it.")
-        assertTrue(exists("aiKey.signInWithChatGPT"))
-        assertFalse("it was never a key", exists("aiKey.problem"))
-    }
-
-    // The rows in Advanced
-
-    @Test
-    fun `Advanced lists each account by what it is, and the second row is OpenAI's own`() {
-        compose.setContent {
-            IssaTheme(darkTheme = false) { PaperSection { providerKeyRows(coordinator, onNavigate = {}) } }
-        }
-
-        // An overline, drawn in capitals.
-        compose.onNodeWithText("Your own AI accounts", ignoreCase = true).assertExists()
-        says("Use your own Anthropic key, OpenAI key, or ChatGPT subscription for “Ask about this book”. Questions go there only when you choose it.")
-        rowSays("settings.aiKey.anthropic", "Add key…")
-        rowSays("settings.aiKey.openai", "Sign in or add key…")
-
-        // A key for the first and a sign-in for the second: each row shows its own model.
-        assertTrue(coordinator.registerKey(ProviderKind.ANTHROPIC, "sk-ant-test-1", opus))
-        assertTrue(coordinator.registerSignIn(ProviderKind.OPENAI, session(), luna))
-        compose.waitForIdle()
-        rowSays("settings.aiKey.anthropic", "Claude Opus 5.5")
-        rowSays("settings.aiKey.openai", "GPT-6 Luna")
-
-        // Signing out of the second leaves the first as it was.
-        coordinator.removeKey(ProviderKind.OPENAI)
-        compose.waitForIdle()
-        rowSays("settings.aiKey.anthropic", "Claude Opus 5.5")
-        rowSays("settings.aiKey.openai", "Sign in or add key…")
-        assertEquals("sk-ant-test-1", tokens.read("anthropic"))
-    }
-
-    @Test
-    fun `the rows open their own provider`() {
-        val opened = ArrayList<String>()
-        compose.setContent {
-            IssaTheme(darkTheme = false) { PaperSection { providerKeyRows(coordinator, onNavigate = { opened += it }) } }
-        }
-
-        // The second row, then the first.
-        compose.onNodeWithTag("settings.aiKey.openai").performClick()
-        compose.onNodeWithTag("settings.aiKey.anthropic").performClick()
-
-        assertEquals(listOf(SettingsRoutes.aiKey(ProviderKind.OPENAI), SettingsRoutes.aiKey(ProviderKind.ANTHROPIC)), opened)
     }
 }

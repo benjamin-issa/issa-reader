@@ -522,35 +522,31 @@ final class LayoutSweepTests: XCTestCase {
         if !readerHasRail { assertEllipsisMenuHoldsContents(app) }
     }
 
-    /// The Ask sheet with "Use Apple's servers" under the question field.
-    ///
-    /// The switch is the one control in the app that sends anything off the
-    /// device, so it has to be there, say what it does, start off, and move —
-    /// and the contact sheet is where its caption's wrapping at 375 points
-    /// gets read by eye.
+    /// The Ask sheet for a reader with nothing set up: the device's band under
+    /// the field, no menu (one place), no "Use Apple's servers" switch, and the
+    /// prompt to connect an account, which closes for good.
     func testAskSheet() throws {
         let app = launch(["-issa.library.mode", "all"])
         guard try openReader(app) != nil else { return }
         guard openAsk(app) else { return }
 
-        let servers = app.switches["ask.appleServers"].firstMatch
-        guard servers.waitForExistence(timeout: 10) else {
-            XCTFail("\"Use Apple's servers\" is missing from the Ask sheet")
-            return
-        }
-        let caption = app.staticTexts["ask.appleServers.caption"].firstMatch
-        XCTAssertTrue(caption.exists, "the switch has to say what it sends")
-        XCTAssertTrue(caption.label.contains("Apple"), "the caption says where the question goes")
-        XCTAssertEqual(servers.value as? String, "0", "off unless the reader turns it on")
-        capture(app, "ask")
+        XCTAssertFalse(app.switches["ask.appleServers"].exists, "Apple's servers are turned on in Settings now")
+        XCTAssertFalse(app.descendants(matching: .any)["ask.answerer"].exists,
+                       "one place, so no menu: the band says where it goes")
+        let band = app.descendants(matching: .any)["ask.answerer.caption"].firstMatch
+        XCTAssertTrue(band.waitForExistence(timeout: 10), "the band says where the question goes")
+        let nudge = app.descendants(matching: .any)["ask.nudge"].firstMatch
+        XCTAssertTrue(nudge.waitForExistence(timeout: 10), "a reader with no account is offered one")
+        capture(app, "askSetUpPrompt")
 
-        // The switch's own knob, where XCUITest exposes one: a tap on the
-        // row's centre can land on its label.
-        let knob = servers.switches.firstMatch
-        (knob.exists ? knob : servers).tap()
-        XCTAssertEqual(servers.value as? String, "1", "the switch did not move")
-        XCTAssertTrue(app.descendants(matching: .any)["ask.field"].exists,
-                      "turning it on must leave the question field alone")
+        app.buttons["ask.nudge.close"].firstMatch.tap()
+        XCTAssertFalse(nudge.waitForExistence(timeout: 2), "Not now closes the prompt")
+        capture(app, "ask")
+        // Closed for good: not back when the sheet opens again.
+        app.buttons["Done"].firstMatch.tap()
+        _ = app.wait(for: .runningForeground, timeout: 10)
+        guard openAsk(app) else { return }
+        XCTAssertFalse(nudge.waitForExistence(timeout: 3), "the prompt came back after it was closed")
     }
 
     /// Opens the Ask sheet with its question field showing.
@@ -580,39 +576,44 @@ final class LayoutSweepTests: XCTestCase {
         return false
     }
 
-    /// With a reader's own keys: the "Answer with" picker in place of the
-    /// Apple's-servers switch, starting on the device, and a question sent to
-    /// the *second* provider — OpenAI — answered by it and labelled so.
+    /// With Apple's servers on and two accounts: the "Answer with" menu,
+    /// starting on the device, listing every place with the way to Ask AI's
+    /// settings, and a question sent to the *second* provider — OpenAI —
+    /// answered by it and labelled so.
     func testAskSheetWithOwnKeys() throws {
         let app = launch([
             "-issa.library.mode", "all", "-IssaUITestFixtureAskProviders",
-            "-IssaUITestFixtureAskKeys", "anthropic,openai",
+            "-IssaUITestFixtureAskKeys", "anthropic,openai", "-IssaUITestFixtureAskAppleServersOn",
         ])
         guard try openReader(app) != nil else { return }
         guard openAsk(app) else { return }
-        let picker = app.descendants(matching: .any)["ask.answerer"].firstMatch
-        XCTAssertTrue(picker.waitForExistence(timeout: 10), "a key brings the Answer with picker")
-        XCTAssertFalse(app.switches["ask.appleServers"].exists, "the picker replaces the switch")
+        let menu = app.descendants(matching: .any)["ask.answerer"].firstMatch
+        XCTAssertTrue(menu.waitForExistence(timeout: 10), "more than one place brings the Answer with menu")
+        XCTAssertFalse(app.descendants(matching: .any)["ask.nudge"].exists, "an account is connected: no prompt")
         // A key opens the field at once, before a freshly booted simulator's
-        // model is ready; the device stays the choice, and its caption says
+        // model is ready; the device stays the choice, and its band says
         // "still downloading" until it is. Reopened until it is ready, as
         // `openAsk` does for the field.
-        let caption = app.staticTexts["ask.answerer.caption"].firstMatch
+        let band = app.descendants(matching: .any)["ask.answerer.caption"].firstMatch
         let ready = Date().addingTimeInterval(180)
-        while !caption.label.contains("Nothing leaves"), Date() < ready {
+        while !band.label.contains("Nothing leaves"), Date() < ready {
             app.buttons["Done"].firstMatch.tap()
             _ = app.wait(for: .runningForeground, timeout: 10)
             app.buttons["reader.ask"].firstMatch.tap()
-            _ = caption.waitForExistence(timeout: 10)
+            _ = band.waitForExistence(timeout: 10)
         }
-        XCTAssertTrue(caption.label.contains("Nothing leaves"), "a new question starts on the device")
+        XCTAssertTrue(band.label.contains("Nothing leaves"), "a new question starts on the device")
         capture(app, "askOwnKey")
 
-        picker.tap()
+        menu.tap()
         let openAI = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "OpenAI")).firstMatch
-        XCTAssertTrue(openAI.waitForExistence(timeout: 10), "OpenAI is one of the choices")
+        XCTAssertTrue(openAI.waitForExistence(timeout: 10), "OpenAI is one of the places")
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Apple’s servers"))
+            .firstMatch.exists, "Apple's servers, turned on, are one of the places")
+        XCTAssertTrue(app.buttons["ask.answerer.settings"].firstMatch.exists, "the menu ends with Ask AI Settings…")
+        capture(app, "askPlaceMenu")
         openAI.tap()
-        XCTAssertTrue(caption.label.contains("OpenAI"), "the caption names who the question goes to")
+        XCTAssertTrue(band.label.contains("OpenAI"), "the band names who the question goes to")
 
         let field = app.descendants(matching: .any)["ask.field"].firstMatch
         field.tap()
@@ -633,120 +634,331 @@ final class LayoutSweepTests: XCTestCase {
         ])
         guard try openReader(app) != nil else { return }
         guard openAsk(app) else { return }
-        let caption = app.staticTexts["ask.answerer.caption"].firstMatch
-        XCTAssertTrue(caption.waitForExistence(timeout: 10))
-        XCTAssertTrue(caption.label.contains("Anthropic"), "with no device model, the key is what answers")
+        let band = app.descendants(matching: .any)["ask.answerer.caption"].firstMatch
+        XCTAssertTrue(band.waitForExistence(timeout: 10))
+        XCTAssertTrue(band.label.contains("Anthropic"), "with no device model, the key is what answers")
         capture(app, "askNoDeviceModel")
     }
 
-    /// Settings › Advanced › your own key, on the OpenAI row: a refused key
-    /// says so; nothing is saved until the reader agrees; agreeing registers
-    /// OpenAI and only OpenAI; removing it removes it.
-    func testAddProviderKey() throws {
-        let app = launch(["-IssaUITestFixtureAskProviders"])
-        waitForLibrary(app)
-        selectTab("Settings", in: app)
-        let advanced = app.buttons["Advanced"].firstMatch
-        for _ in 0..<6 where !(advanced.exists && advanced.isHittable) {
-            app.collectionViews.firstMatch.swipeUp(velocity: .slow)
-        }
-        XCTAssertTrue(advanced.waitForExistence(timeout: 15), "no Advanced disclosure")
-        advanced.tap()
-        let openAIRow = app.descendants(matching: .any)["settings.aiKey.openai"].firstMatch
-        // Scrolled to on the way in and again on each way back: on a short
-        // screen (the Duo's outer display) the list comes back with the row
-        // below the fold, where a lazy list has not made it yet.
-        func revealOpenAIRow() {
-            for _ in 0..<6 where !(openAIRow.exists && openAIRow.isHittable) {
-                app.collectionViews.firstMatch.swipeUp(velocity: .slow)
-            }
-        }
-        revealOpenAIRow()
-        XCTAssertTrue(openAIRow.waitForExistence(timeout: 15), "no OpenAI row in Advanced")
-        capture(app, "settingsAIKeys")
-        openAIRow.tap()
+    // MARK: - Ask AI settings
 
+    /// Settings › Ask AI, from nothing set up: the page, Apple's servers'
+    /// consent (Not Now leaves them off; Turn On turns them on), adding an
+    /// account (a refused key says so, nothing is stored before Agree), the
+    /// account's page and its removal, the search model, and Ask turned off.
+    func testAskAISettings() throws {
+        let app = launch(["-IssaUITestFixtureAskProviders", "-IssaUITestFixtureAskSearchModel"])
+        guard openAskAISettings(app) else { return }
+        waitForDeviceModel(app)
+        capture(app, "askAI")
+
+        // Apple's servers: not on until the reader agrees. Required, not
+        // checked if present: the one path off the device must be seen to
+        // wait for consent on every run.
+        let servers = app.switches["settings.ask.appleServers"].firstMatch
+        XCTAssertTrue(servers.waitForExistence(timeout: 10), "Apple's servers' card is missing")
+        if servers.exists {
+            reveal(servers, in: app)
+            XCTAssertEqual(servers.value as? String, "0", "off unless the reader turns them on")
+            tapSwitch(servers)
+            let turnOn = app.buttons["ask.appleServers.turnOn"].firstMatch
+            // Once more if the first tap landed while the page was still
+            // settling from the scroll (seen once on the 17 Pro): the switch
+            // cannot turn on without the sheet, so a second tap is safe.
+            if !turnOn.waitForExistence(timeout: 5) {
+                XCTAssertEqual(servers.value as? String, "0", "Apple's servers turned on without asking")
+                tapSwitch(servers)
+            }
+            XCTAssertTrue(turnOn.waitForExistence(timeout: 10), "turning them on asks first")
+            capture(app, "askAppleServers")
+            app.buttons["ask.appleServers.notNow"].firstMatch.tap()
+            XCTAssertEqual(servers.value as? String, "0", "Not Now left Apple's servers on")
+            tapSwitch(servers)
+            XCTAssertTrue(turnOn.waitForExistence(timeout: 10))
+            turnOn.tap()
+            XCTAssertEqual(servers.value as? String, "1", "Turn On did not turn them on")
+            // Agreed once: off and on again goes straight through.
+            tapSwitch(servers)
+            tapSwitch(servers)
+            XCTAssertFalse(turnOn.waitForExistence(timeout: 2), "the consent was asked a second time")
+        }
+
+        // The search model, and how it works.
+        let howItWorks = app.buttons["settings.ask.searchModel.howItWorks"].firstMatch
+        if howItWorks.waitForExistence(timeout: 5) {
+            reveal(howItWorks, in: app)
+            howItWorks.tap()
+            XCTAssertTrue(app.descendants(matching: .any)["screen.ask.searchModel"].waitForExistence(timeout: 10))
+            capture(app, "askSearchModel")
+            app.goBack()
+        } else {
+            XCTFail("the search model's card is missing")
+        }
+
+        // Adding an account: the three ways in are each a row, and each Add
+        // opens that way's own page as the sheet's first page — never the
+        // three ways again (1.9.0 (73) asked again from OpenAI's Add, and
+        // listed Anthropic's key there). The last row, the first, then the
+        // middle, by identity.
+        let addChatGPT = app.buttons["settings.ask.add.chatGPT"].firstMatch
+        let addOpenAIKey = app.buttons["settings.ask.add.openAIKey"].firstMatch
+        let addAnthropicKey = app.buttons["settings.ask.add.anthropicKey"].firstMatch
+        let cancelAdd = app.buttons["ask.add.cancel"].firstMatch
+        let threeWays = app.descendants(matching: .any)["screen.ask.addAccount"]
+
+        settle(addAnthropicKey, in: app)
+        XCTAssertTrue(addAnthropicKey.exists, "Anthropic's key is offered to add")
+        // The three rows, at every width and the largest text.
+        capture(app, "askAccounts")
+        addAnthropicKey.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["screen.ask.key.anthropic"].waitForExistence(timeout: 10),
+                      "Anthropic's Add did not open Anthropic's key page")
+        XCTAssertFalse(app.descendants(matching: .any)["screen.ask.key.openai"].exists)
+        XCTAssertFalse(threeWays.exists, "Anthropic's Add asked which way again")
+        XCTAssertTrue(cancelAdd.waitForExistence(timeout: 10), "the key page, opened first, has Cancel")
+        cancelAdd.tap()
+
+        reveal(addChatGPT, in: app)
+        XCTAssertTrue(addChatGPT.exists, "a ChatGPT account is offered to add")
+        addChatGPT.tap()
+        let agreeChatGPT = app.buttons["ask.chatGPT.agree"].firstMatch
+        XCTAssertTrue(agreeChatGPT.waitForExistence(timeout: 10), "ChatGPT asks for agreement before signing in")
+        XCTAssertFalse(threeWays.exists, "ChatGPT's Add asked which way again")
+        capture(app, "askChatGPT")
+        // A key instead, from ChatGPT's page, and back to ChatGPT's — not to
+        // the three ways.
+        app.buttons["ask.chatGPT.useKey"].firstMatch.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["screen.ask.key.openai"].waitForExistence(timeout: 10))
+        app.goBack()
+        XCTAssertTrue(agreeChatGPT.waitForExistence(timeout: 10), "back from the key went somewhere other than ChatGPT")
+        XCTAssertFalse(threeWays.exists)
+        XCTAssertTrue(cancelAdd.exists, "ChatGPT's page, opened first, has Cancel")
+        cancelAdd.tap()
+
+        reveal(addOpenAIKey, in: app)
+        XCTAssertTrue(addOpenAIKey.exists, "an OpenAI key is offered to add")
+        addOpenAIKey.tap()
         let field = app.secureTextFields["aiKey.field"].firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 10), "no key field")
+        XCTAssertTrue(app.descendants(matching: .any)["screen.ask.key.openai"].exists,
+                      "the OpenAI key's Add opened another page")
+        XCTAssertFalse(threeWays.exists, "the OpenAI key's Add asked which way again")
+        capture(app, "askKeyEnter")
         field.tap()
         field.typeText("bad-key")
-        app.buttons["aiKey.check"].firstMatch.tap()
-        XCTAssertTrue(app.staticTexts["aiKey.problem"].firstMatch.waitForExistence(timeout: 10),
-                      "a refused key says so")
-        capture(app, "aiKeyEnter")
+        let check = app.buttons["aiKey.check"].firstMatch
+        reveal(check, in: app)
+        check.tap()
+        let problem = app.descendants(matching: .any)["aiKey.problem"].firstMatch
+        XCTAssertTrue(problem.waitForExistence(timeout: 10), "a refused key says so")
+        XCTAssertTrue(problem.isHittable, "the refusal is scrolled to where it can be read")
+        capture(app, "askKeyRefused")
 
+        for _ in 0..<8 where !(field.exists && field.isHittable) { app.swipeDown(velocity: .slow) }
         field.tap()
         field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 10) + "sk-proj-fixture")
-        app.buttons["aiKey.check"].firstMatch.tap()
+        reveal(check, in: app)
+        check.tap()
         let luna = app.buttons["aiKey.model.gpt-6-luna"].firstMatch
         XCTAssertTrue(luna.waitForExistence(timeout: 10), "the key's models are listed")
-        capture(app, "aiKeyModels")
+        capture(app, "askModel")
         luna.tap()
-        app.buttons["aiKey.continue"].firstMatch.tap()
-        // The consent page is known by its heading. Its buttons come after
-        // three paragraphs, which at the largest text sizes puts them below
-        // the screen, where a lazy list has not made them yet: at
-        // accessibility XXL this test used to wait for Agree without
-        // scrolling, and failed on a page that was working.
-        let consent = app.descendants(matching: .any)
-            .matching(NSPredicate(format: "label ==[c] %@", "Before you add this key")).firstMatch
-        func reveal(_ element: XCUIElement) {
-            for _ in 0..<8 where !(element.waitForExistence(timeout: 2) && element.isHittable) {
-                app.swipeUp(velocity: .slow)
-            }
-        }
-        XCTAssertTrue(consent.waitForExistence(timeout: 10), "a consent step comes before anything is saved")
-        capture(app, "aiKeyConsent")
+        // Leaving here stores nothing.
         let agree = app.buttons["aiKey.agree"].firstMatch
-        let cancel = app.buttons["aiKey.cancel"].firstMatch
-        reveal(agree)
-        XCTAssertTrue(agree.exists && agree.isHittable, "the consent step's Agree button cannot be reached")
-
-        // Cancel first: nothing is saved.
-        reveal(cancel)
-        cancel.tap()
-        app.goBack()
-        revealOpenAIRow()
-        XCTAssertTrue(openAIRow.waitForExistence(timeout: 10))
-        XCTAssertTrue(openAIRow.label.contains("Add key"), "cancelling saved a key")
-
-        // Then agree.
-        openAIRow.tap()
-        field.tap()
-        field.typeText("sk-proj-fixture")
-        app.buttons["aiKey.check"].firstMatch.tap()
-        XCTAssertTrue(luna.waitForExistence(timeout: 10))
-        luna.tap()
-        app.buttons["aiKey.continue"].firstMatch.tap()
-        XCTAssertTrue(consent.waitForExistence(timeout: 10))
-        reveal(agree)
+        reveal(agree, in: app)
+        XCTAssertTrue(agree.exists && agree.isHittable, "Agree and Add Key cannot be reached")
         agree.tap()
-        // Known by its first row, so the picture is of the top of the page;
-        // Remove is its last row and may need scrolling to.
-        let remove = app.buttons["aiKey.remove"].firstMatch
-        XCTAssertTrue(app.descendants(matching: .any)["aiKey.changeModel"].firstMatch.waitForExistence(timeout: 10),
-                      "agreeing registered the key")
-        capture(app, "aiKeyManage")
-        reveal(remove)
-        XCTAssertTrue(remove.exists, "a registered key can be removed")
-        app.goBack()
-        revealOpenAIRow()
-        XCTAssertTrue(openAIRow.waitForExistence(timeout: 10))
-        XCTAssertTrue(openAIRow.label.contains("GPT-6 Luna"), "the OpenAI row names the chosen model")
-        let anthropicRow = app.descendants(matching: .any)["settings.aiKey.anthropic"].firstMatch
-        XCTAssertTrue(anthropicRow.label.contains("Add key"), "only OpenAI was registered")
 
-        // And removed, from the same row.
-        openAIRow.tap()
-        reveal(remove)
-        XCTAssertTrue(remove.exists)
+        // Connected: a switch, and the account's own page.
+        let openAISwitch = app.switches["settings.ask.account.openai.switch"].firstMatch
+        XCTAssertTrue(openAISwitch.waitForExistence(timeout: 10), "agreeing connected OpenAI")
+        XCTAssertFalse(app.switches["settings.ask.account.anthropic.switch"].exists, "only OpenAI was connected")
+        XCTAssertEqual(openAISwitch.value as? String, "1", "a newly connected account is on")
+        // All three ways are still listed: ChatGPT says it would replace the
+        // key, and Anthropic's key is still there to add.
+        XCTAssertTrue(addChatGPT.exists, "ChatGPT is no longer offered beside the key")
+        let replacesKey = NSPredicate(format: "label CONTAINS %@", "Replaces your OpenAI key")
+        XCTAssertTrue(app.descendants(matching: .any).matching(replacesKey).firstMatch.exists,
+                      "ChatGPT does not say it replaces the key")
+        XCTAssertFalse(addOpenAIKey.exists, "the connected key is still offered to add")
+        XCTAssertTrue(addAnthropicKey.exists)
+        settle(addAnthropicKey, in: app)
+        capture(app, "askAccountsKey")
+        let manage = app.buttons["settings.ask.account.openai.manage"].firstMatch
+        reveal(manage, in: app)
+        manage.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["screen.ask.manage.openai"].waitForExistence(timeout: 10))
+        capture(app, "askManage")
+        let remove = app.buttons["aiKey.remove"].firstMatch
+        reveal(remove, in: app)
         remove.tap()
         let confirm = app.buttons["aiKey.remove.confirm"].firstMatch
-        reveal(confirm)
+        XCTAssertTrue(confirm.waitForExistence(timeout: 10), "removing asks first")
         confirm.tap()
-        revealOpenAIRow()
-        XCTAssertTrue(openAIRow.waitForExistence(timeout: 10))
-        XCTAssertTrue(openAIRow.label.contains("Add key"), "the key was not removed")
+        XCTAssertTrue(addOpenAIKey.waitForExistence(timeout: 10), "the key was not removed")
+
+        // Ask off: only the switch is left.
+        for _ in 0..<10 where !app.switches["settings.ask.toggle"].firstMatch.isHittable {
+            app.swipeDown(velocity: .fast)
+        }
+        tapSwitch(app.switches["settings.ask.toggle"].firstMatch)
+        XCTAssertTrue(app.descendants(matching: .any)["settings.ask.offNote"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.descendants(matching: .any)["settings.ask.place.device"].exists)
+        capture(app, "askAIOff")
+    }
+
+    /// The three ways to connect, as one sheet: only where the reader has not
+    /// picked one — Default › None yet, on a device that cannot answer, with
+    /// nothing connected. Each way opens its own page from there.
+    func testAskAddAccountFromNoneYet() throws {
+        let app = launch(["-IssaUITestFixtureAskProviders", "-IssaUITestFixtureAskNoDeviceModel"])
+        guard openAskAISettings(app) else { return }
+        // Waited for, not read once: the page learns this device cannot
+        // answer only when its first refresh has run.
+        let noneYet = app.buttons.matching(NSPredicate(
+            format: "identifier == %@ AND label CONTAINS %@", "settings.ask.default", "None yet",
+        )).firstMatch
+        XCTAssertTrue(noneYet.waitForExistence(timeout: 10), "with nowhere to ask, the Default row is not None yet")
+        reveal(noneYet, in: app)
+        noneYet.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["screen.ask.addAccount"].waitForExistence(timeout: 10),
+                      "None yet did not offer the ways to connect")
+        capture(app, "askAddAccount")
+        // The middle way, by identity: OpenAI's key, not Anthropic's.
+        app.buttons["ask.add.openAIKey"].firstMatch.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["screen.ask.key.openai"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.descendants(matching: .any)["screen.ask.key.anthropic"].exists)
+        app.goBack()
+        // And the last: Anthropic's key, not OpenAI's.
+        let anthropic = app.buttons["ask.add.anthropicKey"].firstMatch
+        XCTAssertTrue(anthropic.waitForExistence(timeout: 10), "back from a key did not return to the three ways")
+        anthropic.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["screen.ask.key.anthropic"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.descendants(matching: .any)["screen.ask.key.openai"].exists)
+        app.goBack()
+        let cancel = app.buttons["ask.add.cancel"].firstMatch
+        XCTAssertTrue(cancel.waitForExistence(timeout: 10))
+        cancel.tap()
+    }
+
+    /// Settings › Ask AI set up: two accounts, Anthropic switched off, OpenAI
+    /// the default, Apple's servers on — and the Default picker, with the
+    /// switched-off account in its own section.
+    func testAskAISetUp() throws {
+        let app = launch([
+            "-IssaUITestFixtureAskProviders", "-IssaUITestFixtureAskKeys", "anthropic,openai",
+            "-IssaUITestFixtureAskDefault", "openai", "-IssaUITestFixtureAskProvidersOff", "anthropic",
+            "-IssaUITestFixtureAskAppleServersOn",
+        ])
+        guard openAskAISettings(app) else { return }
+        waitForDeviceModel(app)
+        XCTAssertTrue(app.descendants(matching: .any)["settings.ask.default"].firstMatch.label.contains("OpenAI"),
+                      "OpenAI is the default")
+        capture(app, "askAISetUp")
+        let anthropic = app.switches["settings.ask.account.anthropic.switch"].firstMatch
+        reveal(anthropic, in: app)
+        XCTAssertEqual(anthropic.value as? String, "0", "Anthropic starts switched off")
+        // The last row, by identity: its switch and its page are Anthropic's.
+        tapSwitch(anthropic)
+        XCTAssertEqual(anthropic.value as? String, "1", "Anthropic's switch did not turn it on")
+        XCTAssertEqual(app.switches["settings.ask.account.openai.switch"].firstMatch.value as? String, "1",
+                       "turning Anthropic on moved OpenAI's switch")
+        let manageAnthropic = app.buttons["settings.ask.account.anthropic.manage"].firstMatch
+        reveal(manageAnthropic, in: app)
+        manageAnthropic.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["screen.ask.manage.anthropic"].waitForExistence(timeout: 10),
+                      "Anthropic's row did not open Anthropic's page")
+        app.goBack()
+        tapSwitch(anthropic)
+        XCTAssertEqual(anthropic.value as? String, "0")
+
+        for _ in 0..<10 where !app.descendants(matching: .any)["settings.ask.default"].firstMatch.isHittable {
+            app.swipeDown(velocity: .fast)
+        }
+        app.descendants(matching: .any)["settings.ask.default"].firstMatch.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["screen.ask.default"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.descendants(matching: .any)["ask.default.off.anthropic"].exists,
+                      "a switched-off account is listed as off")
+        capture(app, "askAIDefault")
+        app.buttons["ask.default.device"].firstMatch.tap()
+        app.goBack()
+        XCTAssertTrue(app.descendants(matching: .any)["settings.ask.default"].firstMatch.label.contains("This"),
+                      "choosing the device made it the default")
+    }
+
+    /// Settings, then its Ask AI row.
+    @discardableResult
+    private func openAskAISettings(_ app: XCUIApplication) -> Bool {
+        waitForLibrary(app)
+        selectTab("Settings", in: app)
+        let row = app.buttons["settings.ask"].firstMatch
+        for _ in 0..<6 where !(row.exists && row.isHittable) {
+            app.collectionViews.firstMatch.swipeUp(velocity: .slow)
+        }
+        guard row.waitForExistence(timeout: 15) else {
+            XCTFail("no Ask AI row in Settings")
+            return false
+        }
+        row.tap()
+        let page = app.descendants(matching: .any)["screen.askAI"].firstMatch
+        XCTAssertTrue(page.waitForExistence(timeout: 10), "the Ask AI page did not open")
+        return page.exists
+    }
+
+    /// Brings `element` on screen and holds it there for a picture: a swipe's
+    /// momentum carried the accounts card past the top before the capture
+    /// (29 Nov 2026), so the page is let settle and then nudged back gently.
+    private func settle(_ element: XCUIElement, in app: XCUIApplication) {
+        reveal(element, in: app)
+        sleep(2)
+        let upper = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4))
+        let lower = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6))
+        for _ in 0..<8 where !(element.exists && element.isHittable) {
+            if element.frame.midY < app.frame.midY {
+                upper.press(forDuration: 0.1, thenDragTo: lower, withVelocity: .slow, thenHoldForDuration: 0.3)
+            } else {
+                lower.press(forDuration: 0.1, thenDragTo: upper, withVelocity: .slow, thenHoldForDuration: 0.3)
+            }
+            sleep(1)
+        }
+    }
+
+    /// Waits for this simulator's own Apple Intelligence model, reopening the
+    /// page, which reads availability as it opens.
+    ///
+    /// A simulator made fresh for the sweep can report the model still
+    /// downloading for a while, and the page then rightly disables Apple's
+    /// servers and says so (seen on the extra-large-text phone, 29 Nov 2026:
+    /// the consent check failed twice on a disabled switch). That is the
+    /// simulator, not the app; the pictures and the consent check want a
+    /// device that can answer.
+    private func waitForDeviceModel(_ app: XCUIApplication) {
+        let notReady = app.descendants(matching: .any)["settings.ask.device.notReady"]
+        let deadline = Date().addingTimeInterval(180)
+        while notReady.exists, Date() < deadline {
+            app.goBack()
+            sleep(10)
+            let row = app.buttons["settings.ask"].firstMatch
+            guard row.waitForExistence(timeout: 10) else { break }
+            row.tap()
+            _ = app.descendants(matching: .any)["screen.askAI"].firstMatch.waitForExistence(timeout: 10)
+        }
+        XCTAssertFalse(notReady.exists, "this simulator's Apple Intelligence was still downloading its model after 3 minutes")
+    }
+
+    /// Scrolls until `element` can be tapped. The Ask AI pages are long, and
+    /// at the largest text sizes most of a page is below the screen.
+    private func reveal(_ element: XCUIElement, in app: XCUIApplication) {
+        for _ in 0..<12 where !(element.exists && element.isHittable) {
+            app.swipeUp(velocity: .slow)
+        }
+    }
+
+    /// Taps a switch by its knob, where XCUITest exposes one: a tap on the
+    /// row's centre can land on its label.
+    private func tapSwitch(_ toggle: XCUIElement) {
+        let knob = toggle.switches.firstMatch
+        (knob.exists ? knob : toggle).tap()
     }
 
     // MARK: - The reader's chrome

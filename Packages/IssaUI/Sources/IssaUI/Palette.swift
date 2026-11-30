@@ -40,6 +40,90 @@ public enum Palette {
     /// Something went wrong, or is missing. Was copy-pasted as a literal in
     /// five places before it had a name.
     public static let alert = Color(light: 0x7A2F2A, dark: 0xE08C84)
+
+    /// Tangerine dark enough to be read as text: a link, a text button, the
+    /// fill behind a primary button's white label. `tangerine` itself is
+    /// 2.7:1 on the paper and is kept for fills and switches.
+    public static let tangerineText = ColorPair(light: 0x9A4E14, dark: 0xF0AC74)
+    /// The fill behind a primary button's white label: 6:1 in both modes.
+    public static let tangerineButton = ColorPair(light: 0x9A4E14, dark: 0x9A4E14)
+
+    /// The tints of the band that says where a question goes, from the Ask
+    /// AI settings design. Kept as numbers so a test can hold every ink to
+    /// 4.5:1 against its fill, in both modes.
+    public enum Band {
+        /// Nothing leaves the device.
+        public static let device = BandTone(
+            fill: ColorPair(light: 0xEAF0E0, dark: 0x1E2618),
+            ink: ColorPair(light: 0x3D4824, dark: 0xC2D3A0),
+            badge: ColorPair(light: 0xE3EAD6, dark: 0x2A3522),
+        )
+        /// Sent to Apple.
+        public static let apple = BandTone(
+            fill: ColorPair(light: 0xE6ECEF, dark: 0x1C2529),
+            ink: ColorPair(light: 0x263238, dark: 0xB6CAD3),
+            badge: ColorPair(light: 0xDEE5E8, dark: 0x26333A),
+        )
+        /// Sent to a company under the reader's own account.
+        public static let provider = BandTone(
+            fill: ColorPair(light: 0xFBEEE2, dark: 0x2C2017),
+            ink: ColorPair(light: 0x7A3B0B, dark: 0xF2B98A),
+            badge: ColorPair(light: 0xF8E1CC, dark: 0x3B2A1B),
+        )
+        /// Cannot answer here.
+        public static let warning = BandTone(
+            fill: ColorPair(light: 0xF6E7E1, dark: 0x2E1C19),
+            ink: ColorPair(light: 0x8C2F27, dark: 0xF0A49C),
+            badge: ColorPair(light: 0xF6E7E1, dark: 0x2E1C19),
+        )
+        /// Neither: the search model's circle.
+        public static let neutral = BandTone(
+            fill: ColorPair(light: 0xF6F1E9, dark: 0x26302F),
+            ink: ColorPair(light: 0x5F584C, dark: 0xC9BEAC),
+            badge: ColorPair(light: 0xEDE6DA, dark: 0x2B2721),
+        )
+    }
+}
+
+/// A light/dark pair kept as its two 0xRRGGBB numbers, for a colour whose
+/// contrast a test has to be able to measure.
+public struct ColorPair: Sendable, Hashable {
+    public let light: UInt32
+    public let dark: UInt32
+
+    public init(light: UInt32, dark: UInt32) {
+        self.light = light
+        self.dark = dark
+    }
+
+    public var color: Color { Color(light: light, dark: dark) }
+
+    /// WCAG contrast between two sRGB values, 1 to 21.
+    public static func contrast(_ a: UInt32, _ b: UInt32) -> Double {
+        func luminance(_ hex: UInt32) -> Double {
+            func channel(_ shift: UInt32) -> Double {
+                let value = Double((hex >> shift) & 0xFF) / 255
+                return value <= 0.039_28 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
+        }
+        let (l1, l2) = (luminance(a), luminance(b))
+        return (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
+    }
+}
+
+/// One of the band's tints: its fill, the ink drawn on it, and the circle
+/// behind a card's icon.
+public struct BandTone: Sendable, Hashable {
+    public let fill: ColorPair
+    public let ink: ColorPair
+    public let badge: ColorPair
+
+    public init(fill: ColorPair, ink: ColorPair, badge: ColorPair) {
+        self.fill = fill
+        self.ink = ink
+        self.badge = badge
+    }
 }
 
 /// Reading themes offered in the reader, from the design's "Page theme" control.

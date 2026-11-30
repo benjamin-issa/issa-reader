@@ -17,10 +17,46 @@ import IssaCore
 ///   those providers before the first screen, for the sheet's tests.
 /// - `-IssaUITestFixtureAskNoDeviceModel` stands in a device that cannot run
 ///   Apple Intelligence, which a simulator on an Apple-silicon Mac never is.
+/// - `-IssaUITestFixtureAskAppleServersOn` starts with Apple's servers on, as
+///   a reader who agreed to them before.
+/// - `-IssaUITestFixtureAskSearchModel` draws the search model's card, which
+///   a simulator's hardware never qualifies for.
+/// - `-IssaUITestFixtureAskDefault openai` starts with that place as the
+///   default, and `-IssaUITestFixtureAskProvidersOff anthropic` with those
+///   providers switched off.
+///
+/// Every launch under `-IssaUITestFixture` starts Ask's settings afresh
+/// (`resetSettings`): they are kept between launches, and one test closing
+/// the set-up prompt, or turning Ask off, must not change what the next one
+/// draws.
 enum AskProviderFixture {
     static let providersArgument = "-IssaUITestFixtureAskProviders"
     static let keysArgument = "-IssaUITestFixtureAskKeys"
     static let noDeviceModelArgument = "-IssaUITestFixtureAskNoDeviceModel"
+    static let appleServersOnArgument = "-IssaUITestFixtureAskAppleServersOn"
+    static let defaultArgument = "-IssaUITestFixtureAskDefault"
+    static let providersOffArgument = "-IssaUITestFixtureAskProvidersOff"
+    /// Treats this simulator as hardware the search model runs on, so its
+    /// card is drawn. Nothing is downloaded unless Download is pressed, which
+    /// no test does.
+    static let searchModelArgument = "-IssaUITestFixtureAskSearchModel"
+
+    /// Ask's settings as a fresh install has them, then whatever the
+    /// launch arguments ask for.
+    @MainActor
+    static func resetSettings(_ settings: PlaybackSettings) {
+        let arguments = ProcessInfo.processInfo.arguments
+        func value(after flag: String) -> String? {
+            guard let index = arguments.firstIndex(of: flag), index + 1 < arguments.count else { return nil }
+            return arguments[index + 1]
+        }
+        settings.askEnabled = true
+        settings.askAppleServersOn = arguments.contains(appleServersOnArgument)
+        settings.askAppleServersAgreed = arguments.contains(appleServersOnArgument)
+        settings.askDefaultAnswerer = value(after: defaultArgument)
+        settings.askProvidersOff = value(after: providersOffArgument)?.split(separator: ",").map(String.init) ?? []
+        settings.askSetupNudgeDismissed = false
+    }
 
     static let models: [ProviderKind: [ProviderModel]] = [
         .anthropic: [
@@ -59,12 +95,14 @@ enum AskProviderFixture {
             if key.hasPrefix("bad") { throw ProviderCatalog.Failure.keyRefused }
             return AskProviderFixture.models[kind] ?? []
         }
+        let searchModel: Bool? = arguments.contains(searchModelArgument) ? true : nil
         if noDevice {
             return AskCoordinator(
                 keys: keys, providerModel: answer, catalog: list, deviceAvailability: { .unsupportedDevice },
+                embeddingHardwareSupported: searchModel,
             )
         }
-        return AskCoordinator(keys: keys, providerModel: answer, catalog: list)
+        return AskCoordinator(keys: keys, providerModel: answer, catalog: list, embeddingHardwareSupported: searchModel)
     }
 }
 

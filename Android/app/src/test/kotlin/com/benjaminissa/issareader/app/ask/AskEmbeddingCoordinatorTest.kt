@@ -150,7 +150,7 @@ class AskEmbeddingCoordinatorTest {
             assertNull(coordinator.activeEmbedder)
             assertNull(coordinator.searchModelRow)
             assertFalse(coordinator.offersSearchModel)
-            assertEquals(AskCopy.promise(), coordinator.settingsFooter)
+            assertNull("no size to offer", coordinator.searchModelSize)
             val job = ask()
             assertTrue(job.state.isAnswered)
             // Nothing to download, cancel or remove, and none of it throws.
@@ -829,37 +829,33 @@ class AskEmbeddingCoordinatorTest {
         }
     }
 
-    // The footer
+    // Where it comes from
 
+    /**
+     * Swift's footer test. The footer is gone (Ask AI's page has none); where
+     * the download comes from is said on the model's own page, under its
+     * size, wherever its card is offered.
+     */
     @Test
-    fun `the footer says where the download comes from wherever the row is offered, and only there`() {
+    fun `where the download comes from is said with its size, wherever the card is offered`() {
+        assertEquals("From Google Play, or from Issa Reader’s GitHub releases.", SearchModelCopy.SOURCE)
+        assertEquals("164.6 MB · one-time download", SearchModelCopy.subtitle("164.6 MB"))
         harness(installed = false).use { harness ->
             harness.run {
                 checked()
-                val footer = coordinator.settingsFooter
-                assertTrue(footer.startsWith(AskCopy.promise()))
-                assertTrue(
-                    footer,
-                    footer.endsWith(
-                        " The optional search model is a one-time 164.6 MB download from Google Play where it is available, " +
-                            "otherwise from this project's GitHub Releases, and runs on this ${AskDevice.noun} " +
-                            "to find earlier scenes more accurately.",
-                    ),
-                )
+                assertEquals("164.6 MB", coordinator.searchModelSize)
+                assertTrue(coordinator.offersSearchModel)
             }
         }
         harness(installed = false, askEnabled = false).use { harness ->
-            val footer = harness.coordinator.settingsFooter
-            assertFalse(footer.contains("GitHub"))
-            assertFalse(footer.contains("Google Play"))
+            assertFalse("no card, so nothing said of it", harness.coordinator.offersSearchModel)
         }
-        // With a key the two sentences follow one another.
+        // A key alone is enough for the card.
         harness(installed = false).use { harness ->
             harness.run {
                 checked()
                 coordinator.registerKey(ProviderKind.OPENAI, "sk-test-1", gpt)
-                val footer = coordinator.settingsFooter
-                assertTrue(footer, footer.contains("go to OpenAI") && footer.endsWith("to find earlier scenes more accurately."))
+                assertTrue(coordinator.offersSearchModel)
             }
         }
     }

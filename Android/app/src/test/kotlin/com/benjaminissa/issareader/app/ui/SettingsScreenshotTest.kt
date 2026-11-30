@@ -113,13 +113,13 @@ class SettingsScreenshotTest {
     fun settingsRootAdvancedWhole() = shot("settings-advanced-whole-402") { Root(advanced = true) }
 
     /**
-     * Advanced with Ask's own rows in it: "Your own AI accounts", with a key
-     * for Anthropic and a ChatGPT sign-in for OpenAI, and Ask's footer saying
-     * where each sends a question.
+     * Settings with Ask AI's one row, for a reader with a key for Anthropic
+     * and a ChatGPT sign-in for OpenAI, OpenAI made the default; and Advanced
+     * open, with no AI accounts in it any more.
      */
     @Test
     @Config(qualifiers = "w402dp-h2200dp-xxhdpi")
-    fun settingsRootAdvancedAccounts() {
+    fun settingsRootAskAI() {
         val directory = AskHarness.temporaryDirectory()
         val defaults = InMemoryKeyValueStore()
         val askSettings = PlaybackSettings(defaults, SignOutCentre()).also { it.askEnabled = true }
@@ -139,8 +139,9 @@ class SettingsScreenshotTest {
                 ProviderKind.OPENAI,
                 OpenAiOAuthSession("at_1", "rt_1", Instant.now().plusSeconds(3600), "oaiapp_issued", "urn:uuid:host-1", "reader@example.com"),
                 ProviderModel("gpt-6.2-sol", "GPT-6.2 Sol", 1_050_000),
+                makeDefault = true,
             )
-            shot("settings-advanced-accounts-402") {
+            shot("settings-ask-ai-402") {
                 SettingsRootList(
                     app = fixture.app,
                     settings = fixture.settings,

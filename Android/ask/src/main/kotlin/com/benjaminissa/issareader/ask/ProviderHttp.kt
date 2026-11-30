@@ -246,7 +246,7 @@ internal object ProviderHttp {
     }
 
     fun couldNotAsk(kind: ProviderKind): String =
-        "${kind.displayName} couldn't take that question. Try again, or choose another model in Settings › Advanced."
+        "${kind.displayName} couldn't take that question. Try again, or choose another model in Settings › Ask AI."
 
     /** A generation that produced nothing usable: cut off, or never finished. */
     fun couldNotAnswer(kind: ProviderKind): String = "${kind.displayName} couldn't answer that one. Try again."

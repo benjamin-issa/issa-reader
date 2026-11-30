@@ -93,10 +93,20 @@ public struct SettingsView: View {
 
             #if !os(tvOS)
             // Between reading and the machinery, because that is what it is: a
-            // reading feature, on by default where the device can run it, that
-            // most readers will decide about once and never revisit. Not on the
-            // television, which has no Apple Intelligence to ask.
-            AskSettingsSection()
+            // reading feature, on by default where the device can run it. One
+            // row, to a page of its own that says where questions can go and
+            // what each place is sent; the reader's own AI accounts are there
+            // too, not under Advanced. Not on the television, which has no
+            // Apple Intelligence to ask.
+            Section {
+                AskAISettingsRow()
+            } header: {
+                HStack(spacing: Metrics.spacing8) {
+                    Text(AskAICopy.rowTitle)
+                    BetaPill()
+                }
+            }
+            .paperRowBackground()
             #endif
 
             // Server internals and log export serve self-hosters and support,
@@ -421,9 +431,6 @@ struct AdvancedSettingsRows: View {
     @ViewBuilder private var otherRows: some View {
         #if !os(tvOS)
         localBooksRow
-        // A reader's own Anthropic or OpenAI key for Ask. Here, and not beside
-        // Ask's own switch, because it is for the few who want it.
-        ProviderKeyRows()
         #endif
         NavigationLink { DiagnosticsView().settingsPage() } label: {
             // "Export" is a promise Apple TV can't keep: it has no share sheet
@@ -565,3 +572,13 @@ enum AccountPane {
         hasSession || isSigningOut
     }
 }
+
+#if os(macOS)
+/// The Mac Settings window's tabs, kept in the defaults so another window can
+/// open it on one: the Ask sheet's "Ask AI Settings…" lands on Ask AI.
+enum SettingsWindowTab: String, CaseIterable {
+    case reading, askAI, controls, downloads, account, advanced
+
+    static let storageKey = "issa.settingsWindowTab"
+}
+#endif

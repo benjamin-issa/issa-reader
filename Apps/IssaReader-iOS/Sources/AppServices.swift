@@ -54,6 +54,9 @@ final class AppServices {
             app = AppModel()
         }
         ask = AskProviderFixture.coordinatorIfRequested() ?? AskCoordinator()
+        if ProcessInfo.processInfo.arguments.contains("-IssaUITestFixture") {
+            AskProviderFixture.resetSettings(settings)
+        }
         #else
         app = AppModel()
         ask = AskCoordinator()

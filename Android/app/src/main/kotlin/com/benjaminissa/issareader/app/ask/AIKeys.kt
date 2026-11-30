@@ -24,9 +24,8 @@ import java.util.UUID
 /**
  * The reader's own AI keys: which providers they registered, with which model.
  *
- * Advanced and opt-in. Nothing here exists until a reader adds a key in
- * Settings › Advanced and agrees to the screen that says what will be sent,
- * and to whom. Until then the Ask sheet has no picker and nothing changes.
+ * Opt-in. Nothing here exists until a reader adds a key in Settings › Ask AI
+ * and agrees to the screen that says what will be sent, and to whom.
  *
  * - **The key is sealed on this phone only**: a file in `noBackupFilesDir`,
  *   encrypted with an Android Keystore key under its own alias. It is never
@@ -156,11 +155,23 @@ class AIKeys(
 
     fun registration(kind: ProviderKind): Registration? = registrations.firstOrNull { it.kind == kind }
 
-    /** The key, read when a question is sent and at no other time. Null for a provider the reader signed in to. */
+    /**
+     * The key, read when a question is sent, and when Manage shows its first
+     * and last few characters (`AskCoordinator.maskedKey`) — at no other time.
+     * Null for a provider the reader signed in to.
+     */
     fun key(kind: ProviderKind): String? {
         if (registration(kind)?.authMethod != AuthMethod.API_KEY) return null
         return keyStore.read(kind.rawValue)
     }
+
+    /**
+     * The sealed key for [kind] as stored, unsealed on the thread that calls
+     * it, as the app's other token reads are, so it can be kept off the main
+     * thread. For Manage's masked key alone, after the caller has checked on
+     * the main thread that [kind] is registered with a key.
+     */
+    fun sealedKey(kind: ProviderKind): String? = keyStore.read(kind.rawValue)
 
     /**
      * The reader's ChatGPT sign-in as it was last saved. Null for a provider
@@ -429,37 +440,147 @@ object NoKeys : TokenPersisting {
 }
 
 /**
- * Where a new question starts.
+ * Which places a question can go, and where a new one starts.
  *
- * As it always has, unless the reader has said otherwise: on the phone. A
- * registered provider when the reader made it the default — and on a phone
- * that can **never** run Gemini Nano, the first provider they added, because
- * there it is the only thing that can.
+ * Several places can be on at once and one of them is the default:
  *
- * A phone whose Gemini Nano is merely still downloading is not that phone.
- * Its reader's default stays where they left it: a question goes to a
- * provider only because they chose it, and the sheet says why the phone
- * cannot answer yet rather than quietly sending it elsewhere.
+ * - **This phone** wherever it could ever answer — ready, downloading, or not
+ *   asked yet. It has no switch: it is what the default falls back to.
+ * - **The reader's own providers** that are connected and not switched off.
+ *
+ * There are no Apple's servers here, so Swift's second place is not.
+ *
+ * The default is the place the reader chose, while it is on; otherwise the
+ * phone where it can answer, and on a phone that can **never** run Gemini
+ * Nano the provider the reader added first, because there it is the only
+ * thing that can — the one builds up to 1.9.0 (13) started on, so nobody is
+ * moved to another bill by the lists' order. A phone whose Gemini Nano is
+ * merely still downloading keeps the phone as its default: a question goes
+ * elsewhere only because the reader chose it, and the sheet says why the
+ * phone cannot answer yet rather than quietly sending it on.
  */
 object AskDefaults {
     /**
-     * @param deviceSupported whether this phone can run Gemini Nano at all —
-     *   ready, downloading, or not asked yet.
+     * The order the reader's own providers are listed in, everywhere a list
+     * shows them: OpenAI, which can be reached with a ChatGPT plan, first.
      */
-    fun answerer(settings: PlaybackSettings, registered: List<ProviderKind>, deviceSupported: Boolean): AskAnswerer {
-        val chosen = ProviderKind.fromRawValue(settings.askDefaultProvider)
-        if (chosen != null && chosen in registered) return AskAnswerer.of(chosen)
-        if (!deviceSupported) return registered.firstOrNull()?.let(AskAnswerer::of) ?: AskAnswerer.DEVICE
-        return AskAnswerer.DEVICE
+    val providerOrder: List<ProviderKind> = listOf(ProviderKind.OPENAI, ProviderKind.ANTHROPIC)
+
+    /** How a place is written in [PlaybackSettings.askDefaultAnswerer]. */
+    fun settingsValue(answerer: AskAnswerer): String = when (answerer) {
+        AskAnswerer.DEVICE -> "device"
+        AskAnswerer.ANTHROPIC -> ProviderKind.ANTHROPIC.rawValue
+        AskAnswerer.OPENAI -> ProviderKind.OPENAI.rawValue
+    }
+
+    /** The place a stored value names, if it names one. */
+    fun answerer(settingsValue: String?): AskAnswerer? = when (settingsValue) {
+        null -> null
+        "device" -> AskAnswerer.DEVICE
+        else -> ProviderKind.fromRawValue(settingsValue)?.let(AskAnswerer::of)
     }
 
     /**
-     * Every place a question could go from here, in the order the picker lists
-     * them. The phone is listed wherever it could ever answer, so a reader
-     * whose Gemini Nano is downloading still sees it chosen.
+     * Every place a question can go from here, in the order lists show them:
+     * the phone, then the reader's providers.
+     *
+     * @param deviceSupported whether this phone can run Gemini Nano at all —
+     *   ready, downloading, or not asked yet.
      */
-    fun choices(registered: List<ProviderKind>, deviceSupported: Boolean): List<AskAnswerer> =
-        (if (deviceSupported) listOf(AskAnswerer.DEVICE) else emptyList()) + registered.map(AskAnswerer::of)
+    fun offered(registered: List<ProviderKind>, providersOff: List<String>, deviceSupported: Boolean): List<AskAnswerer> {
+        val places = mutableListOf<AskAnswerer>()
+        if (deviceSupported) places += AskAnswerer.DEVICE
+        for (kind in providerOrder) if (kind in registered && kind.rawValue !in providersOff) places += AskAnswerer.of(kind)
+        return places
+    }
+
+    fun offered(settings: PlaybackSettings, registered: List<ProviderKind>, deviceSupported: Boolean): List<AskAnswerer> =
+        offered(registered, settings.askProvidersOff, deviceSupported)
+
+    /**
+     * Where a new question starts: the reader's choice while it is on;
+     * otherwise the phone, where it is offered; otherwise the provider the
+     * reader added first of those that are on. Null when nothing is offered —
+     * a phone that cannot run Gemini Nano, with no provider on.
+     *
+     * @param registered the reader's providers in the order they were added
+     *   (`AIKeys.registered`), not the order lists show them in.
+     */
+    fun defaultAnswerer(stored: String?, offered: List<AskAnswerer>, registered: List<ProviderKind>): AskAnswerer? {
+        val chosen = answerer(stored)
+        if (chosen != null && chosen in offered) return chosen
+        if (AskAnswerer.DEVICE in offered) return AskAnswerer.DEVICE
+        return registered.map(AskAnswerer::of).firstOrNull { it in offered }
+    }
+
+    /**
+     * The places as the Default picker and the Ask sheet's menu list them:
+     * the default first, then the rest in their usual order.
+     */
+    fun defaultFirst(offered: List<AskAnswerer>, default: AskAnswerer?): List<AskAnswerer> {
+        if (default == null || default !in offered) return offered
+        return listOf(default) + offered.filter { it != default }
+    }
+
+    /**
+     * The reader's providers that are connected but switched off, in their
+     * usual order: the Default picker's "Off" section.
+     */
+    fun switchedOff(registered: List<ProviderKind>, providersOff: List<String>): List<ProviderKind> =
+        providerOrder.filter { it in registered && it.rawValue in providersOff }
+
+    /**
+     * Whether any of the reader's providers is connected and on: what brings
+     * Ask to a phone that cannot run Gemini Nano.
+     */
+    fun hasProviderOn(registered: List<ProviderKind>, providersOff: List<String>): Boolean =
+        registered.any { it.rawValue !in providersOff }
+
+    /** Makes a place the default. */
+    fun setDefault(answerer: AskAnswerer, settings: PlaybackSettings) {
+        settings.askDefaultAnswerer = settingsValue(answerer)
+    }
+
+    /**
+     * Switches one of the reader's providers on or off. Off, it stays
+     * connected and is only left out of the places a question can go; if it
+     * was the default, the default falls back to the next place on the list
+     * until it is on again.
+     */
+    fun setProvider(kind: ProviderKind, on: Boolean, settings: PlaybackSettings) {
+        val off = settings.askProvidersOff.filter { it != kind.rawValue } + if (on) emptyList() else listOf(kind.rawValue)
+        if (off != settings.askProvidersOff) settings.askProvidersOff = off
+    }
+
+    /** A provider has just been connected: it is on, and the default if the reader asked for that. */
+    fun providerConnected(kind: ProviderKind, makeDefault: Boolean, settings: PlaybackSettings) {
+        setProvider(kind, on = true, settings = settings)
+        if (makeDefault) setDefault(AskAnswerer.of(kind), settings)
+    }
+
+    /**
+     * A provider's key or sign-in has been replaced — a new key, a key
+     * entered again, a key in place of a sign-in. Its switch is the reader's
+     * and is left as it was; it is made the default, or stops being it, as
+     * the reader said. Null leaves the default alone.
+     */
+    fun providerReplaced(kind: ProviderKind, makeDefault: Boolean?, settings: PlaybackSettings) {
+        when (makeDefault) {
+            null -> Unit
+            true -> setDefault(AskAnswerer.of(kind), settings)
+            false -> if (settings.askDefaultAnswerer == kind.rawValue) settings.askDefaultAnswerer = null
+        }
+    }
+
+    /**
+     * A provider's key or sign-in has gone: it is no longer anyone's default,
+     * and nothing is remembered about its switch.
+     */
+    fun providerRemoved(kind: ProviderKind, settings: PlaybackSettings) {
+        if (settings.askDefaultAnswerer == kind.rawValue) settings.askDefaultAnswerer = null
+        val off = settings.askProvidersOff.filter { it != kind.rawValue }
+        if (off != settings.askProvidersOff) settings.askProvidersOff = off
+    }
 
     /**
      * Whether ML Kit's answer is a phone that could answer at all. Not yet
@@ -474,21 +595,12 @@ object AskDefaults {
         -> false
     }
 
-    /** The picker's label for a place. */
-    fun choiceTitle(answerer: AskAnswerer, model: String? = null, noun: String = AskDevice.noun): String = when (answerer) {
-        AskAnswerer.DEVICE -> "This $noun · ${AskCopy.ASSISTANT}"
-        AskAnswerer.ANTHROPIC, AskAnswerer.OPENAI -> model?.let { "${answerer.placeName} · $it" } ?: answerer.placeName
-    }
-
     /**
-     * The sentence under the picker: what leaves the phone, and to whom.
-     *
-     * @param chatGptPlan whether the reader asks this provider through a
-     *   ChatGPT sign-in, not with a key.
+     * A place as the Default picker and the Ask sheet's menu list it: "This
+     * phone", or a provider with its model, "OpenAI · GPT-6.2 Sol".
      */
-    fun caption(answerer: AskAnswerer, noun: String = AskDevice.noun, chatGptPlan: Boolean = false): String = when (answerer) {
-        AskAnswerer.DEVICE -> "Answered on this $noun. Your question isn't sent anywhere."
-        AskAnswerer.ANTHROPIC, AskAnswerer.OPENAI ->
-            "Sends your question and the book so far to ${answerer.placeName}, using your ${if (chatGptPlan) "ChatGPT plan" else "key"}."
+    fun choiceTitle(answerer: AskAnswerer, model: String? = null, noun: String = AskDevice.noun): String = when (answerer) {
+        AskAnswerer.DEVICE -> "This $noun"
+        AskAnswerer.ANTHROPIC, AskAnswerer.OPENAI -> model?.let { "${answerer.placeName} · $it" } ?: answerer.placeName
     }
 }

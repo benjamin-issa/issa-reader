@@ -6,9 +6,9 @@ import Observation
 
 /// The reader's own AI keys: which providers they registered, with which model.
 ///
-/// Advanced and opt-in. Nothing here exists until a reader adds a key in
-/// Settings › Advanced and agrees to the screen that says what will be sent,
-/// and to whom. Until then the Ask sheet has no picker and nothing changes.
+/// Opt-in. Nothing here exists until a reader adds a key or signs in, in
+/// Settings › Ask AI, and agrees to the screen that says what will be sent,
+/// and to whom.
 ///
 /// - **The key is in the Keychain, on this device only**
 ///   (`AfterFirstUnlockThisDeviceOnly`, under its own service). It is never
@@ -126,7 +126,16 @@ final class AIKeys {
         registrations.first { $0.kind == kind }
     }
 
-    /// The key, read when a question is sent and at no other time.
+    /// A registration whose key or sign-in the Keychain would not give back
+    /// when last asked: the reader's to enter again. Not registered, so no
+    /// question can go there; only Settings says so.
+    func unreadableRegistration(for kind: ProviderKind) -> Registration? {
+        guard registration(for: kind) == nil else { return nil }
+        return stored.first { $0.kind == kind }
+    }
+
+    /// The key, read when a question is sent, and for the last three
+    /// characters Settings shows of it. At no other time.
     func key(for kind: ProviderKind) -> String? {
         guard let reg = registration(for: kind), reg.authMethod == .apiKey else { return nil }
         return keychain.read(account: kind.rawValue)
@@ -338,47 +347,150 @@ struct NoKeys: TokenPersisting {
     func delete(account _: String) -> Bool { true }
 }
 
-/// Where a new question starts.
+/// Which places a question can go, and where a new one starts.
 ///
-/// As it always has, unless the reader has said otherwise: on the device.
-/// Apple's servers when the reader turned that default on and they can take a
-/// question. A registered provider when the reader made it the default — and
-/// on a device that can **never** run Apple Intelligence, the first provider
-/// they added, because there it is the only thing that can.
+/// Several places can be on at once and one of them is the default:
 ///
-/// A device whose Apple Intelligence is merely off, or still downloading, is
-/// not that device. Its reader's default stays where they left it: a question
-/// goes to a provider only because they chose it, and the sheet says why the
-/// device cannot answer yet rather than quietly sending it elsewhere.
+/// - **This device** wherever it could ever answer — ready, or with Apple
+///   Intelligence off or still downloading. It has no switch: it is what the
+///   default falls back to.
+/// - **Apple's servers** only once the reader has turned them on in Settings,
+///   having read what they are sent, and only where this device and build can
+///   reach them. A spent daily allowance leaves them on the list; the sheet
+///   says why they cannot answer today.
+/// - **The reader's own providers** that are connected and not switched off.
+///
+/// The default is the place the reader chose, while it is on; otherwise the
+/// first place on the list — the device where it can answer, and on a device
+/// that can **never** run Apple Intelligence the first provider, because there
+/// it is the only thing that can. A device whose Apple Intelligence is merely
+/// off, or downloading, keeps the device as its default: a question goes
+/// elsewhere only because the reader chose it, and the sheet says why the
+/// device cannot answer yet rather than quietly sending it on.
 @MainActor
 enum AskDefaults {
-    /// - Parameter deviceSupported: whether this device can run Apple
-    ///   Intelligence at all — ready, off or downloading.
-    static func answerer(
-        settings: PlaybackSettings, registered: [ProviderKind], deviceSupported: Bool, cloudUsable: Bool,
-    ) -> AskAnswerer {
-        if let name = settings.askDefaultProvider, let kind = ProviderKind(rawValue: name),
-           registered.contains(kind) {
-            return AskAnswerer(kind)
+    /// The order the reader's own providers are listed in, everywhere a list
+    /// shows them: OpenAI, which can be reached with a ChatGPT plan, first.
+    static let providerOrder: [ProviderKind] = [.openAI, .anthropic]
+
+    /// How a place is written in `PlaybackSettings.askDefaultAnswerer`.
+    static func settingsValue(_ answerer: AskAnswerer) -> String {
+        switch answerer {
+        case .device: "device"
+        case .cloud: "cloud"
+        case .anthropic: ProviderKind.anthropic.rawValue
+        case .openAI: ProviderKind.openAI.rawValue
         }
-        guard deviceSupported else {
-            return registered.first.map(AskAnswerer.init) ?? .device
-        }
-        if settings.askUsesAppleServers, cloudUsable { return .cloud }
-        return .device
     }
 
-    /// Every place a question could go from here, in the order the picker
-    /// lists them. The device is listed wherever it could ever answer, so a
-    /// reader whose Apple Intelligence is downloading still sees it chosen.
-    static func choices(
-        registered: [ProviderKind], deviceSupported: Bool, cloudUsable: Bool,
+    /// The place a stored value names, if it names one.
+    static func answerer(settingsValue value: String?) -> AskAnswerer? {
+        switch value {
+        case nil: nil
+        case "device": .device
+        case "cloud": .cloud
+        case let name?: ProviderKind(rawValue: name).map(AskAnswerer.init)
+        }
+    }
+
+    /// Every place a question can go from here, in the order lists show them:
+    /// the device, Apple's servers, then the reader's providers.
+    ///
+    /// - Parameters:
+    ///   - deviceSupported: whether this device can run Apple Intelligence at
+    ///     all — ready, off or downloading.
+    ///   - cloudOffered: whether this device and build can reach Apple's
+    ///     servers, today's allowance spent or not.
+    static func offered(
+        registered: [ProviderKind], providersOff: [String], deviceSupported: Bool,
+        appleServersOn: Bool, cloudOffered: Bool,
     ) -> [AskAnswerer] {
-        var choices: [AskAnswerer] = []
-        if deviceSupported { choices.append(.device) }
-        if deviceSupported, cloudUsable { choices.append(.cloud) }
-        choices += registered.map(AskAnswerer.init)
-        return choices
+        var places: [AskAnswerer] = []
+        if deviceSupported { places.append(.device) }
+        if deviceSupported, appleServersOn, cloudOffered { places.append(.cloud) }
+        for kind in providerOrder where registered.contains(kind) && !providersOff.contains(kind.rawValue) {
+            places.append(AskAnswerer(kind))
+        }
+        return places
+    }
+
+    static func offered(
+        settings: PlaybackSettings, registered: [ProviderKind], deviceSupported: Bool, cloudOffered: Bool,
+    ) -> [AskAnswerer] {
+        offered(
+            registered: registered, providersOff: settings.askProvidersOff, deviceSupported: deviceSupported,
+            appleServersOn: settings.askAppleServersOn, cloudOffered: cloudOffered,
+        )
+    }
+
+    /// Where a new question starts: the reader's choice while it is on;
+    /// otherwise the device where it can answer; otherwise the first of the
+    /// reader's providers they added that is on. Nil when nothing is offered —
+    /// a device that cannot run Apple Intelligence, with no provider on.
+    ///
+    /// The first *added*, not the first listed: that is where a question on
+    /// such a device went before the default could be chosen here, and a
+    /// reader who never chose must not find their questions billed to another
+    /// company after an update.
+    ///
+    /// - Parameter registered: the reader's providers in the order they were
+    ///   added (`AIKeys.registered`).
+    static func defaultAnswerer(
+        stored: String?, offered: [AskAnswerer], registered: [ProviderKind] = [],
+    ) -> AskAnswerer? {
+        if let chosen = answerer(settingsValue: stored), offered.contains(chosen) { return chosen }
+        if offered.contains(.device) { return .device }
+        if let first = registered.map(AskAnswerer.init).first(where: offered.contains) { return first }
+        return offered.first
+    }
+
+    /// The places as the Default picker and the Ask sheet's menu list them:
+    /// the default first, then the rest in their usual order.
+    static func defaultFirst(_ offered: [AskAnswerer], default chosen: AskAnswerer?) -> [AskAnswerer] {
+        guard let chosen, offered.contains(chosen) else { return offered }
+        return [chosen] + offered.filter { $0 != chosen }
+    }
+
+    /// The reader's providers that are connected but switched off, in their
+    /// usual order: the Default picker's "Off" section.
+    static func switchedOff(registered: [ProviderKind], providersOff: [String]) -> [ProviderKind] {
+        providerOrder.filter { registered.contains($0) && providersOff.contains($0.rawValue) }
+    }
+
+    /// Whether any of the reader's providers is connected and on: what brings
+    /// Ask to a device that cannot run Apple Intelligence.
+    static func hasProviderOn(registered: [ProviderKind], providersOff: [String]) -> Bool {
+        registered.contains { !providersOff.contains($0.rawValue) }
+    }
+
+    /// Makes a place the default.
+    static func setDefault(_ answerer: AskAnswerer, settings: PlaybackSettings) {
+        settings.askDefaultAnswerer = settingsValue(answerer)
+    }
+
+    /// Switches one of the reader's providers on or off. Off, it stays
+    /// connected and is only left out of the places a question can go; if it
+    /// was the default, the default falls back to the next place on the list
+    /// until it is on again.
+    static func setProvider(_ kind: ProviderKind, on: Bool, settings: PlaybackSettings) {
+        var off = settings.askProvidersOff.filter { $0 != kind.rawValue }
+        if !on { off.append(kind.rawValue) }
+        if off != settings.askProvidersOff { settings.askProvidersOff = off }
+    }
+
+    /// A provider has just been connected: it is on, and the default if the
+    /// reader asked for that.
+    static func providerConnected(_ kind: ProviderKind, makeDefault: Bool, settings: PlaybackSettings) {
+        setProvider(kind, on: true, settings: settings)
+        if makeDefault { setDefault(AskAnswerer(kind), settings: settings) }
+    }
+
+    /// A provider's key or sign-in has gone: it is no longer anyone's
+    /// default, and nothing is remembered about its switch.
+    static func providerRemoved(_ kind: ProviderKind, settings: PlaybackSettings) {
+        if settings.askDefaultAnswerer == kind.rawValue { settings.askDefaultAnswerer = nil }
+        let off = settings.askProvidersOff.filter { $0 != kind.rawValue }
+        if off != settings.askProvidersOff { settings.askProvidersOff = off }
     }
 
     /// Whether this availability is a device that could answer at all.
@@ -393,30 +505,9 @@ enum AskDefaults {
     static func choiceTitle(_ answerer: AskAnswerer, model: String? = nil) -> String {
         switch answerer {
         case .device: "This \(AskDevice.noun)"
-        case .cloud: "Apple's servers"
+        case .cloud: "Apple’s servers"
         case .anthropic, .openAI:
             model.map { "\(answerer.placeName) · \($0)" } ?? answerer.placeName
-        }
-    }
-
-    /// The sentence under the picker: what leaves the device, and to whom.
-    static func caption(for answerer: AskAnswerer) -> String {
-        caption(for: answerer, authMethod: .apiKey)
-    }
-
-    static func caption(for answerer: AskAnswerer, authMethod: AIKeys.AuthMethod) -> String {
-        switch answerer {
-        case .device:
-            "Answered on this \(AskDevice.noun). Nothing leaves it."
-        case .cloud:
-            AskSheet.appleServersSentence
-        case .anthropic, .openAI:
-            switch authMethod {
-            case .apiKey:
-                "Sends your question and the book so far to \(answerer.placeName), using your key."
-            case .chatGPTOAuth:
-                "Sends your question and the book so far to \(answerer.placeName), using your ChatGPT plan."
-            }
         }
     }
 }

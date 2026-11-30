@@ -36,6 +36,7 @@ struct AskSheet: View {
     @Environment(AskCoordinator.self) private var coordinator
     @Environment(PlaybackSettings.self) private var settings
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     @State private var question = ""
     @State private var chips: [String] = AskSuggestions.chips(topNames: [])
@@ -59,7 +60,13 @@ struct AskSheet: View {
     /// `BookSource` and read the layout, and doing that on every render pass is
     /// the mistake `showsAskPill` was making a few files away.
     @State private var isStillOpening = false
+    /// Whether the Ask AI page is open over the sheet, from the menu's "Ask AI
+    /// Settings…" or the set-up prompt's Set Up.
+    @State private var showsSettings = false
     @FocusState private var fieldFocused: Bool
+    #if os(macOS)
+    @Environment(\.openSettings) private var openSettings
+    #endif
 
     /// Reported upwards so the presenting sheet can grow from medium to large
     /// when an answer needs the room. Measured rather than guessed: a two-line
@@ -73,16 +80,24 @@ struct AskSheet: View {
     /// sheet is exactly what it was: no picker until a key is registered.
     private var providers: [ProviderKind] { coordinator.keys.registered }
 
-    /// Whether anything here can answer: the device, or a reader's own key —
-    /// which brings Ask to a device that cannot run Apple Intelligence.
-    private var canAsk: Bool { coordinator.canAsk(deviceReady: availability.isReady) }
+    /// Whether anything here can answer: the device, or a reader's own
+    /// provider — which brings Ask to a device that cannot run Apple
+    /// Intelligence.
+    private var canAsk: Bool {
+        coordinator.canAsk(deviceReady: availability.isReady, providersOff: settings.askProvidersOff)
+    }
 
-    /// The places this question could go, for the picker.
+    /// The places this question could go, for the picker: those that are on.
     private var choices: [AskAnswerer] {
-        AskDefaults.choices(
-            registered: providers, deviceSupported: AskDefaults.supported(availability),
-            cloudUsable: availability.isReady && cloud.isUsable,
+        AskDefaults.offered(
+            settings: settings, registered: providers, deviceSupported: AskDefaults.supported(availability),
+            cloudOffered: availability.isReady && cloud.offersSwitch,
         )
+    }
+
+    /// Where a new question starts.
+    private var defaultChoice: AskAnswerer? {
+        AskDefaults.defaultAnswerer(stored: settings.askDefaultAnswerer, offered: choices, registered: coordinator.keys.registered)
     }
 
     /// The model the pill names, for a question going to a reader's provider.
@@ -109,7 +124,10 @@ struct AskSheet: View {
         guard canAsk else { return nil }
         switch job?.state {
         case .none:
-            return .unanswered(choice)
+            // While the reader types, the band under "Answer with" says where
+            // the question will go and what it sends; a pill saying it again
+            // at the foot of the sheet was the same fact twice.
+            return nil
         case .working:
             return .unanswered(job?.answeredBy ?? .device)
         case let .answered(answer):
@@ -122,11 +140,7 @@ struct AskSheet: View {
     /// The question's starting choice: the reader's default, where the servers
     /// can take a question at all.
     private func resetAnswerer() {
-        choice = AskDefaults.answerer(
-            settings: settings, registered: providers,
-            deviceSupported: AskDefaults.supported(availability),
-            cloudUsable: availability.isReady && cloud.isUsable,
-        )
+        choice = defaultChoice ?? .device
         if choice == .cloud { coordinator.prepareCloud() }
     }
 
@@ -150,6 +164,7 @@ struct AskSheet: View {
             }
         }
         .background(Palette.paper)
+        .sheet(isPresented: $showsSettings) { settingsSheet }
         // Keyed on whether the book has finished opening. The sparkle opens
         // this sheet while the book is still laying out, when there is no file
         // to warm up from, and a bare `.task` ran once, found nothing, and was
@@ -189,6 +204,9 @@ struct AskSheet: View {
             if let originState {
                 Spacer(minLength: 0)
                 AskOriginPill(state: originState, providerModel: pillModel)
+            } else if showsSetupNudge {
+                Spacer(minLength: 0)
+                setupNudge
             }
         }
         .padding(Metrics.spacing24)
@@ -253,23 +271,7 @@ struct AskSheet: View {
                 }
                 .accessibilityIdentifier("ask.field")
 
-            if providers.isEmpty {
-                // 1.8.0's switch, unchanged, for every reader without a key.
-                if cloud.offersSwitch {
-                    appleServersSwitch
-                }
-            } else if choices.count > 1 {
-                answererPicker
-            } else {
-                // One place only — a key on a device that cannot run Apple
-                // Intelligence. No one-row menu (the iOS 27 pill the owner
-                // rejected): just where the question goes.
-                Text(AskDefaults.caption(for: choice, authMethod: choiceAuthMethod))
-                    .font(Typography.footnote)
-                    .foregroundStyle(Palette.inkTertiary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("ask.answerer.caption")
-            }
+            answerer
 
             // Six, wrapped. Two of them were two spellings of the same idea —
             // "Who is X?" and the recap — and a reader who wanted to know what
@@ -319,98 +321,185 @@ struct AskSheet: View {
         }
     }
 
-    /// "Use Apple's servers", and the one sentence that says what that means.
+    /// Where this question goes, and what it sends.
     ///
-    /// Worded for a reader rather than an engineer: what leaves the device (the
-    /// question and passages of this book) and where it goes (Apple). What
-    /// Apple does with it is Apple's to say, on the page Settings links to.
-    /// "Private Cloud Compute" is Apple's name for it and lives in the pill.
-    private var appleServersSwitch: some View {
-        let useAppleServers = Binding(
-            get: { choice == .cloud },
-            set: { choice = $0 ? .cloud : .device },
-        )
-        return VStack(alignment: .leading, spacing: Metrics.spacing4) {
-            Toggle(isOn: useAppleServers) {
-                Text("Use Apple's servers")
-                    .font(Typography.callout)
-                    .foregroundStyle(Palette.ink)
-            }
-            .toggleStyle(.switch)
-            .tint(Palette.tangerine)
-            .disabled(!cloud.isUsable)
-            .accessibilityIdentifier("ask.appleServers")
-            Text(Self.appleServersCaption(for: cloud))
-                .font(Typography.footnote)
-                .foregroundStyle(Palette.inkTertiary)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("ask.appleServers.caption")
-        }
-        .onChange(of: choice) { _, now in
-            if now == .cloud { coordinator.prepareCloud() }
-        }
-    }
-
-    /// Where this question goes, once the reader has a key of their own: this
-    /// device, Apple's servers, or their provider. A menu rather than a
-    /// segmented control, because four places do not fit a phone's width at
-    /// the larger text sizes — and never a one-row menu (`ios27` pill).
-    private var answererPicker: some View {
-        VStack(alignment: .leading, spacing: Metrics.spacing4) {
-            // The label drawn beside the menu: a menu picker on iOS shows only
-            // its selection, and "This iPhone ⌄" on its own does not say what
-            // it chooses.
-            HStack(spacing: Metrics.spacing8) {
-                Text("Answer with")
-                    .font(Typography.callout)
-                    .foregroundStyle(Palette.ink)
-                Spacer(minLength: Metrics.spacing8)
-                Picker("Answer with", selection: $choice) {
-                    ForEach(choices, id: \.self) { answerer in
-                        Text(AskDefaults.choiceTitle(
-                            answerer,
-                            model: answerer.provider.flatMap { coordinator.keys.registration(for: $0)?.model.displayName },
-                        ))
-                        .tag(answerer)
-                    }
+    /// A menu of every place that is on whenever there is more than one — the
+    /// default first, then the rest, then the way to Ask AI's settings — and
+    /// under it, always, the band that says what leaves the device and to
+    /// whom: the same band Settings draws on each place's card. A menu rather
+    /// than a segmented control, because four places do not fit a phone's
+    /// width at the larger text sizes, and never a menu of one (`ios27` pill).
+    private var answerer: some View {
+        VStack(alignment: .leading, spacing: Metrics.spacing12) {
+            if choices.count > 1 {
+                HStack(spacing: Metrics.spacing8) {
+                    Text(AskAICopy.sheetAnswerWith)
+                        .font(Typography.callout)
+                        .foregroundStyle(Palette.ink)
+                    Spacer(minLength: Metrics.spacing8)
+                    answererMenu
                 }
-                .labelsHidden()
-                .pickerStyle(.menu)
-                .tint(Palette.tangerine)
-                .accessibilityIdentifier("ask.answerer")
             }
-            // The device chosen while it cannot answer yet — Apple
-            // Intelligence off or downloading — says why, rather than the
-            // question going somewhere the reader did not pick.
-            Text(choice == .device && !availability.isReady
-                ? Self.unavailableSentence(for: availability)
-                : AskDefaults.caption(for: choice, authMethod: choiceAuthMethod))
-                .font(Typography.footnote)
-                .foregroundStyle(Palette.inkTertiary)
-                .fixedSize(horizontal: false, vertical: true)
+            AskDisclosureBand(disclosure: captionDisclosure)
                 .accessibilityIdentifier("ask.answerer.caption")
         }
         .onChange(of: choice) { _, now in
             if now == .cloud { coordinator.prepareCloud() }
         }
+        // A place switched off while the sheet is open — from another window
+        // on the Mac or the iPad — is no longer where this question goes, and
+        // the band must not keep naming it: back to the default.
+        .onChange(of: choices) { _, now in
+            if !now.contains(choice) { resetAnswerer() }
+        }
+    }
+
+    private var answererMenu: some View {
+        Menu {
+            ForEach(AskDefaults.defaultFirst(choices, default: defaultChoice), id: \.self) { place in
+                Toggle(isOn: Binding(get: { choice == place }, set: { if $0 { choice = place } })) {
+                    Text(AskDefaults.choiceTitle(place, model: modelName(place)))
+                    if place == defaultChoice { Text(AskAICopy.sheetMenuDefault) }
+                }
+                .accessibilityIdentifier("ask.answerer.\(AskDefaults.settingsValue(place))")
+            }
+            Divider()
+            Button { openAskSettings() } label: {
+                Label(AskAICopy.sheetMenuSettings, systemImage: "gearshape")
+            }
+            .accessibilityIdentifier("ask.answerer.settings")
+        } label: {
+            HStack(spacing: 4) {
+                Text(AskDefaults.choiceTitle(choice))
+                    .lineLimit(2)
+                    .multilineTextAlignment(.trailing)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.footnote.weight(.semibold))
+                    .accessibilityHidden(true)
+            }
+            .font(Typography.callout)
+            .foregroundStyle(Palette.tangerineText.color)
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .accessibilityLabel(AskAICopy.sheetAnswerWith)
+        .accessibilityValue(AskDefaults.choiceTitle(choice))
+        .accessibilityIdentifier("ask.answerer")
+    }
+
+    private func modelName(_ place: AskAnswerer) -> String? {
+        place.provider.flatMap { coordinator.keys.registration(for: $0)?.model.displayName }
+    }
+
+    /// The band under the menu. The device chosen while it cannot answer yet
+    /// — Apple Intelligence off or downloading — says why, and Apple's
+    /// servers with the day's allowance spent say when it comes back, rather
+    /// than the question going somewhere the reader did not pick.
+    private var captionDisclosure: AskDisclosure {
+        if choice == .device, !availability.isReady {
+            return .warning(Self.unavailableSentence(for: availability))
+        }
+        if choice == .cloud, let limit = Self.cloudLimitSentence(for: cloud) {
+            return .warning(limit)
+        }
+        return .caption(for: choice, authMethod: choiceAuthMethod)
     }
 
     private var choiceAuthMethod: AIKeys.AuthMethod {
         choice.provider.flatMap { coordinator.keys.registration(for: $0)?.authMethod } ?? .apiKey
     }
 
-    /// The sentence under the switch. Static and pure so a test can hold it to
-    /// saying what leaves the device.
-    static func appleServersCaption(for cloud: CloudAvailability) -> String {
-        if case let .limitReached(resetDate) = cloud {
-            return AskFailure.cloudLimitReached(resetDate: resetDate).message(deviceNoun: AskDevice.noun)
-        }
-        return appleServersSentence
+    /// Apple's servers with today's allowance spent: when it comes back.
+    /// Static and pure so a test can hold it to saying so.
+    static func cloudLimitSentence(for cloud: CloudAvailability) -> String? {
+        guard case let .limitReached(resetDate) = cloud else { return nil }
+        return AskFailure.cloudLimitReached(resetDate: resetDate).message(deviceNoun: AskDevice.noun)
     }
 
-    static let appleServersSentence =
-        "Sends your question and passages from this book to Apple to answer."
+    // MARK: - Set-up prompt
 
+    /// Shown while composing to a reader with no account of their own, until
+    /// they close it: the one place outside Settings that says an account
+    /// can answer instead.
+    private var showsSetupNudge: Bool {
+        job == nil && canAsk && providers.isEmpty && !settings.askSetupNudgeDismissed
+    }
+
+    private var setupNudge: some View {
+        // Side by side, as the design draws it; stacked at the accessibility
+        // text sizes, where a sentence, a button and a close button in one
+        // row leave the sentence a word per line.
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: Metrics.spacing12))
+            : AnyLayout(HStackLayout(spacing: Metrics.spacing12))
+        return layout {
+            HStack(spacing: Metrics.spacing12) {
+                AskIconCircle(symbol: "sparkle", tone: Palette.Band.provider)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(AskAICopy.nudgeTitle)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Palette.ink)
+                    Text(AskAICopy.nudgeBody)
+                        .font(.footnote)
+                        .foregroundStyle(Palette.inkSecondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityElement(children: .combine)
+            }
+            HStack(spacing: Metrics.spacing12) {
+                Button(AskAICopy.nudgeSetUp) { openAskSettings() }
+                    .buttonStyle(AskPrimaryButtonStyle(fullWidth: false))
+                    .accessibilityIdentifier("ask.nudge.setUp")
+                Button {
+                    settings.askSetupNudgeDismissed = true
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(Palette.inkSecondary)
+                        .frame(minWidth: 32, minHeight: 32)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(AskAICopy.nudgeClose)
+                .accessibilityIdentifier("ask.nudge.close")
+            }
+        }
+        .padding(Metrics.spacing16)
+        .background(Palette.Band.provider.fill.color, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("ask.nudge")
+    }
+
+    // MARK: - Ask AI settings from the sheet
+
+    /// The Ask AI page, over the reader on the phone and the iPad, and the
+    /// Settings window's own tab on the Mac.
+    private func openAskSettings() {
+        #if os(macOS)
+        UserDefaults.standard.set(SettingsWindowTab.askAI.rawValue, forKey: SettingsWindowTab.storageKey)
+        openSettings()
+        #else
+        showsSettings = true
+        #endif
+    }
+
+    private var settingsSheet: some View {
+        NavigationStack {
+            AskAISettingsPage()
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { showsSettings = false }
+                            .accessibilityIdentifier("ask.settings.done")
+                    }
+                }
+        }
+        .tint(Palette.tangerineText.color)
+        // Back to this question, with whatever the reader changed: a place
+        // turned off is no longer where it goes.
+        .onDisappear {
+            if !choices.contains(choice) { resetAnswerer() }
+        }
+    }
 
     /// Sends the question, or says why it could not be sent.
     ///
@@ -560,12 +649,16 @@ struct AskSheet: View {
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: Metrics.spacing16) {
                 // The place the reader chose, again — not wherever the switch
-                // in Settings happens to point now.
-                Button("Try again") {
-                    coordinator.ask(job.question, in: model, answerer: job.answerer)
+                // in Settings happens to point now. Not offered once that
+                // place has been switched off: the reader turned it off, and
+                // a retry must not send the book there anyway.
+                if choices.contains(job.answerer) {
+                    Button("Try again") {
+                        coordinator.ask(job.question, in: model, answerer: job.answerer)
+                    }
+                    .font(Typography.callout.weight(.semibold))
+                    .foregroundStyle(Palette.tangerine)
                 }
-                .font(Typography.callout.weight(.semibold))
-                .foregroundStyle(Palette.tangerine)
                 // Apple's servers or the reader's provider refused, ran out or
                 // could not be reached: the device may well answer, and asking
                 // it is the reader's call — where it can answer at all.

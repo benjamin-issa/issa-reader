@@ -63,30 +63,47 @@ public final class PlaybackSettings {
         didSet { defaults.set(askEnabled, forKey: Self.askEnabledKey) }
     }
 
-    /// Whether a new question starts with "Use Apple's servers" on.
+    /// Where a new question starts, when the reader chose: `"device"`,
+    /// `"cloud"`, or one of their own providers by its raw name
+    /// (`ProviderKind.rawValue`). Nil until they choose, which starts questions
+    /// on the device where it can answer.
     ///
-    /// Off unless the reader turns it on, and never riding on `askEnabled`:
-    /// this is the one path that sends anything off the device — the question,
-    /// and the passages of the book it is answered from — so it is a decision
-    /// the reader makes, not one the app makes for them. The Ask sheet has the
-    /// same switch per question; this only chooses where it starts.
-    public var askUsesAppleServers: Bool {
-        didSet { defaults.set(askUsesAppleServers, forKey: Self.askUsesAppleServersKey) }
+    /// A name and nothing else, and not the type, because this file is built
+    /// for the television too, which has no Ask. A default naming a place that
+    /// is not on — a provider whose key has since gone, or one the reader
+    /// switched off — is passed over where it is read (`AskDefaults`), not
+    /// here, because these defaults travel in a backup and keys do not.
+    public var askDefaultAnswerer: String? {
+        didSet { defaults.set(askDefaultAnswerer, forKey: Self.askDefaultAnswererKey) }
     }
 
-    /// The reader's own provider a new question starts on, when they chose one
-    /// as the default in Settings. Nil — the device, or Apple's servers by the
-    /// switch above — unless they did.
+    /// Whether Apple's servers are offered in the Ask sheet at all.
     ///
-    /// Stored as the provider's name and nothing else; the key is in the
-    /// Keychain. A default naming a provider whose key has since been removed
-    /// is ignored where it is read (`AskDefaults.answerer`), not here, because
-    /// these defaults travel in a backup and the Keychain item does not.
-    ///
-    /// The provider's raw name (`ProviderKind.rawValue`) rather than the type,
-    /// because this file is built for the television too, which has no Ask.
-    public var askDefaultProvider: String? {
-        didSet { defaults.set(askDefaultProvider, forKey: Self.askDefaultProviderKey) }
+    /// Off unless the reader turns it on, and never riding on `askEnabled`:
+    /// it sends the question, and the book up to the reader's place, to Apple,
+    /// so it is a decision the reader makes after reading what it sends
+    /// (`askAppleServersAgreed`), not one the app makes for them.
+    public var askAppleServersOn: Bool {
+        didSet { defaults.set(askAppleServersOn, forKey: Self.askAppleServersOnKey) }
+    }
+
+    /// Whether the reader has agreed to the sheet that says what Apple's
+    /// servers are sent. Asked the first time they are turned on, and not again.
+    public var askAppleServersAgreed: Bool {
+        didSet { defaults.set(askAppleServersAgreed, forKey: Self.askAppleServersAgreedKey) }
+    }
+
+    /// The reader's own providers they have switched off, by raw name. A
+    /// provider stays connected while it is off; it is only left out of the
+    /// places a question can go. A provider newly connected is on.
+    public var askProvidersOff: [String] {
+        didSet { defaults.set(askProvidersOff, forKey: Self.askProvidersOffKey) }
+    }
+
+    /// Whether the reader closed the Ask sheet's prompt to connect an account
+    /// of their own. Once closed, it is not shown again.
+    public var askSetupNudgeDismissed: Bool {
+        didSet { defaults.set(askSetupNudgeDismissed, forKey: Self.askSetupNudgeDismissedKey) }
     }
 
     /// How a turned page moves: Slide, Cover, or None.
@@ -173,8 +190,17 @@ public final class PlaybackSettings {
     private static let rateKey = "issa.playbackRate"
     private static let progressScopeKey = "issa.progressScope"
     private static let askEnabledKey = "issa.askAboutBook"
-    private static let askUsesAppleServersKey = "issa.ask.appleServersByDefault"
-    private static let askDefaultProviderKey = "issa.ask.defaultProvider"
+    private static let askDefaultAnswererKey = "issa.ask.defaultAnswerer"
+    private static let askAppleServersOnKey = "issa.ask.appleServersOn"
+    private static let askAppleServersAgreedKey = "issa.ask.appleServersAgreed"
+    private static let askProvidersOffKey = "issa.ask.providersOff"
+    private static let askSetupNudgeDismissedKey = "issa.ask.setupNudgeDismissed"
+    /// Written by builds up to 1.9.0 (72): whether a question started on
+    /// Apple's servers. Read once, by `migrateAskDefaults`, and removed.
+    static let legacyAppleServersByDefaultKey = "issa.ask.appleServersByDefault"
+    /// Written by the same builds: the provider a question started on. Read
+    /// once and removed, like the key above.
+    static let legacyDefaultProviderKey = "issa.ask.defaultProvider"
     private static let pageTurnKey = "issa.pageTurn"
     private static let showsBookTitleKey = "issa.showBookTitle"
     private static let faceMigrationKey = "issa.migratedDefaultFaceToLiterata"
@@ -261,13 +287,19 @@ public final class PlaybackSettings {
         // Any future path that does send a question or a passage off the
         // device — Private Cloud Compute included — must have a setting of its
         // own that defaults to off, and must not ride on this one. It does:
-        // `askUsesAppleServers`, below.
+        // `askAppleServersOn`, below.
         askEnabled = store.object(forKey: Self.askEnabledKey) as? Bool ?? true
-        // Off unless the reader turned it on. The one setting that sends a
-        // question and passages of the book to Apple's servers.
-        askUsesAppleServers = store.object(forKey: Self.askUsesAppleServersKey) as? Bool ?? false
-        // Nil unless the reader chose one of their own providers as the default.
-        askDefaultProvider = store.string(forKey: Self.askDefaultProviderKey)
+        // Before the four below are read: the two settings they replace are
+        // carried over once, and then gone.
+        Self.migrateAskDefaults(in: store)
+        // Nil unless the reader chose where questions start.
+        askDefaultAnswerer = store.string(forKey: Self.askDefaultAnswererKey)
+        // Off unless the reader turned it on. The one setting that offers to
+        // send a question and the book so far to Apple's servers.
+        askAppleServersOn = store.object(forKey: Self.askAppleServersOnKey) as? Bool ?? false
+        askAppleServersAgreed = store.object(forKey: Self.askAppleServersAgreedKey) as? Bool ?? false
+        askProvidersOff = store.stringArray(forKey: Self.askProvidersOffKey) ?? []
+        askSetupNudgeDismissed = store.object(forKey: Self.askSetupNudgeDismissedKey) as? Bool ?? false
         // Slide unless the reader chose otherwise — including a value this
         // build cannot read, which a later build might one day write. Absent
         // until the picker is first moved, as `progressScope` is.
@@ -325,6 +357,40 @@ public final class PlaybackSettings {
             return ([:], false)
         }
         return (legacy.compactMapValues { legalTrim(VolumeTrim.decibels(forLegacyPercent: $0)) }, true)
+    }
+
+    /// Carries the two settings that decided where a question started, in
+    /// builds up to 1.9.0 (72), over to the ones that replace them. Once: the
+    /// old keys are removed as it finishes, so a second launch finds nothing
+    /// to do, and a reader who later turns Apple's servers off is not turned
+    /// back on by a key still lying there.
+    ///
+    /// - A reader who made a provider their default keeps it.
+    /// - A reader whose questions started on Apple's servers keeps that, and
+    ///   has the servers on: they turned that on themselves, under a sentence
+    ///   that said what was sent, so they are not asked again.
+    /// - Everyone else has Apple's servers off. A reader who only ever used
+    ///   the Ask sheet's per-question switch turns them on in Settings now.
+    ///
+    /// A default already written by this build is left alone. Static so a test
+    /// can run it on a store of its own, twice.
+    static func migrateAskDefaults(in store: UserDefaults) {
+        let cloudByDefault = store.object(forKey: legacyAppleServersByDefaultKey) as? Bool
+        let provider = store.string(forKey: legacyDefaultProviderKey)
+        guard cloudByDefault != nil || provider != nil else { return }
+        if store.string(forKey: askDefaultAnswererKey) == nil {
+            if let provider, !provider.isEmpty {
+                store.set(provider, forKey: askDefaultAnswererKey)
+            } else if cloudByDefault == true {
+                store.set("cloud", forKey: askDefaultAnswererKey)
+            }
+        }
+        if cloudByDefault == true {
+            store.set(true, forKey: askAppleServersOnKey)
+            store.set(true, forKey: askAppleServersAgreedKey)
+        }
+        store.removeObject(forKey: legacyAppleServersByDefaultKey)
+        store.removeObject(forKey: legacyDefaultProviderKey)
     }
 
     /// A stored level, snapped onto the ladder, or nil for a book that is at the
