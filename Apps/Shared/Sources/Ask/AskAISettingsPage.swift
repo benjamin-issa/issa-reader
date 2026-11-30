@@ -424,14 +424,18 @@ struct AskAISettingsPage: View {
     }
 
     /// The card's three rows, from what the Keychain holds.
-    private var accountSlots: [AskAccountSlot] {
+    private var accountSlots: [AskAccountSlot] { Self.accountSlots(keys: coordinator.keys) }
+
+    /// The three rows as the Keychain stands; the add sheet's three ways say
+    /// the same of what each would replace.
+    static func accountSlots(keys: AIKeys) -> [AskAccountSlot] {
         var connected: [ProviderKind: AIKeys.AuthMethod] = [:]
         var lost: [ProviderKind: AIKeys.AuthMethod] = [:]
         for kind in AskDefaults.providerOrder {
-            connected[kind] = coordinator.keys.registration(for: kind)?.authMethod
-            lost[kind] = coordinator.keys.unreadableRegistration(for: kind)?.authMethod
+            connected[kind] = keys.registration(for: kind)?.authMethod
+            lost[kind] = keys.unreadableRegistration(for: kind)?.authMethod
         }
-        return Self.accountSlots(connected: connected, lost: lost)
+        return accountSlots(connected: connected, lost: lost)
     }
 
     /// The three ways to connect an account, each its own row, in a fixed
@@ -547,6 +551,15 @@ enum AskAccountSlot: Hashable {
         switch self {
         case let .connected(method), let .lost(method), let .add(method, _): method
         }
+    }
+}
+
+extension [AskAccountSlot] {
+    /// What a way's Add says beside it: what it costs, or what it replaces.
+    /// A way connected, or lost, says what it costs, as a way to connect.
+    @MainActor func addSubtitle(for method: AskAccountMethod) -> String {
+        for case let .add(candidate, subtitle) in self where candidate == method { return subtitle }
+        return method.subtitle
     }
 }
 

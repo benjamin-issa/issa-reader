@@ -158,6 +158,7 @@ class AskAISettingsPageTest {
         compose.onNodeWithText(AskAICopy.deviceUnavailableBand()).assertExists()
         compose.onNodeWithText(AskAICopy.DEVICE_UNAVAILABLE_FACT).assertExists()
         assertTrue(exists("settings.ask.add.chatgpt"))
+        assertTrue(exists("settings.ask.add.openaiKey"))
         assertTrue(exists("settings.ask.add.anthropicKey"))
     }
 
@@ -277,6 +278,25 @@ class AskAISettingsPageTest {
         // Add, and listed Anthropic's key there).
         assertFalse(exists("screen.addAccount"))
         compose.onNodeWithText(AskAICopy.ADD_TITLE).assertDoesNotExist()
+    }
+
+    @Test
+    fun `the add sheet, left for None yet, leads each of its three ways to its own page`() {
+        val chosen = mutableListOf<String>()
+        compose.setContent {
+            IssaTheme(darkTheme = false) {
+                com.benjaminissa.issareader.app.ui.settings.AddAIAccountContent(
+                    onDismiss = { chosen += "dismiss" },
+                    onChatGpt = { chosen += "chatgpt" },
+                    onKey = { chosen += it.rawValue },
+                )
+            }
+        }
+        // The last, the middle and the first, by identity.
+        compose.onNodeWithTag("addAccount.anthropicKey").performClick()
+        compose.onNodeWithTag("addAccount.openaiKey").performClick()
+        compose.onNodeWithTag("addAccount.chatgpt").performClick()
+        assertEquals(listOf("anthropic", "openai", "chatgpt"), chosen)
     }
 
     @Test

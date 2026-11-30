@@ -213,6 +213,21 @@ internal data class AskAIPageState(
             }
         }
 
+        /**
+         * The OpenAI connection the add sheet's other OpenAI way would
+         * replace, as the accounts card says it: one that reads, or one saved
+         * here that no longer does. The sheet opens from None yet, where
+         * nothing reads, so the second is the one it meets.
+         */
+        fun openAiReplaces(keys: AIKeys): AddAccountReplaces? {
+            val registration = keys.registration(ProviderKind.OPENAI)
+            return when {
+                registration?.isChatGptSignIn == true || keys.needsSignInAgain(ProviderKind.OPENAI) -> AddAccountReplaces.CHATGPT
+                registration != null || keys.needsKeyAgain(ProviderKind.OPENAI) -> AddAccountReplaces.KEY
+                else -> null
+            }
+        }
+
         /** A place by its short name, as the Default row and the Settings row say it: "This phone", "OpenAI". */
         fun placeName(answerer: AskAnswerer, noun: String = AskDevice.noun): String = AskDefaults.choiceTitle(answerer, model = null, noun = noun)
 
@@ -293,7 +308,6 @@ internal fun AskAISettingsPage(coordinator: AskCoordinator, onBack: () -> Unit, 
     )
 
     if (adding) {
-        val openAi = coordinator.keys.registration(ProviderKind.OPENAI)
         AddAIAccountSheet(
             onDismiss = { adding = false },
             onChatGpt = {
@@ -304,11 +318,7 @@ internal fun AskAISettingsPage(coordinator: AskCoordinator, onBack: () -> Unit, 
                 adding = false
                 onNavigate(SettingsRoutes.askAiKey(kind))
             },
-            replaces = when {
-                openAi == null -> null
-                openAi.isChatGptSignIn -> AddAccountReplaces.CHATGPT
-                else -> AddAccountReplaces.KEY
-            },
+            replaces = AskAIPageState.openAiReplaces(coordinator.keys),
         )
     }
     if (choosingDefault) {

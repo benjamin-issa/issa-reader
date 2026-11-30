@@ -3,6 +3,7 @@ package com.benjaminissa.issareader.app.ask
 import com.benjaminissa.issareader.app.TestTokens
 import com.benjaminissa.issareader.app.platform.KeystoreTokenStorage
 import com.benjaminissa.issareader.app.ui.ask.AccountMethod
+import com.benjaminissa.issareader.app.ui.settings.AddAccountReplaces
 import com.benjaminissa.issareader.app.ui.ask.AskAIPageState
 import com.benjaminissa.issareader.app.ui.settings.signInNotSaved
 import com.benjaminissa.issareader.app.ui.settings.signInUnreadable
@@ -517,6 +518,8 @@ class AIKeysSignInTest {
         assertTrue(AskAIPageState.accountRow(AccountMethod.CHATGPT, keys).needsAgain)
         // A key in its place would replace it.
         assertEquals("Replaces your ChatGPT sign-in", AskAIPageState.accountRow(AccountMethod.OPENAI_KEY, keys).subtitle)
+        // And the add sheet, opened from None yet, says the same.
+        assertEquals(AddAccountReplaces.CHATGPT, AskAIPageState.openAiReplaces(keys))
         assertEquals("the registration was forgotten", registration, defaults.getString(AIKeys.REGISTRATIONS_KEY))
         assertTrue("the sealed session was deleted", sealed.isNotEmpty() && sealed.all { it.exists() })
 
@@ -560,6 +563,7 @@ class AIKeysSignInTest {
         assertEquals("Billed to your OpenAI account, per question.", row(AccountMethod.OPENAI_KEY).subtitle)
         assertEquals("Billed to your Anthropic account, per question.", row(AccountMethod.ANTHROPIC_KEY).subtitle)
         assertTrue(AccountMethod.entries.none { row(it).connected || row(it).needsAgain })
+        assertNull(AskAIPageState.openAiReplaces(keys))
 
         // An OpenAI key: its row is the account; ChatGPT says it replaces it;
         // Anthropic's is as it was.
@@ -578,6 +582,7 @@ class AIKeysSignInTest {
         assertTrue(row(AccountMethod.OPENAI_KEY).needsAgain)
         assertEquals("Replaces your OpenAI key", row(AccountMethod.CHATGPT).subtitle)
         assertFalse(row(AccountMethod.CHATGPT).needsAgain)
+        assertEquals("the add sheet says the same", AddAccountReplaces.KEY, AskAIPageState.openAiReplaces(keys))
         assertEquals("Billed to your Anthropic account, per question.", row(AccountMethod.ANTHROPIC_KEY).subtitle)
 
         // A ChatGPT sign-in in its place: that row is the account, and the

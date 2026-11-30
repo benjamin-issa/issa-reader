@@ -145,23 +145,25 @@ private struct AskAddAccountOptions: View {
     @Environment(AskCoordinator.self) private var coordinator
 
     var body: some View {
-        let openAI = coordinator.keys.registration(for: .openAI)?.authMethod
+        // What each way would replace, as the accounts card says it — a key
+        // or sign-in that no longer reads included.
+        let slots = AskAISettingsPage.accountSlots(keys: coordinator.keys)
         List {
             SettingsSection(note: AskAICopy.addFooter) {
                 option(
                     symbol: "person.badge.key", title: AskAICopy.addChatGPTTitle,
-                    subtitle: openAI == .apiKey ? AskAICopy.addReplacesKey : AskAICopy.addChatGPTSubtitle,
+                    subtitle: slots.addSubtitle(for: .chatGPT),
                     id: "chatGPT",
                 ) { path.append(.chatGPT) }
                 option(
                     symbol: "key", title: AskAICopy.addOpenAIKeyTitle,
-                    subtitle: openAI == .chatGPTOAuth ? AskAICopy.addReplacesChatGPT : AskAICopy.addOpenAIKeySubtitle,
+                    subtitle: slots.addSubtitle(for: .openAIKey),
                     id: "openAIKey",
                 ) { path.append(.key(.openAI)) }
                 VStack(alignment: .leading, spacing: 10) {
                     option(
                         symbol: "key", title: AskAICopy.addAnthropicKeyTitle,
-                        subtitle: AskAICopy.addAnthropicKeySubtitle, id: "anthropicKey",
+                        subtitle: slots.addSubtitle(for: .anthropicKey), id: "anthropicKey",
                     ) { path.append(.key(.anthropic)) }
                     AskAnthropicNote(showsHowToGetKey: false)
                 }

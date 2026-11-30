@@ -808,9 +808,12 @@ final class LayoutSweepTests: XCTestCase {
     func testAskAddAccountFromNoneYet() throws {
         let app = launch(["-IssaUITestFixtureAskProviders", "-IssaUITestFixtureAskNoDeviceModel"])
         guard openAskAISettings(app) else { return }
-        let noneYet = app.buttons["settings.ask.default"].firstMatch
-        XCTAssertTrue(noneYet.waitForExistence(timeout: 10), "the Default row is missing")
-        XCTAssertTrue(noneYet.label.contains("None yet"), "with nowhere to ask, the Default row is not None yet")
+        // Waited for, not read once: the page learns this device cannot
+        // answer only when its first refresh has run.
+        let noneYet = app.buttons.matching(NSPredicate(
+            format: "identifier == %@ AND label CONTAINS %@", "settings.ask.default", "None yet",
+        )).firstMatch
+        XCTAssertTrue(noneYet.waitForExistence(timeout: 10), "with nowhere to ask, the Default row is not None yet")
         reveal(noneYet, in: app)
         noneYet.tap()
         XCTAssertTrue(app.descendants(matching: .any)["screen.ask.addAccount"].waitForExistence(timeout: 10),

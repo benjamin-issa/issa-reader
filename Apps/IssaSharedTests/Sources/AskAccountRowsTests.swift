@@ -99,6 +99,23 @@ struct AskAccountRowsTests {
         #expect(rows[2].method.start == .key(.anthropic))
     }
 
+    @Test("The add sheet's three ways say what they replace as the card does, a lost key or sign-in included")
+    func sheetSubtitles() {
+        // Reached from None yet, where nothing reads: a stored key that no
+        // longer reads is still what ChatGPT would replace.
+        let lostKey = slots(lost: [.openAI: .apiKey])
+        #expect(lostKey.addSubtitle(for: .chatGPT) == AskAICopy.addReplacesKey)
+        #expect(lostKey.addSubtitle(for: .openAIKey) == AskAICopy.addOpenAIKeySubtitle)
+        #expect(lostKey.addSubtitle(for: .anthropicKey) == AskAICopy.addAnthropicKeySubtitle)
+
+        let lostSignIn = slots(lost: [.openAI: .chatGPTOAuth])
+        #expect(lostSignIn.addSubtitle(for: .chatGPT) == AskAICopy.addChatGPTSubtitle)
+        #expect(lostSignIn.addSubtitle(for: .openAIKey) == AskAICopy.addReplacesChatGPT)
+
+        #expect(AskAccountMethod.allCases.map { slots().addSubtitle(for: $0) }
+            == AskAccountMethod.allCases.map(\.subtitle))
+    }
+
     @Test("Each way belongs to its provider and its kind of sign-in")
     func methods() {
         #expect(AskAccountMethod.allCases.map(\.kind) == [.openAI, .openAI, .anthropic])
