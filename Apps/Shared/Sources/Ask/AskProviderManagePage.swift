@@ -176,10 +176,11 @@ struct AskProviderManagePage: View {
                         divider
                     }
                     Button(isChatGPT ? AskAICopy.useKeyInstead : AskAICopy.manageReplaceKey) {
-                        // OpenAI's key can be replaced by a ChatGPT sign-in as
-                        // well as another key: its options, which say which
-                        // one replaces the other.
-                        replacing = (kind == .openAI && !isChatGPT) ? .options : .key(kind)
+                        // Straight to the key page: the reader chose a key.
+                        // A ChatGPT sign-in in place of an OpenAI key is the
+                        // accounts card's ChatGPT row, which says it replaces
+                        // the key.
+                        replacing = .key(kind)
                     }
                     .buttonStyle(AskTextButtonStyle())
                     .frame(maxWidth: .infinity, alignment: .leading)

@@ -694,21 +694,52 @@ final class LayoutSweepTests: XCTestCase {
             XCTFail("the search model's card is missing")
         }
 
-        // Adding an account: OpenAI's Add opens the three ways to connect.
-        let addOpenAI = app.buttons["settings.ask.account.openai.add"].firstMatch
-        reveal(addOpenAI, in: app)
-        XCTAssertTrue(addOpenAI.exists, "OpenAI is offered to add")
-        addOpenAI.tap()
-        XCTAssertTrue(app.descendants(matching: .any)["screen.ask.addAccount"].waitForExistence(timeout: 10))
-        capture(app, "askAddAccount")
-        app.buttons["ask.add.chatGPT"].firstMatch.tap()
-        XCTAssertTrue(app.buttons["ask.chatGPT.agree"].firstMatch.waitForExistence(timeout: 10),
-                      "ChatGPT asks for agreement before signing in")
-        capture(app, "askChatGPT")
-        app.buttons["ask.chatGPT.useKey"].firstMatch.tap()
+        // Adding an account: the three ways in are each a row, and each Add
+        // opens that way's own page as the sheet's first page — never the
+        // three ways again (1.9.0 (73) asked again from OpenAI's Add, and
+        // listed Anthropic's key there). The last row, the first, then the
+        // middle, by identity.
+        let addChatGPT = app.buttons["settings.ask.add.chatGPT"].firstMatch
+        let addOpenAIKey = app.buttons["settings.ask.add.openAIKey"].firstMatch
+        let addAnthropicKey = app.buttons["settings.ask.add.anthropicKey"].firstMatch
+        let cancelAdd = app.buttons["ask.add.cancel"].firstMatch
+        let threeWays = app.descendants(matching: .any)["screen.ask.addAccount"]
 
+        reveal(addAnthropicKey, in: app)
+        XCTAssertTrue(addAnthropicKey.exists, "Anthropic's key is offered to add")
+        addAnthropicKey.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["screen.ask.key.anthropic"].waitForExistence(timeout: 10),
+                      "Anthropic's Add did not open Anthropic's key page")
+        XCTAssertFalse(app.descendants(matching: .any)["screen.ask.key.openai"].exists)
+        XCTAssertFalse(threeWays.exists, "Anthropic's Add asked which way again")
+        XCTAssertTrue(cancelAdd.waitForExistence(timeout: 10), "the key page, opened first, has Cancel")
+        cancelAdd.tap()
+
+        reveal(addChatGPT, in: app)
+        XCTAssertTrue(addChatGPT.exists, "a ChatGPT account is offered to add")
+        addChatGPT.tap()
+        let agreeChatGPT = app.buttons["ask.chatGPT.agree"].firstMatch
+        XCTAssertTrue(agreeChatGPT.waitForExistence(timeout: 10), "ChatGPT asks for agreement before signing in")
+        XCTAssertFalse(threeWays.exists, "ChatGPT's Add asked which way again")
+        capture(app, "askChatGPT")
+        // A key instead, from ChatGPT's page, and back to ChatGPT's — not to
+        // the three ways.
+        app.buttons["ask.chatGPT.useKey"].firstMatch.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["screen.ask.key.openai"].waitForExistence(timeout: 10))
+        app.goBack()
+        XCTAssertTrue(agreeChatGPT.waitForExistence(timeout: 10), "back from the key went somewhere other than ChatGPT")
+        XCTAssertFalse(threeWays.exists)
+        XCTAssertTrue(cancelAdd.exists, "ChatGPT's page, opened first, has Cancel")
+        cancelAdd.tap()
+
+        reveal(addOpenAIKey, in: app)
+        XCTAssertTrue(addOpenAIKey.exists, "an OpenAI key is offered to add")
+        addOpenAIKey.tap()
         let field = app.secureTextFields["aiKey.field"].firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 10), "no key field")
+        XCTAssertTrue(app.descendants(matching: .any)["screen.ask.key.openai"].exists,
+                      "the OpenAI key's Add opened another page")
+        XCTAssertFalse(threeWays.exists, "the OpenAI key's Add asked which way again")
         capture(app, "askKeyEnter")
         field.tap()
         field.typeText("bad-key")
@@ -740,6 +771,14 @@ final class LayoutSweepTests: XCTestCase {
         XCTAssertTrue(openAISwitch.waitForExistence(timeout: 10), "agreeing connected OpenAI")
         XCTAssertFalse(app.switches["settings.ask.account.anthropic.switch"].exists, "only OpenAI was connected")
         XCTAssertEqual(openAISwitch.value as? String, "1", "a newly connected account is on")
+        // All three ways are still listed: ChatGPT says it would replace the
+        // key, and Anthropic's key is still there to add.
+        XCTAssertTrue(addChatGPT.exists, "ChatGPT is no longer offered beside the key")
+        let replacesKey = NSPredicate(format: "label CONTAINS %@", "Replaces your OpenAI key")
+        XCTAssertTrue(app.descendants(matching: .any).matching(replacesKey).firstMatch.exists,
+                      "ChatGPT does not say it replaces the key")
+        XCTAssertFalse(addOpenAIKey.exists, "the connected key is still offered to add")
+        XCTAssertTrue(addAnthropicKey.exists)
         let manage = app.buttons["settings.ask.account.openai.manage"].firstMatch
         reveal(manage, in: app)
         manage.tap()
@@ -751,20 +790,7 @@ final class LayoutSweepTests: XCTestCase {
         let confirm = app.buttons["aiKey.remove.confirm"].firstMatch
         XCTAssertTrue(confirm.waitForExistence(timeout: 10), "removing asks first")
         confirm.tap()
-        XCTAssertTrue(addOpenAI.waitForExistence(timeout: 10), "the key was not removed")
-
-        // The last row, too, and by identity: Anthropic's Add opens
-        // Anthropic's key page, not OpenAI's.
-        let addAnthropic = app.buttons["settings.ask.account.anthropic.add"].firstMatch
-        reveal(addAnthropic, in: app)
-        addAnthropic.tap()
-        XCTAssertTrue(app.descendants(matching: .any)["screen.ask.key.anthropic"].waitForExistence(timeout: 10),
-                      "Anthropic's Add did not open Anthropic's key page")
-        XCTAssertFalse(app.descendants(matching: .any)["screen.ask.key.openai"].exists)
-        app.goBack()
-        let cancelAdd = app.buttons["ask.add.cancel"].firstMatch
-        XCTAssertTrue(cancelAdd.waitForExistence(timeout: 10))
-        cancelAdd.tap()
+        XCTAssertTrue(addOpenAIKey.waitForExistence(timeout: 10), "the key was not removed")
 
         // Ask off: only the switch is left.
         for _ in 0..<10 where !app.switches["settings.ask.toggle"].firstMatch.isHittable {
@@ -774,6 +800,37 @@ final class LayoutSweepTests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["settings.ask.offNote"].waitForExistence(timeout: 10))
         XCTAssertFalse(app.descendants(matching: .any)["settings.ask.place.device"].exists)
         capture(app, "askAIOff")
+    }
+
+    /// The three ways to connect, as one sheet: only where the reader has not
+    /// picked one — Default › None yet, on a device that cannot answer, with
+    /// nothing connected. Each way opens its own page from there.
+    func testAskAddAccountFromNoneYet() throws {
+        let app = launch(["-IssaUITestFixtureAskProviders", "-IssaUITestFixtureAskNoDeviceModel"])
+        guard openAskAISettings(app) else { return }
+        let noneYet = app.buttons["settings.ask.default"].firstMatch
+        XCTAssertTrue(noneYet.waitForExistence(timeout: 10), "the Default row is missing")
+        XCTAssertTrue(noneYet.label.contains("None yet"), "with nowhere to ask, the Default row is not None yet")
+        reveal(noneYet, in: app)
+        noneYet.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["screen.ask.addAccount"].waitForExistence(timeout: 10),
+                      "None yet did not offer the ways to connect")
+        capture(app, "askAddAccount")
+        // The middle way, by identity: OpenAI's key, not Anthropic's.
+        app.buttons["ask.add.openAIKey"].firstMatch.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["screen.ask.key.openai"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.descendants(matching: .any)["screen.ask.key.anthropic"].exists)
+        app.goBack()
+        // And the last: Anthropic's key, not OpenAI's.
+        let anthropic = app.buttons["ask.add.anthropicKey"].firstMatch
+        XCTAssertTrue(anthropic.waitForExistence(timeout: 10), "back from a key did not return to the three ways")
+        anthropic.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["screen.ask.key.anthropic"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.descendants(matching: .any)["screen.ask.key.openai"].exists)
+        app.goBack()
+        let cancel = app.buttons["ask.add.cancel"].firstMatch
+        XCTAssertTrue(cancel.waitForExistence(timeout: 10))
+        cancel.tap()
     }
 
     /// Settings › Ask AI set up: two accounts, Anthropic switched off, OpenAI

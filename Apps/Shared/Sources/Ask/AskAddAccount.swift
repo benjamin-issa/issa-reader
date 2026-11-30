@@ -6,11 +6,12 @@ import SwiftUI
 
 /// Where the "Add an AI account" sheet opens.
 enum AskAddAccountStart: Hashable, Identifiable {
-    /// The three ways to connect (08).
+    /// The three ways to connect (08): only where the reader has not already
+    /// picked one, as from the Default row's "None yet".
     case options
-    /// ChatGPT's page, before signing in (09).
+    /// ChatGPT's page, before signing in (09), as the sheet's first page.
     case chatGPT
-    /// A provider's key page (13, 16).
+    /// A provider's key page (13, 16), as the sheet's first page.
     case key(ProviderKind)
 
     var id: String {
@@ -75,10 +76,7 @@ struct AskAddAccountSheet: View {
 
     var body: some View {
         NavigationStack(path: $path) {
-            // The sheet's own dismiss, handed down: on the Mac, a dismiss read
-            // inside the stack's root did not close the sheet, and Cancel and
-            // Escape did nothing.
-            AskAddAccountOptions(path: $path, onCancel: { dismiss() })
+            root
                 .navigationDestination(for: AskAddRoute.self) { route in
                     switch route {
                     case .chatGPT:
@@ -99,18 +97,44 @@ struct AskAddAccountSheet: View {
         // is cut off, with the step's button out of reach. Each step scrolls.
         .frame(minWidth: 460, idealWidth: 500, minHeight: 440, idealHeight: 480)
         #endif
-        .onAppear {
-            switch start {
-            case .options: break
-            case .chatGPT: path = [.chatGPT]
-            case let .key(kind): path = [.key(kind)]
-            }
-        }
-        // Going back to the start abandons whatever a step had in hand.
+        // Going back to the three ways abandons whatever a step had in hand.
+        // A sheet that opened on a step has nothing behind it: going back to
+        // that step keeps what it had, as going back to it always has.
         .onChange(of: path) { _, now in
-            if now.isEmpty { flow.reset() }
+            if now.isEmpty, start == .options { flow.reset() }
         }
         .onDisappear { flow.reset() }
+    }
+
+    /// The sheet's first page: the three ways, or — where the reader already
+    /// picked one — that way's own page, with Cancel and nothing behind it.
+    ///
+    /// The sheet's own dismiss is handed down: on the Mac, a dismiss read
+    /// inside the stack's root did not close the sheet, and Cancel and Escape
+    /// did nothing.
+    @ViewBuilder private var root: some View {
+        switch start {
+        case .options:
+            AskAddAccountOptions(path: $path, onCancel: { dismiss() })
+        case .chatGPT:
+            AskChatGPTConnect(path: $path, isRoot: true)
+                .addSheetCancel { dismiss() }
+        case let .key(kind):
+            AskProviderKeyEntry(kind: kind, path: $path, isRoot: true)
+                .addSheetCancel { dismiss() }
+        }
+    }
+}
+
+private extension View {
+    /// The add sheet's Cancel, on whichever page it opened on.
+    func addSheetCancel(_ cancel: @escaping () -> Void) -> some View {
+        toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button(AskAICopy.cancel, action: cancel)
+                    .accessibilityIdentifier("ask.add.cancel")
+            }
+        }
     }
 }
 
@@ -232,8 +256,14 @@ struct AskAnthropicNote: View {
 /// model and pressed Connect (11).
 private struct AskChatGPTConnect: View {
     @Binding var path: [AskAddRoute]
+    /// The sheet's first page, where nothing in the path stands for it.
+    var isRoot = false
     @Environment(AskCoordinator.self) private var coordinator
     @Environment(AskConnectFlow.self) private var flow
+
+    /// Whether this page is the one showing: a sign-in that ends after the
+    /// reader went on, or back, does not push the next step over them.
+    private var isShowing: Bool { path.last == .chatGPT || (isRoot && path.isEmpty) }
 
     var body: some View {
         ScrollView {
@@ -308,7 +338,7 @@ private struct AskChatGPTConnect: View {
             do {
                 let session = try await coordinator.signInWithChatGPT()
                 let models = try await coordinator.models(for: .openAI, key: session.accessToken)
-                guard !Task.isCancelled, flow.signInID == id, path.last == .chatGPT else { return }
+                guard !Task.isCancelled, flow.signInID == id, isShowing else { return }
                 flow.session = session
                 flow.models = models
                 flow.chosen = models.first { $0.id == ProviderKind.openAI.preferredModelID } ?? models.first
@@ -339,6 +369,8 @@ private struct AskChatGPTConnect: View {
 private struct AskProviderKeyEntry: View {
     let kind: ProviderKind
     @Binding var path: [AskAddRoute]
+    /// The sheet's first page, where nothing in the path stands for it.
+    var isRoot = false
     @Environment(AskCoordinator.self) private var coordinator
     @Environment(AskConnectFlow.self) private var flow
     @State private var key = ""
@@ -347,6 +379,9 @@ private struct AskProviderKeyEntry: View {
     /// it push the next step over wherever the reader went.
     @State private var checking: Task<Void, Never>?
     @FocusState private var fieldFocused: Bool
+
+    /// Whether this page is the one showing.
+    private var isShowing: Bool { path.last == .key(kind) || (isRoot && path.isEmpty) }
 
     var body: some View {
         ScrollViewReader { scroller in
@@ -459,13 +494,13 @@ private struct AskProviderKeyEntry: View {
                 let models = try await coordinator.models(for: kind, key: candidate)
                 // Still on this page: a reader who went back while the key was
                 // being checked does not have the next step pushed over them.
-                guard !Task.isCancelled, path.last == .key(kind) else { return }
+                guard !Task.isCancelled, isShowing else { return }
                 flow.checkedKey = candidate
                 flow.models = models
                 flow.chosen = models.first { $0.id == kind.preferredModelID } ?? models.first
                 path.append(.keyModels(kind))
             } catch {
-                guard !Task.isCancelled, path.last == .key(kind) else { return }
+                guard !Task.isCancelled, isShowing else { return }
                 flow.problem = error.providerMessage(kind)
                 // Where it can be seen: at the largest text sizes the field's
                 // section reaches below the screen.

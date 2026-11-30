@@ -82,9 +82,6 @@ enum AskAICopy {
     static let accountsFactCost = "Uses your ChatGPT plan, or billed to your API key"
     static let accountsFactFallback = "If it can’t answer, you’re told. It’s never sent elsewhere."
     static var accountsNote: String { "Keys and sign-ins stay on this \(device). The switch decides which ones Ask offers." }
-    static func accountSubtitleNone(_ kind: ProviderKind) -> String {
-        kind == .openAI ? "ChatGPT account or API key" : "API key"
-    }
     static func accountSubtitleChatGPT(_ model: String) -> String { "ChatGPT account · \(model)" }
     static func accountSubtitleKey(_ model: String) -> String { "API key · \(model)" }
     static let accountSignInAgain = "Sign in again"

@@ -404,13 +404,13 @@ struct AskAISettingsPage: View {
             EmptyView()
         } content: {
             VStack(spacing: 0) {
-                ForEach(Array(AskDefaults.providerOrder.enumerated()), id: \.element) { index, kind in
+                ForEach(Array(accountSlots.enumerated()), id: \.element.method) { index, slot in
                     if index > 0 {
                         Rectangle().fill(Palette.border).frame(height: 1).padding(.leading, 54)
                     }
                     AskAccountRow(
-                        kind: kind,
-                        isDefault: defaultPlace == AskAnswerer(kind),
+                        slot: slot,
+                        isDefault: defaultPlace == AskAnswerer(slot.method.kind),
                         onAdd: { addAccount = $0 },
                     )
                 }
@@ -420,6 +420,47 @@ struct AskAISettingsPage: View {
                 .font(.footnote)
                 .foregroundStyle(Palette.inkSecondary)
                 .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    /// The card's three rows, from what the Keychain holds.
+    private var accountSlots: [AskAccountSlot] {
+        var connected: [ProviderKind: AIKeys.AuthMethod] = [:]
+        var lost: [ProviderKind: AIKeys.AuthMethod] = [:]
+        for kind in AskDefaults.providerOrder {
+            connected[kind] = coordinator.keys.registration(for: kind)?.authMethod
+            lost[kind] = coordinator.keys.unreadableRegistration(for: kind)?.authMethod
+        }
+        return Self.accountSlots(connected: connected, lost: lost)
+    }
+
+    /// The three ways to connect an account, each its own row, in a fixed
+    /// order: a ChatGPT account, an OpenAI key, an Anthropic key.
+    ///
+    /// A way that is connected shows the account; one whose key or sign-in no
+    /// longer reads says so. Every other way is offered with its own Add,
+    /// which opens that way's page directly: a reader who chose an OpenAI key
+    /// is not asked to choose again. ChatGPT and an OpenAI key are never both
+    /// kept, so with one of them connected the other says it replaces it.
+    ///
+    /// - Parameters:
+    ///   - connected: how each provider whose key or sign-in reads is connected.
+    ///   - lost: how each provider whose key or sign-in no longer reads was.
+    static func accountSlots(
+        connected: [ProviderKind: AIKeys.AuthMethod],
+        lost: [ProviderKind: AIKeys.AuthMethod],
+    ) -> [AskAccountSlot] {
+        AskAccountMethod.allCases.map { method in
+            let kind = method.kind
+            if connected[kind] == method.authMethod { return .connected(method) }
+            if lost[kind] == method.authMethod { return .lost(method) }
+            let other = connected[kind] ?? lost[kind]
+            let subtitle = switch (method, other) {
+            case (.chatGPT, .apiKey?): AskAICopy.addReplacesKey
+            case (.openAIKey, .chatGPTOAuth?): AskAICopy.addReplacesChatGPT
+            default: method.subtitle
+            }
+            return .add(method, subtitle: subtitle)
         }
     }
 
@@ -448,61 +489,130 @@ struct AskAISettingsPage: View {
     }
 }
 
-/// One of the reader's own providers, in the accounts card.
+/// One of the three ways to connect an account, as the accounts card lists
+/// them: each is its own row, and its Add opens its own page.
+enum AskAccountMethod: CaseIterable, Hashable {
+    case chatGPT
+    case openAIKey
+    case anthropicKey
+
+    var kind: ProviderKind { self == .anthropicKey ? .anthropic : .openAI }
+
+    var authMethod: AIKeys.AuthMethod { self == .chatGPT ? .chatGPTOAuth : .apiKey }
+
+    /// Where its Add opens the add sheet: straight to this way's own page.
+    var start: AskAddAccountStart {
+        switch self {
+        case .chatGPT: .chatGPT
+        case .openAIKey: .key(.openAI)
+        case .anthropicKey: .key(.anthropic)
+        }
+    }
+
+    @MainActor var title: String {
+        switch self {
+        case .chatGPT: AskAICopy.addChatGPTTitle
+        case .openAIKey: AskAICopy.addOpenAIKeyTitle
+        case .anthropicKey: AskAICopy.addAnthropicKeyTitle
+        }
+    }
+
+    @MainActor var subtitle: String {
+        switch self {
+        case .chatGPT: AskAICopy.addChatGPTSubtitle
+        case .openAIKey: AskAICopy.addOpenAIKeySubtitle
+        case .anthropicKey: AskAICopy.addAnthropicKeySubtitle
+        }
+    }
+
+    var identifier: String {
+        switch self {
+        case .chatGPT: "chatGPT"
+        case .openAIKey: "openAIKey"
+        case .anthropicKey: "anthropicKey"
+        }
+    }
+}
+
+/// What one row of the accounts card shows.
+enum AskAccountSlot: Hashable {
+    /// Connected this way: the account, its page and its switch.
+    case connected(AskAccountMethod)
+    /// Connected this way once, and the Keychain no longer gives it back.
+    case lost(AskAccountMethod)
+    /// Not connected this way: an Add, with what it costs, or what it replaces.
+    case add(AskAccountMethod, subtitle: String)
+
+    var method: AskAccountMethod {
+        switch self {
+        case let .connected(method), let .lost(method), let .add(method, _): method
+        }
+    }
+}
+
+/// One row of the accounts card.
 ///
 /// Connected, it is two controls: the name and model, which open the
 /// provider's page, and the switch that offers it in Ask or not. Not
-/// connected, it is an Add button. A key or sign-in the Keychain would not
-/// give back says so, and opens the way to enter it again.
+/// connected, it is the way to connect, with an Add button that opens that
+/// way's own page. A key or sign-in the Keychain would not give back says
+/// so, and opens the way to enter it again.
 struct AskAccountRow: View {
-    let kind: ProviderKind
+    let slot: AskAccountSlot
     let isDefault: Bool
     let onAdd: (AskAddAccountStart) -> Void
     @Environment(AskCoordinator.self) private var coordinator
     @Environment(PlaybackSettings.self) private var settings
 
+    private var kind: ProviderKind { slot.method.kind }
+
     var body: some View {
-        Group {
+        switch slot {
+        case .connected:
             if let registration = coordinator.keys.registration(for: kind) {
                 connected(registration)
-            } else if let lost = coordinator.keys.unreadableRegistration(for: kind) {
+            }
+        case let .lost(method):
+            Button {
+                onAdd(method.start)
+            } label: {
+                identity(
+                    title: kind.displayName,
+                    isDefault: isDefault,
+                    symbol: "key",
+                    tone: Palette.Band.warning,
+                    subtitle: method == .chatGPT ? AskAICopy.accountSignInAgain : AskAICopy.accountKeyAgain,
+                    subtitleColor: Palette.alert,
+                    chevron: true,
+                )
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+        case let .add(method, subtitle):
+            HStack(spacing: 12) {
+                // Not the default badge: an Add row is not the account,
+                // even beside the other way into the same provider.
+                identity(
+                    title: method.title, isDefault: false, symbol: "key", tone: Palette.Band.neutral,
+                    subtitle: subtitle, chevron: false,
+                )
                 Button {
-                    onAdd(lost.authMethod == .chatGPTOAuth ? .chatGPT : .key(kind))
+                    onAdd(method.start)
                 } label: {
-                    identity(
-                        symbol: "key",
-                        tone: Palette.Band.warning,
-                        subtitle: lost.authMethod == .chatGPTOAuth ? AskAICopy.accountSignInAgain : AskAICopy.accountKeyAgain,
-                        subtitleColor: Palette.alert,
-                        chevron: true,
-                    )
+                    Text(AskAICopy.accountAdd)
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(Palette.tangerineText.color)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 6)
+                        .background(Palette.Band.provider.badge.color, in: Capsule())
                 }
                 .buttonStyle(.plain)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
-            } else {
-                HStack(spacing: 12) {
-                    identity(
-                        symbol: "key", tone: Palette.Band.neutral,
-                        subtitle: AskAICopy.accountSubtitleNone(kind), chevron: false,
-                    )
-                    Button {
-                        onAdd(kind == .openAI ? .options : .key(kind))
-                    } label: {
-                        Text(AskAICopy.accountAdd)
-                            .font(.body.weight(.semibold))
-                            .foregroundStyle(Palette.tangerineText.color)
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 6)
-                            .background(Palette.Band.provider.badge.color, in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("\(AskAICopy.accountAdd) \(kind.displayName)")
-                    .accessibilityIdentifier("settings.ask.account.\(kind.rawValue).add")
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
+                .accessibilityLabel("\(AskAICopy.accountAdd) \(method.title)")
+                .accessibilityIdentifier("settings.ask.add.\(method.identifier)")
             }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
         }
     }
 
@@ -518,7 +628,10 @@ struct AskAccountRow: View {
             NavigationLink {
                 AskProviderManagePage(kind: kind).settingsPage()
             } label: {
-                identity(symbol: "person", tone: Palette.Band.provider, subtitle: subtitle, chevron: true)
+                identity(
+                    title: kind.displayName, isDefault: isDefault, symbol: "person", tone: Palette.Band.provider,
+                    subtitle: subtitle, chevron: true,
+                )
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("settings.ask.account.\(kind.rawValue).manage")
@@ -538,12 +651,13 @@ struct AskAccountRow: View {
     }
 
     private func identity(
-        symbol: String, tone: BandTone, subtitle: String, subtitleColor: Color = Palette.inkSecondary, chevron: Bool,
+        title: String, isDefault: Bool, symbol: String, tone: BandTone, subtitle: String,
+        subtitleColor: Color = Palette.inkSecondary, chevron: Bool,
     ) -> some View {
         HStack(spacing: 10) {
             AskIconCircle(symbol: symbol, tone: tone, size: 32)
             VStack(alignment: .leading, spacing: 2) {
-                AskTitleWithBadge(title: kind.displayName, isDefault: isDefault, font: .body.weight(.semibold))
+                AskTitleWithBadge(title: title, isDefault: isDefault, font: .body.weight(.semibold))
                 Text(subtitle)
                     .font(.footnote)
                     .foregroundStyle(subtitleColor)
