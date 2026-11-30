@@ -649,6 +649,7 @@ final class LayoutSweepTests: XCTestCase {
     func testAskAISettings() throws {
         let app = launch(["-IssaUITestFixtureAskProviders", "-IssaUITestFixtureAskSearchModel"])
         guard openAskAISettings(app) else { return }
+        waitForDeviceModel(app)
         capture(app, "askAI")
 
         // Apple's servers: not on until the reader agrees. Required, not
@@ -705,8 +706,10 @@ final class LayoutSweepTests: XCTestCase {
         let cancelAdd = app.buttons["ask.add.cancel"].firstMatch
         let threeWays = app.descendants(matching: .any)["screen.ask.addAccount"]
 
-        reveal(addAnthropicKey, in: app)
+        settle(addAnthropicKey, in: app)
         XCTAssertTrue(addAnthropicKey.exists, "Anthropic's key is offered to add")
+        // The three rows, at every width and the largest text.
+        capture(app, "askAccounts")
         addAnthropicKey.tap()
         XCTAssertTrue(app.descendants(matching: .any)["screen.ask.key.anthropic"].waitForExistence(timeout: 10),
                       "Anthropic's Add did not open Anthropic's key page")
@@ -779,6 +782,8 @@ final class LayoutSweepTests: XCTestCase {
                       "ChatGPT does not say it replaces the key")
         XCTAssertFalse(addOpenAIKey.exists, "the connected key is still offered to add")
         XCTAssertTrue(addAnthropicKey.exists)
+        settle(addAnthropicKey, in: app)
+        capture(app, "askAccountsKey")
         let manage = app.buttons["settings.ask.account.openai.manage"].firstMatch
         reveal(manage, in: app)
         manage.tap()
@@ -846,6 +851,7 @@ final class LayoutSweepTests: XCTestCase {
             "-IssaUITestFixtureAskAppleServersOn",
         ])
         guard openAskAISettings(app) else { return }
+        waitForDeviceModel(app)
         XCTAssertTrue(app.descendants(matching: .any)["settings.ask.default"].firstMatch.label.contains("OpenAI"),
                       "OpenAI is the default")
         capture(app, "askAISetUp")
@@ -897,6 +903,47 @@ final class LayoutSweepTests: XCTestCase {
         let page = app.descendants(matching: .any)["screen.askAI"].firstMatch
         XCTAssertTrue(page.waitForExistence(timeout: 10), "the Ask AI page did not open")
         return page.exists
+    }
+
+    /// Brings `element` on screen and holds it there for a picture: a swipe's
+    /// momentum carried the accounts card past the top before the capture
+    /// (29 Nov 2026), so the page is let settle and then nudged back gently.
+    private func settle(_ element: XCUIElement, in app: XCUIApplication) {
+        reveal(element, in: app)
+        sleep(2)
+        let upper = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4))
+        let lower = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6))
+        for _ in 0..<8 where !(element.exists && element.isHittable) {
+            if element.frame.midY < app.frame.midY {
+                upper.press(forDuration: 0.1, thenDragTo: lower, withVelocity: .slow, thenHoldForDuration: 0.3)
+            } else {
+                lower.press(forDuration: 0.1, thenDragTo: upper, withVelocity: .slow, thenHoldForDuration: 0.3)
+            }
+            sleep(1)
+        }
+    }
+
+    /// Waits for this simulator's own Apple Intelligence model, reopening the
+    /// page, which reads availability as it opens.
+    ///
+    /// A simulator made fresh for the sweep can report the model still
+    /// downloading for a while, and the page then rightly disables Apple's
+    /// servers and says so (seen on the extra-large-text phone, 29 Nov 2026:
+    /// the consent check failed twice on a disabled switch). That is the
+    /// simulator, not the app; the pictures and the consent check want a
+    /// device that can answer.
+    private func waitForDeviceModel(_ app: XCUIApplication) {
+        let notReady = app.descendants(matching: .any)["settings.ask.device.notReady"]
+        let deadline = Date().addingTimeInterval(180)
+        while notReady.exists, Date() < deadline {
+            app.goBack()
+            sleep(10)
+            let row = app.buttons["settings.ask"].firstMatch
+            guard row.waitForExistence(timeout: 10) else { break }
+            row.tap()
+            _ = app.descendants(matching: .any)["screen.askAI"].firstMatch.waitForExistence(timeout: 10)
+        }
+        XCTAssertFalse(notReady.exists, "this simulator's Apple Intelligence was still downloading its model after 3 minutes")
     }
 
     /// Scrolls until `element` can be tapped. The Ask AI pages are long, and

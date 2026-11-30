@@ -576,6 +576,7 @@ struct AskAccountRow: View {
     let onAdd: (AskAddAccountStart) -> Void
     @Environment(AskCoordinator.self) private var coordinator
     @Environment(PlaybackSettings.self) private var settings
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private var kind: ProviderKind { slot.method.kind }
 
@@ -603,7 +604,12 @@ struct AskAccountRow: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
         case let .add(method, subtitle):
-            HStack(spacing: 12) {
+            // At the accessibility sizes Add goes under the way's name: beside
+            // it, the pill left the name a column a word wide ("An-thropic").
+            let layout = dynamicTypeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
+                : AnyLayout(HStackLayout(spacing: 12))
+            layout {
                 // Not the default badge: an Add row is not the account,
                 // even beside the other way into the same provider.
                 identity(
@@ -621,6 +627,8 @@ struct AskAccountRow: View {
                         .background(Palette.Band.provider.badge.color, in: Capsule())
                 }
                 .buttonStyle(.plain)
+                // Under the name, not the icon, when stacked.
+                .padding(.leading, dynamicTypeSize.isAccessibilitySize ? 42 : 0)
                 .accessibilityLabel("\(AskAICopy.accountAdd) \(method.title)")
                 .accessibilityIdentifier("settings.ask.add.\(method.identifier)")
             }
