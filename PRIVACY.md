@@ -1,6 +1,6 @@
 # Privacy Policy — Issa Reader
 
-**Effective 28 November 2026.**
+**Effective 30 November 2026.**
 
 ## The short version
 
