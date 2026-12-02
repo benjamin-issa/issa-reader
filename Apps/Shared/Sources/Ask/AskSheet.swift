@@ -39,6 +39,7 @@ struct AskSheet: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     @State private var question = ""
+    @State private var followUp = ""
     @State private var chips: [String] = AskSuggestions.chips(topNames: [])
     @State private var availability = AskAvailability.current()
     /// Whether "Use Apple's servers" is offered, and whether it can be used.
@@ -67,6 +68,7 @@ struct AskSheet: View {
     #if os(macOS)
     @Environment(\.openSettings) private var openSettings
     #endif
+    @FocusState private var followUpFocused: Bool
 
     /// Reported upwards so the presenting sheet can grow from medium to large
     /// when an answer needs the room. Measured rather than guessed: a two-line
@@ -531,6 +533,8 @@ struct AskSheet: View {
 
     private func working(_ job: AskJob) -> some View {
         VStack(alignment: .leading, spacing: Metrics.spacing16) {
+            earlierExchanges(job.earlier)
+
             askedQuestion(job.question)
 
             if let line = job.phaseLine {
@@ -565,6 +569,8 @@ struct AskSheet: View {
 
     private func answered(_ job: AskJob, _ answer: AskAnswer) -> some View {
         VStack(alignment: .leading, spacing: Metrics.spacing16) {
+            earlierExchanges(job.earlier)
+
             askedQuestion(job.question)
 
             Text(answer.text)
@@ -602,8 +608,52 @@ struct AskSheet: View {
                 .foregroundStyle(Palette.inkTertiary)
                 .fixedSize(horizontal: false, vertical: true)
 
+            if job.canFollowUp, choices.contains(job.answerer) {
+                HStack(spacing: Metrics.spacing8) {
+                    TextField("Ask a follow-up…", text: $followUp)
+                        .textFieldStyle(.plain)
+                        .font(Typography.body)
+                        .foregroundStyle(Palette.ink)
+                        .submitLabel(.go)
+                        .focused($followUpFocused)
+                        .onSubmit(sendFollowUp)
+                        .accessibilityIdentifier("ask.followUpField")
+
+                    if !followUp.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Button(action: sendFollowUp) {
+                            Image(systemName: "arrow.up.circle.fill")
+                                .font(.title3)
+                                .foregroundStyle(Palette.tangerine)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Send follow-up")
+                    }
+                }
+                .padding(Metrics.spacing12)
+                .background(Palette.surface, in: RoundedRectangle(cornerRadius: Metrics.radiusMedium))
+                .overlay {
+                    RoundedRectangle(cornerRadius: Metrics.radiusMedium)
+                        .strokeBorder(Palette.border, lineWidth: 1)
+                }
+            } else if job.isConversationFull {
+                Text("This conversation has reached the model's memory limit. Start a new question to keep going.")
+                    .font(Typography.footnote)
+                    .foregroundStyle(Palette.inkSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("ask.conversationFull")
+            } else if job.reachedFollowUpLimit {
+                Text("This conversation has reached the \(AskJob.followUpLimit) follow-up limit. Start a new question to keep going.")
+                    .font(Typography.footnote)
+                    .foregroundStyle(Palette.inkSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("ask.followUpLimit")
+            }
+
             HStack(spacing: Metrics.spacing16) {
-                Button("Ask another") { coordinator.discard(bookUUID: model.book.uuid) }
+                Button("Ask another") {
+                    followUp = ""
+                    coordinator.discard(bookUUID: model.book.uuid)
+                }
                     .font(Typography.callout.weight(.semibold))
                     .foregroundStyle(Palette.tangerine)
                 // Non-expiring: an answer is the reader's, and a Copy that
@@ -619,6 +669,39 @@ struct AskSheet: View {
         // can outgrow a medium detent, and the others must not drag it open.
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
             onContentHeight?(height)
+        }
+    }
+
+    private func sendFollowUp() {
+        let asked = followUp.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !asked.isEmpty else { return }
+        guard coordinator.followUp(asked, bookUUID: model.book.uuid) != nil else { return }
+        followUpFocused = false
+        followUp = ""
+    }
+
+    @ViewBuilder
+    private func earlierExchanges(_ earlier: [AskJob.Exchange]) -> some View {
+        ForEach(earlier) { exchange in
+            VStack(alignment: .leading, spacing: Metrics.spacing12) {
+                askedQuestion(exchange.question)
+
+                Text(exchange.answer.text)
+                    .font(Typography.body)
+                    .foregroundStyle(Palette.ink)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                AskSourcesRow(
+                    sources: exchange.answer.sources,
+                    title: { model.title(inSpineItem: $0.passage.spineIndex,
+                                         atOffset: $0.passage.start) },
+                    onOpen: openInTheBook,
+                )
+
+                Divider()
+                    .overlay(Palette.border)
+            }
         }
     }
 
@@ -639,30 +722,68 @@ struct AskSheet: View {
     // MARK: - Failure and unavailability
 
     private func failed(_ job: AskJob, _ failure: AskFailure) -> some View {
-        VStack(alignment: .leading, spacing: Metrics.spacing16) {
+        let isFollowUp = !job.earlier.isEmpty
+        let isMemoryFull = isFollowUp && failure == .tooMuchContext
+        return VStack(alignment: .leading, spacing: Metrics.spacing16) {
+            earlierExchanges(job.earlier)
+
             askedQuestion(job.question)
-            Text(failure.message(
-                deviceNoun: AskDevice.noun, answerer: job.answeredBy, chatGPTPlan: job.usesChatGPTPlan,
-            ))
+            Text(
+                isMemoryFull
+                    ? "This conversation has reached the model's memory limit, so this follow-up couldn't be answered at full quality."
+                    : failure.message(
+                        deviceNoun: AskDevice.noun, answerer: job.answeredBy,
+                        chatGPTPlan: job.usesChatGPTPlan,
+                    ),
+            )
                 .font(Typography.body)
                 .foregroundStyle(Palette.ink)
                 .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier(isMemoryFull ? "ask.conversationFull" : "ask.failureMessage")
+            if isMemoryFull {
+                Text(job.boundary.footer)
+                    .font(Typography.footnote)
+                    .foregroundStyle(Palette.inkTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             HStack(spacing: Metrics.spacing16) {
                 // The place the reader chose, again — not wherever the switch
                 // in Settings happens to point now. Not offered once that
                 // place has been switched off: the reader turned it off, and
                 // a retry must not send the book there anyway.
                 if choices.contains(job.answerer) {
-                    Button("Try again") {
-                        coordinator.ask(job.question, in: model, answerer: job.answerer)
+                    if isMemoryFull {
+                        Button("Ask in a new chat") {
+                            followUp = ""
+                            coordinator.ask(job.question, in: model, answerer: job.answerer)
+                        }
+                        .font(Typography.callout.weight(.semibold))
+                        .foregroundStyle(Palette.tangerine)
+                        .accessibilityIdentifier("ask.newChatFromFull")
+                    } else {
+                        Button("Try again") {
+                            if isFollowUp {
+                                coordinator.followUp(job.question, bookUUID: model.book.uuid)
+                            } else {
+                                coordinator.ask(job.question, in: model, answerer: job.answerer)
+                            }
+                        }
+                        .font(Typography.callout.weight(.semibold))
+                        .foregroundStyle(Palette.tangerine)
                     }
-                    .font(Typography.callout.weight(.semibold))
-                    .foregroundStyle(Palette.tangerine)
+                }
+                if isFollowUp {
+                    Button("Ask another") {
+                        followUp = ""
+                        coordinator.discard(bookUUID: model.book.uuid)
+                    }
+                    .font(Typography.callout)
+                    .foregroundStyle(Palette.inkSecondary)
                 }
                 // Apple's servers or the reader's provider refused, ran out or
                 // could not be reached: the device may well answer, and asking
                 // it is the reader's call — where it can answer at all.
-                if job.answeredBy != .device, failure.offersDeviceInstead, availability.isReady {
+                if !isFollowUp, job.answeredBy != .device, failure.offersDeviceInstead, availability.isReady {
                     Button("Answer on this \(AskDevice.noun)") {
                         coordinator.ask(job.question, in: model, answerer: .device)
                     }

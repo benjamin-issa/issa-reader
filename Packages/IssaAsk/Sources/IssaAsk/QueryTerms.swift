@@ -209,34 +209,155 @@ public struct QueryTerms: Sendable, Hashable {
         in question: String, names: [String], bookNames: Set<String> = [],
     ) -> [String] {
         let present = Set(tokens(in: question).map(strippingPossessive))
-        var candidates = Set(names.flatMap { tokens(in: $0).map(strippingPossessive) })
-            .filter(present.contains)
+        // `NLTagger(.joinNames)` occasionally glues an adjacent lower-case verb
+        // onto a name span ("Vera finds Macarthur"). When a span carries case,
+        // keep only parts containing an uppercase letter (preserving mixed-case
+        // particles like "al-Gaib" and "d'Enghien"); all-lowercase entries
+        // (e.g. `knownNames` promotions) stay intact.
+        var candidates = Set(names.flatMap { span -> [String] in
+            if span.contains(where: \.isUppercase) {
+                return span.split(whereSeparator: \.isWhitespace)
+                    .filter { $0.contains(where: \.isUppercase) }
+                    .flatMap { tokens(in: String($0)).map(strippingPossessive) }
+            }
+            return tokens(in: span).map(strippingPossessive)
+        }).filter(present.contains)
         candidates.formUnion(present.filter { bookNames.contains($0) && !stopWords.contains($0) })
         let text = question as NSString
-        for sentence in SentenceSplitter.ranges(in: question) {
+        var skippedFollowUpOpeners = Set<String>()
+        var probedNonOpening = Set<String>()
+        let sentences = SentenceSplitter.ranges(in: question)
+        for (sentenceIndex, sentence) in sentences.enumerated() {
             var opening = true
-            for word in text.substring(with: sentence).split(whereSeparator: \.isWhitespace) {
-                let bare = word.trimmingCharacters(in: CharacterSet.letters.inverted)
+            let questionContinues = sentenceIndex + 1 < sentences.count
+            let segments = text.substring(with: sentence)
+                .split(whereSeparator: \.isWhitespace)
+                .flatMap(Self.splitQuestionWord)
+            for (index, segment) in segments.enumerated() {
+                let bare = segment.text.trimmingCharacters(in: CharacterSet.letters.inverted)
+                // Punctuation-only tokens like a standalone em-dash ("—") do
+                // not consume the opening position of the clause.
+                guard !bare.isEmpty else {
+                    if segment.opensNext { opening = true }
+                    continue
+                }
                 // "Hey, who is…", "Okay so what…": the classifier drops these
                 // from the front of the question, and so does the gate — the
                 // word after them is the one the sentence had to capitalise.
                 if isFiller(bare) { continue }
-                defer { opening = false }
-                guard let initial = bare.first, initial.isUppercase, bare.count > 2 else { continue }
-                if opening, opensAQuestion(bare) { continue }
-                guard !capitalisedNonNames.contains(bare.lowercased()) else { continue }
-                // Possessive-stripped, or "Ryn's" is checked against the index as
-                // `ryn's` — a word no book contains as one token, so the spoiler
-                // guard tests something that is not the name.
-                candidates.formUnion(tokens(in: bare).map(strippingPossessive))
+                // First-person contractions ("I'm", "I've", "I'd", "I'll") are
+                // capitalised mid-sentence by English grammar, never as names.
+                if isFirstPersonContraction(bare) {
+                    opening = segment.opensNext
+                    continue
+                }
+                // Follow-up lead-ins ("Unrelated: Describe…", "Switching
+                // topics, …") are skipped only at sentence start and leave
+                // `opening` true so the word that follows is still judged as a
+                // sentence opener — "Unrelated: Describe…" passes while
+                // "Unrelated: Dinah?" still probes `dinah`.
+                if opening, isFollowUpOpener(
+                    bare: bare, hasMoreWords: index + 1 < segments.count || questionContinues,
+                ) {
+                    if let token = tokens(in: bare).first, !bookNames.contains(token) {
+                        skippedFollowUpOpeners.insert(token)
+                    }
+                    continue
+                }
+                let wasOpening = opening
+                defer { opening = segment.opensNext }
+                if let initial = bare.first, initial.isUppercase {
+                    guard bare.count > 2 else { continue }
+                    if wasOpening, opensAQuestion(bare) {
+                        // `NLTagger(.joinNames)` occasionally glues a sentence-
+                        // opening imperative onto the following character name
+                        // ("Distinguish Ned's..." -> "Distinguish Ned"). Strip
+                        // the opener from the `names` seed unless the book
+                        // itself names someone that word or it is probed again
+                        // mid-sentence.
+                        if let token = tokens(in: bare).first, !bookNames.contains(token) {
+                            skippedFollowUpOpeners.insert(token)
+                        }
+                        continue
+                    }
+                    guard !capitalisedNonNames.contains(bare.lowercased()) else { continue }
+                    // Possessive-stripped, or "Ryn's" is checked against the index as
+                    // `ryn's` — a word no book contains as one token, so the spoiler
+                    // guard tests something that is not the name.
+                    let probed = tokens(in: bare).map(strippingPossessive)
+                    candidates.formUnion(probed)
+                    probedNonOpening.formUnion(probed)
+                } else {
+                    // Lower-case prefix attached to a capitalised name
+                    // ("half-Voldemort", "anti-Sauron", "al-Gaib"): probe the
+                    // capitalised tail so a lowercase prefix cannot bypass the
+                    // gate.
+                    let tails = Self.lowerCapHyphenCandidates(in: bare)
+                    if !tails.isEmpty {
+                        candidates.formUnion(tails)
+                        probedNonOpening.formUnion(tails)
+                    }
+                }
             }
         }
+        let suppressedOpeners = skippedFollowUpOpeners.subtracting(probedNonOpening)
         // `bookRoles` and the fillers filtered last rather than in the loop,
         // because the seed set above comes from `NLTagger` as well as from the
         // loop: a question that capitalises "the Narrator" must not be refused
         // as naming somebody the book has not introduced, and `NLTagger` tags
         // the "Hmm" of "Hmm, who is Dinah?" as a person.
-        return candidates.filter { $0.count > 2 && !isBookRole($0) && !isFiller($0) }.sorted()
+        return candidates.filter {
+            $0.count > 2 && !isBookRole($0) && !isFiller($0)
+                && !isFirstPersonContraction($0)
+                && !suppressedOpeners.contains($0)
+        }.sorted()
+    }
+
+    /// Splits a whitespace-delimited question token on unspaced word-joining
+    /// punctuation (`—`, `–`, `―`, `/`, `:`) so compounds like
+    /// `"Anyway—Cheshire?"`, `"friend/Cheshire?"`, or `"note:Cheshire?"` cannot
+    /// hide an unread name behind a skipped opener or lowercase prefix.
+    static func splitQuestionWord(_ word: Substring) -> [(text: String, opensNext: Bool)] {
+        var result: [(text: String, opensNext: Bool)] = []
+        var current = ""
+        for ch in word {
+            if ch == "—" || ch == "–" || ch == "―" || ch == "/" || ch == ":" {
+                let opens = (ch == "—" || ch == ":")
+                if !current.isEmpty {
+                    result.append((current, opens))
+                    current = ""
+                } else if !result.isEmpty && opens {
+                    result[result.count - 1].opensNext = true
+                } else if opens {
+                    result.append(("", true))
+                }
+            } else {
+                current.append(ch)
+            }
+        }
+        if !current.isEmpty {
+            result.append((current, false))
+        }
+        return result
+    }
+
+    /// Capitalised components following a hyphen inside a lower-case-headed
+    /// word (`"half-Voldemort"` → `["voldemort"]`, `"al-Gaib"` → `["gaib"]`).
+    /// Never splits `Cap-lower` (`"El-ahrairah"`, `"Kee-rash"`) or `Cap-Cap`
+    /// (`"Jean-Luc"`), which must remain intact phrases.
+    static func lowerCapHyphenCandidates(in bare: String) -> [String] {
+        guard bare.contains("-") else { return [] }
+        let parts = bare.split(separator: "-", omittingEmptySubsequences: true)
+        guard parts.count > 1 else { return [] }
+        var out: [String] = []
+        for part in parts.dropFirst() {
+            let trimmed = String(part).trimmingCharacters(in: CharacterSet.letters.inverted)
+            guard let first = trimmed.first, first.isUppercase, trimmed.count > 2,
+                  !capitalisedNonNames.contains(trimmed.lowercased())
+            else { continue }
+            out.append(contentsOf: tokens(in: trimmed).map(strippingPossessive))
+        }
+        return out
     }
 
     /// Whether this word is the hesitation a reader types before a question —
@@ -313,6 +434,13 @@ public struct QueryTerms: Sendable, Hashable {
         "eventually", "suddenly", "immediately", "still", "here", "there",
         "everywhere", "somewhere", "anywhere", "nowhere", "together", "yes",
         "well", "why", "how", "let", "there's", "it's", "that's", "here's",
+        // Closed-class temporal, logical, and reference sentence openers
+        // (siblings of later/meanwhile/moreover/somewhere/toward).
+        "afterward", "afterwards", "earlier", "previously", "initially",
+        "originally", "subsequently", "ultimately", "beforehand", "thereafter",
+        "likewise", "similarly", "additionally", "consequently", "accordingly",
+        "conversely", "alternatively", "overall", "elsewhere", "according",
+        "regarding", "concerning",
     ]
 
     /// Whether a question's first word is one it would capitalise anyway.
@@ -329,7 +457,9 @@ public struct QueryTerms: Sendable, Hashable {
     /// contraction was probed as a name, found nowhere in the book (`unicode61`
     /// reads it as "what d"), and the question refused (R-15).
     static func opensAQuestion(_ word: String) -> Bool {
-        guard let token = tokens(in: word).first else { return false }
+        let parts = tokens(in: word)
+        guard parts.count == 1 else { return false }
+        let token = parts[0]
         if token.hasSuffix("n't") { return true }
         let stem = withoutContraction(token)
         return sentenceOpeners.contains(token) || sentenceOpeners.contains(stem)
@@ -337,26 +467,72 @@ public struct QueryTerms: Sendable, Hashable {
     }
 
     /// The word a contraction was made from: "what'd" → "what", "who're" →
-    /// "who", "ryn's" → "ryn". Anything else untouched.
+    /// "who", "who'd've" → "who", "ryn's" → "ryn". Anything else untouched.
     static func withoutContraction(_ token: String) -> String {
-        for suffix in contractionSuffixes
-            where token.hasSuffix(suffix) && token.count > suffix.count {
-            return String(token.dropLast(suffix.count))
+        var current = token
+        for _ in 0..<2 {
+            guard let suffix = contractionSuffixes.first(where: {
+                current.hasSuffix($0) && current.count > $0.count
+            }) else { break }
+            current = String(current.dropLast(suffix.count))
         }
-        return token
+        return current
     }
 
     static let contractionSuffixes = ["'s", "'d", "'re", "'ve", "'ll", "'m"]
+
+    /// First-person pronoun contractions capitalised mid-sentence by English
+    /// grammar ("what I've read", "where I'm at"), never names. Looked up via
+    /// `tokens(in:)` so both straight and curly apostrophes match identically.
+    static let firstPersonContractions: Set<String> = [
+        "i'm", "i've", "i'd", "i'll", "i'd've", "i'll've",
+    ]
+
+    static func isFirstPersonContraction(_ word: String) -> Bool {
+        let parts = tokens(in: word)
+        return parts.count == 1 && firstPersonContractions.contains(parts[0])
+    }
+
+    /// Question-only sentence-initial follow-up lead-ins. Exempted only at
+    /// sentence start AND only when followed by more words ("Switching
+    /// topics, …", "Unrelated: …", "Separately, …"), so a bare single-word
+    /// entity query ("Switching?", "Separately?") is still probed. Never
+    /// consulted on answer vetting (`AskEngine.unvettedNames`).
+    static func isFollowUpOpener(bare: String, hasMoreWords: Bool) -> Bool {
+        guard hasMoreWords else { return false }
+        let parts = tokens(in: bare)
+        return parts.count == 1 && followUpLeadIns.contains(parts[0])
+    }
+
+    /// Conversational follow-up transitions and clarifications vetted to never
+    /// collide with character or place names.
+    static let followUpLeadIns: Set<String> = [
+        // Topic switches and discourse transitions.
+        "about", "anyhow", "anyway", "anyways", "aside", "btw",
+        "changing", "circling", "completely", "continuing", "different",
+        "firstly", "going", "incidentally", "jumping", "lastly",
+        "moving", "pivoting", "plus", "regardless", "secondly",
+        "separate", "separately", "speaking", "switching",
+        "tangentially", "unrelated", "unrelatedly",
+        // Callbacks, clarifications, and conversational acknowledgements.
+        "alright", "apparently", "basically", "briefly", "clarify",
+        "confused", "elaborate", "entirely", "essentially", "expand",
+        "generally", "genuinely", "gotcha", "hello", "honestly",
+        "hopefully", "interesting", "meaning", "nope", "obviously",
+        "oops", "personally", "presumably", "repeat", "rephrase",
+        "seriously", "specifically", "technically", "thanks",
+        "totally", "understood", "wondering", "yeah", "yep",
+    ]
 
     /// The verbs a request to the book opens with. Imperatives only: nothing
     /// here could be anybody's name, which is the bar `sentenceOpeners` sets
     /// too.
     static let questionImperatives: Set<String> = [
         "tell", "describe", "explain", "summarise", "summarize", "recap",
-        "remind", "give", "list", "show", "compare", "define", "identify",
-        "outline", "recount", "say", "talk", "remember", "recall", "help",
-        "name", "find", "please", "whats", "whos", "wheres", "hows", "whys", "wait",
-        "okay",
+        "remind", "give", "list", "show", "compare", "connect", "define",
+        "distinguish", "identify", "outline", "reconsider", "recount", "say",
+        "talk", "remember", "recall", "help", "name", "find", "please",
+        "whats", "whos", "wheres", "hows", "whys", "wait", "okay",
     ]
 
     /// Words that are capitalised in ordinary prose without naming anybody.

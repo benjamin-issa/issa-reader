@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// The one thing `AskEngine` needs from a language model.
 ///
@@ -118,6 +119,10 @@ public protocol AskTool: Sendable {
     /// rebuilding has a different number of excerpts in it.
     func beginGeneration(numberingFrom firstOrdinal: Int) async
 
+    /// Per-generation reset that also tells the tool which passages are already
+    /// in the conversation so follow-up searches return genuinely new text.
+    func beginGeneration(numberingFrom firstOrdinal: Int, excluding shown: [Passage]) async
+
     /// The excerpts this tool handed the model during the last generation, by
     /// the ordinal it numbered them with. A tool that answers nothing here is a
     /// tool whose excerpts can be cited and never shown.
@@ -139,6 +144,10 @@ public extension AskTool {
 
     /// A stateless tool needs nothing per generation.
     func beginGeneration(numberingFrom _: Int) async {}
+
+    func beginGeneration(numberingFrom firstOrdinal: Int, excluding _: [Passage]) async {
+        await beginGeneration(numberingFrom: firstOrdinal)
+    }
 
     /// A tool that showed the model nothing has nothing to be cited for.
     ///
@@ -188,6 +197,9 @@ public struct AskGenerationOptions: Sendable, Hashable {
     /// from every chapter the reader has finished. A provider that caches a
     /// prompt's prefix marks the cache there; every other model ignores it.
     public var cacheablePrefix: Int?
+    /// The conversation this question continues, for a provider that keeps one
+    /// while the Ask sheet stays open. Nil for Apple's models.
+    public var thread: AskThread?
 
     public init(
         maximumResponseTokens: Int = 250,
@@ -195,13 +207,108 @@ public struct AskGenerationOptions: Sendable, Hashable {
         sampling: Sampling = .greedy,
         reasoning: Reasoning? = nil,
         cacheablePrefix: Int? = nil,
+        thread: AskThread? = nil,
     ) {
         self.maximumResponseTokens = maximumResponseTokens
         self.temperature = temperature
         self.sampling = sampling
         self.reasoning = reasoning
         self.cacheablePrefix = cacheablePrefix
+        self.thread = thread
     }
+}
+
+/// The questions a provider has already answered in one open sheet, in the
+/// wire's own shape, kept strictly in memory.
+///
+/// Opaque to the engine. A provider keeps its own request items here (the
+/// first prompt, any searches and their results, every answer including
+/// thinking) byte for byte, so the next question appends to a conversation the
+/// provider has already cached. Nothing in it is ever rewritten: an unchanged
+/// prefix is what a provider reads from its cache, and Anthropic refuses a
+/// conversation whose earlier thinking blocks were edited.
+///
+/// A box because `AnswerModel.answer` yields streamed text snapshots rather
+/// than returning wire items. The wire proposes a turn once generation
+/// finishes; the engine calls `keep()` only after vetting passes, or `drop()`
+/// if the answer was withheld or never completed.
+public final class AskThread: Sendable, Hashable {
+    /// Names this conversation to the provider's cache. Random, stored nowhere,
+    /// and carries nothing about the reader or the book.
+    public let id: String
+    private let state = Mutex<(
+        kept: Data?, proposed: Data?, keptTokens: Int?, proposedTokens: Int?, isFull: Bool,
+        hasSeeded: Bool
+    )>((nil, nil, nil, nil, false, false))
+
+    public init(id: String = UUID().uuidString) {
+        self.id = id
+    }
+
+    /// The provider's serialized items for every vetted question shown so far.
+    public var items: Data? { state.withLock { $0.kept } }
+    /// Whether at least one vetted answer has been committed in this conversation
+    /// (either from the provider wire or from a deterministic book fast-path).
+    public var hasHistory: Bool { state.withLock { $0.kept != nil || $0.hasSeeded } }
+    /// Whether this conversation has reached the model's context limit and
+    /// should stop offering follow-ups rather than degrading quality.
+    public var isFull: Bool { state.withLock { $0.isFull } }
+    /// Exact total wire tokens committed at the end of the last kept turn, when
+    /// reported by the provider.
+    public var committedTokens: Int? { state.withLock { $0.keptTokens } }
+
+    /// Marks the conversation as started by a deterministic local answer before
+    /// the first provider wire turn has been sent.
+    public func markSeeded() {
+        state.withLock { $0.hasSeeded = true }
+    }
+
+    /// Records a completed turn's items (and reported wire token total, if any)
+    /// until the engine decides whether to keep them.
+    public func propose(_ items: Data, totalTokens: Int? = nil) {
+        state.withLock {
+            $0.proposed = items
+            $0.proposedTokens = totalTokens
+        }
+    }
+
+    /// Commits the proposed turn after vetting passes.
+    public func keep() {
+        state.withLock {
+            if let proposed = $0.proposed { $0.kept = proposed }
+            $0.keptTokens = $0.proposedTokens
+            $0.proposed = nil
+            $0.proposedTokens = nil
+        }
+    }
+
+    /// Discards any unvetted or failed turn, leaving earlier turns and
+    /// committed token counts untouched.
+    public func drop() {
+        state.withLock {
+            $0.proposed = nil
+            $0.proposedTokens = nil
+        }
+    }
+
+    /// Latches the thread as full and clears any uncommitted proposal. Earlier
+    /// kept turns stay intact for display.
+    public func markFull() {
+        state.withLock {
+            $0.proposed = nil
+            $0.proposedTokens = nil
+            $0.isFull = true
+        }
+    }
+
+    /// `items`, decoded for a wire to append to. Empty before the first kept
+    /// answer.
+    var decoded: [[String: Any]] {
+        items.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [[String: Any]] } ?? []
+    }
+
+    public static func == (lhs: AskThread, rhs: AskThread) -> Bool { lhs === rhs }
+    public func hash(into hasher: inout Hasher) { hasher.combine(ObjectIdentifier(self)) }
 }
 
 /// Where a question is answered.

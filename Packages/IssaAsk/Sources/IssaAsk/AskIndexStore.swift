@@ -1436,10 +1436,19 @@ public actor AskIndexStore {
     /// then calls every candidate unmet, which is the conservative direction.
     public func nameWords(in bookUUID: String) throws -> Set<String> {
         guard let queue = try queue(for: bookUUID) else { return [] }
-        let keys = try queue.read { db in
-            try String.fetchAll(db, sql: "SELECT DISTINCT nameKey FROM name")
+        // Read display `name` (not folded `nameKey`) so `NLTagger(.joinNames)`
+        // lowercase verbs glued onto a name ("Alice soon began", "Percy chase
+        // Fred") are filtered out at read time with zero index rebuild, while
+        // mixed-case name particles ("Lisan al-Gaib", "Duc d'Enghien") stay
+        // intact via `contains(where: \.isUppercase)`.
+        let names = try queue.read { db in
+            try String.fetchAll(db, sql: "SELECT DISTINCT name FROM name")
         }
-        return Set(keys.flatMap { QueryTerms.tokens(in: $0).map(QueryTerms.strippingPossessive) })
+        return Set(names.flatMap { display in
+            display.split(whereSeparator: \.isWhitespace)
+                .filter { $0.contains(where: \.isUppercase) }
+                .flatMap { QueryTerms.tokens(in: String($0)).map(QueryTerms.strippingPossessive) }
+        })
     }
 
     // MARK: - Deletion

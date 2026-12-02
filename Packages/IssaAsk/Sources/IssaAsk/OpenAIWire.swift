@@ -44,6 +44,9 @@ enum OpenAIWire {
         // (HTTP 400 `invalid_parameter`); keep it on API-key requests unchanged.
         if !isOAuth {
             body["max_output_tokens"] = maximumOutputTokens
+            if let thread = options.thread {
+                body["prompt_cache_key"] = thread.id
+            }
         }
         if sendsReasoning {
             body["reasoning"] = ["effort": effort(options.reasoning)]
@@ -144,9 +147,12 @@ enum OpenAIWire {
         emit: (String) -> Void,
         usage report: ([String: String]) -> Void = { _ in },
     ) async throws {
-        var input: [[String: Any]] = [
-            firstMessage(prompt: prompt, cacheablePrefix: options.cacheablePrefix, isOAuth: isOAuth),
-        ]
+        var input = options.thread?.decoded ?? []
+        input.append(
+            input.isEmpty
+                ? firstMessage(prompt: prompt, cacheablePrefix: options.cacheablePrefix, isOAuth: isOAuth)
+                : ["role": "user", "content": prompt],
+        )
         let callable = tools.filter { $0.parametersJSONSchema != nil }
         let callLimit = callable.map(\.callLimit).max() ?? 0
         var sendsReasoning = model.supportsEffort
@@ -167,7 +173,10 @@ enum OpenAIWire {
                     options: options, sendsReasoning: sendsReasoning, searchesLeft: calls < callLimit,
                     isOAuth: isOAuth,
                 )
-                let request = ProviderHTTP.request(.openAI, path: "responses", key: key, method: "POST", body: body)
+                var request = ProviderHTTP.request(.openAI, path: "responses", key: key, method: "POST", body: body)
+                if let thread = options.thread {
+                    request.setValue(thread.id, forHTTPHeaderField: "session_id")
+                }
                 try await ProviderStream.events(.openAI, request: request, session: session) { event in
                     if let delta = try turn.apply(event) {
                         text += delta
@@ -213,12 +222,23 @@ enum OpenAIWire {
                     continue
                 }
                 if turn.refused, text.isEmpty { throw AskFailure.declined }
+                if let thread = options.thread {
+                    let updated = try JSONSerialization.data(
+                        withJSONObject: input + turn.outputItems, options: [.sortedKeys],
+                    )
+                    let totalTokens = turn.usage.flatMap { usage -> Int? in
+                        guard let inp = usage["input_tokens"].flatMap(Int.init) else { return nil }
+                        let out = usage["output_tokens"].flatMap(Int.init) ?? 0
+                        return inp + out
+                    }
+                    thread.propose(updated, totalTokens: totalTokens)
+                }
                 return
             case .incomplete(let reason):
                 if reason == "content_filter" { throw AskFailure.declined }
                 // Cut off by the length cap: a truncated answer is worse than none.
                 throw AskFailure.other(AskFailure.couldNotAnswer)
-            case .failed(let code):
+            case .failed(let code, let message):
                 IssaLog.info("ask provider failed mid-answer", ["provider": "openai", "code": code ?? "none"])
                 switch code {
                 case "rate_limit_exceeded": throw AskFailure.rateLimited
@@ -227,9 +247,12 @@ enum OpenAIWire {
                 // sentence, not "couldn't reach OpenAI".
                 case ProviderHTTP.chatGPTUsageLimitCode: throw AskFailure.other(ProviderHTTP.chatGPTUsageLimitMessage)
                 case let code? where ProviderHTTP.openAIOutOfCreditCodes.contains(code): throw AskFailure.outOfCredit
-                case "context_length_exceeded": throw AskFailure.tooMuchContext
-                default: throw AskFailure.providerUnreachable
+                default: break
                 }
+                if ProviderHTTP.isContextOverflow(code: code, message: message) {
+                    throw AskFailure.tooMuchContext
+                }
+                throw AskFailure.providerUnreachable
             case nil:
                 throw AskFailure.providerUnreachable
             }
@@ -241,7 +264,7 @@ enum OpenAIWire {
         enum Ending: Equatable {
             case completed
             case incomplete(String?)
-            case failed(String?)
+            case failed(String?, String?)
         }
 
         struct FunctionCall { var callID: String; var name: String; var query: String }
@@ -294,10 +317,13 @@ enum OpenAIWire {
             case "response.failed":
                 let response = json["response"] as? [String: Any]
                 let error = response?["error"] as? [String: Any]
-                ending = .failed(error?["code"] as? String)
+                ending = .failed(error?["code"] as? String, error?["message"] as? String)
                 return nil
             case "error":
-                ending = .failed(json["code"] as? String)
+                let error = json["error"] as? [String: Any]
+                let code = json["code"] as? String ?? error?["code"] as? String
+                let message = json["message"] as? String ?? error?["message"] as? String
+                ending = .failed(code, message)
                 return nil
             default:
                 return nil

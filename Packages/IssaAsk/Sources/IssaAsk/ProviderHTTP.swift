@@ -15,7 +15,7 @@ enum ProviderHTTP {
     /// One figure for both, deliberately generous: a model that thinks before
     /// it writes sends nothing while it thinks, and a long prompt takes a
     /// while to read. A minute of silence is not a model at work.
-    static let silenceTimeout: TimeInterval = 60
+    static let silenceTimeout: TimeInterval = 120
 
     /// The session every provider request goes through: ephemeral, so no
     /// cookie, cache entry or credential is written to disk.
@@ -128,15 +128,14 @@ enum ProviderHTTP {
             if error.type == "billing_error" || error.status == 402 || lowered.contains("credit balance") {
                 return .outOfCredit
             }
-            if error.status == 413 || error.type == "request_too_large"
-                || lowered.contains("prompt is too long") || lowered.contains("context window")
-                || lowered.contains("context limit") || lowered.contains("too many tokens") {
+            if error.status == 429 || error.type == "rate_limit_error" { return .rateLimited }
+            if error.status == 413
+                || (error.status == 400 && isContextOverflow(code: error.type, message: error.message)) {
                 return .tooMuchContext
             }
             switch error.status {
             case 401, 403: return .keyRefused
             case 404: return .modelUnavailable
-            case 429: return .rateLimited
             case 529: return .busy
             case 500...: return .providerUnreachable
             default: return .other(couldNotAsk(kind))
@@ -147,20 +146,33 @@ enum ProviderHTTP {
             }
             if let code = error.code, openAIOutOfCreditCodes.contains(code) { return .outOfCredit }
             if error.type == "insufficient_quota" { return .outOfCredit }
-            if error.code == "context_length_exceeded" || lowered.contains("context length")
-                || lowered.contains("context window") {
+            if error.status == 429 || error.code == "rate_limit_exceeded" { return .rateLimited }
+            if error.status == 413
+                || (error.status == 400 && isContextOverflow(code: error.code, message: error.message)) {
                 return .tooMuchContext
             }
             if error.code == "model_not_found" { return .modelUnavailable }
             switch error.status {
             case 401, 403: return .keyRefused
             case 404: return .modelUnavailable
-            case 429: return .rateLimited
             case 503: return .busy
             case 500...: return .providerUnreachable
             default: return .other(couldNotAsk(kind))
             }
         }
+    }
+
+    /// Single source of truth for context-window overflow signals across both
+    /// HTTP errors and mid-stream SSE errors on OpenAI and Anthropic.
+    static func isContextOverflow(code: String? = nil, message: String?) -> Bool {
+        if code == "context_length_exceeded" || code == "request_too_large" { return true }
+        guard let lowered = message?.lowercased(), !lowered.isEmpty else { return false }
+        return lowered.contains("prompt is too long")
+            || lowered.contains("context length")
+            || lowered.contains("context window")
+            || lowered.contains("context limit")
+            || lowered.contains("too many tokens")
+            || lowered.contains("input tokens exceed")
     }
 
     static func couldNotAsk(_ kind: ProviderKind) -> String {
