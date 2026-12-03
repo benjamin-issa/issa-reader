@@ -172,10 +172,18 @@ your ChatGPT account (`auth.openai.com`) to use your ChatGPT plan. Nothing about
 Ask changes until you do. Adding one shows what will be sent and to whom, and
 saves nothing until you agree. After that, a question goes to that provider only
 when you choose it in the Ask screen, or make it your default in Settings: the
-question and the book you are reading, up to your place. It is sent under your
+question and the book you are reading, up to your place. If you ask follow-up
+questions while that Ask screen stays open, earlier questions and answers from
+that screen are sent again to the same provider so it can keep the thread
+together (along with a random in-memory caching identifier that carries nothing
+about you or the book, and is discarded when you close the app or remove your
+key); everything in the conversation stays in memory only and is gone when you
+close the screen. It is sent under your
 account (billed to your API account or counted toward your ChatGPT plan). Each
 connected account has a switch in Settings › Ask AI that leaves it out of the
-Ask screen without disconnecting it. Governed by each provider's privacy policy
+Ask screen without disconnecting it. The
+app asks OpenAI not to store the conversation. What each provider keeps of what
+it receives, and for how long, is governed by its own privacy policy
 ([Anthropic](https://www.anthropic.com/legal/privacy),
 [OpenAI](https://openai.com/policies/privacy-policy/)) and your account with
 it. On a device that cannot run Apple

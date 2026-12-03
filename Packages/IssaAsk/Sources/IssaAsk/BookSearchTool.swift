@@ -75,6 +75,7 @@ public final class BookSearchTool: AskTool {
     /// apologise and stop, where this makes it answer from what it has.
     public static let exhausted = "No more searches are available; answer from what you have."
     static let noMatches = "Nothing in the part of the book the reader has read matches that."
+    static let alreadyShown = "Matching passages were already shown earlier in the conversation; check those excerpts or search with different terms."
 
     /// Roughly. Counted with the builder's character estimate rather than the
     /// model's tokeniser: this runs mid-generation, where an await on the
@@ -127,7 +128,11 @@ public final class BookSearchTool: AskTool {
     // MARK: - AskTool
 
     public func beginGeneration(numberingFrom firstOrdinal: Int) async {
-        await budget.begin(numberingFrom: firstOrdinal)
+        await budget.begin(numberingFrom: firstOrdinal, excluding: [])
+    }
+
+    public func beginGeneration(numberingFrom firstOrdinal: Int, excluding shown: [Passage]) async {
+        await budget.begin(numberingFrom: firstOrdinal, excluding: shown)
     }
 
     public func passagesShown() async -> [Int: Passage] {
@@ -169,32 +174,40 @@ public final class BookSearchTool: AskTool {
                 store: store, bookUUID: bookUUID, boundary: boundary, embedder: $0,
             )
         } : nil
+        let excluded = await budget.excludedPassages()
+        // Keep single-turn searches (`excluded.isEmpty`) identical to upstream;
+        // only follow-up searches widen retrieval to compensate for already-shown
+        // excerpts and include ±1 neighbouring spans.
+        let toolNeighbours = !excluded.isEmpty && tokenCap >= Self.providerSizing.tokens ? 1 : 0
+        let fetchLimit = excluded.isEmpty
+            ? passageLimit
+            : min(48, passageLimit * 2 + excluded.count / 2)
         let toolSemanticOptions = useSemantic ? semanticOptions.map { _ in
-            AskProfile.SemanticOptions(
-                excerptLimit: passageLimit,
-                passageCeiling: nil,
-                recencySpans: 0,
-                neighbourRadius: 0,
-            )
+            AskProfile.SemanticOptions.search(passages: fetchLimit, neighbourRadius: toolNeighbours)
         } : nil
         let retrieval = (try? await retriever.retrieveWithSemantic(
             question: query,
-            limit: passageLimit,
+            limit: fetchLimit,
             semanticRetriever: semanticRetriever,
             semanticOptions: toolSemanticOptions,
         ))?.retrieval
         var ranked: [PassageRanker.Ranked] = []
+        var hadMatchesBeforeDedup = false
         // The best two, not the first two. Retrieval hands these back in book
         // order, so a `prefix` here spent the model's search on whichever two
         // excerpts happened to come earliest in the book.
         if case let .evidence(found, _) = retrieval {
-            ranked = PassageRanker.best(found, count: passageLimit)
+            hadMatchesBeforeDedup = !found.isEmpty
+            let fresh = excluded.isEmpty ? found : found.filter { !$0.passage.isCovered(by: excluded) }
+            ranked = PassageRanker.best(fresh, count: passageLimit)
         }
         // Counts only, never the query: whether the model searches at all — and
         // what that costs in seconds — is the measurement the tool ships behind
         // a kill switch for, and there is no other way to see it from outside.
         IssaLog.debug("ask tool searched", ["found": String(ranked.count)])
-        guard !ranked.isEmpty else { return Self.noMatches }
+        guard !ranked.isEmpty else {
+            return hadMatchesBeforeDedup ? Self.alreadyShown : Self.noMatches
+        }
         let (text, shown) = Self.excerpts(
             ranked.map(\.passage), numberingFrom: firstOrdinal, render: render, tokenCap: tokenCap,
         )
@@ -257,14 +270,24 @@ private actor SearchBudget {
     /// Cleared by `begin`, because a context-window retry is a fresh session
     /// whose prompt has a different number of excerpts in it.
     private(set) var shown: [Int: Passage] = [:]
+    /// Passages already shown in the conversation before this tool call, so
+    /// searches skip repeats and surface genuinely new evidence.
+    private var priorExcluded: [Passage] = []
 
     /// How many times the model called the tool in this generation.
     var calls: Int { used }
 
-    func begin(numberingFrom ordinal: Int) {
+    func begin(numberingFrom ordinal: Int, excluding: [Passage] = []) {
         used = 0
         nextOrdinal = max(ordinal, 1)
         shown = [:]
+        priorExcluded = excluding
+    }
+
+    func excludedPassages() -> [Passage] {
+        // Only deduplicate and widen when prior turns already showed excerpts;
+        // single-turn searches stay identical to upstream across every tool call.
+        priorExcluded.isEmpty ? [] : priorExcluded + Array(shown.values)
     }
 
     /// The ordinal to number this call's excerpts from, or nil when the budget

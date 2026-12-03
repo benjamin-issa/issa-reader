@@ -71,6 +71,18 @@ final class AskCoordinator {
     private let catalog: @Sendable (ProviderKind, String) async throws -> [ProviderModel]
     /// One model per registered provider, rebuilt when its key or model changes.
     private var providerModels: [ProviderKind: (registration: AIKeys.Registration, credentialID: String, model: any AnswerModel, tokenProvider: OpenAITokenProvider?)] = [:]
+    /// Ephemeral random per-book routing keys kept in memory only so separate
+    /// sheets on the same book share provider prompt cache shards without
+    /// ever sending a book identifier.
+    private var bookCacheKeys: [String: String] = [:]
+
+    private func bookCacheKey(for uuid: String) -> String {
+        if let existing = bookCacheKeys[uuid] { return existing }
+        let key = UUID().uuidString
+        bookCacheKeys[uuid] = key
+        return key
+    }
+
     /// Removes a provider's key or OAuth session, and the model built with it:
     /// a removed credential does not stay in memory.
     func removeKey(_ kind: ProviderKind) {
@@ -79,6 +91,10 @@ final class AskCoordinator {
         }
         keys.remove(kind)
         providerModels[kind] = nil
+        bookCacheKeys.removeAll()
+        for (uuid, job) in jobs where job.answerer.provider == kind {
+            discard(bookUUID: uuid)
+        }
     }
 
     /// One turn per provider: a question to Anthropic does not wait on one to
@@ -822,7 +838,9 @@ final class AskCoordinator {
                 model: provider.model, store: store, bookUUID: uuid, boundary: boundary,
                 turnstile: providerTurnstile(for: kind), profile: providerProfile,
                 package: source.package, embedder: embedder,
+                threadCacheKey: bookCacheKey(for: uuid),
             )
+            job.engine = engine
             job.providerModelName = provider.entry.displayName
         }
 
@@ -837,7 +855,7 @@ final class AskCoordinator {
             var answered = false
             do {
                 answered = try await Self.drive(
-                    engine, question: question, source: source, boundary: boundary, into: job,
+                    engine.ask(question: question, source: source, boundary: boundary), into: job,
                 )
             } catch let failure as AskFailure
                 where job.answeredBy == .cloud && !Task.isCancelled
@@ -859,7 +877,7 @@ final class AskCoordinator {
                 job.partial = ""
                 do {
                     answered = try await Self.drive(
-                        deviceEngine, question: question, source: source, boundary: boundary,
+                        deviceEngine.ask(question: question, source: source, boundary: boundary),
                         into: job,
                     )
                 } catch {
@@ -872,50 +890,84 @@ final class AskCoordinator {
                 self?.finished(job)
                 return
             }
-            guard let self else { return }
-            // A stream that ends without an answer is a cancellation. *Whose*
-            // it was decides what happens next, and for a while this did not
-            // ask.
-            //
-            // The reader's — Cancel, or a second question — leaves nothing to
-            // show and nothing to tell them, so the job goes.
-            //
-            // The system's does not. `backgroundTimeExpired` cancels the task
-            // and writes `.failed(.backgroundExpired)`, and this tail then
-            // deleted the job three lines later. Not a race: both run on the
-            // main actor, in that order, every time. So the one message written
-            // for that case — "iOS paused the app before the answer finished.
-            // Ask again." — could never be shown, and the reader came back to a
-            // blank compose field with no sign anything had happened.
-            guard answered else {
-                guard job.wasExpired else {
-                    if jobs[uuid] === job { jobs.removeValue(forKey: uuid) }
-                    syncEmbeddingAskState()
-                    releaseAssertionIfIdle()
-                    return
-                }
-                // Written again here, and not only in `backgroundTimeExpired`:
-                // a snapshot the engine yielded before the cancel can still be
-                // delivered after it, and one `.phase` event would put the job
-                // back into `.working` — pulsing "Asking…" until the next
-                // launch, which is the exact thing that method exists to stop.
-                job.state = .failed(.backgroundExpired)
-                syncEmbeddingAskState()
-                releaseAssertionIfIdle()
-                return
-            }
-            finished(job)
+            self?.complete(answered: answered, job: job, uuid: uuid)
         }
         return job
     }
 
+    /// Asks the next question of the open provider conversation on screen.
+    ///
+    /// Never reads the reader's current position: the boundary, book and
+    /// answerer are inherited from the previous job, and the engine's locked
+    /// boundary governs every retrieval and search tool call.
+    @discardableResult
+    func followUp(_ question: String, bookUUID uuid: String) -> AskJob? {
+        let trimmed = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let last = jobs[uuid], !last.state.isWorking,
+              let engine = last.engine, engine.canFollowUp
+        else { return nil }
+        let priorCount = last.earlier.count + (last.state.isAnswered ? 1 : 0)
+        guard priorCount <= AskJob.followUpLimit else { return nil }
+
+        let job = AskJob(following: last, question: trimmed)
+        jobs[uuid] = job
+        syncEmbeddingAskState()
+        job.task = Task { [weak self] in
+            let answered: Bool
+            do {
+                answered = try await Self.drive(engine.followUp(question: trimmed), into: job)
+            } catch {
+                job.state = .failed(AskCoordinator.failure(for: error))
+                self?.finished(job)
+                return
+            }
+            self?.complete(answered: answered, job: job, uuid: uuid)
+        }
+        return job
+    }
+
+    private func complete(answered: Bool, job: AskJob, uuid: String) {
+        // A stream that ends without an answer is a cancellation. *Whose*
+        // it was decides what happens next, and for a while this did not
+        // ask.
+        //
+        // The reader's — Cancel, or a second question — leaves nothing to
+        // show and nothing to tell them, so the job goes.
+        //
+        // The system's does not. `backgroundTimeExpired` cancels the task
+        // and writes `.failed(.backgroundExpired)`, and this tail then
+        // deleted the job three lines later. Not a race: both run on the
+        // main actor, in that order, every time. So the one message written
+        // for that case — "iOS paused the app before the answer finished.
+        // Ask again." — could never be shown, and the reader came back to a
+        // blank compose field with no sign anything had happened.
+        guard answered else {
+            guard job.wasExpired else {
+                if jobs[uuid] === job { jobs.removeValue(forKey: uuid) }
+                syncEmbeddingAskState()
+                releaseAssertionIfIdle()
+                return
+            }
+            // Written again here, and not only in `backgroundTimeExpired`:
+            // a snapshot the engine yielded before the cancel can still be
+            // delivered after it, and one `.phase` event would put the job
+            // back into `.working` — pulsing "Asking…" until the next
+            // launch, which is the exact thing that method exists to stop.
+            job.state = .failed(.backgroundExpired)
+            syncEmbeddingAskState()
+            releaseAssertionIfIdle()
+            return
+        }
+        finished(job)
+    }
+
     /// Runs one engine's events into the job. True when an answer arrived.
     private static func drive(
-        _ engine: AskEngine, question: String, source: BookSource, boundary: ReadingBoundary,
-        into job: AskJob,
+        _ events: AsyncThrowingStream<AskEvent, any Error>, into job: AskJob,
     ) async throws -> Bool {
         var answered = false
-        for try await event in engine.ask(question: question, source: source, boundary: boundary) {
+        for try await event in events {
             switch event {
             case let .phase(phase):
                 job.state = .working(phase)
@@ -929,18 +981,26 @@ final class AskCoordinator {
         return answered
     }
 
-    /// Stops a job and forgets it. What Cancel does.
+    /// Stops a job. What Cancel does — on a follow-up, restores the previous
+    /// answered exchange so cancelling a slow second turn never wipes the first.
     func cancel(bookUUID: String) {
+        if let job = jobs[bookUUID], job.state.isWorking, let restored = job.restoringLastExchange() {
+            job.task?.cancel()
+            jobs[bookUUID] = restored
+            syncEmbeddingAskState()
+            releaseAssertionIfIdle()
+            return
+        }
+        discard(bookUUID: bookUUID)
+    }
+
+    /// Throws the answer and conversation away. What Done and "Ask another"
+    /// do — nothing about a question or an answer is ever persisted.
+    func discard(bookUUID: String) {
         jobs[bookUUID]?.task?.cancel()
         jobs.removeValue(forKey: bookUUID)
         syncEmbeddingAskState()
         releaseAssertionIfIdle()
-    }
-
-    /// Throws the answer away. What Done and "Ask another" do — nothing about a
-    /// question or an answer is ever persisted.
-    func discard(bookUUID: String) {
-        cancel(bookUUID: bookUUID)
     }
 
     /// The sheet closed. A working job carries on.
@@ -1111,7 +1171,8 @@ final class AskCoordinator {
 
     /// One book's index, when its download goes.
     func remove(bookUUID: String) {
-        cancel(bookUUID: bookUUID)
+        discard(bookUUID: bookUUID)
+        bookCacheKeys.removeValue(forKey: bookUUID)
         stopBackgroundEmbeddings(for: bookUUID)
         prepared.remove(bookUUID)
         preparing.removeValue(forKey: bookUUID)?.cancel()

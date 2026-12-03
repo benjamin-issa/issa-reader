@@ -133,6 +133,29 @@ public struct AskProfile: Sendable, Hashable, Codable {
             recencySpans: 8,
             neighbourRadius: 1,
         )
+
+        /// What a single search pass retrieves: distinct hits without recency
+        /// spans, which earlier excerpts already carry.
+        public static func search(passages: Int, neighbourRadius: Int = 0) -> SemanticOptions {
+            SemanticOptions(
+                excerptLimit: passages,
+                passageCeiling: nil,
+                recencySpans: 0,
+                neighbourRadius: neighbourRadius,
+            )
+        }
+
+        /// What a follow-up pass retrieves: distinct scenes with ±1 neighbour
+        /// context so passages are not cut mid-scene, capped at `ceiling`
+        /// tokens to keep appended follow-up prompts compact.
+        public static func followUp(passages: Int, ceiling: Int) -> SemanticOptions {
+            SemanticOptions(
+                excerptLimit: passages,
+                passageCeiling: ceiling,
+                recencySpans: 0,
+                neighbourRadius: 1,
+            )
+        }
     }
 
     /// For `.sandwich`: the rules, said again after the question.

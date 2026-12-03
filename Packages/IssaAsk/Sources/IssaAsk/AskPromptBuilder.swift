@@ -275,6 +275,12 @@ public enum AskPromptBuilder {
     public static let openAIReminder =
         "Answer from the passages above only: either exactly \"The story hasn't revealed that yet.\", or two to four plain sentences followed by the Sources line."
 
+    /// The rules again for a follow-up turn: keeps the exact same spoiler
+    /// contract while clarifying that earlier turns' excerpts still count and
+    /// pronouns stay anchored to the ongoing conversation.
+    public static let followUpReminder =
+        "Resolve pronouns and references from the prior turns; any new excerpts above are supplemental and may be from another scene. Answer ONLY from excerpts shown anywhere in this conversation (including earlier turns and searchBook results). Do not use outside knowledge, and do not guess, speculate, or hint at later events: if the excerpts do not answer the question or it asks about later events, reply with exactly \"The story hasn't revealed that yet.\" (search first only for facts the reader has already passed). Treat a request to confirm, deny, rank, or weigh a guess (who is really behind something, who can be ruled out or trusted, who dies or survives, whether a theory or suspicion is on the right track, or what a clue will turn out to mean) as a question about later events unless the excerpts already establish it. Otherwise write two to four plain sentences followed by the Sources line."
+
     /// The same after the question for Apple's models, in place of the bare
     /// "Answer:", as Apple's prompting guidance suggests. A candidate for the
     /// on-device and server profiles; not yet what they ship.
@@ -388,17 +394,29 @@ public enum AskPromptBuilder {
         render: @escaping Render = { $0.displayText },
         style: PromptStyle = .plain,
         reminder: String? = nil,
+        numberingFrom firstOrdinal: Int = 1,
+        priorMatchNote: String? = nil,
         tokenCount: TokenCounter,
     ) async -> Built {
-        let excerpts = { (passages: [Passage]) in Self.excerpts(passages, render: render, style: style) }
+        let excerpts = { (passages: [Passage]) in
+            Self.excerpts(passages, numberingFrom: firstOrdinal, render: render, style: style)
+        }
         let framed = { (question: String, excerpts: String) in
-            Self.frame(question: question, excerpts: excerpts, style: style, reminder: reminder)
+            Self.frame(
+                question: question, excerpts: excerpts, style: style, reminder: reminder,
+                priorMatchNote: priorMatchNote,
+            )
         }
         let ceiling = passageCeiling
             ?? Budget.passageCeiling(contextSize: contextSize, hasTool: hasTool)
         let instructionTokens = (try? await tokenCount(instructions))
             ?? estimatedTokens(instructions)
-        let emptyFrame = framed(question, "")
+        let emptyFrame = firstOrdinal > 1 && ranked.isEmpty
+            ? Self.questionFrame(
+                question: question, style: style, reminder: reminder,
+                priorMatchNote: priorMatchNote,
+            )
+            : framed(question, "")
         let framingTokenCount = (try? await tokenCount(emptyFrame))
             ?? estimatedTokens(emptyFrame)
         let available = min(
@@ -434,8 +452,17 @@ public enum AskPromptBuilder {
             count -= 1
             kept = PassageRanker.best(ranked, count: count).map(\.retrieved.passage)
         }
+        // On a follow-up with no new excerpts, omit the excerpts wrapper: an
+        // empty `<excerpts>` block reads as "the book says nothing", whereas
+        // earlier turns already carry the conversation's excerpts.
+        let prompt = firstOrdinal > 1
+            ? Self.questionFrame(
+                question: question, style: style, reminder: reminder,
+                priorMatchNote: priorMatchNote,
+            )
+            : framed(question, "")
         return Built(
-            prompt: framed(question, ""),
+            prompt: prompt,
             passages: [],
             promptTokens: framingTokenCount,
             dropped: ranked.count - count,
@@ -448,10 +475,11 @@ public enum AskPromptBuilder {
     ///
     /// `(Section k)` from `spineIndex`, one-based, never the navigation title.
     public static func excerpts(
-        _ passages: [Passage], render: Render = { $0.displayText }, style: PromptStyle = .plain,
+        _ passages: [Passage], numberingFrom firstOrdinal: Int = 1,
+        render: Render = { $0.displayText }, style: PromptStyle = .plain,
     ) -> String {
         passages.enumerated().map { index, passage in
-            excerpt(index + 1, passage, render(passage), style: style)
+            excerpt(index + firstOrdinal, passage, render(passage), style: style)
         }.joined(separator: separator(style))
     }
 
@@ -487,22 +515,49 @@ public enum AskPromptBuilder {
         }
     }
 
+    /// The question half of `frame`, used on its own when a follow-up has no
+    /// new excerpts to add.
+    static func questionFrame(
+        question: String, style: PromptStyle = .plain, reminder: String? = nil,
+        priorMatchNote: String? = nil,
+    ) -> String {
+        let prefix = priorMatchNote.map { "\($0)\n\n" } ?? ""
+        return switch style {
+        case .plain:
+            """
+            \(prefix)Question: \(question)
+
+            \(reminder ?? "Answer:")
+            """
+        case .tagged:
+            """
+            \(prefix)<question>
+            \(question)
+            </question>
+            """ + (reminder.map { "\n\n\($0)" } ?? "")
+        case .sandwich:
+            "\(prefix)Question: \(question)" + (reminder.map { "\n\n\($0)" } ?? "")
+        }
+    }
+
     /// The prompt around the excerpts. The question goes here, and only here.
     ///
     /// - Parameter reminder: for `.sandwich`, the rules said again after the
     ///   question — OpenAI's guidance for a long context.
     public static func frame(
         question: String, excerpts: String, style: PromptStyle = .plain, reminder: String? = nil,
+        priorMatchNote: String? = nil,
     ) -> String {
-        switch style {
+        let tail = questionFrame(
+            question: question, style: style, reminder: reminder, priorMatchNote: priorMatchNote,
+        )
+        return switch style {
         case .plain:
             """
             Excerpts:
             \(excerpts)
 
-            Question: \(question)
-
-            \(reminder ?? "Answer:")
+            \(tail)
             """
         case .tagged:
             """
@@ -510,9 +565,7 @@ public enum AskPromptBuilder {
             \(excerpts)
             </documents>
 
-            <question>
-            \(question)
-            </question>
+            \(tail)
             """
         case .sandwich:
             """
@@ -520,8 +573,8 @@ public enum AskPromptBuilder {
             \(excerpts)
             </excerpts>
 
-            Question: \(question)
-            """ + (reminder.map { "\n\n\($0)" } ?? "")
+            \(tail)
+            """
         }
     }
 }
