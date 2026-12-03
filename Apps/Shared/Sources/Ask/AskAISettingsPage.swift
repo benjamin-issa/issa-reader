@@ -318,7 +318,8 @@ struct AskAISettingsPage: View {
             disclosure: supported ? .device : .warning(AskAICopy.deviceUnavailableBand),
             facts: supported
                 ? [AskFact(symbol: "creditcard", text: AskAICopy.factFree),
-                   AskFact(symbol: "icloud.slash", text: AskAICopy.factOffline)]
+                   AskFact(symbol: "icloud.slash", text: AskAICopy.factOffline),
+                   AskFact(symbol: "bubble.left", text: AskAICopy.factOneQuestion)]
                 : [AskFact(symbol: "key", text: AskAICopy.deviceUnavailableFact)],
             identifier: "settings.ask.place.device",
         ) {
@@ -390,6 +391,7 @@ struct AskAISettingsPage: View {
             disclosure: .apple,
             facts: [
                 AskFact(symbol: "creditcard", text: AskAICopy.appleFactCost),
+                AskFact(symbol: "bubble.left.and.bubble.right", text: AskAICopy.factFollowUps),
                 AskFact(symbol: "arrow.counterclockwise", text: AskAICopy.appleFactFallback),
             ],
             governedBy: .apple,
@@ -417,6 +419,7 @@ struct AskAISettingsPage: View {
             disclosure: .accounts,
             facts: [
                 AskFact(symbol: "creditcard", text: AskAICopy.accountsFactCost),
+                AskFact(symbol: "bubble.left.and.bubble.right", text: AskAICopy.factFollowUps),
                 AskFact(symbol: "arrow.counterclockwise", text: AskAICopy.accountsFactFallback),
             ],
             governedBy: .accounts,
@@ -750,6 +753,10 @@ struct AskDefaultPicker: View {
                             VStack(alignment: .leading, spacing: 6) {
                                 Text(title(place)).foregroundStyle(Palette.ink)
                                 chip(place)
+                                // Which places take follow-ups (1.10.0).
+                                Text(AskAICopy.followUpFact(for: place))
+                                    .font(.footnote)
+                                    .foregroundStyle(Palette.inkSecondary)
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                             if place == chosen {
