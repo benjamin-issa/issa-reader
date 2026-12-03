@@ -123,6 +123,8 @@ internal data class AskAIPageState(
      * that says so rather than offering to add another.
      */
     val hasAccounts: Boolean = accounts.any { it.connected },
+    /** Whether "Skip intros and previews" is on. */
+    val skipParatext: Boolean = false,
 ) {
     companion object {
         /** The page as the coordinator stands. */
@@ -160,6 +162,7 @@ internal data class AskAIPageState(
                 searchModel = coordinator.searchModelRow,
                 searchPreparing = coordinator.isIndexingAnyBook,
                 noun = noun,
+                skipParatext = coordinator.skipParatext,
             )
         }
 
@@ -254,6 +257,7 @@ internal class AskAIPageActions(
     val setProvider: (ProviderKind, Boolean) -> Unit = { _, _ -> },
     val howItWorks: () -> Unit = {},
     val searchModel: SearchModelActions = SearchModelActions(),
+    val setSkipParatext: (Boolean) -> Unit = {},
 )
 
 /**
@@ -297,6 +301,7 @@ internal fun AskAISettingsPage(coordinator: AskCoordinator, onBack: () -> Unit, 
             manage = { onNavigate(SettingsRoutes.askAiManage(it)) },
             setProvider = coordinator::setProvider,
             howItWorks = { onNavigate(SettingsRoutes.ASK_AI_SEARCH) },
+            setSkipParatext = coordinator::setSkipParatext,
             searchModel = SearchModelActions(
                 needsMobileDataConsent = coordinator::searchModelNeedsMobileDataConsent,
                 download = coordinator::downloadSearchModel,
@@ -395,6 +400,23 @@ private fun LazyListScope.askAIContent(state: AskAIPageState, actions: AskAIPage
                 AccountsCard(state.accounts, actions, noun)
             }
         }
+        // Book extras: what of each book a question reads. With Ask on, as
+        // the default is.
+        if (state.switchOn) paperSection(
+            key = "askai.skipParatext",
+            header = AskAICopy.SKIP_PARATEXT_HEADER,
+            footer = AskAICopy.SKIP_PARATEXT_NOTE,
+        ) {
+            row {
+                ToggleRow(
+                    title = AskAICopy.SKIP_PARATEXT_TITLE,
+                    checked = state.skipParatext,
+                    onCheckedChange = actions.setSkipParatext,
+                    checkThumb = true,
+                    modifier = Modifier.testTag("settings.ask.skipParatext"),
+                )
+            }
+        }
     }
     val search = state.searchModel
     if (search != null) {
@@ -439,7 +461,11 @@ private fun DeviceCard(model: DeviceCardModel, noun: String) {
             },
             band = AskDisclosure.device(noun),
             bandNote = model.note,
-            facts = listOf(Fact(Symbols.creditcard, AskAICopy.FACT_FREE), Fact(Symbols.icloudSlash, AskAICopy.FACT_OFFLINE)),
+            facts = listOf(
+                Fact(Symbols.creditcard, AskAICopy.FACT_FREE),
+                Fact(Symbols.icloudSlash, AskAICopy.FACT_OFFLINE),
+                Fact(Symbols.bubbleLeft, AskAICopy.FACT_ONE_QUESTION),
+            ),
             governed = AskAICopy.governedGoogle,
         )
     } else {
@@ -466,7 +492,11 @@ private fun AccountsCard(rows: List<AccountRowModel>, actions: AskAIPageActions,
         subtitle = AskAICopy.ACCOUNTS_SUB,
         modifier = Modifier.testTag("settings.ask.card.accounts"),
         band = AskDisclosure.accounts,
-        facts = listOf(Fact(Symbols.creditcard, AskAICopy.ACCOUNTS_FACT_COST), Fact(Symbols.arrowClockwise, AskAICopy.ACCOUNTS_FACT_FALLBACK)),
+        facts = listOf(
+            Fact(Symbols.creditcard, AskAICopy.ACCOUNTS_FACT_COST),
+            Fact(Symbols.bubbleLeft, AskAICopy.FACT_FOLLOW_UPS),
+            Fact(Symbols.arrowClockwise, AskAICopy.ACCOUNTS_FACT_FALLBACK),
+        ),
         governed = AskAICopy.governedAccounts,
     ) {
         AccountRows(rows, onOpen = actions.manage, onAdd = actions.add, onToggle = actions.setProvider)
@@ -551,6 +581,13 @@ internal fun DefaultPlaceDialog(
                             } else {
                                 SummaryChip(AskAICopy.pickerChipProvider(provider), Symbols.arrowUpRight, Palette.accentTint, Palette.accentDeep)
                             }
+                            // Which places take follow-ups (1.10.0).
+                            Text(
+                                AskAICopy.followUpFact(place),
+                                style = SystemText.footnote,
+                                color = Palette.inkSecondary,
+                                modifier = Modifier.testTag("settings.ask.defaultPicker.${place.rawValue}.followUps"),
+                            )
                         }
                     }
                     for (kind in switchedOff) {

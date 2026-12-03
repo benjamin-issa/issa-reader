@@ -24,6 +24,11 @@ import com.benjaminissa.issareader.app.ask.AskCopy
 import com.benjaminissa.issareader.app.ask.AskDefaults
 import com.benjaminissa.issareader.app.ask.AskJob
 import com.benjaminissa.issareader.ask.AskAnswer
+import com.benjaminissa.issareader.app.ask.AskHarness
+import com.benjaminissa.issareader.ask.ScriptedAnswerModel
+import com.benjaminissa.issareader.ask.AskThread
+import com.benjaminissa.issareader.ask.AskIndexStore
+import com.benjaminissa.issareader.ask.AskEngine
 import com.benjaminissa.issareader.ask.AskAnswerer
 import com.benjaminissa.issareader.ask.AskFailure
 import com.benjaminissa.issareader.ask.AskPhase
@@ -228,6 +233,90 @@ class AskScreenshotTest {
     fun workingWithoutSetupPrompt() = shot("sheet-12-working-no-prompt") {
         Sheet(job = job("What did Alice follow?", AskJob.State.Working(AskPhase.Retrieving)), height = medium, nudge = SetupNudge({}, {}))
     }
+
+    // A conversation (1.10.0)
+
+    /** An engine whose conversation has an answer in it, so the field offers a follow-up. */
+    private fun conversing() = AskEngine(
+        ScriptedAnswerModel(contextSize = 200_000, runsItsOwnToolLoop = true),
+        AskIndexStore(AskHarness.temporaryDirectory().also { it.deleteOnExit() }),
+        thread = AskThread().apply { markSeeded() },
+    )
+
+    private fun exchange(question: String, text: String, vararg sources: AskSource) = AskJob.Exchange(
+        question,
+        AskAnswer(text = text, citations = sources.map { it.ordinal }, notYetRevealed = false, origin = AskAnswer.Origin.MODEL, sources = sources.toList()),
+    )
+
+    /** Three follow-ups to OpenAI: the earlier turns above, their sources closed, and the latest with its own. */
+    @Test
+    fun conversation() = shot("sheet-13-conversation") {
+        val earlier = listOf(
+            exchange("Who hurried past?", "The White Rabbit hurried past, muttering that he would be late.", source(1, "Oh dear! Oh dear! I shall be late!")),
+            exchange("Why was he late?", "The story hasn't said; he only worries aloud about the time.", source(2, "It took a watch out of its waistcoat-pocket.")),
+            exchange("Where did he go?", "Down a large rabbit-hole under the hedge, and Alice went after him.", source(3, "It popped down a large rabbit-hole under the hedge.")),
+        )
+        val job = AskJob("alice-uuid", "What did Alice find at the bottom?", boundary, "Alice's Adventures in Wonderland", AskAnswerer.OPENAI, earlier = earlier, engine = conversing()).also {
+            it.state = AskJob.State.Answered(
+                AskAnswer(
+                    text = "A long, low hall lit by a row of lamps, with doors all round it, all locked.",
+                    citations = listOf(4),
+                    notYetRevealed = false,
+                    origin = AskAnswer.Origin.MODEL,
+                    sources = listOf(source(4, "She found herself in a long, low hall, which was lit up by a row of lamps.")),
+                ),
+            )
+        }
+        OverPage {
+            AskSheetContent(
+                notice = null, isReady = true, job = job, chips = emptyList(), question = "", onQuestionChange = {}, isStillOpening = false,
+                actions = AskSheetActions(sourceTitle = { "Chapter I. Down the Rabbit-Hole" }), height = large, focusesField = false,
+                answererChoice = providerChoice, providerModel = "GPT-6.2 Sol",
+            )
+        }
+    }
+
+    /** A follow-up being worked out: the earlier turn, the new bubble, and the field waiting at 55%. */
+    @Test
+    fun followUpWorking() = shot("sheet-14-follow-up-working") {
+        val job = AskJob(
+            "alice-uuid", "Why was he late?", boundary, "Alice's Adventures in Wonderland", AskAnswerer.OPENAI,
+            earlier = listOf(exchange("Who hurried past?", "The White Rabbit hurried past, muttering that he would be late.")),
+            engine = conversing(),
+        ).also { it.state = AskJob.State.Working(AskPhase.Thinking) }
+        OverPage {
+            AskSheetContent(
+                notice = null, isReady = true, job = job, chips = emptyList(), question = "", onQuestionChange = {}, isStillOpening = false,
+                actions = AskSheetActions(), height = large, focusesField = false, answererChoice = providerChoice, providerModel = "GPT-6.2 Sol",
+            )
+        }
+    }
+
+    /** A follow-up OpenAI could not answer: Try again, Ask on this phone instead, Ask another. */
+    @Test
+    fun followUpFailed() = shot("sheet-15-follow-up-failed") {
+        val job = AskJob(
+            "alice-uuid", "Why was he late?", boundary, "Alice's Adventures in Wonderland", AskAnswerer.OPENAI,
+            earlier = listOf(exchange("Who hurried past?", "The White Rabbit hurried past, muttering that he would be late.")),
+            engine = conversing(),
+        ).also { it.state = AskJob.State.Failed(AskFailure.ProviderUnreachable) }
+        OverPage {
+            AskSheetContent(
+                notice = null, isReady = true, job = job, chips = emptyList(), question = "", onQuestionChange = {}, isStillOpening = false,
+                actions = AskSheetActions(answerOnDevice = {}), height = medium, focusesField = false, answererChoice = providerChoice,
+            )
+        }
+    }
+
+    private val providerChoice = AskAnswererChoice(
+        choices = listOf(AskAnswerer.OPENAI, AskAnswerer.DEVICE),
+        chosen = AskAnswerer.OPENAI,
+        default = AskAnswerer.OPENAI,
+        title = { AskDefaults.choiceTitle(it, if (it == AskAnswerer.OPENAI) "GPT-6.2 Sol" else null, noun = "phone") },
+        band = AskDisclosure.caption(AskAnswerer.OPENAI, noun = "phone"),
+        onChoose = {},
+        noun = "phone",
+    )
 
     // A reader's own provider
 

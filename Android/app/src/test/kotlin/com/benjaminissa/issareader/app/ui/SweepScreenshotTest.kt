@@ -34,6 +34,15 @@ import com.benjaminissa.issareader.app.ui.fixture.AppDriver
 import com.benjaminissa.issareader.app.ui.fixture.FixtureServer
 import com.benjaminissa.issareader.app.ui.fixture.Sweep
 import com.benjaminissa.issareader.ui.Metrics
+import com.benjaminissa.issareader.app.ask.AskJob
+import com.benjaminissa.issareader.ask.ReadingBoundary
+import com.benjaminissa.issareader.ask.Passage
+import com.benjaminissa.issareader.ask.AskSource
+import com.benjaminissa.issareader.ask.AskAnswer
+import com.benjaminissa.issareader.ask.ScriptedAnswerModel
+import com.benjaminissa.issareader.ask.AskThread
+import com.benjaminissa.issareader.ask.AskIndexStore
+import com.benjaminissa.issareader.ask.AskEngine
 import com.github.takahirom.roborazzi.captureRoboImage
 import java.io.File
 import kotlin.coroutines.EmptyCoroutineContext
@@ -246,6 +255,76 @@ abstract class SweepScreenshotTest(private val device: Sweep.Device, private val
             }
         }
         capture("askSheetProvider")
+    }
+
+    /** An answer from the reader's own account, with its sources, footnote, actions and pill, and the field offering a follow-up. */
+    @Test
+    fun askSheetAnswered() = askConversation(followUps = 0, name = "askSheetAnswered")
+
+    /** Three follow-ups: the earlier turns above, their sources closed, the latest with its own. */
+    @Test
+    fun askSheetConversation() = askConversation(followUps = 3, name = "askSheetConversation")
+
+    private fun askConversation(followUps: Int, name: String) {
+        val directory = java.nio.file.Files.createTempDirectory("sweep-ask").toFile()
+        val engine = AskEngine(
+            ScriptedAnswerModel(contextSize = 200_000, runsItsOwnToolLoop = true),
+            AskIndexStore(directory),
+            thread = AskThread().apply { markSeeded() },
+        )
+        fun source(ordinal: Int, text: String) = AskSource(
+            ordinal = ordinal,
+            passage = Passage(spineIndex = 2, ordinal = ordinal, start = ordinal * 400, end = ordinal * 400 + text.length, words = 12, text = text),
+            priority = ordinal,
+        )
+        fun answer(text: String, source: AskSource) =
+            AskAnswer(text = text, citations = listOf(source.ordinal), notYetRevealed = false, origin = AskAnswer.Origin.MODEL, sources = listOf(source))
+        val turns = listOf(
+            Triple("Who hurried past?", "The White Rabbit hurried past, muttering that he would be late.", "Oh dear! Oh dear! I shall be late!"),
+            Triple("Why was he late?", "The story hasn't said; he only worries aloud about the time.", "It took a watch out of its waistcoat-pocket."),
+            Triple("Where did he go?", "Down a large rabbit-hole under the hedge, and Alice went straight after him.", "It popped down a large rabbit-hole under the hedge."),
+            Triple("What did she find at the bottom?", "A long, low hall lit by a row of lamps, with doors all round it, all locked.", "She found herself in a long, low hall."),
+        ).take(followUps + 1)
+        val earlier = turns.dropLast(1).mapIndexed { index, (question, text, quote) -> AskJob.Exchange(question, answer(text, source(index + 1, quote))) }
+        val (question, text, quote) = turns.last()
+        val boundary = ReadingBoundary(spineIndex = 2, charOffset = 4_000, chapterTitle = "Chapter I", pageNumber = 6)
+        val job = AskJob("alice-uuid", question, boundary, "Alice's Adventures in Wonderland", AskAnswerer.OPENAI, earlier = earlier, engine = engine).also {
+            it.state = AskJob.State.Answered(answer(text, source(turns.size, quote)))
+        }
+        try {
+            compose.setContent {
+                IssaTheme(darkTheme = false, eink = eink) {
+                    CompositionLocalProvider(LocalAskMotion provides false) {
+                        Column(Modifier.fillMaxSize().background(Palette.paper)) {
+                            Spacer(Modifier.height(AppDriver.STATUS_BAR))
+                            AskSheetContent(
+                                notice = null,
+                                isReady = true,
+                                job = job,
+                                chips = emptyList(),
+                                question = "",
+                                onQuestionChange = {},
+                                isStillOpening = false,
+                                actions = AskSheetActions(sourceTitle = { "Chapter I. Down the Rabbit-Hole" }),
+                                focusesField = false,
+                                answererChoice = AskAnswererChoice(
+                                    choices = listOf(AskAnswerer.OPENAI, AskAnswerer.DEVICE),
+                                    chosen = AskAnswerer.OPENAI,
+                                    default = AskAnswerer.OPENAI,
+                                    title = { AskDefaults.choiceTitle(it, if (it == AskAnswerer.OPENAI) "GPT-6.2 Sol" else null) },
+                                    band = AskDisclosure.caption(AskAnswerer.OPENAI),
+                                    onChoose = {},
+                                ),
+                                providerModel = "GPT-6.2 Sol",
+                            )
+                        }
+                    }
+                }
+            }
+            capture(name)
+        } finally {
+            directory.deleteRecursively()
+        }
     }
 
     @Test

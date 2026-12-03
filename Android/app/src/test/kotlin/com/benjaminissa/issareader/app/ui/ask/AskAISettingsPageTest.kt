@@ -15,6 +15,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import com.benjaminissa.issareader.app.TestTokens
 import com.benjaminissa.issareader.app.ask.AIKeys
 import com.benjaminissa.issareader.app.ask.AskAICopy
@@ -208,6 +209,64 @@ class AskAISettingsPageTest {
         // Its row says so, and OpenAI's does not.
         compose.onNode(hasTestTag("ask.badge.default") and hasAnyAncestor(hasTestTag("settings.ask.account.anthropic")), useUnmergedTree = true).assertExists()
         compose.onNode(hasTestTag("ask.badge.default") and hasAnyAncestor(hasTestTag("settings.ask.account.openai")), useUnmergedTree = true).assertDoesNotExist()
+    }
+
+    /** 1.10.0: which places take follow-up questions, on the cards and in the picker. */
+    @Test
+    fun `each place says whether it takes follow-ups, on its card and in the picker`() {
+        settings.askEnabled = true
+        show(coordinator(CountingPlatform(), keysWith(ProviderKind.ANTHROPIC, ProviderKind.OPENAI)))
+
+        compose.onNode(
+            hasText(AskAICopy.FACT_ONE_QUESTION) and hasAnyAncestor(hasTestTag("settings.ask.card.device")),
+            useUnmergedTree = true,
+        ).assertExists()
+        compose.onNode(
+            hasText(AskAICopy.FACT_FOLLOW_UPS) and hasAnyAncestor(hasTestTag("settings.ask.card.accounts")),
+            useUnmergedTree = true,
+        ).assertExists()
+
+        compose.onNodeWithTag("settings.ask.defaultAnswerer").performClick()
+        compose.waitForIdle()
+        // The phone first, the last of three by identity.
+        val expected = mapOf(
+            "device" to AskAICopy.FACT_ONE_QUESTION,
+            "openai" to AskAICopy.FACT_FOLLOW_UPS,
+            "anthropic" to AskAICopy.FACT_FOLLOW_UPS,
+        )
+        for ((place, line) in expected) {
+            compose.onNode(hasTestTag("settings.ask.defaultPicker.$place.followUps") and hasText(line), useUnmergedTree = true).assertExists()
+        }
+    }
+
+    /** PR #21's "Book extras": with Ask on, one switch, off until turned on, in force at once. */
+    @Test
+    fun `Book extras skips intros and previews when turned on, and is offered only with Ask on`() {
+        val coordinator = coordinator(CountingPlatform())
+        show(coordinator)
+        assertFalse("not offered with Ask off", exists("settings.ask.skipParatext"))
+
+        settings.askEnabled = true
+        compose.waitForIdle()
+        // Below the places, so scrolled to.
+        compose.onNodeWithTag("screen.askAI").performScrollToNode(hasTestTag("settings.ask.skipParatext"))
+        compose.waitForIdle()
+        compose.onNodeWithText(AskAICopy.SKIP_PARATEXT_HEADER).assertExists()
+        compose.onNodeWithText(AskAICopy.SKIP_PARATEXT_NOTE).assertExists()
+        val toggle = compose.onNode(isToggleable() and hasAnyAncestor(hasTestTag("settings.ask.skipParatext")))
+        toggle.assertIsOff()
+        assertFalse(coordinator.store.isParatextFilteringEnabled)
+
+        compose.onNodeWithTag("settings.ask.skipParatext").performClick()
+        compose.waitForIdle()
+        toggle.assertIsOn()
+        assertTrue(settings.askSkipParatext)
+        assertTrue(coordinator.store.isParatextFilteringEnabled)
+
+        compose.onNodeWithTag("settings.ask.skipParatext").performClick()
+        compose.waitForIdle()
+        assertFalse(settings.askSkipParatext)
+        assertFalse(coordinator.store.isParatextFilteringEnabled)
     }
 
     @Test

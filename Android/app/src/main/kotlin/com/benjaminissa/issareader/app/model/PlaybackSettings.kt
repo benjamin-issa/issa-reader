@@ -163,6 +163,19 @@ class PlaybackSettings(
         }
 
     /**
+     * Whether Ask leaves a book's classified front- and back-matter paratext
+     * out of what a question reads (introductions, character lists,
+     * glossaries, next-book previews). Off until the reader turns it on.
+     */
+    private var askSkipParatextState by mutableStateOf(defaults.getBoolean(ASK_SKIP_PARATEXT_KEY))
+    var askSkipParatext: Boolean
+        get() = askSkipParatextState
+        set(value) {
+            askSkipParatextState = value
+            defaults.putBoolean(ASK_SKIP_PARATEXT_KEY, value)
+        }
+
+    /**
      * How a turned page moves: Slide, Cover, or None. Slide unless the reader
      * chose otherwise — including a value this build cannot read, which a
      * later build might one day write.
@@ -406,6 +419,7 @@ class PlaybackSettings(
         const val ASK_DEFAULT_ANSWERER_KEY = "issa.ask.defaultAnswerer"
         const val ASK_PROVIDERS_OFF_KEY = "issa.ask.providersOff"
         const val ASK_SETUP_NUDGE_DISMISSED_KEY = "issa.ask.setupNudgeDismissed"
+        const val ASK_SKIP_PARATEXT_KEY = "issa.ask.skipParatext"
 
         /**
          * Written by builds up to 1.9.0 (13): the provider a question started

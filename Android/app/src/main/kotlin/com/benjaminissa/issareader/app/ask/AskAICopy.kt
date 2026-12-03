@@ -1,5 +1,6 @@
 package com.benjaminissa.issareader.app.ask
 
+import com.benjaminissa.issareader.ask.AskAnswerer
 import com.benjaminissa.issareader.ask.ProviderKind
 
 /**
@@ -108,11 +109,22 @@ object AskAICopy {
     fun accountsNote(noun: String = AskDevice.noun): String = "Keys and sign-ins stay on this $noun. The switch decides which ones Ask offers."
     fun accountSubChatGpt(model: String): String = "ChatGPT account · $model"
     fun accountSubKey(model: String): String = "API key · $model"
+    /**
+     * Which places take follow-up questions (1.10.0): the reader's own
+     * accounts do; Gemini Nano answers one question at a time.
+     */
+    const val FACT_FOLLOW_UPS = "Follow-up questions"
+    const val FACT_ONE_QUESTION = "One question at a time"
+
+    fun followUpFact(place: AskAnswerer): String = if (place == AskAnswerer.DEVICE) FACT_ONE_QUESTION else FACT_FOLLOW_UPS
     const val ACCOUNT_SIGN_IN_AGAIN = "Sign in again"
     const val ACCOUNT_KEY_AGAIN = "Enter key again"
     const val ACCOUNT_ADD = "Add"
     fun accountSwitch(kind: ProviderKind): String = "Use ${kind.displayName} in Ask AI"
     const val BETTER_HEADER = "Better answers"
+    const val SKIP_PARATEXT_HEADER = "Book extras"
+    const val SKIP_PARATEXT_TITLE = "Skip intros and previews"
+    const val SKIP_PARATEXT_NOTE = "Leaves out introductions, character lists, glossaries and next-book previews so Ask stays inside the story."
 
     // 06 Default picker
 
@@ -243,6 +255,30 @@ object AskAICopy {
     const val ANSWER_WITH = "Answer with"
     const val MENU_DEFAULT_SUB = "Default"
     const val MENU_SETTINGS = "Ask AI Settings…"
+
+    // The messages-style sheet (1.10.0): one field pinned at the foot, whose
+    // placeholder says what Send will do.
+    const val SHEET_FIELD_NEW = "Ask about the story so far…"
+    const val SHEET_FIELD_FOLLOW_UP = "Ask a follow-up…"
+    const val SHEET_FIELD_ANOTHER = "Ask a new question…"
+    const val SHEET_SEND = "Send"
+    const val SHEET_SEND_FOLLOW_UP = "Send follow-up"
+    const val SHEET_ASK_ANOTHER = "Ask another"
+    const val SHEET_COPY = "Copy"
+    const val SHEET_CANCEL = "Cancel"
+    const val SHEET_WORKING_NOTE = "You can close this; you'll be told when the answer is ready."
+    const val SHEET_CONVERSATION_FULL = "This conversation has reached the model's memory limit. Ask a new question to keep going."
+    val SHEET_FOLLOW_UP_LIMIT: String
+        get() = "This conversation has reached the ${AskJob.FOLLOW_UP_LIMIT} follow-up limit. Ask a new question to keep going."
+    fun sheetAskOnDeviceInstead(noun: String = AskDevice.noun): String = "Ask on this $noun instead"
+    fun sheetAnswerOnDevice(noun: String = AskDevice.noun): String = "Answer on this $noun"
+
+    /** A follow-up the window could not hold at full quality. */
+    const val SHEET_MEMORY_FULL_FAILURE =
+        "This conversation has reached the model's memory limit, so this follow-up couldn't be answered at full quality."
+    const val SHEET_NEW_CHAT = "Ask in a new chat"
+    const val SHEET_TRY_AGAIN = "Try again"
+    fun sheetYouAsked(question: String): String = "You asked: $question"
     const val CAPTION_CHATGPT = "Sent to OpenAI, using your ChatGPT plan"
     fun captionKey(kind: ProviderKind): String = "Sent to ${kind.displayName}, using your key"
     const val NUDGE_TITLE = "Want stronger answers?"

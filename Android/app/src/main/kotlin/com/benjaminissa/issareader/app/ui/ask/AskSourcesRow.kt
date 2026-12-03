@@ -64,6 +64,14 @@ fun AskSourcesRow(
     title: (AskSource) -> String?,
     onOpen: (AskSource) -> Unit,
     modifier: Modifier = Modifier,
+    /**
+     * Where a new answer's row starts: its first excerpt open, for the latest
+     * answer; closed, for an earlier turn of a conversation, whose opened card
+     * would push the newest answer down the sheet (1.10.0).
+     */
+    opensFirst: Boolean = true,
+    /** `ask.sources` for the latest answer only, so the tag names one row on screen. */
+    tag: String = "ask.sources",
 ) {
     val shown = AskSource.best(sources, LIMIT)
     if (shown.isEmpty()) return
@@ -72,10 +80,11 @@ fun AskSourcesRow(
     // last one's excerpts says nothing about this one's. Ordinals alone will
     // not do — two answers about one book both cite 1, 2, 3.
     val answerKey: List<Passage> = shown.map { it.passage }
-    var opened by remember(answerKey) { mutableStateOf<AskSourcesOpening.Opened>(AskSourcesOpening.Opened.Untouched) }
+    val initial = if (opensFirst) AskSourcesOpening.Opened.Untouched else AskSourcesOpening.Opened.Closed
+    var opened by remember(answerKey, opensFirst) { mutableStateOf(initial) }
     val openOrdinal = AskSourcesOpening.ordinal(opened, shown)
 
-    Column(modifier.testTag("ask.sources"), verticalArrangement = Arrangement.spacedBy(Metrics.spacing8)) {
+    Column(modifier.testTag(tag), verticalArrangement = Arrangement.spacedBy(Metrics.spacing8)) {
         Overline("Sources")
         Row(horizontalArrangement = Arrangement.spacedBy(Metrics.spacing8)) {
             for (source in shown) {
