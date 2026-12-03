@@ -280,6 +280,24 @@ class AskFollowUpCoordinatorTest {
         }
     }
 
+    /** A kept book's answer stays, but its conversation ends: the next question carries no old key. */
+    @Test
+    fun `signing out ends a kept book's conversation and keeps its answer on screen`() = harness().use { harness ->
+        harness.run {
+            register(ProviderKind.OPENAI)
+            val kept = ask(AskAnswerer.OPENAI, uuid = "device-book")
+            assertTrue(kept.canFollowUp)
+
+            coordinator.purgeAll(keeping = setOf("device-book"))
+            val after = coordinator.job("device-book")!!
+            assertSame(kept, after)
+            assertTrue("the answer stays", after.state.isAnswered)
+            assertNull("its conversation is over", after.engine)
+            assertFalse(after.canFollowUp)
+            assertNull(coordinator.followUp("And then?", "device-book"))
+        }
+    }
+
     @Test
     fun `signing out discards the account's conversations and clears every cache key`() = harness().use { harness ->
         harness.run {
