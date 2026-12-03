@@ -48,18 +48,20 @@ public struct ControlsSettingsView: View {
         }
     }
 
+    @Environment(\.settingsColumnLabels) private var columns
+
     public var body: some View {
         @Bindable var settings = settings
         let platform = SettingsPlatform.current
 
-        List {
+        SettingsList {
             #if os(macOS)
             // The Mac's place for it: its Settings window has no Playback &
             // reading section, and the bar it sets is the player's, which is
             // what this tab is about. `progressScope` drives the Mac's player
             // and mini player as it does the phone's.
             SettingsSection(note: platform.progressNote(for: settings.progressScope)) {
-                Picker("Progress bar", selection: $settings.progressScope) {
+                Picker("Progress bar".settingsLabel(columns), selection: $settings.progressScope) {
                     ForEach(ProgressScope.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
             } header: {
@@ -83,7 +85,7 @@ public struct ControlsSettingsView: View {
 
             SettingsSection(note: platform.buttonsNote(surface: surface, wheelIsBound: wheelIsBound)) {
                 ForEach(controls, id: \.self) { control in
-                    Picker(control.title, selection: binding(for: control)) {
+                    Picker(control.title.settingsLabel(columns), selection: binding(for: control)) {
                         ForEach(actions(for: control), id: \.self) { Text($0.title).tag($0) }
                     }
                 }
@@ -117,7 +119,6 @@ public struct ControlsSettingsView: View {
             }
             .paperRowBackground()
         }
-        .paperListBackground()
         .navigationTitle("Controls")
     }
 

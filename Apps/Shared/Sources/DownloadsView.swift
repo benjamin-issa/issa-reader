@@ -265,7 +265,7 @@ public struct DownloadsView: View {
         SettingsSection(note: storageNote) {
             storageSummary.padding(.vertical, Metrics.spacing8)
         }
-        .paperRowBackground()
+        .downloadsRowBackground()
     }
     #endif
 
@@ -362,7 +362,7 @@ public struct DownloadsView: View {
     #else
     private var settingsSection: some View {
         SettingsSection(note: Self.meteredRowFooter) { meteredToggle }
-            .paperRowBackground()
+            .downloadsRowBackground()
     }
     #endif
 
@@ -490,7 +490,7 @@ public struct DownloadsView: View {
             } header: {
                 Text("No longer in your library")
             }
-            .paperRowBackground()
+            .downloadsRowBackground()
             .confirmingSweep(
                 bytes: inventory.orphanBytes, isPresented: $isConfirmingSweep, sweep: sweepOrphans)
         }
@@ -602,3 +602,17 @@ private struct SettingsCard<Content: View>: View {
     }
 }
 #endif
+
+private extension View {
+    /// The paper's raised rows on the phone; nothing behind the rows on the
+    /// Mac, where a list in a window sits on the window's paper with no bands
+    /// across it (1.10.0, `SettingsList`). The downloaded books keep their
+    /// own cards.
+    func downloadsRowBackground() -> some View {
+        #if os(macOS)
+        listRowBackground(Color.clear)
+        #else
+        paperRowBackground()
+        #endif
+    }
+}

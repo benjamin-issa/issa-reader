@@ -12,6 +12,9 @@ public struct ValueStepper: View {
     let range: ClosedRange<Double>
     let step: Double
     let format: (Double) -> String
+    #if os(macOS)
+    @Environment(\.settingsColumnLabels) private var columns
+    #endif
 
     public init(
         _ title: String,
@@ -39,6 +42,19 @@ public struct ValueStepper: View {
                 .frame(minWidth: 90)
             Button("+") { adjust(step) }
                 .disabled(value + step > range.upperBound)
+        }
+        #elseif os(macOS)
+        // The name in the form's own column and the value beside the arrows,
+        // as a Mac settings window lays out a number (`SettingsList`).
+        LabeledContent(title.settingsLabel(columns)) {
+            HStack(spacing: Metrics.spacing8) {
+                Text(format(value))
+                    .font(Typography.body.monospacedDigit())
+                    .foregroundStyle(Palette.ink)
+                    .frame(minWidth: 36, alignment: .trailing)
+                Stepper(title, value: $value, in: range, step: step)
+                    .labelsHidden()
+            }
         }
         #else
         Stepper(value: $value, in: range, step: step) {
