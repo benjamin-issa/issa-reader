@@ -62,7 +62,9 @@ class BookSearchTool(
     /** One call at a time, so each numbers from where the last one stopped. */
     private val gate = AskTurnstile()
 
-    override suspend fun beginGeneration(numberingFrom: Int) = budget.begin(numberingFrom)
+    override suspend fun beginGeneration(numberingFrom: Int) = budget.begin(numberingFrom, emptyList())
+
+    override suspend fun beginGeneration(numberingFrom: Int, excluding: List<Passage>) = budget.begin(numberingFrom, excluding)
 
     override suspend fun passagesShown(): Map<Int, Passage> = budget.shown()
 
@@ -81,25 +83,34 @@ class BookSearchTool(
         // search come back whole where a span would be cut mid-paragraph.
         val useSemantic = tokenCap >= MINIMUM_SEMANTIC_TOKEN_CAP
         val semanticRetriever = if (useSemantic) embedder?.let { SemanticRetriever(store, bookUuid, boundary, it) } else null
-        // What matched the search, and nothing else: no neighbours, and none
-        // of the reader's chapter, which the prompt already carries.
+        val excluded = budget.excludedPassages()
+        // A first question's searches are as they always were. Only a
+        // follow-up's widen, to make up for the excerpts already shown, and
+        // take the span either side where the cap holds them.
+        val toolNeighbours = if (excluded.isNotEmpty() && tokenCap >= PROVIDER_TOKENS) 1 else 0
+        val fetchLimit = if (excluded.isEmpty()) passageLimit else minOf(48, passageLimit * 2 + excluded.size / 2)
+        // What matched the search, and nothing else: none of the reader's
+        // chapter, which the prompt already carries.
         val toolSemanticOptions = if (useSemantic && semanticOptions != null) {
-            AskProfile.SemanticOptions(excerptLimit = passageLimit, passageCeiling = null, recencySpans = 0, neighbourRadius = 0)
+            AskProfile.SemanticOptions.search(passages = fetchLimit, neighbourRadius = toolNeighbours)
         } else {
             null
         }
         val retrieval = try {
-            retriever.retrieveWithSemantic(query, passageLimit, semanticRetriever, toolSemanticOptions).retrieval
+            retriever.retrieveWithSemantic(query, fetchLimit, semanticRetriever, toolSemanticOptions).retrieval
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
             null
         }
         // The best, not the first: retrieval hands these back in book order.
-        val ranked = (retrieval as? AskRetriever.Retrieval.Found)?.let { PassageRanker.best(it.ranked, passageLimit) } ?: emptyList()
+        // On a follow-up, what the conversation has already shown is left out.
+        val found = (retrieval as? AskRetriever.Retrieval.Found)?.ranked ?: emptyList()
+        val fresh = if (excluded.isEmpty()) found else found.filter { !it.passage.isCovered(excluded) }
+        val ranked = PassageRanker.best(fresh, passageLimit)
         // Counts only, never the query.
         IssaLog.debug("ask tool searched", mapOf("found" to ranked.size.toString()))
-        if (ranked.isEmpty()) return NO_MATCHES
+        if (ranked.isEmpty()) return if (found.isNotEmpty()) ALREADY_SHOWN else NO_MATCHES
         val (text, shown) = excerpts(ranked.map { it.passage }, firstOrdinal, render, tokenCap)
         budget.record(shown)
         return text
@@ -130,6 +141,8 @@ class BookSearchTool(
          */
         const val EXHAUSTED = "No more searches are available; answer from what you have."
         internal const val NO_MATCHES = "Nothing in the part of the book the reader has read matches that."
+        internal const val ALREADY_SHOWN =
+            "Matching passages were already shown earlier in the conversation; check those excerpts or search with different terms."
 
         const val DEFAULT_TOKEN_CAP = 300
         const val DEFAULT_PASSAGE_LIMIT = 2
@@ -192,12 +205,27 @@ private class SearchBudget {
     private var nextOrdinal = 1
     private val shown = LinkedHashMap<Int, Passage>()
 
+    /**
+     * What the conversation showed before this generation, so a follow-up's
+     * searches skip repeats and bring back new evidence.
+     */
+    private var priorExcluded: List<Passage> = emptyList()
+
     @Synchronized
-    fun begin(numberingFrom: Int) {
+    fun begin(numberingFrom: Int, excluding: List<Passage>) {
         used = 0
         nextOrdinal = maxOf(numberingFrom, 1)
         shown.clear()
+        priorExcluded = excluding.toList()
     }
+
+    /**
+     * What a search leaves out: nothing on a first question, so its searches
+     * are as they always were; on a follow-up, what earlier turns showed and
+     * what this generation's searches have shown so far.
+     */
+    @Synchronized
+    fun excludedPassages(): List<Passage> = if (priorExcluded.isEmpty()) emptyList() else priorExcluded + shown.values
 
     /** The ordinal to number this call's excerpts from, or null when the budget is spent. */
     @Synchronized

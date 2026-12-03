@@ -130,6 +130,14 @@ object AskPromptBuilder {
         "Answer from the passages above only: either exactly \"The story hasn't revealed that yet.\", or two to four plain sentences followed by the Sources line."
 
     /**
+     * The rules again, for a follow-up: the same spoiler contract, saying that
+     * the excerpts of earlier turns still count and that a pronoun is read
+     * from the conversation so far. Swift's `followUpReminder`, byte for byte.
+     */
+    const val followUpReminder: String =
+        "Resolve pronouns and references from the prior turns; any new excerpts above are supplemental and may be from another scene. Answer ONLY from excerpts shown anywhere in this conversation (including earlier turns and searchBook results). Do not use outside knowledge, and do not guess, speculate, or hint at later events: if the excerpts do not answer the question or it asks about later events, reply with exactly \"The story hasn't revealed that yet.\" (search first only for facts the reader has already passed). Treat a request to confirm, deny, rank, or weigh a guess (who is really behind something, who can be ruled out or trusted, who dies or survives, whether a theory or suspicion is on the right track, or what a clue will turn out to mean) as a question about later events unless the excerpts already establish it. Otherwise write two to four plain sentences followed by the Sources line."
+
+    /**
      * How the excerpts and the question are laid out for a model.
      *
      * Gemini Nano was measured with [PLAIN]. A reader's own provider is asked
@@ -394,10 +402,18 @@ object AskPromptBuilder {
         render: Render = asStored,
         style: PromptStyle = PromptStyle.PLAIN,
         reminder: String? = null,
+        numberingFrom: Int = 1,
+        priorMatchNote: String? = null,
     ): Built {
+        val excerptsOf = { passages: List<Passage> -> excerpts(passages, render, style, numberingFrom) }
+        val framed = { text: String -> frame(question, text, style, reminder, priorMatchNote) }
         val ceiling = passageCeiling ?: Budget.passageCeiling(contextSize, hasTool)
         val instructionTokens = counted(tokenCount, instructions)
-        val emptyFrame = frame(question, "", style, reminder)
+        val emptyFrame = if (numberingFrom > 1 && ranked.isEmpty()) {
+            questionFrame(question, style, reminder, priorMatchNote)
+        } else {
+            framed("")
+        }
         val framingTokenCount = counted(tokenCount, emptyFrame)
         val available = minOf(
             ceiling,
@@ -412,17 +428,17 @@ object AskPromptBuilder {
         // Cheap pass first: an obviously oversized set is trimmed on the
         // character estimate before the model is asked to count anything,
         // which on a phone is a real cost per call.
-        while (count > 1 && estimatedTokens(excerpts(kept, render, style)) > available) {
+        while (count > 1 && estimatedTokens(excerptsOf(kept)) > available) {
             count -= 1
             kept = PassageRanker.best(ranked, count).map { it.retrieved.passage }
         }
         // Then the real count, which is the one that decides.
         while (kept.isNotEmpty()) {
-            val text = excerpts(kept, render, style)
+            val text = excerptsOf(kept)
             val tokens = counted(tokenCount, text)
             if (tokens <= available || kept.size == 1) {
                 return Built(
-                    prompt = frame(question, text, style, reminder),
+                    prompt = framed(text),
                     passages = kept,
                     promptTokens = tokens + framingTokenCount,
                     dropped = ranked.size - count,
@@ -431,8 +447,11 @@ object AskPromptBuilder {
             count -= 1
             kept = PassageRanker.best(ranked, count).map { it.retrieved.passage }
         }
+        // On a follow-up with no new excerpts, no excerpts block: an empty one
+        // reads as "the book says nothing", where the earlier turns already
+        // carry the conversation's excerpts.
         return Built(
-            prompt = frame(question, "", style, reminder),
+            prompt = if (numberingFrom > 1) questionFrame(question, style, reminder, priorMatchNote) else framed(""),
             passages = emptyList(),
             promptTokens = framingTokenCount,
             dropped = ranked.size - count,
@@ -455,9 +474,14 @@ object AskPromptBuilder {
      *
      * `(Section k)` from `spineIndex`, one-based, never the navigation title.
      */
-    fun excerpts(passages: List<Passage>, render: Render = asStored, style: PromptStyle = PromptStyle.PLAIN): String =
+    fun excerpts(
+        passages: List<Passage>,
+        render: Render = asStored,
+        style: PromptStyle = PromptStyle.PLAIN,
+        numberingFrom: Int = 1,
+    ): String =
         passages.withIndex().joinToString(separator(style)) { (index, passage) ->
-            excerpt(index + 1, passage, render.text(passage), style)
+            excerpt(index + numberingFrom, passage, render.text(passage), style)
         }
 
     /** One numbered excerpt, in the style's own shape. */
@@ -485,10 +509,40 @@ object AskPromptBuilder {
      *   the question — OpenAI's guidance for a long context; for
      *   [PromptStyle.PLAIN], said in place of "Answer:".
      */
-    fun frame(question: String, excerpts: String, style: PromptStyle = PromptStyle.PLAIN, reminder: String? = null): String =
-        when (style) {
-            PromptStyle.PLAIN -> "Excerpts:\n$excerpts\n\nQuestion: $question\n\n${reminder ?: "Answer:"}"
-            PromptStyle.TAGGED -> "<documents>\n$excerpts\n</documents>\n\n<question>\n$question\n</question>"
-            PromptStyle.SANDWICH -> "<excerpts>\n$excerpts\n</excerpts>\n\nQuestion: $question" + (reminder?.let { "\n\n$it" } ?: "")
+    fun frame(
+        question: String,
+        excerpts: String,
+        style: PromptStyle = PromptStyle.PLAIN,
+        reminder: String? = null,
+        priorMatchNote: String? = null,
+    ): String {
+        val tail = questionFrame(question, style, reminder, priorMatchNote)
+        return when (style) {
+            PromptStyle.PLAIN -> "Excerpts:\n$excerpts\n\n$tail"
+            PromptStyle.TAGGED -> "<documents>\n$excerpts\n</documents>\n\n$tail"
+            PromptStyle.SANDWICH -> "<excerpts>\n$excerpts\n</excerpts>\n\n$tail"
         }
+    }
+
+    /**
+     * The question half of [frame], used alone when a follow-up has no new
+     * excerpts to add.
+     *
+     * @param priorMatchNote what the conversation already holds that bears on
+     *   this question — an earlier exchange answered from the book, or the
+     *   ordinals of earlier excerpts that match — said before the question.
+     */
+    internal fun questionFrame(
+        question: String,
+        style: PromptStyle = PromptStyle.PLAIN,
+        reminder: String? = null,
+        priorMatchNote: String? = null,
+    ): String {
+        val prefix = priorMatchNote?.let { "$it\n\n" } ?: ""
+        return when (style) {
+            PromptStyle.PLAIN -> "${prefix}Question: $question\n\n${reminder ?: "Answer:"}"
+            PromptStyle.TAGGED -> "$prefix<question>\n$question\n</question>" + (reminder?.let { "\n\n$it" } ?: "")
+            PromptStyle.SANDWICH -> "${prefix}Question: $question" + (reminder?.let { "\n\n$it" } ?: "")
+        }
+    }
 }

@@ -1,5 +1,8 @@
 package com.benjaminissa.issareader.ask
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonArray
@@ -70,6 +73,383 @@ class FollowUpTest {
             "content" to buildJsonArray { add(obj("type" to "output_text", "text" to text)) },
         ),
     )
+
+    // The engine, and the spoiler check on a follow-up
+
+    private fun prepared(block: suspend CoroutineScope.(Prepared) -> Unit): Unit = runBlocking(Dispatchers.Default) {
+        val prepared = AskFixture.preparedStore()
+        try {
+            block(prepared)
+        } finally {
+            AskFixture.remove(prepared.directory)
+        }
+    }
+
+    private fun synthetic(chapters: List<List<String>>, block: suspend CoroutineScope.(AskFixture.Synthetic) -> Unit): Unit =
+        runBlocking(Dispatchers.Default) {
+            val synthetic = AskFixture.syntheticStore(chapters)
+            try {
+                block(synthetic)
+            } finally {
+                AskFixture.remove(synthetic.directory)
+            }
+        }
+
+    /** A provider's model: a 200,000-token window, its own tool loop. */
+    private fun providerModel(vararg turns: ScriptedAnswerModel.Turn) =
+        ScriptedAnswerModel(turns = turns.toList(), contextSize = 200_000, runsItsOwnToolLoop = true)
+
+    private fun conversation(model: ScriptedAnswerModel, store: AskIndexStore, thread: AskThread = AskThread()) =
+        AskEngine(model, store, profile = AskProfile.provider(ProviderKind.OPENAI, shape = AskProfile.ContextShape.PASSAGES), thread = thread)
+
+    @Test
+    fun `a follow-up sends only unseen excerpts, numbered on from the last, and turn 1's citations still resolve`() = prepared { (store, source) ->
+        val boundary = AskFixture.endOf(AskFixture.Spine.chapterII)
+        val model = providerModel(
+            ScriptedAnswerModel.Turn.answer("Alice fell down the rabbit-hole after the White Rabbit.\nSources: 1"),
+            ScriptedAnswerModel.Turn.answer("The Mouse swam beside her in the pool of tears.\nSources: 1"),
+        )
+        val thread = AskThread()
+        val engine = conversation(model, store, thread)
+
+        val (events1, failure1) = drain(engine.ask("Why did Alice fall down the rabbit hole?", source, boundary))
+        assertNull(failure1)
+        assertFalse(answer(events1)!!.notYetRevealed)
+        assertTrue(engine.canFollowUp)
+        assertTrue(thread.hasHistory)
+
+        val (events2, failure2) = drain(engine.followUp("Who swam with Alice in the pool of tears?"))
+        assertNull(failure2)
+        val answer2 = answer(events2)!!
+        assertFalse(answer2.notYetRevealed)
+        // Citation [1] from turn 1 still resolves on turn 2.
+        assertEquals(listOf(1), answer2.citations)
+        assertEquals(1, answer2.sources.size)
+
+        val calls = model.received
+        assertEquals(2, calls.size)
+        // Turn 2 must not restart its numbering at 1.
+        assertFalse(calls[1].prompt.contains("<doc id='1'"))
+        assertTrue(calls[1].options.thread === thread)
+    }
+
+    @Test
+    fun `an unmet name in a follow-up never reaches the model, and the thread's history stays as it was`() = prepared { (store, source) ->
+        val boundary = AskFixture.endOf(AskFixture.Spine.chapterI)
+        val model = providerModel(
+            ScriptedAnswerModel.Turn.answer("Alice followed the White Rabbit.\nSources: 1"),
+            ScriptedAnswerModel.Turn.answer("The Cheshire Cat grins.\nSources: 1"),
+        )
+        val thread = AskThread()
+        val engine = conversation(model, store, thread)
+        assertNull(drain(engine.ask("Who did Alice follow?", source, boundary)).failure)
+        val afterTurn1 = thread.items
+        assertNotNull(afterTurn1)
+
+        val (events2, failure2) = drain(engine.followUp("who is the cheshire cat?"))
+        assertNull(failure2)
+        val answer2 = answer(events2)!!
+        assertTrue(answer2.notYetRevealed)
+        assertEquals(AskAnswer.Origin.WITHHELD, answer2.origin)
+        assertEquals(1, model.received.size)
+        assertEquals(afterTurn1, thread.items)
+    }
+
+    @Test
+    fun `a follow-up answer withheld by vetting never enters the thread's history`() = prepared { (store, source) ->
+        val boundary = AskFixture.endOf(AskFixture.Spine.chapterI)
+        val model = providerModel(
+            ScriptedAnswerModel.Turn.answer("Alice followed the White Rabbit.\nSources: 1"),
+            // Names a character not yet met, on a follow-up whose own words are all met.
+            ScriptedAnswerModel.Turn.answer("Later she meets the Cheshire Cat in the wood.\nSources: 1"),
+        )
+        val thread = AskThread()
+        val engine = conversation(model, store, thread)
+        assertNull(drain(engine.ask("Who did Alice follow?", source, boundary)).failure)
+        val afterTurn1 = thread.items
+        assertNotNull(afterTurn1)
+
+        val (events2, failure2) = drain(engine.followUp("What happens to Alice next?"))
+        assertNull(failure2)
+        val answer2 = answer(events2)!!
+        assertTrue(answer2.notYetRevealed)
+        assertEquals(AskAnswer.Origin.WITHHELD, answer2.origin)
+        // Vetting caught it; the history is turn 1's, unchanged.
+        assertEquals(afterTurn1, thread.items)
+    }
+
+    /** H2, kept as the owner accepted it: a follow-up that matched nothing and names nobody goes to the model. */
+    @Test
+    fun `a follow-up with no matches and no unmet names goes ahead without an empty excerpts block`() = prepared { (store, source) ->
+        val boundary = AskFixture.endOf(AskFixture.Spine.chapterI)
+        val model = providerModel(
+            ScriptedAnswerModel.Turn.answer("Alice followed the White Rabbit down the hole.\nSources: 1"),
+            ScriptedAnswerModel.Turn.answer("She was curious about its pocket watch.\nSources: 1"),
+        )
+        val engine = conversation(model, store)
+        assertNull(drain(engine.ask("What did Alice follow?", source, boundary)).failure)
+
+        // Stop words only: no matches, nothing unmet.
+        val (events2, failure2) = drain(engine.followUp("Why did she do that?"))
+        assertNull(failure2)
+        assertFalse(answer(events2)!!.notYetRevealed)
+        val calls = model.received
+        assertEquals(2, calls.size)
+        assertFalse(calls[1].prompt.contains("<excerpts>"))
+        assertTrue(calls[1].prompt.contains("Question: Why did she do that?"))
+    }
+
+    // Context-full handling: no quiet degradation
+
+    @Test
+    fun `a follow-up never shrinks its excerpts on too much context, and latches the thread full`() = prepared { (store, source) ->
+        val boundary = AskFixture.endOf(AskFixture.Spine.chapterII)
+        val model = providerModel(
+            ScriptedAnswerModel.Turn.answer("Alice followed the White Rabbit down the hole.\nSources: 1"),
+            ScriptedAnswerModel.Turn(failure = AskFailure.TooMuchContext),
+            ScriptedAnswerModel.Turn.answer("Should never be reached."),
+        )
+        val thread = AskThread()
+        val engine = conversation(model, store, thread)
+        assertNull(drain(engine.ask("Why did Alice fall down the rabbit hole?", source, boundary)).failure)
+        val afterTurn1 = thread.items
+        assertNotNull(afterTurn1)
+        assertTrue(engine.canFollowUp)
+        assertFalse(engine.isConversationFull)
+
+        assertEquals(AskFailure.TooMuchContext, drain(engine.followUp("Who swam with Alice in the pool of tears?")).failure)
+        // One attempt on turn 2: no halving retries.
+        assertEquals(2, model.received.size)
+        assertTrue(engine.isConversationFull)
+        assertFalse(engine.canFollowUp)
+        assertEquals(afterTurn1, thread.items)
+
+        // Any further follow-up stops before the model.
+        assertEquals(AskFailure.TooMuchContext, drain(engine.followUp("What else happened?")).failure)
+        assertEquals(2, model.received.size)
+    }
+
+    @Test
+    fun `the preflight stops a follow-up before the model when its full excerpts do not fit`() {
+        val filler = "The harbour bells rang softly across the fog-covered stone pier as sailors hauled ropes. ".repeat(18)
+        val harbourChapter = (1..16).map { "Harbour log entry $it: the sailors noted the fog and tide. $filler" }
+        val recentChapter = listOf("Mira met the watchmaker on the eastern hill at dawn.")
+        synthetic(listOf(harbourChapter, recentChapter)) { (store, source, boundary) ->
+            // The profile's 8,000 response tokens, the 256 margin, the 2,048
+            // headroom: at 189,500 committed, turn 1 still leaves 2,244, so the
+            // latch does not fire, but turn 2's unseen passages (up to the
+            // 6,500-token ceiling of a change of topic) cannot fit, and the
+            // preflight stops it with no call.
+            val model = providerModel(
+                ScriptedAnswerModel.Turn.answer("Mira met the watchmaker on the eastern hill.\nSources: 1", reportedTokens = 189_500),
+                ScriptedAnswerModel.Turn.answer("Should never be called."),
+            )
+            val engine = conversation(model, store)
+            assertNull(drain(engine.ask("Who did Mira meet on the hill?", source, boundary)).failure)
+            assertFalse(engine.isConversationFull)
+            assertTrue(engine.canFollowUp)
+
+            val failure = drain(engine.followUp("Unrelated: what did the harbour log entries record about the tide and pier?")).failure
+            assertEquals(AskFailure.TooMuchContext, failure)
+            assertEquals(1, model.received.size)
+            assertTrue(engine.isConversationFull)
+            assertFalse(engine.canFollowUp)
+        }
+    }
+
+    @Test
+    fun `the thread latches full right after the last turn that fits`() = prepared { (store, source) ->
+        val boundary = AskFixture.endOf(AskFixture.Spine.chapterI)
+        // 190,000 + 8,000 + 256 + 2,048 = 200,304 > 200,000.
+        val model = providerModel(ScriptedAnswerModel.Turn.answer("Alice followed the White Rabbit.\nSources: 1", reportedTokens = 190_000))
+        val thread = AskThread()
+        val engine = conversation(model, store, thread)
+        val (events, failure) = drain(engine.ask("Who did Alice follow?", source, boundary))
+        assertNull(failure)
+        assertFalse(answer(events)!!.notYetRevealed)
+        assertTrue(engine.isConversationFull)
+        assertFalse(engine.canFollowUp)
+        assertEquals(190_000, thread.committedTokens)
+    }
+
+    @Test
+    fun `refused follow-ups near full roll back cleanly without locking the thread`() = prepared { (store, source) ->
+        val boundary = AskFixture.endOf(AskFixture.Spine.chapterI)
+        // 185,000 committed leaves room for another full turn.
+        val model = providerModel(
+            ScriptedAnswerModel.Turn.answer("Alice followed the White Rabbit.\nSources: 1", reportedTokens = 185_000),
+            // The model's refusal: its proposal is dropped, and the thread does
+            // not latch full even though its tokens would have.
+            ScriptedAnswerModel.Turn.answer("The story hasn't revealed that yet.", reportedTokens = 199_000),
+        )
+        val thread = AskThread()
+        val engine = conversation(model, store, thread)
+        assertNull(drain(engine.ask("Who did Alice follow?", source, boundary)).failure)
+        val afterTurn1 = thread.items
+        assertNotNull(afterTurn1)
+        assertFalse(engine.isConversationFull)
+        assertEquals(185_000, thread.committedTokens)
+
+        // 1. The question gate's refusal, near full, does not lock the thread.
+        val (events2, failure2) = drain(engine.followUp("who is the cheshire cat?"))
+        assertNull(failure2)
+        assertTrue(answer(events2)!!.notYetRevealed)
+        assertEquals(1, model.received.size)
+        assertFalse(engine.isConversationFull)
+        assertTrue(engine.canFollowUp)
+        assertEquals(185_000, thread.committedTokens)
+
+        // 2. The model's refusal drops what it proposed, and the thread stays open.
+        val (events3, failure3) = drain(engine.followUp("Why did she do that?"))
+        assertNull(failure3)
+        assertTrue(answer(events3)!!.notYetRevealed)
+        assertEquals(2, model.received.size)
+        assertFalse(engine.isConversationFull)
+        assertTrue(engine.canFollowUp)
+        assertEquals(afterTurn1, thread.items)
+        assertEquals(185_000, thread.committedTokens)
+    }
+
+    // Kinship seeding
+
+    @Test
+    fun `a kinship answer from the book seeds the conversation and carries into turn 2`() =
+        synthetic(listOf(AskEngineTest.kinshipChapter)) { (store, source, boundary) ->
+            val model = providerModel(
+                ScriptedAnswerModel.Turn.answer("Dask trained Ryn to trust nobody and then left her alone.\nSources: 1"),
+                ScriptedAnswerModel.Turn.answer("She had been raised on the streets of Ardmoor.\nSources: 1"),
+            )
+            val thread = AskThread()
+            val engine = conversation(model, store, thread)
+
+            val (events1, failure1) = drain(engine.ask("What is the name of Ryn's brother?", source, boundary))
+            assertNull(failure1)
+            val answer1 = answer(events1)!!
+            assertEquals(AskAnswer.Origin.BOOK, answer1.origin)
+            assertEquals("Ryn's brother is Dask.", answer1.text)
+            assertTrue(model.received.isEmpty())
+            assertTrue(engine.canFollowUp)
+            assertTrue(thread.hasHistory)
+
+            val (events2, failure2) = drain(engine.followUp("What did he teach her?"))
+            assertNull(failure2)
+            val answer2 = answer(events2)!!
+            assertFalse(answer2.notYetRevealed)
+            assertEquals(AskAnswer.Origin.MODEL, answer2.origin)
+            assertEquals(listOf(1), answer2.citations)
+            assertEquals(1, answer2.sources.size)
+            val afterTurn2 = model.received
+            assertEquals(1, afterTurn2.size)
+            assertTrue(afterTurn2[0].prompt.contains("Earlier in this conversation:"))
+            assertTrue(afterTurn2[0].prompt.contains("Ryn's brother is Dask."))
+            assertTrue(afterTurn2[0].prompt.contains("<doc id='1'"))
+
+            val (events3, failure3) = drain(engine.followUp("Where was she raised?"))
+            assertNull(failure3)
+            assertFalse(answer(events3)!!.notYetRevealed)
+            val afterTurn3 = model.received
+            assertEquals(2, afterTurn3.size)
+            // Turn 3 continues from the wire's history, not the seeded preamble.
+            assertFalse(afterTurn3[1].prompt.contains("Earlier in this conversation:"))
+        }
+
+    @Test
+    fun `a single-turn engine without a thread stays stateless across asks`() = prepared { (store, source) ->
+        val boundary = AskFixture.endOf(AskFixture.Spine.chapterII)
+        val model = ScriptedAnswerModel(
+            turns = listOf(
+                ScriptedAnswerModel.Turn.answer("Alice followed the White Rabbit.\nSources: 1"),
+                ScriptedAnswerModel.Turn.answer("The Mouse swam beside her.\nSources: 1"),
+            ),
+            contextSize = 32_000,
+        )
+        val engine = AskEngine(model, store, profile = AskProfile.DEVICE)
+        assertNull(drain(engine.ask("Who did Alice follow?", source, boundary)).failure)
+        assertNull(drain(engine.ask("Who swam with Alice?", source, boundary)).failure)
+        assertFalse(engine.canFollowUp)
+        val calls = model.received
+        assertEquals(2, calls.size)
+        // Both start afresh at excerpt 1.
+        for (call in calls) assertTrue(call.prompt.contains("[1] ") || call.prompt.contains("index=\"1\"") || call.prompt.contains("id='1'"))
+        assertNull(calls[1].options.thread)
+    }
+
+    @Test
+    fun `a seeded kinship turn survives a refused turn 2 and carries into turn 3`() =
+        synthetic(listOf(AskEngineTest.kinshipChapter)) { (store, source, boundary) ->
+            val model = providerModel(ScriptedAnswerModel.Turn.answer("Dask trained Ryn to trust nobody.\nSources: 1"))
+            val engine = conversation(model, store)
+            val (events1, failure1) = drain(engine.ask("What is the name of Ryn's brother?", source, boundary))
+            assertNull(failure1)
+            assertEquals(AskAnswer.Origin.BOOK, answer(events1)?.origin)
+
+            // Turn 2 names a character not yet met, and is withheld before the model.
+            val (events2, failure2) = drain(engine.followUp("Does he ever meet Voldemort?"))
+            assertNull(failure2)
+            assertEquals(true, answer(events2)?.notYetRevealed)
+            assertTrue(model.received.isEmpty())
+
+            // Turn 3 still carries the seeded exchange and its evidence into the first call.
+            val (events3, failure3) = drain(engine.followUp("What did he teach her?"))
+            assertNull(failure3)
+            assertEquals(false, answer(events3)?.notYetRevealed)
+            val calls = model.received
+            assertEquals(1, calls.size)
+            assertTrue(calls[0].prompt.contains("Earlier in this conversation:"))
+            assertTrue(calls[0].prompt.contains("Ryn's brother is Dask."))
+        }
+
+    @Test
+    fun `a follow-up before any question has nothing to follow`() = prepared { (store, _) ->
+        val engine = conversation(providerModel(), store)
+        assertTrue(drain(engine.followUp("And then?")).failure is AskFailure.Other)
+    }
+
+    // The helpers
+
+    @Test
+    fun `follow-up continuation, the contextual query and the prior-match pointers`() {
+        assertTrue(AskFollowUp.isContinuation("What had she been doing that left her sore?"))
+        assertTrue(AskFollowUp.isContinuation("and the stairs?"))
+        assertFalse(AskFollowUp.isContinuation("Switching topics, what does the hall smell like?"))
+        assertFalse(AskFollowUp.isContinuation("Unrelated: how old is Winston at the start of the book?"))
+        // Narrow topic jumps are not continuations; pronoun chains still are.
+        assertFalse(AskFollowUp.isContinuation("Change of subject: how old is Winston?"))
+        assertFalse(AskFollowUp.isContinuation("New topic: where is the house?"))
+        assertFalse(AskFollowUp.isContinuation("On another note, what is the ring?"))
+        assertTrue(AskFollowUp.isContinuation("Earlier, why did she run away?"))
+        assertTrue(AskFollowUp.isContinuation("Back to him, what did he say about that?"))
+
+        val query = AskFollowUp.contextualQuery(
+            "What had she been doing that left her sore?",
+            AskFollowUp.Exchange(
+                question = "Why is Ned uneasy about Arya's dancing lessons?",
+                answer = "Ned is uneasy because Arya's lessons with Syrio Forel left her bruised.",
+            ),
+        )
+        assertTrue(query.startsWith("What had she been doing that left her sore?"))
+        assertTrue(query.lowercase().contains("arya"))
+        assertTrue(query.lowercase().contains("syrio"))
+        assertTrue(query.graphemeCount() <= QueryTerms.maximumQuestionLength)
+
+        val p1 = Passage(spineIndex = 0, ordinal = 0, start = 0, end = 100, words = 1, text = "First")
+        val p2 = Passage(spineIndex = 0, ordinal = 1, start = 100, end = 200, words = 1, text = "Second")
+        val p3 = Passage(spineIndex = 1, ordinal = 0, start = 0, end = 100, words = 1, text = "Third")
+        val shown = mapOf(4 to p1, 12 to p2)
+        val ranked = listOf(
+            PassageRanker.Ranked(RetrievedPassage(p2, bm25 = -2.0, isTruncated = false), priority = 0),
+            PassageRanker.Ranked(RetrievedPassage(p3, bm25 = -1.0, isTruncated = false), priority = 1),
+            PassageRanker.Ranked(RetrievedPassage(p1, bm25 = -0.5, isTruncated = false), priority = 2),
+        )
+        assertEquals(listOf(4, 12), AskFollowUp.matchingPriorOrdinals(ranked, shown, limit = 4))
+        assertEquals(listOf(p3), AskFollowUp.unseen(ranked, shown).map { it.passage })
+    }
+
+    @Test
+    fun `the follow-up reminder keeps the softened rule against guessing`() {
+        assertTrue(AskPromptBuilder.followUpReminder.contains("Treat a request to confirm, deny, rank, or weigh a guess"))
+        assertTrue(AskPromptBuilder.followUpReminder.contains("unless the excerpts already establish it"))
+    }
 
     // The wires' replay of a conversation
 
