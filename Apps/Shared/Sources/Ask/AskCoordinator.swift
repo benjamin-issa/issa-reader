@@ -1232,6 +1232,11 @@ final class AskCoordinator {
         for (uuid, task) in preparing where !kept.contains(uuid) { task.cancel() }
         preparing = preparing.filter { kept.contains($0.key) }
         embeddingScheduler.purgeBooks(keeping: kept)
+        // Every book's, kept ones included: the identifier lets OpenAI tell one
+        // book's questions from another's, and a sign-out is where the policy
+        // says that link ends. A kept book's open conversation keeps the one
+        // its thread already carries; its next new question gets a new one.
+        bookCacheKeys.removeAll()
         if let request = reopenRequest, !kept.contains(request) { reopenRequest = nil }
         // Only when nothing kept is still answering: the assertion is what lets
         // a question finish in the background.

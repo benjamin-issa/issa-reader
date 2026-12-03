@@ -146,6 +146,41 @@ struct AskFollowUpCoordinatorTests {
         #expect(rig.built.count == 1)
     }
 
+    /// `bookCacheKeys` is private; read it the way a debugger would.
+    /// `@Observable` renames stored properties with a leading underscore.
+    static func cacheKeys(_ coordinator: AskCoordinator) -> [String: String]? {
+        for child in Mirror(reflecting: coordinator).children
+        where child.label == "bookCacheKeys" || child.label == "_bookCacheKeys" {
+            return child.value as? [String: String]
+        }
+        return nil
+    }
+
+    @Test("signing out forgets every book's caching identifier, and the next question gets a new one")
+    func signOutForgetsCacheIdentifiers() async throws {
+        let rig = try AskProviderTests.Rig()
+        defer { rig.cleanUp() }
+        rig.register(.openAI)
+        let source = try AskCoordinatorTests.source()
+        let first = try #require(rig.coordinator.ask(
+            "What did Alice follow?", source: source, boundary: AskCoordinatorTests.boundary(), answerer: .openAI,
+        ))
+        await first.task?.value
+        let before = try #require(Self.cacheKeys(rig.coordinator)?[source.bookUUID])
+
+        // What sign-out calls. Kept books included: the policy says the link
+        // ends at sign-out.
+        rig.coordinator.purgeAll(keeping: [source.bookUUID])
+        #expect(Self.cacheKeys(rig.coordinator)?.isEmpty == true)
+
+        let again = try #require(rig.coordinator.ask(
+            "What did Alice follow?", source: source, boundary: AskCoordinatorTests.boundary(), answerer: .openAI,
+        ))
+        await again.task?.value
+        let after = try #require(Self.cacheKeys(rig.coordinator)?[source.bookUUID])
+        #expect(after != before)
+    }
+
     @Test("context-full follow-up preserves earlier turns and allows starting a fresh chat")
     func coordinatorHandlesContextFullAndStartsFreshChat() async throws {
         let rig = try AskProviderTests.Rig()
