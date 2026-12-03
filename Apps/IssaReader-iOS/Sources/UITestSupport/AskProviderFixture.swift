@@ -56,6 +56,10 @@ enum AskProviderFixture {
         settings.askDefaultAnswerer = value(after: defaultArgument)
         settings.askProvidersOff = value(after: providersOffArgument)?.split(separator: ",").map(String.init) ?? []
         settings.askSetupNudgeDismissed = false
+        // "Skip intros and previews" (1.10.0) is kept between launches like
+        // the rest, so a test that turns it on must not leave it on for the
+        // next.
+        settings.askSkipParatext = false
     }
 
     static let models: [ProviderKind: [ProviderModel]] = [
@@ -88,8 +92,14 @@ enum AskProviderFixture {
                 keys.register(kind, key: "fixture-\(kind.rawValue)-key", model: model)
             }
         }
+        // Runs its own tool loop, as the real provider models do: only then
+        // does the engine keep a conversation, and the sheet offer a
+        // follow-up. Without it no sweep could ever draw one.
         let answer: @MainActor (ProviderKind, ProviderModel, String) -> any AnswerModel = { _, _, _ in
-            ScriptedAnswerModel(turns: [.answer("The rabbit hurried past, late for something.\nSources: 1")])
+            ScriptedAnswerModel(
+                turns: [.answer("The rabbit hurried past, late for something.\nSources: 1")],
+                contextSize: 1_000_000, runsItsOwnToolLoop: true,
+            )
         }
         let list: @Sendable (ProviderKind, String) async throws -> [ProviderModel] = { kind, key in
             if key.hasPrefix("bad") { throw ProviderCatalog.Failure.keyRefused }

@@ -622,6 +622,10 @@ final class LayoutSweepTests: XCTestCase {
         let pill = app.descendants(matching: .any)
             .matching(NSPredicate(format: "label CONTAINS %@", "Answered by OpenAI")).firstMatch
         XCTAssertTrue(pill.waitForExistence(timeout: 10), "the pill says OpenAI answered, not Anthropic")
+        // One field pinned at the foot (1.10.0): after an own-account answer
+        // it continues the conversation, and Send is always on screen.
+        XCTAssertEqual(field.placeholderValue, "Ask a follow-up…", "an own-account answer takes a follow-up")
+        XCTAssertTrue(app.buttons["ask.send"].firstMatch.exists, "Send is always next to the field")
         capture(app, "askOwnKeyAnswered")
     }
 
@@ -638,6 +642,128 @@ final class LayoutSweepTests: XCTestCase {
         XCTAssertTrue(band.waitForExistence(timeout: 10))
         XCTAssertTrue(band.label.contains("Anthropic"), "with no device model, the key is what answers")
         capture(app, "askNoDeviceModel")
+    }
+
+    // MARK: - Ask follow-ups (PR #20, 1.10.0)
+
+    /// Opens the sheet with OpenAI chosen, for the follow-up tests.
+    private func openAskWithOpenAI(_ app: XCUIApplication) -> Bool {
+        guard openAsk(app) else { return false }
+        let band = app.descendants(matching: .any)["ask.answerer.caption"].firstMatch
+        XCTAssertTrue(band.waitForExistence(timeout: 10))
+        if !band.label.contains("OpenAI") {
+            let menu = app.descendants(matching: .any)["ask.answerer"].firstMatch
+            if menu.waitForExistence(timeout: 5) {
+                menu.tap()
+                let openAI = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "OpenAI")).firstMatch
+                if openAI.waitForExistence(timeout: 10) { openAI.tap() }
+            }
+        }
+        XCTAssertTrue(band.label.contains("OpenAI"), "the question goes to OpenAI")
+        return band.label.contains("OpenAI")
+    }
+
+    private func asked(_ question: String, in app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label == %@", "You asked: \(question)")).firstMatch
+    }
+
+    /// An own-account answer, then three follow-ups through the one field:
+    /// each earlier exchange stays above the newest, which is what the sheet
+    /// shows; the field keeps offering a follow-up; Ask another starts afresh
+    /// at the reader's default.
+    func testAskFollowUps() throws {
+        let app = launch([
+            "-issa.library.mode", "all", "-IssaUITestFixtureAskProviders",
+            "-IssaUITestFixtureAskKeys", "openai", "-IssaUITestFixtureAskDefault", "openai",
+        ])
+        guard try openReader(app) != nil else { return }
+        guard openAskWithOpenAI(app) else { return }
+
+        let field = app.descendants(matching: .any)["ask.field"].firstMatch
+        let send = app.buttons["ask.send"].firstMatch
+        XCTAssertTrue(send.exists, "Send is on screen before anything is typed")
+        XCTAssertFalse(send.isEnabled, "Send waits for something to send")
+        field.tap()
+        field.typeText("Who hurried past?\n")
+        XCTAssertTrue(app.staticTexts["ask.answer"].firstMatch.waitForExistence(timeout: 30), "no answer")
+        XCTAssertEqual(field.placeholderValue, "Ask a follow-up…", "an own-account answer takes a follow-up")
+        XCTAssertFalse(app.descendants(matching: .any)["ask.answerer"].exists,
+                       "the place is fixed once the conversation has started")
+
+        for (step, question) in ["And then what did it do?", "Why was it late?", "Where was it going?"].enumerated() {
+            field.tap()
+            field.typeText(question + "\n")
+            XCTAssertTrue(asked(question, in: app).waitForExistence(timeout: 30), "follow-up \(step + 1) was not asked")
+            XCTAssertTrue(app.staticTexts["ask.answer"].firstMatch.waitForExistence(timeout: 30),
+                          "follow-up \(step + 1) was not answered")
+            XCTAssertEqual(field.placeholderValue, "Ask a follow-up…", "follow-up \(step + 1) offers another")
+            if step == 0 { capture(app, "askFollowUpAnswered") }
+        }
+        capture(app, "askConversation")
+        XCTAssertTrue(asked("Who hurried past?", in: app).exists,
+                      "the first exchange is still in the conversation")
+
+        // The conversation from the top, as a reader scrolls back up to it:
+        // down a swipe at a time, and only until the first question clears
+        // the header, because a swipe down at the top drags the sheet itself.
+        let first = asked("Who hurried past?", in: app)
+        let header = app.buttons["Done"].firstMatch
+        let scroller = app.scrollViews["ask.conversation"].firstMatch
+        for _ in 0..<12 where first.frame.minY < header.frame.maxY {
+            scroller.swipeDown(velocity: .slow)
+        }
+        XCTAssertGreaterThanOrEqual(first.frame.minY, header.frame.maxY, "the first question can be scrolled back to")
+        capture(app, "askConversationTop")
+
+        let another = app.buttons["Ask another"].firstMatch
+        reveal(another, in: app)
+        another.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["ask.answerer.caption"].firstMatch.waitForExistence(timeout: 10),
+                      "Ask another goes back to a new question")
+        XCTAssertFalse(asked("Who hurried past?", in: app).exists, "Ask another leaves the old conversation on screen")
+        XCTAssertEqual(field.placeholderValue, "Ask about the story so far…")
+    }
+
+    /// The sheet closed mid-conversation and opened again: the conversation is
+    /// gone (memory only) and the reader starts afresh.
+    func testAskFollowUpForgottenOnClose() throws {
+        let app = launch([
+            "-issa.library.mode", "all", "-IssaUITestFixtureAskProviders",
+            "-IssaUITestFixtureAskKeys", "anthropic", "-IssaUITestFixtureAskNoDeviceModel",
+        ])
+        guard try openReader(app) != nil else { return }
+        guard openAsk(app) else { return }
+        let field = app.descendants(matching: .any)["ask.field"].firstMatch
+        field.tap()
+        field.typeText("Who hurried past?\n")
+        XCTAssertTrue(app.staticTexts["ask.answer"].firstMatch.waitForExistence(timeout: 30), "no answer")
+        field.tap()
+        field.typeText("Why was it late?\n")
+        XCTAssertTrue(asked("Why was it late?", in: app).waitForExistence(timeout: 30))
+        app.buttons["Done"].firstMatch.tap()
+        _ = app.wait(for: .runningForeground, timeout: 10)
+        guard openAsk(app) else { return }
+        XCTAssertFalse(asked("Why was it late?", in: app).exists, "a closed sheet's conversation came back")
+        XCTAssertFalse(asked("Who hurried past?", in: app).exists, "a closed sheet's conversation came back")
+    }
+
+    /// Settings › Ask AI › Book extras (PR #21): off by default — the
+    /// fixture's reset puts it back off, as a fresh install has it — and it
+    /// turns on and back off.
+    func testAskBookExtrasSwitch() throws {
+        let app = launch(["-IssaUITestFixtureAskProviders"])
+        guard openAskAISettings(app) else { return }
+        let toggle = app.switches["settings.ask.skipParatext"].firstMatch
+        XCTAssertTrue(toggle.waitForExistence(timeout: 10), "the Book extras switch is missing")
+        guard toggle.exists else { return }
+        settle(toggle, in: app)
+        XCTAssertEqual(toggle.value as? String, "0", "off unless the reader turns it on")
+        capture(app, "askBookExtras")
+        tapSwitch(toggle)
+        XCTAssertEqual(toggle.value as? String, "1", "the switch did not turn on")
+        tapSwitch(toggle)
+        XCTAssertEqual(toggle.value as? String, "0", "could not turn it back off")
     }
 
     // MARK: - Ask AI settings

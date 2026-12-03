@@ -2,8 +2,8 @@
 import IssaUI
 import SwiftUI
 
-/// The Mac's Ask popover: the sheet's contents, in a box that scrolls and that
-/// the reader can drag bigger.
+/// The Mac's Ask popover: the sheet's contents, in a box the reader can drag
+/// bigger.
 ///
 /// A popover is sized by what is inside it, so "resizable" here means resizing
 /// the content — there is no window frame to take hold of, and `NSPopover` will
@@ -35,25 +35,27 @@ struct AskPanel: View {
     /// Narrower than this and the header's title, its Beta pill and its Done
     /// button stop fitting on one line.
     private static let minWidth: Double = 360
-    private static let minHeight: Double = 280
+    /// The header, the field and a turn of conversation between them; below
+    /// this the pinned field leaves the conversation no room.
+    private static let minHeight: Double = 380
     /// Wider or taller than this and the popover is bigger than the reading
     /// window it is pointing at on the smallest Mac laptop.
     private static let maxWidth: Double = 720
     private static let maxHeight: Double = 820
 
     var body: some View {
-        ScrollView {
-            AskSheet(model: model, layout: .panel)
-        }
-        // Nothing to bounce against when the composer is half the panel's
-        // height, which is most of the time.
-        .scrollBounceBehavior(.basedOnSize)
-        .frame(width: width, height: height)
-        // The sheet paints its own paper, but in `.panel` it is only as tall as
-        // it needs to be — so below a short question the popover's own material
-        // would otherwise show through.
-        .background(Palette.paper)
-        .overlay(alignment: .bottomTrailing) { grabber }
+        // The sheet scrolls its own conversation and pins the field at the
+        // foot (1.10.0), so it fills the frame rather than being wrapped in a
+        // scroller of its own.
+        AskSheet(model: model, layout: .panel)
+            // Clamped here too: a height saved before 1.10.0 raised the
+            // minimum may be below it.
+            .frame(
+                width: Self.clamped(width, from: Self.minWidth, to: Self.maxWidth),
+                height: Self.clamped(height, from: Self.minHeight, to: Self.maxHeight),
+            )
+            .background(Palette.paper)
+            .overlay(alignment: .bottomTrailing) { grabber }
     }
 
     /// Three strokes across the corner, which is what a box that can be dragged

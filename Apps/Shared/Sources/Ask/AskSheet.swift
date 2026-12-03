@@ -3,32 +3,28 @@ import IssaAsk
 import IssaUI
 import SwiftUI
 
-/// One question, one answer, nothing kept.
+/// A conversation about the book, nothing kept.
 ///
-/// Four states in one view rather than four screens, because they are one
-/// thought: the reader asks, waits, reads, and either asks again or closes. A
-/// navigation stack between them would put a Back button on a conversation that
-/// has nowhere to go back to.
+/// Laid out as a messages screen (1.10.0): the conversation scrolls above,
+/// anchored to the bottom so the newest turn sits against the field, and one
+/// field with a Send button is pinned at the foot. Before 1.10.0 the field sat
+/// at the top and vanished once an answer arrived, and readers tapped Done
+/// when they meant to send; now Send is always on screen next to the field and
+/// Done is the only control at the top.
 ///
-/// Done always dismisses, and a working job carries on behind it — which is the
-/// point of the whole job model, and the reason the footer says so in words.
+/// One view rather than screens, because it is one thought: the reader asks,
+/// waits, reads, and either asks again or closes. A navigation stack between
+/// them would put a Back button on a conversation that has nowhere to go back
+/// to. Done always dismisses, and a working job carries on behind it — which is
+/// the point of the whole job model, and the reason the waiting note says so
+/// in words.
 struct AskSheet: View {
-    /// What is holding this view, and therefore whether it may take all the
-    /// height it is offered.
-    ///
-    /// A sheet's height is the sheet's business — the detents decide it, and the
-    /// stack fills whatever they settle on so the composer stays at the top
-    /// rather than floating in the middle. A panel's height is the *content's*
-    /// business: a popover is sized by what is inside it, so a stack that always
-    /// claims the full height reports a height that means nothing, and the
-    /// scroller wrapped around it never learns there is anything to scroll.
+    /// What is holding this view. Both fill the height they are offered now
+    /// that the field is pinned at the foot: the sheet's detents decide its
+    /// height, and the Mac's panel is a fixed frame the reader drags bigger.
     enum Layout {
         case sheet
         case panel
-
-        /// Whether the stack grows to fill the height on offer rather than
-        /// reporting its own.
-        var fillsOfferedHeight: Bool { self == .sheet }
     }
 
     let model: ReaderModel
@@ -37,9 +33,13 @@ struct AskSheet: View {
     @Environment(PlaybackSettings.self) private var settings
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    #endif
 
-    @State private var question = ""
-    @State private var followUp = ""
+    /// What the reader is typing: the first question, a follow-up, or the
+    /// next question after a conversation that takes no more.
+    @State private var draft = ""
     @State private var chips: [String] = AskSuggestions.chips(topNames: [])
     @State private var availability = AskAvailability.current()
     /// Whether "Use Apple's servers" is offered, and whether it can be used.
@@ -68,12 +68,11 @@ struct AskSheet: View {
     #if os(macOS)
     @Environment(\.openSettings) private var openSettings
     #endif
-    @FocusState private var followUpFocused: Bool
 
     /// Reported upwards so the presenting sheet can grow from medium to large
-    /// when an answer needs the room. Measured rather than guessed: a two-line
-    /// answer in a half sheet and a nine-line one in the same half sheet are
-    /// different failures.
+    /// when the conversation needs the room. Measured rather than guessed: a
+    /// two-line answer in a half sheet and a nine-line one in the same half
+    /// sheet are different failures.
     var onContentHeight: ((CGFloat) -> Void)?
 
     private var job: AskJob? { coordinator.job(for: model.book.uuid) }
@@ -109,33 +108,25 @@ struct AskSheet: View {
         return coordinator.keys.registration(for: kind)?.model.displayName
     }
 
-    /// What the pill at the foot of the sheet has to say, when it has anything.
+    /// What the pill under the latest turn has to say, when it has anything.
     ///
-    /// Nil for an "Apple Intelligence is off" sentence and for a failure, which
-    /// have nothing to disclose either way, and nil for `.withheld` — an
-    /// answered state with nothing behind it: the "not yet" sentinel is a
-    /// constant in this repo, and the pill under it used to say a machine had
-    /// written it.
-    ///
-    /// Not nil for the composer, which is the change. The reader deciding
-    /// whether to type is the one who most needs to know the answer will be
-    /// worked out here, and the pill said nothing at all until an answer
-    /// existed. The working state gets the same wording rather than none, so a
-    /// pill does not blink out for the twenty seconds a generation takes.
+    /// Nil for a failure, which has nothing to disclose, and nil for
+    /// `.withheld` — an answered state with nothing behind it: the "not yet"
+    /// sentinel is a constant in this repo, and the pill under it used to say a
+    /// machine had written it. While the reader types, the band under "Answer
+    /// with" says where the question will go; a pill saying it again was the
+    /// same fact twice. The working state gets the same wording as the answer
+    /// rather than none, so a pill does not blink out for the twenty seconds a
+    /// generation takes.
     private var originState: AskOriginState? {
         guard canAsk else { return nil }
         switch job?.state {
-        case .none:
-            // While the reader types, the band under "Answer with" says where
-            // the question will go and what it sends; a pill saying it again
-            // at the foot of the sheet was the same fact twice.
+        case .none, .failed:
             return nil
         case .working:
             return .unanswered(job?.answeredBy ?? .device)
         case let .answered(answer):
             return answer.origin == .withheld ? nil : .answered(answer.origin, job?.answeredBy ?? .device)
-        case .failed:
-            return nil
         }
     }
 
@@ -147,24 +138,15 @@ struct AskSheet: View {
     }
 
     var body: some View {
-        Group {
-            if layout.fillsOfferedHeight {
-                // Scrolls when it has to. At the largest accessibility sizes,
-                // with the keyboard up, the header, the field, the picker and
-                // its caption are taller than a sheet, and a stack that cannot
-                // scroll pushed the title and Done off the top (1.8.0's sweep).
-                // At least the height on offer, so the pill still sits at the
-                // foot when everything fits.
-                GeometryReader { proxy in
-                    ScrollView {
-                        stack.frame(minHeight: proxy.size.height, alignment: .topLeading)
-                    }
-                    .scrollBounceBehavior(.basedOnSize)
-                }
-            } else {
-                stack
-            }
+        VStack(spacing: 0) {
+            header
+                .padding(.horizontal, Metrics.spacing24)
+                .padding(.top, Metrics.spacing16)
+                .padding(.bottom, Metrics.spacing12)
+            conversation
+            if canAsk { composer }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Palette.paper)
         .sheet(isPresented: $showsSettings) { settingsSheet }
         // Keyed on whether the book has finished opening. The sparkle opens
@@ -180,7 +162,12 @@ struct AskSheet: View {
             coordinator.keys.refresh()
             availability = coordinator.deviceAvailability()
             cloud = coordinator.cloudAvailability()
-            if job == nil, !cloudRead { resetAnswerer() }
+            if job == nil, !cloudRead {
+                resetAnswerer()
+                // Focused on open, not on the sheet's: the reader opened this
+                // to type.
+                fieldFocused = true
+            }
             cloudRead = true
             // Before the availability guard: a notification was delivered while
             // Apple Intelligence was on, and turning it off afterwards must not
@@ -195,26 +182,6 @@ struct AskSheet: View {
         }
     }
 
-    private var stack: some View {
-        VStack(alignment: .leading, spacing: Metrics.spacing16) {
-            header
-            content
-            // Pushed to the foot of the sheet, and outside the answer's own
-            // `VStack`: that one is measured to decide between the medium and
-            // large detents, and a pill that grew the measurement would open
-            // sheets full-height to make room for a caption.
-            if let originState {
-                Spacer(minLength: 0)
-                AskOriginPill(state: originState, providerModel: pillModel)
-            } else if showsSetupNudge {
-                Spacer(minLength: 0)
-                setupNudge
-            }
-        }
-        .padding(Metrics.spacing24)
-        .frame(maxWidth: .infinity, alignment: .topLeading)
-    }
-
     // MARK: - Chrome
 
     private var header: some View {
@@ -227,16 +194,93 @@ struct AskSheet: View {
             Button("Done") { dismiss() }
                 .font(Typography.callout.weight(.semibold))
                 .foregroundStyle(Palette.tangerine)
+                .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+                .contentShape(Rectangle())
+        }
+    }
+
+    // MARK: - Conversation
+
+    /// The turns, scrolling, with the newest against the field.
+    ///
+    /// Anchored to the bottom twice over: a conversation shorter than the
+    /// sheet rests on the field rather than hanging from the title, and a new
+    /// sheet opens on the latest turn. When a question goes, the view follows
+    /// it down; when its answer arrives, the view goes to the top of that turn
+    /// so a long answer is read from its first line, not its last (1.10.0;
+    /// before it the conversation grew downwards and the newest answer ended
+    /// up below the fold, UI-1).
+    private var conversation: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                conversationContent
+                    .padding(.horizontal, Metrics.spacing24)
+                    .padding(.top, Metrics.spacing4)
+                    .padding(.bottom, Metrics.spacing16)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                        onContentHeight?(height)
+                    }
+            }
+            .defaultScrollAnchor(.bottom, for: .initialOffset)
+            .defaultScrollAnchor(.bottom, for: .alignment)
+            .scrollBounceBehavior(.basedOnSize)
+            .accessibilityIdentifier("ask.conversation")
+            #if os(iOS)
+            .scrollDismissesKeyboard(.interactively)
+            #endif
+            .onChange(of: turnKey) { _, _ in
+                guard let job else { return }
+                withAnimation(.easeOut(duration: 0.25)) {
+                    if job.state.isWorking {
+                        proxy.scrollTo(Self.endID, anchor: .bottom)
+                    } else {
+                        proxy.scrollTo(Self.latestTurnID, anchor: .top)
+                    }
+                }
+            }
+        }
+    }
+
+    private static let latestTurnID = "ask.turn.latest"
+    private static let endID = "ask.conversation.end"
+
+    /// Changes when a turn starts or ends, not with every streamed word.
+    private var turnKey: String {
+        guard let job else { return "none" }
+        let phase = switch job.state {
+        case .working: "working"
+        case .answered: "answered"
+        case .failed: "failed"
+        }
+        return "\(job.earlier.count)-\(phase)"
+    }
+
+    @ViewBuilder
+    private var conversationContent: some View {
+        VStack(alignment: .leading, spacing: Metrics.spacing24) {
+            if !canAsk {
+                unavailable
+            } else if let job {
+                ForEach(job.earlier) { exchange in
+                    earlierTurn(exchange)
+                }
+                latestTurn(job)
+                    .id(Self.latestTurnID)
+            } else {
+                newQuestion
+            }
+            Color.clear.frame(height: 0).id(Self.endID)
         }
     }
 
     @ViewBuilder
-    private var content: some View {
-        if !canAsk {
-            unavailable
-        } else if let job {
+    private func latestTurn(_ job: AskJob) -> some View {
+        VStack(alignment: .leading, spacing: Metrics.spacing16) {
+            QuestionBubble(text: job.question, maxWidth: bubbleWidth)
             switch job.state {
-            case .working: working(job)
+            case .working:
+                working(job)
             case let .answered(answer):
                 // An answer with no prose in it is a failure that got this far.
                 // The engine refuses those now, so this is the last line of
@@ -247,32 +291,42 @@ struct AskSheet: View {
                 } else {
                     answered(job, answer)
                 }
-            case let .failed(failure): failed(job, failure)
+            case let .failed(failure):
+                failed(job, failure)
             }
-        } else {
-            compose
         }
     }
 
-    // MARK: - Compose
-
-    private var compose: some View {
+    /// An earlier turn: the question, the answer and what it rests on, without
+    /// the footnote, the actions or the pill, which belong to the latest.
+    private func earlierTurn(_ exchange: AskJob.Exchange) -> some View {
         VStack(alignment: .leading, spacing: Metrics.spacing16) {
-            TextField("Ask about the story so far…", text: $question)
-                .textFieldStyle(.plain)
-                .font(Typography.body)
-                .foregroundStyle(Palette.ink)
-                .submitLabel(.go)
-                .focused($fieldFocused)
-                .onSubmit(send)
-                .padding(Metrics.spacing12)
-                .background(Palette.surface, in: RoundedRectangle(cornerRadius: Metrics.radiusMedium))
-                .overlay {
-                    RoundedRectangle(cornerRadius: Metrics.radiusMedium)
-                        .strokeBorder(Palette.border, lineWidth: 1)
-                }
-                .accessibilityIdentifier("ask.field")
+            QuestionBubble(text: exchange.question, maxWidth: bubbleWidth)
+            AnswerText(text: exchange.answer.text)
+            AskSourcesRow(
+                sources: exchange.answer.sources,
+                title: { model.title(inSpineItem: $0.passage.spineIndex,
+                                     atOffset: $0.passage.start) },
+                onOpen: openInTheBook,
+                opensFirst: false,
+            )
+        }
+    }
 
+    /// The design's 310 on a phone; a third of the width, at least that, on a
+    /// wider sheet, so a question still reads as a bubble on an iPad or a Mac.
+    private var bubbleWidth: CGFloat {
+        #if os(iOS)
+        horizontalSizeClass == .regular ? 420 : 310
+        #else
+        360
+        #endif
+    }
+
+    // MARK: - A new question
+
+    private var newQuestion: some View {
+        VStack(alignment: .leading, spacing: Metrics.spacing16) {
             answerer
 
             // Six, wrapped. Two of them were two spellings of the same idea —
@@ -287,8 +341,7 @@ struct AskSheet: View {
             FlowRow(spacing: Metrics.spacing8) {
                 ForEach(chips, id: \.self) { chip in
                     Button {
-                        question = chip
-                        send()
+                        send(chip)
                     } label: {
                         Text(chip)
                             .font(Typography.footnote)
@@ -296,7 +349,7 @@ struct AskSheet: View {
                             .lineLimit(2)
                             .multilineTextAlignment(.leading)
                             .padding(.horizontal, Metrics.spacing12)
-                            .padding(.vertical, Metrics.spacing8)
+                            .frame(minHeight: 44)
                             .background(Palette.surface, in: Capsule())
                             .overlay(Capsule().strokeBorder(Palette.border, lineWidth: 1))
                     }
@@ -314,12 +367,10 @@ struct AskSheet: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("ask.stillOpening")
             }
-        }
-        // Focused on appear, not on the sheet's: the reader opened this to type.
-        // And every new question starts at the reader's default.
-        .onAppear {
-            fieldFocused = true
-            resetAnswerer()
+
+            if showsSetupNudge {
+                setupNudge
+            }
         }
     }
 
@@ -331,6 +382,8 @@ struct AskSheet: View {
     /// whom: the same band Settings draws on each place's card. A menu rather
     /// than a segmented control, because four places do not fit a phone's
     /// width at the larger text sizes, and never a menu of one (`ios27` pill).
+    /// Only on a new question: once it is sent the place is fixed for that
+    /// conversation, and the pill under the answer says where it came from.
     private var answerer: some View {
         VStack(alignment: .leading, spacing: Metrics.spacing12) {
             if choices.count > 1 {
@@ -341,6 +394,7 @@ struct AskSheet: View {
                     Spacer(minLength: Metrics.spacing8)
                     answererMenu
                 }
+                .frame(minHeight: 44)
             }
             AskDisclosureBand(disclosure: captionDisclosure)
                 .accessibilityIdentifier("ask.answerer.caption")
@@ -371,6 +425,13 @@ struct AskSheet: View {
             }
             .accessibilityIdentifier("ask.answerer.settings")
         } label: {
+            #if os(macOS)
+            // Bare text on the Mac. A `Menu` there is an AppKit pop-up that
+            // draws its own bezel and arrows around whatever label it is
+            // handed, so the phone's chevron came out as a second control
+            // inside the first (`LibraryHeader.tagsChip`).
+            Text(AskDefaults.choiceTitle(choice))
+            #else
             HStack(spacing: 4) {
                 Text(AskDefaults.choiceTitle(choice))
                     .lineLimit(2)
@@ -381,9 +442,15 @@ struct AskSheet: View {
             }
             .font(Typography.callout)
             .foregroundStyle(Palette.tangerineText.color)
+            .frame(minHeight: 44)
+            #endif
         }
+        #if os(macOS)
+        .fixedSize()
+        #else
         .menuStyle(.button)
         .buttonStyle(.plain)
+        #endif
         .accessibilityLabel(AskAICopy.sheetAnswerWith)
         .accessibilityValue(AskDefaults.choiceTitle(choice))
         .accessibilityIdentifier("ask.answerer")
@@ -420,9 +487,9 @@ struct AskSheet: View {
 
     // MARK: - Set-up prompt
 
-    /// Shown while composing to a reader with no account of their own, until
-    /// they close it: the one place outside Settings that says an account
-    /// can answer instead.
+    /// Shown with a new question to a reader with no account of their own,
+    /// until they close it: the one place outside Settings that says an
+    /// account can answer instead.
     private var showsSetupNudge: Bool {
         job == nil && canAsk && providers.isEmpty && !settings.askSetupNudgeDismissed
     }
@@ -503,8 +570,138 @@ struct AskSheet: View {
         }
     }
 
-    /// Sends the question, or says why it could not be sent.
+    // MARK: - The field
+
+    /// What Send does, decided by what is on screen — and what the field's
+    /// placeholder says it will do.
+    private enum ComposerMode: Equatable {
+        /// No conversation yet: the question goes where the selector says.
+        case newQuestion
+        /// The conversation takes follow-ups: Send continues it.
+        case followUp
+        /// It does not — the device answered, or the conversation is full or
+        /// at its limit: Send starts a fresh conversation at the same place.
+        case another
+        /// An answer is being worked out; the field waits.
+        case waiting
+    }
+
+    private var composerMode: ComposerMode {
+        guard let job else { return .newQuestion }
+        if job.state.isWorking { return .waiting }
+        return continues(job) ? .followUp : .another
+    }
+
+    /// Whether this conversation takes another question: a reader's own
+    /// provider or Apple's servers, still switched on, with room and turns
+    /// left. A failed follow-up can be asked past — the failed question is
+    /// simply not part of the conversation — but not a full one.
+    private func continues(_ job: AskJob) -> Bool {
+        guard choices.contains(job.answerer), let engine = job.engine, engine.canFollowUp else { return false }
+        switch job.state {
+        case .working:
+            return false
+        case .answered:
+            return job.canFollowUp
+        case let .failed(failure):
+            return !job.isConversationFull && failure != .tooMuchContext
+                && job.earlier.count <= AskJob.followUpLimit
+        }
+    }
+
+    private var placeholder: String {
+        switch composerMode {
+        case .newQuestion: AskAICopy.sheetFieldNew
+        case .followUp: AskAICopy.sheetFieldFollowUp
+        case .another: AskAICopy.sheetFieldAnother
+        case .waiting: job?.engine == nil ? AskAICopy.sheetFieldAnother : AskAICopy.sheetFieldFollowUp
+        }
+    }
+
+    private var draftIsEmpty: Bool { draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    /// The field and Send, pinned at the foot under a hairline.
     ///
+    /// Send is always there — dimmed until there is something to send, then
+    /// filled — because Done at the top was what readers tapped when they
+    /// meant to send. Return sends too, and the keyboard says so.
+    private var composer: some View {
+        let mode = composerMode
+        return VStack(spacing: 0) {
+            Rectangle()
+                .fill(Palette.border)
+                .frame(height: 1)
+            HStack(spacing: Metrics.spacing4) {
+                TextField(placeholder, text: $draft)
+                    .textFieldStyle(.plain)
+                    .font(Typography.body)
+                    .foregroundStyle(Palette.ink)
+                    .submitLabel(.send)
+                    .focused($fieldFocused)
+                    .onSubmit(submit)
+                    .accessibilityIdentifier("ask.field")
+                Button(action: submit) {
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(Palette.surface)
+                        .frame(width: 30, height: 30)
+                        .background(
+                            draftIsEmpty ? Palette.borderStrong : Palette.tangerineText.color,
+                            in: Circle(),
+                        )
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(draftIsEmpty || mode == .waiting)
+                .accessibilityLabel(mode == .followUp ? AskAICopy.sheetSendFollowUp : AskAICopy.sheetSend)
+                .accessibilityIdentifier("ask.send")
+            }
+            .padding(.leading, Metrics.spacing12)
+            .padding(.trailing, 2)
+            .frame(minHeight: 46)
+            .background(Palette.surface, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .strokeBorder(Palette.border, lineWidth: 1)
+            }
+            .padding(.horizontal, Metrics.spacing16)
+            .padding(.top, Metrics.spacing8)
+            .padding(.bottom, Metrics.spacing12)
+        }
+        .opacity(mode == .waiting ? 0.55 : 1)
+        .disabled(mode == .waiting)
+    }
+
+    private func submit() {
+        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        switch composerMode {
+        case .waiting:
+            return
+        case .newQuestion:
+            send(text)
+        case .followUp:
+            guard coordinator.followUp(text, bookUUID: model.book.uuid) != nil else { return }
+            draft = ""
+            fieldFocused = false
+        case .another:
+            // At the place this conversation was at, while it is still on;
+            // otherwise wherever a new question starts.
+            let place = job.map(\.answerer).flatMap { choices.contains($0) ? $0 : nil }
+                ?? defaultChoice ?? .device
+            ask(text, at: place)
+        }
+    }
+
+    /// Sends a new question from the selector, or says why it could not be
+    /// sent.
+    private func send(_ text: String) {
+        // What the reader chose, if it can still take a question.
+        let answerer: AskAnswerer = choices.contains(choice) ? choice : (choices.first ?? .device)
+        ask(text, at: answerer)
+    }
+
     /// `ask` returns nil whenever the reader's position or the book's file is
     /// not available yet, and both are missing for the second or two a book
     /// takes to lay out — which is exactly when a reader who tapped the sparkle
@@ -512,31 +709,31 @@ struct AskSheet: View {
     /// field was wiped, the keyboard went down, and nothing whatever happened,
     /// with no message. The question is kept and the keyboard with it, because
     /// the fix for this is to tap Send again a moment later.
-    private func send() {
-        let asked = question.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !asked.isEmpty else { return }
-        // What the reader chose, if it can still take a question.
-        let answerer: AskAnswerer = choices.contains(choice) ? choice : (choices.first ?? .device)
+    private func ask(_ text: String, at answerer: AskAnswerer) {
         // The device, chosen while it cannot answer yet: the caption already
         // says why, and the question stays in the field.
         if answerer == .device, !availability.isReady { return }
-        guard coordinator.ask(asked, in: model, answerer: answerer) != nil else {
+        guard coordinator.ask(text, in: model, answerer: answerer) != nil else {
             isStillOpening = true
             return
         }
         isStillOpening = false
         fieldFocused = false
-        question = ""
+        draft = ""
+    }
+
+    /// Back to a new question: the conversation goes, the selector comes back
+    /// at the reader's default, and the field is ready to type into.
+    private func askAnother() {
+        coordinator.discard(bookUUID: model.book.uuid)
+        resetAnswerer()
+        fieldFocused = true
     }
 
     // MARK: - Working
 
     private func working(_ job: AskJob) -> some View {
         VStack(alignment: .leading, spacing: Metrics.spacing16) {
-            earlierExchanges(job.earlier)
-
-            askedQuestion(job.question)
-
             if let line = job.phaseLine {
                 Text(line)
                     .font(Typography.footnote)
@@ -546,22 +743,23 @@ struct AskSheet: View {
             if job.partial.isEmpty {
                 PlaceholderBars()
             } else {
-                Text(job.partial)
-                    .font(Typography.body)
-                    .foregroundStyle(Palette.ink)
-                    .textSelection(.enabled)
+                AnswerText(text: job.partial)
             }
 
-            HStack(spacing: Metrics.spacing16) {
-                Button("Cancel") { coordinator.cancel(bookUUID: model.book.uuid) }
-                    .font(Typography.callout)
-                    .foregroundStyle(Palette.inkSecondary)
-                Spacer()
-            }
+            Button(AskAICopy.sheetCancel) { coordinator.cancel(bookUUID: model.book.uuid) }
+                .font(Typography.callout)
+                .foregroundStyle(Palette.inkSecondary)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
 
-            Text("You can close this; you'll be told when the answer is ready.")
+            Text(AskAICopy.sheetWorkingNote)
                 .font(Typography.footnote)
                 .foregroundStyle(Palette.inkTertiary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if let originState {
+                AskOriginPill(state: originState, providerModel: pillModel)
+            }
         }
     }
 
@@ -569,20 +767,12 @@ struct AskSheet: View {
 
     private func answered(_ job: AskJob, _ answer: AskAnswer) -> some View {
         VStack(alignment: .leading, spacing: Metrics.spacing16) {
-            earlierExchanges(job.earlier)
-
-            askedQuestion(job.question)
-
-            Text(answer.text)
-                .font(Typography.body)
-                .foregroundStyle(Palette.ink)
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
+            AnswerText(text: answer.text)
                 .accessibilityIdentifier("ask.answer")
 
             // Inside this stack on purpose — see `AskSourcesRow`. It is part of
             // the answer, so the height an opened excerpt adds is height the
-            // sheet should grow to fit, and the measurement below already does
+            // sheet should grow to fit, and the measurement above already does
             // that.
             AskSourcesRow(
                 sources: answer.sources,
@@ -605,104 +795,50 @@ struct AskSheet: View {
             // the sheet cannot come to word the same claim differently.
             Text(job.boundary.footer)
                 .font(Typography.footnote)
-                .foregroundStyle(Palette.inkTertiary)
+                .foregroundStyle(Palette.inkSecondary)
                 .fixedSize(horizontal: false, vertical: true)
 
-            if job.canFollowUp, choices.contains(job.answerer) {
-                HStack(spacing: Metrics.spacing8) {
-                    TextField("Ask a follow-up…", text: $followUp)
-                        .textFieldStyle(.plain)
-                        .font(Typography.body)
-                        .foregroundStyle(Palette.ink)
-                        .submitLabel(.go)
-                        .focused($followUpFocused)
-                        .onSubmit(sendFollowUp)
-                        .accessibilityIdentifier("ask.followUpField")
-
-                    if !followUp.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        Button(action: sendFollowUp) {
-                            Image(systemName: "arrow.up.circle.fill")
-                                .font(.title3)
-                                .foregroundStyle(Palette.tangerine)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Send follow-up")
-                    }
-                }
-                .padding(Metrics.spacing12)
-                .background(Palette.surface, in: RoundedRectangle(cornerRadius: Metrics.radiusMedium))
-                .overlay {
-                    RoundedRectangle(cornerRadius: Metrics.radiusMedium)
-                        .strokeBorder(Palette.border, lineWidth: 1)
-                }
-            } else if job.isConversationFull {
-                Text("This conversation has reached the model's memory limit. Start a new question to keep going.")
+            if let note = endNote(job) {
+                Text(note.text)
                     .font(Typography.footnote)
                     .foregroundStyle(Palette.inkSecondary)
                     .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("ask.conversationFull")
-            } else if job.reachedFollowUpLimit {
-                Text("This conversation has reached the \(AskJob.followUpLimit) follow-up limit. Start a new question to keep going.")
-                    .font(Typography.footnote)
-                    .foregroundStyle(Palette.inkSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("ask.followUpLimit")
+                    .accessibilityIdentifier(note.identifier)
             }
 
             HStack(spacing: Metrics.spacing16) {
-                Button("Ask another") {
-                    followUp = ""
-                    coordinator.discard(bookUUID: model.book.uuid)
-                }
+                Button(AskAICopy.sheetAskAnother, action: askAnother)
                     .font(Typography.callout.weight(.semibold))
-                    .foregroundStyle(Palette.tangerine)
+                    .foregroundStyle(Palette.tangerineText.color)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
                 // Non-expiring: an answer is the reader's, and a Copy that
                 // silently empties itself after two minutes is a Copy that
                 // sometimes does nothing.
-                Button("Copy") { Clipboard.copy(answer.text, lifetime: nil) }
+                Button(AskAICopy.sheetCopy) { Clipboard.copy(answer.text, lifetime: nil) }
                     .font(Typography.callout)
                     .foregroundStyle(Palette.inkSecondary)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
                 Spacer()
             }
-        }
-        // Measured here rather than on the whole sheet: this is the state that
-        // can outgrow a medium detent, and the others must not drag it open.
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-            onContentHeight?(height)
-        }
-    }
 
-    private func sendFollowUp() {
-        let asked = followUp.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !asked.isEmpty else { return }
-        guard coordinator.followUp(asked, bookUUID: model.book.uuid) != nil else { return }
-        followUpFocused = false
-        followUp = ""
-    }
-
-    @ViewBuilder
-    private func earlierExchanges(_ earlier: [AskJob.Exchange]) -> some View {
-        ForEach(earlier) { exchange in
-            VStack(alignment: .leading, spacing: Metrics.spacing12) {
-                askedQuestion(exchange.question)
-
-                Text(exchange.answer.text)
-                    .font(Typography.body)
-                    .foregroundStyle(Palette.ink)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                AskSourcesRow(
-                    sources: exchange.answer.sources,
-                    title: { model.title(inSpineItem: $0.passage.spineIndex,
-                                         atOffset: $0.passage.start) },
-                    onOpen: openInTheBook,
-                )
-
-                Divider()
-                    .overlay(Palette.border)
+            if let originState {
+                AskOriginPill(state: originState, providerModel: pillModel)
             }
         }
+    }
+
+    /// Why the field under this answer starts a new conversation rather than
+    /// continuing this one, when the reason is not obvious.
+    private func endNote(_ job: AskJob) -> (text: String, identifier: String)? {
+        if job.isConversationFull {
+            return (AskAICopy.sheetConversationFull, "ask.conversationFull")
+        }
+        if job.reachedFollowUpLimit {
+            return (AskAICopy.sheetFollowUpLimit, "ask.followUpLimit")
+        }
+        return nil
     }
 
     /// Leaves for the cited paragraph.
@@ -725,9 +861,6 @@ struct AskSheet: View {
         let isFollowUp = !job.earlier.isEmpty
         let isMemoryFull = isFollowUp && failure == .tooMuchContext
         return VStack(alignment: .leading, spacing: Metrics.spacing16) {
-            earlierExchanges(job.earlier)
-
-            askedQuestion(job.question)
             Text(
                 isMemoryFull
                     ? "This conversation has reached the model's memory limit, so this follow-up couldn't be answered at full quality."
@@ -743,10 +876,10 @@ struct AskSheet: View {
             if isMemoryFull {
                 Text(job.boundary.footer)
                     .font(Typography.footnote)
-                    .foregroundStyle(Palette.inkTertiary)
+                    .foregroundStyle(Palette.inkSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            HStack(spacing: Metrics.spacing16) {
+            FlowRow(spacing: Metrics.spacing16) {
                 // The place the reader chose, again — not wherever the switch
                 // in Settings happens to point now. Not offered once that
                 // place has been switched off: the reader turned it off, and
@@ -754,11 +887,12 @@ struct AskSheet: View {
                 if choices.contains(job.answerer) {
                     if isMemoryFull {
                         Button("Ask in a new chat") {
-                            followUp = ""
+                            draft = ""
                             coordinator.ask(job.question, in: model, answerer: job.answerer)
                         }
                         .font(Typography.callout.weight(.semibold))
-                        .foregroundStyle(Palette.tangerine)
+                        .foregroundStyle(Palette.tangerineText.color)
+                        .frame(minHeight: 44)
                         .accessibilityIdentifier("ask.newChatFromFull")
                     } else {
                         Button("Try again") {
@@ -769,32 +903,30 @@ struct AskSheet: View {
                             }
                         }
                         .font(Typography.callout.weight(.semibold))
-                        .foregroundStyle(Palette.tangerine)
+                        .foregroundStyle(Palette.tangerineText.color)
+                        .frame(minHeight: 44)
                     }
-                }
-                if isFollowUp {
-                    Button("Ask another") {
-                        followUp = ""
-                        coordinator.discard(bookUUID: model.book.uuid)
-                    }
-                    .font(Typography.callout)
-                    .foregroundStyle(Palette.inkSecondary)
                 }
                 // Apple's servers or the reader's provider refused, ran out or
                 // could not be reached: the device may well answer, and asking
-                // it is the reader's call — where it can answer at all.
-                if !isFollowUp, job.answeredBy != .device, failure.offersDeviceInstead, availability.isReady {
-                    Button("Answer on this \(AskDevice.noun)") {
+                // it is the reader's call — where it can answer at all. On a
+                // follow-up it is a new question there: the device cannot
+                // carry the conversation on.
+                if job.answeredBy != .device, failure.offersDeviceInstead, availability.isReady {
+                    Button(isFollowUp ? AskAICopy.sheetAskOnDeviceInstead : "Answer on this \(AskDevice.noun)") {
                         coordinator.ask(job.question, in: model, answerer: .device)
                     }
                     .font(Typography.callout)
-                    .foregroundStyle(Palette.tangerine)
+                    .foregroundStyle(Palette.tangerineText.color)
+                    .frame(minHeight: 44)
                     .accessibilityIdentifier("ask.answerOnDevice")
                 }
-                Button("Done") { dismiss() }
-                    .font(Typography.callout)
-                    .foregroundStyle(Palette.inkSecondary)
-                Spacer()
+                if isFollowUp {
+                    Button(AskAICopy.sheetAskAnother, action: askAnother)
+                        .font(Typography.callout)
+                        .foregroundStyle(Palette.inkSecondary)
+                        .frame(minHeight: 44)
+                }
             }
         }
     }
@@ -834,16 +966,53 @@ struct AskSheet: View {
             "This \(AskDevice.noun) doesn't support Apple Intelligence, so asking isn't available here."
         }
     }
-
-    private func askedQuestion(_ text: String) -> some View {
-        Text(text)
-            .font(Typography.callout.weight(.semibold))
-            .foregroundStyle(Palette.inkSecondary)
-            .fixedSize(horizontal: false, vertical: true)
-    }
 }
 
 // MARK: -
+
+/// The reader's question, as a messages screen draws one: on the right, in a
+/// bubble.
+private struct QuestionBubble: View {
+    let text: String
+    let maxWidth: CGFloat
+
+    var body: some View {
+        HStack {
+            Spacer(minLength: Metrics.spacing48)
+            Text(text)
+                .font(Typography.body)
+                .foregroundStyle(Palette.ink)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+                .padding(.vertical, Metrics.spacing8)
+                .padding(.horizontal, Metrics.spacing12)
+                .background(Palette.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(Palette.border, lineWidth: 1)
+                }
+                .frame(maxWidth: maxWidth, alignment: .trailing)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("You asked: \(text)")
+    }
+}
+
+/// An answer, as plain prose with no bubble: it is the book talking back, not
+/// a correspondent.
+private struct AnswerText: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .font(Typography.body)
+            .lineSpacing(4)
+            .foregroundStyle(Palette.ink)
+            .textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
 
 /// Three bars where the answer will be, sweeping.
 ///

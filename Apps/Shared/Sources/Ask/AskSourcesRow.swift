@@ -51,7 +51,24 @@ struct AskSourcesRow: View {
     /// fact it added was already sitting in an excerpt one tap away. So the
     /// extra sentence comes from the book instead, at zero risk of invention —
     /// which is what the sources row was built for and what nobody was tapping.
-    @State private var opened = AskSourcesOpening.Opened.untouched
+    @State private var opened: AskSourcesOpening.Opened
+    /// Where a new answer's row starts: its first excerpt open, for the
+    /// latest answer; closed, for an earlier turn of a conversation, whose
+    /// opened card would push the newest answer down the sheet (1.10.0).
+    private let initial: AskSourcesOpening.Opened
+
+    init(
+        sources: [AskSource],
+        title: @escaping (AskSource) -> String?,
+        onOpen: @escaping (AskSource) -> Void,
+        opensFirst: Bool = true,
+    ) {
+        self.sources = sources
+        self.title = title
+        self.onOpen = onOpen
+        initial = opensFirst ? .untouched : .closed
+        _opened = State(initialValue: initial)
+    }
 
     /// Three. A fourth chip wraps to a second row on a phone, and by the fourth
     /// excerpt the model is citing everything it was handed rather than what it
@@ -94,7 +111,7 @@ struct AskSourcesRow: View {
             // renders a new answer into this same row, and what the reader
             // decided about the last one's excerpts says nothing about this
             // one's.
-            .onChange(of: answerKey) { opened = .untouched }
+            .onChange(of: answerKey) { opened = initial }
         }
     }
 
