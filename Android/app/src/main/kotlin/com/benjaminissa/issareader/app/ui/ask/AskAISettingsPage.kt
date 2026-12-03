@@ -461,7 +461,11 @@ private fun DeviceCard(model: DeviceCardModel, noun: String) {
             },
             band = AskDisclosure.device(noun),
             bandNote = model.note,
-            facts = listOf(Fact(Symbols.creditcard, AskAICopy.FACT_FREE), Fact(Symbols.icloudSlash, AskAICopy.FACT_OFFLINE)),
+            facts = listOf(
+                Fact(Symbols.creditcard, AskAICopy.FACT_FREE),
+                Fact(Symbols.icloudSlash, AskAICopy.FACT_OFFLINE),
+                Fact(Symbols.bubbleLeft, AskAICopy.FACT_ONE_QUESTION),
+            ),
             governed = AskAICopy.governedGoogle,
         )
     } else {
@@ -488,7 +492,11 @@ private fun AccountsCard(rows: List<AccountRowModel>, actions: AskAIPageActions,
         subtitle = AskAICopy.ACCOUNTS_SUB,
         modifier = Modifier.testTag("settings.ask.card.accounts"),
         band = AskDisclosure.accounts,
-        facts = listOf(Fact(Symbols.creditcard, AskAICopy.ACCOUNTS_FACT_COST), Fact(Symbols.arrowClockwise, AskAICopy.ACCOUNTS_FACT_FALLBACK)),
+        facts = listOf(
+            Fact(Symbols.creditcard, AskAICopy.ACCOUNTS_FACT_COST),
+            Fact(Symbols.bubbleLeft, AskAICopy.FACT_FOLLOW_UPS),
+            Fact(Symbols.arrowClockwise, AskAICopy.ACCOUNTS_FACT_FALLBACK),
+        ),
         governed = AskAICopy.governedAccounts,
     ) {
         AccountRows(rows, onOpen = actions.manage, onAdd = actions.add, onToggle = actions.setProvider)
@@ -573,6 +581,13 @@ internal fun DefaultPlaceDialog(
                             } else {
                                 SummaryChip(AskAICopy.pickerChipProvider(provider), Symbols.arrowUpRight, Palette.accentTint, Palette.accentDeep)
                             }
+                            // Which places take follow-ups (1.10.0).
+                            Text(
+                                AskAICopy.followUpFact(place),
+                                style = SystemText.footnote,
+                                color = Palette.inkSecondary,
+                                modifier = Modifier.testTag("settings.ask.defaultPicker.${place.rawValue}.followUps"),
+                            )
                         }
                     }
                     for (kind in switchedOff) {

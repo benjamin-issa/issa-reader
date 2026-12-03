@@ -211,6 +211,34 @@ class AskAISettingsPageTest {
         compose.onNode(hasTestTag("ask.badge.default") and hasAnyAncestor(hasTestTag("settings.ask.account.openai")), useUnmergedTree = true).assertDoesNotExist()
     }
 
+    /** 1.10.0: which places take follow-up questions, on the cards and in the picker. */
+    @Test
+    fun `each place says whether it takes follow-ups, on its card and in the picker`() {
+        settings.askEnabled = true
+        show(coordinator(CountingPlatform(), keysWith(ProviderKind.ANTHROPIC, ProviderKind.OPENAI)))
+
+        compose.onNode(
+            hasText(AskAICopy.FACT_ONE_QUESTION) and hasAnyAncestor(hasTestTag("settings.ask.card.device")),
+            useUnmergedTree = true,
+        ).assertExists()
+        compose.onNode(
+            hasText(AskAICopy.FACT_FOLLOW_UPS) and hasAnyAncestor(hasTestTag("settings.ask.card.accounts")),
+            useUnmergedTree = true,
+        ).assertExists()
+
+        compose.onNodeWithTag("settings.ask.defaultAnswerer").performClick()
+        compose.waitForIdle()
+        // The phone first, the last of three by identity.
+        val expected = mapOf(
+            "device" to AskAICopy.FACT_ONE_QUESTION,
+            "openai" to AskAICopy.FACT_FOLLOW_UPS,
+            "anthropic" to AskAICopy.FACT_FOLLOW_UPS,
+        )
+        for ((place, line) in expected) {
+            compose.onNode(hasTestTag("settings.ask.defaultPicker.$place.followUps") and hasText(line), useUnmergedTree = true).assertExists()
+        }
+    }
+
     /** PR #21's "Book extras": with Ask on, one switch, off until turned on, in force at once. */
     @Test
     fun `Book extras skips intros and previews when turned on, and is offered only with Ask on`() {

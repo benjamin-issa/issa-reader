@@ -1,5 +1,6 @@
 package com.benjaminissa.issareader.app.ask
 
+import com.benjaminissa.issareader.ask.AskAnswerer
 import com.benjaminissa.issareader.ask.ProviderKind
 
 /**
@@ -108,6 +109,14 @@ object AskAICopy {
     fun accountsNote(noun: String = AskDevice.noun): String = "Keys and sign-ins stay on this $noun. The switch decides which ones Ask offers."
     fun accountSubChatGpt(model: String): String = "ChatGPT account · $model"
     fun accountSubKey(model: String): String = "API key · $model"
+    /**
+     * Which places take follow-up questions (1.10.0): the reader's own
+     * accounts do; Gemini Nano answers one question at a time.
+     */
+    const val FACT_FOLLOW_UPS = "Follow-up questions"
+    const val FACT_ONE_QUESTION = "One question at a time"
+
+    fun followUpFact(place: AskAnswerer): String = if (place == AskAnswerer.DEVICE) FACT_ONE_QUESTION else FACT_FOLLOW_UPS
     const val ACCOUNT_SIGN_IN_AGAIN = "Sign in again"
     const val ACCOUNT_KEY_AGAIN = "Enter key again"
     const val ACCOUNT_ADD = "Add"
