@@ -85,7 +85,13 @@ struct AskPanel: View {
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { value in
-                        let start = sizeAtDragStart ?? CGSize(width: width, height: height)
+                        // From the size drawn, not the size stored: a height
+                        // saved below the minimum would otherwise leave the grip
+                        // lagging the pointer until the two met.
+                        let start = sizeAtDragStart ?? CGSize(
+                            width: Self.clamped(width, from: Self.minWidth, to: Self.maxWidth),
+                            height: Self.clamped(height, from: Self.minHeight, to: Self.maxHeight),
+                        )
                         sizeAtDragStart = start
                         width = Self.clamped(
                             Double(start.width + value.translation.width),

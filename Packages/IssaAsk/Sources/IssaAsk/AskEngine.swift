@@ -433,15 +433,15 @@ public actor AskEngine {
             if isContinuation, let prior = lastExchange {
                 let contextual = AskFollowUp.contextualQuery(question: sanitised, after: prior)
                 if contextual != sanitised {
-                    // A restated follow-up retrieves at a first question's
-                    // size: nothing else carries the scene it is about.
+                    // At a follow-up's size for either kind of conversation:
+                    // this pass only looks for what "she" or "that" refers to,
+                    // beside the question's own retrieval, and a restated
+                    // follow-up's own pass is already a first question's size.
                     let (ctxRetrieval, _) = try await retriever.retrieveWithSemantic(
                         question: contextual,
-                        limit: followsUp
-                            ? followUpLimit
-                            : profile.excerptLimit ?? AskRetriever.Limits.excerpts(for: model.contextSize),
+                        limit: followUpLimit,
                         semanticRetriever: semanticRetriever,
-                        semanticOptions: followsUp ? followUpSemantic : profile.semantic,
+                        semanticOptions: followUpSemantic,
                     )
                     if case let .evidence(ctxFound, _) = ctxRetrieval, !ctxFound.isEmpty {
                         ranked = AskFollowUp.mergingRanked(primary: ctxFound, secondary: rawRanked)
@@ -498,6 +498,20 @@ public actor AskEngine {
             } else {
                 candidates = ranked
             }
+            // A restated follow-up with no book text at all — nothing the
+            // earlier answers cited, nothing this question found — would ask
+            // the model with an empty excerpts block, and a model that has
+            // read the book answers that from memory. A provider's follow-up
+            // still has the earlier turns' excerpts in its thread; this has
+            // nothing, so it is "not yet", as a first question would be.
+            if restates, candidates.isEmpty {
+                IssaLog.info("ask answered as not yet revealed", ["restated": "no excerpts"])
+                continuation.yield(.answered(AskAnswer(
+                    text: AskAnswerParser.notYetSentinel, citations: [], notYetRevealed: true,
+                    origin: .withheld,
+                )))
+                return
+            }
             try Task.checkCancellation()
             continuation.yield(.phase(.thinking))
             var options = generationOptions(
@@ -514,7 +528,9 @@ public actor AskEngine {
             // the first question when semantic spans are off or catching up
             // mid-book so fallback matches upstream 100%. On a follow-up the
             // read text is already in the conversation.
-            if !followsUp, !usedSemantic, profile.shape == .everythingRead {
+            // Not for a restated follow-up either: this path carries no
+            // history note, and the earlier turns would silently go.
+            if !followsUp, !restates, !usedSemantic, profile.shape == .everythingRead {
                 do {
                     generated = try await generateEverythingRead(
                         question: sanitised, ranked: candidates, options: options, source: source,

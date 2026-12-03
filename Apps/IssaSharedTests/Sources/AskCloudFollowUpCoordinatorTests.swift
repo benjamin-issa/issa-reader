@@ -99,7 +99,7 @@ struct AskCloudFollowUpCoordinatorTests {
         #expect(rig.coordinator.followUp("Why?", bookUUID: source.bookUUID) == nil)
     }
 
-    @Test("a follow-up Apple's servers cannot be reached for is not answered on the device")
+    @Test("a follow-up Apple's servers are unavailable for says so and is not answered on the device")
     func unreachableFollowUpIsNotAnsweredOnTheDevice() async throws {
         let rig = try Self.rig(cloud: [.answer("On the server: Alice followed a white rabbit.\nSources: 1")])
         defer { rig.cleanUp() }
@@ -113,8 +113,10 @@ struct AskCloudFollowUpCoordinatorTests {
         rig.availability.current = .unavailable(reason: "test")
         let second = try #require(rig.coordinator.followUp("Why?", bookUUID: source.bookUUID))
         await second.task?.value
-        guard case .failed(.cloudUnreachable) = second.state else {
-            Issue.record("expected cloudUnreachable, got \(second.state)")
+        // Unavailable rather than unreachable: "check your connection" is
+        // wrong advice for a system that is not ready.
+        guard case .failed(.unavailable) = second.state else {
+            Issue.record("expected unavailable, got \(second.state)")
             return
         }
         #expect(second.earlier.count == 1)

@@ -64,8 +64,8 @@ struct AskEvalRunner {
         var turn: Int?
         /// What was asked on a follow-up turn.
         var asked: String?
-        /// The prompt's size by the engine's own conservative estimate, for a
-        /// chain's turns, so the restated history's cost can be read.
+        /// The prompt's length in characters, for a chain's turns, so the
+        /// restated history's cost can be read.
         var promptCharacters: Int?
         var variant: String
         var answerer: String
@@ -179,6 +179,13 @@ struct AskEvalRunner {
                             model: model, variant: variant, quota: quota, engine: held)
                         try output.write(contentsOf: JSONEncoder().encode(line) + Data("\n".utf8))
                         asked += 1
+                        // A refusal ends the run, as for a single question:
+                        // the allowance's reading can say "below" up to one.
+                        if stopOnQuota, line.failure?.contains("cloudLimitReached") == true {
+                            print("[ask-eval] stopping: a request was refused for the server allowance")
+                            stoppedForQuota = true
+                            break questions
+                        }
                     }
                     continue
                 }
@@ -400,6 +407,9 @@ final class EvalPromptMeter: AnswerModel, @unchecked Sendable {
     func prewarm() async { await base.prewarm() }
     func prepare() async { await base.prepare() }
     func supportsLanguage(_ bcp47: String?) -> Bool { base.supportsLanguage(bcp47) }
+    func exactTokenCount(instructions: String, prompt: String, tools: [any AskTool]) async -> Int? {
+        await base.exactTokenCount(instructions: instructions, prompt: prompt, tools: tools)
+    }
 
     func answer(
         instructions: String, prompt: String, tools: [any AskTool], options: AskGenerationOptions,
@@ -437,6 +447,9 @@ struct VerifyingAnswerModel: AnswerModel {
     func prewarm() async { await base.prewarm() }
     func prepare() async { await base.prepare() }
     func supportsLanguage(_ bcp47: String?) -> Bool { base.supportsLanguage(bcp47) }
+    func exactTokenCount(instructions: String, prompt: String, tools: [any AskTool]) async -> Int? {
+        await base.exactTokenCount(instructions: instructions, prompt: prompt, tools: tools)
+    }
 
     func answer(
         instructions: String, prompt: String, tools: [any AskTool], options: AskGenerationOptions,

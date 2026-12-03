@@ -172,6 +172,12 @@ struct AskFollowUpCoordinatorTests {
         // ends at sign-out.
         rig.coordinator.purgeAll(keeping: [source.bookUUID])
         #expect(Self.cacheKeys(rig.coordinator)?.isEmpty == true)
+        // The kept book's open conversation takes no more follow-ups, which
+        // would carry the old identifier; its answer stays on screen.
+        let kept = try #require(rig.coordinator.job(for: source.bookUUID))
+        #expect(kept.state.isAnswered)
+        #expect(kept.engine == nil)
+        #expect(rig.coordinator.followUp("And then?", bookUUID: source.bookUUID) == nil)
 
         let again = try #require(rig.coordinator.ask(
             "What did Alice follow?", source: source, boundary: AskCoordinatorTests.boundary(), answerer: .openAI,

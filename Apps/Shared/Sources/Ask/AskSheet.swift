@@ -218,8 +218,11 @@ struct AskSheet: View {
                     .padding(.top, Metrics.spacing4)
                     .padding(.bottom, Metrics.spacing16)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    // Only once an answer is on screen: a new question with
+                    // its chips and band, or a question being worked out, must
+                    // not drag a medium sheet open over the page it is about.
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-                        onContentHeight?(height)
+                        if job?.state.isAnswered == true { onContentHeight?(height) }
                     }
             }
             .defaultScrollAnchor(.bottom, for: .initialOffset)

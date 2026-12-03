@@ -741,6 +741,9 @@ final class LayoutSweepTests: XCTestCase {
         field.tap()
         field.typeText("Why was it late?\n")
         XCTAssertTrue(asked("Why was it late?", in: app).waitForExistence(timeout: 30))
+        // Answered before the sheet closes: a question still being worked out
+        // is kept on close by design, and would rightly come back.
+        XCTAssertTrue(app.buttons["Cancel"].firstMatch.waitForNonExistence(timeout: 30), "the follow-up never finished")
         app.buttons["Done"].firstMatch.tap()
         _ = app.wait(for: .runningForeground, timeout: 10)
         guard openAsk(app) else { return }

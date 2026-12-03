@@ -44,8 +44,21 @@ public struct ValueStepper: View {
                 .disabled(value + step > range.upperBound)
         }
         #elseif os(macOS)
-        // The name in the form's own column and the value beside the arrows,
-        // as a Mac settings window lays out a number (`SettingsList`).
+        if columns {
+            columnsBody
+        } else {
+            stepperBody
+        }
+        #else
+        stepperBody
+        #endif
+    }
+
+    #if os(macOS)
+    /// The name in the form's own column and the value beside the arrows, as
+    /// the Mac's Settings window lays out a number (`SettingsList`). Only
+    /// there: the reader's Aa popover keeps the stepper below.
+    private var columnsBody: some View {
         LabeledContent(title.settingsLabel(columns)) {
             HStack(spacing: Metrics.spacing8) {
                 Text(format(value))
@@ -56,7 +69,11 @@ public struct ValueStepper: View {
                     .labelsHidden()
             }
         }
-        #else
+    }
+    #endif
+
+    #if !os(tvOS)
+    private var stepperBody: some View {
         Stepper(value: $value, in: range, step: step) {
             HStack {
                 // The value beside it was always coloured; the title was not,
@@ -68,8 +85,8 @@ public struct ValueStepper: View {
                     .foregroundStyle(Palette.inkSecondary)
             }
         }
-        #endif
     }
+    #endif
 
     private func adjust(_ delta: Double) {
         value = min(max(value + delta, range.lowerBound), range.upperBound)

@@ -942,7 +942,10 @@ final class AskCoordinator {
             }
             guard availability.isUsable else {
                 IssaLog.info("ask follow-up not sent", ["reason": "cloud unavailable"])
-                job.state = .failed(.cloudUnreachable)
+                // Unavailable, not unreachable: "check your connection" is
+                // wrong advice for a system that is not ready or no longer
+                // eligible, and Try again would keep failing on a good network.
+                job.state = .failed(.unavailable)
                 finished(job)
                 return job
             }
@@ -1237,6 +1240,13 @@ final class AskCoordinator {
         // says that link ends. A kept book's open conversation keeps the one
         // its thread already carries; its next new question gets a new one.
         bookCacheKeys.removeAll()
+        // A kept book's open conversation would otherwise go on sending the
+        // identifier from before the sign-out with its next follow-up. Its
+        // answer stays on screen; the next question starts a new conversation
+        // with a new identifier.
+        for (uuid, job) in jobs where kept.contains(uuid) && !job.state.isWorking {
+            job.engine = nil
+        }
         if let request = reopenRequest, !kept.contains(request) { reopenRequest = nil }
         // Only when nothing kept is still answering: the assertion is what lets
         // a question finish in the background.

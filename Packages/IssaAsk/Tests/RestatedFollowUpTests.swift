@@ -179,6 +179,33 @@ struct RestatedFollowUpTests {
         #expect(calls[1].prompt.contains("Question: What did Alice follow?"))
     }
 
+    @Test("a restated follow-up with no book text at all is not yet, without asking the model")
+    func restatedFollowUpWithNothingToGoOn() async throws {
+        let (store, source, directory) = try await AskFixture.preparedStore()
+        defer { AskFixture.remove(directory) }
+        let boundary = try AskFixture.endOf(spine: AskFixture.Spine.chapterII)
+        // The first answer cites nothing, so nothing is carried.
+        let model = ScriptedAnswerModel(
+            turns: [.answer("Alice followed the White Rabbit."), .answer("It ends at a trial.")],
+            contextSize: Self.cloudWindow,
+        )
+        let engine = Self.cloudEngine(model, store: store, source: source, boundary: boundary)
+        let (events1, _) = await AskEngineTests.drain(
+            engine.ask(question: "Who did Alice follow?", source: source, boundary: boundary),
+        )
+        #expect(AskEngineTests.answer(events1)?.sources.isEmpty == true)
+        #expect(engine.canFollowUp)
+
+        // A change of subject whose words appear nowhere before the reader's
+        // place: nothing retrieved, nothing carried.
+        let (events2, failure2) = await AskEngineTests.drain(
+            engine.followUp(question: "Switching topics, does anyone plough a zeppelin?"),
+        )
+        #expect(failure2 == nil)
+        #expect(AskEngineTests.answer(events2)?.notYetRevealed == true)
+        #expect(await model.received.count == 1)
+    }
+
     @Test("the device stays single-turn")
     func deviceStaysSingleTurn() async throws {
         let (store, source, directory) = try await AskFixture.preparedStore()
