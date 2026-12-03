@@ -18,6 +18,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.text.input.ImeAction
 import com.benjaminissa.issareader.app.ask.AskAICopy
 import com.benjaminissa.issareader.app.ask.AskDefaults
@@ -57,6 +58,7 @@ class AskSheetConversationTest {
     private val directory = AskHarness.temporaryDirectory()
     private val boundary = ReadingBoundary(spineIndex = 2, charOffset = 4_000, chapterTitle = "Chapter I", pageNumber = 6)
     private val sent = mutableListOf<String>()
+    private val opened = mutableListOf<Passage>()
 
     @After
     fun tearDown() {
@@ -143,9 +145,11 @@ class AskSheetConversationTest {
         followUp = { sent += "followUp:$it"; true },
         askAnew = { sent += "askAnew:$it"; true },
         askAt = { text, place -> sent += "askAt:${place.rawValue}:$text"; true },
+        tryAgain = { sent += "tryAgain:${it.question}" },
         askAnother = { sent += "askAnother" },
         answerOnDevice = { sent += "device:$it" },
         cancel = { sent += "cancel" },
+        openSource = { opened += it.passage },
     )
 
     private fun placeholder(text: String) = compose.onNode(hasText(text) and hasAnyAncestor(hasTestTag("ask.field")), useUnmergedTree = true)
@@ -229,6 +233,22 @@ class AskSheetConversationTest {
     }
 
     @Test
+    fun `waiting, the field promises a follow-up only where there is a conversation`() {
+        val device = AskJob("alice-uuid", "Who hurried past?", boundary, "A book", AskAnswerer.DEVICE).also {
+            it.state = AskJob.State.Working(AskPhase.Thinking)
+        }
+        show(device)
+        placeholder(AskAICopy.SHEET_FIELD_ANOTHER).assertExists()
+        placeholder(AskAICopy.SHEET_FIELD_FOLLOW_UP).assertDoesNotExist()
+
+        val provider = AskJob("alice-uuid", "Why?", boundary, "A book", AskAnswerer.OPENAI, engine = conversing()).also {
+            it.state = AskJob.State.Working(AskPhase.Thinking)
+        }
+        show(provider)
+        placeholder(AskAICopy.SHEET_FIELD_FOLLOW_UP).assertExists()
+    }
+
+    @Test
     fun `a notice has no field`() {
         show(job = null, notice = "Gemini Nano is still downloading.")
         assertEquals(0, count("ask.field"))
@@ -255,6 +275,41 @@ class AskSheetConversationTest {
         compose.onNode(hasTestTag("ask.source.open") and hasAnyAncestor(hasTestTag("ask.turn.latest")), useUnmergedTree = true).assertExists()
         // The footnote and the actions belong to the latest only.
         assertEquals(1, count("ask.askAnother"))
+    }
+
+    /**
+     * CLAUDE.md: a per-row action is tested on rows other than the first, and
+     * by identity. Each earlier turn cites a source of its own; opening the
+     * middle one's and the last one's reaches that turn's passage — not the
+     * first turn's, and not the latest answer's.
+     */
+    @Test
+    fun `an earlier turn's source opens that turn's passage, on the middle and last turns`() {
+        val turnSources = (1..3).map { source(10 + it, "Turn $it's own passage, about the rabbit-hole and the hall.") }
+        val earlier = turnSources.mapIndexed { index, cited -> AskJob.Exchange("Question ${index + 1}?", answer("Answer ${index + 1}.", listOf(cited))) }
+        val latest = source(1, "The latest answer's passage.")
+        val job = AskJob("alice-uuid", "Question 4?", boundary, "A book", AskAnswerer.OPENAI, earlier = earlier, engine = conversing()).also {
+            it.state = AskJob.State.Answered(answer("Answer 4.", listOf(latest)))
+        }
+        show(job)
+
+        fun openFromEarlierTurn(cited: AskSource) {
+            compose.onNode(hasContentDescription("Source ${cited.ordinal}")).performScrollTo().performClick()
+            compose.waitForIdle()
+            compose.onNode(hasTestTag("ask.source.open") and hasAnyAncestor(hasTestTag("ask.sources.earlier")), useUnmergedTree = true)
+                .performScrollTo()
+                .performClick()
+            // Closed again, so the next turn's card is the only earlier one open.
+            compose.onNode(hasContentDescription("Source ${cited.ordinal}")).performScrollTo().performClick()
+            compose.waitForIdle()
+        }
+
+        openFromEarlierTurn(turnSources[1])
+        assertEquals("the middle turn's own passage", listOf(turnSources[1].passage), opened)
+        openFromEarlierTurn(turnSources[2])
+        assertEquals("the last earlier turn's own passage", listOf(turnSources[1].passage, turnSources[2].passage), opened)
+        assertTrue("never the first turn's", turnSources[0].passage !in opened)
+        assertTrue("never the latest answer's", latest.passage !in opened)
     }
 
     @Test
@@ -295,7 +350,7 @@ class AskSheetConversationTest {
         compose.onNodeWithTag("ask.tryAgain").performClick()
         compose.onNode(hasTestTag("ask.answerOnDevice") and hasText(AskAICopy.sheetAskOnDeviceInstead())).performClick()
         compose.onNodeWithTag("ask.askAnother").performClick()
-        assertEquals(listOf("followUp:Why was he late?", "device:Why was he late?", "askAnother"), sent)
+        assertEquals(listOf("tryAgain:Why was he late?", "device:Why was he late?", "askAnother"), sent)
         // No second Done.
         assertEquals(0, compose.onAllNodes(hasText("Done") and hasAnyAncestor(hasTestTag("ask.turn.latest"))).fetchSemanticsNodes().size)
     }
@@ -308,8 +363,20 @@ class AskSheetConversationTest {
         show(failed, places = listOf(AskAnswerer.ANTHROPIC, AskAnswerer.DEVICE))
         compose.onNodeWithTag("ask.tryAgain").performClick()
         compose.onNode(hasTestTag("ask.answerOnDevice") and hasText(AskAICopy.sheetAnswerOnDevice())).performClick()
-        assertEquals(listOf("askAt:anthropic:Who hurried past?", "device:Who hurried past?"), sent)
+        assertEquals(listOf("tryAgain:Who hurried past?", "device:Who hurried past?"), sent)
         assertEquals("no Ask another under a first question", 0, count("ask.askAnother"))
+    }
+
+    /** Try again is the failed question's own: what the reader has typed since stays in the field. */
+    @Test
+    fun `a typed draft survives Try again`() {
+        val failed = AskJob("alice-uuid", "Why was he late?", boundary, "A book", AskAnswerer.OPENAI,
+            earlier = listOf(AskJob.Exchange("Who hurried past?", answer("The White Rabbit."))), engine = conversing(),
+        ).also { it.state = AskJob.State.Failed(AskFailure.ProviderUnreachable) }
+        show(failed, initialQuestion = "And where did he go?")
+        compose.onNodeWithTag("ask.tryAgain").performClick()
+        assertEquals("not a follow-up or a new question from the field", listOf("tryAgain:Why was he late?"), sent)
+        compose.onNode(hasTestTag("ask.field") and hasText("And where did he go?")).assertExists()
     }
 
     @Test

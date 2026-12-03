@@ -1,10 +1,12 @@
 package com.benjaminissa.issareader.app.ask
 
+import com.benjaminissa.issareader.app.TestEpub
 import com.benjaminissa.issareader.app.TestTokens
 import com.benjaminissa.issareader.app.ask.AskHarness.Companion.boundary
 import com.benjaminissa.issareader.app.ask.AskHarness.Companion.source
 import com.benjaminissa.issareader.ask.AskAnswerer
 import com.benjaminissa.issareader.ask.AskAvailability
+import com.benjaminissa.issareader.ask.BookSource
 import com.benjaminissa.issareader.ask.EmbeddingModel
 import com.benjaminissa.issareader.ask.ProviderKind
 import com.benjaminissa.issareader.ask.ProviderModel
@@ -283,6 +285,77 @@ class AskEmbeddingCoordinatorTest {
     }
 
     // Indexing the open book
+
+    /**
+     * A book with a cast list and a scholarly introduction (spines 1 and 2)
+     * before five chapters, which "Skip intros and previews" leaves out.
+     */
+    private fun bookWithFrontMatter(): BookSource {
+        val padding = "The long voyage across the quiet outer rim went on through the cold dark stars. ".repeat(12)
+        val chapters = listOf(
+            TestEpub.Chapter("s0", "Cover", "<p>Starfall</p>"),
+            TestEpub.Chapter("s1", "List of Characters", "<p>Zephryx is the secret traitor revealed in the final chapter. Mira is the pilot.</p>"),
+            TestEpub.Chapter("s2", "Introduction by Marcus Hale", "<p>When this novel was first published, readers were shocked that Zephryx destroys the station.</p>"),
+        ) + (1..5).map { TestEpub.Chapter("c$it", "Chapter $it", "<p>Mira checked the docking clamps on deck $it at dawn. $padding</p>") }
+        val file = java.io.File.createTempFile("frontmatter", ".epub").apply { deleteOnExit() }
+        file.writeBytes(TestEpub.data(title = "Starfall", chapters = chapters, metadata = "<dc:creator>Elena Vance</dc:creator>"))
+        return BookSource("frontmatter-book", file)
+    }
+
+    @Test
+    fun `turning Skip intros and previews off embeds the spines it had left out`() = harness().use { harness ->
+        harness.run {
+            checked()
+            coordinator.setSkipParatext(true)
+            val book = bookWithFrontMatter()
+            coordinator.readerShowing(book, chapterIndex = 7)
+            // Everything the filter leaves in, embedded; the loop then has nothing left to do.
+            waitUntil("the book, less its front matter, to be embedded") {
+                val whole = coordinator.store.embeddingProgress(book.bookUuid, embedder.modelId)
+                whole.total > 0 && whole.embedded == whole.total
+            }
+            coordinator.store.setParatextFilteringEnabled(false)
+            val skipped = coordinator.store.embeddingProgress(book.bookUuid, embedder.modelId)
+            coordinator.store.setParatextFilteringEnabled(true)
+            assertTrue("the cast list and introduction were left out: $skipped", skipped.embedded < skipped.total)
+
+            // Off: the formerly hidden spines are scheduled, and embedded.
+            coordinator.setSkipParatext(false)
+            waitUntil("the cast list and introduction to be embedded") {
+                val whole = coordinator.store.embeddingProgress(book.bookUuid, embedder.modelId)
+                whole.embedded == whole.total
+            }
+        }
+    }
+
+    /**
+     * The look-ahead pass skips every front-matter spine, and a reader who
+     * then stands in one — reading the introduction — is caught up on it by
+     * the next catch-up pass: it is never skipped for good.
+     */
+    @Test
+    fun `a front-matter spine the reader comes to is embedded when they stand in it`() = harness().use { harness ->
+        harness.run {
+            checked()
+            coordinator.setSkipParatext(true)
+            val book = bookWithFrontMatter()
+            coordinator.readerShowing(book, chapterIndex = 0)
+            waitUntil("look-ahead to finish, skipping the front matter") {
+                val whole = coordinator.store.embeddingProgress(book.bookUuid, embedder.modelId)
+                whole.total > 0 && whole.embedded == whole.total
+            }
+            assertTrue(
+                "the introduction is not embedded yet",
+                coordinator.store.embeddingProgress(book.bookUuid, embedder.modelId, upToSpine = 2).let { it.embedded < it.total },
+            )
+            // Into the introduction: it is the reader's chapter now, and is caught up.
+            coordinator.readerShowing(book, chapterIndex = 2)
+            waitUntil("the introduction the reader is in to be embedded") {
+                val read = coordinator.store.embeddingProgress(book.bookUuid, embedder.modelId, upToSpine = 2)
+                read.total > 0 && read.embedded == read.total
+            }
+        }
+    }
 
     @Test
     fun `the book open in the reader is indexed up to the reader's chapter and then beyond`() = harness().use { harness ->

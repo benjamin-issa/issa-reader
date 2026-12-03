@@ -1123,6 +1123,11 @@ class AskCoordinator(
     fun setSkipParatext(enabled: Boolean) {
         settings.askSkipParatext = enabled
         store.setParatextFilteringEnabled(enabled)
+        // The book open in the reader is counted again: turned off, its
+        // intros, lists and previews were never embedded while they were
+        // skipped, and a loop that had finished would otherwise leave them
+        // so, and semantic retrieval falling back, for good.
+        syncIndexing()
     }
 
     // Asking
@@ -1998,6 +2003,10 @@ class AskCoordinator(
         // its thread already carries; its next new question gets a new one.
         // (Swift's purgeAll did not clear them until 1.10.0 (76): R8.)
         bookCacheKeys.clear()
+        // Nor may a kept book's open conversation go on under its old one:
+        // its answer stays on screen, and the next question starts a new
+        // conversation, with a new key. A working job is left to finish.
+        for ((uuid, job) in jobsState) if (uuid in keeping && !job.state.isWorking) job.engine = null
         prepared.retainAll(keeping)
         for ((uuid, task) in preparing.toMap()) {
             if (uuid in keeping) continue
