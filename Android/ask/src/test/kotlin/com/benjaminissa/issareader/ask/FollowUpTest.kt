@@ -405,6 +405,174 @@ class FollowUpTest {
         assertTrue(drain(engine.followUp("And then?")).failure is AskFailure.Other)
     }
 
+    // The search path (1.10.0 review, L1: tests the owner asked for)
+
+    /** Words that first appear in *Alice* well after Chapter II. */
+    private val laterMarkers = listOf(
+        "Cheshire", "Pig and Pepper", "Mad Tea-Party", "Hatter", "Dormouse", "Mock Turtle", "Gryphon", "croquet", "flamingo",
+        "Knave", "tarts",
+    )
+
+    @Test
+    fun `six follow-ups at the end of Chapter II never put later text in any prompt`() = prepared { (store, source) ->
+        val boundary = AskFixture.endOf(AskFixture.Spine.chapterII)
+        val model = ScriptedAnswerModel(
+            List(8) { ScriptedAnswerModel.Turn.answer("She was in the pool of tears.\nSources: 1") },
+            contextSize = 200_000,
+            runsItsOwnToolLoop = true,
+        )
+        // The app's own provider engine: everything read so far, the provider's prompt, the search.
+        val profile = AskProfile.provider(
+            ProviderModel(id = "gpt-6.2-sol", displayName = "GPT", contextSize = 200_000, supportsEffort = true),
+            ProviderKind.OPENAI,
+        )
+        val engine = AskEngine.forQuestion(
+            model, store, source.bookUuid, boundary, profile = profile, epubPackage = source.epubPackage, threadCacheKey = "stress",
+        )
+        val asked = listOf(
+            "Where is Alice?", "And then?", "Who else is there?", "What does the cat do later?",
+            "Switching topics, who is the Hatter?", "Does she ever play croquet?", "Unrelated: tell me about the Duchess and the baby",
+        )
+        drain(engine.ask(asked[0], source, boundary))
+        for (question in asked.drop(1)) drain(engine.followUp(question))
+
+        val calls = model.received
+        assertTrue(calls.size >= 2)
+        // Only words that truly first appear after Chapter II, and never the reader's own question.
+        val early = (0..AskFixture.Spine.chapterII).joinToString("") { AskFixture.text(it) }
+        val markers = laterMarkers.filter { it !in early }
+        assertTrue(markers.isNotEmpty())
+        for ((index, call) in calls.withIndex()) {
+            var prompt = call.prompt
+            for (question in asked) prompt = prompt.replace(question, "")
+            for (marker in markers) assertFalse("call $index carried later text: $marker", marker in prompt)
+        }
+        // Every call of the conversation went out on its one thread, named by the coordinator's key.
+        val threads = calls.mapNotNull { it.options.thread }
+        assertEquals(calls.size, threads.size)
+        assertTrue(threads.all { it === threads[0] })
+        assertEquals("stress", threads[0].id)
+    }
+
+    @Test
+    fun `the search tool, widened for a follow-up, still stops at a mid-chapter boundary`() = prepared { (store, source) ->
+        val chapter = AskFixture.text(AskFixture.Spine.chapterII)
+        val boundary = ReadingBoundary(AskFixture.Spine.chapterII, chapter.length / 2)
+        // A distinctive late stretch of the chapter, past the boundary.
+        val late = chapter.substring(chapter.length * 85 / 100, chapter.length * 85 / 100 + 120)
+        val words = late.split(Regex("[^\\p{L}]+")).filter { it.length > 4 }
+        val query = words.take(6).joinToString(" ")
+        val probe = words.take(3).joinToString(" ")
+
+        val tool = BookSearchTool(store, source.bookUuid, boundary, callLimit = 5, passageLimit = 12, tokenCap = 20_000)
+        val early = store.retrieve(QueryTerms.extract("Alice rabbit"), source.bookUuid, boundary).take(3).map { it.passage }
+        tool.beginGeneration(9, excluding = early)
+        val result = tool.call(query)
+        assertFalse("the follow-up search returned text past the boundary", result.contains(probe))
+        // Every excerpt it showed is before the boundary, and none was already shown.
+        for (passage in tool.passagesShown().values) {
+            assertTrue(
+                "$passage is past the boundary",
+                passage.spineIndex < boundary.spineIndex || (passage.spineIndex == boundary.spineIndex && passage.start < boundary.charOffset),
+            )
+            assertFalse(passage.isCovered(early))
+        }
+        assertTrue(tool.passagesShown().keys.all { it >= 9 })
+
+        val plain = BookSearchTool(store, source.bookUuid, boundary)
+        plain.beginGeneration(1)
+        assertFalse(plain.call(query).contains(probe))
+    }
+
+    @Test
+    fun `a search that finds only what the conversation has shown says so`() = prepared { (store, source) ->
+        val boundary = AskFixture.endOf(AskFixture.Spine.chapterII)
+        val tool = BookSearchTool(store, source.bookUuid, boundary, callLimit = 3, passageLimit = 4, tokenCap = 3_000)
+        val everything = store.retrieve(QueryTerms.extract("rabbit"), source.bookUuid, boundary, limit = 400).map { it.passage }
+        assertTrue(everything.isNotEmpty())
+        tool.beginGeneration(50, excluding = everything)
+        assertEquals(BookSearchTool.ALREADY_SHOWN, tool.call("rabbit"))
+        // A first question's search excludes nothing.
+        tool.beginGeneration(1)
+        assertTrue(tool.call("rabbit").startsWith("[1] "))
+    }
+
+    @Test
+    fun `a cancelled follow-up's clean-up never discards the next follow-up's history`() = prepared { (store, source) ->
+        val boundary = AskFixture.endOf(AskFixture.Spine.chapterII)
+        val model = providerModel(
+            ScriptedAnswerModel.Turn.answer("Alice followed the White Rabbit.\nSources: 1"),
+            ScriptedAnswerModel.Turn(partials = listOf("She"), holdsAfterPartials = 1),
+            ScriptedAnswerModel.Turn.answer("She swam in the pool of tears.\nSources: 1"),
+            ScriptedAnswerModel.Turn.answer("The Mouse swam too.\nSources: 1"),
+        )
+        val thread = AskThread()
+        val engine = conversation(model, store, thread)
+        drain(engine.ask("Who did Alice follow?", source, boundary))
+        val afterTurn1 = thread.decoded.size
+
+        val held = async { drain(engine.followUp("Why?")) }
+        model.waitUntilHolding()
+        held.cancel()
+        // Asked at once, while the cancelled turn may still be unwinding.
+        val (events3, failure3) = drain(engine.followUp("Where did she swim?"))
+        runCatching { held.await() }
+        assertNull(failure3)
+        assertEquals(false, answer(events3)?.notYetRevealed)
+        assertEquals("turn 3's exchange is kept", afterTurn1 + 2, thread.decoded.size)
+
+        drain(engine.followUp("Who swam with her?"))
+        assertEquals(afterTurn1 + 4, thread.decoded.size)
+    }
+
+    /**
+     * A provider's search inside a follow-up, end to end: the tool numbers on
+     * from the prompt, leaves out what the conversation showed, its excerpt can
+     * be cited, and the search and its result join the conversation that is
+     * replayed next turn.
+     */
+    @Test
+    fun `a follow-up that searches numbers on, can be cited, and is replayed`() = prepared { (store, source) ->
+        val boundary = AskFixture.endOf(AskFixture.Spine.chapterII)
+        val profile = AskProfile.provider(ProviderKind.OPENAI)
+        fun engine(model: ScriptedAnswerModel) =
+            AskEngine.forQuestion(model, store, source.bookUuid, boundary, profile = profile, epubPackage = source.epubPackage)
+        fun ids(prompt: String) = Regex("<doc id='(\\d+)'").findAll(prompt).map { it.groupValues[1].toInt() }.toList()
+
+        // First, where the search's numbering starts: the scripted answer has to cite it.
+        val probe = providerModel(
+            ScriptedAnswerModel.Turn.answer("Alice followed the White Rabbit.\nSources: 1"),
+            ScriptedAnswerModel.Turn.searching("Mouse swam", "The Mouse swam beside her.\nSources: 1"),
+        )
+        engine(probe).let { probing ->
+            drain(probing.ask("Who did Alice follow?", source, boundary))
+            drain(probing.followUp("Who swam with her?"))
+        }
+        val searched = probe.toolResults.single()
+        val first = Regex("^\\[(\\d+)]").find(searched)!!.groupValues[1].toInt()
+        val shownBefore = ids(probe.received[0].prompt) + ids(probe.received[1].prompt)
+        assertTrue("the search numbers on from every excerpt before it: $first after $shownBefore", shownBefore.all { it < first })
+
+        val model = providerModel(
+            ScriptedAnswerModel.Turn.answer("Alice followed the White Rabbit.\nSources: 1"),
+            ScriptedAnswerModel.Turn.searching("Mouse swam", "The Mouse swam beside her.\nSources: $first"),
+            ScriptedAnswerModel.Turn.answer("She was in the pool of tears.\nSources: 1"),
+        )
+        val conversation = engine(model)
+        drain(conversation.ask("Who did Alice follow?", source, boundary))
+        val (events, failure) = drain(conversation.followUp("Who swam with her?"))
+        assertNull(failure)
+        val cited = answer(events)!!
+        assertFalse(cited.notYetRevealed)
+        assertEquals(listOf(first), cited.citations)
+        assertEquals("the search's excerpt resolves", 1, cited.sources.size)
+
+        drain(conversation.followUp("And then?"))
+        val replayed = model.received[2].options.thread!!.decoded.map { it.toString() }
+        assertTrue("the search and its result are in the conversation replayed", replayed.any { "searchBook: Mouse swam" in it })
+        assertTrue(replayed.any { it.contains("\"tool\"") && it.contains("[$first]") })
+    }
+
     // The helpers
 
     @Test
