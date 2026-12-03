@@ -380,6 +380,8 @@ class AskCoordinator(
     val isSupported: Boolean get() = supportedState || keys.hasAny
 
     init {
+        // Book extras: the stored choice is the index's from the first question.
+        store.setParatextFilteringEnabled(settings.askSkipParatext)
         // A fresh install has the old phone's flag in the backed-up store and has
         // asked nothing. Dropped now, at the first launch: left there, an update
         // later would make this look like an upgrade and carry it over.
@@ -1109,6 +1111,18 @@ class AskCoordinator(
     /** Tells the scheduler whether Gemini Nano is working out an answer, which indexing waits for. */
     private fun syncEmbeddingAskState() {
         embeddingScheduler.updateAskJobState(onDeviceRunning = hasWorkingOnDeviceJob, anyJobRunning = hasWorkingJob)
+    }
+
+    /** Whether Ask skips a book's intros, character lists, glossaries and next-book previews. */
+    val skipParatext: Boolean get() = settings.askSkipParatext
+
+    /**
+     * Turns "Skip intros and previews" on or off: stored, and in force for the
+     * next question at once, with no index rebuilt.
+     */
+    fun setSkipParatext(enabled: Boolean) {
+        settings.askSkipParatext = enabled
+        store.setParatextFilteringEnabled(enabled)
     }
 
     // Asking

@@ -113,6 +113,9 @@ object AskAICopy {
     const val ACCOUNT_ADD = "Add"
     fun accountSwitch(kind: ProviderKind): String = "Use ${kind.displayName} in Ask AI"
     const val BETTER_HEADER = "Better answers"
+    const val SKIP_PARATEXT_HEADER = "Book extras"
+    const val SKIP_PARATEXT_TITLE = "Skip intros and previews"
+    const val SKIP_PARATEXT_NOTE = "Leaves out introductions, character lists, glossaries and next-book previews so Ask stays inside the story."
 
     // 06 Default picker
 

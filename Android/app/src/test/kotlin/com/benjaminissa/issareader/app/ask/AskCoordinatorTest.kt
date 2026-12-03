@@ -490,6 +490,43 @@ class AskCoordinatorTest {
         assertFalse(PlaybackSettings(defaults).askEnabled)
     }
 
+    /** Swift's `askSkipParatextPersists`. */
+    @Test
+    fun `skipping intros and previews is off by default and survives a relaunch`() {
+        val defaults = RecordingStore()
+        val settings = PlaybackSettings(defaults)
+        assertFalse(settings.askSkipParatext)
+        assertFalse(PlaybackSettings.ASK_SKIP_PARATEXT_KEY in defaults.written)
+        assertEquals("issa.ask.skipParatext", PlaybackSettings.ASK_SKIP_PARATEXT_KEY)
+
+        settings.askSkipParatext = true
+        assertTrue(defaults.getBoolean(PlaybackSettings.ASK_SKIP_PARATEXT_KEY))
+        assertTrue(PlaybackSettings(defaults).askSkipParatext)
+
+        settings.askSkipParatext = false
+        assertFalse(defaults.getBoolean(PlaybackSettings.ASK_SKIP_PARATEXT_KEY))
+        assertFalse(PlaybackSettings(defaults).askSkipParatext)
+    }
+
+    /** Android's own: the coordinator is where the setting reaches the index. */
+    @Test
+    fun `the coordinator applies the stored choice at launch and a change at once`() {
+        val defaults = InMemoryKeyValueStore().apply { putBoolean(PlaybackSettings.ASK_SKIP_PARATEXT_KEY, true) }
+        AskHarness(defaults = defaults).use { harness ->
+            harness.run {
+                assertTrue("the stored choice is the index's from launch", coordinator.store.isParatextFilteringEnabled)
+                assertTrue(coordinator.skipParatext)
+                coordinator.setSkipParatext(false)
+                assertFalse(coordinator.store.isParatextFilteringEnabled)
+                assertFalse(settings.askSkipParatext)
+                coordinator.setSkipParatext(true)
+                assertTrue(coordinator.store.isParatextFilteringEnabled)
+                assertTrue(PlaybackSettings(defaults).askSkipParatext)
+            }
+        }
+        AskHarness().use { assertFalse("off unless chosen", it.coordinator.store.isParatextFilteringEnabled) }
+    }
+
     /** Every key written, so "writes nothing" is a fact rather than a default read back. */
     private class RecordingStore(private val inner: KeyValueStore = InMemoryKeyValueStore()) : KeyValueStore by inner {
         val written = mutableSetOf<String>()

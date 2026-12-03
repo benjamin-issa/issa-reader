@@ -123,6 +123,8 @@ internal data class AskAIPageState(
      * that says so rather than offering to add another.
      */
     val hasAccounts: Boolean = accounts.any { it.connected },
+    /** Whether "Skip intros and previews" is on. */
+    val skipParatext: Boolean = false,
 ) {
     companion object {
         /** The page as the coordinator stands. */
@@ -160,6 +162,7 @@ internal data class AskAIPageState(
                 searchModel = coordinator.searchModelRow,
                 searchPreparing = coordinator.isIndexingAnyBook,
                 noun = noun,
+                skipParatext = coordinator.skipParatext,
             )
         }
 
@@ -254,6 +257,7 @@ internal class AskAIPageActions(
     val setProvider: (ProviderKind, Boolean) -> Unit = { _, _ -> },
     val howItWorks: () -> Unit = {},
     val searchModel: SearchModelActions = SearchModelActions(),
+    val setSkipParatext: (Boolean) -> Unit = {},
 )
 
 /**
@@ -297,6 +301,7 @@ internal fun AskAISettingsPage(coordinator: AskCoordinator, onBack: () -> Unit, 
             manage = { onNavigate(SettingsRoutes.askAiManage(it)) },
             setProvider = coordinator::setProvider,
             howItWorks = { onNavigate(SettingsRoutes.ASK_AI_SEARCH) },
+            setSkipParatext = coordinator::setSkipParatext,
             searchModel = SearchModelActions(
                 needsMobileDataConsent = coordinator::searchModelNeedsMobileDataConsent,
                 download = coordinator::downloadSearchModel,
@@ -393,6 +398,23 @@ private fun LazyListScope.askAIContent(state: AskAIPageState, actions: AskAIPage
             CardSection(AskAICopy.PLACES_HEADER) {
                 DeviceCard(state.device, noun)
                 AccountsCard(state.accounts, actions, noun)
+            }
+        }
+        // Book extras: what of each book a question reads. With Ask on, as
+        // the default is.
+        if (state.switchOn) paperSection(
+            key = "askai.skipParatext",
+            header = AskAICopy.SKIP_PARATEXT_HEADER,
+            footer = AskAICopy.SKIP_PARATEXT_NOTE,
+        ) {
+            row {
+                ToggleRow(
+                    title = AskAICopy.SKIP_PARATEXT_TITLE,
+                    checked = state.skipParatext,
+                    onCheckedChange = actions.setSkipParatext,
+                    checkThumb = true,
+                    modifier = Modifier.testTag("settings.ask.skipParatext"),
+                )
             }
         }
     }
