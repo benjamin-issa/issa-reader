@@ -52,6 +52,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.plus
 import kotlinx.coroutines.withContext
 import java.io.IOException
+import java.util.UUID
 import kotlin.coroutines.ContinuationInterceptor
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
@@ -261,6 +262,17 @@ class AskCoordinator(
     )
 
     private val providerModels = HashMap<ProviderKind, ProviderEntry>()
+
+    /**
+     * A random key per book, kept in memory only, so separate sheets on the
+     * same book share a provider's prompt cache without a book identifier
+     * ever being sent. Cleared when a key is removed and on sign-out, and a
+     * book's own when its download goes.
+     */
+    private val bookCacheKeys = HashMap<String, String>()
+
+    private fun bookCacheKey(bookUuid: String): String =
+        bookCacheKeys.getOrPut(bookUuid) { UUID.randomUUID().toString().uppercase() }
 
     /**
      * The one token provider for each ChatGPT sign-in, made the first time a
@@ -1168,18 +1180,8 @@ class AskCoordinator(
         job.task = scope.launch {
             try {
                 preparation?.join()
-                var answered = false
-                try {
-                    engine.ask(question, source, boundary).collect { event ->
-                        when (event) {
-                            is AskEvent.Phase -> job.state = AskJob.State.Working(event.phase)
-                            is AskEvent.Partial -> job.partial = event.text
-                            is AskEvent.Answered -> {
-                                answered = true
-                                job.state = AskJob.State.Answered(event.answer)
-                            }
-                        }
-                    }
+                val answered = try {
+                    drive(engine.ask(question, source, boundary), job)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (error: Throwable) {
@@ -1192,19 +1194,87 @@ class AskCoordinator(
                     finished(job)
                     return@launch
                 }
-                // A stream that ends without an answer is a cancellation from
-                // below — a model that stopped — and leaves nothing to show.
-                if (!answered) {
-                    if (jobsState[uuid] === job) jobsState.remove(uuid)
-                    return@launch
-                }
-                finished(job)
+                complete(answered, job, uuid)
             } finally {
                 // However it ended, cancelled included: indexing may go on.
                 syncEmbeddingAskState()
             }
         }
         return job
+    }
+
+    /**
+     * Asks the next question of the open provider conversation on screen.
+     *
+     * Never reads the reader's position: the book, the boundary and the
+     * answerer are the previous job's, and the engine's locked boundary
+     * governs every retrieval and every search the model makes. Not through
+     * [start], which would cancel the conversation's job and build a new
+     * engine; Gemini Nano never gets here, so its hold for the foreground is
+     * not needed.
+     *
+     * @return the job, or null when there is nothing to follow up: an empty
+     *   question, no answered provider conversation, one still working, or
+     *   one that is full or at its limit.
+     */
+    fun followUp(question: String, bookUuid: String): AskJob? {
+        val trimmed = question.trim()
+        if (trimmed.isEmpty()) return null
+        val last = jobsState[bookUuid] ?: return null
+        if (last.state.isWorking) return null
+        val engine = last.engine ?: return null
+        if (!engine.canFollowUp) return null
+        val priorCount = last.earlier.size + if (last.state.isAnswered) 1 else 0
+        if (priorCount > AskJob.FOLLOW_UP_LIMIT) return null
+
+        val job = AskJob(following = last, question = trimmed)
+        jobsState[bookUuid] = job
+        syncEmbeddingAskState()
+        job.task = scope.launch {
+            try {
+                val answered = try {
+                    drive(engine.followUp(trimmed), job)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Throwable) {
+                    job.state = AskJob.State.Failed(failure(error))
+                    finished(job)
+                    return@launch
+                }
+                complete(answered, job, bookUuid)
+            } finally {
+                syncEmbeddingAskState()
+            }
+        }
+        return job
+    }
+
+    /** Runs one engine's events into the job. True when an answer arrived. */
+    private suspend fun drive(events: Flow<AskEvent>, job: AskJob): Boolean {
+        var answered = false
+        events.collect { event ->
+            when (event) {
+                is AskEvent.Phase -> job.state = AskJob.State.Working(event.phase)
+                is AskEvent.Partial -> job.partial = event.text
+                is AskEvent.Answered -> {
+                    answered = true
+                    job.state = AskJob.State.Answered(event.answer)
+                }
+            }
+        }
+        return answered
+    }
+
+    private fun complete(answered: Boolean, job: AskJob, uuid: String) {
+        // A stream that ends without an answer is a cancellation from below —
+        // a model that stopped — and leaves nothing to show. A job the reader
+        // cancelled has already been replaced, by nothing or by the exchange
+        // before it, and is left alone.
+        if (!answered) {
+            if (jobsState[uuid] === job) jobsState.remove(uuid)
+            return
+        }
+        finished(job)
     }
 
     /**
@@ -1242,12 +1312,16 @@ class AskCoordinator(
             // sent, every field as it was.
             val embedder = activeEmbedder
             val profile = AskProfile.provider(entry.registration.model, provider)
+            // The engine is kept on the job, so a follow-up continues its
+            // conversation; it is named to the provider's cache by this book's
+            // key, which says nothing about the book.
             return AskEngine.forQuestion(
                 entry.model, store, uuid, boundary, providerTurnstile(provider),
                 if (embedder != null) profile.withSemantic(AskProfile.SemanticOptions.PROVIDER) else profile,
                 epubPackage = source.epubPackage,
                 embedder = embedder,
-            )
+                threadCacheKey = bookCacheKey(uuid),
+            ).also { job.engine = it }
         }
         // Never a call into ML Kit on a phone that has no Gemini Nano, or
         // whose checks never came back.
@@ -1484,6 +1558,10 @@ class AskCoordinator(
         val removed = signIn(kind)
         keys.remove(kind)
         dropSignIn(kind, removed)
+        // Every book's cache key goes, and the provider's open conversations
+        // with it: a removed key does not stay in memory inside a job's engine.
+        bookCacheKeys.clear()
+        for ((uuid, job) in jobsState.toMap()) if (job.answerer.provider == kind) discard(uuid)
         AskDefaults.providerRemoved(kind, settings)
         keysChanged()
     }
@@ -1730,18 +1808,30 @@ class AskCoordinator(
         start(held.question, source, held.boundary, held.answerer, resumption = true, owesNotification = held.owesNotification)
     }
 
-    /** Stops a job and forgets it. What Cancel does. */
+    /**
+     * Stops a job. What Cancel does: a question is forgotten, and a follow-up
+     * gives way to the answered exchange before it, so cancelling a slow
+     * second turn never wipes the first.
+     */
     fun cancel(bookUuid: String) {
-        jobsState.remove(bookUuid)?.task?.cancel()
-        syncEmbeddingAskState()
+        val job = jobsState[bookUuid]
+        val restored = if (job != null && job.state.isWorking) job.restoringLastExchange() else null
+        if (job != null && restored != null) {
+            job.task?.cancel()
+            jobsState[bookUuid] = restored
+            syncEmbeddingAskState()
+            return
+        }
+        discard(bookUuid)
     }
 
     /**
-     * Throws the answer away. What Done and "Ask another" do — nothing about a
-     * question or an answer is ever persisted.
+     * Throws the answer and its conversation away. What Done and "Ask
+     * another" do — nothing about a question or an answer is ever persisted.
      */
     fun discard(bookUuid: String) {
-        cancel(bookUuid)
+        jobsState.remove(bookUuid)?.task?.cancel()
+        syncEmbeddingAskState()
     }
 
     /** The sheet closed. A working — or held — job carries on. */
@@ -1872,7 +1962,8 @@ class AskCoordinator(
 
     /** One book's index, when its download goes. */
     override fun remove(bookUuid: String) {
-        cancel(bookUuid)
+        discard(bookUuid)
+        bookCacheKeys.remove(bookUuid)
         prepared.remove(bookUuid)
         preparing.remove(bookUuid)?.cancel()
         readerClosed(bookUuid)
@@ -1886,11 +1977,13 @@ class AskCoordinator(
      * Their jobs, warm-ups and delivered answers are left as they are.
      */
     fun purgeAll(keeping: Set<String>) {
-        for ((uuid, job) in jobsState.toMap()) {
-            if (uuid in keeping) continue
-            job.task?.cancel()
-            jobsState.remove(uuid)
-        }
+        for (uuid in jobsState.keys.toList()) if (uuid !in keeping) discard(uuid)
+        // Every book's, kept ones included: the key lets OpenAI tell one
+        // book's questions from another's, and a sign-out is where the policy
+        // says that link ends. A kept book's open conversation keeps the one
+        // its thread already carries; its next new question gets a new one.
+        // (Swift's purgeAll did not clear them until 1.10.0 (76): R8.)
+        bookCacheKeys.clear()
         prepared.retainAll(keeping)
         for ((uuid, task) in preparing.toMap()) {
             if (uuid in keeping) continue
