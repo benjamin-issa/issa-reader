@@ -611,7 +611,7 @@ internal fun AskSheetContent(
                 else -> NewQuestion(chips, onQuestionChange, isStillOpening, sheetActions, focusesField, focus, answererChoice, setupNudge.takeIf { isReady })
             }
         }
-        if (notice == null) Composer(question, onQuestionChange, mode, focus, ::submit)
+        if (notice == null) Composer(question, onQuestionChange, mode, conversing = job?.engine != null, focus, ::submit)
     }
 }
 
@@ -1028,13 +1028,24 @@ private fun SetupNudgeCard(nudge: SetupNudge) {
  * worked out, the whole of it waits, dimmed.
  */
 @Composable
-private fun Composer(question: String, onQuestionChange: (String) -> Unit, mode: ComposerMode, focus: FocusRequester, onSubmit: () -> Unit) {
+private fun Composer(
+    question: String,
+    onQuestionChange: (String) -> Unit,
+    mode: ComposerMode,
+    conversing: Boolean,
+    focus: FocusRequester,
+    onSubmit: () -> Unit,
+) {
     val waiting = mode == ComposerMode.WAITING
     val canSend = question.isNotBlank() && !waiting
     val placeholder = when (mode) {
         ComposerMode.NEW_QUESTION -> AskAICopy.SHEET_FIELD_NEW
-        ComposerMode.FOLLOW_UP, ComposerMode.WAITING -> AskAICopy.SHEET_FIELD_FOLLOW_UP
+        ComposerMode.FOLLOW_UP -> AskAICopy.SHEET_FIELD_FOLLOW_UP
         ComposerMode.ANOTHER -> AskAICopy.SHEET_FIELD_ANOTHER
+        // Waiting, the field says what it will do once the answer is in: a
+        // follow-up only where there is a conversation to follow. Gemini
+        // Nano's answer never promises one.
+        ComposerMode.WAITING -> if (conversing) AskAICopy.SHEET_FIELD_FOLLOW_UP else AskAICopy.SHEET_FIELD_ANOTHER
     }
     val shape = RoundedCornerShape(11.dp)
     Column(Modifier.fillMaxWidth().alpha(if (waiting) 0.55f else 1f)) {

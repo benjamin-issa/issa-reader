@@ -230,6 +230,22 @@ class AskSheetConversationTest {
     }
 
     @Test
+    fun `waiting, the field promises a follow-up only where there is a conversation`() {
+        val device = AskJob("alice-uuid", "Who hurried past?", boundary, "A book", AskAnswerer.DEVICE).also {
+            it.state = AskJob.State.Working(AskPhase.Thinking)
+        }
+        show(device)
+        placeholder(AskAICopy.SHEET_FIELD_ANOTHER).assertExists()
+        placeholder(AskAICopy.SHEET_FIELD_FOLLOW_UP).assertDoesNotExist()
+
+        val provider = AskJob("alice-uuid", "Why?", boundary, "A book", AskAnswerer.OPENAI, engine = conversing()).also {
+            it.state = AskJob.State.Working(AskPhase.Thinking)
+        }
+        show(provider)
+        placeholder(AskAICopy.SHEET_FIELD_FOLLOW_UP).assertExists()
+    }
+
+    @Test
     fun `a notice has no field`() {
         show(job = null, notice = "Gemini Nano is still downloading.")
         assertEquals(0, count("ask.field"))
