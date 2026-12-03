@@ -158,10 +158,44 @@ public struct AskProfile: Sendable, Hashable, Codable {
         }
     }
 
+    /// Follow-ups for a model that cannot hold a conversation itself: Apple's
+    /// servers.
+    ///
+    /// A provider keeps the conversation on its side and is sent it again
+    /// byte for byte (`AskThread`). Apple's server model has a 32K window that
+    /// the first question already fills with excerpts, so replaying it would
+    /// leave a follow-up no room — or take the room from every first answer.
+    /// Instead each follow-up is *restated*: a fresh single prompt carrying the
+    /// earlier questions and answers as text, the excerpts those answers cited,
+    /// and passages retrieved for the new question as a first question's are.
+    ///
+    /// Optional for the same two reasons as `semantic`: earlier JSON decodes
+    /// as nil, and a profile that leaves it nil — the device's — stays
+    /// single-turn.
+    public struct FollowUpOptions: Sendable, Hashable, Codable {
+        /// The most tokens of earlier questions and answers a follow-up
+        /// carries, by the conservative estimate. Past it, the last three
+        /// exchanges stay whole and older ones keep only their question.
+        public var historyTokens: Int
+        /// The most excerpts earlier answers cited that a follow-up carries,
+        /// ahead of what it retrieves for itself.
+        public var carriedExcerpts: Int
+
+        public init(historyTokens: Int, carriedExcerpts: Int) {
+            self.historyTokens = historyTokens
+            self.carriedExcerpts = carriedExcerpts
+        }
+
+        /// What Apple's servers are asked with.
+        public static let restated = FollowUpOptions(historyTokens: 2_000, carriedExcerpts: 6)
+    }
+
     /// For `.sandwich`: the rules, said again after the question.
     public var reminder: String?
     /// Optional semantic-span retrieval overlay (nil = upstream retrieval only).
     public var semantic: SemanticOptions?
+    /// Restated follow-ups (nil = single-turn, or a provider's own thread).
+    public var followUps: FollowUpOptions?
 
     public init(
         name: String,
@@ -178,10 +212,12 @@ public struct AskProfile: Sendable, Hashable, Codable {
         promptStyle: AskPromptBuilder.PromptStyle = .plain,
         reminder: String? = nil,
         semantic: SemanticOptions? = nil,
+        followUps: FollowUpOptions? = nil,
     ) {
         self.promptStyle = promptStyle
         self.reminder = reminder
         self.semantic = semantic
+        self.followUps = followUps
         self.name = name
         self.instructions = instructions
         self.usesSearchTool = usesSearchTool
@@ -222,6 +258,7 @@ public struct AskProfile: Sendable, Hashable, Codable {
     /// "C1" in the 1.8.0 study (right three times in four when it answered,
     /// and never wrong on those questions), with the tool kept at the reader's
     /// decision although the server model did not call it in the study either.
+    /// Since 1.10.0 it takes follow-ups by restating them (`FollowUpOptions`).
     public static let cloud = AskProfile(
         name: "cloud",
         usesSearchTool: true,
@@ -229,6 +266,7 @@ public struct AskProfile: Sendable, Hashable, Codable {
         recencyPassages: 40,
         passageCeiling: 20_000,
         responseTokens: 400,
+        followUps: .restated,
     )
 
     /// What the app asks a reader's own provider with.

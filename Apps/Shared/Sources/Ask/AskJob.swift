@@ -49,9 +49,10 @@ final class AskJob {
     let question: String
     /// Exchanges already answered in this sheet, in chronological order.
     let earlier: [Exchange]
-    /// The engine that answered, kept only for provider conversations so a
-    /// follow-up continues the same thread at the same locked boundary. Gone
-    /// the moment the job is discarded.
+    /// The engine that answered, kept for conversations that take follow-ups
+    /// — a reader's own provider, or Apple's servers — so a follow-up
+    /// continues at the same locked boundary. Nil for the device. Gone the
+    /// moment the job is discarded.
     var engine: AskEngine?
     /// What the notification calls the book, when the answer finishes with
     /// nobody looking at it.

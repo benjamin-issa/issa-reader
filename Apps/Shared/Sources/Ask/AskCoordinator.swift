@@ -815,6 +815,10 @@ final class AskCoordinator {
         if answerer == .cloud {
             // Never the question or the book: that a question went, and nothing else.
             IssaLog.info("ask sent to Apple's servers")
+            // Kept so a follow-up can be restated with this conversation
+            // (`AskProfile.FollowUpOptions`). Dropped below if the device ends
+            // up answering instead: the device takes no follow-ups.
+            job.engine = engine
         }
         // The reader's own key. Never fallen back from: a failure says why,
         // and the sheet offers the device where it can answer.
@@ -880,6 +884,7 @@ final class AskCoordinator {
                 ])
                 job.fallback = reason
                 job.answeredBy = .device
+                job.engine = nil
                 job.partial = ""
                 do {
                     answered = try await Self.drive(
@@ -901,11 +906,19 @@ final class AskCoordinator {
         return job
     }
 
-    /// Asks the next question of the open provider conversation on screen.
+    /// Asks the next question of the open conversation on screen: a reader's
+    /// own provider, which keeps the thread itself, or Apple's servers, where
+    /// each follow-up is restated with the earlier turns.
     ///
     /// Never reads the reader's current position: the boundary, book and
     /// answerer are inherited from the previous job, and the engine's locked
     /// boundary governs every retrieval and search tool call.
+    ///
+    /// A follow-up to Apple's servers is never answered on the device when
+    /// the servers cannot take it, as a first question is: the device cannot
+    /// hold the conversation, and an answer to "why did she do that?" with no
+    /// earlier turn would be an answer to a different question. The failure
+    /// says so and the sheet offers the device as a new question.
     @discardableResult
     func followUp(_ question: String, bookUUID uuid: String) -> AskJob? {
         let trimmed = question.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -918,8 +931,28 @@ final class AskCoordinator {
 
         let job = AskJob(following: last, question: trimmed)
         jobs[uuid] = job
+        let toCloud = job.answeredBy == .cloud
+        if toCloud {
+            let availability = cloudAvailability()
+            if case let .limitReached(resetDate) = availability {
+                IssaLog.info("ask follow-up not sent: the allowance from Apple's servers is spent")
+                job.state = .failed(.cloudLimitReached(resetDate: resetDate))
+                finished(job)
+                return job
+            }
+            guard availability.isUsable else {
+                IssaLog.info("ask follow-up not sent", ["reason": "cloud unavailable"])
+                job.state = .failed(.cloudUnreachable)
+                finished(job)
+                return job
+            }
+            IssaLog.info("ask sent to Apple's servers", ["followUp": "true"])
+        }
+        let cloud = toCloud ? cloudModel : nil
         syncEmbeddingAskState()
         job.task = Task { [weak self] in
+            // Cheap after the first question, which read the window already.
+            await cloud?.prepare()
             let answered: Bool
             do {
                 answered = try await Self.drive(engine.followUp(question: trimmed), into: job)

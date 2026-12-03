@@ -41,6 +41,67 @@ enum AskFollowUp {
         priorTokens + addedTokens + responseTokens + AskPromptBuilder.Budget.margin <= contextSize
     }
 
+    // MARK: Restated follow-ups (Apple's servers)
+
+    /// What a restated follow-up says before its earlier turns.
+    ///
+    /// The earlier answers are model text, checked only for names, so they are
+    /// framed as context for what "he" or "that" means — never as evidence.
+    /// The instructions still say to answer from the excerpts alone, and the
+    /// excerpts those answers cited are carried beside them.
+    static let restatedHistoryLead =
+        "Earlier in this conversation (the reader's earlier questions and the answers they were given; use them only to tell what the new question refers to, and answer from the excerpts):"
+
+    /// The note a restated follow-up carries above its question: the earlier
+    /// turns, oldest first, within `tokenBudget` by the conservative estimate.
+    ///
+    /// The newest three exchanges always go whole — they are what "why did she
+    /// do that?" is about. Older ones go whole while they fit, then as their
+    /// question alone, then not at all, so a long conversation keeps its
+    /// thread without crowding out the excerpts.
+    ///
+    /// - Parameter scrub: the profile's identity scrubber, if it has one, so
+    ///   the history is sent the way the excerpts are.
+    static func restatedHistory(
+        _ exchanges: [AskConversation.Exchange], tokenBudget: Int,
+        scrub: (String) -> String = { $0 },
+    ) -> String? {
+        guard !exchanges.isEmpty else { return nil }
+        var newestFirst: [String] = []
+        var spent = 0
+        for (age, exchange) in exchanges.reversed().enumerated() {
+            let question = scrub(exchange.question)
+            let whole = "Question: \(question)\nAnswer: \(scrub(withoutCitationMarks(exchange.answer)))"
+            let wholeCost = AskPromptBuilder.conservativeTokens(whole)
+            if age < 3 || spent + wholeCost <= tokenBudget {
+                newestFirst.append(whole)
+                spent += wholeCost
+                continue
+            }
+            let short = "Question: \(question)"
+            let shortCost = AskPromptBuilder.conservativeTokens(short)
+            guard spent + shortCost <= tokenBudget else { break }
+            newestFirst.append(short)
+            spent += shortCost
+        }
+        return restatedHistoryLead + "\n" + newestFirst.reversed().joined(separator: "\n\n")
+    }
+
+    /// The answer without inline citations such as "[2]" or "[1, 3]".
+    ///
+    /// Their numbers belonged to the prompt that answer was given from; the
+    /// restated prompt numbers its own excerpts from 1 again, so a stale "[2]"
+    /// would point the model at the wrong one.
+    static func withoutCitationMarks(_ answer: String) -> String {
+        let range = NSRange(answer.startIndex..., in: answer)
+        return citationMark.stringByReplacingMatches(in: answer, range: range, withTemplate: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static let citationMark = try! NSRegularExpression(
+        pattern: #"\s*\[\d+(?:\s*[,–-]\s*\d+)*\]"#,
+    )
+
     /// Filters out candidates already covered by an excerpt shown in an earlier
     /// turn so follow-ups carry only unseen text.
     static func unseen(
