@@ -1,6 +1,8 @@
 package com.benjaminissa.issareader.ask
 
 import kotlinx.coroutines.flow.Flow
+import kotlinx.serialization.json.JsonElement
+import java.util.UUID
 
 /**
  * The one thing [AskEngine] needs from a language model.
@@ -116,6 +118,16 @@ interface AskTool {
     suspend fun beginGeneration(numberingFrom: Int) {}
 
     /**
+     * The per-generation reset of a follow-up, which also tells the tool which
+     * passages are already in the conversation, so its searches bring back
+     * text the model has not seen. A tool with nothing to exclude resets as
+     * for a first question.
+     */
+    suspend fun beginGeneration(numberingFrom: Int, excluding: List<Passage>) {
+        beginGeneration(numberingFrom)
+    }
+
+    /**
      * The excerpts this tool handed the model during the last generation, by
      * the ordinal it numbered them with. A tool that answers nothing here is a
      * tool whose excerpts can be cited and never shown.
@@ -160,6 +172,11 @@ data class AskGenerationOptions(
      * prompt's prefix marks the cache there; every other model ignores it.
      */
     val cacheablePrefix: Int? = null,
+    /**
+     * The conversation this question continues, for a provider that keeps one
+     * while the Ask sheet stays open. Null for Gemini Nano.
+     */
+    val thread: AskThread? = null,
 ) {
     /** How hard a model that can reason should think. */
     enum class Reasoning { LIGHT, MODERATE, DEEP }
@@ -178,6 +195,100 @@ data class AskGenerationOptions(
          */
         data class Nucleus(val probabilityThreshold: Double, val seed: ULong) : Sampling
     }
+}
+
+/**
+ * The questions a provider has already answered in one open sheet, in the
+ * wire's own shape, kept strictly in memory.
+ *
+ * Opaque to the engine. A provider keeps its own request items here (the first
+ * prompt, any searches and their results, every answer including thinking)
+ * exactly as they were sent and received, so the next question appends to a
+ * conversation the provider has already cached. Nothing in it is ever
+ * rewritten: an unchanged prefix is what a provider reads from its cache, and
+ * Anthropic refuses a conversation whose earlier thinking blocks were edited.
+ * The items are kept as parsed JSON, never re-encoded from anything else, so
+ * a replay serialises to the bytes the provider saw.
+ *
+ * A box because [AnswerModel.answer] yields streamed text snapshots rather than
+ * returning wire items. The wire proposes a turn once generation finishes, on
+ * the IO dispatcher; the engine calls [keep] only after vetting passes, or
+ * [drop] if the answer was withheld or never completed, on whichever thread it
+ * runs. So every read and write takes the lock.
+ *
+ * @param id names this conversation to the provider's cache. Random, stored
+ *   nowhere, and carries nothing about the reader or the book.
+ */
+class AskThread(val id: String = UUID.randomUUID().toString().uppercase()) {
+    private val lock = Any()
+    private var kept: List<JsonElement>? = null
+    private var proposed: List<JsonElement>? = null
+    private var keptTokens: Int? = null
+    private var proposedTokens: Int? = null
+    private var full = false
+    private var seeded = false
+
+    /** The provider's items for every vetted question shown so far. */
+    val items: List<JsonElement>? get() = synchronized(lock) { kept }
+
+    /**
+     * Whether at least one vetted answer has been committed in this
+     * conversation, from the provider's wire or from a deterministic answer
+     * out of the book.
+     */
+    val hasHistory: Boolean get() = synchronized(lock) { kept != null || seeded }
+
+    /**
+     * Whether this conversation has reached the model's context limit and
+     * should stop offering follow-ups rather than degrade.
+     */
+    val isFull: Boolean get() = synchronized(lock) { full }
+
+    /** The wire's total tokens at the end of the last kept turn, when the provider reported them. */
+    val committedTokens: Int? get() = synchronized(lock) { keptTokens }
+
+    /** Marks the conversation as started by a deterministic answer from the book, before any turn was sent. */
+    fun markSeeded() {
+        synchronized(lock) { seeded = true }
+    }
+
+    /** Records a completed turn's items, and the wire's reported total, until the engine decides whether to keep them. */
+    fun propose(items: List<JsonElement>, totalTokens: Int? = null) {
+        synchronized(lock) {
+            proposed = items.toList()
+            proposedTokens = totalTokens
+        }
+    }
+
+    /** Commits the proposed turn, once vetting has passed. */
+    fun keep() {
+        synchronized(lock) {
+            proposed?.let { kept = it }
+            keptTokens = proposedTokens
+            proposed = null
+            proposedTokens = null
+        }
+    }
+
+    /** Discards an unvetted or failed turn, leaving earlier turns and their token count as they were. */
+    fun drop() {
+        synchronized(lock) {
+            proposed = null
+            proposedTokens = null
+        }
+    }
+
+    /** Latches the thread as full and clears any proposal not yet kept. Earlier turns stay, for display. */
+    fun markFull() {
+        synchronized(lock) {
+            proposed = null
+            proposedTokens = null
+            full = true
+        }
+    }
+
+    /** [items], for a wire to append to. Empty before the first kept answer. */
+    internal val decoded: List<JsonElement> get() = items ?: emptyList()
 }
 
 /** What the engine is doing, for the sheet's status line. */

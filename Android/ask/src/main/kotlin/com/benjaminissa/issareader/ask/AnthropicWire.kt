@@ -79,6 +79,9 @@ internal object AnthropicWire {
         put("system", instructions)
         put("messages", JsonArray(messages))
         if (model.supportsEffort) putJsonObject("output_config") { put("effort", effort(options.reasoning)) }
+        // A conversation is cached as it grows: Anthropic's automatic cache
+        // point moves to the end of each request.
+        if (options.thread != null) putJsonObject("cache_control") { put("type", "ephemeral") }
         val callable = toolList(tools)
         if (callable.isNotEmpty()) {
             // The tools stay defined even once the searches are spent — a
@@ -153,7 +156,17 @@ internal object AnthropicWire {
         options: AskGenerationOptions,
         emit: suspend (String) -> Unit,
     ) {
-        val messages = mutableListOf<JsonElement>(firstMessage(prompt, options.cacheablePrefix))
+        // A follow-up appends to the conversation the sheet has kept, every
+        // block as it came; only a first question is split for the cache.
+        val messages = options.thread?.decoded?.toMutableList() ?: mutableListOf()
+        messages += if (messages.isEmpty()) {
+            firstMessage(prompt, options.cacheablePrefix)
+        } else {
+            buildJsonObject {
+                put("role", "user")
+                put("content", prompt)
+            }
+        }
         val callable = tools.filter { it.parametersJsonSchema != null }
         val callLimit = callable.maxOfOrNull { it.callLimit } ?: 0
         var calls = 0
@@ -211,7 +224,16 @@ internal object AnthropicWire {
                 "model_context_window_exceeded" -> throw AskFailure.TooMuchContext
                 // The stream ended without saying why: the connection went.
                 null -> throw AskFailure.ProviderUnreachable
-                else -> return
+                else -> {
+                    options.thread?.let { thread ->
+                        val assistant = buildJsonObject {
+                            put("role", "assistant")
+                            put("content", turn.blocks())
+                        }
+                        thread.propose(messages + assistant, turn.totalTokens())
+                    }
+                    return
+                }
             }
         }
         // Still searching after every search was spent and a turn to answer.
@@ -321,6 +343,21 @@ internal object AnthropicWire {
                 }
             }
             return null
+        }
+
+        /**
+         * The turn's whole footprint on the wire. Anthropic's `input_tokens`
+         * counts only the uncached tail, so the cache's reads and writes are
+         * added to it, then the output. Null when nothing came in.
+         */
+        fun totalTokens(): Int? {
+            val usage = usage ?: return null
+            val base = usage["input_tokens"]?.toIntOrNull() ?: 0
+            val cacheRead = usage["cache_read_input_tokens"]?.toIntOrNull() ?: 0
+            val cacheWrite = usage["cache_creation_input_tokens"]?.toIntOrNull() ?: 0
+            val totalIn = base + cacheRead + cacheWrite
+            if (totalIn <= 0) return null
+            return totalIn + (usage["output_tokens"]?.toIntOrNull() ?: 0)
         }
 
         private fun counts(reported: JsonObject): Map<String, String> = buildMap {

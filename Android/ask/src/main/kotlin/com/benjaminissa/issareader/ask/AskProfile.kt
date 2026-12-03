@@ -124,6 +124,29 @@ data class AskProfile(
                 recencySpans = 8,
                 neighbourRadius = 1,
             )
+
+            /**
+             * What one search pass retrieves: distinct hits without recency
+             * spans, which the earlier excerpts already carry.
+             */
+            fun search(passages: Int, neighbourRadius: Int = 0): SemanticOptions = SemanticOptions(
+                excerptLimit = passages,
+                passageCeiling = null,
+                recencySpans = 0,
+                neighbourRadius = neighbourRadius,
+            )
+
+            /**
+             * What a follow-up pass retrieves: distinct scenes with the span
+             * either side, so a passage is not cut mid-scene, capped at
+             * [ceiling] tokens to keep the appended follow-up prompt compact.
+             */
+            fun followUp(passages: Int, ceiling: Int): SemanticOptions = SemanticOptions(
+                excerptLimit = passages,
+                passageCeiling = ceiling,
+                recencySpans = 0,
+                neighbourRadius = 1,
+            )
         }
     }
 
