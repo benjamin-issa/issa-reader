@@ -844,9 +844,11 @@ private fun NewQuestion(
             verticalArrangement = Arrangement.spacedBy(Metrics.spacing8),
         ) {
             for (chip in chips) {
+                // The text's own height and 8 above and below, as before
+                // 1.10.0: a 44 dp minimum made the chips look swollen (the
+                // user, 3 Dec 2026, on the iPhone's build 76).
                 Box(
                     Modifier
-                        .heightIn(min = 44.dp)
                         .clip(CircleShape)
                         .background(Palette.surface, CircleShape)
                         .border(1.dp, Palette.border, CircleShape)

@@ -64,6 +64,13 @@ struct AskSheet: View {
     /// Whether the Ask AI page is open over the sheet, from the menu's "Ask AI
     /// Settings…" or the set-up prompt's Set Up.
     @State private var showsSettings = false
+    /// Until when the latest turn's question is held at the top of the view.
+    /// An answer's arrival scrolls there, but the sheet then grows from medium
+    /// to large and the sources open under the answer, and after those the
+    /// view sat on the answer's end instead (the extra-large-text phone's
+    /// first answer in the 1.10.0 (76) sweep). A moment, not for good: a reader
+    /// opening a source further down must not be thrown back to the question.
+    @State private var holdsLatestTurnUntil = Date.distantPast
     @FocusState private var fieldFocused: Bool
     #if os(macOS)
     @Environment(\.openSettings) private var openSettings
@@ -234,6 +241,7 @@ struct AskSheet: View {
             #endif
             .onChange(of: turnKey) { _, _ in
                 guard let job else { return }
+                holdsLatestTurnUntil = job.state.isWorking ? .distantPast : .now.addingTimeInterval(1.5)
                 withAnimation(.easeOut(duration: 0.25)) {
                     if job.state.isWorking {
                         proxy.scrollTo(Self.endID, anchor: .bottom)
@@ -241,6 +249,17 @@ struct AskSheet: View {
                         proxy.scrollTo(Self.latestTurnID, anchor: .top)
                     }
                 }
+            }
+            // The sheet's height and the content's, which change just after
+            // an answer arrives; the scroll itself changes neither, so this
+            // cannot feed itself.
+            .onScrollGeometryChange(for: CGSize.self) { geometry in
+                CGSize(width: geometry.containerSize.height, height: geometry.contentSize.height)
+            } action: { _, _ in
+                if Date.now < holdsLatestTurnUntil { proxy.scrollTo(Self.latestTurnID, anchor: .top) }
+            }
+            .onScrollPhaseChange { _, phase in
+                if phase == .interacting { holdsLatestTurnUntil = .distantPast }
             }
         }
     }
@@ -352,7 +371,10 @@ struct AskSheet: View {
                             .lineLimit(2)
                             .multilineTextAlignment(.leading)
                             .padding(.horizontal, Metrics.spacing12)
-                            .frame(minHeight: 44)
+                            // The text's own height and 8 above and below, as
+                            // before 1.10.0: a 44-point minimum in build 76
+                            // made the chips look swollen (the user, 3 Dec 2026).
+                            .padding(.vertical, Metrics.spacing8)
                             .background(Palette.surface, in: Capsule())
                             .overlay(Capsule().strokeBorder(Palette.border, lineWidth: 1))
                     }
