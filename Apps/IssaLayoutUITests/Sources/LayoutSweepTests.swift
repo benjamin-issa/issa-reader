@@ -626,6 +626,11 @@ final class LayoutSweepTests: XCTestCase {
         // it continues the conversation, and Send is always on screen.
         XCTAssertEqual(field.placeholderValue, "Ask a follow-up…", "an own-account answer takes a follow-up")
         XCTAssertTrue(app.buttons["ask.send"].firstMatch.exists, "Send is always next to the field")
+        // Read from its first line: the answer opens on the question it
+        // answers, also when the answer and its sources are taller than the
+        // sheet (the extra-large-text phone in 1.10.0 (76)'s sweep opened on
+        // the answer's end).
+        XCTAssertTrue(asked("Who hurried past?", in: app).isHittable, "the answer opened on its end, not its question")
         capture(app, "askOwnKeyAnswered")
     }
 
@@ -764,9 +769,9 @@ final class LayoutSweepTests: XCTestCase {
         XCTAssertEqual(toggle.value as? String, "0", "off unless the reader turns it on")
         capture(app, "askBookExtras")
         tapSwitch(toggle)
-        XCTAssertEqual(toggle.value as? String, "1", "the switch did not turn on")
+        XCTAssertTrue(waitForValue(toggle, "1"), "the switch did not turn on")
         tapSwitch(toggle)
-        XCTAssertEqual(toggle.value as? String, "0", "could not turn it back off")
+        XCTAssertTrue(waitForValue(toggle, "0"), "could not turn it back off")
     }
 
     // MARK: - Ask AI settings
@@ -985,11 +990,11 @@ final class LayoutSweepTests: XCTestCase {
                       "OpenAI is the default")
         capture(app, "askAISetUp")
         let anthropic = app.switches["settings.ask.account.anthropic.switch"].firstMatch
-        reveal(anthropic, in: app)
+        settle(anthropic, in: app)
         XCTAssertEqual(anthropic.value as? String, "0", "Anthropic starts switched off")
         // The last row, by identity: its switch and its page are Anthropic's.
         tapSwitch(anthropic)
-        XCTAssertEqual(anthropic.value as? String, "1", "Anthropic's switch did not turn it on")
+        XCTAssertTrue(waitForValue(anthropic, "1"), "Anthropic's switch did not turn it on")
         XCTAssertEqual(app.switches["settings.ask.account.openai.switch"].firstMatch.value as? String, "1",
                        "turning Anthropic on moved OpenAI's switch")
         let manageAnthropic = app.buttons["settings.ask.account.anthropic.manage"].firstMatch
@@ -998,18 +1003,35 @@ final class LayoutSweepTests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["screen.ask.manage.anthropic"].waitForExistence(timeout: 10),
                       "Anthropic's row did not open Anthropic's page")
         app.goBack()
+        // Let the page finish sliding back first: a tap sent during the pop
+        // was lost on the extra-large-text phone and the Duo (3 Dec 2026), and
+        // Anthropic stayed on.
+        XCTAssertTrue(app.descendants(matching: .any)["screen.askAI"].firstMatch.waitForExistence(timeout: 10))
+        settle(anthropic, in: app)
         tapSwitch(anthropic)
-        XCTAssertEqual(anthropic.value as? String, "0")
+        XCTAssertTrue(waitForValue(anthropic, "0"), "Anthropic's switch did not turn it back off")
 
         for _ in 0..<10 where !app.descendants(matching: .any)["settings.ask.default"].firstMatch.isHittable {
             app.swipeDown(velocity: .fast)
         }
+        // A tap while the fast swipes' momentum is still carrying the page
+        // only stops it (the iPhone Duo's outer display, 3 Dec 2026).
+        sleep(2)
         app.descendants(matching: .any)["settings.ask.default"].firstMatch.tap()
         XCTAssertTrue(app.descendants(matching: .any)["screen.ask.default"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.descendants(matching: .any)["ask.default.off.anthropic"].exists,
-                      "a switched-off account is listed as off")
         capture(app, "askAIDefault")
-        app.buttons["ask.default.device"].firstMatch.tap()
+        // At the largest text size the follow-up line under each place puts
+        // the switched-off accounts screens below, where a list has not built
+        // their rows yet; bring the row up before looking for it.
+        let offAnthropic = app.descendants(matching: .any)["ask.default.off.anthropic"].firstMatch
+        reveal(offAnthropic, in: app)
+        XCTAssertTrue(offAnthropic.exists, "a switched-off account is listed as off")
+        let device = app.buttons["ask.default.device"].firstMatch
+        for _ in 0..<12 where !(device.exists && device.isHittable) {
+            app.swipeDown(velocity: .slow)
+        }
+        sleep(1)
+        device.tap()
         app.goBack()
         XCTAssertTrue(app.descendants(matching: .any)["settings.ask.default"].firstMatch.label.contains("This"),
                       "choosing the device made it the default")
@@ -1088,6 +1110,16 @@ final class LayoutSweepTests: XCTestCase {
     private func tapSwitch(_ toggle: XCUIElement) {
         let knob = toggle.switches.firstMatch
         (knob.exists ? knob : toggle).tap()
+    }
+
+    /// Waits for a switch to read `value`. Read straight after a tap, while
+    /// the glass knob is still sliding, a switch could read its old value on
+    /// the extra-large-text phone and the Duo's outer display (3 Dec 2026),
+    /// and the next tap went too soon.
+    private func waitForValue(_ toggle: XCUIElement, _ value: String, timeout: TimeInterval = 5) -> Bool {
+        let reads = NSPredicate(format: "value == %@", value)
+        let expectation = XCTNSPredicateExpectation(predicate: reads, object: toggle)
+        return XCTWaiter().wait(for: [expectation], timeout: timeout) == .completed
     }
 
     // MARK: - The reader's chrome
