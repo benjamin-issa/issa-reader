@@ -143,6 +143,7 @@ class AskSheetConversationTest {
         followUp = { sent += "followUp:$it"; true },
         askAnew = { sent += "askAnew:$it"; true },
         askAt = { text, place -> sent += "askAt:${place.rawValue}:$text"; true },
+        tryAgain = { sent += "tryAgain:${it.question}" },
         askAnother = { sent += "askAnother" },
         answerOnDevice = { sent += "device:$it" },
         cancel = { sent += "cancel" },
@@ -295,7 +296,7 @@ class AskSheetConversationTest {
         compose.onNodeWithTag("ask.tryAgain").performClick()
         compose.onNode(hasTestTag("ask.answerOnDevice") and hasText(AskAICopy.sheetAskOnDeviceInstead())).performClick()
         compose.onNodeWithTag("ask.askAnother").performClick()
-        assertEquals(listOf("followUp:Why was he late?", "device:Why was he late?", "askAnother"), sent)
+        assertEquals(listOf("tryAgain:Why was he late?", "device:Why was he late?", "askAnother"), sent)
         // No second Done.
         assertEquals(0, compose.onAllNodes(hasText("Done") and hasAnyAncestor(hasTestTag("ask.turn.latest"))).fetchSemanticsNodes().size)
     }
@@ -308,8 +309,20 @@ class AskSheetConversationTest {
         show(failed, places = listOf(AskAnswerer.ANTHROPIC, AskAnswerer.DEVICE))
         compose.onNodeWithTag("ask.tryAgain").performClick()
         compose.onNode(hasTestTag("ask.answerOnDevice") and hasText(AskAICopy.sheetAnswerOnDevice())).performClick()
-        assertEquals(listOf("askAt:anthropic:Who hurried past?", "device:Who hurried past?"), sent)
+        assertEquals(listOf("tryAgain:Who hurried past?", "device:Who hurried past?"), sent)
         assertEquals("no Ask another under a first question", 0, count("ask.askAnother"))
+    }
+
+    /** Try again is the failed question's own: what the reader has typed since stays in the field. */
+    @Test
+    fun `a typed draft survives Try again`() {
+        val failed = AskJob("alice-uuid", "Why was he late?", boundary, "A book", AskAnswerer.OPENAI,
+            earlier = listOf(AskJob.Exchange("Who hurried past?", answer("The White Rabbit."))), engine = conversing(),
+        ).also { it.state = AskJob.State.Failed(AskFailure.ProviderUnreachable) }
+        show(failed, initialQuestion = "And where did he go?")
+        compose.onNodeWithTag("ask.tryAgain").performClick()
+        assertEquals("not a follow-up or a new question from the field", listOf("tryAgain:Why was he late?"), sent)
+        compose.onNode(hasTestTag("ask.field") and hasText("And where did he go?")).assertExists()
     }
 
     @Test

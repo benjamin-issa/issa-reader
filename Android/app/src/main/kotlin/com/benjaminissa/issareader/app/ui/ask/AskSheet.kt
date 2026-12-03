@@ -320,6 +320,17 @@ private fun AskSheetBody(
                 askAt(text, place)
             },
             askAt = ::askAt,
+            // Asked again where it was asked, straight to the coordinator, as
+            // the iPhone's does: whatever the reader has typed since stays in
+            // the field, and so does what the field last said about the book
+            // opening.
+            tryAgain = { failed ->
+                if (failed.earlier.isNotEmpty()) {
+                    coordinator.followUp(failed.question, uuid)
+                } else {
+                    coordinator.ask(failed.question, model, failed.answerer)
+                }
+            },
             cancel = { coordinator.cancel(uuid) },
             // The conversation goes, and the selector comes back at the default.
             askAnother = {
@@ -423,6 +434,11 @@ internal class AskSheetActions(
     val askAnew: (String) -> Boolean = { true },
     /** A fresh conversation at this place: "Try again" for a first question, "Ask in a new chat". */
     val askAt: (String, AskAnswerer) -> Boolean = { _, _ -> true },
+    /**
+     * A failed question asked again where it was asked — a follow-up as a
+     * follow-up — leaving the field and its notes as they are.
+     */
+    val tryAgain: (AskJob) -> Unit = {},
     val cancel: () -> Unit = {},
     /** The conversation goes and the selector comes back at the default; the field is focused by the sheet. */
     val askAnother: () -> Unit = {},
@@ -601,7 +617,7 @@ internal fun AskSheetContent(
 
 /** [AskSheetActions] with its Ask another replaced, everything else as it was. */
 private fun AskSheetActions.copyAskingAnother(askAnother: () -> Unit) = AskSheetActions(
-    send = send, followUp = followUp, askAnew = askAnew, askAt = askAt, cancel = cancel, askAnother = askAnother,
+    send = send, followUp = followUp, askAnew = askAnew, askAt = askAt, tryAgain = tryAgain, cancel = cancel, askAnother = askAnother,
     copy = copy, answerOnDevice = answerOnDevice, done = done, sourceTitle = sourceTitle, openSource = openSource,
     contentHeight = contentHeight, resetChoice = resetChoice,
 )
@@ -1163,7 +1179,7 @@ private fun Failed(job: AskJob, failure: AskFailure, offered: List<AskAnswerer>,
             } else {
                 SheetButton(
                     AskAICopy.SHEET_TRY_AGAIN,
-                    onClick = { if (isFollowUp) actions.followUp(job.question) else actions.askAt(job.question, job.answerer) },
+                    onClick = { actions.tryAgain(job) },
                     color = Palette.accentText,
                     emphasised = true,
                     modifier = Modifier.testTag("ask.tryAgain"),
