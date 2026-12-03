@@ -407,11 +407,21 @@ class AskIndexStore(
      * Folded and possessive-stripped the way [QueryTerms] folds a question, so
      * the two compare directly. No index means no words — and [unmetWords]
      * then calls every candidate unmet, which is the conservative direction.
+     *
+     * Read from the display `name`, not the folded `nameKey`, so a lower-case
+     * verb a name finder glued onto a name ("Alice soon began", "Percy chase
+     * Fred") is left out here, with no index rebuilt, while a mixed-case
+     * particle ("Lisan al-Gaib", "Duc d'Enghien") stays whole: only the words
+     * with an upper-case letter in them are kept.
      */
     suspend fun nameWords(bookUuid: String): Set<String> = isolated {
         val database = database(bookUuid) ?: return@isolated emptySet()
-        val keys = database.read { db -> db.query("SELECT DISTINCT nameKey FROM name") { it.string(0) } }
-        keys.flatMap { key -> QueryTerms.tokens(key).map(QueryTerms::strippingPossessive) }.toSet()
+        val names = database.read { db -> db.query("SELECT DISTINCT name FROM name") { it.string(0) } }
+        names.flatMap { display ->
+            display.splitOnWhitespace()
+                .filter { word -> word.codePoints().anyMatch(::isSwiftUppercase) }
+                .flatMap { word -> QueryTerms.tokens(word).map(QueryTerms::strippingPossessive) }
+        }.toSet()
     }
 
     // Semantic spans

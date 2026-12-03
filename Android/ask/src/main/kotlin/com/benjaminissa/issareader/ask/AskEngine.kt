@@ -696,7 +696,14 @@ class AskEngine(
             val candidates = HashSet<String>()
             // The first word of the answer opens a sentence like any other.
             var opensSentence = true
-            for (word in answer.splitOnWhitespace()) {
+            // Each word split again on unspaced word-joining punctuation (`—`,
+            // `–`, `―`, `/`) without opening a sentence, so "friend—Aldric"
+            // and "judge/Aldric" are vetted while "The note said: Aldric is
+            // alive." still vets Aldric.
+            val words = answer.splitOnWhitespace().flatMap { chunk ->
+                chunk.split(*ANSWER_WORD_JOINERS).filter { it.isNotEmpty() }
+            }
+            for (word in words) {
                 // Closing marks first: `said "Hello."` ends a sentence, and its
                 // last character is a quotation mark.
                 val closed = word.trimmingCharacters(CLOSING_MARKS)
@@ -706,19 +713,39 @@ class AskEngine(
                 opensSentence = endsSentence
 
                 val initial = bare.firstCodePoint ?: continue
-                if (!isSwiftUppercase(initial) || bare.graphemeCount() <= 2) continue
-                if (bare.lowercasedSwift() in QueryTerms.capitalisedNonNames) continue
-                // The exemption is conditional: only a closed-class function
-                // word is capitalised for grammar rather than for a person.
-                if (opening && bare.lowercasedSwift() in QueryTerms.sentenceOpeners) continue
-                // Possessive-stripped, so "Dask's" is checked against the index
-                // as `dask` — the word the book actually contains.
-                for (token in QueryTerms.tokens(bare).map(QueryTerms::strippingPossessive)) {
-                    if (token.graphemeCount() > 2) candidates.add(token)
+                if (isSwiftUppercase(initial)) {
+                    if (bare.graphemeCount() <= 2) continue
+                    if (bare.lowercasedSwift() in QueryTerms.capitalisedNonNames) continue
+                    // The exemption is conditional: only a closed-class function
+                    // word is capitalised for grammar rather than for a person.
+                    // No special case for the first word of the answer:
+                    // "Aldric dies." puts the spoiler there. Read through
+                    // [QueryTerms.tokens] too, so a curly-apostrophe contraction
+                    // ("It’s", "There’s") matches as the straight one does.
+                    val parts = QueryTerms.tokens(bare)
+                    if (opening &&
+                        (bare.lowercasedSwift() in QueryTerms.sentenceOpeners || (parts.size == 1 && parts[0] in QueryTerms.sentenceOpeners))
+                    ) {
+                        continue
+                    }
+                    // Possessive-stripped, so "Dask's" is checked against the index
+                    // as `dask` — the word the book actually contains.
+                    for (token in parts.map(QueryTerms::strippingPossessive)) {
+                        if (token.graphemeCount() > 2) candidates.add(token)
+                    }
+                } else {
+                    // A lower-case prefix on a capitalised name ("half-Aldric",
+                    // "anti-Voldemort"): the capitalised tail is vetted.
+                    for (token in QueryTerms.lowerCapHyphenCandidates(bare)) {
+                        if (token.graphemeCount() > 2) candidates.add(token)
+                    }
                 }
             }
             return candidates.sorted()
         }
+
+        /** Em dash, en dash, horizontal bar and slash: they join two words without opening a sentence. */
+        private val ANSWER_WORD_JOINERS = arrayOf("\u2014", "\u2013", "\u2015", "/")
 
         /**
          * Whether this word closes a sentence, so the next one opens one.
