@@ -1123,6 +1123,11 @@ class AskCoordinator(
     fun setSkipParatext(enabled: Boolean) {
         settings.askSkipParatext = enabled
         store.setParatextFilteringEnabled(enabled)
+        // The book open in the reader is counted again: turned off, its
+        // intros, lists and previews were never embedded while they were
+        // skipped, and a loop that had finished would otherwise leave them
+        // so, and semantic retrieval falling back, for good.
+        syncIndexing()
     }
 
     // Asking
