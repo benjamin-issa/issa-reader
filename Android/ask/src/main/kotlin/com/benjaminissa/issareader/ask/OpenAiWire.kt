@@ -250,11 +250,13 @@ internal object OpenAiWire {
                 is Turn.Ending.Failed -> {
                     IssaLog.info("ask provider failed mid-answer", mapOf("provider" to "openai", "code" to (ending.code ?: "none")))
                     throw when {
+                        // Read before the context check: a rate limit's message
+                        // can speak of tokens ("too many tokens per minute").
                         ending.code == "rate_limit_exceeded" -> AskFailure.RateLimited
                         // A plan that runs out part-way through an answer is told what one that had run out before it is.
                         ending.code == ProviderHttp.CHATGPT_USAGE_LIMIT_CODE -> AskFailure.Other(ProviderHttp.CHATGPT_USAGE_LIMIT)
                         ending.code != null && ending.code in ProviderHttp.openAiOutOfCreditCodes -> AskFailure.OutOfCredit
-                        ending.code == "context_length_exceeded" -> AskFailure.TooMuchContext
+                        ProviderHttp.isContextOverflow(ending.code, ending.message) -> AskFailure.TooMuchContext
                         else -> AskFailure.ProviderUnreachable
                     }
                 }
@@ -268,7 +270,8 @@ internal object OpenAiWire {
         sealed interface Ending {
             data object Completed : Ending
             data class Incomplete(val reason: String?) : Ending
-            data class Failed(val code: String?) : Ending
+            /** The error's code and message; the message is read for a context overflow and never logged. */
+            data class Failed(val code: String?, val message: String? = null) : Ending
         }
 
         data class FunctionCall(val callId: String, val name: String, val query: String)
@@ -322,9 +325,16 @@ internal object OpenAiWire {
                 }
                 "response.failed" -> {
                     val error = (json["response"] as? JsonObject)?.get("error") as? JsonObject
-                    ending = Ending.Failed(error?.string("code"))
+                    ending = Ending.Failed(error?.string("code"), error?.string("message"))
                 }
-                "error" -> ending = Ending.Failed(json.string("code"))
+                "error" -> {
+                    // The code and message at the top level, or inside an `error` object.
+                    val error = json["error"] as? JsonObject
+                    ending = Ending.Failed(
+                        json.string("code") ?: error?.string("code"),
+                        json.string("message") ?: error?.string("message"),
+                    )
+                }
             }
             return null
         }

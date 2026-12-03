@@ -53,7 +53,7 @@ internal object ProviderHttp {
      * it writes sends nothing while it thinks, and a long prompt takes a while
      * to read. A minute of silence is not a model at work.
      */
-    const val SILENCE_TIMEOUT_SECONDS = 60L
+    const val SILENCE_TIMEOUT_SECONDS = 120L
 
     /** The longest a whole answer may take, as `timeoutIntervalForResource`. */
     private const val RESOURCE_TIMEOUT_SECONDS = 600L
@@ -204,12 +204,14 @@ internal object ProviderHttp {
         return when (kind) {
             ProviderKind.ANTHROPIC -> when {
                 error.type == "billing_error" || error.status == 402 || "credit balance" in lowered -> AskFailure.OutOfCredit
-                error.status == 413 || error.type == "request_too_large" || "prompt is too long" in lowered ||
-                    "context window" in lowered || "context limit" in lowered || "too many tokens" in lowered ->
+                // A rate limit before the context check: its message can speak
+                // of tokens ("input tokens exceed your organization's rate
+                // limit") without the prompt being too long.
+                error.status == 429 || error.type == "rate_limit_error" -> AskFailure.RateLimited
+                error.status == 413 || (error.status == 400 && isContextOverflow(error.type, error.message)) ->
                     AskFailure.TooMuchContext
                 error.status == 401 || error.status == 403 -> AskFailure.KeyRefused
                 error.status == 404 -> AskFailure.ModelUnavailable
-                error.status == 429 -> AskFailure.RateLimited
                 error.status == 529 -> AskFailure.Busy
                 error.status >= 500 -> AskFailure.ProviderUnreachable
                 else -> AskFailure.Other(couldNotAsk(kind))
@@ -218,17 +220,33 @@ internal object ProviderHttp {
                 error.code == CHATGPT_USAGE_LIMIT_CODE -> AskFailure.Other(CHATGPT_USAGE_LIMIT)
                 error.code != null && error.code in openAiOutOfCreditCodes -> AskFailure.OutOfCredit
                 error.type == "insufficient_quota" -> AskFailure.OutOfCredit
-                error.code == "context_length_exceeded" || "context length" in lowered || "context window" in lowered ->
+                error.status == 429 || error.code == "rate_limit_exceeded" -> AskFailure.RateLimited
+                error.status == 413 || (error.status == 400 && isContextOverflow(error.code, error.message)) ->
                     AskFailure.TooMuchContext
                 error.code == "model_not_found" -> AskFailure.ModelUnavailable
                 error.status == 401 || error.status == 403 -> AskFailure.KeyRefused
                 error.status == 404 -> AskFailure.ModelUnavailable
-                error.status == 429 -> AskFailure.RateLimited
                 error.status == 503 -> AskFailure.Busy
                 error.status >= 500 -> AskFailure.ProviderUnreachable
                 else -> AskFailure.Other(couldNotAsk(kind))
             }
         }
+    }
+
+    /**
+     * Single source of truth for context-window overflow signals, across both
+     * HTTP errors and mid-stream errors, on OpenAI and Anthropic. The message
+     * is read here and never logged.
+     */
+    fun isContextOverflow(code: String? = null, message: String?): Boolean {
+        if (code == "context_length_exceeded" || code == "request_too_large") return true
+        val lowered = message?.lowercasedSwift()?.takeIf { it.isNotEmpty() } ?: return false
+        return "prompt is too long" in lowered ||
+            "context length" in lowered ||
+            "context window" in lowered ||
+            "context limit" in lowered ||
+            "too many tokens" in lowered ||
+            "input tokens exceed" in lowered
     }
 
     /**

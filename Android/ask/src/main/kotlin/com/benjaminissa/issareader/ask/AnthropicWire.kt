@@ -308,9 +308,15 @@ internal object AnthropicWire {
                     (json["usage"] as? JsonObject)?.let { usage = (usage ?: emptyMap()) + counts(it) }
                 }
                 "error" -> {
-                    val kind = (json["error"] as? JsonObject)?.string("type")
+                    val error = json["error"] as? JsonObject
+                    val kind = error?.string("type")
+                    val message = error?.string("message")
                     IssaLog.info("ask provider failed mid-answer", mapOf("provider" to "anthropic", "type" to (kind ?: "none")))
                     if (kind == "overloaded_error") throw AskFailure.Busy
+                    // Before the context check: a rate limit's message can
+                    // speak of input tokens.
+                    if (kind == "rate_limit_error") throw AskFailure.RateLimited
+                    if (ProviderHttp.isContextOverflow(kind, message)) throw AskFailure.TooMuchContext
                     throw AskFailure.ProviderUnreachable
                 }
             }

@@ -357,6 +357,99 @@ class ProviderWireTest {
         }
     }
 
+    // Errors mid-answer, and the order errors are read in (1.10.0)
+
+    @Test
+    fun `a provider may be silent for two minutes before the answer is given up`() {
+        assertEquals(120L, ProviderHttp.SILENCE_TIMEOUT_SECONDS)
+        assertEquals(120_000, ProviderHttp.client.readTimeoutMillis)
+    }
+
+    @Test
+    fun `a rate limit is read before the context check, and only a 400 is read for an overflow`() {
+        val anthropic = listOf(
+            Triple(429, "rate_limit_error" to "Number of input tokens exceed your organization's rate limit.", AskFailure.RateLimited),
+            Triple(400, "invalid_request_error" to "input tokens exceed the context window", AskFailure.TooMuchContext),
+            Triple(400, "request_too_large" to "big", AskFailure.TooMuchContext),
+            Triple(500, "api_error" to "context window", AskFailure.ProviderUnreachable),
+        )
+        for ((status, error, expected) in anthropic) {
+            stream(Sse.error(error.first, error.second), status = status, contentType = "application/json")
+            assertEquals("$status ${error.first}", expected, failure(model(ProviderKind.ANTHROPIC)))
+        }
+        val openAi = listOf(
+            Triple(429, "rate_limit_exceeded" to "Rate limit reached: too many tokens per minute.", AskFailure.RateLimited),
+            Triple(400, "rate_limit_exceeded" to "slow down", AskFailure.RateLimited),
+            Triple(400, null to "This model's maximum context length is 128000 tokens.", AskFailure.TooMuchContext),
+            Triple(413, null to "big", AskFailure.TooMuchContext),
+            Triple(502, null to "context window", AskFailure.ProviderUnreachable),
+        )
+        for ((status, error, expected) in openAi) {
+            stream(Sse.openAiError(type = "invalid_request_error", code = error.first, message = error.second), status = status, contentType = "application/json")
+            assertEquals("$status ${error.first}", expected, failure(model(ProviderKind.OPENAI, gpt.copy(supportsEffort = false))))
+        }
+    }
+
+    @Test
+    fun `an overflow reported mid-answer is too much context, and a rate limit stays a rate limit`() {
+        fun anthropicError(type: String, message: String) = Sse.anthropic(
+            listOf(buildJsonObject { put("type", "error"); put("error", buildJsonObject { put("type", type); put("message", message) }) }),
+        )
+        val anthropic = listOf(
+            anthropicError("invalid_request_error", "prompt is too long: 205000 tokens > 200000 maximum") to AskFailure.TooMuchContext,
+            anthropicError("rate_limit_error", "Number of input tokens exceed your organization's rate limit.") to AskFailure.RateLimited,
+            anthropicError("api_error", "Internal error") to AskFailure.ProviderUnreachable,
+        )
+        for ((body, expected) in anthropic) {
+            stream(body)
+            assertEquals(expected, failure(model(ProviderKind.ANTHROPIC)))
+        }
+        fun openAiFailed(code: String?, message: String) = Sse.openAi(
+            listOf(
+                buildJsonObject {
+                    put("type", "response.failed")
+                    put("response", buildJsonObject { put("error", buildJsonObject { if (code != null) put("code", code); put("message", message) }) })
+                },
+            ),
+        )
+        val openAi = listOf(
+            openAiFailed("invalid_request_error", "Your input exceeds the context window of this model.") to AskFailure.TooMuchContext,
+            openAiFailed("context_length_exceeded", "x") to AskFailure.TooMuchContext,
+            openAiFailed("rate_limit_exceeded", "Rate limit reached: too many tokens per minute.") to AskFailure.RateLimited,
+            openAiFailed("server_error", "oops") to AskFailure.ProviderUnreachable,
+            // An `error` event carries its code and message at the top level, or inside an `error` object.
+            Sse.openAi(listOf(buildJsonObject { put("type", "error"); put("code", "context_length_exceeded"); put("message", "x") })) to
+                AskFailure.TooMuchContext,
+            Sse.openAi(
+                listOf(
+                    buildJsonObject {
+                        put("type", "error")
+                        put("error", buildJsonObject { put("type", "invalid_request_error"); put("message", "prompt is too long") })
+                    },
+                ),
+            ) to AskFailure.TooMuchContext,
+        )
+        for ((body, expected) in openAi) {
+            stream(body)
+            assertEquals(expected, failure(model(ProviderKind.OPENAI)))
+        }
+    }
+
+    @Test
+    fun `the overflow check reads the code, then the message`() {
+        assertTrue(ProviderHttp.isContextOverflow("context_length_exceeded", null))
+        assertTrue(ProviderHttp.isContextOverflow("request_too_large", null))
+        for (message in listOf(
+            "Prompt is too long", "maximum context length", "exceeds the Context Window", "context limit reached",
+            "too many tokens", "Input tokens exceed the limit",
+        )) {
+            assertTrue(message, ProviderHttp.isContextOverflow(null, message))
+        }
+        assertFalse(ProviderHttp.isContextOverflow(null, null))
+        assertFalse(ProviderHttp.isContextOverflow(null, ""))
+        assertFalse(ProviderHttp.isContextOverflow("invalid_request_error", "bad parameter"))
+    }
+
     // The search
 
     /** A tool that records what it was asked, standing in for the book's search. */
@@ -861,13 +954,13 @@ private object Sse {
         }.toString()
 
     /** OpenAI's error body. */
-    fun openAiError(type: String, code: String? = null, param: String? = null): String =
+    fun openAiError(type: String, code: String? = null, param: String? = null, message: String = "m"): String =
         buildJsonObject {
             put(
                 "error",
                 buildJsonObject {
                     put("type", type)
-                    put("message", "m")
+                    put("message", message)
                     if (code != null) put("code", code)
                     if (param != null) put("param", param)
                 },
