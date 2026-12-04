@@ -129,12 +129,19 @@ final class LocalBooksFlowTests: XCTestCase {
         XCTAssertTrue(row(in: app).waitForExistence(timeout: 15), "the planted book is not on the list")
         // The row exists while the list is still sliding in, before its
         // window has the keyboard; a ⌘I sent then reaches nothing. A beat
-        // for the push to finish first.
+        // for the push to finish first, and a second ⌘I if the first was
+        // still too early: under the full sweep's load the push can take
+        // longer than the beat (1.10.0, builds 76 and 77: failed in the
+        // sweep, passed alone). One ⌘I that lands opens one Book info, so
+        // the second cannot open two.
         Thread.sleep(forTimeInterval: 2)
 
-        app.typeKey("i", modifierFlags: .command)
-        XCTAssertTrue(app.descendants(matching: .any)["screen.localBookInfo"].waitForExistence(timeout: 10),
-                      "⌘I did not open Book info")
+        let info = app.descendants(matching: .any)["screen.localBookInfo"]
+        for _ in 0..<2 where !info.exists {
+            app.typeKey("i", modifierFlags: .command)
+            _ = info.waitForExistence(timeout: 5)
+        }
+        XCTAssertTrue(info.exists, "⌘I did not open Book info")
         app.buttons["Done"].firstMatch.tap()
         XCTAssertTrue(row(in: app).waitForExistence(timeout: 10))
         Thread.sleep(forTimeInterval: 1)
