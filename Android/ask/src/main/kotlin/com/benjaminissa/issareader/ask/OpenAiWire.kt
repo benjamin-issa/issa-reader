@@ -84,8 +84,12 @@ internal object OpenAiWire {
         put("stream", true)
         put("store", false)
         // Sign in with ChatGPT (plan usage) refuses `max_output_tokens` outright
-        // (HTTP 400 `invalid_parameter`); a key's request keeps it.
-        if (!isOAuth) put("max_output_tokens", MAXIMUM_OUTPUT_TOKENS)
+        // (HTTP 400 `invalid_parameter`); a key's request keeps it, and names
+        // its conversation to OpenAI's cache.
+        if (!isOAuth) {
+            put("max_output_tokens", MAXIMUM_OUTPUT_TOKENS)
+            options.thread?.let { put("prompt_cache_key", it.id) }
+        }
         if (sendsReasoning) {
             putJsonObject("reasoning") { put("effort", effort(options.reasoning)) }
             // With nothing stored, a search's follow-up can only send the
@@ -170,7 +174,18 @@ internal object OpenAiWire {
         options: AskGenerationOptions,
         emit: suspend (String) -> Unit,
     ) {
-        val input = mutableListOf<JsonElement>(firstMessage(prompt, options.cacheablePrefix, isOAuth))
+        // A follow-up appends to the conversation the sheet has kept, exactly
+        // as it was sent and received; only a first question is split for
+        // the cache.
+        val input = options.thread?.decoded?.toMutableList() ?: mutableListOf()
+        input += if (input.isEmpty()) {
+            firstMessage(prompt, options.cacheablePrefix, isOAuth)
+        } else {
+            buildJsonObject {
+                put("role", "user")
+                put("content", prompt)
+            }
+        }
         val callable = tools.filter { it.parametersJsonSchema != null }
         val callLimit = callable.maxOfOrNull { it.callLimit } ?: 0
         var sendsReasoning = model.supportsEffort
@@ -188,10 +203,13 @@ internal object OpenAiWire {
             val turn = Turn()
             val key = token(null)
             try {
-                val request = ProviderHttp.request(
+                var request = ProviderHttp.request(
                     ProviderKind.OPENAI, baseUrl, "responses", key,
                     body = body(model, instructions, input, callable, options, sendsReasoning, searchesLeft = calls < callLimit, isOAuth = isOAuth),
                 )
+                // The conversation's name, on a key's request and a sign-in's
+                // alike, so OpenAI routes its turns to the same cache.
+                options.thread?.let { request = request.newBuilder().header("session_id", it.id).build() }
                 ProviderStream.events(client, request) { event ->
                     val delta = turn.apply(event) ?: return@events
                     text += delta
@@ -240,6 +258,13 @@ internal object OpenAiWire {
                         return@repeat
                     }
                     if (turn.refused && text.isEmpty()) throw AskFailure.Declined
+                    options.thread?.let { thread ->
+                        val usage = turn.usage
+                        val totalTokens = usage?.get("input_tokens")?.toIntOrNull()?.let { input ->
+                            input + (usage["output_tokens"]?.toIntOrNull() ?: 0)
+                        }
+                        thread.propose(input + turn.outputItems, totalTokens)
+                    }
                     return
                 }
                 is Turn.Ending.Incomplete -> {
@@ -250,11 +275,13 @@ internal object OpenAiWire {
                 is Turn.Ending.Failed -> {
                     IssaLog.info("ask provider failed mid-answer", mapOf("provider" to "openai", "code" to (ending.code ?: "none")))
                     throw when {
+                        // Read before the context check: a rate limit's message
+                        // can speak of tokens ("too many tokens per minute").
                         ending.code == "rate_limit_exceeded" -> AskFailure.RateLimited
                         // A plan that runs out part-way through an answer is told what one that had run out before it is.
                         ending.code == ProviderHttp.CHATGPT_USAGE_LIMIT_CODE -> AskFailure.Other(ProviderHttp.CHATGPT_USAGE_LIMIT)
                         ending.code != null && ending.code in ProviderHttp.openAiOutOfCreditCodes -> AskFailure.OutOfCredit
-                        ending.code == "context_length_exceeded" -> AskFailure.TooMuchContext
+                        ProviderHttp.isContextOverflow(ending.code, ending.message) -> AskFailure.TooMuchContext
                         else -> AskFailure.ProviderUnreachable
                     }
                 }
@@ -268,7 +295,8 @@ internal object OpenAiWire {
         sealed interface Ending {
             data object Completed : Ending
             data class Incomplete(val reason: String?) : Ending
-            data class Failed(val code: String?) : Ending
+            /** The error's code and message; the message is read for a context overflow and never logged. */
+            data class Failed(val code: String?, val message: String? = null) : Ending
         }
 
         data class FunctionCall(val callId: String, val name: String, val query: String)
@@ -322,9 +350,16 @@ internal object OpenAiWire {
                 }
                 "response.failed" -> {
                     val error = (json["response"] as? JsonObject)?.get("error") as? JsonObject
-                    ending = Ending.Failed(error?.string("code"))
+                    ending = Ending.Failed(error?.string("code"), error?.string("message"))
                 }
-                "error" -> ending = Ending.Failed(json.string("code"))
+                "error" -> {
+                    // The code and message at the top level, or inside an `error` object.
+                    val error = json["error"] as? JsonObject
+                    ending = Ending.Failed(
+                        json.string("code") ?: error?.string("code"),
+                        json.string("message") ?: error?.string("message"),
+                    )
+                }
             }
             return null
         }

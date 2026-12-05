@@ -1,6 +1,6 @@
 # Privacy Policy — Issa Reader for Android
 
-**Effective 30 November 2026.**
+**Effective 3 December 2026.**
 
 ## The short version
 
@@ -227,7 +227,18 @@ an Anthropic or OpenAI API key of your own. Nothing about Ask changes until you
 do. Adding one shows what will be sent and to whom, and saves nothing until you
 agree. After that, a question goes to that provider only when you choose it in
 the Ask screen, or make it your default in Settings: the question and the book
-you are reading, up to your place. It is sent over HTTPS, to Anthropic's or
+you are reading, up to your place. If you ask follow-up questions (from version
+1.10.0) while that Ask screen stays open, earlier questions and answers from
+that screen are sent again to the same provider so it can keep the thread
+together. Everything in the conversation stays in memory only and is gone when
+you close the screen — or, if an answer is still on its way when you close it,
+once you have seen that answer. With OpenAI, every question about a book, the
+first as well as any follow-up, also carries a random caching identifier, so
+OpenAI can reuse work it has already done on the same book. It carries nothing
+about you or the book, but it stays the same for that book until the app is
+closed, you sign out, or you remove your key or sign-in, so OpenAI can tell
+that those questions came from the same place. Anthropic is sent no
+identifier. The app asks OpenAI not to store the conversation. It is sent over HTTPS, to Anthropic's or
 OpenAI's own API address and nowhere else, under your account and billed to it.
 Each connected account has a switch in Settings › Ask AI that leaves it out of
 the Ask screen without disconnecting it. Governed by each provider's privacy
@@ -249,7 +260,8 @@ the app sends OpenAI its name, a random identifier for this installation, and
 the address on your own device that OpenAI's page should hand the result back
 to. As with a key, the app shows what will be sent and to whom before anything
 is saved, and after that a question goes to OpenAI only when you choose it: the
-question and the book you are reading, up to your place. Those requests count
+question and the book you are reading, up to your place, with follow-up
+questions and the caching identifier as described above. Those requests count
 toward your ChatGPT plan's usage limits. They are made under your ChatGPT
 account, not an API account. Governed by
 [OpenAI's privacy policy](https://openai.com/policies/privacy-policy/) and the

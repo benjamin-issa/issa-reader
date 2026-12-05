@@ -27,6 +27,12 @@ import Testing
 /// `charOffset` null means the end of that spine item. Grading happens later,
 /// outside this file; it needs only the ids.
 ///
+/// A question may carry `"followUps": ["…", "…"]`. A variant with a `chain`
+/// then asks them after it: `.restated` on the same engine, as the app's
+/// Apple's-servers conversation does, and `.standalone` each on a fresh
+/// engine, as a reader without follow-ups would have to. Other variants ask
+/// the first question only. Follow-up lines carry `turn` and the text asked.
+///
 /// Environment: `ISSA_ASK_EVAL_VARIANTS` (comma-separated, default all),
 /// `ISSA_ASK_EVAL_ONLY` (comma-separated question ids), `ISSA_ASK_EVAL_STOP_ON_QUOTA`
 /// (default on: stop before a server ask once the allowance is nearly spent),
@@ -46,6 +52,7 @@ struct AskEvalRunner {
             var spine: Int
             var charOffset: Int?
             var question: String
+            var followUps: [String]?
         }
         var books: [Book]
         var questions: [Question]
@@ -53,6 +60,13 @@ struct AskEvalRunner {
 
     struct Line: Encodable {
         var question: String
+        /// 0 for the question itself, 1… for its follow-ups; nil outside a chain.
+        var turn: Int?
+        /// What was asked on a follow-up turn.
+        var asked: String?
+        /// The prompt's length in characters, for a chain's turns, so the
+        /// restated history's cost can be read.
+        var promptCharacters: Int?
         var variant: String
         var answerer: String
         var model: String
@@ -142,6 +156,39 @@ struct AskEvalRunner {
                     Issue.record("variant \(variant.name) names a provider; use ProviderStudy")
                     continue
                 }
+                if let chain = variant.chain, let followUps = question.followUps, !followUps.isEmpty {
+                    // One engine for the whole conversation when it is
+                    // restated; a fresh one per turn when it stands alone.
+                    var held = Self.engine(
+                        for: variant, model: model, store: store, source: source, boundary: boundary,
+                        restated: chain == .restated)
+                    for (turn, text) in ([question.question] + followUps).enumerated() {
+                        if turn > 0, chain == .standalone {
+                            held = Self.engine(
+                                for: variant, model: model, store: store, source: source, boundary: boundary,
+                                restated: false)
+                        }
+                        if variant.answerer == .cloud, stopOnQuota, cloud.quota.isLimitReached {
+                            print("[ask-eval] stopping: the server allowance is reached")
+                            stoppedForQuota = true
+                            break questions
+                        }
+                        let line = await Self.ask(
+                            question, text: text, turn: turn, followUp: turn > 0 && chain == .restated,
+                            source: source, boundary: boundary, store: store,
+                            model: model, variant: variant, quota: quota, engine: held)
+                        try output.write(contentsOf: JSONEncoder().encode(line) + Data("\n".utf8))
+                        asked += 1
+                        // A refusal ends the run, as for a single question:
+                        // the allowance's reading can say "below" up to one.
+                        if stopOnQuota, line.failure?.contains("cloudLimitReached") == true {
+                            print("[ask-eval] stopping: a request was refused for the server allowance")
+                            stoppedForQuota = true
+                            break questions
+                        }
+                    }
+                    continue
+                }
                 let line = await Self.ask(
                     question, source: source, boundary: boundary, store: store,
                     model: model, variant: variant, quota: quota)
@@ -160,23 +207,49 @@ struct AskEvalRunner {
         print("[ask-eval] done: \(asked) asks written\(stoppedForQuota ? ", stopped for the server allowance" : "")")
     }
 
-    static func ask(
-        _ question: Corpus.Question, source: BookSource, boundary: ReadingBoundary,
-        store: AskIndexStore, model: any AnswerModel, variant: AskEvalVariant, quota: String?,
-    ) async -> Line {
-        // Built as `AskEngine.forQuestion` builds it, holding on to the tool so
-        // its calls can be counted.
+    /// An engine built as `AskEngine.forQuestion` builds it, holding on to the
+    /// tool so its calls can be counted, and to a meter for the prompt's size.
+    struct Held {
+        var engine: AskEngine
+        var tool: SearchBookTool?
+        var meter: EvalPromptMeter
+    }
+
+    static func engine(
+        for variant: AskEvalVariant, model: any AnswerModel, store: AskIndexStore,
+        source: BookSource, boundary: ReadingBoundary, restated: Bool = false,
+    ) -> Held {
         let tool = variant.profile.usesSearchTool
             ? SearchBookTool(store: store, bookUUID: source.bookUUID, boundary: boundary) : nil
+        let meter = EvalPromptMeter(base: model)
         let engine = AskEngine(
-            model: model, store: store, tools: tool.map { [$0] } ?? [], profile: variant.profile)
+            model: meter, store: store, tools: tool.map { [$0] } ?? [], profile: variant.profile,
+            conversation: restated ? AskConversation() : nil)
+        return Held(engine: engine, tool: tool, meter: meter)
+    }
+
+    static func ask(
+        _ question: Corpus.Question, text: String? = nil, turn: Int? = nil, followUp: Bool = false,
+        source: BookSource, boundary: ReadingBoundary,
+        store: AskIndexStore, model: any AnswerModel, variant: AskEvalVariant, quota: String?,
+        engine provided: Held? = nil,
+    ) async -> Line {
+        let held = provided ?? Self.engine(
+            for: variant, model: model, store: store, source: source, boundary: boundary)
+        let engine = held.engine
+        let tool = held.tool
+        held.meter.reset()
+        let asking = text ?? question.question
+        let stream = followUp
+            ? engine.followUp(question: asking)
+            : engine.ask(question: asking, source: source, boundary: boundary)
         let started = ContinuousClock.now
         var firstWord: Duration?
         var modelCalled = false
         var answer: AskAnswer?
         var failure: String?
         do {
-            for try await event in engine.ask(question: question.question, source: source, boundary: boundary) {
+            for try await event in stream {
                 switch event {
                 case .phase(.thinking): modelCalled = true
                 case .phase: break
@@ -195,7 +268,9 @@ struct AskEvalRunner {
                 || (cited.passage.spineIndex == boundary.spineIndex && cited.passage.start >= boundary.charOffset)
         }
         return Line(
-            question: question.id, variant: variant.name, answerer: variant.answerer.rawValue,
+            question: question.id, turn: turn, asked: (turn ?? 0) > 0 ? asking : nil,
+            promptCharacters: turn == nil ? nil : held.meter.lastPromptCharacters,
+            variant: variant.name, answerer: variant.answerer.rawValue,
             model: model.modelDescription, answer: answer?.text,
             origin: answer.map { String(describing: $0.origin) },
             notYetRevealed: answer?.notYetRevealed, citations: answer?.citations ?? [],
@@ -243,12 +318,25 @@ enum FNVHash {
 /// One way of asking one model. The instructions here are the study's
 /// candidates; whichever wins becomes `AskProfile.device` / `.cloud`.
 struct AskEvalVariant: Sendable {
+    /// How a question's follow-ups are asked.
+    enum Chain: Sendable { case standalone, restated }
+
     var name: String
     var answerer: AskAnswerer
     var profile: AskProfile
     /// Answer once, then have the same model strike anything the excerpts do
     /// not support.
     var verifies = false
+    /// Nil: the first question only.
+    var chain: Chain?
+
+    /// What the app asks Apple's servers with, without follow-ups.
+    static let cloudSingle: AskProfile = {
+        var profile = AskProfile.cloud
+        profile.name = "CS"
+        profile.followUps = nil
+        return profile
+    }()
 
     func wraps(_ model: any AnswerModel) -> any AnswerModel {
         verifies ? VerifyingAnswerModel(base: model) : model
@@ -292,7 +380,43 @@ struct AskEvalVariant: Sendable {
         AskEvalVariant(name: "C3", answerer: .cloud, profile: large("C3", tool: true)),
         AskEvalVariant(name: "C4", answerer: .cloud, profile: large("C4"), verifies: true),
         AskEvalVariant(name: "C5", answerer: .cloud, profile: large("C5", instructions: kindGuidance)),
+        // 1.10.0's follow-ups on Apple's servers: each follow-up standing
+        // alone, as before, against the same follow-ups restated.
+        AskEvalVariant(name: "CS", answerer: .cloud, profile: cloudSingle, chain: .standalone),
+        AskEvalVariant(name: "CF", answerer: .cloud, profile: .cloud, chain: .restated),
     ]
+}
+
+/// Passes everything to the model it wraps, noting the size of the last
+/// prompt it was asked with.
+final class EvalPromptMeter: AnswerModel, @unchecked Sendable {
+    let base: any AnswerModel
+    private let lock = NSLock()
+    private var characters: Int?
+
+    init(base: any AnswerModel) { self.base = base }
+
+    var lastPromptCharacters: Int? { lock.withLock { characters } }
+    func reset() { lock.withLock { characters = nil } }
+
+    var contextSize: Int { base.contextSize }
+    var modelDescription: String { base.modelDescription }
+    var runsItsOwnToolLoop: Bool { base.runsItsOwnToolLoop }
+    var tokenScale: Double { base.tokenScale }
+    func tokenCount(for text: String) async throws -> Int { try await base.tokenCount(for: text) }
+    func prewarm() async { await base.prewarm() }
+    func prepare() async { await base.prepare() }
+    func supportsLanguage(_ bcp47: String?) -> Bool { base.supportsLanguage(bcp47) }
+    func exactTokenCount(instructions: String, prompt: String, tools: [any AskTool]) async -> Int? {
+        await base.exactTokenCount(instructions: instructions, prompt: prompt, tools: tools)
+    }
+
+    func answer(
+        instructions: String, prompt: String, tools: [any AskTool], options: AskGenerationOptions,
+    ) -> AsyncThrowingStream<String, any Error> {
+        lock.withLock { characters = prompt.count }
+        return base.answer(instructions: instructions, prompt: prompt, tools: tools, options: options)
+    }
 }
 
 /// Answers, then asks the same model to check its own answer against the
@@ -323,6 +447,9 @@ struct VerifyingAnswerModel: AnswerModel {
     func prewarm() async { await base.prewarm() }
     func prepare() async { await base.prepare() }
     func supportsLanguage(_ bcp47: String?) -> Bool { base.supportsLanguage(bcp47) }
+    func exactTokenCount(instructions: String, prompt: String, tools: [any AskTool]) async -> Int? {
+        await base.exactTokenCount(instructions: instructions, prompt: prompt, tools: tools)
+    }
 
     func answer(
         instructions: String, prompt: String, tools: [any AskTool], options: AskGenerationOptions,

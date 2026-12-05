@@ -65,7 +65,16 @@ struct SettingsSection<Content: View, Header: View>: View {
     var body: some View {
         #if os(macOS)
         if let header {
-            Section { rowsAndNote } header: { header }
+            Section { rowsAndNote } header: {
+                // A group's title in the Mac's two-column form: set apart
+                // from the group above it, in the secondary ink, so it reads
+                // as a heading rather than as one more line of the note before
+                // it (`SettingsList`).
+                header
+                    .font(Typography.callout.weight(.semibold))
+                    .foregroundStyle(Palette.inkSecondary)
+                    .padding(.top, Metrics.spacing16)
+            }
         } else {
             Section { rowsAndNote }
         }

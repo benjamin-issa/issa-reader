@@ -8,6 +8,10 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.JsonArray
+import kotlin.math.ceil
 
 /**
  * One question, one answer, bounded by where the reader has got to.
@@ -45,6 +49,8 @@ import kotlinx.coroutines.isActive
  * @param embedder the on-device embedding model behind [AskProfile.semantic].
  *   Without one, or without the profile's options, retrieval is the keyword
  *   search alone.
+ * @param thread the conversation this engine's provider keeps while the sheet
+ *   stays open, or null for a model that stays single-turn: Gemini Nano.
  */
 class AskEngine(
     private val model: AnswerModel,
@@ -55,7 +61,61 @@ class AskEngine(
     private val profile: AskProfile = AskProfile.DEVICE,
     private val scrubber: BookIdentityScrubber? = null,
     private val embedder: EmbeddingModel? = null,
+    private val thread: AskThread? = null,
 ) {
+    // The conversation
+    //
+    // Swift keeps this state on an actor. Here one question of a conversation
+    // runs at a time: an engine with a thread holds [conversation] for the
+    // whole of each question, its clean-up included, so a cancelled follow-up
+    // has dropped what it proposed before the next one starts, and the fields
+    // below are only ever read and written by the question holding it. An
+    // engine without a thread never changes them, and takes no lock.
+
+    private val conversation = Mutex()
+
+    /** Every bounded excerpt already shown in this conversation, by ordinal. */
+    private var shown: Map<Int, Passage> = emptyMap()
+
+    /**
+     * The last vetted exchange, used only to anchor a follow-up's retrieval
+     * for a pronoun or a short continuation. Never a refused turn.
+     */
+    private var lastExchange: AskFollowUp.Exchange? = null
+
+    /**
+     * A first question answered from the book without the model (the kinship
+     * fast path), held until the first follow-up to the model carries it
+     * into the thread.
+     */
+    private var seededExchange: SeededExchange? = null
+
+    /**
+     * Where the first question was asked. Every follow-up uses this book and
+     * boundary, and never reads a later position from the reader.
+     */
+    @Volatile
+    private var asked: Asked? = null
+
+    private data class SeededExchange(val question: String, val answer: String, val evidence: List<PassageRanker.Ranked>)
+
+    private data class Asked(val source: BookSource, val boundary: ReadingBoundary)
+
+    /** An answer, and the excerpts this turn showed the model by ordinal. */
+    private data class Generated(val answer: AskAnswer, val shown: Map<Int, Passage>)
+
+    /**
+     * Whether this conversation has reached the model's context limit and
+     * stopped offering follow-ups, rather than degrade its retrieval.
+     */
+    val isConversationFull: Boolean get() = thread?.isFull == true
+
+    /**
+     * Whether at least one vetted answer has been committed and the thread
+     * still has room for a full-quality follow-up.
+     */
+    val canFollowUp: Boolean get() = thread?.hasHistory == true && !isConversationFull
+
     // Index
 
     /**
@@ -123,17 +183,52 @@ class AskEngine(
      * as "cancelled". Any other way it ends early is an [AskFailure].
      */
     fun ask(question: String, source: BookSource, boundary: ReadingBoundary): Flow<AskEvent> = channelFlow {
+        perform { answer(question, source, boundary) { send(it) } }
+    }
+
+    /**
+     * Asks the next question of the same open sheet.
+     *
+     * Takes no book and no boundary: a follow-up is answered against the first
+     * question's locked boundary, the same one [forQuestion] bound the search
+     * tool to, so reading ahead while the sheet is open can never widen what
+     * the model sees.
+     */
+    fun followUp(question: String): Flow<AskEvent> = channelFlow {
+        perform {
+            val asked = asked ?: throw AskFailure.Other(AskFailure.couldNotAnswer)
+            answer(question, asked.source, asked.boundary) { send(it) }
+        }
+    }
+
+    /**
+     * One question, start to finish: inside the conversation's lock when there
+     * is a conversation, with whatever the model proposed dropped if it did
+     * not finish.
+     */
+    private suspend fun perform(body: suspend () -> Unit) {
         try {
-            answer(question, source, boundary) { send(it) }
+            inConversation {
+                try {
+                    body()
+                } catch (stopped: Throwable) {
+                    thread?.drop()
+                    throw stopped
+                }
+            }
         } catch (cancelled: CancellationException) {
             // A cancellation from below — a model that stopped — rather than of
             // this flow: not a failure the reader is told about. The flow ends
             // without an answer, which is what the sheet reads as "cancelled".
-            if (currentCoroutineContext().isActive) return@channelFlow
+            if (currentCoroutineContext().isActive) return
             throw cancelled
         } catch (failure: Throwable) {
             throw failure(failure)
         }
+    }
+
+    private suspend fun inConversation(body: suspend () -> Unit) {
+        if (thread == null) body() else conversation.withLock { body() }
     }
 
     private suspend fun answer(
@@ -149,102 +244,182 @@ class AskEngine(
 
         prepareIndex(source) { phase -> emit(AskEvent.Phase(phase)) }
 
+        if (asked == null) asked = Asked(source, boundary)
+        if (thread?.isFull == true) throw AskFailure.TooMuchContext
+        thread?.drop()
+        val followsUp = thread?.hasHistory == true
+        val sanitised = QueryTerms.sanitise(question)
+        val isContinuation = followsUp && lastExchange != null && AskFollowUp.isContinuation(sanitised)
+        val followUpLimit = AskFollowUp.retrievalLimit(isContinuation, shown.size)
+        val followUpCeiling = AskFollowUp.passageCeiling(isContinuation)
+
         currentCoroutineContext().ensureActive()
         emit(AskEvent.Phase(AskPhase.Retrieving))
         val retriever = AskRetriever(
             store, source.bookUuid, boundary,
-            allowsFastPath = usesKinshipFastPath,
-            recencyPassages = profile.recencyPassages,
+            allowsFastPath = usesKinshipFastPath && !followsUp,
+            recencyPassages = if (followsUp) 0 else profile.recencyPassages,
         )
         val semanticRetriever = embedder?.let { SemanticRetriever(store, source.bookUuid, boundary, it) }
         // Fifteen on the window the number was measured against, more on a
         // larger one: the builder packs to the ceiling, and the ceiling grows.
-        // A profile can set its own, as a reader's provider does.
+        // A profile can set its own, as a reader's provider does. A follow-up
+        // already has the first turn's excerpts and recent pages in front of
+        // the model, so it takes bounded hits with the span either side.
+        val followUpSemantic = profile.semantic?.let { AskProfile.SemanticOptions.followUp(followUpLimit, followUpCeiling) }
         val (retrieval, usedSemantic) = retriever.retrieveWithSemantic(
             question = question,
-            limit = profile.excerptLimit ?: AskRetriever.Limits.excerpts(model.contextSize),
+            limit = if (followsUp) followUpLimit else profile.excerptLimit ?: AskRetriever.Limits.excerpts(model.contextSize),
             semanticRetriever = semanticRetriever,
-            semanticOptions = profile.semantic,
+            semanticOptions = if (followsUp) followUpSemantic else profile.semantic,
         )
-        val sanitised = QueryTerms.sanitise(question)
 
-        when (retrieval) {
-            // Two ways the answer is "not yet", and both are settled here rather
-            // than by the model. Nothing retrieved at all is the obvious one.
-            // The other is a question naming somebody the book has not
-            // introduced: retrieval happily returns passages about the *other*
-            // words in the question, and the model — asked "Who is the
-            // Cheshire Cat?" from the end of Chapter I, handed excerpts
-            // containing no cat but Dinah — answered from memory, ten chapters
-            // ahead of the reader. Instructions that forbade it twice did not
-            // stop it; this does.
-            is AskRetriever.Retrieval.NotYet -> {
-                IssaLog.info("ask answered as not yet revealed", mapOf("unmet" to retrieval.unmet.size.toString()))
-                // No sources, and never any: excerpts under "the story hasn't
-                // revealed that yet" would be showing the reader proof of an
-                // absence.
-                emit(AskEvent.Answered(withheld()))
-            }
+        // Two ways the answer is "not yet", and both are settled here rather
+        // than by the model. Nothing retrieved at all is the obvious one.
+        // The other is a question naming somebody the book has not
+        // introduced: retrieval happily returns passages about the *other*
+        // words in the question, and the model — asked "Who is the Cheshire
+        // Cat?" from the end of Chapter I, handed excerpts containing no cat
+        // but Dinah — answered from memory, ten chapters ahead of the reader.
+        // Instructions that forbade it twice did not stop it; this does.
+        //
+        // A follow-up that names nobody new and simply matched nothing goes to
+        // the model, which has the conversation's earlier excerpts in front of
+        // it (Swift's `.notYet(unmet) where !(followsUp && unmet.isEmpty)`).
+        if (retrieval is AskRetriever.Retrieval.NotYet && !(followsUp && retrieval.unmet.isEmpty())) {
+            IssaLog.info("ask answered as not yet revealed", mapOf("unmet" to retrieval.unmet.size.toString()))
+            // No sources, and never any: excerpts under "the story hasn't
+            // revealed that yet" would be showing the reader proof of an
+            // absence.
+            emit(AskEvent.Answered(withheld()))
+            return
+        }
 
-            // The book states the answer in so many words, so there is nothing
-            // to think about and no `Thinking` phase to show. It is still
-            // vetted: the guard is cheap and an unvetted path is a path
-            // somebody will later route around.
-            //
-            // The evidence is bound rather than dropped, and this is the best
-            // citation the feature has: `KinshipExtractor` cites
-            // `evidenceIndex + 1` into the very list `EvidenceFinder.ranked`
-            // preserved one for one, so the excerpt shown is provably the
-            // sentence the answer was lifted from.
-            is AskRetriever.Retrieval.Answered -> emit(
-                AskEvent.Answered(
-                    vetted(
-                        AskAnswerParser.resolving(
-                            retrieval.answer, numbered(retrieval.evidence.map { it.passage }),
-                            priorities(retrieval.evidence),
-                        ),
-                        source.bookUuid, boundary,
-                    ),
-                ),
+        // The book states the answer in so many words, so there is nothing
+        // to think about and no `Thinking` phase to show. It is still vetted:
+        // the guard is cheap and an unvetted path is a path somebody will
+        // later route around.
+        //
+        // The evidence is bound rather than dropped, and this is the best
+        // citation the feature has: `KinshipExtractor` cites
+        // `evidenceIndex + 1` into the very list `EvidenceFinder.ranked`
+        // preserved one for one, so the excerpt shown is provably the
+        // sentence the answer was lifted from.
+        if (retrieval is AskRetriever.Retrieval.Answered) {
+            val numberedEvidence = numbered(retrieval.evidence.map { it.passage })
+            val final = vetted(
+                AskAnswerParser.resolving(retrieval.answer, numberedEvidence, priorities(retrieval.evidence)),
+                source.bookUuid, boundary,
             )
+            if (!final.notYetRevealed && thread != null) {
+                thread.markSeeded()
+                shown = shown + numberedEvidence
+                lastExchange = AskFollowUp.Exchange(sanitised, final.text)
+                seededExchange = SeededExchange(sanitised, final.text, retrieval.evidence)
+            }
+            emit(AskEvent.Answered(final))
+            return
+        }
 
-            is AskRetriever.Retrieval.Found -> {
-                currentCoroutineContext().ensureActive()
-                emit(AskEvent.Phase(AskPhase.Thinking))
-                val options = generationOptions(sanitised, source.bookUuid, boundary)
-                val render = renderer(source)
-                var generated: AskAnswer? = null
-                // Everything read so far, for a profile that sends it. Only the
-                // prompt changes: the question guard and the fast path above
-                // have already decided, and the answer is vetted below the
-                // same way. Not when the excerpts are semantic spans, which
-                // are sent instead of the whole book; with the spans off or
-                // still catching up, this is the profile exactly as it was.
-                if (!usedSemantic && profile.shape == AskProfile.ContextShape.EVERYTHING_READ) {
-                    try {
-                        generated = generateEverythingRead(sanitised, retrieval.ranked, options, source, boundary, render, emit)
-                    } catch (_: AskFailure.TooMuchContext) {
-                        // The window was smaller than the estimate said. The
-                        // passages shape fits where this did not.
-                        IssaLog.info("ask everything read did not fit; asking with passages")
-                    }
+        val rawRanked = (retrieval as? AskRetriever.Retrieval.Found)?.ranked ?: emptyList()
+        var ranked = rawRanked
+        val prior = lastExchange
+        if (isContinuation && prior != null) {
+            val contextual = AskFollowUp.contextualQuery(sanitised, prior)
+            if (contextual != sanitised) {
+                val contextualRetrieval = retriever.retrieveWithSemantic(
+                    question = contextual,
+                    limit = followUpLimit,
+                    semanticRetriever = semanticRetriever,
+                    semanticOptions = followUpSemantic,
+                ).retrieval
+                if (contextualRetrieval is AskRetriever.Retrieval.Found && contextualRetrieval.ranked.isNotEmpty()) {
+                    ranked = AskFollowUp.mergingRanked(primary = contextualRetrieval.ranked, secondary = rawRanked)
                 }
-                val answer = generated ?: generate(
-                    question = sanitised,
-                    ranked = retrieval.ranked,
-                    options = options,
-                    bookUuid = source.bookUuid,
-                    boundary = boundary,
-                    render = render,
-                    // Semantic spans are packed to their own ceiling, where
-                    // the options set one.
-                    passageCeilingOverride = if (usedSemantic) profile.semantic?.passageCeiling else null,
-                    emit = emit,
-                )
-                currentCoroutineContext().ensureActive()
-                emit(AskEvent.Answered(vetted(answer, source.bookUuid, boundary)))
             }
         }
+        val seeded = seededExchange
+        val activeScrubber = if (profile.scrubsBookIdentity) scrubber ?: BookIdentityScrubber.of(source.epubPackage) else null
+        val matchingPrior = if (followsUp && seeded == null) AskFollowUp.matchingPriorOrdinals(ranked, shown, limit = 4) else emptyList()
+        val priorMatchNote = when {
+            seeded != null ->
+                "Earlier in this conversation:\nQuestion: ${seeded.question}\nAnswer: ${activeScrubber?.scrub(seeded.answer) ?: seeded.answer}"
+            matchingPrior.isEmpty() -> null
+            else -> "Earlier excerpts that also match this question: ${matchingPrior.joinToString(", ")}."
+        }
+        val candidates = if (followsUp) {
+            val fresh = AskFollowUp.unseen(ranked, shown)
+            val cap = if (isContinuation) (if (matchingPrior.isEmpty()) 8 else 6) else 16
+            val pickedFresh = PassageRanker.best(fresh, cap)
+            if (seeded != null) {
+                AskFollowUp.mergingRanked(primary = PassageRanker.best(seeded.evidence, 4), secondary = pickedFresh)
+            } else {
+                pickedFresh
+            }
+        } else {
+            ranked
+        }
+        currentCoroutineContext().ensureActive()
+        emit(AskEvent.Phase(AskPhase.Thinking))
+        val options = generationOptions(sanitised, source.bookUuid, boundary).copy(thread = thread)
+        // The passage text as this engine's model is shown it: as stored, or —
+        // for a profile that asks — with the book's title page, chapter
+        // headings and authors' names taken out.
+        val render = activeScrubber?.let { found -> AskPromptBuilder.Render { found.scrub(it.displayText) } } ?: AskPromptBuilder.asStored
+        var generated: Generated? = null
+        // Everything read so far, for a profile that sends it, on the first
+        // question. Only the prompt changes: the question guard and the fast
+        // path above have already decided, and the answer is vetted below the
+        // same way. Not when the excerpts are semantic spans, which are sent
+        // instead of the whole book; with the spans off or still catching up,
+        // this is the profile exactly as it was. On a follow-up the read text
+        // is already in the conversation.
+        if (!followsUp && !usedSemantic && profile.shape == AskProfile.ContextShape.EVERYTHING_READ) {
+            try {
+                generated = generateEverythingRead(sanitised, candidates, options, source, boundary, render, emit)
+            } catch (_: AskFailure.TooMuchContext) {
+                // The window was smaller than the estimate said. The
+                // passages shape fits where this did not.
+                IssaLog.info("ask everything read did not fit; asking with passages")
+            }
+        }
+        val restartsNumbering = !followsUp || seeded != null
+        val answer = generated ?: generate(
+            question = sanitised,
+            ranked = candidates,
+            options = options,
+            bookUuid = source.bookUuid,
+            boundary = boundary,
+            render = render,
+            // A follow-up's excerpts are packed to its own ceiling; semantic
+            // spans to theirs, where the options set one.
+            passageCeilingOverride = if (followsUp) followUpCeiling else if (usedSemantic) profile.semantic?.passageCeiling else null,
+            numberingFrom = if (restartsNumbering) 1 else (shown.keys.maxOrNull() ?: 0) + 1,
+            priorShown = if (restartsNumbering) emptyMap() else shown,
+            followsUp = followsUp,
+            priorMatchNote = priorMatchNote,
+            emit = emit,
+        )
+        currentCoroutineContext().ensureActive()
+        val final = vetted(answer.answer, source.bookUuid, boundary)
+        currentCoroutineContext().ensureActive()
+        if (final.notYetRevealed) {
+            thread?.drop()
+        } else if (thread != null) {
+            thread.keep()
+            if (seeded != null) {
+                shown = answer.shown
+                seededExchange = null
+            } else {
+                shown = shown + answer.shown
+            }
+            lastExchange = AskFollowUp.Exchange(sanitised, final.text)
+            val committed = thread.committedTokens
+            if (committed != null && !AskFollowUp.canContinue(committed, model.contextSize, profile.responseTokens)) {
+                thread.markFull()
+            }
+        }
+        emit(AskEvent.Answered(final))
     }
 
     /**
@@ -269,16 +444,6 @@ class AskEngine(
         )
     }
 
-    /**
-     * The passage text as this engine's model is shown it: as stored, or —
-     * for a profile that asks — with the book's title page, chapter headings
-     * and authors' names taken out.
-     */
-    private fun renderer(source: BookSource): AskPromptBuilder.Render {
-        if (!profile.scrubsBookIdentity) return AskPromptBuilder.asStored
-        val scrubber = scrubber ?: BookIdentityScrubber.of(source.epubPackage)
-        return AskPromptBuilder.Render { scrubber.scrub(it.displayText) }
-    }
 
     /**
      * Asks with everything before the reader's place, from the first chapter
@@ -297,7 +462,7 @@ class AskEngine(
         boundary: ReadingBoundary,
         render: AskPromptBuilder.Render,
         emit: suspend (AskEvent) -> Unit,
-    ): AskAnswer {
+    ): Generated {
         val start = BookIdentityScrubber.storyStart(source.epubPackage)
         val read = store.recapPassages(source.bookUuid, boundary, EVERYTHING_READ_LIMIT)
             .map { it.passage }
@@ -355,7 +520,7 @@ class AskEngine(
             val answer = stream(built, options.copy(cacheablePrefix = built.cacheablePrefix), source.bookUuid, boundary, emit)
             val shown = numbered(built.passages).toMutableMap()
             for (tool in tools) shown.putAll(tool.passagesShown())
-            AskAnswerParser.resolving(answer, shown, priorities(ranked))
+            Generated(AskAnswerParser.resolving(answer, shown, priorities(ranked)), shown)
         }
     }
 
@@ -418,46 +583,94 @@ class AskEngine(
         boundary: ReadingBoundary,
         render: AskPromptBuilder.Render,
         passageCeilingOverride: Int? = null,
+        numberingFrom: Int = 1,
+        priorShown: Map<Int, Passage> = emptyMap(),
+        followsUp: Boolean = false,
+        priorMatchNote: String? = null,
         emit: suspend (AskEvent) -> Unit,
-    ): AskAnswer = turnstile.withTurn {
-        var lastFailure: AskFailure = AskFailure.TooMuchContext
-        for (attempt in attempts(ranked)) {
-            currentCoroutineContext().ensureActive()
-            val built = AskPromptBuilder.build(
-                question = question,
-                ranked = attempt,
-                contextSize = model.contextSize,
-                hasTool = tools.isNotEmpty(),
-                tokenCount = { text -> model.tokenCount(text) },
-                instructions = profile.instructions,
-                passageCeiling = passageCeilingOverride ?: profile.passageCeiling,
-                responseTokens = profile.responseTokens,
-                render = render,
-                style = profile.promptStyle,
-                reminder = profile.reminder,
-            )
-            for (tool in tools) tool.beginGeneration(built.passages.size + 1)
+    ): Generated {
+        val reminder = if (followsUp) AskPromptBuilder.followUpReminder else profile.reminder
+        return turnstile.withTurn {
+            var lastFailure: AskFailure = AskFailure.TooMuchContext
+            // A single question keeps its shrinking retries when the first
+            // estimate overshoots. A follow-up never quietly degrades its
+            // retrieval: it runs at full quality, or stops as too much context.
+            val plans = if (followsUp) listOf(ranked) else attempts(ranked)
+            for (attempt in plans) {
+                currentCoroutineContext().ensureActive()
+                val built = AskPromptBuilder.build(
+                    question = question,
+                    ranked = attempt,
+                    contextSize = model.contextSize,
+                    hasTool = tools.isNotEmpty(),
+                    tokenCount = { text -> model.tokenCount(text) },
+                    instructions = profile.instructions,
+                    passageCeiling = passageCeilingOverride ?: profile.passageCeiling,
+                    responseTokens = profile.responseTokens,
+                    render = render,
+                    style = profile.promptStyle,
+                    reminder = reminder,
+                    numberingFrom = numberingFrom,
+                    priorMatchNote = priorMatchNote,
+                )
+                if (followsUp) {
+                    val priorTokens = thread?.committedTokens ?: (threadBytes() / AskPromptBuilder.Budget.charactersPerToken).toInt()
+                    val addedTokens = ceil(built.promptTokens * model.tokenScale).toInt()
+                    if (!AskFollowUp.fitsPreflight(priorTokens, addedTokens, model.contextSize, profile.responseTokens)) {
+                        thread?.markFull()
+                        IssaLog.info(
+                            "ask follow-up reached context limit preflight",
+                            mapOf(
+                                "priorTokens" to priorTokens.toString(),
+                                "addedTokens" to addedTokens.toString(),
+                                "contextSize" to model.contextSize.toString(),
+                            ),
+                        )
+                        throw AskFailure.TooMuchContext
+                    }
+                }
+                val nextOrdinal = numberingFrom + built.passages.size
+                for (tool in tools) {
+                    if (followsUp) {
+                        tool.beginGeneration(nextOrdinal, excluding = priorShown.values.toList() + built.passages)
+                    } else {
+                        tool.beginGeneration(nextOrdinal)
+                    }
+                }
 
-            try {
-                val answer = stream(built, options, bookUuid, boundary, emit)
-                // Resolved here, inside the attempt that survived: the prompt
-                // whose numbering the citations refer to is whichever one did
-                // not fail for size.
-                val shown = numbered(built.passages).toMutableMap()
-                // A tool's excerpts continue the prompt's numbering, so they
-                // never collide; merged last regardless, because a collision
-                // would mean the tool numbered over the prompt and the tool's
-                // copy is what the model saw last.
-                for (tool in tools) shown.putAll(tool.passagesShown())
-                // From this attempt's ranking, not the whole retrieval.
-                return@withTurn AskAnswerParser.resolving(answer, shown, priorities(attempt))
-            } catch (failure: AskFailure.TooMuchContext) {
-                lastFailure = failure
-                IssaLog.info("ask prompt too large", mapOf("passages" to built.passages.size.toString()))
+                try {
+                    val answer = stream(built, options, bookUuid, boundary, emit)
+                    // Resolved here, inside the attempt that survived: the prompt
+                    // whose numbering the citations refer to is whichever one did
+                    // not fail for size.
+                    val turnShown = numbered(built.passages, numberingFrom).toMutableMap()
+                    // A tool's excerpts continue the prompt's numbering, so they
+                    // never collide; merged last regardless, because a collision
+                    // would mean the tool numbered over the prompt and the tool's
+                    // copy is what the model saw last.
+                    for (tool in tools) turnShown.putAll(tool.passagesShown())
+                    // A follow-up may cite an excerpt of an earlier turn.
+                    val allShown = priorShown + turnShown
+                    // From this attempt's ranking, not the whole retrieval.
+                    return@withTurn Generated(AskAnswerParser.resolving(answer, allShown, priorities(attempt)), turnShown)
+                } catch (failure: AskFailure.TooMuchContext) {
+                    lastFailure = failure
+                    IssaLog.info("ask prompt too large", mapOf("passages" to built.passages.size.toString()))
+                    if (followsUp) {
+                        thread?.markFull()
+                        throw failure
+                    }
+                }
             }
+            throw lastFailure
         }
-        throw lastFailure
     }
+
+    /**
+     * The kept conversation's size in bytes, as Swift reads its serialised
+     * items, for a provider that reported no tokens.
+     */
+    private fun threadBytes(): Int = thread?.items?.let { JsonArray(it).toString().toByteArray(Charsets.UTF_8).size } ?: 0
 
     /**
      * Streams one attempt, drawing only what has been vetted.
@@ -585,6 +798,7 @@ class AskEngine(
             profile: AskProfile = AskProfile.DEVICE,
             epubPackage: com.benjaminissa.issareader.epub.EpubPackage? = null,
             embedder: EmbeddingModel? = null,
+            threadCacheKey: String? = null,
         ): AskEngine {
             val scrubber = if (profile.scrubsBookIdentity) epubPackage?.let(BookIdentityScrubber::of) else null
             val tools = if (profile.usesSearchTool && model.runsItsOwnToolLoop) {
@@ -604,6 +818,9 @@ class AskEngine(
             return AskEngine(
                 model = model, store = store, tools = tools, turnstile = turnstile, profile = profile,
                 scrubber = scrubber, embedder = embedder,
+                // A provider keeps a conversation, named by the coordinator's
+                // key for this book so its cache is reused; Gemini Nano does not.
+                thread = if (model.runsItsOwnToolLoop) threadCacheKey?.let(::AskThread) ?: AskThread() else null,
             )
         }
 
@@ -651,11 +868,14 @@ class AskEngine(
             Fnv1a.hash("$question\u0001$bookUuid\u0001${boundary.spineIndex}\u0001${boundary.charOffset}")
 
         /**
-         * Excerpts by the ordinal they were numbered with, one-based — the one
-         * place the numbering convention is written down.
+         * Excerpts by the ordinal they were numbered with, from [startingAt]
+         * (one-based by default) — the one place the numbering convention is
+         * written down. The prompt builder numbers its passages from the same
+         * place, `KinshipExtractor` cites into its evidence from 1, and a
+         * citation resolves only because both count alike.
          */
-        internal fun numbered(passages: List<Passage>): Map<Int, Passage> =
-            passages.withIndex().associate { (index, passage) -> index + 1 to passage }
+        internal fun numbered(passages: List<Passage>, startingAt: Int = 1): Map<Int, Passage> =
+            passages.withIndex().associate { (index, passage) -> index + startingAt to passage }
 
         /**
          * Each excerpt's place in the ranker's sort, for the sources row to
@@ -696,7 +916,14 @@ class AskEngine(
             val candidates = HashSet<String>()
             // The first word of the answer opens a sentence like any other.
             var opensSentence = true
-            for (word in answer.splitOnWhitespace()) {
+            // Each word split again on unspaced word-joining punctuation (`—`,
+            // `–`, `―`, `/`) without opening a sentence, so "friend—Aldric"
+            // and "judge/Aldric" are vetted while "The note said: Aldric is
+            // alive." still vets Aldric.
+            val words = answer.splitOnWhitespace().flatMap { chunk ->
+                chunk.split(*ANSWER_WORD_JOINERS).filter { it.isNotEmpty() }
+            }
+            for (word in words) {
                 // Closing marks first: `said "Hello."` ends a sentence, and its
                 // last character is a quotation mark.
                 val closed = word.trimmingCharacters(CLOSING_MARKS)
@@ -706,19 +933,39 @@ class AskEngine(
                 opensSentence = endsSentence
 
                 val initial = bare.firstCodePoint ?: continue
-                if (!isSwiftUppercase(initial) || bare.graphemeCount() <= 2) continue
-                if (bare.lowercasedSwift() in QueryTerms.capitalisedNonNames) continue
-                // The exemption is conditional: only a closed-class function
-                // word is capitalised for grammar rather than for a person.
-                if (opening && bare.lowercasedSwift() in QueryTerms.sentenceOpeners) continue
-                // Possessive-stripped, so "Dask's" is checked against the index
-                // as `dask` — the word the book actually contains.
-                for (token in QueryTerms.tokens(bare).map(QueryTerms::strippingPossessive)) {
-                    if (token.graphemeCount() > 2) candidates.add(token)
+                if (isSwiftUppercase(initial)) {
+                    if (bare.graphemeCount() <= 2) continue
+                    if (bare.lowercasedSwift() in QueryTerms.capitalisedNonNames) continue
+                    // The exemption is conditional: only a closed-class function
+                    // word is capitalised for grammar rather than for a person.
+                    // No special case for the first word of the answer:
+                    // "Aldric dies." puts the spoiler there. Read through
+                    // [QueryTerms.tokens] too, so a curly-apostrophe contraction
+                    // ("It’s", "There’s") matches as the straight one does.
+                    val parts = QueryTerms.tokens(bare)
+                    if (opening &&
+                        (bare.lowercasedSwift() in QueryTerms.sentenceOpeners || (parts.size == 1 && parts[0] in QueryTerms.sentenceOpeners))
+                    ) {
+                        continue
+                    }
+                    // Possessive-stripped, so "Dask's" is checked against the index
+                    // as `dask` — the word the book actually contains.
+                    for (token in parts.map(QueryTerms::strippingPossessive)) {
+                        if (token.graphemeCount() > 2) candidates.add(token)
+                    }
+                } else {
+                    // A lower-case prefix on a capitalised name ("half-Aldric",
+                    // "anti-Voldemort"): the capitalised tail is vetted.
+                    for (token in QueryTerms.lowerCapHyphenCandidates(bare)) {
+                        if (token.graphemeCount() > 2) candidates.add(token)
+                    }
                 }
             }
             return candidates.sorted()
         }
+
+        /** Em dash, en dash, horizontal bar and slash: they join two words without opening a sentence. */
+        private val ANSWER_WORD_JOINERS = arrayOf("\u2014", "\u2013", "\u2015", "/")
 
         /**
          * Whether this word closes a sentence, so the next one opens one.

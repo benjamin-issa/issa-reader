@@ -48,6 +48,38 @@ public actor AskEngine {
     private let scrubber: BookIdentityScrubber?
     /// Optional on-device embedding model backing `profile.semantic`.
     private let embedder: (any EmbeddingModel)?
+    /// The conversation this engine's provider is keeping while the sheet stays
+    /// open, or nil for models that stay single-turn.
+    private let thread: AskThread?
+    /// The conversation a model that cannot keep one is restated with —
+    /// Apple's servers (`AskProfile.FollowUpOptions`). Never both this and
+    /// `thread`.
+    private let conversation: AskConversation?
+    /// Every bounded excerpt already shown in this conversation, by ordinal.
+    private var shown: [Int: Passage] = [:]
+    /// The last vetted exchange in this conversation, used only to anchor
+    /// follow-up retrieval for pronouns and short continuations. Never stores a
+    /// refused turn.
+    private var lastExchange: (question: String, answer: String)?
+    /// Turn 1 answered locally without calling the model (e.g. kinship fast
+    /// path), held until the first model follow-up carries it into the thread.
+    private var seededExchange: (question: String, answer: String, evidence: [PassageRanker.Ranked])?
+    /// Where the first question was asked. Every follow-up uses this pair and
+    /// never reads a later position from the reader.
+    private var asked: (source: BookSource, boundary: ReadingBoundary)?
+
+    /// Whether this conversation has reached the model's context limit and
+    /// stopped offering follow-ups rather than degrading retrieval quality.
+    public nonisolated var isConversationFull: Bool {
+        thread?.isFull == true || conversation?.isFull == true
+    }
+
+    /// Whether at least one vetted answer has been committed and the
+    /// conversation still has room for a full-quality follow-up — a
+    /// provider's thread, or a restated conversation on Apple's servers.
+    public nonisolated var canFollowUp: Bool {
+        (thread?.hasHistory == true || conversation?.hasHistory == true) && !isConversationFull
+    }
 
     /// - Parameter tools: the `searchBook` tool, or nothing. The app's engine
     ///   is built by `forQuestion(model:store:bookUUID:boundary:turnstile:)`,
@@ -71,6 +103,8 @@ public actor AskEngine {
         profile: AskProfile = .shipped,
         scrubber: BookIdentityScrubber? = nil,
         embedder: (any EmbeddingModel)? = nil,
+        thread: AskThread? = nil,
+        conversation: AskConversation? = nil,
     ) {
         self.model = model
         self.store = store
@@ -80,6 +114,9 @@ public actor AskEngine {
         self.profile = profile
         self.scrubber = scrubber
         self.embedder = embedder
+        self.thread = thread
+        // One or the other: a provider keeps its own conversation.
+        self.conversation = thread == nil ? conversation : nil
     }
 
     // MARK: - The app's engine
@@ -118,6 +155,7 @@ public actor AskEngine {
         profile: AskProfile = .device,
         package: EPUBPackage? = nil,
         embedder: (any EmbeddingModel)? = nil,
+        threadCacheKey: String? = nil,
     ) -> AskEngine {
         let scrubber = profile.scrubsBookIdentity ? package.map(BookIdentityScrubber.init) : nil
         // One renderer for the prompt and for the search's results, so a
@@ -149,6 +187,11 @@ public actor AskEngine {
         return AskEngine(
             model: model, store: store, tools: tools, turnstile: turnstile, profile: profile,
             scrubber: scrubber, embedder: embedder,
+            thread: model.runsItsOwnToolLoop ? AskThread(id: threadCacheKey ?? UUID().uuidString) : nil,
+            // Apple's servers: follow-ups restated, never replayed. The device
+            // profile has no `followUps`, so it — and the coordinator's
+            // fallback engine — stays single-turn.
+            conversation: !model.runsItsOwnToolLoop && profile.followUps != nil ? AskConversation() : nil,
         )
     }
 
@@ -226,6 +269,28 @@ public actor AskEngine {
         }
     }
 
+    /// Asks the next question of the same open sheet.
+    ///
+    /// Takes no book and no boundary: a follow-up is answered against the first
+    /// question's locked boundary, the same one `forQuestion` bound the search
+    /// tool to, so reading ahead while the sheet is open can never widen what
+    /// the model sees.
+    public nonisolated func followUp(question: String) -> AsyncThrowingStream<AskEvent, any Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                guard let asked = await self.asked else {
+                    continuation.finish(throwing: AskFailure.other(AskFailure.couldNotAnswer))
+                    return
+                }
+                await self.perform(
+                    question: question, source: asked.source, boundary: asked.boundary,
+                    into: continuation,
+                )
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
     private func perform(
         question: String,
         source: BookSource,
@@ -241,8 +306,10 @@ public actor AskEngine {
             // Not a failure the reader is told about: they asked for it. The
             // stream ends without `.answered`, which is what the sheet reads as
             // "cancelled".
+            thread?.drop()
             continuation.finish()
         } catch {
+            thread?.drop()
             continuation.finish(throwing: Self.failure(for: error))
         }
     }
@@ -260,12 +327,29 @@ public actor AskEngine {
 
         try await prepareIndex(source: source) { phase in continuation.yield(.phase(phase)) }
 
+        if asked == nil { asked = (source, boundary) }
+        if isConversationFull { throw AskFailure.tooMuchContext }
+        thread?.drop()
+        // A provider's follow-up appends to the conversation it keeps.
+        let followsUp = thread?.hasHistory == true
+        // A restated follow-up (Apple's servers) is asked as a first question
+        // is — the same retrieval, recent pages and window — with the earlier
+        // turns and their cited excerpts carried in front of it.
+        let restates = conversation?.hasHistory == true
+        let sanitised = QueryTerms.sanitise(question)
+        let isContinuation = (followsUp || restates) && lastExchange != nil
+            && AskFollowUp.isContinuation(sanitised)
+        let followUpLimit = AskFollowUp.retrievalLimit(
+            isContinuation: isContinuation, shownCount: shown.count,
+        )
+        let followUpCeiling = AskFollowUp.passageCeiling(isContinuation: isContinuation)
+
         try Task.checkCancellation()
         continuation.yield(.phase(.retrieving))
         let retriever = AskRetriever(
             store: store, bookUUID: source.bookUUID, boundary: boundary,
-            allowsFastPath: Self.usesKinshipFastPath,
-            recencyPassages: profile.recencyPassages,
+            allowsFastPath: Self.usesKinshipFastPath && !followsUp,
+            recencyPassages: followsUp ? 0 : profile.recencyPassages,
         )
         let semanticRetriever = embedder.map {
             SemanticRetriever(
@@ -274,13 +358,19 @@ public actor AskEngine {
         }
         // Fifteen on the window the number was measured against, more on a
         // larger one: the builder packs to the ceiling, and the ceiling grows.
+        // A follow-up already has the first turn's excerpts and recent pages in
+        // front of the model, so it takes bounded ±1 neighbour hits instead.
+        let followUpSemantic = profile.semantic.map { _ in
+            AskProfile.SemanticOptions.followUp(passages: followUpLimit, ceiling: followUpCeiling)
+        }
         let (retrieval, usedSemantic) = try await retriever.retrieveWithSemantic(
             question: question,
-            limit: profile.excerptLimit ?? AskRetriever.Limits.excerpts(for: model.contextSize),
+            limit: followsUp
+                ? followUpLimit
+                : profile.excerptLimit ?? AskRetriever.Limits.excerpts(for: model.contextSize),
             semanticRetriever: semanticRetriever,
-            semanticOptions: profile.semantic,
+            semanticOptions: followsUp ? followUpSemantic : profile.semantic,
         )
-        let sanitised = QueryTerms.sanitise(question)
 
         switch retrieval {
         // Two ways the answer is "not yet", and both are settled here rather
@@ -291,7 +381,7 @@ public actor AskEngine {
         // end of Chapter I, handed excerpts containing no cat but Dinah —
         // answered from memory, ten chapters ahead of the reader. Instructions
         // that forbade it twice did not stop it; this does.
-        case let .notYet(unmet):
+        case let .notYet(unmet) where !((followsUp || restates) && unmet.isEmpty):
             IssaLog.info("ask answered as not yet revealed", ["unmet": String(unmet.count)])
             // No sources, and never any: nothing was cited, and offering
             // excerpts under "the story hasn't revealed that yet" would be
@@ -312,31 +402,138 @@ public actor AskEngine {
         // excerpt shown is provably the sentence the answer was lifted from —
         // which no generated answer can claim.
         case let .answered(answer, evidence):
-            continuation.yield(.answered(
-                try await vetted(
-                    AskAnswerParser.resolving(
-                        answer, among: Self.numbered(evidence.map(\.passage)),
-                        priorities: Self.priorities(of: evidence),
-                    ),
-                    bookUUID: source.bookUUID, boundary: boundary,
+            let numberedEvidence = Self.numbered(evidence.map(\.passage))
+            let final = try await vetted(
+                AskAnswerParser.resolving(
+                    answer, among: numberedEvidence,
+                    priorities: Self.priorities(of: evidence),
                 ),
-            ))
+                bookUUID: source.bookUUID, boundary: boundary,
+            )
+            if !final.notYetRevealed, let thread {
+                thread.markSeeded()
+                shown.merge(numberedEvidence) { _, latest in latest }
+                lastExchange = (sanitised, final.text)
+                seededExchange = (sanitised, final.text, evidence)
+            } else if !final.notYetRevealed, let conversation {
+                conversation.append(.init(
+                    question: sanitised, answer: final.text, cited: final.sources.map(\.passage),
+                ))
+                lastExchange = (sanitised, final.text)
+            }
+            continuation.yield(.answered(final))
 
-        case let .evidence(ranked, _):
+        case .notYet, .evidence:
+            let rawRanked: [PassageRanker.Ranked] = if case let .evidence(found, _) = retrieval {
+                found
+            } else {
+                []
+            }
+            var ranked = rawRanked
+            if isContinuation, let prior = lastExchange {
+                let contextual = AskFollowUp.contextualQuery(question: sanitised, after: prior)
+                if contextual != sanitised {
+                    // At a follow-up's size for either kind of conversation:
+                    // this pass only looks for what "she" or "that" refers to,
+                    // beside the question's own retrieval, and a restated
+                    // follow-up's own pass is already a first question's size.
+                    let (ctxRetrieval, _) = try await retriever.retrieveWithSemantic(
+                        question: contextual,
+                        limit: followUpLimit,
+                        semanticRetriever: semanticRetriever,
+                        semanticOptions: followUpSemantic,
+                    )
+                    if case let .evidence(ctxFound, _) = ctxRetrieval, !ctxFound.isEmpty {
+                        ranked = AskFollowUp.mergingRanked(primary: ctxFound, secondary: rawRanked)
+                    }
+                }
+            }
+            let seeded = seededExchange
+            let activeScrubber = profile.scrubsBookIdentity
+                ? (scrubber ?? BookIdentityScrubber(package: source.package))
+                : nil
+            let matchingPrior = followsUp && seeded == nil
+                ? AskFollowUp.matchingPriorOrdinals(for: ranked, in: shown, limit: 4)
+                : []
+            let restatedHistory: String? = if restates, let conversation, let options = profile.followUps {
+                AskFollowUp.restatedHistory(
+                    conversation.exchanges, tokenBudget: options.historyTokens,
+                    scrub: { activeScrubber?.scrub($0) ?? $0 },
+                )
+            } else {
+                nil
+            }
+            let priorMatchNote: String? = if let restatedHistory {
+                restatedHistory
+            } else if let seeded {
+                "Earlier in this conversation:\nQuestion: \(seeded.question)\nAnswer: \(activeScrubber?.scrub(seeded.answer) ?? seeded.answer)"
+            } else if matchingPrior.isEmpty {
+                nil
+            } else {
+                "Earlier excerpts that also match this question: \(matchingPrior.map(String.init).joined(separator: ", "))."
+            }
+            let candidates: [PassageRanker.Ranked]
+            if followsUp {
+                let fresh = AskFollowUp.unseen(ranked, excluding: shown)
+                let cap = isContinuation ? (matchingPrior.isEmpty ? 8 : 6) : 16
+                let pickedFresh = PassageRanker.best(fresh, count: cap)
+                candidates = if let seeded {
+                    AskFollowUp.mergingRanked(
+                        primary: PassageRanker.best(seeded.evidence, count: 4),
+                        secondary: pickedFresh,
+                    )
+                } else {
+                    pickedFresh
+                }
+            } else if restates, let conversation, let options = profile.followUps {
+                // What the earlier answers rested on, first — the model no
+                // longer has those prompts in front of it — then what this
+                // question found, deduplicated against the carried ones only:
+                // an excerpt an earlier turn showed but did not cite is not in
+                // this prompt to be "already seen".
+                candidates = AskFollowUp.mergingRanked(
+                    primary: conversation.carried(limit: options.carriedExcerpts),
+                    secondary: ranked,
+                )
+            } else {
+                candidates = ranked
+            }
+            // A restated follow-up with no book text at all — nothing the
+            // earlier answers cited, nothing this question found — would ask
+            // the model with an empty excerpts block, and a model that has
+            // read the book answers that from memory. A provider's follow-up
+            // still has the earlier turns' excerpts in its thread; this has
+            // nothing, so it is "not yet", as a first question would be.
+            if restates, candidates.isEmpty {
+                IssaLog.info("ask answered as not yet revealed", ["restated": "no excerpts"])
+                continuation.yield(.answered(AskAnswer(
+                    text: AskAnswerParser.notYetSentinel, citations: [], notYetRevealed: true,
+                    origin: .withheld,
+                )))
+                return
+            }
             try Task.checkCancellation()
             continuation.yield(.phase(.thinking))
-            let options = generationOptions(
+            var options = generationOptions(
                 question: sanitised, bookUUID: source.bookUUID, boundary: boundary,
             )
-            let render = renderer(for: source)
-            var generated: AskAnswer?
-            // Everything read so far, for a profile that sends it — used when
-            // semantic spans are off or catching up mid-book so fallback matches
-            // upstream 100%.
-            if !usedSemantic, profile.shape == .everythingRead {
+            options.thread = thread
+            let render: AskPromptBuilder.Render = if let activeScrubber {
+                { activeScrubber.scrub($0.displayText) }
+            } else {
+                { $0.displayText }
+            }
+            var generated: (answer: AskAnswer, shown: [Int: Passage])?
+            // Everything read so far, for a profile that sends it — used on
+            // the first question when semantic spans are off or catching up
+            // mid-book so fallback matches upstream 100%. On a follow-up the
+            // read text is already in the conversation.
+            // Not for a restated follow-up either: this path carries no
+            // history note, and the earlier turns would silently go.
+            if !followsUp, !restates, !usedSemantic, profile.shape == .everythingRead {
                 do {
                     generated = try await generateEverythingRead(
-                        question: sanitised, ranked: ranked, options: options, source: source,
+                        question: sanitised, ranked: candidates, options: options, source: source,
                         boundary: boundary, render: render, into: continuation,
                     )
                 } catch let failure as AskFailure where failure == .tooMuchContext {
@@ -346,26 +543,63 @@ public actor AskEngine {
                 }
             }
             if generated == nil {
-                let semantic = usedSemantic ? profile.semantic : nil
-                generated = try await generate(
-                    question: sanitised, ranked: ranked, options: options,
-                    bookUUID: source.bookUUID, boundary: boundary, render: render,
-                    passageCeilingOverride: semantic?.passageCeiling,
-                    into: continuation,
-                )
+                let ceilingOverride: Int? = if followsUp {
+                    followUpCeiling
+                } else {
+                    usedSemantic ? profile.semantic?.passageCeiling : nil
+                }
+                let firstOrdinal = (!followsUp || seeded != nil) ? 1 : (shown.keys.max() ?? 0) + 1
+                do {
+                    generated = try await generate(
+                        question: sanitised, ranked: candidates, options: options,
+                        bookUUID: source.bookUUID, boundary: boundary, render: render,
+                        passageCeilingOverride: ceilingOverride,
+                        numberingFrom: firstOrdinal,
+                        priorShown: (!followsUp || seeded != nil) ? [:] : shown,
+                        followsUp: followsUp,
+                        priorMatchNote: priorMatchNote,
+                        into: continuation,
+                    )
+                } catch let failure as AskFailure where failure == .tooMuchContext && restates {
+                    // Even two excerpts beside the history did not fit: the
+                    // conversation has outgrown the window, which a fresh
+                    // question would not have.
+                    conversation?.markFull()
+                    throw failure
+                }
             }
             try Task.checkCancellation()
-            continuation.yield(.answered(
-                try await vetted(generated!, bookUUID: source.bookUUID, boundary: boundary),
-            ))
+            let final = try await vetted(generated!.answer, bookUUID: source.bookUUID, boundary: boundary)
+            try Task.checkCancellation()
+            if final.notYetRevealed {
+                thread?.drop()
+            } else if let conversation {
+                // Every answer the reader was shown, the first included, so the
+                // next question can be restated with it. Never a withheld one.
+                conversation.append(.init(
+                    question: sanitised, answer: final.text, cited: final.sources.map(\.passage),
+                ))
+                lastExchange = (sanitised, final.text)
+            } else if let thread {
+                thread.keep()
+                if seeded != nil {
+                    shown = generated!.shown
+                    seededExchange = nil
+                } else {
+                    shown.merge(generated!.shown) { _, latest in latest }
+                }
+                lastExchange = (sanitised, final.text)
+                if let committed = thread.committedTokens,
+                   !AskFollowUp.canContinue(
+                       committedTokens: committed,
+                       contextSize: model.contextSize,
+                       responseTokens: profile.responseTokens,
+                   ) {
+                    thread.markFull()
+                }
+            }
+            continuation.yield(.answered(final))
         }
-    }
-
-    /// The passage text as this engine's model is shown it.
-    private func renderer(for source: BookSource) -> AskPromptBuilder.Render {
-        guard profile.scrubsBookIdentity else { return { $0.displayText } }
-        let scrubber = scrubber ?? BookIdentityScrubber(package: source.package)
-        return { scrubber.scrub($0.displayText) }
     }
 
     /// Asks with everything before the reader's place, from the first chapter
@@ -382,14 +616,14 @@ public actor AskEngine {
         boundary: ReadingBoundary,
         render: AskPromptBuilder.Render,
         into continuation: AsyncThrowingStream<AskEvent, any Error>.Continuation,
-    ) async throws -> AskAnswer {
+    ) async throws -> (answer: AskAnswer, shown: [Int: Passage]) {
         let start = (scrubber ?? BookIdentityScrubber(package: source.package)).storyStart
         let read = try await store.recapPassages(
             in: source.bookUUID, before: boundary, limit: Self.everythingReadLimit,
         )
         .map(\.passage)
         .filter { $0.spineIndex >= start }
-        return try await turnstile.withTurn { () async throws -> AskAnswer in
+        return try await turnstile.withTurn { () async throws -> (answer: AskAnswer, shown: [Int: Passage]) in
             try Task.checkCancellation()
             // The budget is the model's whole window, in the model's own
             // tokens, less room for the answer and its thinking; a profile
@@ -462,7 +696,8 @@ public actor AskEngine {
             for tool in tools {
                 shown.merge(await tool.passagesShown()) { _, fromTool in fromTool }
             }
-            return AskAnswerParser.resolving(answer, among: shown, priorities: Self.priorities(of: ranked))
+            let resolved = AskAnswerParser.resolving(answer, among: shown, priorities: Self.priorities(of: ranked))
+            return (resolved, shown)
         }
     }
 
@@ -550,14 +785,15 @@ public actor AskEngine {
         )
     }
 
-    /// Excerpts by the ordinal they were numbered with, one-based.
+    /// Excerpts by the ordinal they were numbered with, starting from
+    /// `firstOrdinal` (one-based by default).
     ///
     /// The one place the numbering convention is written down: the prompt
-    /// builder numbers its passages from 1, `KinshipExtractor` cites into its
-    /// evidence array the same way, and a citation is only resolvable because
-    /// both count from the same place.
-    static func numbered(_ passages: [Passage]) -> [Int: Passage] {
-        Dictionary(uniqueKeysWithValues: passages.enumerated().map { ($0.offset + 1, $0.element) })
+    /// builder numbers its passages from `firstOrdinal`, `KinshipExtractor`
+    /// cites into its evidence array from 1, and a citation is only resolvable
+    /// because both count from the same place.
+    static func numbered(_ passages: [Passage], startingAt firstOrdinal: Int = 1) -> [Int: Passage] {
+        Dictionary(uniqueKeysWithValues: passages.enumerated().map { ($0.offset + firstOrdinal, $0.element) })
     }
 
     /// Each excerpt's place in the ranker's sort, for the sources row to pick
@@ -658,7 +894,15 @@ public actor AskEngine {
         // The first word of the answer opens a sentence like any other.
         var opensSentence = true
 
-        for word in answer.split(whereSeparator: \.isWhitespace) {
+        // Split whitespace tokens on unspaced word-joining punctuation
+        // (`—`, `–`, `―`, `/`) without setting `opensSentence = true`, so
+        // `"friend—Aldric"` and `"judge/Aldric"` are vetted while preserving
+        // Benjamin's `"The note said: Aldric is alive."` invariant.
+        let words = answer.split(whereSeparator: \.isWhitespace).flatMap { chunk in
+            chunk.split(whereSeparator: { Self.answerWordJoiners.contains($0) })
+        }
+
+        for word in words {
             // Closing marks first: `said "Hello."` ends a sentence, and its
             // last character is a quotation mark.
             let closed = String(word).trimmingCharacters(in: Self.closingMarks)
@@ -666,24 +910,42 @@ public actor AskEngine {
             let endsSentence = Self.endsSentence(closed, bare: bare)
             defer { opensSentence = endsSentence }
 
-            guard let initial = bare.first, initial.isUppercase, bare.count > 2,
-                  !QueryTerms.capitalisedNonNames.contains(bare.lowercased())
-            else { continue }
-            // The exemption is conditional. A word that opens a sentence is
-            // exempt only when it is a closed-class function word, because
-            // those are the words a sentence capitalises for grammar rather
-            // than for a person. No special case for the first word of the
-            // answer: "Aldric dies." puts the spoiler there.
-            if opensSentence, QueryTerms.sentenceOpeners.contains(bare.lowercased()) { continue }
-            // Possessive-stripped, so "Dask's" is checked against the index as
-            // `dask` — the word the book actually contains.
-            for token in QueryTerms.tokens(in: bare).map(QueryTerms.strippingPossessive)
-                where token.count > 2 {
-                candidates.insert(token)
+            guard let initial = bare.first else { continue }
+            if initial.isUppercase {
+                guard bare.count > 2,
+                      !QueryTerms.capitalisedNonNames.contains(bare.lowercased())
+                else { continue }
+                // The exemption is conditional. A word that opens a sentence is
+                // exempt only when it is a closed-class function word, because
+                // those are the words a sentence capitalises for grammar rather
+                // than for a person. No special case for the first word of the
+                // answer: "Aldric dies." puts the spoiler there. Normalise via
+                // `tokens(in:)` too so curly-apostrophe contractions ("It’s",
+                // "There’s") match `sentenceOpeners` identically to straight `'`.
+                let parts = QueryTerms.tokens(in: bare)
+                if opensSentence,
+                   QueryTerms.sentenceOpeners.contains(bare.lowercased())
+                   || (parts.count == 1 && QueryTerms.sentenceOpeners.contains(parts[0])) {
+                    continue
+                }
+                // Possessive-stripped, so "Dask's" is checked against the index as
+                // `dask` — the word the book actually contains.
+                for token in QueryTerms.tokens(in: bare).map(QueryTerms.strippingPossessive)
+                    where token.count > 2 {
+                    candidates.insert(token)
+                }
+            } else {
+                // Lower-case prefix attached to a capitalised name
+                // ("half-Aldric", "anti-Voldemort"): vet the capitalised tail.
+                for token in QueryTerms.lowerCapHyphenCandidates(in: bare) where token.count > 2 {
+                    candidates.insert(token)
+                }
             }
         }
         return candidates.sorted()
     }
+
+    private static let answerWordJoiners: Set<Character> = ["—", "–", "―", "/"]
 
     /// Whether this word closes a sentence, so the next one opens one.
     ///
@@ -730,12 +992,26 @@ public actor AskEngine {
         boundary: ReadingBoundary,
         render: @escaping AskPromptBuilder.Render = { $0.displayText },
         passageCeilingOverride: Int? = nil,
+        numberingFrom firstOrdinal: Int = 1,
+        priorShown: [Int: Passage] = [:],
+        followsUp: Bool = false,
+        priorMatchNote: String? = nil,
         into continuation: AsyncThrowingStream<AskEvent, any Error>.Continuation,
-    ) async throws -> AskAnswer {
+    ) async throws -> (answer: AskAnswer, shown: [Int: Passage]) {
         let activeCeiling = passageCeilingOverride ?? self.profile.passageCeiling
-        return try await turnstile.withTurn { () async throws -> AskAnswer in
+        let activeReminder: String? = if followsUp {
+            AskPromptBuilder.followUpReminder
+        } else {
+            self.profile.reminder
+        }
+        return try await turnstile.withTurn { () async throws -> (answer: AskAnswer, shown: [Int: Passage]) in
             var lastFailure = AskFailure.tooMuchContext
-            for attempt in Self.attempts(for: ranked) {
+            // Single-turn asks (4K on-device / 32K cloud) keep shrinking
+            // retries when the initial estimate overshoots; follow-ups never
+            // silently degrade retrieval quality — they run at full quality or
+            // stop cleanly as `.tooMuchContext`.
+            let plans = followsUp ? [ranked] : Self.attempts(for: ranked)
+            for attempt in plans {
                 try Task.checkCancellation()
                 let built = await AskPromptBuilder.build(
                     question: question,
@@ -747,13 +1023,43 @@ public actor AskEngine {
                     responseTokens: self.profile.responseTokens,
                     render: render,
                     style: self.profile.promptStyle,
-                    reminder: self.profile.reminder,
+                    reminder: activeReminder,
+                    numberingFrom: firstOrdinal,
+                    priorMatchNote: priorMatchNote,
                     tokenCount: { [model = self.model] text in
                         try await model.tokenCount(for: text)
                     },
                 )
+                if followsUp {
+                    let priorTokens = self.thread?.committedTokens
+                        ?? Int(Double(self.thread?.items?.count ?? 0)
+                            / AskPromptBuilder.Budget.charactersPerToken)
+                    let addedTokens = Int((Double(built.promptTokens) * self.model.tokenScale).rounded(.up))
+                    if !AskFollowUp.fitsPreflight(
+                        priorTokens: priorTokens,
+                        addedTokens: addedTokens,
+                        contextSize: self.model.contextSize,
+                        responseTokens: self.profile.responseTokens,
+                    ) {
+                        self.thread?.markFull()
+                        IssaLog.info("ask follow-up reached context limit preflight", [
+                            "priorTokens": String(priorTokens),
+                            "addedTokens": String(addedTokens),
+                            "contextSize": String(self.model.contextSize),
+                        ])
+                        throw AskFailure.tooMuchContext
+                    }
+                }
+                let nextOrdinal = firstOrdinal + built.passages.count
                 for tool in self.tools {
-                    await tool.beginGeneration(numberingFrom: built.passages.count + 1)
+                    if followsUp {
+                        await tool.beginGeneration(
+                            numberingFrom: nextOrdinal,
+                            excluding: Array(priorShown.values) + built.passages,
+                        )
+                    } else {
+                        await tool.beginGeneration(numberingFrom: nextOrdinal)
+                    }
                 }
 
                 do {
@@ -765,25 +1071,31 @@ public actor AskEngine {
                     // loop means the prompt whose numbering the citations refer
                     // to is whichever one did not throw `.tooMuchContext`, and
                     // the two before it were built from more passages.
-                    var shown = Self.numbered(built.passages)
+                    var turnShown = Self.numbered(built.passages, startingAt: firstOrdinal)
                     for tool in self.tools {
                         // The tool's excerpts continue the prompt's numbering,
                         // so they never collide; merged last regardless, because
                         // a collision would mean the tool numbered over the
                         // prompt and the tool's copy is what the model saw last.
-                        shown.merge(await tool.passagesShown()) { _, fromTool in fromTool }
+                        turnShown.merge(await tool.passagesShown()) { _, fromTool in fromTool }
                     }
+                    let allShown = priorShown.merging(turnShown) { _, latest in latest }
                     // From this attempt's ranking, not the whole retrieval: the
                     // numbering the citations refer to is this prompt's, and a
                     // passage the retry dropped is not in it to be shown.
-                    return AskAnswerParser.resolving(
-                        answer, among: shown, priorities: Self.priorities(of: attempt),
+                    let resolved = AskAnswerParser.resolving(
+                        answer, among: allShown, priorities: Self.priorities(of: attempt),
                     )
+                    return (resolved, turnShown)
                 } catch let failure as AskFailure where failure == .tooMuchContext {
                     lastFailure = failure
                     IssaLog.info("ask prompt too large", [
                         "passages": String(built.passages.count),
                     ])
+                    if followsUp {
+                        self.thread?.markFull()
+                        throw failure
+                    }
                     continue
                 }
             }

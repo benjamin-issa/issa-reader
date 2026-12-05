@@ -27,21 +27,26 @@ public actor ScriptedAnswerModel: AnswerModel {
         /// This is what makes "cancelled halfway" and "two questions at once"
         /// deterministic tests rather than races against a sleep.
         public var holdsAfterPartials: Int?
+        /// Optional total wire tokens to report to `AskThread.propose`, so
+        /// tests can drive context-limit latching deterministically.
+        public var reportedTokens: Int?
 
         public init(
             partials: [String] = [],
             failure: (any Error & Sendable)? = nil,
             holdsAfterPartials: Int? = nil,
+            reportedTokens: Int? = nil,
         ) {
             self.partials = partials
             self.failure = failure
             self.holdsAfterPartials = holdsAfterPartials
+            self.reportedTokens = reportedTokens
         }
 
         /// A turn that streams one answer, in the two snapshots a real stream
         /// would produce.
-        public static func answer(_ text: String) -> Turn {
-            Turn(partials: [String(text.prefix(text.count / 2)), text])
+        public static func answer(_ text: String, reportedTokens: Int? = nil) -> Turn {
+            Turn(partials: [String(text.prefix(text.count / 2)), text], reportedTokens: reportedTokens)
         }
     }
 
@@ -75,6 +80,7 @@ public actor ScriptedAnswerModel: AnswerModel {
     /// The window the engine budgets against. 4,096 is the real one; a test
     /// that wants to force trimming passes something small.
     public nonisolated let contextSize: Int
+    public nonisolated let runsItsOwnToolLoop: Bool
     /// Characters per token, so a test can do the arithmetic in its head.
     private let charactersPerToken: Int
     private let supportedLanguages: Set<String>?
@@ -92,11 +98,13 @@ public actor ScriptedAnswerModel: AnswerModel {
         contextSize: Int = 4_096,
         charactersPerToken: Int = 4,
         supportedLanguages: Set<String>? = nil,
+        runsItsOwnToolLoop: Bool = false,
     ) {
         self.turns = turns
         self.contextSize = contextSize
         self.charactersPerToken = charactersPerToken
         self.supportedLanguages = supportedLanguages
+        self.runsItsOwnToolLoop = runsItsOwnToolLoop
     }
 
     // MARK: - AnswerModel
@@ -160,6 +168,14 @@ public actor ScriptedAnswerModel: AnswerModel {
             if let failure = turn.failure {
                 continuation.finish(throwing: failure)
             } else {
+                if let thread = call.options.thread {
+                    var history = thread.decoded
+                    history.append(["role": "user", "content": call.prompt])
+                    history.append(["role": "assistant", "content": turn.partials.last ?? ""])
+                    if let data = try? JSONSerialization.data(withJSONObject: history, options: [.sortedKeys]) {
+                        thread.propose(data, totalTokens: turn.reportedTokens)
+                    }
+                }
                 continuation.finish()
             }
         } catch {

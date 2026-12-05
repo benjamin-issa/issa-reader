@@ -76,7 +76,16 @@ enum AskAICopy {
     static let appleSubtitleUnavailable = "Needs Apple Intelligence"
     static let appleSwitch = "Use Apple’s servers"
     static let appleFactCost = "Free, with a daily limit"
-    static var appleFactFallback: String { "If Apple can’t answer, this \(device) does" }
+    /// "A new question": a follow-up Apple can't answer is not answered on
+    /// the device, which cannot carry the conversation on (1.10.0).
+    static var appleFactFallback: String { "If Apple can’t answer a new question, this \(device) does" }
+    /// Which places take follow-up questions (1.10.0): Apple's servers and
+    /// the reader's own accounts do; the device answers one at a time.
+    static let factFollowUps = "Follow-up questions"
+    static let factOneQuestion = "One question at a time"
+    static func followUpFact(for place: AskAnswerer) -> String {
+        place == .device ? factOneQuestion : factFollowUps
+    }
     static let accountsTitle = "Your AI accounts"
     static let accountsSubtitle = "ChatGPT, OpenAI or Anthropic"
     static let accountsFactCost = "Uses your ChatGPT plan, or billed to your API key"
@@ -89,6 +98,9 @@ enum AskAICopy {
     static let accountAdd = "Add"
     static func accountSwitch(_ kind: ProviderKind) -> String { "Use \(kind.displayName) in Ask AI" }
     static let betterHeader = "Better answers"
+    static let skipParatextHeader = "Book extras"
+    static let skipParatextTitle = "Skip intros and previews"
+    static let skipParatextNote = "Leaves out introductions, character lists, glossaries and next-book previews so Ask stays inside the story."
 
     // MARK: - 06 Default picker
 
@@ -244,6 +256,22 @@ enum AskAICopy {
     static let sheetAnswerWith = "Answer with"
     static let sheetMenuDefault = "Default"
     static let sheetMenuSettings = "Ask AI Settings…"
+    // The messages-style sheet (1.10.0): one field pinned at the foot, whose
+    // placeholder says what Send will do.
+    static let sheetFieldNew = "Ask about the story so far…"
+    static let sheetFieldFollowUp = "Ask a follow-up…"
+    static let sheetFieldAnother = "Ask a new question…"
+    static let sheetSend = "Send"
+    static let sheetSendFollowUp = "Send follow-up"
+    static let sheetAskAnother = "Ask another"
+    static let sheetCopy = "Copy"
+    static let sheetCancel = "Cancel"
+    static let sheetWorkingNote = "You can close this; you'll be told when the answer is ready."
+    static let sheetConversationFull = "This conversation has reached the model's memory limit. Ask a new question to keep going."
+    static var sheetFollowUpLimit: String {
+        "This conversation has reached the \(AskJob.followUpLimit) follow-up limit. Ask a new question to keep going."
+    }
+    static var sheetAskOnDeviceInstead: String { "Ask on this \(device) instead" }
     static let sheetCaptionChatGPT = "Sent to OpenAI, using your ChatGPT plan"
     static func sheetCaptionKey(_ kind: ProviderKind) -> String { "Sent to \(kind.displayName), using your key" }
     static let nudgeTitle = "Want stronger answers?"

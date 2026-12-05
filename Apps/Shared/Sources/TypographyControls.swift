@@ -24,12 +24,14 @@ struct TypographyControls: View {
     /// Told while the margin is being adjusted, so the reader can draw it.
     /// Nil in Settings, where there is no page to draw it on.
     var marginPreview: MarginPreview?
+    /// The Mac Settings window's colon after each name (`SettingsList`).
+    @Environment(\.settingsColumnLabels) private var columns
 
     var body: some View {
         // Grouped, because "which face is easiest for me to read" and "which
         // face do I like" are different questions, and the accessibility ones
         // are worth finding without reading the whole list.
-        Picker("Typeface", selection: typefaceSelection) {
+        Picker("Typeface".settingsLabel(columns), selection: typefaceSelection) {
             Section {
                 if publisherFamily != nil {
                     Text("Publisher's font").tag(ReaderStyle.Typeface.publisher)
@@ -103,7 +105,7 @@ struct TypographyControls: View {
             in: 12 ... 32, format: { "\(Int($0))pt" },
         )
 
-        Picker("Line spacing", selection: $style.lineSpacing) {
+        Picker("Line spacing".settingsLabel(columns), selection: $style.lineSpacing) {
             ForEach(ReaderStyle.LineSpacing.allCases, id: \.self) { spacing in
                 Text(spacing.rawValue.capitalized).tag(spacing)
             }
@@ -119,7 +121,7 @@ struct TypographyControls: View {
         // rather than the segmented control the line spacing above uses:
         // "Follow the book" is a phrase, and three of those do not fit across a
         // 375pt screen without one of them becoming "Follow the…".
-        Picker("Justify text", selection: $style.justification) {
+        Picker("Justify text".settingsLabel(columns), selection: $style.justification) {
             ForEach(ReaderStyle.Justification.allCases, id: \.self) { justification in
                 Text(justification.title).tag(justification)
             }

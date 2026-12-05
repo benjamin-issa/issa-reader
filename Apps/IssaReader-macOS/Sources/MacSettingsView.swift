@@ -27,6 +27,8 @@ struct MacSettingsView: View {
                 .tabItem { Label("Controls", systemImage: "slider.horizontal.3") }
                 .tag(SettingsWindowTab.controls.rawValue)
             DownloadsView()
+                // Grey push buttons, as the other tabs' (`SettingsList`).
+                .tint(nil)
                 .tabItem { Label("Downloads", systemImage: "arrow.down.circle") }
                 .tag(SettingsWindowTab.downloads.rawValue)
             AccountSettingsView()
@@ -37,6 +39,10 @@ struct MacSettingsView: View {
                 .tag(SettingsWindowTab.advanced.rawValue)
         }
         .background(Palette.paper)
+        // Names end in a colon in this window's two-column forms
+        // (`SettingsList`), and only here: the reader's own Aa popover
+        // shares some of these controls and is not a form.
+        .environment(\.settingsColumnLabels, true)
         // The window's own undo toast: the Downloads tab's rows and their
         // menus remove downloads here, where the library window's toast
         // cannot be seen. See `downloadRemovalToast`.
@@ -56,8 +62,8 @@ struct AccountSettingsView: View {
     var body: some View {
         Form {
             if let session = app.session, case let .signedIn(user) = session.state {
-                LabeledContent("Signed in as", value: user.username ?? user.name ?? "—")
-                LabeledContent("Server", value: session.serverURL.absoluteString)
+                LabeledContent("Signed in as:", value: user.username ?? user.name ?? "—")
+                LabeledContent("Server:", value: session.serverURL.absoluteString)
             }
             // Only with a session to leave. The pane is a Settings tab, up
             // whatever the library window shows, and it went on offering an
@@ -81,8 +87,14 @@ struct AccountSettingsView: View {
                 }
             }
         }
-        .formStyle(.grouped)
-        .scrollContentBackground(.hidden)
+        // The Mac's own settings layout, as `SettingsList` lays the other
+        // tabs out: names in a column of their own, values beside them.
+        .formStyle(.columns)
+        .tint(nil)
+        .frame(maxWidth: 600)
+        .padding(.horizontal, Metrics.spacing32)
+        .padding(.vertical, Metrics.spacing24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Palette.paper)
         .confirmationDialog(
             "Sign out of Issa Reader?",
@@ -122,11 +134,9 @@ struct AdvancedSettingsView: View {
             // The rows come in sections of their own here, "Server
             // capabilities" as a header rather than a row, each section
             // giving its rows the surface.
-            List {
+            SettingsList {
                 AdvancedSettingsRows()
             }
-            .scrollContentBackground(.hidden)
-            .background(Palette.paper)
         }
     }
 }

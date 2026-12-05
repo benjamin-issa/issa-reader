@@ -32,8 +32,28 @@ final class AskJob {
         }
     }
 
+    /// One earlier question and answer in this open sheet, kept in memory so
+    /// the sheet can draw the conversation above the active turn.
+    struct Exchange: Identifiable {
+        let id = UUID()
+        let question: String
+        let answer: AskAnswer
+    }
+
+    /// Maximum follow-up turns in one open sheet before offering a fresh
+    /// question. Stops at 20 follow-ups or when the model's context window
+    /// fills — whichever comes first — without ever degrading quality.
+    static let followUpLimit = 20
+
     let bookUUID: String
     let question: String
+    /// Exchanges already answered in this sheet, in chronological order.
+    let earlier: [Exchange]
+    /// The engine that answered, kept for conversations that take follow-ups
+    /// — a reader's own provider, or Apple's servers — so a follow-up
+    /// continues at the same locked boundary. Nil for the device. Gone the
+    /// moment the job is discarded.
+    var engine: AskEngine?
     /// What the notification calls the book, when the answer finishes with
     /// nobody looking at it.
     ///
@@ -82,13 +102,80 @@ final class AskJob {
         boundary: ReadingBoundary,
         bookTitle: String? = nil,
         answerer: AskAnswerer = .device,
+        earlier: [Exchange] = [],
+        engine: AskEngine? = nil,
     ) {
         self.bookUUID = bookUUID
         self.question = question
+        self.earlier = earlier
+        self.engine = engine
         self.boundary = boundary
         self.bookTitle = bookTitle
         self.answerer = answerer
         self.answeredBy = answerer
+    }
+
+    /// Continues an open conversation from the previous job, inheriting its
+    /// locked boundary, answerer, model metadata and engine.
+    convenience init(following previous: AskJob, question: String) {
+        let prior: [Exchange] = if case let .answered(answer) = previous.state {
+            previous.earlier + [Exchange(question: previous.question, answer: answer)]
+        } else {
+            previous.earlier
+        }
+        self.init(
+            bookUUID: previous.bookUUID,
+            question: question,
+            boundary: previous.boundary,
+            bookTitle: previous.bookTitle,
+            answerer: previous.answerer,
+            earlier: prior,
+            engine: previous.engine,
+        )
+        copyProviderMetadata(from: previous)
+    }
+
+    /// Reconstructs the previous answered exchange when a working follow-up is
+    /// cancelled, preserving the conversation's locked boundary and metadata.
+    func restoringLastExchange() -> AskJob? {
+        guard let last = earlier.last else { return nil }
+        let restored = AskJob(
+            bookUUID: bookUUID,
+            question: last.question,
+            boundary: boundary,
+            bookTitle: bookTitle,
+            answerer: answerer,
+            earlier: Array(earlier.dropLast()),
+            engine: engine,
+        )
+        restored.copyProviderMetadata(from: self)
+        restored.state = .answered(last.answer)
+        return restored
+    }
+
+    private func copyProviderMetadata(from other: AskJob) {
+        answeredBy = other.answeredBy
+        providerModelName = other.providerModelName
+        usesChatGPTPlan = other.usesChatGPTPlan
+    }
+
+    /// Whether the sheet should offer a follow-up field under this answer.
+    var canFollowUp: Bool {
+        state.isAnswered && (engine?.canFollowUp ?? false) && earlier.count < Self.followUpLimit
+    }
+
+    /// Whether this conversation has reached the model's context limit and
+    /// should stop cleanly rather than degrade quality.
+    var isConversationFull: Bool {
+        if engine?.isConversationFull == true { return true }
+        if !earlier.isEmpty, case .failed(.tooMuchContext) = state { return true }
+        return false
+    }
+
+    /// Whether this conversation has reached the per-sheet follow-up limit
+    /// before running out of context.
+    var reachedFollowUpLimit: Bool {
+        state.isAnswered && (engine?.canFollowUp ?? false) && earlier.count >= Self.followUpLimit
     }
 
     /// Why the device answered a question the reader sent to Apple's servers.

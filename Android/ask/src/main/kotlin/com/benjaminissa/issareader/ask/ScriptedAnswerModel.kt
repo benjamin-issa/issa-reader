@@ -5,6 +5,9 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import kotlin.math.ceil
 
 /**
@@ -35,6 +38,12 @@ class ScriptedAnswerModel(
     override val contextSize: Int = 4_096,
     private val charactersPerToken: Int = 4,
     private val supportedLanguages: Set<String>? = null,
+    /**
+     * Whether this model stands for a reader's own provider, which keeps a
+     * conversation and calls the book's search itself: what makes an engine
+     * offer follow-ups. Off, it stands for Gemini Nano.
+     */
+    override val runsItsOwnToolLoop: Boolean = false,
 ) : AnswerModel {
     /** One scripted reply, consumed in order. */
     data class Turn(
@@ -48,10 +57,26 @@ class ScriptedAnswerModel(
          * tests rather than races against a sleep.
          */
         val holdsAfterPartials: Int? = null,
+        /**
+         * The wire's total tokens to report to [AskThread.propose], so a test
+         * can drive the context limit deterministically.
+         */
+        val reportedTokens: Int? = null,
+        /**
+         * A search to run before answering, as a provider's model would: the
+         * first tool the engine offered is called with this query, and the
+         * call and its result join the conversation's history. Only for a
+         * model that [runsItsOwnToolLoop].
+         */
+        val toolQuery: String? = null,
     ) {
         companion object {
             /** A turn that streams one answer, in the two snapshots a real stream would produce. */
-            fun answer(text: String): Turn = Turn(partials = listOf(text.graphemePrefix(text.graphemeCount() / 2), text))
+            fun answer(text: String, reportedTokens: Int? = null): Turn =
+                Turn(partials = listOf(text.graphemePrefix(text.graphemeCount() / 2), text), reportedTokens = reportedTokens)
+
+            /** A turn that searches the book with [query], then answers [text]. */
+            fun searching(query: String, text: String): Turn = answer(text).copy(toolQuery = query)
         }
     }
 
@@ -66,6 +91,9 @@ class ScriptedAnswerModel(
         val options: AskGenerationOptions,
     )
 
+    /** What each tool call returned, in order: the scripted turn's searches. */
+    val toolResults: List<String> get() = synchronized(lock) { toolOutputs.toList() }
+
     /** For driving the engine's catch-all branch. */
     sealed class ScriptedError(message: String) : Exception(message) {
         data object Scripted : ScriptedError("scripted")
@@ -75,6 +103,7 @@ class ScriptedAnswerModel(
     private val turns = turns.toList()
     private var index = 0
     private val receivedCalls = ArrayList<Received>()
+    private val toolOutputs = ArrayList<String>()
     private var prewarms = 0
     private var inFlight = 0
     private var peak = 0
@@ -109,6 +138,13 @@ class ScriptedAnswerModel(
             turn
         }
         try {
+            // A provider's search, before the answer, as a provider's wire runs it.
+            val search = turn.toolQuery?.takeIf { runsItsOwnToolLoop }?.let { query ->
+                val tool = tools.firstOrNull { it.parametersJsonSchema != null }
+                val output = tool?.call(query) ?: BookSearchTool.EXHAUSTED
+                synchronized(lock) { toolOutputs.add(output) }
+                query to output
+            }
             for ((emitted, partial) in turn.partials.withIndex()) {
                 currentCoroutineContext().ensureActive()
                 emit(partial)
@@ -116,9 +152,26 @@ class ScriptedAnswerModel(
             }
             if (turn.partials.isEmpty() && turn.holdsAfterPartials != null) hold()
             turn.failure?.let { throw it }
+            // A finished turn is proposed to the conversation, as a wire does;
+            // the engine keeps it or drops it.
+            options.thread?.let { thread ->
+                val history = thread.decoded.toMutableList()
+                history += message("user", prompt)
+                if (search != null) {
+                    history += message("assistant", "searchBook: ${search.first}")
+                    history += message("tool", search.second)
+                }
+                history += message("assistant", turn.partials.lastOrNull() ?: "")
+                thread.propose(history, turn.reportedTokens)
+            }
         } finally {
             synchronized(lock) { inFlight -= 1 }
         }
+    }
+
+    private fun message(role: String, content: String): JsonObject = buildJsonObject {
+        put("role", role)
+        put("content", content)
     }
 
     override suspend fun tokenCount(text: String): Int = ceil(text.graphemeCount().toDouble() / charactersPerToken).toInt()

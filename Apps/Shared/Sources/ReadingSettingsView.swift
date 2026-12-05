@@ -7,6 +7,7 @@ import SwiftUI
 public struct ReadingSettingsView: View {
     @Environment(PlaybackSettings.self) private var settings
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.settingsColumnLabels) private var columns
 
     @State private var customFamilies: [String] = []
     @State private var importing = false
@@ -32,7 +33,7 @@ public struct ReadingSettingsView: View {
         @Bindable var settings = settings
         let theme = settings.readerStyle.theme
 
-        return List {
+        return SettingsList {
             SettingsSection(note: "The same control is in the reader under Aa. Page colour is one setting for every book, not a per-book choice like the type. Each page colour remembers its own highlighter for the sentence being read aloud.") {
                 caption("Page colour — \(theme.title)")
                 ThemePicker(selection: $settings.readerStyle.theme)
@@ -75,7 +76,7 @@ public struct ReadingSettingsView: View {
             .paperRowBackground()
 
             SettingsSection(note: pagesNote) {
-                Picker("Page turn", selection: pageTurn) {
+                Picker("Page turn".settingsLabel(columns), selection: pageTurn) {
                     ForEach(PageTurnStyle.allCases) { style in
                         Text(style.title).tag(style)
                     }
@@ -100,7 +101,7 @@ public struct ReadingSettingsView: View {
                 // way they are read back are kept as they were.
                 Toggle("Follow narration", isOn: $settings.readerStyle.followNarration)
                 Toggle("Double-tap a sentence to play it", isOn: $settings.readerStyle.tapToPlay)
-                Picker("Progress shows", selection: $settings.readerStyle.progressDisplay) {
+                Picker("Progress shows".settingsLabel(columns), selection: $settings.readerStyle.progressDisplay) {
                     ForEach(ReaderStyle.ProgressDisplay.allCases, id: \.self) { option in
                         Text(option.title).tag(option)
                     }
@@ -117,7 +118,6 @@ public struct ReadingSettingsView: View {
             }
             .paperRowBackground()
         }
-        .paperListBackground()
         .navigationTitle("Reading")
         .task { customFamilies = CustomFonts.families() }
         #if os(iOS) || os(macOS)

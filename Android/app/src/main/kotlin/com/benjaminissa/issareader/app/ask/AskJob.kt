@@ -5,11 +5,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.benjaminissa.issareader.ask.AskAnswer
 import com.benjaminissa.issareader.ask.AskAnswerer
+import com.benjaminissa.issareader.ask.AskEngine
 import com.benjaminissa.issareader.ask.AskFailure
 import com.benjaminissa.issareader.ask.AskPhase
 import com.benjaminissa.issareader.ask.BookSource
 import com.benjaminissa.issareader.ask.ReadingBoundary
 import kotlinx.coroutines.Job
+import java.util.UUID
 
 /**
  * One question about one book, and everything the sheet draws from it.
@@ -47,7 +49,44 @@ class AskJob(
      * and the phone is asked only if the reader asks it.
      */
     val answerer: AskAnswerer = AskAnswerer.DEVICE,
+    /** The exchanges already answered in this sheet, oldest first. */
+    val earlier: List<Exchange> = emptyList(),
+    /**
+     * The engine that answered, kept only for a provider's conversation, so a
+     * follow-up continues the same thread at the same locked boundary. Gone
+     * the moment the job is discarded.
+     */
+    engine: AskEngine? = null,
 ) {
+    /**
+     * One earlier question and answer in this open sheet, kept in memory so
+     * the sheet can draw the conversation above the turn in progress.
+     */
+    class Exchange(val question: String, val answer: AskAnswer) {
+        val id: String = UUID.randomUUID().toString()
+    }
+
+    /**
+     * The next question of an open conversation, after [following]: its
+     * locked boundary, answerer, provider details and engine, with the
+     * previous exchange added to [earlier] when it was answered.
+     */
+    constructor(following: AskJob, question: String) : this(
+        bookUuid = following.bookUuid,
+        question = question,
+        boundary = following.boundary,
+        bookTitle = following.bookTitle,
+        answerer = following.answerer,
+        earlier = earlierThrough(following),
+        engine = following.engine,
+    ) {
+        copyProviderMetadata(following)
+    }
+
+    /** See the constructor's `engine`. */
+    var engine: AskEngine? = engine
+        internal set
+
     /** The model a reader's own provider was asked with, for the pill to name. */
     var providerModelName: String? = null
         internal set
@@ -127,6 +166,52 @@ class AskJob(
     internal var isResumption: Boolean = false
 
     /**
+     * The previous answered exchange, as a job again, for a working follow-up
+     * that is cancelled: the conversation's locked boundary and provider kept,
+     * so cancelling a slow second turn never wipes the first.
+     */
+    fun restoringLastExchange(): AskJob? {
+        val last = earlier.lastOrNull() ?: return null
+        val restored = AskJob(
+            bookUuid = bookUuid,
+            question = last.question,
+            boundary = boundary,
+            bookTitle = bookTitle,
+            answerer = answerer,
+            earlier = earlier.dropLast(1),
+            engine = engine,
+        )
+        restored.copyProviderMetadata(this)
+        restored.state = State.Answered(last.answer)
+        return restored
+    }
+
+    private fun copyProviderMetadata(other: AskJob) {
+        providerModelName = other.providerModelName
+        providerUsesChatGptPlan = other.providerUsesChatGptPlan
+        source = other.source
+    }
+
+    /** Whether the sheet should offer a follow-up under this answer. */
+    val canFollowUp: Boolean
+        get() = state.isAnswered && engine?.canFollowUp == true && earlier.size < FOLLOW_UP_LIMIT
+
+    /**
+     * Whether this conversation has reached the model's context limit and
+     * stops cleanly rather than degrade.
+     */
+    val isConversationFull: Boolean
+        get() {
+            if (engine?.isConversationFull == true) return true
+            val failed = state as? State.Failed
+            return earlier.isNotEmpty() && failed?.failure == AskFailure.TooMuchContext
+        }
+
+    /** Whether this conversation has reached the sheet's follow-up limit before running out of context. */
+    val reachedFollowUpLimit: Boolean
+        get() = state.isAnswered && engine?.canFollowUp == true && earlier.size >= FOLLOW_UP_LIMIT
+
+    /**
      * What the status line says while the answer is being worked out.
      *
      * Two sentences for four phases, because the reader does not care which
@@ -140,4 +225,19 @@ class AskJob(
                 AskPhase.Thinking, AskPhase.Answering -> "Thinking…"
             }
         }
+
+    companion object {
+        /**
+         * The most follow-ups in one open sheet before a fresh question is
+         * offered: 20, or fewer when the model's window fills first, and never
+         * a degraded answer.
+         */
+        const val FOLLOW_UP_LIMIT = 20
+
+        /** [previous]'s exchanges, with its own added when it was answered. */
+        private fun earlierThrough(previous: AskJob): List<Exchange> {
+            val answered = previous.state as? State.Answered ?: return previous.earlier
+            return previous.earlier + Exchange(previous.question, answered.answer)
+        }
+    }
 }

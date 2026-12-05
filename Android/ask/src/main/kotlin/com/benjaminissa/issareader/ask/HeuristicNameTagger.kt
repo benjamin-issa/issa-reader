@@ -426,8 +426,63 @@ object HeuristicNameTagger : NameTagger {
         "providence", "sabbath", "majesty", "highness", "lordship", "ladyship", "sire", "esq",
     )
 
+    /**
+     * [QueryTerms.sentenceOpeners] as it stood before 1.10.0, frozen here.
+     *
+     * The tagger builds every book's name table, so a word added to the
+     * question gate's list would change the table of any book indexed after
+     * the change and not of one indexed before it — a difference only a
+     * re-index (and a parser-version bump) could close. 1.10.0 widened the
+     * gate's lists for follow-up questions; the index keeps these.
+     */
+    internal val INDEX_SENTENCE_OPENERS: Set<String> = setOf(
+        "a", "an", "the", "this", "that", "these", "those", "each", "every",
+        "some", "any", "no", "all", "both", "either", "neither", "another",
+        "such", "much", "many", "few", "fewer", "several", "most", "more",
+        "less", "least", "enough", "other", "half",
+        "i", "you", "he", "she", "it", "we", "they", "me", "him", "us", "them",
+        "my", "your", "his", "her", "its", "our", "their", "mine", "yours",
+        "hers", "ours", "theirs", "myself", "yourself", "himself", "herself",
+        "itself", "ourselves", "themselves", "who", "whom", "whose", "which",
+        "what", "whatever", "whoever", "whichever", "someone", "somebody",
+        "something", "anyone", "anybody", "anything", "everyone", "everybody",
+        "everything", "nobody", "nothing", "none", "one", "ones",
+        "am", "is", "are", "was", "were", "being", "been", "be", "do", "does",
+        "did", "doing", "done", "have", "has", "had", "having", "can", "could",
+        "shall", "should", "would", "must", "might", "ought", "cannot",
+        "and", "but", "or", "nor", "for", "yet", "so", "because", "since",
+        "although", "though", "while", "whilst", "whereas", "unless", "until",
+        "till", "if", "then", "than", "as", "when", "whenever", "where",
+        "wherever", "after", "before", "once", "whether", "however",
+        "therefore", "thus", "hence", "moreover", "furthermore",
+        "nevertheless", "nonetheless", "besides", "meanwhile", "otherwise",
+        "instead", "also",
+        "at", "by", "in", "on", "to", "of", "with", "without", "within",
+        "from", "into", "onto", "upon", "over", "under", "above", "below",
+        "through", "across", "along", "around", "behind", "beyond", "during",
+        "against", "between", "among", "beside", "toward", "towards", "off",
+        "out", "up", "down", "back", "away", "despite", "throughout", "beneath",
+        "inside", "outside", "unlike",
+        "not", "never", "always", "often", "sometimes", "soon", "now", "later",
+        "again", "already", "almost", "nearly", "just", "only", "even",
+        "quite", "rather", "very", "really", "perhaps", "maybe", "probably",
+        "possibly", "certainly", "surely", "indeed", "actually", "finally",
+        "eventually", "suddenly", "immediately", "still", "here", "there",
+        "everywhere", "somewhere", "anywhere", "nowhere", "together", "yes",
+        "well", "why", "how", "let", "there's", "it's", "that's", "here's",
+    )
+
+    /** [QueryTerms.questionImperatives] as it stood before 1.10.0, frozen for the same reason. */
+    internal val INDEX_QUESTION_IMPERATIVES: Set<String> = setOf(
+        "tell", "describe", "explain", "summarise", "summarize", "recap",
+        "remind", "give", "list", "show", "compare", "define", "identify",
+        "outline", "recount", "say", "talk", "remember", "recall", "help",
+        "name", "find", "please", "whats", "whos", "wheres", "hows", "whys", "wait",
+        "okay",
+    )
+
     private val excluded: Set<String> by lazy {
-        QueryTerms.sentenceOpeners + QueryTerms.stopWords + QuestionReader.leadingFillers +
-            QueryTerms.questionImperatives + QueryTerms.capitalisedNonNames + INTERJECTIONS + NEVER_PEOPLE
+        INDEX_SENTENCE_OPENERS + QueryTerms.stopWords + QuestionReader.leadingFillers +
+            INDEX_QUESTION_IMPERATIVES + QueryTerms.capitalisedNonNames + INTERJECTIONS + NEVER_PEOPLE
     }
 }

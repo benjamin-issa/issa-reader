@@ -49,8 +49,26 @@ import kotlinx.coroutines.withContext
 class AskIndexStore(
     directory: File? = null,
     private val io: CoroutineDispatcher = Dispatchers.IO,
+    paratextFilteringEnabled: Boolean = false,
 ) {
     private val directory: File = directory ?: defaultDirectory()
+
+    /**
+     * Whether a book's front- and back-matter paratext is left out of what a
+     * question reads ([FrontMatterClassifier]). Off by default; set from
+     * Settings › Ask AI ("Book extras") the moment it changes, with no index
+     * rebuilt. Read under the store's lock, written from any thread.
+     */
+    @Volatile
+    private var paratextFilteringEnabled: Boolean = paratextFilteringEnabled
+
+    /** Turns the paratext filter on or off at once, without rebuilding any index. */
+    fun setParatextFilteringEnabled(enabled: Boolean) {
+        paratextFilteringEnabled = enabled
+    }
+
+    /** Whether the paratext filter is on. */
+    val isParatextFilteringEnabled: Boolean get() = paratextFilteringEnabled
 
     /** The actor's executor: held for every touch of [open], [building] and the files. */
     private val mutex = Mutex()
@@ -73,7 +91,12 @@ class AskIndexStore(
      * is the difference between one stale read and every read for that book
      * failing with a disk I/O error until the next [prepare].
      */
-    private class OpenIndex(val database: SqliteDatabase, val identity: FileIdentity)
+    private class OpenIndex(
+        val database: SqliteDatabase,
+        val identity: FileIdentity,
+        /** The book's paratext spines, as `meta['frontMatterSpines']` holds them. */
+        var frontMatterSpines: FrontMatterClassifier.Classification,
+    )
 
     /**
      * Which file, as the file system means it — not which path: the platform's
@@ -156,6 +179,10 @@ class AskIndexStore(
                 // than fail the same way for ever.
                 val database = runCatching { database(uuid) }.getOrNull()
                 if (database != null && runCatching { storedKey(database) }.getOrNull() == key) {
+                    // An index built before the classifier, or by another
+                    // version of its rules, is classified now: no rebuild, and
+                    // nothing embedded again.
+                    runCatching { ensureFrontMatterSpines(source, database) }
                     return@isolated Decision.Current
                 }
                 // One build per book at a time. Two name the same
@@ -258,6 +285,7 @@ class AskIndexStore(
                     isolated { database.write { db -> insert(parsed, db) } }
                 }
                 currentCoroutineContext().ensureActive()
+                isolated { classifyAndStoreFrontMatter(epub, database) }
                 // The fingerprint is the last thing a build writes: until this
                 // row exists the file is not a current index.
                 isolated { stamp(key, database) }
@@ -317,7 +345,7 @@ class AskIndexStore(
         limit: Int = 40,
     ): List<RetrievedPassage> = isolated {
         val database = database(bookUuid) ?: return@isolated emptyList()
-        retrieve(terms, before, limit, database)
+        retrieve(terms, before, limit, database, hiddenFrontMatter(bookUuid, before.spineIndex))
     }
 
     /**
@@ -339,7 +367,7 @@ class AskIndexStore(
         limit: Int,
     ): List<RetrievedPassage> = isolated {
         val database = database(bookUuid) ?: return@isolated emptyList()
-        passages(matching, before, order, limit, database)
+        passages(matching, before, order, limit, database, hiddenFrontMatter(bookUuid, before.spineIndex))
     }
 
     /**
@@ -352,7 +380,7 @@ class AskIndexStore(
     suspend fun recapPassages(bookUuid: String, before: ReadingBoundary, limit: Int): List<RetrievedPassage> =
         isolated {
             val database = database(bookUuid) ?: return@isolated emptyList()
-            recapPassages(before, limit, database)
+            recapPassages(before, limit, database, hiddenFrontMatter(bookUuid, before.spineIndex))
         }
 
     /**
@@ -377,7 +405,7 @@ class AskIndexStore(
      */
     suspend fun unmetWords(words: List<String>, bookUuid: String, before: ReadingBoundary): List<String> = isolated {
         val database = database(bookUuid) ?: return@isolated words
-        unmetWords(words, before, database)
+        unmetWords(words, before, database, hiddenFrontMatter(bookUuid, before.spineIndex))
     }
 
     /**
@@ -386,7 +414,7 @@ class AskIndexStore(
      */
     suspend fun topNames(bookUuid: String, before: ReadingBoundary, limit: Int = 5): List<String> = isolated {
         val database = database(bookUuid) ?: return@isolated emptyList()
-        topNames(before, limit, database)
+        topNames(before, limit, database, hiddenFrontMatter(bookUuid, before.spineIndex))
     }
 
     /**
@@ -407,11 +435,21 @@ class AskIndexStore(
      * Folded and possessive-stripped the way [QueryTerms] folds a question, so
      * the two compare directly. No index means no words — and [unmetWords]
      * then calls every candidate unmet, which is the conservative direction.
+     *
+     * Read from the display `name`, not the folded `nameKey`, so a lower-case
+     * verb a name finder glued onto a name ("Alice soon began", "Percy chase
+     * Fred") is left out here, with no index rebuilt, while a mixed-case
+     * particle ("Lisan al-Gaib", "Duc d'Enghien") stays whole: only the words
+     * with an upper-case letter in them are kept.
      */
     suspend fun nameWords(bookUuid: String): Set<String> = isolated {
         val database = database(bookUuid) ?: return@isolated emptySet()
-        val keys = database.read { db -> db.query("SELECT DISTINCT nameKey FROM name") { it.string(0) } }
-        keys.flatMap { key -> QueryTerms.tokens(key).map(QueryTerms::strippingPossessive) }.toSet()
+        val names = database.read { db -> db.query("SELECT DISTINCT name FROM name") { it.string(0) } }
+        names.flatMap { display ->
+            display.splitOnWhitespace()
+                .filter { word -> word.codePoints().anyMatch(::isSwiftUppercase) }
+                .flatMap { word -> QueryTerms.tokens(word).map(QueryTerms::strippingPossessive) }
+        }.toSet()
     }
 
     // Semantic spans
@@ -452,7 +490,8 @@ class AskIndexStore(
     ): EmbeddingProgress = isolated {
         val database = database(bookUuid) ?: return@isolated EmbeddingProgress(0, 0)
         if (ensureSpans) populateEmbedSpans(modelId, database)
-        embeddingProgress(modelId, upToSpine, database)
+        val hidden = upToSpine?.let { hiddenFrontMatter(bookUuid, it) } ?: allHiddenParatext(bookUuid)
+        embeddingProgress(modelId, upToSpine, database, hidden)
     }
 
     /**
@@ -506,7 +545,11 @@ class AskIndexStore(
                 val database = database(bookUuid) ?: return@isolated null
                 val identity = open[bookUuid]?.identity ?: return@isolated null
                 populateEmbedSpans(embedder.modelId, database)
-                identity to nextPendingSpans(embedder.modelId, scope, maxOf(1, maxSpans), database)
+                val hidden = when (scope) {
+                    is EmbeddingScope.UpToSpine -> hiddenFrontMatter(bookUuid, scope.spineIndex)
+                    is EmbeddingScope.AfterSpine, EmbeddingScope.All -> allHiddenParatext(bookUuid)
+                }
+                identity to nextPendingSpans(embedder.modelId, scope, maxOf(1, maxSpans), database, hidden)
             } ?: return 0
             val (identity, batch) = claimed
             if (batch.isEmpty()) return 0
@@ -703,9 +746,10 @@ class AskIndexStore(
         val database = database(bookUuid) ?: return@isolated emptyList()
         val key = SpanCacheKey(bookUuid, modelId)
         val all = spanVectorCache[key] ?: embeddedSpans(modelId, database).also { storeSpanCache(it, key) }
+        val hidden = hiddenFrontMatter(bookUuid, before.spineIndex).toSet()
         all.filter {
-            it.spineIndex < before.spineIndex ||
-                (it.spineIndex == before.spineIndex && it.startOffset < before.charOffset)
+            it.spineIndex !in hidden &&
+                (it.spineIndex < before.spineIndex || (it.spineIndex == before.spineIndex && it.startOffset < before.charOffset))
         }
     }
 
@@ -723,7 +767,8 @@ class AskIndexStore(
         if (selected.isEmpty()) return emptyList()
         return isolated {
             val database = database(bookUuid) ?: return@isolated emptyList()
-            database.read { db -> selected.mapNotNull { reconstructed(it, before, db) } }
+            val hidden = hiddenFrontMatter(bookUuid, before.spineIndex)
+            database.read { db -> selected.mapNotNull { reconstructed(it, before, db, hidden) } }
         }
     }
 
@@ -845,8 +890,41 @@ class AskIndexStore(
         // from: whatever is cached for the book came from the one before it.
         clearSpanCache(bookUuid)
         val database = openDatabase(url)
-        open[bookUuid] = OpenIndex(database, identity)
+        val frontMatter = runCatching { storedFrontMatterSpines(database) }.getOrNull() ?: FrontMatterClassifier.Classification.EMPTY
+        open[bookUuid] = OpenIndex(database, identity, frontMatter)
         return database
+    }
+
+    // The paratext skip list
+
+    /**
+     * The paratext spines hidden from a question asked at [spineIndex]: the
+     * front-matter spines strictly behind it, and every back-matter spine.
+     * Nothing while the filter is off. Called under the lock.
+     */
+    private fun hiddenFrontMatter(bookUuid: String, spineIndex: Int): List<Int> {
+        if (!paratextFilteringEnabled) return emptyList()
+        val classification = open[bookUuid]?.frontMatterSpines ?: return emptyList()
+        if (classification.isEmpty) return emptyList()
+        return classification.hidden(atSpine = spineIndex)
+    }
+
+    /** Every paratext spine, for the passes over the whole book. Called under the lock. */
+    private fun allHiddenParatext(bookUuid: String): List<Int> {
+        if (!paratextFilteringEnabled) return emptyList()
+        val classification = open[bookUuid]?.frontMatterSpines ?: return emptyList()
+        if (classification.isEmpty) return emptyList()
+        return classification.all
+    }
+
+    /**
+     * Makes `meta['frontMatterSpines']` this version of the classifier's,
+     * without rebuilding the index or touching `embed_span`. Called under the
+     * lock.
+     */
+    private fun ensureFrontMatterSpines(source: BookSource, database: SqliteDatabase) {
+        val stored = rawFrontMatterSpines(database)?.let(FrontMatterClassifier::decode)
+        open[source.bookUuid]?.frontMatterSpines = stored ?: classifyAndStoreFrontMatter(source.epubPackage, database)
     }
 
     // Parsing a chapter
@@ -1072,6 +1150,7 @@ class AskIndexStore(
             before: ReadingBoundary,
             limit: Int,
             database: SqliteDatabase,
+            excluding: List<Int> = emptyList(),
         ): List<RetrievedPassage> {
             // `FtsQuery.any`, not GRDB's `FTS5Pattern(matchingAnyTokenIn:)`,
             // which runs the ASCII tokeniser over what it is handed:
@@ -1080,7 +1159,7 @@ class AskIndexStore(
             // quotes each token, so a token carrying an apostrophe or a hyphen
             // is a phrase rather than an accident.
             val pattern = FtsQuery.any(terms.searchTokens) ?: return emptyList()
-            return passages(pattern, before, PassageOrder.RELEVANCE, limit, database)
+            return passages(pattern, before, PassageOrder.RELEVANCE, limit, database, excluding)
         }
 
         internal fun passages(
@@ -1089,7 +1168,8 @@ class AskIndexStore(
             order: PassageOrder,
             limit: Int,
             database: SqliteDatabase,
-        ): List<RetrievedPassage> = database.read { db -> bounded(pattern, before, Scan.of(order), limit, db) }
+            excluding: List<Int> = emptyList(),
+        ): List<RetrievedPassage> = database.read { db -> bounded(pattern, before, Scan.of(order), limit, db, excluding = excluding) }
 
         /**
          * The reading boundary, as SQL: everything in an earlier spine item,
@@ -1100,9 +1180,19 @@ class AskIndexStore(
          * name table both read it — the name table with its first mention in
          * place of a passage's start, which is the same question asked of a
          * person rather than a paragraph. Binds the spine twice and then the
-         * offset: see [readArguments].
+         * offset: see [readArguments]. Less, when the paratext filter is on, the
+         * spines in [excluding]: front matter the reader has moved past, and
+         * back matter.
          */
-        internal fun readClause(spine: String, offset: String): String = "($spine < ? OR ($spine = ? AND $offset < ?))"
+        internal fun readClause(spine: String, offset: String, excluding: List<Int> = emptyList()): String {
+            val upper = "($spine < ? OR ($spine = ? AND $offset < ?))"
+            if (excluding.isEmpty()) return upper
+            // Integers only, so nothing to quote, and [readArguments] keeps its
+            // three values. [excluding] holds the front-matter spines strictly
+            // behind the reader (so a reader standing in a front introduction
+            // can still ask about it) and the back-matter spines.
+            return "($upper AND $spine NOT IN (${excluding.joinToString(",")}))"
+        }
 
         /** The three values [readClause] binds, in its order. */
         internal fun readArguments(boundary: ReadingBoundary): List<Any> =
@@ -1147,6 +1237,7 @@ class AskIndexStore(
             limit: Int,
             db: SqliteDatabase.Access,
             within: PassageRun? = null,
+            excluding: List<Int> = emptyList(),
         ): List<RetrievedPassage> {
             require(pattern != null || order != Scan.RELEVANCE) { "bm25 needs a pattern" }
             var matching = if (pattern == null) {
@@ -1161,7 +1252,7 @@ class AskIndexStore(
                        passage.words AS words, passage.text AS text,
                        ${order.score} AS score
                 FROM passage
-                $matching ${readClause("passage.spineIndex", "passage.start")}
+                $matching ${readClause("passage.spineIndex", "passage.start", excluding)}
                 ORDER BY ${order.clause}
                 LIMIT ?
             """.trimIndent()
@@ -1225,14 +1316,24 @@ class AskIndexStore(
             )
         }
 
-        internal fun recapPassages(before: ReadingBoundary, limit: Int, database: SqliteDatabase): List<RetrievedPassage> =
+        internal fun recapPassages(
+            before: ReadingBoundary,
+            limit: Int,
+            database: SqliteDatabase,
+            excluding: List<Int> = emptyList(),
+        ): List<RetrievedPassage> =
             database.read { db ->
                 // Back into reading order: a recap read backwards is a worse recap.
-                bounded(null, before, Scan.NEWEST_FIRST, limit, db)
+                bounded(null, before, Scan.NEWEST_FIRST, limit, db, excluding = excluding)
                     .sortedWith(compareBy({ it.passage.spineIndex }, { it.passage.ordinal }))
             }
 
-        internal fun unmetWords(words: List<String>, before: ReadingBoundary, database: SqliteDatabase): List<String> =
+        internal fun unmetWords(
+            words: List<String>,
+            before: ReadingBoundary,
+            database: SqliteDatabase,
+            excluding: List<Int> = emptyList(),
+        ): List<String> =
             database.read { db ->
                 words.filter { word ->
                     // `FtsQuery.all`, not an ASCII-tokenised pattern, which
@@ -1247,7 +1348,7 @@ class AskIndexStore(
                     // is one, and is the straddling passage only when nothing
                     // earlier matches. No match at all, or one the cut emptied,
                     // is unmet.
-                    val first = bounded(pattern, before, Scan.BOOK_ORDER, 1, db).firstOrNull()
+                    val first = bounded(pattern, before, Scan.BOOK_ORDER, 1, db, excluding = excluding).firstOrNull()
                         ?: return@filter true
                     if (!first.isTruncated) return@filter false
                     // The match may sit in the unread tail the cut removed.
@@ -1291,7 +1392,12 @@ class AskIndexStore(
             return tokens
         }
 
-        internal fun topNames(before: ReadingBoundary, limit: Int, database: SqliteDatabase): List<String> {
+        internal fun topNames(
+            before: ReadingBoundary,
+            limit: Int,
+            database: SqliteDatabase,
+            excluding: List<Int> = emptyList(),
+        ): List<String> {
             // Grouped by the folded key in SQL, then folded to one spelling
             // here. The SQL alone cannot do the second half: choosing between
             // "RYN" and "Ryn" is a judgement about which the book prints more
@@ -1299,7 +1405,7 @@ class AskIndexStore(
             val rows = database.read { db ->
                 db.query(
                     "SELECT name, nameKey, SUM(mentions) AS mentions FROM name " +
-                        "WHERE ${readClause("spineIndex", "firstOffset")} GROUP BY nameKey, name",
+                        "WHERE ${readClause("spineIndex", "firstOffset", excluding)} GROUP BY nameKey, name",
                     *readArguments(before).toTypedArray(),
                 ) { row ->
                     NameFinder.Name(
@@ -1469,6 +1575,7 @@ class AskIndexStore(
             scope: EmbeddingScope,
             limit: Int,
             database: SqliteDatabase,
+            excluding: List<Int> = emptyList(),
         ): List<PendingSpan> = database.read { db ->
             if (!hasEmbedSpans(db)) return@read emptyList()
             val (inScope, spine) = when (scope) {
@@ -1479,7 +1586,7 @@ class AskIndexStore(
             val arguments = listOfNotNull<Any>(modelId, spine, limit)
             val pending = db.query(
                 "SELECT id, spineIndex, startOrdinal, endOrdinal FROM embed_span " +
-                    "WHERE model = ? AND vec IS NULL$inScope ORDER BY spineIndex, spanOrdinal LIMIT ?",
+                    "WHERE model = ? AND vec IS NULL$inScope${notIn(excluding)} ORDER BY spineIndex, spanOrdinal LIMIT ?",
                 *arguments.toTypedArray(),
             ) { row -> row.long("id") to PassageRun(row.int("spineIndex"), row.int("startOrdinal"), row.int("endOrdinal")) }
             pending.map { (id, run) ->
@@ -1489,6 +1596,50 @@ class AskIndexStore(
                 ) { it.string(0) }
                 PendingSpan(id, joined(texts))
             }
+        }
+
+        /** `AND spineIndex NOT IN (…)` for [excluding], integers inlined, or nothing. */
+        private fun notIn(excluding: List<Int>): String =
+            if (excluding.isEmpty()) "" else " AND spineIndex NOT IN (${excluding.joinToString(",")})"
+
+        // The paratext skip list
+
+        /**
+         * Classifies the book's paratext and stores it as
+         * `meta['frontMatterSpines']`, reading the opening text of the
+         * candidate spines from the index itself (no archive inflated).
+         */
+        internal fun classifyAndStoreFrontMatter(epubPackage: EpubPackage, database: SqliteDatabase): FrontMatterClassifier.Classification {
+            val candidates = FrontMatterClassifier.candidateSpinesNeedingText(epubPackage)
+            val openingText = openingTextBySpine(candidates, database)
+            val classification = FrontMatterClassifier.classify(epubPackage, openingText)
+            val encoded = FrontMatterClassifier.encode(classification)
+            database.write { db -> db.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('frontMatterSpines', ?)", encoded) }
+            return classification
+        }
+
+        internal fun rawFrontMatterSpines(database: SqliteDatabase): String? = database.read { db ->
+            db.queryOne("SELECT value FROM meta WHERE key = 'frontMatterSpines'") { it.string(0) }
+        }
+
+        internal fun storedFrontMatterSpines(database: SqliteDatabase): FrontMatterClassifier.Classification =
+            rawFrontMatterSpines(database)?.let(FrontMatterClassifier::decode) ?: FrontMatterClassifier.Classification.EMPTY
+
+        /**
+         * Up to [FrontMatterClassifier.OPENING_TEXT_LIMIT] characters of each
+         * candidate spine's first passages, straight from SQLite.
+         */
+        internal fun openingTextBySpine(spines: List<Int>, database: SqliteDatabase): Map<Int, String> {
+            if (spines.isEmpty()) return emptyMap()
+            val list = spines.sorted().joinToString(",")
+            val rows = database.read { db ->
+                db.query(
+                    "SELECT spineIndex, text FROM passage WHERE spineIndex IN ($list) AND ordinal < 4 ORDER BY spineIndex, ordinal",
+                ) { row -> row.int("spineIndex") to row.string("text") }
+            }
+            val grouped = LinkedHashMap<Int, MutableList<String>>()
+            for ((spineIndex, text) in rows) grouped.getOrPut(spineIndex) { ArrayList() }.add(text)
+            return grouped.mapValues { (_, parts) -> parts.joinToString("\n").graphemePrefix(FrontMatterClassifier.OPENING_TEXT_LIMIT) }
         }
 
         /** A span's passages as one text: each trimmed, the empty ones dropped, a blank line between. */
@@ -1560,14 +1711,20 @@ class AskIndexStore(
             }
         }
 
-        internal fun embeddingProgress(modelId: String, upToSpine: Int?, database: SqliteDatabase): EmbeddingProgress =
+        internal fun embeddingProgress(
+            modelId: String,
+            upToSpine: Int?,
+            database: SqliteDatabase,
+            excluding: List<Int> = emptyList(),
+        ): EmbeddingProgress =
             database.read { db ->
                 if (!hasEmbedSpans(db)) return@read EmbeddingProgress(0, 0)
-                val (inScope, arguments) = if (upToSpine != null) {
+                val (scope, arguments) = if (upToSpine != null) {
                     " AND spineIndex <= ?" to arrayOf<Any?>(modelId, upToSpine)
                 } else {
                     "" to arrayOf<Any?>(modelId)
                 }
+                val inScope = scope + notIn(excluding)
                 val total = db.queryOne("SELECT COUNT(*) FROM embed_span WHERE model = ?$inScope", *arguments) { it.long(0) } ?: 0
                 // A span set aside has a `vec` too, of no bytes: it is finished,
                 // and counting it pending would leave the book for ever short.
@@ -1611,12 +1768,13 @@ class AskIndexStore(
             item: SemanticRetriever.Selected,
             boundary: ReadingBoundary,
             db: SqliteDatabase.Access,
+            excluding: List<Int> = emptyList(),
         ): PassageRanker.Ranked? {
             val span = item.span
             val run = PassageRun(span.spineIndex, span.startOrdinal, span.endOrdinal)
             val parts = bounded(
                 pattern = null, before = boundary, order = Scan.BOOK_ORDER,
-                limit = span.endOrdinal - span.startOrdinal + 1, db = db, within = run,
+                limit = span.endOrdinal - span.startOrdinal + 1, db = db, within = run, excluding = excluding,
             )
             if (parts.isEmpty()) return null
             val text = joined(parts.map { it.passage.text })

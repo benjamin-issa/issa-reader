@@ -212,38 +212,165 @@ data class QueryTerms(
          */
         fun nameCandidates(question: String, names: List<String>, bookNames: Set<String> = emptySet()): List<String> {
             val present = tokens(question).map(::strippingPossessive).toSet()
-            val candidates = names.flatMap { name -> tokens(name).map(::strippingPossessive) }
-                .filter { it in present }
-                .toMutableSet()
+            // A name finder can glue an adjacent lower-case verb onto a name
+            // span ("Vera finds Macarthur"). When a span carries case, keep
+            // only the parts with an upper-case letter in them, which keeps
+            // mixed-case particles ("al-Gaib", "d'Enghien"); an all-lower-case
+            // entry (a `knownNames` promotion) stays whole.
+            val candidates = names.flatMap { span ->
+                if (span.hasUppercase()) {
+                    span.splitOnWhitespace().filter { it.hasUppercase() }.flatMap { part -> tokens(part).map(::strippingPossessive) }
+                } else {
+                    tokens(span).map(::strippingPossessive)
+                }
+            }.filter { it in present }.toMutableSet()
             candidates.addAll(present.filter { it in bookNames && it !in stopWords })
-            for (sentence in SentenceSplitter.ranges(question)) {
+            val skippedFollowUpOpeners = HashSet<String>()
+            val probedNonOpening = HashSet<String>()
+            val sentences = SentenceSplitter.ranges(question)
+            for ((sentenceIndex, sentence) in sentences.withIndex()) {
                 var opening = true
-                for (word in question.substring(sentence.location, sentence.end).splitOnWhitespace()) {
-                    val bare = word.trimmingNonLetters()
+                val questionContinues = sentenceIndex + 1 < sentences.size
+                val segments = question.substring(sentence.location, sentence.end).splitOnWhitespace().flatMap(::splitQuestionWord)
+                for ((index, segment) in segments.withIndex()) {
+                    val bare = segment.text.trimmingNonLetters()
+                    // A token of punctuation alone, like a standalone em dash,
+                    // does not take the clause's opening position.
+                    if (bare.isEmpty()) {
+                        if (segment.opensNext) opening = true
+                        continue
+                    }
                     // "Hey, who is…", "Okay so what…": the classifier drops these
                     // from the front of the question, and so does the gate — the
                     // word after them is the one the sentence had to capitalise.
                     if (isFiller(bare)) continue
+                    // First-person contractions ("I'm", "I've", "I'd", "I'll")
+                    // are capitalised mid-sentence by English grammar, never as
+                    // names.
+                    if (isFirstPersonContraction(bare)) {
+                        opening = segment.opensNext
+                        continue
+                    }
+                    // Follow-up lead-ins ("Unrelated: Describe…", "Switching
+                    // topics, …") are skipped only at the start of a sentence,
+                    // and leave `opening` true, so the word after them is still
+                    // judged as a sentence opener: "Unrelated: Describe…"
+                    // passes while "Unrelated: Dinah?" still probes `dinah`.
+                    if (opening && isFollowUpOpener(bare, hasMoreWords = index + 1 < segments.size || questionContinues)) {
+                        tokens(bare).firstOrNull()?.takeIf { it !in bookNames }?.let(skippedFollowUpOpeners::add)
+                        continue
+                    }
                     val wasOpening = opening
-                    opening = false
+                    opening = segment.opensNext
                     val initial = bare.firstCodePoint ?: continue
-                    if (!isSwiftUppercase(initial) || bare.graphemeCount() <= 2) continue
-                    if (wasOpening && opensAQuestion(bare)) continue
-                    if (bare.lowercasedSwift() in capitalisedNonNames) continue
-                    // Possessive-stripped, or "Ryn's" is checked against the
-                    // index as `ryn's` — a word no book contains as one token,
-                    // so the spoiler guard tests something that is not the name.
-                    candidates.addAll(tokens(bare).map(::strippingPossessive))
+                    if (isSwiftUppercase(initial)) {
+                        if (bare.graphemeCount() <= 2) continue
+                        if (wasOpening && opensAQuestion(bare)) {
+                            // A name finder can glue a sentence-opening
+                            // imperative onto the name after it ("Distinguish
+                            // Ned's…" → "Distinguish Ned"). The opener is taken
+                            // out of the `names` seed unless the book itself
+                            // names someone that word, or it is probed again
+                            // mid-sentence.
+                            tokens(bare).firstOrNull()?.takeIf { it !in bookNames }?.let(skippedFollowUpOpeners::add)
+                            continue
+                        }
+                        if (bare.lowercasedSwift() in capitalisedNonNames) continue
+                        // Possessive-stripped, or "Ryn's" is checked against the
+                        // index as `ryn's` — a word no book contains as one token,
+                        // so the spoiler guard tests something that is not the name.
+                        val probed = tokens(bare).map(::strippingPossessive)
+                        candidates.addAll(probed)
+                        probedNonOpening.addAll(probed)
+                    } else {
+                        // A lower-case prefix on a capitalised name
+                        // ("half-Voldemort", "anti-Sauron", "al-Gaib"): the
+                        // capitalised tail is probed, so a lower-case prefix
+                        // cannot get a name past the gate.
+                        val tails = lowerCapHyphenCandidates(bare)
+                        if (tails.isNotEmpty()) {
+                            candidates.addAll(tails)
+                            probedNonOpening.addAll(tails)
+                        }
+                    }
                 }
             }
+            val suppressedOpeners = skippedFollowUpOpeners - probedNonOpening
             // `bookRoles` and the fillers filtered last rather than in the
             // loop, because the seed set above comes from the name finder as
             // well as from the loop: a question that capitalises "the
             // Narrator" must not be refused as naming somebody the book has
             // not introduced, and a tagger can take the "Hmm" of "Hmm, who is
             // Dinah?" for a person.
-            return candidates.filter { it.graphemeCount() > 2 && !isBookRole(it) && !isFiller(it) }.sorted()
+            return candidates.filter {
+                it.graphemeCount() > 2 && !isBookRole(it) && !isFiller(it) &&
+                    !isFirstPersonContraction(it) && it !in suppressedOpeners
+            }.sorted()
         }
+
+        /** One piece of a question's word, and whether the punctuation after it opens a new clause. */
+        internal data class QuestionSegment(val text: String, val opensNext: Boolean)
+
+        /**
+         * Splits a whitespace-delimited word of a question on unspaced
+         * word-joining punctuation (`—`, `–`, `―`, `/`, `:`), so compounds
+         * like "Anyway—Cheshire?", "friend/Cheshire?" or "note:Cheshire?"
+         * cannot hide an unread name behind a skipped opener or a lower-case
+         * prefix. An em dash and a colon open a new clause; the others do not.
+         */
+        internal fun splitQuestionWord(word: String): List<QuestionSegment> {
+            val result = ArrayList<QuestionSegment>()
+            val current = StringBuilder()
+            var index = 0
+            while (index < word.length) {
+                val codePoint = word.codePointAt(index)
+                index += Character.charCount(codePoint)
+                if (codePoint in QUESTION_WORD_JOINERS) {
+                    val opens = codePoint == '\u2014'.code || codePoint == ':'.code
+                    if (current.isNotEmpty()) {
+                        result.add(QuestionSegment(current.toString(), opens))
+                        current.setLength(0)
+                    } else if (result.isNotEmpty() && opens) {
+                        result[result.size - 1] = result.last().copy(opensNext = true)
+                    } else if (opens) {
+                        result.add(QuestionSegment("", true))
+                    }
+                } else {
+                    current.appendCodePoint(codePoint)
+                }
+            }
+            if (current.isNotEmpty()) result.add(QuestionSegment(current.toString(), false))
+            return result
+        }
+
+        /** Em dash, en dash, horizontal bar, slash and colon. */
+        private val QUESTION_WORD_JOINERS: Set<Int> = setOf(0x2014, 0x2013, 0x2015, '/'.code, ':'.code)
+
+        /**
+         * The capitalised parts after a hyphen in a word that starts in lower
+         * case ("half-Voldemort" → `voldemort`, "al-Gaib" → `gaib`). Never
+         * splits Cap-lower ("El-ahrairah", "Kee-rash") or Cap-Cap
+         * ("Jean-Luc"), which must stay whole.
+         *
+         * Split on the hyphen *before* [tokens], which keeps a hyphen inside a
+         * word as an apostrophe.
+         */
+        internal fun lowerCapHyphenCandidates(bare: String): List<String> {
+            if ('-' !in bare) return emptyList()
+            val parts = bare.split('-').filter { it.isNotEmpty() }
+            if (parts.size <= 1) return emptyList()
+            val out = ArrayList<String>()
+            for (part in parts.drop(1)) {
+                val trimmed = part.trimmingNonLetters()
+                val first = trimmed.firstCodePoint ?: continue
+                if (!isSwiftUppercase(first) || trimmed.graphemeCount() <= 2 || trimmed.lowercasedSwift() in capitalisedNonNames) continue
+                out.addAll(tokens(trimmed).map(::strippingPossessive))
+            }
+            return out
+        }
+
+        /** Whether any character of this text is upper case, as Swift's `contains(where: \.isUppercase)`. */
+        private fun String.hasUppercase(): Boolean = codePoints().anyMatch(::isSwiftUppercase)
 
         /**
          * Whether this word is the hesitation a reader types before a question
@@ -323,6 +450,13 @@ data class QueryTerms(
             "eventually", "suddenly", "immediately", "still", "here", "there",
             "everywhere", "somewhere", "anywhere", "nowhere", "together", "yes",
             "well", "why", "how", "let", "there's", "it's", "that's", "here's",
+            // Closed-class temporal, logical and reference openers (siblings
+            // of later, meanwhile, moreover, somewhere and toward).
+            "afterward", "afterwards", "earlier", "previously", "initially",
+            "originally", "subsequently", "ultimately", "beforehand", "thereafter",
+            "likewise", "similarly", "additionally", "consequently", "accordingly",
+            "conversely", "alternatively", "overall", "elsewhere", "according",
+            "regarding", "concerning",
         )
 
         /**
@@ -342,7 +476,10 @@ data class QueryTerms(
          * (R-15).
          */
         internal fun opensAQuestion(word: String): Boolean {
-            val token = tokens(word).firstOrNull() ?: return false
+            // One token only: "I'm—Cheshire" is not an opener for being "I'm" first.
+            val parts = tokens(word)
+            if (parts.size != 1) return false
+            val token = parts[0]
             if (token.endsWith("n't")) return true
             val stem = withoutContraction(token)
             return token in sentenceOpeners || stem in sentenceOpeners || stem in questionImperatives
@@ -350,16 +487,62 @@ data class QueryTerms(
 
         /**
          * The word a contraction was made from: "what'd" → "what", "who're" →
-         * "who", "ryn's" → "ryn". Anything else untouched.
+         * "who", "who'd've" → "who", "ryn's" → "ryn". Anything else untouched.
          */
         internal fun withoutContraction(token: String): String {
-            for (suffix in contractionSuffixes) {
-                if (token.endsWith(suffix) && token.graphemeCount() > suffix.length) return token.dropLast(suffix.length)
+            var current = token
+            repeat(2) {
+                val suffix = contractionSuffixes.firstOrNull { current.endsWith(it) && current.graphemeCount() > it.length } ?: return current
+                current = current.dropLast(suffix.length)
             }
-            return token
+            return current
         }
 
         internal val contractionSuffixes = listOf("'s", "'d", "'re", "'ve", "'ll", "'m")
+
+        /**
+         * First-person contractions, capitalised mid-sentence by English
+         * grammar ("what I've read", "where I'm at"), never names. Looked up
+         * through [tokens], so a straight and a curly apostrophe match alike.
+         */
+        internal val firstPersonContractions: Set<String> = setOf("i'm", "i've", "i'd", "i'll", "i'd've", "i'll've")
+
+        internal fun isFirstPersonContraction(word: String): Boolean {
+            val parts = tokens(word)
+            return parts.size == 1 && parts[0] in firstPersonContractions
+        }
+
+        /**
+         * The lead-ins a follow-up question opens with. Exempt only at the
+         * start of a sentence and only when more words follow ("Switching
+         * topics, …", "Unrelated: …", "Separately, …"), so a bare one-word
+         * question ("Switching?", "Separately?") is still probed. Never
+         * consulted when an answer is vetted ([AskEngine.unvettedNames]).
+         */
+        internal fun isFollowUpOpener(bare: String, hasMoreWords: Boolean): Boolean {
+            if (!hasMoreWords) return false
+            val parts = tokens(bare)
+            return parts.size == 1 && parts[0] in followUpLeadIns
+        }
+
+        /** Conversational transitions and clarifications, vetted never to collide with a character's or a place's name. */
+        internal val followUpLeadIns: Set<String> = setOf(
+            // Topic switches and discourse transitions.
+            "about", "anyhow", "anyway", "anyways", "aside", "btw",
+            "changing", "circling", "completely", "continuing", "different",
+            "firstly", "going", "incidentally", "jumping", "lastly",
+            "moving", "pivoting", "plus", "regardless", "secondly",
+            "separate", "separately", "speaking", "switching",
+            "tangentially", "unrelated", "unrelatedly",
+            // Callbacks, clarifications and conversational acknowledgements.
+            "alright", "apparently", "basically", "briefly", "clarify",
+            "confused", "elaborate", "entirely", "essentially", "expand",
+            "generally", "genuinely", "gotcha", "hello", "honestly",
+            "hopefully", "interesting", "meaning", "nope", "obviously",
+            "oops", "personally", "presumably", "repeat", "rephrase",
+            "seriously", "specifically", "technically", "thanks",
+            "totally", "understood", "wondering", "yeah", "yep",
+        )
 
         /**
          * The verbs a request to the book opens with. Imperatives only: nothing
@@ -368,10 +551,10 @@ data class QueryTerms(
          */
         internal val questionImperatives: Set<String> = setOf(
             "tell", "describe", "explain", "summarise", "summarize", "recap",
-            "remind", "give", "list", "show", "compare", "define", "identify",
-            "outline", "recount", "say", "talk", "remember", "recall", "help",
-            "name", "find", "please", "whats", "whos", "wheres", "hows", "whys", "wait",
-            "okay",
+            "remind", "give", "list", "show", "compare", "connect", "define",
+            "distinguish", "identify", "outline", "reconsider", "recount", "say",
+            "talk", "remember", "recall", "help", "name", "find", "please",
+            "whats", "whos", "wheres", "hows", "whys", "wait", "okay",
         )
 
         /**

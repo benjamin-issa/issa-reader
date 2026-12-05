@@ -50,6 +50,9 @@ enum AnthropicWire {
         if model.supportsEffort {
             body["output_config"] = ["effort": effort(options.reasoning)]
         }
+        if options.thread != nil {
+            body["cache_control"] = ["type": "ephemeral"]
+        }
         let callable = tools.compactMap { tool -> [String: Any]? in
             guard let schema = tool.parametersJSONSchema,
                   let data = schema.data(using: .utf8),
@@ -112,7 +115,12 @@ enum AnthropicWire {
         emit: (String) -> Void,
         usage report: ([String: String]) -> Void = { _ in },
     ) async throws {
-        var messages: [[String: Any]] = [firstMessage(prompt: prompt, cacheablePrefix: options.cacheablePrefix)]
+        var messages = options.thread?.decoded ?? []
+        messages.append(
+            messages.isEmpty
+                ? firstMessage(prompt: prompt, cacheablePrefix: options.cacheablePrefix)
+                : ["role": "user", "content": prompt],
+        )
         let callable = tools.filter { $0.parametersJSONSchema != nil }
         let callLimit = callable.map(\.callLimit).max() ?? 0
         var calls = 0
@@ -170,6 +178,25 @@ enum AnthropicWire {
                 // The stream ended without saying why: the connection went.
                 throw AskFailure.providerUnreachable
             default:
+                if let thread = options.thread {
+                    let updated = try JSONSerialization.data(
+                        withJSONObject: messages + [["role": "assistant", "content": turn.blocks]],
+                        options: [.sortedKeys],
+                    )
+                    // Anthropic's `input_tokens` counts only the uncached tail;
+                    // sum cache read + cache creation + base input + output for
+                    // the true wire footprint.
+                    let totalTokens = turn.usage.flatMap { usage -> Int? in
+                        let base = usage["input_tokens"].flatMap(Int.init) ?? 0
+                        let cacheRead = usage["cache_read_input_tokens"].flatMap(Int.init) ?? 0
+                        let cacheWrite = usage["cache_creation_input_tokens"].flatMap(Int.init) ?? 0
+                        let totalIn = base + cacheRead + cacheWrite
+                        guard totalIn > 0 else { return nil }
+                        let out = usage["output_tokens"].flatMap(Int.init) ?? 0
+                        return totalIn + out
+                    }
+                    thread.propose(updated, totalTokens: totalTokens)
+                }
                 return
             }
         }
@@ -255,8 +282,13 @@ enum AnthropicWire {
             case "error":
                 let error = json["error"] as? [String: Any]
                 let kind = error?["type"] as? String
+                let message = error?["message"] as? String
                 IssaLog.info("ask provider failed mid-answer", ["provider": "anthropic", "type": kind ?? "none"])
                 if kind == "overloaded_error" { throw AskFailure.busy }
+                if kind == "rate_limit_error" { throw AskFailure.rateLimited }
+                if ProviderHTTP.isContextOverflow(code: kind, message: message) {
+                    throw AskFailure.tooMuchContext
+                }
                 throw AskFailure.providerUnreachable
             default:
                 return nil

@@ -1,6 +1,6 @@
 # Privacy Policy — Issa Reader
 
-**Effective 30 November 2026.**
+**Effective 3 December 2026.**
 
 ## The short version
 
@@ -153,9 +153,14 @@ to Apple's Private Cloud Compute servers with the book you are reading, up to
 your place, and the answer comes back. Nothing from after your place is sent.
 Governed by [Apple's privacy policy](https://www.apple.com/legal/privacy/).
 Requests count against a daily allowance tied to your Apple Account. The
-developer receives nothing, either way. If Apple's servers cannot be reached, or
-decline to answer, the question is answered on your device instead and the
-answer says so.
+developer receives nothing, either way. Each request to Apple's servers stands
+alone, so a follow-up question you ask there is sent with the earlier questions
+and answers from that Ask screen and the excerpts those answers came from; the
+conversation itself stays in memory on your device, as above. If Apple's
+servers cannot be reached, or decline to answer, a new question is answered on
+your device instead and the answer says so. A follow-up is not, because your
+device cannot carry the conversation on; the Ask screen offers to ask it on
+your device as a new question.
 
 **Optional one-time model download, from Apple or from GitHub Releases
 (`github.com`).** If you choose to download the optional on-device search model
@@ -172,10 +177,22 @@ your ChatGPT account (`auth.openai.com`) to use your ChatGPT plan. Nothing about
 Ask changes until you do. Adding one shows what will be sent and to whom, and
 saves nothing until you agree. After that, a question goes to that provider only
 when you choose it in the Ask screen, or make it your default in Settings: the
-question and the book you are reading, up to your place. It is sent under your
+question and the book you are reading, up to your place. If you ask follow-up
+questions while that Ask screen stays open, earlier questions and answers from
+that screen are sent again to the same provider so it can keep the thread
+together. Everything in the conversation stays in memory only and is gone when
+you close the screen — or, if an answer is still on its way when you close it,
+once you have seen that answer. With OpenAI, every question about a book, the
+first as well as any follow-up, also carries a random caching identifier, so
+OpenAI can reuse work it has already done on the same book. It carries nothing
+about you or the book, but it stays the same for that book until you close the
+app, sign out, or remove your key or sign-in, so OpenAI can tell that those
+questions came from the same place. Anthropic is sent no identifier. It is sent under your
 account (billed to your API account or counted toward your ChatGPT plan). Each
 connected account has a switch in Settings › Ask AI that leaves it out of the
-Ask screen without disconnecting it. Governed by each provider's privacy policy
+Ask screen without disconnecting it. The
+app asks OpenAI not to store the conversation. What each provider keeps of what
+it receives, and for how long, is governed by its own privacy policy
 ([Anthropic](https://www.anthropic.com/legal/privacy),
 [OpenAI](https://openai.com/policies/privacy-policy/)) and your account with
 it. On a device that cannot run Apple

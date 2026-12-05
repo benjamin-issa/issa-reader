@@ -332,6 +332,8 @@ enum SettingsPlatform: CaseIterable {
 /// where it is the capabilities' header: drawn as a row, a heading there
 /// looked like one more thing to choose.
 struct AdvancedSettingsRows: View {
+    /// The Mac Settings window's colon after each name (`SettingsList`).
+    @Environment(\.settingsColumnLabels) private var columns
     /// A heading above everything here, on a screen that does not already
     /// say "Advanced": the television's Settings. Nil elsewhere.
     var leadingHeader: String? = nil
@@ -408,7 +410,7 @@ struct AdvancedSettingsRows: View {
         stop { capabilityRow("Library facets", session.capabilities.libraryFacets) }
         stop { capabilityRow("Server discovery", session.capabilities.serverDiscovery) }
         #else
-        LabeledContent("Server version", value: session.capabilities.displayVersion)
+        LabeledContent("Server version".settingsLabel(columns), value: session.capabilities.displayVersion)
             .accessibilityIdentifier("settings.serverVersion")
         capabilityRow("Home sections", session.capabilities.homeSections)
         capabilityRow("Shelves", session.capabilities.shelves)
@@ -477,7 +479,7 @@ struct AdvancedSettingsRows: View {
     #endif
 
     private func capabilityRow(_ name: String, _ available: Bool) -> some View {
-        LabeledContent(name) {
+        LabeledContent(name.settingsLabel(columns)) {
             Image(systemName: available ? "checkmark.circle.fill" : "minus.circle")
                 .foregroundStyle(available ? Palette.moss : Palette.inkQuaternary)
         }

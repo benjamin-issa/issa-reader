@@ -622,6 +622,15 @@ final class LayoutSweepTests: XCTestCase {
         let pill = app.descendants(matching: .any)
             .matching(NSPredicate(format: "label CONTAINS %@", "Answered by OpenAI")).firstMatch
         XCTAssertTrue(pill.waitForExistence(timeout: 10), "the pill says OpenAI answered, not Anthropic")
+        // One field pinned at the foot (1.10.0): after an own-account answer
+        // it continues the conversation, and Send is always on screen.
+        XCTAssertEqual(field.placeholderValue, "Ask a follow-up…", "an own-account answer takes a follow-up")
+        XCTAssertTrue(app.buttons["ask.send"].firstMatch.exists, "Send is always next to the field")
+        // Read from its first line: the answer opens on the question it
+        // answers, also when the answer and its sources are taller than the
+        // sheet (the extra-large-text phone in 1.10.0 (76)'s sweep opened on
+        // the answer's end).
+        XCTAssertTrue(asked("Who hurried past?", in: app).isHittable, "the answer opened on its end, not its question")
         capture(app, "askOwnKeyAnswered")
     }
 
@@ -638,6 +647,131 @@ final class LayoutSweepTests: XCTestCase {
         XCTAssertTrue(band.waitForExistence(timeout: 10))
         XCTAssertTrue(band.label.contains("Anthropic"), "with no device model, the key is what answers")
         capture(app, "askNoDeviceModel")
+    }
+
+    // MARK: - Ask follow-ups (PR #20, 1.10.0)
+
+    /// Opens the sheet with OpenAI chosen, for the follow-up tests.
+    private func openAskWithOpenAI(_ app: XCUIApplication) -> Bool {
+        guard openAsk(app) else { return false }
+        let band = app.descendants(matching: .any)["ask.answerer.caption"].firstMatch
+        XCTAssertTrue(band.waitForExistence(timeout: 10))
+        if !band.label.contains("OpenAI") {
+            let menu = app.descendants(matching: .any)["ask.answerer"].firstMatch
+            if menu.waitForExistence(timeout: 5) {
+                menu.tap()
+                let openAI = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "OpenAI")).firstMatch
+                if openAI.waitForExistence(timeout: 10) { openAI.tap() }
+            }
+        }
+        XCTAssertTrue(band.label.contains("OpenAI"), "the question goes to OpenAI")
+        return band.label.contains("OpenAI")
+    }
+
+    private func asked(_ question: String, in app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label == %@", "You asked: \(question)")).firstMatch
+    }
+
+    /// An own-account answer, then three follow-ups through the one field:
+    /// each earlier exchange stays above the newest, which is what the sheet
+    /// shows; the field keeps offering a follow-up; Ask another starts afresh
+    /// at the reader's default.
+    func testAskFollowUps() throws {
+        let app = launch([
+            "-issa.library.mode", "all", "-IssaUITestFixtureAskProviders",
+            "-IssaUITestFixtureAskKeys", "openai", "-IssaUITestFixtureAskDefault", "openai",
+        ])
+        guard try openReader(app) != nil else { return }
+        guard openAskWithOpenAI(app) else { return }
+
+        let field = app.descendants(matching: .any)["ask.field"].firstMatch
+        let send = app.buttons["ask.send"].firstMatch
+        XCTAssertTrue(send.exists, "Send is on screen before anything is typed")
+        XCTAssertFalse(send.isEnabled, "Send waits for something to send")
+        field.tap()
+        field.typeText("Who hurried past?\n")
+        XCTAssertTrue(app.staticTexts["ask.answer"].firstMatch.waitForExistence(timeout: 30), "no answer")
+        XCTAssertEqual(field.placeholderValue, "Ask a follow-up…", "an own-account answer takes a follow-up")
+        XCTAssertFalse(app.descendants(matching: .any)["ask.answerer"].exists,
+                       "the place is fixed once the conversation has started")
+
+        for (step, question) in ["And then what did it do?", "Why was it late?", "Where was it going?"].enumerated() {
+            field.tap()
+            field.typeText(question + "\n")
+            XCTAssertTrue(asked(question, in: app).waitForExistence(timeout: 30), "follow-up \(step + 1) was not asked")
+            XCTAssertTrue(app.staticTexts["ask.answer"].firstMatch.waitForExistence(timeout: 30),
+                          "follow-up \(step + 1) was not answered")
+            XCTAssertEqual(field.placeholderValue, "Ask a follow-up…", "follow-up \(step + 1) offers another")
+            if step == 0 { capture(app, "askFollowUpAnswered") }
+        }
+        capture(app, "askConversation")
+        XCTAssertTrue(asked("Who hurried past?", in: app).exists,
+                      "the first exchange is still in the conversation")
+
+        // The conversation from the top, as a reader scrolls back up to it:
+        // down a swipe at a time, and only until the first question clears
+        // the header, because a swipe down at the top drags the sheet itself.
+        let first = asked("Who hurried past?", in: app)
+        let header = app.buttons["Done"].firstMatch
+        let scroller = app.scrollViews["ask.conversation"].firstMatch
+        for _ in 0..<12 where first.frame.minY < header.frame.maxY {
+            scroller.swipeDown(velocity: .slow)
+        }
+        XCTAssertGreaterThanOrEqual(first.frame.minY, header.frame.maxY, "the first question can be scrolled back to")
+        capture(app, "askConversationTop")
+
+        let another = app.buttons["Ask another"].firstMatch
+        reveal(another, in: app)
+        another.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["ask.answerer.caption"].firstMatch.waitForExistence(timeout: 10),
+                      "Ask another goes back to a new question")
+        XCTAssertFalse(asked("Who hurried past?", in: app).exists, "Ask another leaves the old conversation on screen")
+        XCTAssertEqual(field.placeholderValue, "Ask about the story so far…")
+    }
+
+    /// The sheet closed mid-conversation and opened again: the conversation is
+    /// gone (memory only) and the reader starts afresh.
+    func testAskFollowUpForgottenOnClose() throws {
+        let app = launch([
+            "-issa.library.mode", "all", "-IssaUITestFixtureAskProviders",
+            "-IssaUITestFixtureAskKeys", "anthropic", "-IssaUITestFixtureAskNoDeviceModel",
+        ])
+        guard try openReader(app) != nil else { return }
+        guard openAsk(app) else { return }
+        let field = app.descendants(matching: .any)["ask.field"].firstMatch
+        field.tap()
+        field.typeText("Who hurried past?\n")
+        XCTAssertTrue(app.staticTexts["ask.answer"].firstMatch.waitForExistence(timeout: 30), "no answer")
+        field.tap()
+        field.typeText("Why was it late?\n")
+        XCTAssertTrue(asked("Why was it late?", in: app).waitForExistence(timeout: 30))
+        // Answered before the sheet closes: a question still being worked out
+        // is kept on close by design, and would rightly come back.
+        XCTAssertTrue(app.buttons["Cancel"].firstMatch.waitForNonExistence(timeout: 30), "the follow-up never finished")
+        app.buttons["Done"].firstMatch.tap()
+        _ = app.wait(for: .runningForeground, timeout: 10)
+        guard openAsk(app) else { return }
+        XCTAssertFalse(asked("Why was it late?", in: app).exists, "a closed sheet's conversation came back")
+        XCTAssertFalse(asked("Who hurried past?", in: app).exists, "a closed sheet's conversation came back")
+    }
+
+    /// Settings › Ask AI › Book extras (PR #21): off by default — the
+    /// fixture's reset puts it back off, as a fresh install has it — and it
+    /// turns on and back off.
+    func testAskBookExtrasSwitch() throws {
+        let app = launch(["-IssaUITestFixtureAskProviders"])
+        guard openAskAISettings(app) else { return }
+        let toggle = app.switches["settings.ask.skipParatext"].firstMatch
+        XCTAssertTrue(toggle.waitForExistence(timeout: 10), "the Book extras switch is missing")
+        guard toggle.exists else { return }
+        settle(toggle, in: app)
+        XCTAssertEqual(toggle.value as? String, "0", "off unless the reader turns it on")
+        capture(app, "askBookExtras")
+        tapSwitch(toggle)
+        XCTAssertTrue(waitForValue(toggle, "1"), "the switch did not turn on")
+        tapSwitch(toggle)
+        XCTAssertTrue(waitForValue(toggle, "0"), "could not turn it back off")
     }
 
     // MARK: - Ask AI settings
@@ -856,11 +990,11 @@ final class LayoutSweepTests: XCTestCase {
                       "OpenAI is the default")
         capture(app, "askAISetUp")
         let anthropic = app.switches["settings.ask.account.anthropic.switch"].firstMatch
-        reveal(anthropic, in: app)
+        settle(anthropic, in: app)
         XCTAssertEqual(anthropic.value as? String, "0", "Anthropic starts switched off")
         // The last row, by identity: its switch and its page are Anthropic's.
         tapSwitch(anthropic)
-        XCTAssertEqual(anthropic.value as? String, "1", "Anthropic's switch did not turn it on")
+        XCTAssertTrue(waitForValue(anthropic, "1"), "Anthropic's switch did not turn it on")
         XCTAssertEqual(app.switches["settings.ask.account.openai.switch"].firstMatch.value as? String, "1",
                        "turning Anthropic on moved OpenAI's switch")
         let manageAnthropic = app.buttons["settings.ask.account.anthropic.manage"].firstMatch
@@ -869,18 +1003,35 @@ final class LayoutSweepTests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["screen.ask.manage.anthropic"].waitForExistence(timeout: 10),
                       "Anthropic's row did not open Anthropic's page")
         app.goBack()
+        // Let the page finish sliding back first: a tap sent during the pop
+        // was lost on the extra-large-text phone and the Duo (3 Dec 2026), and
+        // Anthropic stayed on.
+        XCTAssertTrue(app.descendants(matching: .any)["screen.askAI"].firstMatch.waitForExistence(timeout: 10))
+        settle(anthropic, in: app)
         tapSwitch(anthropic)
-        XCTAssertEqual(anthropic.value as? String, "0")
+        XCTAssertTrue(waitForValue(anthropic, "0"), "Anthropic's switch did not turn it back off")
 
         for _ in 0..<10 where !app.descendants(matching: .any)["settings.ask.default"].firstMatch.isHittable {
             app.swipeDown(velocity: .fast)
         }
+        // A tap while the fast swipes' momentum is still carrying the page
+        // only stops it (the iPhone Duo's outer display, 3 Dec 2026).
+        sleep(2)
         app.descendants(matching: .any)["settings.ask.default"].firstMatch.tap()
         XCTAssertTrue(app.descendants(matching: .any)["screen.ask.default"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.descendants(matching: .any)["ask.default.off.anthropic"].exists,
-                      "a switched-off account is listed as off")
         capture(app, "askAIDefault")
-        app.buttons["ask.default.device"].firstMatch.tap()
+        // At the largest text size the follow-up line under each place puts
+        // the switched-off accounts screens below, where a list has not built
+        // their rows yet; bring the row up before looking for it.
+        let offAnthropic = app.descendants(matching: .any)["ask.default.off.anthropic"].firstMatch
+        reveal(offAnthropic, in: app)
+        XCTAssertTrue(offAnthropic.exists, "a switched-off account is listed as off")
+        let device = app.buttons["ask.default.device"].firstMatch
+        for _ in 0..<12 where !(device.exists && device.isHittable) {
+            app.swipeDown(velocity: .slow)
+        }
+        sleep(1)
+        device.tap()
         app.goBack()
         XCTAssertTrue(app.descendants(matching: .any)["settings.ask.default"].firstMatch.label.contains("This"),
                       "choosing the device made it the default")
@@ -959,6 +1110,16 @@ final class LayoutSweepTests: XCTestCase {
     private func tapSwitch(_ toggle: XCUIElement) {
         let knob = toggle.switches.firstMatch
         (knob.exists ? knob : toggle).tap()
+    }
+
+    /// Waits for a switch to read `value`. Read straight after a tap, while
+    /// the glass knob is still sliding, a switch could read its old value on
+    /// the extra-large-text phone and the Duo's outer display (3 Dec 2026),
+    /// and the next tap went too soon.
+    private func waitForValue(_ toggle: XCUIElement, _ value: String, timeout: TimeInterval = 5) -> Bool {
+        let reads = NSPredicate(format: "value == %@", value)
+        let expectation = XCTNSPredicateExpectation(predicate: reads, object: toggle)
+        return XCTWaiter().wait(for: [expectation], timeout: timeout) == .completed
     }
 
     // MARK: - The reader's chrome
