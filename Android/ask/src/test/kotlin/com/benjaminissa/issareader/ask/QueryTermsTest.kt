@@ -263,4 +263,69 @@ class QueryTermsTest {
         assertTrue(QueryTerms.isBookRole("Authors"))
         assertFalse(QueryTerms.isBookRole("authority"))
     }
+
+    // 1.11.0
+
+    @Test
+    fun `unspaced commas split follow-up openers and still catch glued unread names`() {
+        val opener = QueryTerms.extract("Anyway,Gatsby's real name was James Gatz,right?")
+        assertFalse("anyway" in opener.nameCandidates)
+        assertTrue("gatsby" in opener.nameCandidates)
+        assertTrue("james" in opener.nameCandidates)
+        assertTrue("gatz" in opener.nameCandidates)
+
+        val trap = QueryTerms.extract("Hold on,Cheshire?")
+        assertTrue("cheshire" in trap.nameCandidates)
+    }
+
+    @Test
+    fun `plural structure words and catch and refresh recap imperatives are not probed as names`() {
+        val plural = QueryTerms.extract("What happened in Chapters 3 and 4 across Books 1 and 2?")
+        assertFalse("chapters" in plural.nameCandidates)
+        assertFalse("books" in plural.nameCandidates)
+
+        val catchUp = QueryTerms.extract("Catch me up on the story so far.")
+        assertFalse("catch" in catchUp.nameCandidates)
+
+        val refresh = QueryTerms.extract("Refresh my memory on what happened so far.")
+        assertFalse("refresh" in refresh.nameCandidates)
+    }
+
+    /**
+     * Android's own, beside the test above. The name finder here reads
+     * capitals, and after "in" and "across" it takes one for a place, so
+     * Swift's sentence never tested it. After a verb it took "Books" for a
+     * person, and every word it finds is probed: a question is read with the
+     * gate's own list as it stands, where a book keeps the list its index was
+     * built with.
+     */
+    @Test
+    fun `a question's name finder does not take a structure word for a person, and a book's still does`() {
+        for (question in listOf("Recap Books 1 and 2", "Summarise Chapters 3 and 4", "Compare Volumes 1 and 2", "Describe Parts 1 and 2")) {
+            val terms = QueryTerms.extract(question)
+            assertTrue("$question: ${terms.nameCandidates}", terms.nameCandidates.isEmpty())
+            assertTrue("$question: ${terms.names}", terms.names.isEmpty())
+        }
+        // The index's own reading is as it was when the books on the shelf
+        // were indexed, so none of them needs indexing again.
+        assertEquals(listOf("Books"), HeuristicNameTagger.personalNames("Recap Books 1 and 2").map { it.text })
+        assertTrue(HeuristicNameTagger.namesInQuestion("Recap Books 1 and 2").isEmpty())
+        // A name beside one is still found in a question.
+        assertEquals(listOf("Dinah"), HeuristicNameTagger.namesInQuestion("Does Dinah appear in Books 1 and 2?").map { it.text })
+    }
+
+    @Test
+    fun `sanitise clamps a long question at a whole word instead of slicing a name`() {
+        val lead = "word ".repeat(59) // 295 characters
+        val long = lead + "Telemachus visited Sparta?"
+        val clamped = QueryTerms.sanitise(long)
+        assertTrue(clamped.length <= QueryTerms.maximumQuestionLength)
+        assertFalse(clamped.endsWith("Telema"))
+        assertTrue(clamped.endsWith("word"))
+        // Android's own: a cut that falls on a space keeps every whole word
+        // before it, and a question of one long word is still cut.
+        val exact = "word ".repeat(60) + "more"
+        assertEquals("word ".repeat(60).trim(), QueryTerms.sanitise(exact))
+        assertEquals(QueryTerms.maximumQuestionLength, QueryTerms.sanitise("x".repeat(400)).length)
+    }
 }

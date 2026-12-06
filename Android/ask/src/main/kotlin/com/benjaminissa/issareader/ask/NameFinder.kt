@@ -72,11 +72,13 @@ object NameFinder {
      * Personal names in one chapter's rendered text, counted and located.
      *
      * @param spineIndex stamped onto the results; no I/O happens here.
+     * @param inQuestion whether [text] is a reader's question rather than
+     *   the book's own text ([NameTagger.namesInQuestion]).
      */
-    fun names(text: String, spineIndex: Int): List<Name> {
+    fun names(text: String, spineIndex: Int, inQuestion: Boolean = false): List<Name> {
         if (text.isEmpty()) return emptyList()
         val found = LinkedHashMap<String, Name>()
-        for (tagged in tagger.personalNames(text)) {
+        for (tagged in if (inQuestion) tagger.namesInQuestion(text) else tagger.personalNames(text)) {
             val cleaned = normalise(tagged.text) ?: continue
             // The offset the finder reported, not searched for again: the same
             // name occurs dozens of times in a chapter and a fresh search would
@@ -86,7 +88,13 @@ object NameFinder {
             // them.
             val existing = found[cleaned.key]
             found[cleaned.key] = if (existing != null) {
-                existing.copy(mentions = existing.mentions + 1, firstOffset = minOf(existing.firstOffset, tagged.offset))
+                existing.copy(
+                    // A name first met shouting in a heading takes the
+                    // ordinary spelling as soon as the chapter prints one.
+                    name = if (isAllCaps(existing.name) && !isAllCaps(cleaned.display)) cleaned.display else existing.name,
+                    mentions = existing.mentions + 1,
+                    firstOffset = minOf(existing.firstOffset, tagged.offset),
+                )
             } else {
                 Name(name = cleaned.display, spineIndex = spineIndex, firstOffset = tagged.offset, mentions = 1)
             }
@@ -156,10 +164,11 @@ object NameFinder {
         for (key in byKey.keys.sorted()) {
             val spellings = byKey[key] ?: continue
             if (spellings.isEmpty()) continue
-            // Whichever spelling the book prints more often wins the row, so
-            // "RYN" in a heading does not become the name a chip offers.
-            // `prefers` is a total order — count, then not-shouting, then
-            // alphabetical — so this picks one answer and always the same one.
+            // A spelling that is not shouted wins the row over one that is, so
+            // "RYN" in a heading does not become the name a chip offers; then
+            // whichever the book prints more often. `prefers` is a total
+            // order — not-shouting, then count, then alphabetical — so this
+            // picks one answer and always the same one.
             var winner = spellings.sortedWith { left, right ->
                 when {
                     prefers(left.name, right.name, left.mentions, right.mentions) -> -1
@@ -189,15 +198,14 @@ object NameFinder {
     /**
      * Which of two spellings of one name to show.
      *
-     * Whichever the book prints more often; on a tie the one that is not
-     * shouted, because an all-capitals spelling is a chapter heading and the
-     * ordinary one is the character.
+     * Never a shouted all-capitals chapter heading over an ordinary spelling;
+     * otherwise whichever the book prints more often, then alphabetical.
      */
     fun prefers(candidate: String, incumbent: String, mentions: Int, existing: Int): Boolean {
-        if (mentions != existing) return mentions > existing
         val candidateShouts = isAllCaps(candidate)
         val incumbentShouts = isAllCaps(incumbent)
         if (candidateShouts != incumbentShouts) return incumbentShouts
+        if (mentions != existing) return mentions > existing
         return candidate < incumbent
     }
 
@@ -217,4 +225,10 @@ data class TaggedName(val text: String, val offset: Int)
 fun interface NameTagger {
     /** Every mention of a person, in order, with its UTF-16 offset in [text]. */
     fun personalNames(text: String): List<TaggedName>
+
+    /**
+     * The same, of a reader's question. A tagger that reads a question as it
+     * reads a book has nothing to add.
+     */
+    fun namesInQuestion(text: String): List<TaggedName> = personalNames(text)
 }

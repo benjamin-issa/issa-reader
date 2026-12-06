@@ -64,14 +64,27 @@ package com.benjaminissa.issareader.ask
  * other word.
  */
 object HeuristicNameTagger : NameTagger {
-    override fun personalNames(text: String): List<TaggedName> {
+    override fun personalNames(text: String): List<TaggedName> = personalNames(text, excluded)
+
+    /**
+     * A question is read with the gate's own list of capitals that are never
+     * names as it stands today, where a book is read with the list its index
+     * was built with ([INDEX_CAPITALISED_NON_NAMES]). The system's tagger on
+     * the iPhone calls neither "Chapters" nor "Books" a person, and a word
+     * found here is probed by the spoiler gate like any name: "Recap Books 1
+     * and 2" would otherwise be refused in any book that never prints the
+     * word.
+     */
+    override fun namesInQuestion(text: String): List<TaggedName> = personalNames(text, excludedInQuestion)
+
+    private fun personalNames(text: String, excluded: Set<String>): List<TaggedName> {
         if (text.isEmpty()) return emptyList()
         val tokens = tokenise(text)
         if (tokens.isEmpty()) return emptyList()
         markInitials(tokens)
         val multiLine = tokens.any { it.lineIndex > 0 }
         val headings = if (multiLine) headingLines(tokens) else emptySet()
-        val runs = runs(tokens, headings)
+        val runs = runs(tokens, headings, excluded)
         val votes = vote(tokens, runs, headings)
         return names(runs, votes)
     }
@@ -230,7 +243,7 @@ object HeuristicNameTagger : NameTagger {
     // Runs
 
     /** A capitalised word that could be part of a name at all. */
-    private fun isEligible(token: Token): Boolean {
+    private fun isEligible(token: Token, excluded: Set<String>): Boolean {
         if (!token.isCapitalised) return false
         val key = token.key
         if (key in excluded || key in NameFinder.honorifics) return false
@@ -245,7 +258,7 @@ object HeuristicNameTagger : NameTagger {
      * Consecutive eligible capitals on one line with nothing between them, an
      * honorific in front set aside, a possessive or a contraction ending them.
      */
-    private fun runs(tokens: List<Token>, headings: Set<Int>): List<Run> {
+    private fun runs(tokens: List<Token>, headings: Set<Int>, excluded: Set<String>): List<Run> {
         val runs = ArrayList<Run>()
         var current = ArrayList<Token>()
         var before: Token? = null
@@ -266,7 +279,7 @@ object HeuristicNameTagger : NameTagger {
             // An honorific in front of a name is not part of it, and its full
             // stop does not end a sentence.
             val next = tokens.getOrNull(index + 1)
-            if (isHonorific(token) && next != null && next.lineIndex == token.lineIndex && isEligible(next)) {
+            if (isHonorific(token) && next != null && next.lineIndex == token.lineIndex && isEligible(next, excluded)) {
                 close()
                 next.isInitial = false
                 before = token
@@ -275,7 +288,7 @@ object HeuristicNameTagger : NameTagger {
                 index += 2
                 continue
             }
-            if (!isEligible(token)) {
+            if (!isEligible(token, excluded)) {
                 close()
                 index += 1
                 continue
@@ -481,8 +494,25 @@ object HeuristicNameTagger : NameTagger {
         "okay",
     )
 
+    /**
+     * [QueryTerms.capitalisedNonNames] as it stood before 1.11.0, frozen for
+     * the same reason: 1.11.0 added the plurals ("Chapters", "Books") to the
+     * question gate's list, and the index keeps this one. Swift's index never
+     * read the list at all — its names come from the system's tagger — so
+     * there the change could not move a name table either.
+     */
+    internal val INDEX_CAPITALISED_NON_NAMES: Set<String> = setOf(
+        "chapter", "section", "part", "book", "volume", "page",
+        "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
+        "january", "february", "march", "april", "june", "july",
+        "august", "september", "october", "november", "december",
+    )
+
     private val excluded: Set<String> by lazy {
         INDEX_SENTENCE_OPENERS + QueryTerms.stopWords + QuestionReader.leadingFillers +
-            INDEX_QUESTION_IMPERATIVES + QueryTerms.capitalisedNonNames + INTERJECTIONS + NEVER_PEOPLE
+            INDEX_QUESTION_IMPERATIVES + INDEX_CAPITALISED_NON_NAMES + INTERJECTIONS + NEVER_PEOPLE
     }
+
+    /** [excluded], and the gate's capitals that are never names as the list stands now. */
+    private val excludedInQuestion: Set<String> by lazy { excluded + QueryTerms.capitalisedNonNames }
 }

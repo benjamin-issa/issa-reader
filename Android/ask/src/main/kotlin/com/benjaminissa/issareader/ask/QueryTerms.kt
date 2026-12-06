@@ -97,7 +97,9 @@ data class QueryTerms(
             bookNames: Set<String> = emptySet(),
         ): QueryTerms {
             val sanitised = sanitise(question)
-            val known = knownNames.map { it.lowercasedSwift() }.toSet()
+            // By tokens, so a name the book prints with a curly apostrophe or
+            // an accent is the name the question's own tokens spell.
+            val known = knownNames.map { tokens(it).joinToString(" ") }.toSet()
 
             val names = taggedNames(sanitised).toMutableList()
             val terms = ArrayList<String>()
@@ -313,9 +315,10 @@ data class QueryTerms(
 
         /**
          * Splits a whitespace-delimited word of a question on unspaced
-         * word-joining punctuation (`—`, `–`, `―`, `/`, `:`), so compounds
-         * like "Anyway—Cheshire?", "friend/Cheshire?" or "note:Cheshire?"
-         * cannot hide an unread name behind a skipped opener or a lower-case
+         * word-joining punctuation (`—`, `–`, `―`, `/`, `:`, `,`, `;`), so
+         * compounds like "Anyway—Cheshire?", "Anyway,Gatsby's", "Hold
+         * on,Cheshire?", "friend/Cheshire?" or "note:Cheshire?" neither probe
+         * a skipped opener nor hide an unread name behind a lower-case
          * prefix. An em dash and a colon open a new clause; the others do not.
          */
         internal fun splitQuestionWord(word: String): List<QuestionSegment> {
@@ -344,7 +347,7 @@ data class QueryTerms(
         }
 
         /** Em dash, en dash, horizontal bar, slash and colon. */
-        private val QUESTION_WORD_JOINERS: Set<Int> = setOf(0x2014, 0x2013, 0x2015, '/'.code, ':'.code)
+        private val QUESTION_WORD_JOINERS: Set<Int> = setOf(0x2014, 0x2013, 0x2015, '/'.code, ':'.code, ','.code, ';'.code)
 
         /**
          * The capitalised parts after a hyphen in a word that starts in lower
@@ -554,6 +557,7 @@ data class QueryTerms(
             "remind", "give", "list", "show", "compare", "connect", "define",
             "distinguish", "identify", "outline", "reconsider", "recount", "say",
             "talk", "remember", "recall", "help", "name", "find", "please",
+            "catch", "refresh",
             "whats", "whos", "wheres", "hows", "whys", "wait", "okay",
         )
 
@@ -563,7 +567,8 @@ data class QueryTerms(
          * can spoil.
          */
         internal val capitalisedNonNames: Set<String> = setOf(
-            "chapter", "section", "part", "book", "volume", "page",
+            "chapter", "chapters", "section", "sections", "part", "parts",
+            "book", "books", "volume", "volumes", "page", "pages",
             "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
             "january", "february", "march", "april", "june", "july",
             "august", "september", "october", "november", "december",
@@ -648,7 +653,13 @@ data class QueryTerms(
                 flush(question.length)
             }
             if (collapsed.graphemeCount() <= maximumQuestionLength) return collapsed
-            return collapsed.graphemePrefix(maximumQuestionLength).trimmingWhitespaces()
+            // Cut at the last whole word, so a name is never sent as its
+            // first half: unless the cut already falls on a space.
+            val prefix = collapsed.graphemePrefix(maximumQuestionLength)
+            val next = collapsed.substring(prefix.length).graphemePrefix(1)
+            val space = prefix.lastIndexOf(' ')
+            if (next != " " && space > 0) return prefix.substring(0, space)
+            return prefix.trimmingWhitespaces()
         }
 
         /**
@@ -688,7 +699,8 @@ data class QueryTerms(
             return out
         }
 
-        internal fun taggedNames(text: String): List<String> = NameFinder.names(text, spineIndex = 0).map { it.name }
+        internal fun taggedNames(text: String): List<String> =
+            NameFinder.names(text, spineIndex = 0, inQuestion = true).map { it.name }
 
         /** Questions that are asking for the story so far rather than for a fact. */
         internal fun isRecapQuestion(question: String): Boolean {
