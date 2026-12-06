@@ -1,15 +1,21 @@
 package com.benjaminissa.issareader.app.ui.settings
 
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertHasClickAction
-import androidx.compose.ui.test.assertHasNoClickAction
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.isToggleable
@@ -19,8 +25,13 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.height
 import com.benjaminissa.issareader.app.TestTokens
 import com.benjaminissa.issareader.app.ask.AIKeys
 import com.benjaminissa.issareader.app.ask.AskAICopy
@@ -56,6 +67,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import java.time.Instant
 import java.util.Collections
 
@@ -90,6 +102,11 @@ class ProviderKeySetupTest {
     private val sol = ProviderModel("gpt-6.2-sol", "GPT-6.2 Sol", 1_050_000, supportsEffort = true)
     private val terra = ProviderModel("gpt-6.1-terra", "GPT-6.1 Terra", 1_050_000, supportsEffort = true)
     private val luna = ProviderModel("gpt-6-luna", "GPT-6 Luna", 400_000)
+
+    /** Models an account lists that the app was never tested with: the ones folded under "Other models". */
+    private val oldTerra = ProviderModel("gpt-5.6-terra", "GPT-5.6 Terra", 400_000)
+    private val mini = ProviderModel("gpt-4.1-mini", "GPT-4.1 Mini", 1_000_000)
+    private val fourO = ProviderModel("gpt-4o", "GPT-4o", 128_000)
     private val email = "reader@example.com"
 
     /** The browser: open until the test says how the sign-in ended. */
@@ -379,6 +396,7 @@ class ProviderKeySetupTest {
         compose.onNodeWithTag("aiKey.model.gpt-6.1-terra").assertIsSelected()
         compose.onNodeWithTag("aiKey.model.gpt-6.2-sol").assertIsNotSelected()
         assertEquals("all three are models the app was tested with", 3, compose.onAllNodes(hasText(AskAICopy.MODEL_TESTED)).fetchSemanticsNodes().size)
+        assertFalse("and so there is nothing to fold", exists("aiKey.model.others"))
         assertNull("nothing is saved by signing in", tokens.read("openai.oauth"))
         assertFalse(coordinator.keys.hasAny)
 
@@ -616,6 +634,247 @@ class ProviderKeySetupTest {
         assertTrue(exists("aiKey.signInWithChatGPT"))
     }
 
+    // The model pages: the list, its fold, and the bar under it
+
+    /** A key's list with models the app was never tested with, as OpenAI lists them: in the catalogue's order. */
+    private val longList get() = listOf(terra, sol, oldTerra, luna, mini, fourO)
+
+    private fun checkAKey(models: List<ProviderModel>, kind: ProviderKind = ProviderKind.OPENAI) {
+        showKey(kind)
+        compose.onNodeWithTag("aiKey.field").performTextInput("sk-test-1")
+        compose.onNodeWithTag("aiKey.check").performClick()
+        listed.complete(models)
+        compose.waitUntil(5_000) { exists("aiKey.agree") }
+    }
+
+    private fun inTheBar(tag: String) = compose.onNode(hasTestTag(tag) and hasAnyAncestor(hasTestTag("ask.pinnedBar")), useUnmergedTree = true)
+
+    private fun inTheList(tag: String) = compose.onNode(hasTestTag(tag) and hasAnyAncestor(hasTestTag("screen.aiKey")), useUnmergedTree = true)
+
+    @Test
+    fun `the tested models are the list, and the rest are under Other models until it is opened`() {
+        checkAKey(longList)
+
+        for (model in listOf(terra, sol, luna)) rowSays("aiKey.model.${model.id}", AskAICopy.MODEL_TESTED)
+        compose.onNodeWithTag("aiKey.model.gpt-6.1-terra").assertIsSelected()
+        rowSays("aiKey.model.others", AskAICopy.MODEL_OTHERS)
+        for (model in listOf(oldTerra, mini, fourO)) assertFalse("${model.id} is folded away", exists("aiKey.model.${model.id}"))
+
+        compose.onNodeWithTag("aiKey.model.others").performClick()
+        compose.waitForIdle()
+
+        for (model in listOf(oldTerra, mini, fourO)) assertTrue(model.id, exists("aiKey.model.${model.id}"))
+        assertEquals("only the three were tested", 3, compose.onAllNodes(hasText(AskAICopy.MODEL_TESTED)).fetchSemanticsNodes().size)
+        // The last of the folded rows, and it is that one that is chosen and saved.
+        compose.onNodeWithTag("aiKey.model.gpt-4o").performClick()
+        compose.onNodeWithTag("aiKey.model.gpt-4o").assertIsSelected()
+        compose.onNodeWithTag("aiKey.model.gpt-4.1-mini").assertIsNotSelected()
+        compose.onNodeWithTag("aiKey.model.gpt-6.1-terra").assertIsNotSelected()
+
+        // Folded over the reader's own choice, the row names it.
+        compose.onNodeWithTag("aiKey.model.others").performClick()
+        compose.waitForIdle()
+        assertFalse(exists("aiKey.model.gpt-4o"))
+        rowSays("aiKey.model.others", "GPT-4o")
+
+        compose.onNodeWithTag("aiKey.agree").performClick()
+        compose.waitForIdle()
+        assertEquals(fourO, coordinator.keys.registration(ProviderKind.OPENAI)?.model)
+    }
+
+    @Test
+    fun `a model chosen above the fold leaves it as the reader left it, and the closed row names nothing`() {
+        checkAKey(longList)
+        compose.onNodeWithTag("aiKey.model.others").performClick()
+        compose.waitForIdle()
+
+        // A middle row of the folded ones, then one of the tested: the fold
+        // stays open, as the reader left it.
+        compose.onNodeWithTag("aiKey.model.gpt-4.1-mini").performClick()
+        compose.onNodeWithTag("aiKey.model.gpt-4.1-mini").assertIsSelected()
+        compose.onNodeWithTag("aiKey.model.gpt-6-luna").performClick()
+        compose.waitForIdle()
+        assertTrue("the fold closed under the reader", exists("aiKey.model.gpt-4.1-mini"))
+        compose.onNodeWithTag("aiKey.model.gpt-6-luna").assertIsSelected()
+        compose.onNodeWithTag("aiKey.model.gpt-4.1-mini").assertIsNotSelected()
+
+        compose.onNodeWithTag("aiKey.model.others").performClick()
+        compose.waitForIdle()
+        for (model in longList) compose.onNode(hasTestTag("aiKey.model.others") and hasAnyDescendant(hasText(model.displayName)), useUnmergedTree = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun `an account with none of the tested models lists them all, with no fold`() {
+        checkAKey(listOf(oldTerra, mini, fourO))
+
+        assertFalse(exists("aiKey.model.others"))
+        for (model in listOf(oldTerra, mini, fourO)) assertTrue(model.id, exists("aiKey.model.${model.id}"))
+        doesNotSay(AskAICopy.MODEL_TESTED)
+        // No Sol and no tested Terra: the newest Terra it has.
+        compose.onNodeWithTag("aiKey.model.gpt-5.6-terra").assertIsSelected()
+    }
+
+    @Test
+    fun `the switch, the consent and the button are in the bar, not in the list`() {
+        checkAKey(longList)
+
+        compose.onNodeWithTag("ask.pinnedBar").assertIsDisplayed()
+        inTheBar("aiKey.makeDefault").assertExists()
+        inTheBar("ask.model.consent").assertExists()
+        inTheBar("aiKey.agree").assertExists()
+        for (tag in listOf("aiKey.makeDefault", "ask.model.consent", "aiKey.agree")) inTheList(tag).assertDoesNotExist()
+        inTheList("aiKey.model.gpt-6.1-terra").assertExists()
+        compose.onNodeWithTag("ask.model.consent", useUnmergedTree = true).assertTextEquals(AskAICopy.keyConsent(ProviderKind.OPENAI))
+    }
+
+    @Test
+    fun `a plan's page has the bar without a consent sentence`() {
+        planModels = { longList }
+        signInToTheList()
+
+        inTheBar("aiKey.makeDefault").assertExists()
+        inTheBar("aiKey.agree").assertExists()
+        assertFalse("what is sent was agreed to before the browser opened", exists("ask.model.consent"))
+        rowSays("aiKey.agree", AskAICopy.CHATGPT_CONNECT)
+        rowSays("aiKey.model.others", AskAICopy.MODEL_OTHERS)
+    }
+
+    /**
+     * What the bar is for. The button was the list's last row, and under a
+     * list of everything an account may use it was pages away: on a phone's
+     * screen, with thirty models, it is in view as the page opens, and still
+     * there when the list has been scrolled to its end.
+     */
+    @Test
+    @Config(qualifiers = "w360dp-h640dp-xxhdpi")
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun `under a long list the button is in view without scrolling, and the list scrolls above it`() {
+        val many = (1..30).map { ProviderModel("gpt-4.1-custom-%02d".format(it), "Custom %02d".format(it), 128_000) }
+        checkAKey(many)
+
+        val bar = compose.onNodeWithTag("ask.pinnedBar").getUnclippedBoundsInRoot()
+        val page = compose.onRoot().getUnclippedBoundsInRoot()
+        assertEquals("the bar is at the foot of the page", page.bottom, bar.bottom)
+        compose.onNodeWithTag("aiKey.agree").assertIsDisplayed()
+        compose.onNode(hasTestTag("aiKey.makeDefault") and isToggleable()).assertIsDisplayed()
+        compose.onNodeWithTag("ask.model.consent", useUnmergedTree = true).assertIsDisplayed()
+        val last = many.last()
+        compose.onNodeWithTag("aiKey.model.${last.id}").assertIsNotDisplayed()
+
+        compose.onNodeWithTag("screen.aiKey").performScrollToNode(hasTestTag("aiKey.model.${last.id}"))
+        compose.waitForIdle()
+
+        val row = compose.onNodeWithTag("aiKey.model.${last.id}").assertIsDisplayed().getUnclippedBoundsInRoot()
+        assertTrue("the last row is above the bar, not behind it", row.bottom <= compose.onNodeWithTag("ask.pinnedBar").getUnclippedBoundsInRoot().top)
+        compose.onNodeWithTag("aiKey.agree").assertIsDisplayed()
+        assertEquals("the bar did not move", bar, compose.onNodeWithTag("ask.pinnedBar").getUnclippedBoundsInRoot())
+
+        // The last row of thirty, and a middle one before it: each is the one chosen.
+        compose.onNodeWithTag("aiKey.model.${many[14].id}").assertIsNotSelected()
+        compose.onNodeWithTag("aiKey.model.${last.id}").performClick()
+        compose.onNodeWithTag("aiKey.model.${last.id}").assertIsSelected()
+        compose.onNodeWithTag("aiKey.model.${many[28].id}").assertIsNotSelected()
+        compose.onNodeWithTag("aiKey.agree").performClick()
+        compose.waitForIdle()
+        assertEquals(last, coordinator.keys.registration(ProviderKind.OPENAI)?.model)
+    }
+
+    /**
+     * At the largest text a switch, a sentence and a button are most of a
+     * phone's screen. The bar stops at half the page, so the list keeps room
+     * to scroll; what is above the button scrolls inside the bar, which opens
+     * on the sentence the button agrees to; and the button never leaves.
+     *
+     * Under native graphics, as the test above, so that text is measured at
+     * its size: under Robolectric's default ones twice the size changed
+     * nothing, and the bar never had to scroll.
+     */
+    @Test
+    @Config(qualifiers = "w360dp-h640dp-xxhdpi")
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun `at the largest text the bar takes half the page at most, and its button stays`() {
+        compose.setContent {
+            val density = LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale = 2f)) {
+                IssaTheme(darkTheme = false) { ProviderKeyEntry(ProviderKind.OPENAI, coordinator, onBack = {}, onDone = { dones += 1 }) }
+            }
+        }
+        compose.onNodeWithTag("aiKey.field").performTextInput("sk-test-1")
+        // At this size the key's own page is longer than the screen.
+        compose.onNodeWithTag("screen.aiKey").performScrollToNode(hasTestTag("aiKey.check"))
+        compose.onNodeWithTag("aiKey.check").performClick()
+        listed.complete(longList)
+        compose.waitUntil(5_000) { exists("aiKey.agree") }
+
+        val page = compose.onRoot().getUnclippedBoundsInRoot()
+        val bar = compose.onNodeWithTag("ask.pinnedBar").getUnclippedBoundsInRoot()
+        assertTrue("the bar took ${bar.height} of ${page.height}", bar.height <= page.height / 2 + 1.dp)
+        assertEquals(page.bottom, bar.bottom)
+        val button = compose.onNodeWithTag("aiKey.agree").assertIsDisplayed().getUnclippedBoundsInRoot()
+        assertTrue("the button is whole, inside the bar", button.top >= bar.top && button.bottom <= bar.bottom)
+        // It opens at its end: the sentence the button agrees to ends directly
+        // above it, and the switch is what has scrolled up past the bar's top.
+        val consent = compose.onNodeWithTag("ask.model.consent", useUnmergedTree = true).assertIsDisplayed().getUnclippedBoundsInRoot()
+        assertTrue("the sentence ends ${button.top - consent.bottom} above the button", consent.bottom <= button.top && button.top - consent.bottom <= 13.dp)
+        val switch = compose.onNode(hasTestTag("aiKey.makeDefault") and isToggleable()).getUnclippedBoundsInRoot()
+        assertTrue("what is above the button did not need to scroll: the switch is at ${switch.top}, the bar from ${bar.top} to ${bar.bottom} of ${page.height}", switch.top < bar.top)
+        // And the list still has room: its first row is in view above the bar.
+        val first = compose.onNodeWithTag("aiKey.model.gpt-6.1-terra").assertIsDisplayed().getUnclippedBoundsInRoot()
+        assertTrue(first.bottom <= bar.top)
+
+        compose.onNodeWithTag("aiKey.agree").performClick()
+        compose.waitForIdle()
+        assertEquals(terra, coordinator.keys.registration(ProviderKind.OPENAI)?.model)
+        assertEquals(1, dones)
+    }
+
+    /**
+     * The model in use can be one the app never tested: a reader chose it
+     * from the long list. Folded, Manage › Model would open with nothing
+     * chosen anywhere on it.
+     */
+    @Test
+    fun `the Model page opens the fold on a model in use that is inside it`() {
+        planModels = { longList }
+        assertTrue(coordinator.registerSignIn(ProviderKind.OPENAI, session(), mini))
+        var backed = 0
+        compose.setContent { IssaTheme(darkTheme = false) { ChangeProviderModelScreen(ProviderKind.OPENAI, coordinator, onBack = { backed += 1 }) } }
+        compose.waitUntil(5_000) { exists("aiKey.useModel") }
+
+        compose.onNodeWithTag("aiKey.model.gpt-4.1-mini").assertIsSelected()
+        compose.onNodeWithTag("aiKey.model.gpt-4o").assertIsNotSelected()
+        inTheBar("aiKey.useModel").assertExists()
+        compose.onNode(hasTestTag("aiKey.useModel") and hasAnyAncestor(hasTestTag("screen.aiKey.model")), useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithTag("aiKey.useModel").assertIsNotEnabled()
+        assertFalse("the Model page asks nothing but the model", exists("aiKey.makeDefault"))
+        assertFalse(exists("ask.model.consent"))
+
+        // The row after it in the fold, and it is that one the account is given.
+        compose.onNodeWithTag("aiKey.model.gpt-4o").performClick()
+        compose.onNodeWithTag("aiKey.useModel").assertIsEnabled()
+        compose.onNodeWithTag("aiKey.useModel").performClick()
+        assertEquals(fourO, coordinator.keys.registration(ProviderKind.OPENAI)?.model)
+        assertEquals(1, backed)
+    }
+
+    @Test
+    fun `the Model page keeps the fold closed over a tested model in use, and has no bar until there is a list`() {
+        assertTrue(coordinator.registerKey(ProviderKind.OPENAI, "sk-test-1", sol))
+        compose.setContent { IssaTheme(darkTheme = false) { ChangeProviderModelScreen(ProviderKind.OPENAI, coordinator, onBack = {}) } }
+        compose.waitForIdle()
+        assertFalse("nothing to finish yet", exists("ask.pinnedBar"))
+
+        listed.complete(longList)
+        compose.waitUntil(5_000) { exists("aiKey.useModel") }
+
+        says(AskAICopy.MODEL_HEADER_KEY)
+        compose.onNodeWithTag("aiKey.model.gpt-6.2-sol").assertIsSelected()
+        compose.onNodeWithTag("aiKey.model.gpt-6.1-terra").assertIsNotSelected()
+        rowSays("aiKey.model.others", AskAICopy.MODEL_OTHERS)
+        assertFalse(exists("aiKey.model.gpt-4o"))
+        inTheBar("aiKey.useModel").assertExists()
+    }
+
     // Managing an account
 
     @Test
@@ -727,9 +986,18 @@ class ProviderKeySetupTest {
         // reader already connected is not moved.
         compose.onNodeWithTag("aiKey.model.gpt-6.2-sol").assertIsSelected()
         compose.onNodeWithTag("aiKey.model.gpt-6.1-terra").assertIsNotSelected()
-        compose.onNodeWithTag("aiKey.useModel").assertHasNoClickAction()
+        says("Use This Model")
+        compose.onNodeWithTag("aiKey.useModel").assertIsNotEnabled()
+        // Pressed while it is the model in use, it does nothing.
+        compose.onNodeWithTag("aiKey.useModel").performClick()
+        assertEquals(0, backed)
 
         // Another row of the list, which is not the one in use.
+        compose.onNodeWithTag("aiKey.model.gpt-6-luna").performClick()
+        compose.onNodeWithTag("aiKey.useModel").assertIsEnabled()
+        // Back on the model in use, there is nothing to change again.
+        compose.onNodeWithTag("aiKey.model.gpt-6.2-sol").performClick()
+        compose.onNodeWithTag("aiKey.useModel").assertIsNotEnabled()
         compose.onNodeWithTag("aiKey.model.gpt-6-luna").performClick()
         compose.onNodeWithTag("aiKey.useModel").performClick()
 
@@ -751,6 +1019,7 @@ class ProviderKeySetupTest {
             compose.onAllNodes(hasText("Your ChatGPT sign-in isn't on this phone any more.")).fetchSemanticsNodes().isNotEmpty()
         }
         assertFalse(exists("aiKey.useModel"))
+        assertFalse("no bar with nothing in it", exists("ask.pinnedBar"))
     }
 
     @Test

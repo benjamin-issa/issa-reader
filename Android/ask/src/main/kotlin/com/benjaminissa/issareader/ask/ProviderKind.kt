@@ -171,6 +171,79 @@ enum class ProviderKind(val rawValue: String) {
 }
 
 /**
+ * The list a reader chooses a model from, laid out for this provider: see
+ * [ProviderModelGroups].
+ *
+ * @param models what the account lists, in the catalogue's order.
+ * @param chosen the model ticked as the page opens: the one preselected for
+ *   a new connection, or the one stored with an account.
+ */
+fun ProviderKind.modelGroups(models: List<ProviderModel>, chosen: ProviderModel?): ProviderModelGroups = ProviderModelGroups(
+    models = models,
+    tested = testedModelIds,
+    preselectedId = preferredModel(models)?.id,
+    chosenId = chosen?.id,
+)
+
+/**
+ * How the list a reader chooses a model from is laid out.
+ *
+ * An account lists every model it may use, and for OpenAI that is dozens. The
+ * list filled the page and read as the whole of it: testers ticked a model
+ * and left, never reaching the button below that connects. So the models the
+ * app was tested with are the list, and the rest are one row, "Other models",
+ * that opens.
+ *
+ * A value rather than a screen's `filter`, because the three rules below are
+ * each a way for a reader to lose sight of their own choice.
+ */
+data class ProviderModelGroups(
+    /**
+     * The rows always in view: the tested models in the catalogue's order,
+     * the preselected one leading. Every model, when none is a tested one.
+     */
+    val shown: List<ProviderModel>,
+    /**
+     * The rows under "Other models", in the catalogue's order. Empty when
+     * there is nothing to fold, and then the row is not drawn.
+     */
+    val others: List<ProviderModel>,
+    /**
+     * Whether "Other models" opens already unfolded: only when the ticked
+     * model is inside it, which a closed row would hide.
+     */
+    val othersStartOpen: Boolean,
+) {
+    /**
+     * Whether this model is one of the folded ones, for the closed row to
+     * name it: a reader who folds the list over their choice still sees it.
+     */
+    fun isAmongOthers(model: ProviderModel?): Boolean = model != null && others.any { it.id == model.id }
+
+    companion object {
+        /**
+         * @param models what the account lists, in the catalogue's order.
+         * @param tested the ids the provider study ran ([ProviderKind.testedModelIds]).
+         * @param preselectedId the model a new connection starts on.
+         * @param chosenId the model ticked as the page opens.
+         */
+        operator fun invoke(models: List<ProviderModel>, tested: Set<String>, preselectedId: String?, chosenId: String?): ProviderModelGroups {
+            val shown = models.filter { it.id in tested }
+            // An account with none of the tested models has no short list to
+            // offer: everything it has, as before, and no row that opens.
+            if (shown.isEmpty()) return ProviderModelGroups(shown = models, others = emptyList(), othersStartOpen = false)
+            val index = shown.indexOfFirst { it.id == preselectedId }
+            val others = models.filter { it.id !in tested }
+            return ProviderModelGroups(
+                shown = if (index > 0) listOf(shown[index]) + shown.subList(0, index) + shown.subList(index + 1, shown.size) else shown,
+                others = others,
+                othersStartOpen = others.any { it.id == chosenId },
+            )
+        }
+    }
+}
+
+/**
  * One model a reader's key can use, as the provider listed it.
  *
  * Stored with the key's registration (not the key itself — that is in the

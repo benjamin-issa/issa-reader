@@ -166,6 +166,9 @@ object AskAICopy {
     const val MODEL_TITLE = "Choose a model"
     const val MODEL_HEADER_PLAN = "Models your ChatGPT plan can use"
     const val MODEL_TESTED = "Tested with Issa Reader"
+
+    /** The row the untested models are folded under. */
+    const val MODEL_OTHERS = "Other models"
     const val MODEL_FOOTER_PLAN = "Larger models answer better and use more of your plan’s limit."
     const val MAKE_DEFAULT_TITLE = "Make it my default"
 

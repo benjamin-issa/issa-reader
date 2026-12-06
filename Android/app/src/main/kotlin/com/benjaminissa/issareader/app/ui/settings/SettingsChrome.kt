@@ -86,6 +86,10 @@ internal val IconRowDivider = 50.dp
  *
  * @param listTag the list's test tag, the Swift view's `accessibilityIdentifier`.
  * @param titleAccessory drawn after a large title: Ask AI's Beta capsule.
+ * @param bottomBar fixed under the list, for a page whose one way forward
+ *   must stay in view however long the list is ([AskPinnedBar]). It answers
+ *   for the bottom of the screen itself: the system's insets and the mini
+ *   player's band.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalComposeUiApi::class)
 @Composable
@@ -98,6 +102,7 @@ internal fun SettingsPage(
     actions: @Composable RowScope.() -> Unit = {},
     overlay: @Composable BoxScope.() -> Unit = {},
     titleAccessory: (@Composable () -> Unit)? = null,
+    bottomBar: (@Composable () -> Unit)? = null,
     content: LazyListScope.() -> Unit,
 ) {
     val behavior = if (largeTitle) {
@@ -118,14 +123,23 @@ internal fun SettingsPage(
                 InlineTitleBar(title, onBack = onBack, actions = actions, scrollBehavior = behavior)
             }
         },
+        bottomBar = { bottomBar?.invoke() },
     ) { padding ->
-        Box(Modifier.fillMaxSize()) {
+        // A bar takes its height off the list, where the system's insets and
+        // the band are only padding at the list's end: a row scrolled into
+        // view is then above the bar, never behind it.
+        val barHeight = if (bottomBar != null) padding.calculateBottomPadding() else 0.dp
+        Box(Modifier.fillMaxSize().padding(bottom = barHeight)) {
             PaperList(
                 modifier = Modifier.fillMaxSize().then(if (listTag != null) Modifier.testTag(listTag) else Modifier),
                 contentPadding = PaddingValues(
                     top = padding.calculateTopPadding(),
-                    // Past the mini player's band too, inside the tabs: the list runs beneath it.
-                    bottom = padding.calculateBottomPadding() + Metrics.spacing32 + LocalPlayerBand.current,
+                    bottom = if (bottomBar != null) {
+                        Metrics.spacing32
+                    } else {
+                        // Past the mini player's band too, inside the tabs: the list runs beneath it.
+                        padding.calculateBottomPadding() + Metrics.spacing32 + LocalPlayerBand.current
+                    },
                 ),
                 content = content,
             )
