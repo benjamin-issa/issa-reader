@@ -43,6 +43,9 @@ targets:
     platform: watchOS
     sources:
       - path: Apps/IssaReader-Watch/Sources
+      # The one file of the iPhone's shared sources the Watch compiles: the
+      # keychain the sign-in token is kept in.
+      - path: Apps/Shared/Sources/KeychainStorage.swift
       # Compiled into the widget extension as well.
       - path: Apps/IssaReader-Watch/Shared
       - path: Apps/IssaReader-Watch/Assets.xcassets

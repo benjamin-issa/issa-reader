@@ -1,13 +1,25 @@
+import IssaCore
 import IssaWatchCore
 import SwiftUI
 
 @main
 struct IssaReaderWatchApp: App {
+    @State private var model: WatchAppModel
+
+    init() {
+        #if ISSA_UITEST_FIXTURE
+        if let fixture = WatchUITestFixture.model() {
+            _model = State(initialValue: fixture)
+            return
+        }
+        #endif
+        _model = State(initialValue: WatchAppModel(.live))
+    }
+
     var body: some Scene {
         WindowGroup {
-            NavigationStack {
-                EmptyLibraryView()
-            }
+            WatchRootView()
+                .environment(model)
             #if ISSA_UITEST_FIXTURE
             // Zero-sized and invisible; see `WatchLayoutProbe`.
             .overlay(alignment: .topLeading) {
@@ -15,5 +27,42 @@ struct IssaReaderWatchApp: App {
             }
             #endif
         }
+        // A transfer finished while the app was not running. The model, and
+        // with it both download sessions, exists before either of these is
+        // awaited: the system hands a session's events to a session that is
+        // there to take them.
+        .backgroundTask(.urlSession(WatchDownloadManagers.wearerIdentifier)) { [model] in
+            await model.finishBackgroundDownloads(WatchDownloadManagers.wearerIdentifier)
+        }
+        .backgroundTask(.urlSession(WatchDownloadManagers.phoneIdentifier)) { [model] in
+            await model.finishBackgroundDownloads(WatchDownloadManagers.phoneIdentifier)
+        }
+        // The first chance after a finished book's day is up.
+        .backgroundTask(.appRefresh(WatchAppModel.cleanupRefreshIdentifier)) { [model] in
+            await model.backgroundRefresh()
+        }
+    }
+}
+
+extension WatchDependencies {
+    /// The app's own: the Watch's storage, its keychain, and the link to the
+    /// iPhone.
+    @MainActor static var live: WatchDependencies {
+        // The Watch's own service, apart from any other app's token.
+        let keychain = KeychainStorage(service: "com.benjaminissa.issareader.watch.token")
+        // Before anything reads it: a token left in the keychain by an
+        // install that has since been deleted is not this install's.
+        InstallMarker.settle(keychain)
+        return WatchDependencies(
+            root: StorageRoot.url,
+            defaults: .standard,
+            keychain: keychain,
+            link: WatchPhoneLink(),
+            downloads: nil,
+            freeBytes: { DiskSpace.available() },
+            now: { Date() },
+            isLive: true,
+            codeTransport: nil,
+            afterStart: nil)
     }
 }
