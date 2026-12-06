@@ -70,7 +70,7 @@ final class WatchCompanion: PhoneBridgeHost {
             storedAccount: app.session.flatMap {
                 UserDefaults.standard.string(forKey: AppModel.accountKey(for: $0.serverURL))
             },
-            lastServer: app.serverAddress)
+            lastServer: app.serverAddress, isConnecting: app.isConnecting)
     }
 
     /// What the app's state says of its sign-in.
@@ -80,9 +80,15 @@ final class WatchCompanion: PhoneBridgeHost {
     /// kept shelf with its kept token, and that is the token the Watch would
     /// be given, under the account it was last signed in as. Until the launch
     /// has got that far, nothing is known.
+    ///
+    /// - Parameter isConnecting: whether `AppModel.connect` is under way. A
+    ///   session it has only just made says signed out until its stored token
+    ///   has been looked at, and on every launch with a kept shelf the library
+    ///   is on screen for that moment. Taken for a sign-out, it told the Watch
+    ///   so, and moved the epoch twice, each time the iPhone app was opened.
     static func signIn(
         phase: AppModel.Phase, session: Session.State?, server: URL?, storedAccount: String?,
-        lastServer: String,
+        lastServer: String, isConnecting: Bool,
     ) -> PhoneSignIn {
         let last = lastServer.isEmpty ? nil : lastServer
         switch phase {
@@ -99,7 +105,7 @@ final class WatchCompanion: PhoneBridgeHost {
             case .signingIn, .failed:
                 return .signedIn(server: server.absoluteString, accountID: storedAccount, user: nil)
             case .signedOut, .expired:
-                return .signedOut(lastServer: last)
+                return isConnecting ? .unsettled : .signedOut(lastServer: last)
             }
         }
     }

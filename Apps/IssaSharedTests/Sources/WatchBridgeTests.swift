@@ -204,10 +204,10 @@ extension WidgetStorage {
         func signInMapping() {
             let server = URL(string: "https://library.example.com")!
             let user = User(id: "reader-A", name: "Ada", username: "ada")
-            func signIn(_ phase: AppModel.Phase, _ session: Session.State?) -> PhoneSignIn {
+            func signIn(_ phase: AppModel.Phase, _ session: Session.State?, connecting: Bool = false) -> PhoneSignIn {
                 WatchCompanion.signIn(
                     phase: phase, session: session, server: server, storedAccount: "kept",
-                    lastServer: "library.example.com")
+                    lastServer: "library.example.com", isConnecting: connecting)
             }
             let address = server.absoluteString
             #expect(signIn(.launching, nil) == .unsettled)
@@ -225,11 +225,43 @@ extension WidgetStorage {
             #expect(signIn(.expired, .expired) == .signedOut(lastServer: "library.example.com"))
             #expect(signIn(.chooseServer, nil) == .signedOut(lastServer: "library.example.com"))
             #expect(WatchCompanion.signIn(
-                phase: .chooseServer, session: nil, server: nil, storedAccount: nil, lastServer: "")
-                == .signedOut(lastServer: nil))
+                phase: .chooseServer, session: nil, server: nil, storedAccount: nil, lastServer: "",
+                isConnecting: false) == .signedOut(lastServer: nil))
             // A name that is there but empty is no name.
             let unnamed = User(id: "reader-A", name: "", username: "ada")
             #expect(signIn(.ready, .signedIn(unnamed)).user == "ada")
+        }
+
+        /// Every launch with a kept shelf puts the library on screen before
+        /// the session's stored token has been looked at, and a session that
+        /// new says signed out. Read as a sign-out, that told the Watch so
+        /// and moved the epoch twice on every launch, and threw away what the
+        /// Watch had said of listening on it: found by the layout sweep, as a
+        /// Reading tab with no line and no card.
+        @Test("a launch with a kept shelf is not a sign-out, though its new session says signed out for a moment")
+        func aLaunchIsNotASignOut() async throws {
+            let server = URL(string: "https://library.example.com")!
+            func during(_ session: Session.State) -> PhoneSignIn {
+                WatchCompanion.signIn(
+                    phase: .ready, session: session, server: server, storedAccount: "kept",
+                    lastServer: server.absoluteString, isConnecting: true)
+            }
+            #expect(during(.signedOut) == .unsettled)
+            #expect(during(.expired) == .unsettled)
+            // Once the stored token is being asked about, it is a sign-in.
+            #expect(during(.signingIn).state == .signedIn)
+
+            // And through the bridge: the moment passes, and nothing was told
+            // the Watch, nor forgotten.
+            let fixture = try await Self.signedIn()
+            defer { fixture.tearDown() }
+            fixture.bridge.received(context: Self.watchContext.propertyList)
+            let told = fixture.transport.contexts.count
+            fixture.bridge.signInChanged(during(.signedOut))
+            fixture.bridge.signInChanged(fixture.companion.currentSignIn)
+            #expect(fixture.transport.contexts.count == told)
+            #expect(fixture.bridge.state.auth.epoch == 1)
+            #expect(fixture.bridge.state.listening.last?.bookID == LifecycleServer.first)
         }
 
         @Test("a request that arrives while the app is still launching waits, and then gives up without a grant")
