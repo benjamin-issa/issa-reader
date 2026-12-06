@@ -5,6 +5,7 @@ import com.benjaminissa.issareader.app.ask.EmbeddingPolicy.Thermal
 import com.benjaminissa.issareader.ask.AskIndexStore.EmbeddingScope
 import com.benjaminissa.issareader.ask.BookSource
 import com.benjaminissa.issareader.ask.EmbeddingFault
+import com.benjaminissa.issareader.ask.ParatextPolicy
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -195,13 +196,14 @@ class EmbeddingSchedulerTest {
             embedder: com.benjaminissa.issareader.ask.EmbeddingModel,
             scope: EmbeddingScope,
             maxSpans: Int,
+            paratext: ParatextPolicy,
         ): Int {
             begun += 1
             if (begun == 1) {
                 withContext(NonCancellable) { firstBatch.await() }
                 return 0
             }
-            return work.embedNextBatch(bookUuid, embedder, scope, maxSpans)
+            return work.embedNextBatch(bookUuid, embedder, scope, maxSpans, paratext)
         }
     }
 
@@ -821,6 +823,214 @@ class EmbeddingSchedulerTest {
         runCurrent()
         assertEquals(0, rig.model.prewarms.get())
         assertFalse(rig.model.isResident)
+    }
+
+    // The earlier books of a series (1.11.0)
+
+    private val fourth = book("fourth-book")
+
+    /**
+     * A rig with [open] in the reader and the others the earlier volumes of
+     * its series, each with [pending] spans still to embed.
+     */
+    private fun TestScope.seriesRig(open: BookSource, read: Int, ahead: Int, pending: Int, vararg earlier: BookSource): Rig {
+        val rig = rig(read = 0, ahead = 0, books = emptyList())
+        rig.work.readPending[open.bookUuid] = read
+        rig.work.aheadPending[open.bookUuid] = ahead
+        for (volume in earlier) rig.work.readPending[volume.bookUuid] = pending
+        return rig
+    }
+
+    @Test
+    fun `earlier volumes are embedded after the chapters read and before the unread ones, newest first and each to its end`() = runTest {
+        val rig = seriesRig(fourth, read = 8, ahead = 8, pending = 16, first, second, third)
+        // Newest first: Book 3, then 2, then 1.
+        rig.scheduler.setEarlierVolumes(listOf(third, second, first), fourth.bookUuid)
+        rig.scheduler.activateBook(fourth, chapterIndex = 5)
+        runCurrent()
+
+        // The chapters read at once, and the newest earlier book's first batch straight after.
+        assertEquals(listOf(fourth.bookUuid to EmbeddingScope.UpToSpine(5), third.bookUuid to EmbeddingScope.All), rig.work.batches.map { it.first to it.second })
+        // Then at the unread chapters' pace: 400 ms between bursts, on the charger.
+        advanceTimeBy(399)
+        runCurrent()
+        assertEquals(2, rig.work.batches.size)
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals(3, rig.work.batches.size)
+
+        advanceTimeBy(10_000)
+        runCurrent()
+        assertFalse(rig.scheduler.isDriverRunning)
+        assertEquals(
+            "each earlier book to its end before the next is begun, and the open book's unread chapters last",
+            listOf(
+                fourth.bookUuid, third.bookUuid, third.bookUuid, second.bookUuid, second.bookUuid, first.bookUuid, first.bookUuid, fourth.bookUuid,
+            ),
+            rig.work.batches.map { it.first },
+        )
+        assertEquals(EmbeddingScope.AfterSpine(5), rig.work.batches.last().second)
+        // An earlier book's front and back matter is left out whatever the reader's switch says; the open book's is the reader's to say.
+        for ((batch, paratext) in rig.work.batches.zip(rig.work.batchParatext)) {
+            assertEquals(batch.first, if (batch.first == fourth.bookUuid) ParatextPolicy.READER_SETTING else ParatextPolicy.FORCED, paratext)
+        }
+        assertEquals(setOf(third.bookUuid, second.bookUuid, first.bookUuid), rig.work.forcedCounts.toSet())
+        assertTrue("an earlier book's index is built before it is counted", rig.work.prepared.containsAll(listOf(third.bookUuid, second.bookUuid, first.bookUuid)))
+        for (volume in listOf(first, second, third)) assertEquals(0, rig.work.readPending.getValue(volume.bookUuid))
+        // Never at the reader's own priority, and never with the reader's mark.
+        assertEquals(listOf(Priority.UTILITY), rig.priorities.distinct())
+        assertTrue(rig.marks.all { it.isEmpty() })
+    }
+
+    @Test
+    fun `on battery the earlier books are embedded as the unread chapters are, and not at all on a warm phone`() = runTest {
+        val environment = FakeEnvironment(power = EmbeddingPolicy.PowerReading(isCharging = false, batteryLevel = 0.7f))
+        val rig = rig(read = 0, ahead = 0, books = emptyList(), environment = environment)
+        rig.work.readPending[second.bookUuid] = 8
+        rig.scheduler.setEarlierVolumes(listOf(second), third.bookUuid)
+        rig.scheduler.activateBook(third, chapterIndex = 2)
+        runCurrent()
+        assertEquals(listOf(Triple(second.bookUuid, EmbeddingScope.All, 4)), rig.work.batches)
+        assertEquals(listOf(Priority.BACKGROUND), rig.priorities)
+        advanceTimeBy(2_499)
+        runCurrent()
+        assertEquals(1, rig.work.batches.size)
+
+        // Warm: paused, as the unread chapters would be, until the phone says it has cooled.
+        environment.thermal = Thermal.FAIR
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals(1, rig.work.batches.size)
+        assertFalse(rig.scheduler.isDriverRunning)
+        environment.thermal = Thermal.NOMINAL
+        environment.announce()
+        advanceTimeBy(100_000)
+        runCurrent()
+        assertEquals(0, rig.work.readPending.getValue(second.bookUuid))
+    }
+
+    /** The middle one of three, by name: the one whose download went, and no other. */
+    @Test
+    fun `an earlier book whose download goes is stopped in its batch, and the others go on`() = runTest {
+        val rig = seriesRig(fourth, read = 0, ahead = 0, pending = 8, first, second, third)
+        rig.scheduler.setEarlierVolumes(listOf(third, second, first), fourth.bookUuid)
+        rig.holdBatches()
+        rig.scheduler.activateBook(fourth, chapterIndex = 1)
+        runCurrent()
+        assertEquals(listOf(third.bookUuid), rig.work.batches.map { it.first })
+        rig.release(0)
+        advanceTimeBy(400)
+        runCurrent()
+        assertEquals(listOf(third.bookUuid, second.bookUuid), rig.work.batches.map { it.first })
+
+        // Book 2's download is deleted while its batch is inside the model.
+        val preparedBefore = rig.work.prepared.count { it == second.bookUuid }
+        rig.scheduler.removeBook(second.bookUuid)
+        runCurrent()
+        assertEquals("the batch in flight has to go with the book", 1, rig.work.cancelledBatches)
+        assertEquals(listOf(third.bookUuid, first.bookUuid), rig.scheduler.earlierVolumes(fourth.bookUuid))
+        assertTrue("the loop goes on with what is left", rig.scheduler.isDriverRunning)
+        assertEquals(first.bookUuid, rig.work.batches.last().first)
+        rig.release(2)
+        advanceTimeBy(10_000)
+        runCurrent()
+        assertEquals("a deleted download had its index built again", preparedBefore, rig.work.prepared.count { it == second.bookUuid })
+        assertEquals(8, rig.work.readPending.getValue(second.bookUuid))
+        assertEquals(0, rig.work.readPending.getValue(first.bookUuid))
+        assertEquals(fourth.bookUuid, rig.scheduler.activeBookUuid)
+    }
+
+    @Test
+    fun `taking the earlier books away stops the one being embedded, and the open book goes on`() = runTest {
+        val rig = seriesRig(third, read = 0, ahead = 8, pending = 8, first, second)
+        rig.scheduler.setEarlierVolumes(listOf(second, first), third.bookUuid)
+        rig.holdBatches()
+        rig.scheduler.activateBook(third, chapterIndex = 1)
+        runCurrent()
+        assertEquals(listOf(second.bookUuid), rig.work.batches.map { it.first })
+
+        // The reader chose the phone's own model: no series, so nothing of the earlier books.
+        rig.scheduler.setEarlierVolumes(emptyList(), third.bookUuid)
+        runCurrent()
+        assertEquals(1, rig.work.cancelledBatches)
+        assertTrue(rig.scheduler.earlierVolumes(third.bookUuid).isEmpty())
+        assertEquals(third.bookUuid to EmbeddingScope.AfterSpine(1), rig.work.batches.last().let { it.first to it.second })
+        rig.release(1)
+        advanceTimeBy(10_000)
+        runCurrent()
+        assertEquals("Book 1 was never begun", 8, rig.work.readPending.getValue(first.bookUuid))
+
+        // Told the same list again, nothing is stopped or started.
+        val batches = rig.work.batches.size
+        rig.scheduler.setEarlierVolumes(emptyList(), third.bookUuid)
+        runCurrent()
+        assertEquals(batches, rig.work.batches.size)
+    }
+
+    @Test
+    fun `an earlier book that will not index, or cannot be embedded, is passed over for the others`() = runTest {
+        val rig = seriesRig(fourth, read = 0, ahead = 8, pending = 8, first, second, third)
+        rig.work.unpreparable += third.bookUuid
+        rig.work.unembeddable += second.bookUuid
+        rig.scheduler.setEarlierVolumes(listOf(third, second, first), fourth.bookUuid)
+        rig.scheduler.activateBook(fourth, chapterIndex = 1)
+        advanceTimeBy(10_000)
+        runCurrent()
+
+        // Book 3 never reached the model; Book 2 was tried once; Book 1 and the open book were finished.
+        assertEquals(listOf(second.bookUuid, first.bookUuid, fourth.bookUuid), rig.work.batches.map { it.first })
+        assertEquals(0, rig.work.readPending.getValue(first.bookUuid))
+        assertEquals(0, rig.work.aheadPending.getValue(fourth.bookUuid))
+        assertFalse(rig.scheduler.isDriverRunning)
+    }
+
+    @Test
+    fun `earlier books belong to the book they were found for, and go when it does`() = runTest {
+        val rig = seriesRig(third, read = 0, ahead = 0, pending = 8, first, second)
+        // Another book's earlier volumes, while this one is open: nothing of them is embedded.
+        rig.scheduler.setEarlierVolumes(listOf(first), fourth.bookUuid)
+        rig.scheduler.activateBook(third, chapterIndex = 1)
+        runCurrent()
+        assertTrue(rig.work.batches.isEmpty())
+
+        // The open book itself, and a book named twice, are not its own earlier volumes.
+        rig.scheduler.setEarlierVolumes(listOf(third, second, second, first), third.bookUuid)
+        assertEquals(listOf(second.bookUuid, first.bookUuid), rig.scheduler.earlierVolumes(third.bookUuid))
+        runCurrent()
+        assertEquals(second.bookUuid, rig.work.batches.single().first)
+
+        // An account leaving takes its books: the device's own stays, here the last of the two.
+        rig.scheduler.purgeBooks(setOf(third.bookUuid, first.bookUuid))
+        assertEquals(listOf(first.bookUuid), rig.scheduler.earlierVolumes(third.bookUuid))
+        assertTrue(rig.scheduler.earlierVolumes(fourth.bookUuid).isEmpty())
+
+        // And the reader closing the book forgets them.
+        rig.scheduler.deactivateBook(third.bookUuid)
+        assertTrue(rig.scheduler.earlierVolumes(third.bookUuid).isEmpty())
+    }
+
+    @Test
+    fun `coming back to the app with the Ask sheet open loads the model again`() = runTest {
+        val rig = rig(read = 0, ahead = 0)
+        rig.scheduler.activateBook(second, chapterIndex = 1)
+        rig.scheduler.askSheetOpened(second.bookUuid)
+        runCurrent()
+        assertEquals(1, rig.model.prewarms.get())
+
+        rig.scheduler.appDidEnterBackground(hasWorkingJob = false)
+        runCurrent()
+        assertFalse(rig.model.isResident)
+        rig.scheduler.appDidBecomeActive()
+        runCurrent()
+        assertEquals("a question asked now would have gone without the search model", 2, rig.model.prewarms.get())
+        assertTrue(rig.model.isResident)
+
+        // With no sheet open there is no question coming to load it for.
+        rig.scheduler.askSheetClosed(second.bookUuid)
+        rig.scheduler.appDidEnterBackground(hasWorkingJob = false)
+        rig.scheduler.appDidBecomeActive()
+        runCurrent()
+        assertEquals(2, rig.model.prewarms.get())
     }
 
     // Closing

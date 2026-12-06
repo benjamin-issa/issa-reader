@@ -178,6 +178,25 @@ class EmbeddingPolicyTest {
         }
     }
 
+    /** Swift's ninth case: the earlier books of a series are paced as the unread chapters are, whatever the phone is doing. */
+    @Test
+    fun `earlier series volumes are paced exactly as look-ahead is`() {
+        for (thermal in Thermal.entries) for (saver in listOf(false, true)) for (plugged in listOf(false, true)) {
+            for (sheet in listOf(false, true)) for (level in listOf(null, 0.1f, 0.9f)) for (sustained in listOf(0.0, 30.0)) {
+                for (answering in listOf(false, true)) for (hysteresis in listOf(false, true)) for (slowdown in listOf(1.0, 3.0)) {
+                    val conditions = DeviceConditions(
+                        thermal = thermal, isPowerSaveMode = saver, isCharging = plugged, batteryLevel = level,
+                        askSheetOpen = sheet, onDeviceAskRunning = answering, sustainedCatchUpSeconds = sustained,
+                        slowdownFactor = slowdown, inThermalHysteresis = hysteresis,
+                    )
+                    assertEquals("$conditions", pace(Tier.LOOK_AHEAD, conditions), pace(Tier.EARLIER_VOLUMES, conditions))
+                }
+            }
+        }
+        // And is its own tier, between the chapters read and the unread ones.
+        assertEquals(listOf(Tier.CATCH_UP, Tier.EARLIER_VOLUMES, Tier.LOOK_AHEAD), Tier.entries)
+    }
+
     @Test
     fun `the numbers the loop and the reader's mark go by`() {
         assertEquals(60.seconds, EmbeddingPolicy.idleUnloadDelay)
