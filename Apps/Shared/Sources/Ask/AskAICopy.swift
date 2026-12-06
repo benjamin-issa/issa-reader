@@ -300,5 +300,41 @@ enum AskAICopy {
     static func seriesDownloadFailed(_ books: String) -> String {
         "\(books) didn’t download."
     }
+
+    // MARK: - Ask by voice
+
+    static let voicePreparing = "Starting microphone…"
+    static let voiceListening = "Listening…"
+    static let voiceDownloading = "Preparing on-device speech…"
+    static var voiceDidntCatchThat: String {
+        #if os(macOS)
+        "Didn’t catch that. Click the mic to try again."
+        #else
+        "Didn’t catch that. Tap the mic to try again."
+        #endif
+    }
+    static var voiceMicDenied: String {
+        #if os(macOS)
+        "Microphone access is turned off for Issa Reader. Turn it on in System Settings on this \(device) to ask by voice."
+        #else
+        "Microphone access is turned off for Issa Reader. Turn it on in Settings on this \(device) to ask by voice."
+        #endif
+    }
+    static let voiceUnsupported = "On-device voice isn’t available for this language."
+    static let voiceDownloadFailed = "Couldn’t download Apple’s on-device speech model. Check your connection and try again."
+    static let voiceAudioUnavailable = "Couldn’t start the microphone right now."
+    static let voiceActionLabel = "Ask by voice"
+    static let voiceHoldHint = "Hold to ask by voice"
+    static let voiceStopLabel = "Stop listening"
+    static let voiceCancelLabel = "Cancel voice input"
+    static var voiceOnDeviceNote: String { "Transcribed on this \(device)" }
+    static var voiceOpenSettings: String {
+        #if os(macOS)
+        "System Settings"
+        #else
+        "Open Settings"
+        #endif
+    }
+    static func voiceDidYouMean(_ name: String) -> String { "Did you mean \(name)?" }
 }
 #endif

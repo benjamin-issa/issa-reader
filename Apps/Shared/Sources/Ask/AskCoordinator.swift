@@ -161,6 +161,8 @@ final class AskCoordinator {
     private var pendingModelRemoval: Task<Void, Never>?
     /// Single-loop foreground scheduler for on-device book embeddings.
     private var embeddingScheduler: EmbeddingScheduler!
+    /// Single-instance voice-input session shared across windows/scenes.
+    let voice: AskVoiceSession
 
     /// The observer token, in a box `deinit` can reach.
     ///
@@ -196,6 +198,7 @@ final class AskCoordinator {
         embeddingModel: (any EmbeddingModel)? = nil,
         embeddingHardwareSupported: Bool? = nil,
         downloadWake: (@MainActor (Bool) -> Void)? = nil,
+        voice: AskVoiceSession? = nil,
         // Injectable for the same reason `PlaybackSettings`'s is: this observer
         // registers with `object: nil`, so a sign-out posted by any suite in a
         // parallel test run purged the index of every coordinator alive
@@ -232,6 +235,7 @@ final class AskCoordinator {
         self.catalog = catalog ?? { kind, key in try await ProviderCatalog.models(kind, key: key) }
         deviceAvailabilityProvider = deviceAvailability ?? { AskAvailability.current() }
         self.downloadWake = downloadWake ?? DownloadWake().hold
+        self.voice = voice ?? AskVoiceSession()
 
         let hardwareSupported = embeddingHardwareSupported
             ?? (embeddingModel != nil ? true : CoreMLEmbeddingModel.isSupportedOnCurrentDevice())
@@ -703,7 +707,25 @@ final class AskCoordinator {
     }
 
     private func handleMemoryWarning() {
+        voice.stop()
         embeddingScheduler.handleMemoryWarning(hasWorkingJob: hasWorkingJob)
+    }
+
+    /// The spoiler-bounded names one voice turn works from, read once when
+    /// the turn starts: hints for Apple's on-device recogniser, and every name
+    /// the reader has met for matching its alternatives when the turn ends.
+    ///
+    /// From whichever indexes are on disk right now (~2 ms). An earlier
+    /// volume still being indexed is left out and nothing is waited for: the
+    /// microphone is already open, and its opening words are not worth a hint.
+    func voiceVocabulary(
+        for source: BookSource,
+        boundary: ReadingBoundary,
+        seriesScope: AskScope? = nil,
+    ) async -> (hints: [String], allReadNames: [String]) {
+        await store.speechHintNames(
+            in: seriesScope ?? AskScope(current: AskScope.Volume(source: source, boundary: boundary)),
+        )
     }
 
     private var hasWorkingOnDeviceEmbeddingJob: Bool {
@@ -799,6 +821,7 @@ final class AskCoordinator {
         seriesScope: AskScope? = nil,
     ) -> AskJob? {
         let uuid = source.bookUUID
+        voice.cancel(forBookUUID: uuid, restoreText: false)
         // Series Ask stays off for the on-device 3B model (measured to produce
         // wrong/stale multi-book answers); cloud and user providers use it.
         let activeScope: AskScope? = (requested != .device && seriesScope?.isSeries == true)
@@ -1013,6 +1036,7 @@ final class AskCoordinator {
     /// says so and the sheet offers the device as a new question.
     @discardableResult
     func followUp(_ question: String, bookUUID uuid: String) -> AskJob? {
+        voice.cancel(forBookUUID: uuid, restoreText: false)
         let trimmed = question.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,
               let last = jobs[uuid], !last.state.isWorking,
@@ -1140,6 +1164,7 @@ final class AskCoordinator {
     /// Throws the answer and conversation away. What Done and "Ask another"
     /// do — nothing about a question or an answer is ever persisted.
     func discard(bookUUID: String) {
+        voice.cancel(forBookUUID: bookUUID, restoreText: false)
         jobs[bookUUID]?.task?.cancel()
         jobs.removeValue(forKey: bookUUID)
         syncEmbeddingAskState()
@@ -1149,8 +1174,13 @@ final class AskCoordinator {
         releaseAssertionIfIdle()
     }
 
-    /// The sheet closed. A working job carries on.
-    func sheetDismissed(bookUUID: String) {
+    /// The sheet closed. A working job carries on; a voice turn does not, and
+    /// narration it paused starts again.
+    ///
+    /// - Parameter sheetID: the presentation that closed, so that a voice turn
+    ///   another window of the same book owns is left alone.
+    func sheetDismissed(bookUUID: String, sheetID: UUID? = nil) {
+        voice.sheetClosed(bookUUID: bookUUID, sheetID: sheetID, resumingPlayback: true)
         embeddingScheduler.askSheetClosed(bookUUID: bookUUID)
         if !hasWorkingJob {
             cancelEarlierWarmUp()

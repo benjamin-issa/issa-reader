@@ -1771,6 +1771,40 @@ public actor AskIndexStore {
         )) ?? []
     }
 
+    /// Fast (~2 ms) spoiler-bounded character/place names for on-device speech
+    /// biasing and N-best alternative matching.
+    ///
+    /// Reads only the already-indexed `name` table strictly before each volume's
+    /// boundary (with `.forced` paratext filtering on earlier books, failing
+    /// closed when unclassified).
+    ///
+    /// - Returns: `hints`, at most `hintLimit` names for the recogniser, and
+    ///   `allReadNames`, every name read, for matching its alternatives.
+    public func speechHintNames(
+        in scope: AskScope,
+        hintLimit: Int = 80,
+        vocabularyLimit: Int = 400,
+    ) -> (hints: [String], allReadNames: [String]) {
+        var seen: Set<String> = []
+        func unseen(_ names: [String]) -> [String] {
+            names.filter {
+                let key = NameFinder.Name.key(for: $0)
+                return key.count >= 3 && seen.insert(key).inserted
+            }
+        }
+        let current = unseen(topNames(in: scope.current, limit: vocabularyLimit))
+        // Earlier books newest first, a name from each in turn, so Book 1's
+        // characters are not crowded out by the later volumes'.
+        let earlier = Array(unseen(interleave(
+            scope.earlier.reversed().map { topNames(in: $0, limit: vocabularyLimit) },
+        )).prefix(vocabularyLimit))
+        // The open book takes up to half the hints, the earlier books what is
+        // left, and the open book again whatever they do not use.
+        let lead = current.prefix(max(1, hintLimit / 2))
+        let hints = lead + earlier.prefix(max(0, hintLimit - lead.count)) + current.dropFirst(lead.count)
+        return (Array(hints.prefix(hintLimit)), current + earlier)
+    }
+
     /// Union of whole-book name words across every volume in `scope` so lower-case
     /// names from earlier books (or unread parts of the current book) are all
     /// probed by the spoiler guard.

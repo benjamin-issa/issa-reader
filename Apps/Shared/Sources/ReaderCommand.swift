@@ -29,6 +29,8 @@ enum ReaderCommand: String, Sendable {
     /// is: the answer is bounded by one book's reading position, and the menu
     /// has no idea which book the reader means.
     case ask
+    /// Ask by voice: opens Ask and begins on-device speech capture.
+    case askByVoice
     /// Playback › Play with no player yet: the narrated book in front starts
     /// its narration, as its page's play button would (`KeyReaderNarration`).
     case playPause
