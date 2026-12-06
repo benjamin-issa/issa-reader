@@ -106,6 +106,7 @@ final class AppServices {
         UNUserNotificationCenter.current().delegate = delegate
         connectLocalBooks()
         connectCarPlay()
+        connectWatch()
         app.startRestore()
     }
 

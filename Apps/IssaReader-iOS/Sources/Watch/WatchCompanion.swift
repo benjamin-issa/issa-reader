@@ -1,0 +1,269 @@
+import Foundation
+import IssaCore
+import IssaPlayback
+import IssaWatchCore
+import Observation
+
+/// The iPhone app's dealings with its Apple Watch.
+///
+/// `PhoneBridge` knows the link and nothing of the app; this is the app's
+/// side of it. It tells the bridge what the Watch needs to hear (the sign-in
+/// as it changes, the book being read, each position this iPhone writes),
+/// does what the Watch asks through the app's own public paths (the same
+/// `startListening` a car uses, the same `save` a highlight does), and is
+/// what the Watch pages read.
+///
+/// Started by `AppServices`, not by a view, for the reason CarPlay is: the
+/// Watch can launch this app in the background to ask for the sign-in or to
+/// hand over a book, and there is then no window and no view to do it.
+@MainActor
+final class WatchCompanion: PhoneBridgeHost {
+    /// Observable, and what a page watches: everything below that a view
+    /// reads is read through it.
+    let bridge: PhoneBridge
+
+    private let app: AppModel
+    private let settings: PlaybackSettings
+    private let nowPlaying: NowPlayingController
+    private var isStarted = false
+
+    /// How long a request from the Watch waits for a launch to work out
+    /// whether anyone is signed in. The Watch is waiting on the answer, and
+    /// a sign-in that settles later reaches it anyway, in the context.
+    var settleLimit: Duration = .seconds(10)
+    /// How long a hand-off waits for the library to say where the Watch
+    /// stopped before starting from what this iPhone already knows.
+    var refreshLimit: Duration = .seconds(4)
+    /// The time, for "12 min ago". A seam: the layout sweep's pictures must
+    /// not change with the day they were taken on.
+    var now: @MainActor () -> Date = { Date() }
+
+    init(
+        app: AppModel, settings: PlaybackSettings, nowPlaying: NowPlayingController,
+        transport: any PhoneLinkTransport, storage: any PhoneBridgeStorage,
+    ) {
+        self.app = app
+        self.settings = settings
+        self.nowPlaying = nowPlaying
+        bridge = PhoneBridge(transport: transport, storage: storage)
+        bridge.host = self
+    }
+
+    /// Opens the link and begins telling the Watch about this iPhone. Once.
+    func start() {
+        guard !isStarted else { return }
+        isStarted = true
+        bridge.start()
+        app.positionWriteObserver = { [weak self] bookUUID, timestamp in
+            self?.positionWritten(timestamp, for: bookUUID)
+        }
+        observeSignIn()
+        observeCurrentBook()
+    }
+
+    // MARK: - Telling the Watch
+
+    /// The sign-in as the Watch should hear of it, read from the app.
+    var currentSignIn: PhoneSignIn {
+        Self.signIn(
+            phase: app.phase, session: app.session?.state, server: app.session?.serverURL,
+            storedAccount: app.session.flatMap {
+                UserDefaults.standard.string(forKey: AppModel.accountKey(for: $0.serverURL))
+            },
+            lastServer: app.serverAddress)
+    }
+
+    /// What the app's state says of its sign-in.
+    ///
+    /// Signed in is a library on screen with a session behind it. The server
+    /// need not have been reached: an iPhone launched on a train shows its
+    /// kept shelf with its kept token, and that is the token the Watch would
+    /// be given, under the account it was last signed in as. Until the launch
+    /// has got that far, nothing is known.
+    static func signIn(
+        phase: AppModel.Phase, session: Session.State?, server: URL?, storedAccount: String?,
+        lastServer: String,
+    ) -> PhoneSignIn {
+        let last = lastServer.isEmpty ? nil : lastServer
+        switch phase {
+        case .launching, .signingIn:
+            return .unsettled
+        case .chooseServer, .expired:
+            return .signedOut(lastServer: last)
+        case .ready:
+            guard let session, let server else { return .unsettled }
+            switch session {
+            case let .signedIn(user):
+                let name = [user.name, user.username].compactMap(\.self).first { !$0.isEmpty }
+                return .signedIn(server: server.absoluteString, accountID: user.id, user: name)
+            case .signingIn, .failed:
+                return .signedIn(server: server.absoluteString, accountID: storedAccount, user: nil)
+            case .signedOut, .expired:
+                return .signedOut(lastServer: last)
+            }
+        }
+    }
+
+    /// Follows the app's sign-in for as long as the process lives, as
+    /// `AppServices` follows the library for CarPlay: by observation, because
+    /// a sign-out has to reach the Watch whether or not a view is on screen.
+    private func observeSignIn() {
+        let signIn = withObservationTracking {
+            currentSignIn
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in self?.observeSignIn() }
+        }
+        bridge.signInChanged(signIn)
+    }
+
+    /// The book "Keep my current book on the Watch" means: the one the
+    /// Continue card shows, where the Watch could play it.
+    private func observeCurrentBook() {
+        let current = withObservationTracking {
+            app.readingHome.hero.flatMap { WatchAddBooks.offers($0) ? $0.uuid : nil }
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in self?.observeCurrentBook() }
+        }
+        bridge.currentBookChanged(current)
+    }
+
+    /// A position this iPhone has had accepted (`AppModel.writePosition`).
+    /// Only for a book of the library's: one from the reader's own files is
+    /// nothing the Watch will ever be asked about.
+    private func positionWritten(_ timestamp: Double, for bookUUID: String) {
+        guard app.bookByUUID[bookUUID] != nil else { return }
+        bridge.positionWritten(timestamp, for: bookUUID)
+    }
+
+    // MARK: - What the Watch asks (`PhoneBridgeHost`)
+
+    func settledSignIn() async -> (signIn: PhoneSignIn, token: String?) {
+        let deadline = ContinuousClock.now + settleLimit
+        while currentSignIn.state == .unsettled, ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        let settled = currentSignIn
+        guard settled.state == .signedIn, let session = app.session else { return (settled, nil) }
+        let token = await session.tokenProvider.currentToken()
+        // Read together or not at all: a sign-out, or another account, that
+        // landed while the token was being read leaves a token that is not
+        // this sign-in's.
+        guard app.session === session, currentSignIn == settled else { return (.unsettled, nil) }
+        return (settled, token)
+    }
+
+    func handoffState(for bookID: String) -> PhoneHandoff.Phone {
+        let book = app.bookByUUID[bookID]
+        return PhoneHandoff.Phone(
+            isSignedIn: currentSignIn.state == .signedIn, hasBook: book != nil,
+            positionTimestamp: book?.position?.timestamp, playingBookID: playingBookID)
+    }
+
+    /// The book that is making sound now, by either player.
+    private var playingBookID: String? {
+        app.playback?.player.isPlaying == true ? app.playbackBook?.uuid : nil
+    }
+
+    func keepPlace(anchor: AudioAnchor?, refreshingPosition: Bool, for bookID: String) async {
+        guard let book = app.bookByUUID[bookID] else { return }
+        // The place the resume ladder trusts most: an audio file and an
+        // offset into it, in the words both of this app's players use.
+        if let anchor { try? await app.store?.setAudioAnchor(anchor, forBook: bookID) }
+        guard refreshingPosition else { return }
+        // And the position the Watch wrote as it stopped, where the library
+        // can be reached. Not waited on for long: with no answer the book
+        // starts from the anchor, or from where this iPhone last knew.
+        let app = app
+        await BoundedWait.run(for: refreshLimit) { await app.refresh(book: book) }
+    }
+
+    func startListening(to bookID: String) async {
+        guard let book = app.bookByUUID[bookID] else { return }
+        await app.startListening(to: book, nowPlaying: nowPlaying, settings: settings)
+    }
+
+    func showBook(_ bookID: String) {
+        app.requestBook(bookID, .details)
+    }
+
+    func save(bookmark: Annotation) -> Bool {
+        guard app.phase == .ready, app.store != nil else { return false }
+        app.save(bookmark)
+        return true
+    }
+
+    // MARK: - What the pages read
+
+    /// Whether an Apple Watch with Issa Reader on it is found. Everything
+    /// the iPhone shows about the Watch is shown only then.
+    var isWatchFound: Bool { bridge.presence.isWatchAppFound }
+
+    var state: PhoneBridgeState { bridge.state }
+
+    var settingsPage: WatchSettingsPage {
+        WatchSettingsPage(state: bridge.state, titles: app.bookByUUID.mapValues(\.title))
+    }
+
+    var addBooks: WatchAddBooks {
+        WatchAddBooks(state: bridge.state, library: app.books)
+    }
+
+    /// A book of the library's, for a row's cover.
+    func book(_ bookID: String) -> Book? { app.bookByUUID[bookID] }
+
+    /// The "Keep on Apple Watch" row for a book's own screen: nil when no
+    /// Watch is found, or the book has no read-along for it to play.
+    func keepRow(for book: Book) -> WatchAddBooks.Row? {
+        guard isWatchFound, WatchAddBooks.offers(book) else { return nil }
+        return WatchAddBooks.row(for: book, state: bridge.state)
+    }
+
+    func keep(_ bookID: String, onWatch: Bool) {
+        bridge.keep(bookID, onWatch: onWatch, bytes: app.bookByUUID[bookID].flatMap(WatchAddBooks.bytes(of:)))
+    }
+
+    /// "Listened on Apple Watch · 12 min ago", for a book whose place the
+    /// Watch wrote last.
+    func listenedLine(for book: Book) -> String? {
+        guard isWatchFound else { return nil }
+        return WatchAttribution.line(
+            for: book.uuid, positionTimestamp: book.position?.timestamp,
+            listening: bridge.state.listening, now: now())
+    }
+
+    /// The optional Continue card: the book the wearer stopped in on the
+    /// Watch, and the place.
+    var continueOffer: (offer: WatchContinueOffer, book: Book)? {
+        guard isWatchFound, let last = bridge.state.listening.last, let book = app.bookByUUID[last.bookID],
+              let offer = WatchContinueOffer.make(
+                  settings: bridge.state.settings, listening: bridge.state.listening,
+                  isInLibrary: true, positionTimestamp: book.position?.timestamp,
+                  playingBookID: playingBookID)
+        else { return nil }
+        return (offer, book)
+    }
+
+    /// "Continue": carries on from the Watch's place, as "Play on iPhone"
+    /// pressed on the Watch would.
+    func carryOn(_ offer: WatchContinueOffer) async {
+        await keepPlace(anchor: nil, refreshingPosition: true, for: offer.bookID)
+        await startListening(to: offer.bookID)
+    }
+}
+
+/// The bridge's state, kept in the app's preferences. There is no credential
+/// in it (`PhoneBridgeState.propertyList`).
+@MainActor
+final class WatchDefaultsStorage: PhoneBridgeStorage {
+    static let key = "issa.watch.bridge"
+
+    private let defaults: UserDefaults
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+    }
+
+    func load() -> [String: Any]? { defaults.dictionary(forKey: Self.key) }
+
+    func save(_ state: [String: Any]) { defaults.set(state, forKey: Self.key) }
+}

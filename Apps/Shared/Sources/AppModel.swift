@@ -5462,6 +5462,13 @@ public final class AppModel {
         IssaLog.warning("position write refused", fields())
     }
 
+    /// Told each position this device has had accepted, by book and by the
+    /// timestamp the server will keep it under. The iPhone's side of the
+    /// Apple Watch link takes it (`WatchCompanion`): a position names no
+    /// device, so the Watch says a place came from this iPhone only where
+    /// its timestamp is one the iPhone published. Nil everywhere else.
+    @ObservationIgnored var positionWriteObserver: ((_ bookUUID: String, _ timestamp: Double) -> Void)?
+
     /// The single place a reading position is written.
     ///
     /// Both writers pass through here — the reader's own saves and the
@@ -5552,6 +5559,7 @@ public final class AppModel {
         // and then killed came back at the old percentage."
         await recordPosition(locator, timestamp: timestamp, for: bookUUID)
         guard catalogueGeneration == generation else { return false }
+        positionWriteObserver?(bookUUID, timestamp)
         await enqueue(
             .position, bookUUID: bookUUID,
             payload: MutationDrain.PositionPayload(locator: locator, timestamp: timestamp),

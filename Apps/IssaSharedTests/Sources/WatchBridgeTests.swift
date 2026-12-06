@@ -1,0 +1,584 @@
+import Foundation
+import IssaWatchCore
+import Testing
+
+@testable import IssaCore
+@testable import IssaPlayback
+@testable import IssaReader_iOS
+
+extension WidgetStorage {
+    /// The iPhone's side of the Apple Watch link, against a real `AppModel`.
+    ///
+    /// `IssaWatchCoreTests` plays every exchange through a stand-in for the
+    /// app. These are the same exchanges with the app itself on the end of
+    /// them: a reader signed in against `LifecycleServer`, a `WatchCompanion`
+    /// over an in-memory link, and the Watch's messages handed to the bridge
+    /// as WatchConnectivity would hand them.
+    ///
+    /// Nested here, and serialised, because several sign out or switch
+    /// account, which clears the widget's store, and each writes its server's
+    /// account key into `UserDefaults.standard`.
+    @Suite("The iPhone's side of the Apple Watch link", .serialized)
+    @MainActor
+    struct WatchBridgeTests {
+        @MainActor
+        struct Fixture {
+            let app: AppModel
+            let server: URL
+            let transport: InMemoryWatchTransport
+            let storage: InMemoryWatchStorage
+            let companion: WatchCompanion
+            let directory: URL
+            let suite: String
+
+            var bridge: PhoneBridge { companion.bridge }
+
+            func ask(_ request: WatchRequest) async -> [String: Any]? {
+                await bridge.received(message: request.propertyList)
+            }
+
+            func tearDown() {
+                app.stopListening(nowPlaying: nil)
+                LifecycleServer.forget(server)
+                UserDefaults.standard.removeObject(forKey: "issa.account.\(server.absoluteString)")
+                UserDefaults().removePersistentDomain(forName: suite)
+                try? FileManager.default.removeItem(at: directory)
+            }
+        }
+
+        /// A read-along of a given size, as the library lists one.
+        static func readalong(_ title: String, uuid: String, bytes: Int64? = nil, position: Double? = nil) -> Book {
+            var edition: [String: Any] = ["uuid": "r", "filepath": "r.epub", "identifiers": []]
+            if let bytes { edition["fileSize"] = bytes }
+            var json: [String: Any] = [
+                "uuid": uuid, "title": title,
+                "authors": [], "narrators": [], "creators": [], "collections": [],
+                "identifiers": [], "tags": [], "series": [],
+                "ebook": ["uuid": "e", "filepath": "e.epub", "identifiers": []],
+                "readaloud": edition,
+            ]
+            if let position {
+                json["position"] = [
+                    "locator": [
+                        "href": "Audio/00012.mp4", "type": "audio/mp4",
+                        "locations": ["totalProgression": 0.5, "progression": 0.5],
+                    ],
+                    "timestamp": position,
+                ]
+            }
+            return try! JSONDecoder().decode(Book.self, from: JSONSerialization.data(withJSONObject: json))
+        }
+
+        static let third = "33333333-3333-4333-8333-333333333333"
+        /// When the Watch last wrote, in milliseconds, and twelve minutes on.
+        static let stamp: Double = 1_796_500_000_000
+        static let twelveMinutesOn = Date(timeIntervalSince1970: stamp / 1000 + 12 * 60)
+
+        /// Reader A, signed in on a server of the test's own, with three
+        /// read-along books and a Watch with the app found.
+        static func signedIn() async throws -> Fixture {
+            let server = LifecycleServer.make("watch-bridge")
+            UserDefaults.standard.set("reader-A", forKey: "issa.account.\(server.absoluteString)")
+            let app = AppModel(keychain: LifecycleTokens(), notificationCentre: NotificationCenter())
+            let directory = FileManager.default.temporaryDirectory
+                .appending(path: "watch-bridge-\(UUID().uuidString)", directoryHint: .isDirectory)
+            app.useStore(try LibraryStore(serverKey: server.absoluteString, directory: directory))
+            let session = LifecycleServer.session(on: server, storing: "token-A")
+            await session.restore()
+            app.session = session
+            app.serverAddress = server.absoluteString
+            app.books = [
+                readalong("First", uuid: LifecycleServer.first, bytes: 640_000_000, position: stamp),
+                readalong("Second", uuid: LifecycleServer.second, bytes: 3_200_000_000),
+                readalong("Third", uuid: third),
+                SharedFixtures.book("Text only", uuid: "text-only"),
+            ]
+            app.rebuildDerived()
+            app.phase = .ready
+
+            let suite = "watch-bridge.\(UUID().uuidString)"
+            let transport = InMemoryWatchTransport()
+            let storage = InMemoryWatchStorage()
+            let companion = WatchCompanion(
+                app: app, settings: PlaybackSettings(suiteName: suite), nowPlaying: NowPlayingController(),
+                transport: transport, storage: storage)
+            companion.settleLimit = .milliseconds(300)
+            companion.refreshLimit = .seconds(5)
+            companion.now = { twelveMinutesOn }
+            companion.start()
+            let fixture = Fixture(
+                app: app, server: server, transport: transport, storage: storage, companion: companion,
+                directory: directory, suite: suite)
+            try #require(transport.contexts.last?.auth.state == .signedIn)
+            return fixture
+        }
+
+        /// What the Watch says is on it: the three books, in three states.
+        static var watchContext: WatchContext {
+            WatchContext(
+                status: WatchStatus(
+                    signedIn: true,
+                    books: [
+                        WatchBookStatus(id: LifecycleServer.first, title: "First", bytes: 640_000_000, state: .onWatch, fraction: 1),
+                        WatchBookStatus(id: LifecycleServer.second, title: "Second", bytes: 3_200_000_000, state: .downloading, fraction: 0.4),
+                        WatchBookStatus(id: third, title: "Third", bytes: 210_000_000, state: .onWatch, fraction: 1),
+                    ],
+                    usedBytes: 850_000_000),
+                lastListen: LastListen(bookID: LifecycleServer.first, bookTime: 5 * 3600 + 2 * 60, timestamp: stamp),
+                writes: PositionWrites([LifecycleServer.first: stamp]))
+        }
+
+        /// Every string in everything the iPhone sent or kept.
+        static func texts(in value: Any) -> [String] {
+            if let dictionary = value as? [String: Any] { return dictionary.flatMap { [$0.key] + texts(in: $0.value) } }
+            if let array = value as? [Any] { return array.flatMap(texts(in:)) }
+            if let string = value as? String { return [string] }
+            return []
+        }
+
+        static func resting(_ fixture: Fixture) -> [String] {
+            let sent: [[String: Any]] = fixture.transport.contexts.map(\.propertyList)
+                + fixture.transport.commands.map(\.propertyList)
+            return texts(in: sent) + texts(in: fixture.storage.kept ?? [:])
+        }
+
+        // MARK: - The sign-in
+
+        @Test("signed in, the Watch's request is granted the address, the token and nothing at rest")
+        func signInIsGranted() async throws {
+            let fixture = try await Self.signedIn()
+            defer { fixture.tearDown() }
+            #expect(fixture.transport.contexts.last?.auth
+                == AuthStatus(epoch: 1, state: .signedIn, server: fixture.server.absoluteString))
+
+            let answer = try #require(await fixture.ask(.authRequest))
+            #expect(try AuthReply(propertyList: answer)
+                == .grant(AuthGrant(server: fixture.server.absoluteString, token: "token-A")))
+            // In the reply, and in nothing the system or the app writes down.
+            #expect(!Self.resting(fixture).contains { $0.contains("token-A") })
+            #expect(!Self.resting(fixture).contains { $0.lowercased().contains("token") })
+        }
+
+        @Test("signing out on the iPhone moves the epoch at once, and the Watch is then refused")
+        func signOutIsToldAtOnce() async throws {
+            let fixture = try await Self.signedIn()
+            defer { fixture.tearDown() }
+            _ = await fixture.ask(.authRequest)
+
+            await fixture.app.signOut(keepDownloads: true)
+            let told = await waitUntil { fixture.transport.contexts.last?.auth.state == .signedOut }
+            try #require(told, "the Watch was never told of the sign-out")
+            let auth = try #require(fixture.transport.contexts.last?.auth)
+            #expect(auth == AuthStatus(epoch: 2, state: .signedOut))
+            #expect(fixture.transport.contexts.last?.desired == nil)
+
+            let answer = try #require(await fixture.ask(.authRequest))
+            #expect(try AuthReply(propertyList: answer) == .notSignedIn(lastServer: fixture.server.absoluteString))
+            #expect(!Self.resting(fixture).contains { $0.contains("token-A") })
+        }
+
+        @Test("another account on the same library is a new epoch, and the grant is then its token")
+        func accountSwitchIsANewEpoch() async throws {
+            let fixture = try await Self.signedIn()
+            defer { fixture.tearDown() }
+            fixture.companion.keep(Self.third, onWatch: true)
+            #expect(fixture.transport.contexts.last?.desired?.books == [Self.third])
+
+            await fixture.app.adopt(token: "token-B")
+            let told = await waitUntil { (fixture.transport.contexts.last?.auth.epoch ?? 0) >= 2 }
+            try #require(told, "the Watch was never told of the new account")
+            let context = try #require(fixture.transport.contexts.last)
+            #expect(context.auth.state == .signedIn)
+            // The switches were the other reader's.
+            #expect(context.desired?.books == [])
+
+            let answer = try #require(await fixture.ask(.authRequest))
+            guard case let .grant(grant) = try AuthReply(propertyList: answer) else {
+                Issue.record("signed in as B, and refused")
+                return
+            }
+            #expect(grant.token == "token-B")
+        }
+
+        @Test("what the app's state says of its sign-in")
+        func signInMapping() {
+            let server = URL(string: "https://library.example.com")!
+            let user = User(id: "reader-A", name: "Ada", username: "ada")
+            func signIn(_ phase: AppModel.Phase, _ session: Session.State?) -> PhoneSignIn {
+                WatchCompanion.signIn(
+                    phase: phase, session: session, server: server, storedAccount: "kept",
+                    lastServer: "library.example.com")
+            }
+            let address = server.absoluteString
+            #expect(signIn(.launching, nil) == .unsettled)
+            #expect(signIn(.signingIn, .signingIn) == .unsettled)
+            #expect(signIn(.ready, nil) == .unsettled)
+            #expect(signIn(.ready, .signedIn(user)) == .signedIn(server: address, accountID: "reader-A", user: "Ada"))
+            // A launch away from the network: the kept shelf, the kept token,
+            // and the account it was last signed in as.
+            #expect(signIn(.ready, .failed("offline")) == .signedIn(server: address, accountID: "kept", user: nil))
+            #expect(signIn(.ready, .signingIn) == .signedIn(server: address, accountID: "kept", user: nil))
+            // The moment a sign-out has let go of the token, before the
+            // library has left the screen.
+            #expect(signIn(.ready, .signedOut) == .signedOut(lastServer: "library.example.com"))
+            #expect(signIn(.ready, .expired) == .signedOut(lastServer: "library.example.com"))
+            #expect(signIn(.expired, .expired) == .signedOut(lastServer: "library.example.com"))
+            #expect(signIn(.chooseServer, nil) == .signedOut(lastServer: "library.example.com"))
+            #expect(WatchCompanion.signIn(
+                phase: .chooseServer, session: nil, server: nil, storedAccount: nil, lastServer: "")
+                == .signedOut(lastServer: nil))
+            // A name that is there but empty is no name.
+            let unnamed = User(id: "reader-A", name: "", username: "ada")
+            #expect(signIn(.ready, .signedIn(unnamed)).user == "ada")
+        }
+
+        @Test("a request that arrives while the app is still launching waits, and then gives up without a grant")
+        func aLaunchThatNeverSettles() async throws {
+            let fixture = try await Self.signedIn()
+            defer { fixture.tearDown() }
+            fixture.app.phase = .launching
+            let answer = try #require(await fixture.ask(.authRequest))
+            guard case .notSignedIn = try AuthReply(propertyList: answer) else {
+                Issue.record("a launch that had not settled granted the sign-in")
+                return
+            }
+            // Settled a moment later, it is granted.
+            let app = fixture.app
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(100))
+                app.phase = .ready
+            }
+            app.phase = .launching
+            let later = try #require(await fixture.ask(.authRequest))
+            guard case .grant = try AuthReply(propertyList: later) else {
+                Issue.record("a launch that settled in time was refused")
+                return
+            }
+        }
+
+        // MARK: - The Settings row, and the switch on a book's screen
+
+        @Test("the Watch's row and switches show only for a paired Watch with the app, and never on an iPad")
+        func visibility() async throws {
+            let fixture = try await Self.signedIn()
+            defer { fixture.tearDown() }
+            let book = try #require(fixture.app.bookByUUID[LifecycleServer.first])
+            #expect(fixture.companion.isWatchFound)
+            #expect(fixture.companion.keepRow(for: book) != nil)
+
+            let states: [(WatchPresence, Bool)] = [
+                (WatchPresence(isSupported: true, isPaired: true, isWatchAppInstalled: false, isReachable: false), false),
+                (WatchPresence(isSupported: true, isPaired: false, isWatchAppInstalled: false, isReachable: false), false),
+                // An iPad.
+                (WatchPresence(isSupported: false, isPaired: false, isWatchAppInstalled: false, isReachable: false), false),
+                (WatchPresence(isSupported: true, isPaired: true, isWatchAppInstalled: true, isReachable: false), true),
+            ]
+            for (presence, shown) in states {
+                // As `sessionWatchStateDidChange` would report it.
+                fixture.transport.watchBecomes(presence)
+                #expect(fixture.companion.isWatchFound == shown)
+                #expect((fixture.companion.keepRow(for: book) != nil) == shown)
+            }
+        }
+
+        @Test("the switch is offered only for a book with a read-along the Watch could play")
+        func theSwitchNeedsAReadalong() async throws {
+            let fixture = try await Self.signedIn()
+            defer { fixture.tearDown() }
+            let text = try #require(fixture.app.bookByUUID["text-only"])
+            #expect(fixture.companion.keepRow(for: text) == nil)
+            #expect(fixture.companion.addBooks.rows.map(\.title) == ["First", "Second", "Third"])
+        }
+
+        // MARK: - Add books, and Remove
+
+        @Test("a switch turned on is a new revision naming that book, and off is a command naming it")
+        func switches() async throws {
+            let fixture = try await Self.signedIn()
+            defer { fixture.tearDown() }
+            fixture.companion.keep(Self.third, onWatch: true)
+            fixture.companion.keep(LifecycleServer.first, onWatch: true)
+            #expect(fixture.transport.contexts.last?.desired
+                == DesiredBooks(revision: 2, books: [Self.third, LifecycleServer.first]))
+
+            fixture.companion.keep(Self.third, onWatch: false)
+            #expect(fixture.transport.contexts.last?.desired
+                == DesiredBooks(revision: 3, books: [LifecycleServer.first]))
+            #expect(fixture.transport.commands == [.remove(bookID: Self.third)])
+        }
+
+        /// CLAUDE.md's rule for a per-row action: tried on a middle row and
+        /// on the last, and the book it reached named.
+        @Test("Remove on the Watch Settings page names its own row's book, in the middle and at the end")
+        func removeNamesItsRow() async throws {
+            let fixture = try await Self.signedIn()
+            defer { fixture.tearDown() }
+            fixture.bridge.received(context: Self.watchContext.propertyList)
+            // Room for the second book, so that it is wanted as well as there.
+            fixture.bridge.changeSettings { $0.set(\.keepAtMostBytes, to: 8_000_000_000, at: $1, on: .phone) }
+            fixture.companion.keep(LifecycleServer.second, onWatch: true)
+            try #require(fixture.transport.contexts.last?.desired?.books == [LifecycleServer.second])
+            let rows = fixture.companion.settingsPage.books
+            try #require(rows.map(\.title) == ["First", "Second", "Third"])
+
+            fixture.bridge.remove(rows[1].id)
+            #expect(fixture.transport.commands == [.remove(bookID: LifecycleServer.second)])
+            #expect(fixture.companion.settingsPage.books.map(\.title) == ["First", "Third"])
+            #expect(fixture.transport.contexts.last?.desired?.books == [], "still wanted after Remove")
+
+            let last = try #require(fixture.companion.settingsPage.books.last)
+            fixture.bridge.remove(last.id)
+            #expect(fixture.transport.commands == [.remove(bookID: LifecycleServer.second), .remove(bookID: Self.third)])
+            #expect(fixture.companion.settingsPage.books.map(\.title) == ["First"])
+        }
+
+        /// The second book is 3.2 GB, and "Keep at most" is 2 GB.
+        @Test("a book larger than Keep at most is held, says why, and is asked for once the setting allows")
+        func tooLargeToKeep() async throws {
+            let fixture = try await Self.signedIn()
+            defer { fixture.tearDown() }
+            let book = try #require(fixture.app.bookByUUID[LifecycleServer.second])
+            fixture.companion.keep(book.uuid, onWatch: true)
+
+            let row = try #require(fixture.companion.keepRow(for: book))
+            #expect(row.isOn)
+            #expect(row.warning == "Second is 3.2 GB, more than your Keep at most setting (2 GB). "
+                + "Raise it in Downloads to keep this book on the Watch.")
+            #expect(fixture.transport.contexts.last?.desired?.books == [])
+
+            fixture.bridge.changeSettings { $0.set(\.keepAtMostBytes, to: 4_000_000_000, at: $1, on: .phone) }
+            #expect(fixture.transport.contexts.last?.desired?.books == [book.uuid])
+            #expect(fixture.companion.keepRow(for: book)?.warning == nil)
+        }
+
+        @Test("the page asks a Watch within reach what is on it")
+        func statusIsRequested() async throws {
+            let fixture = try await Self.signedIn()
+            defer { fixture.tearDown() }
+            fixture.transport.statusAnswer = Self.watchContext.status
+            await fixture.bridge.refreshStatus()
+            #expect(fixture.transport.requests == [.statusRequest])
+            #expect(fixture.companion.settingsPage.storage == "850 MB of books")
+            #expect(fixture.companion.settingsPage.rowValue == "Signed in")
+        }
+
+        // MARK: - What the Watch sends
+
+        @Test("a bookmark from the Watch is saved once, and one deleted since is not put back")
+        func bookmarkArrivesOnce() async throws {
+            let fixture = try await Self.signedIn()
+            defer { fixture.tearDown() }
+            let bookmark = Annotation(
+                id: "6F1B5E0C-0000-4000-8000-000000000015", bookUUID: LifecycleServer.first, kind: .bookmark,
+                locator: ReadiumLocator(
+                    href: "Audio/00012.mp4", type: "audio/mp4", title: "Chapter 15",
+                    locations: .init(progression: 0.25, totalProgression: 0.615)),
+                excerpt: "", chapterTitle: "Chapter 15")
+            let transfer = WatchTransfer.bookmarkAdd(bookmark).propertyList
+
+            await fixture.bridge.received(transfer: transfer)
+            await fixture.bridge.received(transfer: transfer)
+            let saved = await waitUntil { await fixture.app.annotations(for: LifecycleServer.first).count == 1 }
+            try #require(saved, "the bookmark was never saved")
+            let kept = try #require(await fixture.app.annotations(for: LifecycleServer.first).first)
+            #expect(kept.id == bookmark.id)
+            #expect(kept.kind == .bookmark)
+            #expect(kept.chapterTitle == "Chapter 15")
+            #expect(kept.locator.isAudioScaled)
+
+            fixture.app.delete(kept)
+            let gone = await waitUntil { await fixture.app.annotations(for: LifecycleServer.first).isEmpty }
+            try #require(gone)
+            await fixture.bridge.received(transfer: transfer)
+            try await Task.sleep(for: .milliseconds(200))
+            #expect(await fixture.app.annotations(for: LifecycleServer.first).isEmpty,
+                    "a second delivery put back a bookmark the reader had deleted")
+        }
+
+        @Test("Play on iPhone keeps the Watch's place and calls the listening start, as a car does")
+        func handoffStartsListening() async throws {
+            let fixture = try await Self.signedIn()
+            defer { fixture.tearDown() }
+            let handoff = Handoff(
+                bookID: LifecycleServer.first, bookTime: 18_120,
+                anchor: AudioAnchor(audioHref: "Audio/00012.mp4", offset: 380.25, writtenAt: Self.stamp / 1000),
+                timestamp: Self.stamp + 60_000)
+
+            let answer = try #require(await fixture.ask(.handoffPlay(handoff)))
+            // The stub server's manifest has nothing in it to play, so the
+            // start reaches it and no sound comes: the book is left ready.
+            #expect(try HandoffReply(propertyList: answer) == .ready)
+            let paths = LifecycleServer.requests(to: fixture.server).map(\.path)
+            #expect(paths.contains(LifecycleServer.manifestPath(LifecycleServer.first)),
+                    "the listening start was never called")
+            #expect(paths.contains(Endpoint.book(LifecycleServer.first)),
+                    "the position the Watch wrote was never asked for")
+            let anchor = try #require(try await fixture.app.store?.audioAnchor(forBook: LifecycleServer.first))
+            #expect(anchor.audioHref == "Audio/00012.mp4")
+            #expect(anchor.offset == 380.25)
+            #expect(anchor.isNewerThan(Date(timeIntervalSince1970: handoff.timestamp / 1000)))
+            #expect(fixture.app.pendingBook == nil)
+        }
+
+        @Test("a hand-off that was queued opens the book's screen and never calls the listening start")
+        func handoffLeftReady() async throws {
+            let fixture = try await Self.signedIn()
+            defer { fixture.tearDown() }
+            // A hand-off of just now, by the system's clock, which is the
+            // bridge's here.
+            let handoff = Handoff(
+                bookID: LifecycleServer.first, bookTime: 18_120,
+                timestamp: Date().timeIntervalSince1970 * 1000)
+            await fixture.bridge.received(transfer: WatchTransfer.handoffReady(handoff).propertyList)
+
+            #expect(fixture.app.pendingBook?.uuid == LifecycleServer.first)
+            #expect(fixture.app.pendingBook?.destination == .details)
+            let paths = LifecycleServer.requests(to: fixture.server).map(\.path)
+            #expect(!paths.contains(LifecycleServer.manifestPath(LifecycleServer.first)))
+            #expect(fixture.app.listening == nil)
+        }
+
+        @Test("what is playing on the iPhone is what its player says is making sound")
+        func whatIsPlaying() async throws {
+            let fixture = try await Self.signedIn()
+            defer { fixture.tearDown() }
+            let book = try #require(fixture.app.bookByUUID[LifecycleServer.first])
+            #expect(fixture.companion.handoffState(for: book.uuid)
+                == PhoneHandoff.Phone(isSignedIn: true, hasBook: true, positionTimestamp: Self.stamp))
+            #expect(fixture.companion.handoffState(for: "no-such-book")
+                == PhoneHandoff.Phone(isSignedIn: true, hasBook: false))
+
+            let coordinator = AudiobookCoordinator(
+                manifest: AudiobookManifest(
+                    metadata: .init(title: ["und": "First"]),
+                    readingOrder: [.init(href: "t0.mp3", type: "audio/mpeg", duration: 1_000)]),
+                source: .local(URL(fileURLWithPath: "/dev/null")))
+            fixture.app.installListening(coordinator, book: book, reading: .audiobook)
+            #expect(fixture.companion.handoffState(for: book.uuid).playingBookID == nil, "paused is not playing")
+            coordinator.player.isPlaying = true
+            #expect(fixture.companion.handoffState(for: book.uuid).playingBookID == book.uuid)
+        }
+
+        // MARK: - Positions
+
+        @Test("a position this iPhone writes is published for the Watch, under its book and timestamp")
+        func writesArePublished() async throws {
+            let fixture = try await Self.signedIn()
+            defer { fixture.tearDown() }
+            let locator = ReadiumLocator(
+                href: "OEBPS/ch01.xhtml", type: "application/xhtml+xml",
+                locations: .init(progression: 0.2, totalProgression: 0.2))
+            let timestamp = Self.stamp + 5_000
+            let written = await fixture.app.writePosition(
+                locator, timestamp: timestamp, for: LifecycleServer.second, origin: .chosen)
+            try #require(written)
+            #expect(fixture.transport.contexts.last?.writes == PositionWrites([LifecycleServer.second: timestamp]))
+
+            // A write the guard refuses was never the server's, and is not published.
+            let behind = ReadiumLocator(
+                href: "OEBPS/ch01.xhtml", type: "application/xhtml+xml",
+                locations: .init(progression: 0.01, totalProgression: 0.01))
+            let accepted = await fixture.app.writePosition(
+                behind, timestamp: timestamp + 5_000, for: LifecycleServer.second, origin: .derived)
+            try #require(!accepted, "a derived write far behind the mark has to be refused for this to mean anything")
+            #expect(fixture.transport.contexts.last?.writes == PositionWrites([LifecycleServer.second: timestamp]))
+        }
+
+        @Test("a book whose place the Watch wrote says so, and the card is offered only once switched on")
+        func listenedOnWatch() async throws {
+            let fixture = try await Self.signedIn()
+            defer { fixture.tearDown() }
+            let first = try #require(fixture.app.bookByUUID[LifecycleServer.first])
+            let second = try #require(fixture.app.bookByUUID[LifecycleServer.second])
+            #expect(fixture.companion.listenedLine(for: first) == nil)
+
+            fixture.bridge.received(context: Self.watchContext.propertyList)
+            #expect(fixture.companion.listenedLine(for: first) == "Listened on Apple Watch · 12 min ago")
+            #expect(fixture.companion.listenedLine(for: second) == nil)
+
+            // Off by default.
+            #expect(fixture.companion.continueOffer == nil)
+            fixture.bridge.changeSettings { $0.set(\.offerContinueOnPhone, to: true, at: $1, on: .phone) }
+            let found = try #require(fixture.companion.continueOffer)
+            #expect(found.book.uuid == LifecycleServer.first)
+            #expect(found.offer.title(for: found.book.title) == "Continue First")
+            #expect(found.offer.detail == "From your Apple Watch · 5h 02m")
+
+            // With no Watch, neither is shown.
+            fixture.transport.watchBecomes(.none)
+            #expect(fixture.companion.listenedLine(for: first) == nil)
+            #expect(fixture.companion.continueOffer == nil)
+        }
+
+        @Test("the Watch's free space is never kept, whatever a Watch sends")
+        func freeSpaceIsNeverKept() async throws {
+            let fixture = try await Self.signedIn()
+            defer { fixture.tearDown() }
+            var context = Self.watchContext
+            context.status.freeBytes = 6_200_000_000
+            fixture.bridge.received(context: context.propertyList)
+            #expect(fixture.bridge.state.status?.freeBytes == nil)
+            #expect(!Self.texts(in: fixture.storage.kept ?? [:]).contains("freeBytes"))
+            #expect(!fixture.companion.settingsPage.storage.lowercased().contains("free"))
+        }
+    }
+}
+
+/// The layout sweep's stand-in for a paired Watch has to agree with the
+/// fixture library it is drawn beside: a book it names that the library does
+/// not have, or a timestamp one digit off, and the sweep photographs a page
+/// with a row, a line or a card missing and nothing to say why.
+@Suite("The sweep's stand-in for a Watch agrees with its library")
+@MainActor
+struct WatchFixtureTests {
+    private func library() throws -> [String: Book] {
+        let books = try JSONDecoder().decode([Book].self, from: FixtureLibrary.booksJSON)
+        return Dictionary(books.map { ($0.uuid, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    @Test("the books it says are the library's are read-along books there, and the others are not there")
+    func theBooks() throws {
+        let library = try library()
+        let peter = try #require(library[FixtureLibrary.readalongUUID])
+        let pride = try #require(library[WatchFixture.prideID])
+        #expect(WatchAddBooks.offers(peter))
+        #expect(WatchAddBooks.offers(pride))
+        #expect(library[WatchFixture.timeMachineID] == nil)
+        #expect(library[WatchFixture.aliceID] == nil)
+        #expect(WatchFixture.context.status.books.map(\.id)
+            == [FixtureLibrary.readalongUUID, WatchFixture.timeMachineID, WatchFixture.prideID, WatchFixture.aliceID])
+    }
+
+    /// "Listened on Apple Watch" shows only where the book's own timestamp is
+    /// one the Watch published.
+    @Test("the place it says the Watch wrote is the place the library holds")
+    func theTimestamp() throws {
+        let peter = try #require(try library()[FixtureLibrary.readalongUUID])
+        #expect(peter.position?.timestamp == WatchFixture.positionTimestamp)
+        #expect(WatchFixture.context.lastListen?.timestamp == WatchFixture.positionTimestamp)
+        #expect(WatchFixture.context.writes.wrote(WatchFixture.positionTimestamp, for: peter.uuid))
+    }
+
+    @Test("what it says crosses the link, and draws the page the sweep expects")
+    func thePage() throws {
+        let context = WatchFixture.context
+        #expect(try WatchContext(propertyList: context.propertyList) == context)
+        var state = PhoneBridgeState()
+        state.observe(.signedIn(server: UITestFixture.server, accountID: "fixture-user", user: "Sweep"))
+        state.receive(context)
+        let page = WatchSettingsPage(state: state)
+        #expect(page.rowValue == "Signed in")
+        #expect(page.storage == "1.5 GB of books")
+        #expect(page.storageFraction == 0.75)
+        #expect(page.books.map(\.detail) == ["640 MB", "860 MB", "3.2 GB", "210 MB · Downloading to Watch"])
+        #expect(page.books.map(\.warning) == [
+            nil, nil, "Couldn't download. Open Issa Reader on your Watch to see why.", nil,
+        ])
+        let rows = WatchAddBooks(state: state, library: Array(try library().values)).rows
+        #expect(rows.map(\.title) == ["Peter and Wendy", "Pride and Prejudice"])
+        #expect(rows.map(\.isOn) == [true, true])
+        #expect(rows.last?.warning == "Couldn't download. Open Issa Reader on your Watch to see why.")
+        #expect(WatchCommandProbe.value([]) == "none")
+        #expect(WatchCommandProbe.value([.signOut, .remove(bookID: "b")]) == "2:remove:b")
+    }
+}
