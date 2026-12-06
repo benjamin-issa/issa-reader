@@ -124,7 +124,7 @@ object AskAICopy {
     const val BETTER_HEADER = "Better answers"
     const val SKIP_PARATEXT_HEADER = "Book extras"
     const val SKIP_PARATEXT_TITLE = "Skip intros and previews"
-    const val SKIP_PARATEXT_NOTE = "Leaves out introductions, character lists, glossaries and next-book previews so Ask stays inside the story."
+    const val SKIP_PARATEXT_NOTE = "Leaves out introductions, character lists, glossaries and previews in the book you’re reading."
 
     // 06 Default picker
 
@@ -286,6 +286,43 @@ object AskAICopy {
     const val NUDGE_SET_UP = "Set Up"
     const val NUDGE_CLOSE = "Not now"
 
+    // Series Ask (1.11.0): the earlier books of a series, and the card that
+    // offers to download the ones that are not on the phone.
+    const val SERIES_DOWNLOAD_ACTION = "Download"
+    const val SERIES_DOWNLOAD_ALL_TITLE = "Ask across the series"
+    fun seriesDownloadPartialTitle(books: String): String = "Include $books"
+    const val SERIES_DOWNLOAD_NOT_DOWNLOADED = "Not downloaded"
+    const val SERIES_DOWNLOADING_DETAIL = "You can still ask about this book."
+    fun seriesDownloadAll(books: String): String = "Download $books to ask across the series"
+    fun seriesDownloadPartial(books: String, count: Int): String = "Download $books to include ${if (count == 1) "it" else "them"}"
+    fun seriesDownloading(books: String): String = "Downloading $books…"
+    fun seriesDownloadFailed(books: String): String = "$books didn’t download."
+
+    // Ask by voice (1.11.0)
+
+    const val VOICE_PREPARING = "Starting microphone…"
+    const val VOICE_LISTENING = "Listening…"
+    const val VOICE_DOWNLOADING = "Preparing on-device speech…"
+    const val VOICE_DIDNT_CATCH_THAT = "Didn’t catch that. Tap the mic to try again."
+    fun voiceMicDenied(noun: String = AskDevice.noun): String =
+        "Microphone access is turned off for Issa Reader. Turn it on in Settings on this $noun to ask by voice."
+    const val VOICE_UNSUPPORTED = "On-device voice isn’t available for this language."
+
+    /** Swift's names Apple's model; the one a phone downloads is Android's own. */
+    const val VOICE_DOWNLOAD_FAILED = "Couldn’t download Android’s on-device speech model. Check your connection and try again."
+    const val VOICE_AUDIO_UNAVAILABLE = "Couldn’t start the microphone right now."
+    /**
+     * The name of the sparkle's long press, and of the microphone. Swift
+     * also words a hint for the press ("Hold to ask by voice"); TalkBack
+     * makes its own from this label ("double-tap and hold to…").
+     */
+    const val VOICE_ACTION_LABEL = "Ask by voice"
+    const val VOICE_STOP_LABEL = "Stop listening"
+    const val VOICE_CANCEL_LABEL = "Cancel voice input"
+    fun voiceOnDeviceNote(noun: String = AskDevice.noun): String = "Transcribed on this $noun"
+    const val VOICE_OPEN_SETTINGS = "Open Settings"
+    fun voiceDidYouMean(name: String): String = "Did you mean $name?"
+
     /**
      * Every sentence the screens can show that says where a question goes, or
      * what it is sent with, or whose policy governs it: the cards, the bands,
@@ -309,6 +346,14 @@ object AskAICopy {
             AskCopy.promise(noun),
             SearchModelCopy.factLeaves(noun), SearchModelCopy.FACT_TOKENS, SearchModelCopy.pageLeaves(noun),
             SearchModelCopy.PAGE_TOKENS, SearchModelCopy.SOURCE, SearchModelCopy.MOBILE_DATA_NOTE,
+            SKIP_PARATEXT_NOTE,
+            SERIES_DOWNLOAD_ACTION, SERIES_DOWNLOAD_ALL_TITLE, seriesDownloadPartialTitle("Book 2"),
+            SERIES_DOWNLOAD_NOT_DOWNLOADED, SERIES_DOWNLOADING_DETAIL, seriesDownloadAll("Books 1–3"),
+            seriesDownloadPartial("Book 2", count = 1), seriesDownloadPartial("Books 1–2", count = 2),
+            seriesDownloading("Books 1–3"), seriesDownloadFailed("Book 2"),
+            VOICE_PREPARING, VOICE_LISTENING, VOICE_DOWNLOADING, VOICE_DIDNT_CATCH_THAT, voiceMicDenied(noun),
+            VOICE_UNSUPPORTED, VOICE_DOWNLOAD_FAILED, VOICE_AUDIO_UNAVAILABLE, VOICE_ACTION_LABEL,
+            VOICE_STOP_LABEL, VOICE_CANCEL_LABEL, VOICE_OPEN_SETTINGS, voiceOnDeviceNote(noun), voiceDidYouMean("Alice"),
         ) + providers.flatMap { kind ->
             listOf(
                 bandProvider(kind), bandKey(kind), governedOne(kind).text,

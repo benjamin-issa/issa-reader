@@ -163,11 +163,32 @@ class PlaybackSettings(
         }
 
     /**
+     * The books for which the reader closed the Ask sheet's offer to download
+     * the earlier books of the series. Per book, so the next book of the
+     * series offers them again if they are still missing.
+     */
+    private var askSeriesDownloadDismissedState by mutableStateOf(load(stringListSerializer, ASK_SERIES_DOWNLOAD_DISMISSED_KEY) ?: emptyList())
+    var askSeriesDownloadDismissed: List<String>
+        get() = askSeriesDownloadDismissedState
+        set(value) {
+            askSeriesDownloadDismissedState = value
+            persist(stringListSerializer, value, ASK_SERIES_DOWNLOAD_DISMISSED_KEY)
+        }
+
+    fun isSeriesDownloadDismissed(bookUuid: String): Boolean = bookUuid.isNotEmpty() && bookUuid in askSeriesDownloadDismissed
+
+    fun dismissSeriesDownload(bookUuid: String) {
+        if (bookUuid.isEmpty() || bookUuid in askSeriesDownloadDismissed) return
+        askSeriesDownloadDismissed = askSeriesDownloadDismissed + bookUuid
+    }
+
+    /**
      * Whether Ask leaves a book's classified front- and back-matter paratext
      * out of what a question reads (introductions, character lists,
-     * glossaries, next-book previews). Off until the reader turns it on.
+     * glossaries, next-book previews). On unless the reader turns it off: an
+     * absent key reads as on.
      */
-    private var askSkipParatextState by mutableStateOf(defaults.getBoolean(ASK_SKIP_PARATEXT_KEY))
+    private var askSkipParatextState by mutableStateOf(defaults.getBooleanOrNull(ASK_SKIP_PARATEXT_KEY) ?: true)
     var askSkipParatext: Boolean
         get() = askSkipParatextState
         set(value) {
@@ -303,6 +324,7 @@ class PlaybackSettings(
             // account's to take.
             replaceBookStyles(bookStyles.filterKeys { it in kept })
             replaceBookVolumeTrims(bookVolumeTrims.filterKeys { it in kept })
+            askSeriesDownloadDismissed = askSeriesDownloadDismissed.filter { it in kept }
             // The old key as well: per-book state keyed by a book uuid, and
             // leaving the previous account's levels in a key a shipped build
             // still reads is the same leak one downgrade away.
@@ -419,6 +441,7 @@ class PlaybackSettings(
         const val ASK_DEFAULT_ANSWERER_KEY = "issa.ask.defaultAnswerer"
         const val ASK_PROVIDERS_OFF_KEY = "issa.ask.providersOff"
         const val ASK_SETUP_NUDGE_DISMISSED_KEY = "issa.ask.setupNudgeDismissed"
+        const val ASK_SERIES_DOWNLOAD_DISMISSED_KEY = "issa.ask.seriesDownloadDismissed"
         const val ASK_SKIP_PARATEXT_KEY = "issa.ask.skipParatext"
 
         /**

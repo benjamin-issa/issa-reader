@@ -239,9 +239,9 @@ class AskAISettingsPageTest {
         }
     }
 
-    /** PR #21's "Book extras": with Ask on, one switch, off until turned on, in force at once. */
+    /** PR #21's "Book extras": with Ask on, one switch, on until turned off (1.11.0), in force at once. */
     @Test
-    fun `Book extras skips intros and previews when turned on, and is offered only with Ask on`() {
+    fun `Book extras skips intros and previews until turned off, and is offered only with Ask on`() {
         val coordinator = coordinator(CountingPlatform())
         show(coordinator)
         assertFalse("not offered with Ask off", exists("settings.ask.skipParatext"))
@@ -254,7 +254,13 @@ class AskAISettingsPageTest {
         compose.onNodeWithText(AskAICopy.SKIP_PARATEXT_HEADER).assertExists()
         compose.onNodeWithText(AskAICopy.SKIP_PARATEXT_NOTE).assertExists()
         val toggle = compose.onNode(isToggleable() and hasAnyAncestor(hasTestTag("settings.ask.skipParatext")))
+        toggle.assertIsOn()
+        assertTrue(coordinator.store.isParatextFilteringEnabled)
+
+        compose.onNodeWithTag("settings.ask.skipParatext").performClick()
+        compose.waitForIdle()
         toggle.assertIsOff()
+        assertFalse(settings.askSkipParatext)
         assertFalse(coordinator.store.isParatextFilteringEnabled)
 
         compose.onNodeWithTag("settings.ask.skipParatext").performClick()
@@ -262,11 +268,6 @@ class AskAISettingsPageTest {
         toggle.assertIsOn()
         assertTrue(settings.askSkipParatext)
         assertTrue(coordinator.store.isParatextFilteringEnabled)
-
-        compose.onNodeWithTag("settings.ask.skipParatext").performClick()
-        compose.waitForIdle()
-        assertFalse(settings.askSkipParatext)
-        assertFalse(coordinator.store.isParatextFilteringEnabled)
     }
 
     @Test

@@ -50,6 +50,50 @@ class AskCopyRulesTest {
     }
 
     /**
+     * 1.11.0's sentences — the series' card and Ask by voice — are among the
+     * ones the rules are held to, word for word as the iPhone has them but
+     * for the machine they name: the phone's noun, and a speech model that is
+     * Android's own.
+     */
+    @Test
+    fun `the series and voice sentences are held to the rules, as the iPhone words them`() {
+        val added = listOf(
+            AskAICopy.SKIP_PARATEXT_NOTE to "Leaves out introductions, character lists, glossaries and previews in the book you’re reading.",
+            AskAICopy.SERIES_DOWNLOAD_ACTION to "Download",
+            AskAICopy.SERIES_DOWNLOAD_ALL_TITLE to "Ask across the series",
+            AskAICopy.seriesDownloadPartialTitle("Book 2") to "Include Book 2",
+            AskAICopy.SERIES_DOWNLOAD_NOT_DOWNLOADED to "Not downloaded",
+            AskAICopy.SERIES_DOWNLOADING_DETAIL to "You can still ask about this book.",
+            AskAICopy.seriesDownloadAll("Books 1–3") to "Download Books 1–3 to ask across the series",
+            AskAICopy.seriesDownloadPartial("Book 2", count = 1) to "Download Book 2 to include it",
+            AskAICopy.seriesDownloadPartial("Books 1–2", count = 2) to "Download Books 1–2 to include them",
+            AskAICopy.seriesDownloading("Books 1–3") to "Downloading Books 1–3…",
+            AskAICopy.seriesDownloadFailed("Book 2") to "Book 2 didn’t download.",
+            AskAICopy.VOICE_PREPARING to "Starting microphone…",
+            AskAICopy.VOICE_LISTENING to "Listening…",
+            AskAICopy.VOICE_DOWNLOADING to "Preparing on-device speech…",
+            AskAICopy.VOICE_DIDNT_CATCH_THAT to "Didn’t catch that. Tap the mic to try again.",
+            AskAICopy.voiceMicDenied("phone") to "Microphone access is turned off for Issa Reader. Turn it on in Settings on this phone to ask by voice.",
+            AskAICopy.VOICE_UNSUPPORTED to "On-device voice isn’t available for this language.",
+            AskAICopy.VOICE_DOWNLOAD_FAILED to "Couldn’t download Android’s on-device speech model. Check your connection and try again.",
+            AskAICopy.VOICE_AUDIO_UNAVAILABLE to "Couldn’t start the microphone right now.",
+            AskAICopy.VOICE_ACTION_LABEL to "Ask by voice",
+            AskAICopy.VOICE_STOP_LABEL to "Stop listening",
+            AskAICopy.VOICE_CANCEL_LABEL to "Cancel voice input",
+            AskAICopy.VOICE_OPEN_SETTINGS to "Open Settings",
+            AskAICopy.voiceOnDeviceNote("phone") to "Transcribed on this phone",
+            AskAICopy.voiceDidYouMean("Alice") to "Did you mean Alice?",
+        )
+        val walked = AskAICopy.disclosures("phone")
+        for ((sentence, expected) in added) {
+            assertEquals(expected, sentence)
+            assertTrue("\"$sentence\" is not among the sentences the rules are held to", sentence in walked)
+        }
+        assertEquals("Transcribed on this tablet", AskAICopy.voiceOnDeviceNote("tablet"))
+        assertTrue(AskAICopy.voiceMicDenied("tablet") in AskAICopy.disclosures("tablet"))
+    }
+
+    /**
      * "Never sent" is how a promise that something is left out is worded,
      * and none is made. The deck's one use of the words is the accounts
      * card's "It’s never sent elsewhere.": what Issa Reader does when a
