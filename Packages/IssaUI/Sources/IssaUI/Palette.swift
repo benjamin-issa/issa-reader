@@ -48,6 +48,17 @@ public enum Palette {
     /// The fill behind a primary button's white label: 6:1 in both modes.
     public static let tangerineButton = ColorPair(light: 0x9A4E14, dark: 0x9A4E14)
 
+    /// Captions, helper lines and small-caps labels on the sign-in screen and
+    /// the screens it leads to: 4.6:1 on the paper, where `inkTertiary` is
+    /// 3.2:1 and was never meant for a sentence.
+    public static let inkCaption = ColorPair(light: 0x6E6657, dark: 0xA89F8E)
+    /// The border of an outlined button: strong enough to read as a control
+    /// beside the filled one, which the card border is not.
+    public static let outline = ColorPair(light: 0x8F8268, dark: 0x8A806E)
+    /// The badge that says a catalog was found: its fill, and the tick on it.
+    public static let foundBadge = ColorPair(light: 0xDDE3C8, dark: 0x2A3522)
+    public static let foundMark = ColorPair(light: 0x3E4A22, dark: 0xC2D3A0)
+
     /// The tints of the band that says where a question goes, from the Ask
     /// AI settings design. Kept as numbers so a test can hold every ink to
     /// 4.5:1 against its fill, in both modes.
