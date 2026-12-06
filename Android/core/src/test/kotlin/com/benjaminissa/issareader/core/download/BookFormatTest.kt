@@ -134,6 +134,108 @@ class BookFormatTest {
         assertEquals(BookContentService.Format.EBOOK, BookContentService.preferredReadingFormat(book(ebook = Edition())))
     }
 
+    // What is on the device comes first
+
+    private val both get() = book(ebook = Edition(), readaloud = Edition(filepath = "r.epub", aligned = true))
+
+    /**
+     * Resume went by the server's word whenever the read-along was not here,
+     * so a reader with the ebook downloaded waited out several hundred
+     * megabytes they had not asked for, and offline could not open the book.
+     */
+    @Test
+    fun `an ebook on the device is opened rather than fetching the aligned read-along`() {
+        assertEquals(
+            BookContentService.Format.EBOOK,
+            BookContentService.preferredReadingFormat(both, readaloudOnDevice = false, ebookOnDevice = true),
+        )
+    }
+
+    @Test
+    fun `a read-along on the device is opened ahead of an ebook that is here too`() {
+        assertEquals(
+            BookContentService.Format.READALOUD,
+            BookContentService.preferredReadingFormat(both, readaloudOnDevice = true, ebookOnDevice = true),
+        )
+        // Whatever the server is doing to its own copy meanwhile.
+        val redone = book(ebook = Edition(), readaloud = Edition(filepath = "r.epub", aligned = false))
+        assertEquals(
+            BookContentService.Format.READALOUD,
+            BookContentService.preferredReadingFormat(redone, readaloudOnDevice = true, ebookOnDevice = true),
+        )
+    }
+
+    @Test
+    fun `with neither edition on the device the rule is the server's, as it was`() {
+        val unaligned = book(ebook = Edition(), readaloud = Edition(filepath = "r.epub", aligned = false))
+        val readaloudOnly = book(readaloud = Edition(filepath = "r.epub", aligned = false))
+        val audiobookOnly = book(audiobook = Edition(filepath = "a.m4b"))
+        for (subject in listOf(both, unaligned, readaloudOnly, audiobookOnly)) {
+            assertEquals(
+                BookContentService.preferredReadingFormat(subject),
+                BookContentService.preferredReadingFormat(subject, readaloudOnDevice = false, ebookOnDevice = false),
+            )
+        }
+        assertEquals(
+            BookContentService.Format.READALOUD,
+            BookContentService.preferredReadingFormat(both, readaloudOnDevice = false, ebookOnDevice = false),
+        )
+    }
+
+    /** The file here reads whatever the server has since done with its copy, which is the read-along's rule too. */
+    @Test
+    fun `an ebook on the device is read even after the server has lost its own`() {
+        val subject = book(ebook = Edition(missing = true), readaloud = Edition(filepath = "r.epub", aligned = true))
+        assertEquals(
+            BookContentService.Format.EBOOK,
+            BookContentService.preferredReadingFormat(subject, readaloudOnDevice = false, ebookOnDevice = true),
+        )
+    }
+
+    /** The flags are about files, and a file under a name the book has no edition for is not a reason to open that edition. */
+    @Test
+    fun `a file on the device for an edition the book does not have is passed over`() {
+        val readaloudOnly = book(readaloud = Edition(filepath = "r.epub", aligned = true))
+        assertEquals(
+            BookContentService.Format.READALOUD,
+            BookContentService.preferredReadingFormat(readaloudOnly, readaloudOnDevice = false, ebookOnDevice = true),
+        )
+        val ebookOnly = book(ebook = Edition())
+        assertEquals(
+            BookContentService.Format.EBOOK,
+            BookContentService.preferredReadingFormat(ebookOnly, readaloudOnDevice = true, ebookOnDevice = false),
+        )
+    }
+
+    @Test
+    fun `the service asks its own directory about both editions`() {
+        val directory = temporaryDirectory("issa-format")
+        try {
+            val content = BookContentService(ApiClient(baseUrl = URI("https://library.example"), tokens = NoTokens()), directory)
+            val subject = both
+
+            assertEquals("nothing here: the server's word", BookContentService.Format.READALOUD, content.preferredReadingFormat(subject))
+
+            content.localUrl(subject, BookContentService.Format.EBOOK).writeBytes(ByteArray(1))
+            assertEquals("the ebook is here, so nothing is fetched", BookContentService.Format.EBOOK, content.preferredReadingFormat(subject))
+
+            content.localUrl(subject, BookContentService.Format.READALOUD).writeBytes(ByteArray(1))
+            assertEquals("the read-along is here too", BookContentService.Format.READALOUD, content.preferredReadingFormat(subject))
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `a read-along is worth fetching only with a file, not lost, and aligned`() {
+        assertTrue(BookContentService.servesAlignedReadaloud(book(readaloud = Edition(filepath = "r.epub", aligned = true))))
+        assertTrue(BookContentService.servesAlignedReadaloud(book(readaloud = Edition(filepath = "r.epub", aligned = true, missing = false))))
+        assertFalse(BookContentService.servesAlignedReadaloud(book(readaloud = Edition(filepath = "r.epub", aligned = false))))
+        assertFalse(BookContentService.servesAlignedReadaloud(book(readaloud = Edition(filepath = null, aligned = true))))
+        assertFalse(BookContentService.servesAlignedReadaloud(book(readaloud = Edition(filepath = "r.epub", aligned = true, missing = true))))
+        assertFalse(BookContentService.servesAlignedReadaloud(book(ebook = Edition())))
+    }
+
     // What the library grid promises
 
     /**

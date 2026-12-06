@@ -86,8 +86,11 @@ class BookContentService(private val client: ApiClient, cacheDirectory: File? = 
      * the ebook, a reader offline with no ebook downloaded could not open a
      * book they had with them.
      */
-    fun preferredReadingFormat(book: Book): Format? =
-        Companion.preferredReadingFormat(book, readaloudOnDevice = isDownloaded(book, Format.READALOUD))
+    fun preferredReadingFormat(book: Book): Format? = Companion.preferredReadingFormat(
+        book,
+        readaloudOnDevice = isDownloaded(book, Format.READALOUD),
+        ebookOnDevice = isDownloaded(book, Format.EBOOK),
+    )
 
     /**
      * Downloads the file if it is not already cached, and returns its location.
@@ -222,20 +225,46 @@ class BookContentService(private val client: ApiClient, cacheDirectory: File? = 
          * and a book whose ebook the server had lost 404'd mid-download.
          */
         fun preferredReadingFormat(book: Book): Format? {
-            val readaloudUsable = book.readaloud?.filepath != null && book.readaloud.missing != true
+            val readaloudUsable = servesReadaloud(book)
             val ebookUsable = book.ebook != null && book.ebook.missing != true
-            if (readaloudUsable && book.readaloud.isAligned) return Format.READALOUD
+            if (readaloudUsable && book.readaloud?.isAligned == true) return Format.READALOUD
             if (ebookUsable) return Format.EBOOK
             if (readaloudUsable) return Format.READALOUD
             return null
         }
 
+        /** Whether the server has a read-along file to hand over: a path, and not one it has lost. */
+        private fun servesReadaloud(book: Book): Boolean =
+            book.readaloud?.filepath != null && book.readaloud.missing != true
+
+        /**
+         * Whether the server has a read-along worth fetching for its
+         * narration: a file it can hand over, and aligned.
+         *
+         * The read-along Read fetches when nothing of the book is on the
+         * device, and so the one the reader offers to a book opened as its
+         * ebook ([ReadAlongOffer]). One still being aligned is not it: the
+         * same megabytes, and no voice at the end of them.
+         */
+        fun servesAlignedReadaloud(book: Book): Boolean =
+            servesReadaloud(book) && book.readaloud?.isAligned == true
+
         /**
          * The same, for a caller with its own view of the disk: `AppModel`
          * counts an edition inside its undo window as gone.
+         *
+         * What is on the device comes first, the read-along ahead of the
+         * ebook, and only a book with neither goes by the server's word.
+         * Resume used to go by it whenever the read-along was not here, so a
+         * reader with the ebook downloaded waited out several hundred
+         * megabytes of an edition they had not asked for, or offline could
+         * not open the book at all.
          */
-        fun preferredReadingFormat(book: Book, readaloudOnDevice: Boolean): Format? {
+        fun preferredReadingFormat(book: Book, readaloudOnDevice: Boolean, ebookOnDevice: Boolean): Format? {
             if (book.readaloud != null && readaloudOnDevice) return Format.READALOUD
+            // The file here reads whatever the server has since done with its
+            // own copy, as the read-along's does.
+            if (book.ebook != null && ebookOnDevice) return Format.EBOOK
             return preferredReadingFormat(book)
         }
 

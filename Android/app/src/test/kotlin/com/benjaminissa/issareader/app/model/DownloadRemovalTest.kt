@@ -138,6 +138,54 @@ class DownloadRemovalTest : AppSuite() {
         assertEquals(BookContentService.Format.EBOOK, app.readingFormat(book))
     }
 
+    /**
+     * The ebook has the same rule, now that one on the device is opened ahead
+     * of a read-along that would have to be fetched: asked of the disk, an
+     * ebook on its way out was still there to choose, and the open read a
+     * file about to be deleted from under it.
+     */
+    @Test
+    fun anEbookBeingRemovedIsNotTheEditionReadOpensAndOneTakenBackIs() = run { app, _, _ ->
+        val uuid = freshUuid()
+        val book = aligned(uuid)
+        assertEquals(
+            "nothing on the device: the aligned read-along is fetched, as it always was",
+            BookContentService.Format.READALOUD, app.readingFormat(book),
+        )
+
+        val file = plant(uuid, BookContentService.Format.EBOOK)
+        assertEquals(
+            "the ebook is on the device, so it is opened and nothing is fetched",
+            BookContentService.Format.EBOOK, app.readingFormat(book),
+        )
+
+        app.removeDownload(uuid, BookContentService.Format.EBOOK, "Dracula", undoWindowMillis = 600_000)
+        assertTrue("still in its undo window", file.exists())
+        assertEquals(BookContentService.Format.READALOUD, app.readingFormat(book))
+
+        app.undoPendingRemoval()
+        assertEquals(BookContentService.Format.EBOOK, app.readingFormat(book))
+    }
+
+    /** Both editions on the device, and the read-along on its way out: the ebook is what is left to open, with no download. */
+    @Test
+    fun theEbookIsLeftWhenTheReadalongGoes() = run { app, _, _ ->
+        val uuid = freshUuid()
+        val book = aligned(uuid)
+        plant(uuid, BookContentService.Format.EBOOK)
+        plant(uuid, BookContentService.Format.READALOUD, 64)
+        assertEquals("the read-along on the device comes first", BookContentService.Format.READALOUD, app.readingFormat(book))
+
+        app.removeDownload(uuid, BookContentService.Format.READALOUD, "Dracula", undoWindowMillis = 600_000)
+        assertEquals(BookContentService.Format.EBOOK, app.readingFormat(book))
+    }
+
+    /** A book whose read-along the server has finished: the edition Read fetches when nothing is on the device. */
+    private fun aligned(uuid: String): Book {
+        val book = SharedFixtures.book("Dracula", uuid = uuid, readaloud = true)
+        return book.copy(readaloud = book.readaloud?.copy(status = "ALIGNED"))
+    }
+
     /** A book whose read-along the server is doing over: its status says PROCESSING, and its file is still listed. */
     private fun redoing(uuid: String): Book {
         val book = SharedFixtures.book("Dracula", uuid = uuid, readaloud = true)
