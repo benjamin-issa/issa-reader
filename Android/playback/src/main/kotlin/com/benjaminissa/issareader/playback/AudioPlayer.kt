@@ -4,6 +4,7 @@ import com.benjaminissa.issareader.core.diagnostics.IssaLog
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import java.util.IdentityHashMap
+import java.util.Locale
 import kotlin.math.ceil
 
 /**
@@ -206,7 +207,7 @@ class AudioPlayer(private val backend: MediaBackend) : Observed() {
      * must too — the book is still being listened to there.
      */
     fun endSession() {
-        pause()
+        pause(StopReason.SESSION_ENDED)
         // The backend forgets a loss it was waiting out when the session is
         // deactivated, so no end will ever arrive to clear this.
         interrupted = false
@@ -262,7 +263,7 @@ class AudioPlayer(private val backend: MediaBackend) : Observed() {
                 // the listener's last word and leave the book silent.
                 interrupted = true
                 interruptions += 1
-                silence()
+                stopPlaying(StopReason.INTERRUPTION)
                 wasPlayingBeforeInterruption = wasPlaying
                 onInterruption?.invoke(false)
             }
@@ -277,7 +278,7 @@ class AudioPlayer(private val backend: MediaBackend) : Observed() {
                 interrupted = false
                 if (resume) {
                     backend.activateSession()
-                    play()
+                    play(StartReason.CALL_ENDED)
                 }
                 onInterruption?.invoke(resume)
             }
@@ -287,13 +288,13 @@ class AudioPlayer(private val backend: MediaBackend) : Observed() {
                 // is a pause the listener did not ask for but must live with: it
                 // counts, so a start still opening its file does not take focus
                 // back from the app that took it, and no end is waited for.
-                pause()
+                pause(StopReason.INTERRUPTION)
                 interrupted = false
                 onInterruption?.invoke(false)
             }
 
             override fun onRouteLost() {
-                pause()
+                pause(StopReason.ROUTE_LOSS)
                 onRouteLoss?.invoke()
             }
         }
@@ -460,7 +461,7 @@ class AudioPlayer(private val backend: MediaBackend) : Observed() {
         lastPosition = null
         stillSince = null
         stoppedResponding = true
-        silence()
+        stopPlaying(StopReason.WATCHDOG)
     }
 
     /**
@@ -669,7 +670,7 @@ class AudioPlayer(private val backend: MediaBackend) : Observed() {
      * The next [load] is a new item and plays, as after any other.
      */
     fun unload() {
-        pause()
+        pause(StopReason.UNLOADED)
         itemGeneration += 1
         playheadGeneration += 1
         placementPending = false
@@ -681,6 +682,7 @@ class AudioPlayer(private val backend: MediaBackend) : Observed() {
         currentAudioHref = null
         currentTime = 0.0
         duration = 0.0
+        lastStopReason = null
     }
 
     /**
@@ -743,7 +745,25 @@ class AudioPlayer(private val backend: MediaBackend) : Observed() {
      */
     internal val engineTime: Double get() = backend.currentTime
 
-    fun play() {
+    /**
+     * Why a start was asked for, which the log says: "the audio stopped" is
+     * answered by what started it and what stopped it. Swift's, less the
+     * starts this player cannot tell from the reader's own: the coordinators
+     * above it run a next file, a hand-off and the reader's Play through the
+     * same call.
+     */
+    enum class StartReason(val rawValue: String) {
+        /** The reader, or a command they gave: a button, the lock screen, the car. */
+        READER("reader"),
+
+        /** An interruption ended and asked for the book to carry on. */
+        CALL_ENDED("callEnded"),
+
+        /** Ask by voice closed and resumed playback it had paused. */
+        ASK_ENDED("askEnded"),
+    }
+
+    fun play(because: StartReason = StartReason.READER) {
         // Nothing is claimed over an item that would not play. Taking the
         // route stopped the listener's music — or the car's working stream —
         // and `isPlaying` drew a pause glyph over silence that nothing ever
@@ -773,11 +793,18 @@ class AudioPlayer(private val backend: MediaBackend) : Observed() {
         // is heard now, and no interruption is left to wait out or resume from.
         interrupted = false
         wasPlayingBeforeInterruption = false
+        lastStopReason = null
         // A new start gets its own nudge, and its own wait before one.
         nudges = 0
         lastPosition = null
         stillSince = null
         stoppedResponding = false
+        if (!isPlaying) {
+            IssaLog.info(
+                "audio playing",
+                mapOf("file" to (currentAudioHref ?: ""), "at" to "%.1f".format(Locale.ROOT, currentTime), "why" to because.rawValue),
+            )
+        }
         isPlaying = true
         // Intent only, while a load is still placing its item: see
         // `placementPending`.
@@ -804,14 +831,66 @@ class AudioPlayer(private val backend: MediaBackend) : Observed() {
      * deliberately paused on the lock screen had the book start again by itself
      * when the call ended, against an explicit instruction.
      */
-    fun pause() {
+    fun pause(reason: StopReason = StopReason.REQUESTED) {
         pauses += 1
         wasPlayingBeforeInterruption = false
-        silence()
+        stopPlaying(reason)
     }
 
-    /** Stops the sound and tells the observers, without saying anything about what the listener asked for. */
-    private fun silence() {
+    /**
+     * Why the audio stopped. Logged once per stop, at the one place every
+     * stop goes through, because "the audio suddenly stopped" came back as a
+     * log with no line at all for the stop: an interruption, a route loss, the
+     * system and the listener all stopped the same way and said nothing.
+     * Swift's, less the stops Android's engine has no counterpart for.
+     */
+    enum class StopReason(val rawValue: String) {
+        /** The reader, the app, or a command the app was given. */
+        REQUESTED("requested"),
+
+        /** Another app or a call took the audio focus, for a while or for good. */
+        INTERRUPTION("interruption"),
+
+        /** Headphones or a car went away. */
+        ROUTE_LOSS("routeLoss"),
+
+        /** The item failed to load or stopped part-way. */
+        ITEM_FAILED("itemFailed"),
+
+        /** The book ended, or the sleep timer, or anything else that hands the audio route back. */
+        SESSION_ENDED("sessionEnded"),
+
+        /** The narration's place was cleared. */
+        UNLOADED("unloaded"),
+
+        /** The watchdog found the audio not moving and could not get it going again. */
+        WATCHDOG("watchdog"),
+
+        /** Ask by voice paused playback while capturing the reader's question. */
+        VOICE_INPUT("voiceInput"),
+    }
+
+    /**
+     * Why the book that was playing last stopped, until it plays again or is
+     * unloaded. A stop that found nothing playing does not replace it, so a
+     * reader can still be told apart from, say, a call that came in while Ask
+     * by voice already had the narration paused.
+     */
+    var lastStopReason: StopReason? = null
+        private set
+
+    /**
+     * Stops the sound and tells the observers, without counting as the
+     * listener's pause: what [pause] does, and what an interruption's pause is.
+     */
+    private fun stopPlaying(reason: StopReason) {
+        if (isPlaying) {
+            lastStopReason = reason
+            IssaLog.info(
+                "audio stopped",
+                mapOf("reason" to reason.rawValue, "file" to (currentAudioHref ?: ""), "at" to "%.1f".format(Locale.ROOT, currentTime)),
+            )
+        }
         isPlaying = false
         backend.rate = 0f
         notifyRateObservers(0f)
@@ -831,7 +910,7 @@ class AudioPlayer(private val backend: MediaBackend) : Observed() {
         changed()
         placementPending = false
         backend.cancelPendingSeeks()
-        if (isPlaying) pause()
+        if (isPlaying) pause(StopReason.ITEM_FAILED)
         IssaLog.warning("audio would not play", mapOf("href" to (currentAudioHref ?: ""), "error" to reason))
         // The dead file is no longer the one loaded. Left named, every
         // coordinator's "is this file already in the player?" test said yes: a
