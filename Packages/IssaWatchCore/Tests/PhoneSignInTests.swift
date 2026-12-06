@@ -1,0 +1,289 @@
+import Foundation
+import Testing
+
+@testable import IssaWatchCore
+
+@Suite("The iPhone's record of its sign-in, as the Watch is told of it")
+struct PhoneAuthLedgerTests {
+    static let server = LinkSamples.server
+    static let other = "https://other.example.com"
+
+    static func signedIn(_ account: String? = "a", user: String? = "reader", on server: String = Self.server) -> PhoneSignIn {
+        .signedIn(server: server, accountID: account, user: user)
+    }
+
+    @Test("nothing is said until the sign-in has once been known")
+    func nothingBeforeTheFirstReport() {
+        var ledger = PhoneAuthLedger()
+        #expect(ledger.status == nil)
+        #expect(ledger.observe(.unsettled) == .none)
+        #expect(ledger.status == nil)
+        #expect(ledger.epoch == 0)
+    }
+
+    @Test("a sign-in moves the epoch, and says who and where")
+    func signingIn() {
+        var ledger = PhoneAuthLedger()
+        #expect(ledger.observe(Self.signedIn()) == .epoch)
+        #expect(ledger.status == AuthStatus(epoch: 1, state: .signedIn, server: Self.server, user: "reader"))
+        #expect(ledger.owner == "a@\(Self.server)")
+    }
+
+    @Test("the same sign-in reported again moves nothing")
+    func theSameSignInIsQuiet() {
+        var ledger = PhoneAuthLedger()
+        ledger.observe(Self.signedIn())
+        let before = ledger
+        #expect(ledger.observe(Self.signedIn()) == .none)
+        #expect(ledger.observe(.unsettled) == .none)
+        #expect(ledger == before)
+    }
+
+    @Test("a sign-out moves the epoch at once, and keeps only the library's address")
+    func signingOut() {
+        var ledger = PhoneAuthLedger()
+        ledger.observe(Self.signedIn())
+        #expect(ledger.observe(.signedOut(lastServer: Self.server)) == .epoch)
+        #expect(ledger.status == AuthStatus(epoch: 2, state: .signedOut))
+        #expect(ledger.lastServer == Self.server)
+        #expect(ledger.owner == nil)
+        // And said again, nothing.
+        #expect(ledger.observe(.signedOut(lastServer: Self.server)) == .none)
+        #expect(ledger.epoch == 2)
+    }
+
+    @Test("signing in again after a sign-out is a new epoch, even as the same account")
+    func signingInAgain() {
+        var ledger = PhoneAuthLedger()
+        ledger.observe(Self.signedIn())
+        ledger.observe(.signedOut(lastServer: Self.server))
+        #expect(ledger.observe(Self.signedIn()) == .epoch)
+        #expect(ledger.epoch == 3)
+    }
+
+    @Test("another account on the same library is a new epoch")
+    func switchingAccount() {
+        var ledger = PhoneAuthLedger()
+        ledger.observe(Self.signedIn("a", user: "first"))
+        #expect(ledger.observe(Self.signedIn("b", user: "second")) == .epoch)
+        #expect(ledger.status == AuthStatus(epoch: 2, state: .signedIn, server: Self.server, user: "second"))
+    }
+
+    @Test("another library is a new epoch")
+    func switchingServer() {
+        var ledger = PhoneAuthLedger()
+        ledger.observe(Self.signedIn())
+        #expect(ledger.observe(Self.signedIn(on: Self.other)) == .epoch)
+        #expect(ledger.status?.server == Self.other)
+        #expect(ledger.lastServer == Self.other)
+    }
+
+    /// An iPhone launched with no connection knows it is signed in before
+    /// it can ask whose the sign-in is. The Watch must not be made to ask
+    /// again for that.
+    @Test("an account not yet known is the one already recorded")
+    func anUnknownAccountIsTheSameOne() {
+        var ledger = PhoneAuthLedger()
+        ledger.observe(Self.signedIn("a", user: "reader"))
+        #expect(ledger.observe(Self.signedIn(nil, user: nil)) == .none)
+        #expect(ledger.epoch == 1)
+        #expect(ledger.status?.user == "reader", "the name was dropped for a launch with no connection")
+        #expect(ledger.owner == "a@\(Self.server)")
+    }
+
+    @Test("a name learnt later changes what is said, and not the epoch")
+    func aNameLearntLater() {
+        var ledger = PhoneAuthLedger()
+        ledger.observe(Self.signedIn(nil, user: nil))
+        #expect(ledger.owner == nil)
+        #expect(ledger.observe(Self.signedIn("a", user: "reader")) == .detail)
+        #expect(ledger.epoch == 1)
+        #expect(ledger.status?.user == "reader")
+        #expect(ledger.owner == "a@\(Self.server)")
+    }
+
+    @Test("a first report of signed out is still a report")
+    func signedOutFromTheStart() {
+        var ledger = PhoneAuthLedger()
+        #expect(ledger.observe(.signedOut(lastServer: nil)) == .epoch)
+        #expect(ledger.status == AuthStatus(epoch: 1, state: .signedOut))
+        #expect(ledger.lastServer == nil)
+    }
+
+    @Test("signed in with no address is not a sign-in that can be described")
+    func aSignInNeedsAnAddress() {
+        var ledger = PhoneAuthLedger()
+        #expect(ledger.observe(PhoneSignIn(state: .signedIn)) == .none)
+        #expect(ledger.status == nil)
+    }
+
+    // MARK: - The answer to the Watch
+
+    @Test("signed in, the answer is a grant with the address, the token and the name")
+    func theGrant() {
+        var ledger = PhoneAuthLedger()
+        ledger.observe(Self.signedIn())
+        #expect(ledger.reply(token: LinkSamples.token)
+            == .grant(AuthGrant(server: Self.server, token: LinkSamples.token, user: "reader")))
+    }
+
+    @Test("signed out, the answer is a refusal that names the last library")
+    func theRefusal() {
+        var ledger = PhoneAuthLedger()
+        #expect(ledger.reply(token: LinkSamples.token) == .notSignedIn(lastServer: nil))
+        ledger.observe(Self.signedIn())
+        ledger.observe(.signedOut(lastServer: Self.server))
+        // Even handed a token: a record that says signed out grants nothing.
+        #expect(ledger.reply(token: LinkSamples.token) == .notSignedIn(lastServer: Self.server))
+    }
+
+    @Test("signed in with no token to give, the answer is a refusal")
+    func noTokenNoGrant() {
+        var ledger = PhoneAuthLedger()
+        ledger.observe(Self.signedIn())
+        #expect(ledger.reply(token: nil) == .notSignedIn(lastServer: Self.server))
+        #expect(ledger.reply(token: "") == .notSignedIn(lastServer: Self.server))
+    }
+
+    // MARK: - Kept between launches
+
+    @Test("the record comes back as it was kept, in every state")
+    func roundTrips() throws {
+        var ledger = PhoneAuthLedger()
+        #expect(PhoneAuthLedger(LinkFields(try crossed(ledger.fields))) == ledger)
+        ledger.observe(Self.signedIn())
+        #expect(PhoneAuthLedger(LinkFields(try crossed(ledger.fields))) == ledger)
+        ledger.observe(.signedOut(lastServer: Self.server))
+        #expect(PhoneAuthLedger(LinkFields(try crossed(ledger.fields))) == ledger)
+    }
+
+    /// The record rests in the app's preferences. Even a ledger that has
+    /// just made a grant has nothing of it to keep.
+    @Test("the kept record has no token in it, and no place for one")
+    func noTokenAtRest() throws {
+        var ledger = PhoneAuthLedger()
+        ledger.observe(Self.signedIn())
+        _ = ledger.reply(token: LinkSamples.token)
+        for text in WatchLinkTokenTests.texts(in: try crossed(ledger.fields)) {
+            #expect(!text.contains(LinkSamples.token))
+            #expect(!text.lowercased().contains("token"))
+        }
+    }
+
+    @Test("a record that cannot be read starts again, and keeps the epoch it can read")
+    func damagedRecords() {
+        #expect(PhoneAuthLedger(nil) == PhoneAuthLedger())
+        let noServer = PhoneAuthLedger(LinkFields(["epoch": 9, "state": "signedIn"]))
+        #expect(noServer.status == nil)
+        #expect(noServer.epoch == 9)
+        var resumed = noServer
+        resumed.observe(Self.signedIn())
+        #expect(resumed.epoch == 10, "the epoch went back")
+        let stranger = PhoneAuthLedger(LinkFields(["epoch": -4, "state": "locked"]))
+        #expect(stranger.status == nil)
+        #expect(stranger.epoch == 0)
+    }
+}
+
+@Suite("The books switched on for the Watch")
+struct PhoneDesiredTests {
+    @Test("nothing is switched on to begin with")
+    func startsEmpty() {
+        let desired = PhoneDesired()
+        #expect(desired.wire == DesiredBooks(revision: 0, books: []))
+    }
+
+    @Test("each switch is a new revision, and the same switch again is not")
+    func revisionsRiseWithChanges() {
+        var desired = PhoneDesired()
+        desired.keep("book-dracula", true)
+        #expect(desired.revision == 1)
+        desired.keep("book-dracula", true)
+        #expect(desired.revision == 1)
+        desired.keep("book-alice", true)
+        desired.keep("book-dracula", false)
+        #expect(desired.revision == 3)
+        desired.keep("book-dracula", false)
+        #expect(desired.revision == 3)
+        #expect(desired.books == ["book-alice"])
+        #expect(desired.contains("book-alice"))
+        #expect(!desired.contains("book-dracula"))
+    }
+
+    @Test("the revision never goes back, whatever is done")
+    func theRevisionOnlyRises() {
+        var desired = PhoneDesired()
+        var last = desired.revision
+        let steps: [(inout PhoneDesired) -> Void] = [
+            { $0.keep("a", true) }, { $0.setKeepsCurrent(true) }, { $0.setCurrent("b") },
+            { $0.keep("a", false) }, { $0.setCurrent(nil) }, { $0.setKeepsCurrent(false) },
+            { $0.adopt(owner: "one") }, { $0.keep("c", true) }, { $0.adopt(owner: "two") },
+            { $0.reassert() },
+        ]
+        for step in steps {
+            step(&desired)
+            #expect(desired.revision >= last)
+            last = desired.revision
+        }
+    }
+
+    @Test("the current book is named only while it is to follow onto the Watch")
+    func theCurrentBook() {
+        var desired = PhoneDesired()
+        desired.setCurrent("book-dracula")
+        #expect(desired.revision == 0, "a book the Watch is not keeping made a revision")
+        #expect(desired.wire.current == nil)
+        desired.setKeepsCurrent(true)
+        #expect(desired.wire == DesiredBooks(revision: 1, books: [], keepCurrent: true, current: "book-dracula"))
+        desired.setCurrent("book-alice")
+        #expect(desired.wire == DesiredBooks(revision: 2, books: [], keepCurrent: true, current: "book-alice"))
+        desired.setCurrent("book-alice")
+        #expect(desired.revision == 2)
+        desired.setKeepsCurrent(false)
+        #expect(desired.wire == DesiredBooks(revision: 3, books: []))
+    }
+
+    @Test("the same account finds its switches as it left them, and another starts with none")
+    func ownership() {
+        var desired = PhoneDesired()
+        desired.keep("book-dracula", true)
+        // Named for the first time: the switches made so far are its own.
+        desired.adopt(owner: "a@library")
+        #expect(desired.books == ["book-dracula"])
+        #expect(desired.revision == 1)
+        desired.adopt(owner: "a@library")
+        #expect(desired.revision == 1)
+        desired.setCurrent("book-dracula")
+        desired.adopt(owner: "b@library")
+        #expect(desired.books.isEmpty)
+        #expect(desired.current == nil)
+        #expect(desired.revision == 2)
+    }
+
+    @Test("saying the set again is a new revision of the same set")
+    func reasserting() {
+        var desired = PhoneDesired()
+        desired.keep("book-dracula", true)
+        desired.reassert()
+        #expect(desired.wire == DesiredBooks(revision: 2, books: ["book-dracula"]))
+    }
+
+    @Test("the set comes back as it was kept")
+    func roundTrips() throws {
+        var desired = PhoneDesired()
+        desired.adopt(owner: "a@library")
+        desired.keep("book-dracula", true)
+        desired.keep("book-alice", true)
+        desired.setKeepsCurrent(true)
+        desired.setCurrent("book-alice")
+        #expect(PhoneDesired(LinkFields(try crossed(desired.fields))) == desired)
+        #expect(PhoneDesired(nil) == PhoneDesired())
+    }
+
+    @Test("a kept set that names a book twice names it once")
+    func duplicatesAreDropped() {
+        let desired = PhoneDesired(LinkFields(["rev": 4, "books": ["a", "b", "a", 7]]))
+        #expect(desired.books == ["a", "b"])
+        #expect(desired.revision == 4)
+    }
+}

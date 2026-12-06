@@ -1,0 +1,228 @@
+import Foundation
+import IssaCore
+import Observation
+
+/// The iPhone's side of the link to the Apple Watch.
+///
+/// It holds what the iPhone knows about its Watch (`PhoneBridgeState`), keeps
+/// that between launches, says the iPhone's part of it to the Watch whenever
+/// that part changes, and answers what the Watch asks: to be signed in, to
+/// have a book carried on, to have a bookmark kept.
+///
+/// Nothing here imports WatchConnectivity or knows the app. The link is a
+/// `PhoneLinkTransport` and the app a `PhoneBridgeHost`, so every exchange
+/// can be played out in a test with a loopback for one and a stand-in for
+/// the other.
+///
+/// The sign-in token passes through one method, `answerSignIn()`, on its way into
+/// the reply to the Watch's own request for it. It is never held, never
+/// saved, and never sent any other way.
+@MainActor
+@Observable
+public final class PhoneBridge: PhoneLinkReceiver {
+    public private(set) var state = PhoneBridgeState()
+    public private(set) var presence = WatchPresence.none
+
+    @ObservationIgnored private let transport: any PhoneLinkTransport
+    @ObservationIgnored private let storage: any PhoneBridgeStorage
+    @ObservationIgnored private let now: @MainActor () -> Date
+    @ObservationIgnored public weak var host: (any PhoneBridgeHost)?
+    /// The context last handed to the transport, so one that says nothing
+    /// new is not sent again.
+    @ObservationIgnored private var published: PhoneContext?
+    @ObservationIgnored private var isStarted = false
+
+    public init(
+        transport: any PhoneLinkTransport, storage: any PhoneBridgeStorage,
+        now: @escaping @MainActor () -> Date = { Date() },
+    ) {
+        self.transport = transport
+        self.storage = storage
+        self.now = now
+    }
+
+    /// Reads what was kept, and opens the link. Once.
+    public func start() {
+        guard !isStarted else { return }
+        isStarted = true
+        state = PhoneBridgeState(propertyList: storage.load())
+        transport.receiver = self
+        transport.activate()
+        watchPresenceChanged()
+    }
+
+    // MARK: - From the app
+
+    /// The app's sign-in changed, or may have.
+    public func signInChanged(_ signIn: PhoneSignIn) {
+        update { $0.observe(signIn) }
+    }
+
+    /// This iPhone had a position accepted.
+    public func positionWritten(_ timestamp: Double, for bookID: String) {
+        update { $0.record(write: timestamp, for: bookID) }
+    }
+
+    /// The book being read on the iPhone, where it has a read-along.
+    public func currentBookChanged(_ bookID: String?) {
+        update { $0.setCurrent(bookID) }
+    }
+
+    // MARK: - From the Watch Settings page
+
+    /// Changes settings, as the person holding the iPhone did:
+    /// `bridge.changeSettings { $0.set(\.clearFinished, to: false, at: $1, on: .phone) }`.
+    public func changeSettings(_ change: (inout WatchSettings, Date) -> Void) {
+        update { $0.changeSettings(at: now(), change) }
+    }
+
+    /// "Keep on Apple Watch", switched on or off.
+    ///
+    /// - Parameter bytes: the size of the book's read-along, where the
+    ///   library gives one: a book larger than "Keep at most" is held as
+    ///   wanted, and not asked of the Watch until the setting allows it.
+    public func keep(_ bookID: String, onWatch: Bool, bytes: Int64? = nil) {
+        if onWatch {
+            update { $0.keep(bookID, bytes: bytes) }
+        } else {
+            remove(bookID)
+        }
+    }
+
+    /// "Remove": takes the book off the Watch, and out of the set of books
+    /// wanted there. The command is sent however the book came to be on the
+    /// Watch, and a Watch that does not have it does nothing.
+    public func remove(_ bookID: String) {
+        update { $0.remove(bookID) }
+        transport.queue(.remove(bookID: bookID))
+    }
+
+    /// "Sign out of Watch".
+    public func signOutWatch() {
+        update { $0.expectSignedOutWatch() }
+        transport.queue(.signOut)
+    }
+
+    /// Asks a Watch that can be reached what is on it now. The page shows
+    /// what was last known meanwhile, and goes on showing it if no answer
+    /// comes.
+    public func refreshStatus() async {
+        guard presence.isWatchAppFound, presence.isReachable else { return }
+        guard let answer = await transport.ask(.statusRequest),
+              let reply = try? StatusReply(propertyList: answer)
+        else { return }
+        update { $0.receive(status: reply.status) }
+    }
+
+    // MARK: - From the link
+
+    public func watchPresenceChanged() {
+        let found = transport.presence
+        guard found != presence || published == nil else { return }
+        let appeared = found.isWatchAppFound && !presence.isWatchAppFound
+        if found != presence { presence = found }
+        guard found.isWatchAppFound else {
+            // No Watch app to tell. Whatever is said next is said in full.
+            published = nil
+            return
+        }
+        if appeared {
+            published = nil
+            if let kept = transport.receivedContext { received(context: kept) }
+        }
+        publish()
+    }
+
+    public func received(context: [String: Any]) {
+        guard let context = try? WatchContext(propertyList: context) else { return }
+        update { $0.receive(context) }
+    }
+
+    public func received(transfer: [String: Any]) async {
+        guard let transfer = try? WatchTransfer(propertyList: transfer) else { return }
+        switch transfer {
+        case let .bookmarkAdd(bookmark):
+            await save(bookmark)
+        case let .handoffReady(handoff):
+            _ = await carryOn(handoff, mode: .ready)
+        }
+    }
+
+    public func received(message: [String: Any]) async -> [String: Any]? {
+        guard let request = try? WatchRequest(propertyList: message) else { return nil }
+        switch request {
+        case .authRequest:
+            return await answerSignIn().propertyList
+        case let .handoffPlay(handoff):
+            return await carryOn(handoff, mode: .play).propertyList
+        }
+    }
+
+    // MARK: - What the Watch asks
+
+    /// "Sign me in": the grant, or word that the iPhone is not signed in.
+    ///
+    /// The one place the token is read. It goes from the host into the reply
+    /// and nowhere else; `state` is brought up to date first, and has no
+    /// field it could be put in.
+    private func answerSignIn() async -> AuthReply {
+        guard let host else { return state.auth.reply(token: nil) }
+        let (signIn, token) = await host.settledSignIn()
+        update { $0.observe(signIn) }
+        // A launch that never settled says nothing new about the sign-in,
+        // and a token for a sign-in this record does not describe is not
+        // one to hand over.
+        return state.auth.reply(token: signIn.state == .signedIn ? token : nil)
+    }
+
+    private func carryOn(_ handoff: Handoff, mode: PhoneHandoff.Mode) async -> HandoffReply {
+        guard let host else { return .ready }
+        let (signIn, _) = await host.settledSignIn()
+        update { $0.observe(signIn) }
+        let plan = PhoneHandoff.plan(
+            for: handoff, mode: mode, phone: host.handoffState(for: handoff.bookID), now: now())
+        if plan.anchor != nil || plan.refreshesPosition {
+            await host.keepPlace(
+                anchor: plan.anchor, refreshingPosition: plan.refreshesPosition, for: handoff.bookID)
+        }
+        switch plan.action {
+        case .play: await host.startListening(to: handoff.bookID)
+        case .show: host.showBook(handoff.bookID)
+        case .nothing: break
+        }
+        return PhoneHandoff.reply(
+            to: handoff, playingBookID: host.handoffState(for: handoff.bookID).playingBookID)
+    }
+
+    /// A bookmark made on the Watch: saved once, however often it arrives.
+    private func save(_ bookmark: Annotation) async {
+        guard let host else { return }
+        let (signIn, _) = await host.settledSignIn()
+        update { $0.observe(signIn) }
+        // Nothing suspends between the question and the note, so a second
+        // delivery waiting behind this one finds the first already kept.
+        guard state.auth.state == .signedIn, !state.bookmarks.contains(bookmark.id) else { return }
+        guard host.save(bookmark: bookmark) else { return }
+        update { $0.note(bookmark: bookmark.id) }
+    }
+
+    // MARK: - Keeping and saying
+
+    /// Makes one change to the state, keeps it if anything changed, and
+    /// tells the Watch if what the iPhone says to it did.
+    private func update(_ change: (inout PhoneBridgeState) -> Void) {
+        var next = state
+        change(&next)
+        guard next != state else { return }
+        state = next
+        storage.save(next.propertyList)
+        publish()
+    }
+
+    private func publish() {
+        guard presence.isWatchAppFound, let context = state.context, context != published else { return }
+        // Remembered only once it has gone: one the link would not take is
+        // offered again at the next change, or when the Watch next appears.
+        if transport.publish(context) { published = context }
+    }
+}

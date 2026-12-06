@@ -1,0 +1,318 @@
+import Foundation
+import IssaCore
+
+// What the iPhone's Watch pages say, worked out from the bridge's state and
+// the library, with no view in it: the Settings row, the Watch Settings page,
+// the Add books page, and the switch on a book's own screen.
+
+/// The words on the iPhone's Watch pages, as the design gives them.
+public enum PhoneWatchCopy {
+    public static let settingsRow = "Watch Settings"
+
+    public static let headerTitle = "Your Apple Watch"
+    public static let headerInstalled = "Issa Reader is on it"
+
+    public static let onWatchHeader = "On your Watch"
+    public static let remove = "Remove"
+    public static let addBooks = "Add books to your Watch"
+    public static let onWatchNote =
+        "Remove takes a book off the Watch only. It stays on this iPhone and in your library, with your place and bookmarks."
+
+    public static let downloadsHeader = "Downloads"
+    public static let keepCurrent = "Keep my current book on the Watch"
+    public static let removeFinished = "Remove finished books"
+    public static let keepAtMost = "Keep at most"
+    public static let downloadsNote =
+        "A finished book is removed a day later. When the Watch is full, the book you opened longest ago goes first."
+
+    public static let listeningHeader = "Listening"
+    public static let speaker = "Watch speaker"
+    public static let doubleTap = "Double tap"
+    public static let actionButton = "Action button"
+    /// The design's sentence, and then the one thing only the Watch's own
+    /// Settings can do: the Action button is given to an app there, once.
+    public static let listeningNote =
+        "The same choices are in Settings on the Watch. Assign Issa Reader to the Action button in the Watch's Settings."
+
+    public static let continuingHeader = "Continuing on your iPhone"
+    public static let offerContinue = "Offer to continue on iPhone"
+    public static let continuingNote =
+        "When on, a card on the iPhone offers to carry on from the place where you stopped listening on the Watch."
+
+    public static let accountHeader = "Account"
+    public static let accountRow = "Signed in on the Watch"
+    public static let accountSame = "Same as this iPhone"
+    public static let signOutWatch = "Sign out of Watch"
+    public static let accountNote = "The Watch's downloads stay on it. Signing back in is a tap on the Watch."
+
+    public static let addBooksTitle = "Add books"
+    public static let keepOnWatch = "Keep on Apple Watch"
+    public static let addBooksNote =
+        "Switch a book on and it goes to the Watch the next time the Watch is charging on Wi-Fi. Switch it off and it comes off the Watch. The same switch is on each book's own screen."
+    public static let addBooksEmpty = "No read-along books in your library yet."
+
+    public static let signedIn = "Signed in"
+    public static let signedOut = "Signed out"
+    public static let notSignedInYet = "Not signed in yet"
+    public static let onYourWatch = "On your Watch"
+    public static let downloadingToWatch = "Downloading to Watch"
+
+    /// A wanted book that cannot arrive without the wearer doing something
+    /// on the Watch. The Watch gives no reason, and the iPhone has none to
+    /// guess from: how much room the Watch has is not the iPhone's to know.
+    public static let needsAttention = "Couldn't download. Open Issa Reader on your Watch to see why."
+    /// A book that fits within "Keep at most" only once others have gone.
+    public static let displaces = "To make room, the Watch will remove the book you opened longest ago."
+
+    /// A book larger, on its own, than "Keep at most" allows: "Dracula is
+    /// 2.4 GB, more than your Keep at most setting (2 GB). Raise it in
+    /// Downloads to keep this book on the Watch."
+    public static func largerThanLimit(title: String, bytes: Int64, keepAtMost: Int64) -> String {
+        "\(title) is \(ByteCountText.text(bytes)), more than your Keep at most setting "
+            + "(\(WatchKeepAtMost.title(keepAtMost))). Raise it in Downloads to keep this book on the Watch."
+    }
+
+    public static let continueButton = "Continue"
+
+    public static func title(_ policy: WatchSettings.SpeakerPolicy) -> String {
+        switch policy {
+        case .askEachSession: "Ask each session"
+        case .alwaysAllow: "Always allow"
+        case .never: "Never"
+        }
+    }
+
+    public static func title(_ action: WatchSettings.ButtonAction) -> String {
+        switch action {
+        case .playPause: "Play / pause"
+        case .bookmark: "Bookmark"
+        }
+    }
+
+    /// "1.5 GB of books". The Watch's free space is the Watch's to show: it
+    /// is never sent to the iPhone, so no "free" figure follows.
+    public static func storage(_ bytes: Int64) -> String {
+        bytes > 0 ? "\(ByteCountText.text(bytes)) of books" : storageEmpty
+    }
+
+    public static let storageEmpty = "No books yet"
+}
+
+/// Where a book stands on the Watch, as the iPhone's pages say it.
+enum WatchStanding: Equatable {
+    /// After the book's size, in the same quiet line: "On your Watch".
+    case plain(String)
+    /// A line of its own, in the warning colour.
+    case warning(String)
+
+    /// The state a Watch gives a wanted book that cannot arrive until the
+    /// wearer does something there, most often for want of room. Matched by
+    /// its name on the wire: the constant itself is the Watch's to declare.
+    private static let needsAttention = WatchBookStatus.State(rawValue: "needsAttention")
+
+    /// Nil for a state a later version of the Watch app names: the book
+    /// still shows, with its size and nothing claimed about it.
+    init?(_ state: WatchBookStatus.State) {
+        switch state {
+        case .onWatch: self = .plain(PhoneWatchCopy.onYourWatch)
+        case .downloading, .waiting, .paused: self = .plain(PhoneWatchCopy.downloadingToWatch)
+        case .failed, Self.needsAttention: self = .warning(PhoneWatchCopy.needsAttention)
+        default: return nil
+        }
+    }
+
+    var plain: String? {
+        if case let .plain(text) = self { text } else { nil }
+    }
+
+    var warning: String? {
+        if case let .warning(text) = self { text } else { nil }
+    }
+}
+
+/// Whether a book switched on for the Watch can be kept there, as far as
+/// the iPhone may judge.
+///
+/// The iPhone is never told how much room the Watch has. What it does know
+/// is the wearer's own limit, "Keep at most", and what the app's books on
+/// the Watch take up, and those two answer the question that can be answered
+/// before anything is sent: a book larger than the limit can never stay, and
+/// one that fits only beside fewer books than are there will push one out.
+/// Whether the Watch itself has the room is the Watch's to say, afterwards
+/// (`PhoneWatchCopy.needsAttention`).
+public enum PhoneKeepCheck: Equatable, Sendable {
+    /// Within the limit, beside everything already there.
+    case fits
+    /// Within the limit on its own, and over it with what is already there:
+    /// the Watch will remove the book opened longest ago to make room.
+    case fitsByDisplacing
+    /// Larger than the limit all by itself. It is not asked for until the
+    /// limit is raised.
+    case largerThanLimit
+    /// The library gave no size. Let through: the Watch will find out.
+    case unknownSize
+
+    /// - Parameters:
+    ///   - bookBytes: the size of the book's read-along, where known.
+    ///   - keepAtMost: the "Keep at most" setting, in bytes.
+    ///   - otherBytes: what the other books on the Watch, or on their way to
+    ///     it, take up.
+    public static func verdict(bookBytes: Int64?, keepAtMost: Int64, otherBytes: Int64) -> PhoneKeepCheck {
+        guard let bookBytes, bookBytes > 0 else { return .unknownSize }
+        guard bookBytes <= keepAtMost else { return .largerThanLimit }
+        let (total, overflowed) = bookBytes.addingReportingOverflow(max(otherBytes, 0))
+        return overflowed || total > keepAtMost ? .fitsByDisplacing : .fits
+    }
+
+    /// Whether the book may be asked of the Watch.
+    public var isAllowed: Bool { self != .largerThanLimit }
+}
+
+/// The sizes "Keep at most" offers, counted as sizes are shown, in thousands.
+public enum WatchKeepAtMost {
+    public static let choices: [Int64] = [1, 2, 4, 8, 16, 32].map { $0 * 1_000_000_000 }
+
+    /// The choices, with the one in force among them even where it is none
+    /// of these: a Watch on a later version may have set another.
+    public static func choices(including current: Int64) -> [Int64] {
+        (choices + [current]).reduce(into: [Int64]()) { if !$0.contains($1) { $0.append($1) } }.sorted()
+    }
+
+    public static func title(_ bytes: Int64) -> String { ByteCountText.text(max(bytes, 0)) }
+}
+
+/// The iPhone's Watch Settings page, and the row in Settings that leads to it.
+public struct WatchSettingsPage: Equatable, Sendable {
+    /// One book on the Watch, or on its way there.
+    public struct BookRow: Identifiable, Equatable, Sendable {
+        public let id: String
+        public let title: String
+        /// "640 MB", or "3.2 GB · Downloading to Watch".
+        public let detail: String
+        /// Said under it in the warning colour, for a book that cannot
+        /// arrive as things stand.
+        public let warning: String?
+    }
+
+    /// At the right of the Settings row: "Signed in". Nil until the Watch
+    /// has said.
+    public let rowValue: String?
+    /// "Issa Reader is on it · Signed in".
+    public let headerSubtitle: String
+    /// "1.5 GB of books".
+    public let storage: String
+    /// How full the storage bar is drawn: the books against "Keep at most",
+    /// since the Watch's own room is not the iPhone's to know.
+    public let storageFraction: Double
+    public let books: [BookRow]
+    /// The value beside "Signed in on the Watch".
+    public let account: String
+    /// Whether "Sign out of Watch" has anything to sign out.
+    public let offersSignOut: Bool
+
+    /// - Parameter titles: the library's titles by book, for a book the
+    ///   Watch reported with none.
+    public init(state: PhoneBridgeState, titles: [String: String] = [:]) {
+        let signedIn = state.status?.signedIn
+        rowValue = signedIn.map { $0 ? PhoneWatchCopy.signedIn : PhoneWatchCopy.signedOut }
+        headerSubtitle = [PhoneWatchCopy.headerInstalled, rowValue].compactMap(\.self).joined(separator: " · ")
+        switch signedIn {
+        case true?: account = PhoneWatchCopy.accountSame
+        case false?: account = PhoneWatchCopy.signedOut
+        case nil: account = PhoneWatchCopy.notSignedInYet
+        }
+        offersSignOut = signedIn == true
+
+        books = state.booksOnWatch.map { book in
+            let size = book.bytes > 0 ? ByteCountText.text(book.bytes) : nil
+            let standing = WatchStanding(book.state)
+            // A book that is whole needs no more said than its size: the
+            // heading it is under says where it is.
+            let place = book.state == .onWatch ? nil : standing?.plain
+            return BookRow(
+                id: book.id,
+                title: book.title.isEmpty ? titles[book.id] ?? "" : book.title,
+                detail: [size, place].compactMap(\.self).joined(separator: " · "),
+                warning: standing?.warning)
+        }
+        // The Watch's own figure, less what has just been removed here and
+        // the Watch has yet to let go of.
+        let leaving = (state.status?.books ?? [])
+            .filter { state.removing.contains($0.id) && $0.state == .onWatch }
+            .reduce(Int64(0)) { $0 + max($1.bytes, 0) }
+        let used = max((state.status?.usedBytes ?? 0) - leaving, 0)
+        storage = PhoneWatchCopy.storage(used)
+        let limit = state.settings.keepAtMostBytes.value
+        storageFraction = limit > 0 ? min(Double(used) / Double(limit), 1) : (used > 0 ? 1 : 0)
+    }
+}
+
+/// The Add books page: the library's read-along books, each with its switch.
+public struct WatchAddBooks: Equatable, Sendable {
+    public struct Row: Identifiable, Equatable, Sendable {
+        public let id: String
+        public let title: String
+        /// "640 MB · On your Watch". Empty where neither is known.
+        public let status: String
+        /// Whether "Keep on Apple Watch" is on.
+        public let isOn: Bool
+        /// Said under the row in the warning colour: the book cannot arrive
+        /// as things stand, and what would change that.
+        public let warning: String?
+        /// Said under the row, quietly: what keeping this book will cost.
+        public let note: String?
+    }
+
+    public let rows: [Row]
+
+    /// Whether a book can go to the Watch at all: one with a read-along the
+    /// library can serve. The Watch plays nothing else.
+    public static func offers(_ book: Book) -> Bool {
+        !book.isLocal && book.servableFormats.contains(.readaloud)
+    }
+
+    /// The size of the edition the Watch would fetch, where the library
+    /// gives one.
+    public static func bytes(of book: Book) -> Int64? {
+        book.readaloud?.$fileSize.flatMap { $0 > 0 ? $0 : nil }
+    }
+
+    public init(state: PhoneBridgeState, library: [Book]) {
+        rows = library.filter(Self.offers)
+            .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+            .map { Self.row(for: $0, state: state) }
+    }
+
+    /// One book's row: also what the switch on the book's own screen shows.
+    public static func row(for book: Book, state: PhoneBridgeState) -> Row {
+        let onWatch = state.booksOnWatch.first { $0.id == book.uuid }
+        let bytes = onWatch.map(\.bytes).flatMap { $0 > 0 ? $0 : nil } ?? Self.bytes(of: book)
+        let size = bytes.map { ByteCountText.text($0) }
+        let standing = onWatch.flatMap { WatchStanding($0.state) }
+        let isOn = state.keeps(book.uuid)
+
+        var warning = standing?.warning
+        var note: String?
+        // For a book that is wanted and not there yet, what the iPhone can
+        // tell before the Watch has tried. What the Watch found on trying
+        // comes first: it knows more.
+        if warning == nil, isOn, onWatch?.state != .onWatch {
+            let limit = state.settings.keepAtMostBytes.value
+            switch PhoneKeepCheck.verdict(
+                bookBytes: bytes, keepAtMost: limit, otherBytes: state.bytesOnWatch(excluding: book.uuid)) {
+            case .largerThanLimit:
+                warning = bytes.map {
+                    PhoneWatchCopy.largerThanLimit(title: book.title, bytes: $0, keepAtMost: limit)
+                }
+            case .fitsByDisplacing:
+                note = PhoneWatchCopy.displaces
+            case .fits, .unknownSize:
+                break
+            }
+        }
+        return Row(
+            id: book.uuid, title: book.title,
+            status: [size, standing?.plain].compactMap(\.self).joined(separator: " · "),
+            isOn: isOn, warning: warning, note: note)
+    }
+}
