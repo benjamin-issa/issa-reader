@@ -1,0 +1,170 @@
+# The Apple Watch companion: the Watch app, its widget extension, and its UI
+# tests.
+#
+# A file of its own, pulled into project.yml by one `include:` line, so the
+# Watch's targets can be worked on without two people meeting in project.yml.
+# XcodeGen merges an included spec under the one that includes it: dictionaries
+# key by key, and arrays end to end. That is what lets this file add to
+# `IssaReader-iOS`, a target project.yml defines: the two dependencies below
+# are appended to the list it already has.
+#
+# Nothing here states a version or a build number. Every target takes
+# MARKETING_VERSION and CURRENT_PROJECT_VERSION from project.yml's own
+# settings, so the Watch app's always equal the iPhone app's, which the App
+# Store requires of an app and the Watch app inside it.
+
+options:
+  deploymentTarget:
+    watchOS: "26.0"
+
+targets:
+  IssaReader-iOS:
+    dependencies:
+      # Embedded in `Watch/` inside the iPhone app, which is how a Watch app
+      # reaches the store: there is no upload of its own. Not signed again on
+      # the way in. The Watch app is signed by its own target, with its own
+      # profile and entitlements, as Xcode's own Embed Watch Content phase
+      # leaves it.
+      - target: IssaReader-Watch
+        embed: true
+        codeSign: false
+      # The iPhone's half of the link speaks the same types as the Watch's.
+      - package: IssaReaderKit
+        product: IssaWatchCore
+
+  # A single-target watchOS app: the bundle is the app, with no WatchKit
+  # extension inside it.
+  #
+  # It links the three packages a book needs to be fetched, opened and played
+  # (IssaCore, IssaEPUB, IssaPlayback) and IssaWatchCore, and neither IssaUI
+  # nor IssaRender: their fonts, themes and pages are the iPhone's.
+  IssaReader-Watch:
+    type: application
+    platform: watchOS
+    sources:
+      - path: Apps/IssaReader-Watch/Sources
+      # Compiled into the widget extension as well.
+      - path: Apps/IssaReader-Watch/Shared
+      - path: Apps/IssaReader-Watch/Assets.xcassets
+      - path: Apps/IssaReader-Watch/PrivacyInfo.xcprivacy
+        buildPhase: resources
+    dependencies:
+      - package: IssaReaderKit
+        product: IssaCore
+      - package: IssaReaderKit
+        product: IssaEPUB
+      - package: IssaReaderKit
+        product: IssaPlayback
+      - package: IssaReaderKit
+        product: IssaWatchCore
+      - target: IssaWatchWidgets
+        embed: true
+        codeSign: true
+    settings:
+      base:
+        # Has to begin with the iPhone app's identifier, and Info.plist names
+        # that app as its companion.
+        PRODUCT_BUNDLE_IDENTIFIER: "$(ISSA_BUNDLE_ID).watchkitapp"
+        INFOPLIST_FILE: Apps/IssaReader-Watch/Info.plist
+        TARGETED_DEVICE_FAMILY: "4"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        CODE_SIGN_ENTITLEMENTS: Apps/IssaReader-Watch/IssaReader-Watch.entitlements
+        # It ships inside the iPhone app and nowhere else: without this an
+        # archive of the iPhone scheme holds a second, loose copy of it, and
+        # is no longer an archive of one app.
+        SKIP_INSTALL: YES
+      configs:
+        Debug:
+          # As IssaReader-iOS: `#if DEBUG` under another name, kept because it
+          # says at each site what the code is for. `$(inherited)` so this
+          # extends the project's list.
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) ISSA_UITEST_FIXTURE"
+        Release:
+          # The real gate, as on the iPhone: the compiler is never handed the
+          # fixture's files. scripts/release.sh greps the archived Watch
+          # binaries for the fixture's launch argument as a backstop.
+          EXCLUDED_SOURCE_FILE_NAMES: "$(inherited) Apps/IssaReader-Watch/Sources/UITestSupport/*"
+          # Manual, like every other target's Release, with an App Store
+          # profile created through the App Store Connect API: see
+          # IssaReader-iOS in project.yml. A Watch app's profile is of the iOS
+          # kind.
+          CODE_SIGN_STYLE: Manual
+          CODE_SIGN_IDENTITY: "Apple Distribution"
+          PROVISIONING_PROFILE_SPECIFIER: "$(ISSA_WATCH_PROFILE)"
+          DEVELOPMENT_TEAM: "$(ISSA_TEAM_ID)"
+
+  # The Watch's complications and its Smart Stack card. An App ID of its own,
+  # in the app's group, which is the one place an app can leave a file for its
+  # widgets. Putting an App ID in a group is a tick box on the developer
+  # website, which no API can tick (docs/RELEASE.md).
+  IssaWatchWidgets:
+    type: app-extension
+    platform: watchOS
+    sources:
+      - path: Apps/IssaWatchWidgets/Sources
+      - path: Apps/IssaReader-Watch/Shared
+      - path: Apps/IssaWatchWidgets/PrivacyInfo.xcprivacy
+        buildPhase: resources
+    dependencies:
+      - package: IssaReaderKit
+        product: IssaCore
+      # For the Watch's colours, which the app and its widgets share.
+      - package: IssaReaderKit
+        product: IssaWatchCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: "$(ISSA_BUNDLE_ID).watchkitapp.widgets"
+        INFOPLIST_FILE: Apps/IssaWatchWidgets/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Apps/IssaWatchWidgets/IssaWatchWidgets.entitlements
+        TARGETED_DEVICE_FAMILY: "4"
+      configs:
+        # As its app's Release: an extension must be signed with the
+        # certificate its app is.
+        Release:
+          CODE_SIGN_STYLE: Manual
+          CODE_SIGN_IDENTITY: "Apple Distribution"
+          PROVISIONING_PROFILE_SPECIFIER: "$(ISSA_WATCH_WIDGETS_PROFILE)"
+          DEVELOPMENT_TEAM: "$(ISSA_TEAM_ID)"
+
+  # The Watch app driven on a Watch simulator. The Watch's decisions are unit
+  # tested in IssaWatchCoreTests, on a Mac; this is for what only a screen
+  # shows.
+  IssaWatchUITests:
+    type: bundle.ui-testing
+    platform: watchOS
+    sources:
+      - path: Apps/IssaWatchUITests/Sources
+    dependencies:
+      - target: IssaReader-Watch
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: "$(ISSA_BUNDLE_ID).watchuitests"
+        # As for IssaLayoutUITests: XcodeGen does not write it, and without
+        # it there is no host app to launch.
+        TEST_TARGET_NAME: IssaReader-Watch
+        GENERATE_INFOPLIST_FILE: YES
+        TARGETED_DEVICE_FAMILY: "4"
+
+schemes:
+  # Shared, and explicit about its test action, for the reason IssaReader-iOS
+  # is: a UI-test target a scheme does not name runs zero tests while the
+  # build still succeeds.
+  IssaReader-Watch:
+    build:
+      targets:
+        IssaReader-Watch: all
+        IssaWatchUITests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      parallelizable: false
+      targets:
+        - IssaWatchUITests
+    profile:
+      config: Release
+    analyze:
+      config: Debug
+    archive:
+      config: Release

@@ -26,6 +26,13 @@ ISSA_TVOS_PROFILE = tvOS Store Provisioning Profile: com.benjaminissa.issareader
 ISSA_IOS_PROFILE = iOS Store Provisioning Profile: com.benjaminissa.issareader
 ISSA_IOS_WIDGETS_PROFILE = iOS Store Provisioning Profile: com.benjaminissa.issareader.widgets
 
+// The same for the Apple Watch app the iPhone app carries, and for the Watch's
+// own widget extension. Both are profiles of the iOS kind, each for an App ID
+// of its own, and both App IDs have to be in the app's group, which only the
+// developer website can arrange.
+ISSA_WATCH_PROFILE = iOS Store Provisioning Profile: com.benjaminissa.issareader.watchkitapp
+ISSA_WATCH_WIDGETS_PROFILE = iOS Store Provisioning Profile: com.benjaminissa.issareader.watchkitapp.widgets
+
 // The same for the asset downloader extension (IssaAssetDownloader-iOS and
 // -macOS), which the apps embed to use Apple-hosted asset packs. One App ID
 // serves both, and it has to be in the app's group, which only the developer

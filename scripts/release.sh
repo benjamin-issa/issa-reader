@@ -65,6 +65,10 @@ extension_profiles_for() {
         ios)
             printf 'widgets %s\n' "$(signing_value ISSA_IOS_WIDGETS_PROFILE)"
             printf 'assetdownloader %s\n' "$(signing_value ISSA_IOS_ASSETS_PROFILE)"
+            # The Apple Watch app the iPhone app carries in `Watch/`, and the
+            # widget extension inside that.
+            printf 'watchkitapp %s\n' "$(signing_value ISSA_WATCH_PROFILE)"
+            printf 'watchkitapp.widgets %s\n' "$(signing_value ISSA_WATCH_WIDGETS_PROFILE)"
             ;;
         macos)
             printf 'assetdownloader %s\n' "$(signing_value ISSA_MACOS_ASSETS_PROFILE)"
@@ -336,11 +340,18 @@ for platform in "${REQUESTED[@]}"; do
         # `Extensions/` as well as `PlugIns/`: an ExtensionKit extension, which
         # the asset downloader is, is embedded there, and a scan that only knew
         # the older folder would pass it by unread.
+        #
+        # And `Watch/`: the iPhone app carries the Apple Watch app there, a
+        # whole app with a fixture of its own and an extension inside it.
+        # Neither is an extension of the iPhone app, so without these two
+        # lines the Watch's binaries would ship unread.
         for bundle in "$archive"/Products/Applications/*.app \
                       "$archive"/Products/Applications/*.app/PlugIns/*.appex \
                       "$archive"/Products/Applications/*.app/Contents/PlugIns/*.appex \
                       "$archive"/Products/Applications/*.app/Extensions/*.appex \
-                      "$archive"/Products/Applications/*.app/Contents/Extensions/*.appex; do
+                      "$archive"/Products/Applications/*.app/Contents/Extensions/*.appex \
+                      "$archive"/Products/Applications/*.app/Watch/*.app \
+                      "$archive"/Products/Applications/*.app/Watch/*.app/PlugIns/*.appex; do
             # A bundle that will not say what its binary is, or that names one
             # that is not there, fails the release. Skipping it is what the old
             # glob did, and doing nothing quietly is the failure being fixed.

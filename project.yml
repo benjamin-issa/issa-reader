@@ -1,5 +1,8 @@
 name: IssaReader
 
+# The Apple Watch companion's targets, and what they add to IssaReader-iOS.
+include: project.watch.yml
+
 options:
   deploymentTarget:
     iOS: "26.0"

@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!-- Nothing is collected and nothing is tracked: the app talks to the
+       reader's own library server and to nobody else. -->
+  <key>NSPrivacyTracking</key>
+  <false/>
+  <key>NSPrivacyTrackingDomains</key>
+  <array/>
+  <key>NSPrivacyCollectedDataTypes</key>
+  <array/>
+  <!-- The required-reason APIs the code linked here calls, with the reasons
+       from Apple's list ("Describing use of required reason API"), checked
+       against it on 6 December 2026. -->
+  <key>NSPrivacyAccessedAPITypes</key>
+  <array>
+    <dict>
+      <!-- `DiskSpace.available` in IssaCore. 85F4.1: shown to the wearer
+           ("6.2 GB free"). E174.1: checked before a download is started, and
+           when deciding what to remove to make room. -->
+      <key>NSPrivacyAccessedAPIType</key>
+      <string>NSPrivacyAccessedAPICategoryDiskSpace</string>
+      <key>NSPrivacyAccessedAPITypeReasons</key>
+      <array>
+        <string>85F4.1</string>
+        <string>E174.1</string>
+      </array>
+    </dict>
+    <dict>
+      <!-- CA92.1: the app's own defaults. 1C8F.1: the defaults of its App
+           Group, which the app and its widgets share. -->
+      <key>NSPrivacyAccessedAPIType</key>
+      <string>NSPrivacyAccessedAPICategoryUserDefaults</string>
+      <key>NSPrivacyAccessedAPITypeReasons</key>
+      <array>
+        <string>CA92.1</string>
+        <string>1C8F.1</string>
+      </array>
+    </dict>
+  </array>
+</dict>
+</plist>
