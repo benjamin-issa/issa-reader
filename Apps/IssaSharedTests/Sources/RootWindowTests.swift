@@ -28,6 +28,21 @@ struct RootWindowTests {
         #expect(RootScreen.for(phase: .launching, showsListSignedOut: true) == .launching)
     }
 
+    /// "Add your books" is what the reader asked for a moment ago, so it
+    /// comes before the list in every signed-out phase, and never over the
+    /// library or the launch.
+    @Test("Add your books is a signed-out screen, ahead of the list")
+    func addBooksIsSignedOutOnly() {
+        for phase in [AppModel.Phase.expired, .signingIn, .chooseServer] {
+            for showsList in [true, false] {
+                #expect(RootScreen.for(phase: phase, showsListSignedOut: showsList, showsAddBooks: true)
+                    == .addBooks, "\(phase)")
+            }
+        }
+        #expect(RootScreen.for(phase: .ready, showsListSignedOut: false, showsAddBooks: true) == .library)
+        #expect(RootScreen.for(phase: .launching, showsListSignedOut: false, showsAddBooks: true) == .launching)
+    }
+
     // MARK: - Hosting
 
     /// A window on the host app's scene, showing a real `RootView`.

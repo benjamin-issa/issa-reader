@@ -33,6 +33,27 @@ public struct LocalCopy: Codable, Hashable, Sendable {
     /// not make this build fail to decode the whole book — and with it the
     /// reader's place and the row itself. Unknown values are kept and ignored.
     public var noticeValues: [String]
+    /// The catalog this book was downloaded from, for one that did not come
+    /// from the reader's files. What the catalog's own list reads to say the
+    /// book is already here, and what the list's wording reads so it never
+    /// promises an original in Files that does not exist.
+    public var catalog: CatalogOrigin?
+
+    /// Where a downloaded book came from: enough to find its entry again,
+    /// and the catalog's name as it was, for a sentence.
+    public struct CatalogOrigin: Codable, Hashable, Sendable {
+        /// `OPDSCatalog.id`.
+        public var catalogID: String
+        /// `OPDSEntry.id`.
+        public var entryID: String
+        public var catalogName: String
+
+        public init(catalogID: String, entryID: String, catalogName: String) {
+            self.catalogID = catalogID
+            self.entryID = entryID
+            self.catalogName = catalogName
+        }
+    }
 
     public init(
         fileName: String,
@@ -45,6 +66,7 @@ public struct LocalCopy: Codable, Hashable, Sendable {
         epubVersion: String? = nil,
         isFixedLayout: Bool = false,
         notices: [LocalNotice] = [],
+        catalog: CatalogOrigin? = nil,
     ) {
         self.fileName = fileName
         self.fingerprint = fingerprint
@@ -56,6 +78,7 @@ public struct LocalCopy: Codable, Hashable, Sendable {
         self.epubVersion = epubVersion
         self.isFixedLayout = isFixedLayout
         noticeValues = notices.map(\.rawValue)
+        self.catalog = catalog
     }
 
     /// The notices this build knows how to show, in the order they were raised.

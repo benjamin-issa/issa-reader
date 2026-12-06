@@ -16,16 +16,24 @@ import IssaCore
 /// your files" sets the same flag the form's does, which the `.expired`
 /// branch never read, so the link did nothing there and the flag then took
 /// over the next sign-in instead.
+///
+/// "Add your books" (1.11.0) is a third thing a signed-out window can show,
+/// and comes before the list: it is what the reader asked for a moment ago,
+/// and the list has nothing on it yet.
 enum RootScreen: Equatable {
     case launching
     case signIn
+    case addBooks
     case localBooks
     case library
 
-    static func `for`(phase: AppModel.Phase, showsListSignedOut: Bool) -> RootScreen {
+    static func `for`(
+        phase: AppModel.Phase, showsListSignedOut: Bool, showsAddBooks: Bool = false,
+    ) -> RootScreen {
         switch phase {
         case .launching: .launching
-        case .chooseServer, .signingIn, .expired: showsListSignedOut ? .localBooks : .signIn
+        case .chooseServer, .signingIn, .expired:
+            showsAddBooks ? .addBooks : showsListSignedOut ? .localBooks : .signIn
         case .ready: .library
         }
     }

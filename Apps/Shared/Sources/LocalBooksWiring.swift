@@ -23,6 +23,9 @@ enum LocalBooksWiring {
             ask.remove(bookUUID: uuid)
             settings.forgetBook(uuid)
         }
+        // Before anything can be downloaded: what an earlier run's catalog
+        // downloads left half-done is only taking room.
+        local.catalogs.removeLeftovers()
         let loading = Task { [local] in await local.load() }
         // And the exit waits for it before it reads them. The list is filled
         // by `load()`, after a store read of its own, and an exit early in a

@@ -195,19 +195,25 @@ public enum InstallMarker {
     /// The Keychain service a reader's own AI keys are kept under (`AIKeys`).
     /// Here so the purge below and the store cannot name two services.
     public static let aiKeyService = "com.benjaminissa.issareader.aikey"
+    /// The Keychain service an OPDS catalog's password is kept under
+    /// (`CatalogLibrary.appStore`), one item per catalog. Here for the same
+    /// reason: the store and the purge below must name one service.
+    public static let catalogPasswordService = "com.benjaminissa.issareader.catalog"
 
     public struct Decision: Equatable, Sendable {
         /// Delete every token under the service.
         public var purgesToken: Bool
         /// Write the marker, so no later launch asks again.
         public var writesMarker: Bool
-        /// Delete every AI key an earlier install left behind.
+        /// Delete every AI key an earlier install left behind, and every
+        /// catalog password with them.
         ///
         /// Unconditional on a fresh iPhone or iPad install, unlike the token:
         /// no build before the one that writes the marker could store a key,
         /// so a key found without the marker is always an earlier install's —
         /// whether or not the reader is signed in to a server. PRIVACY.md
-        /// says deleting the app deletes the keys.
+        /// says deleting the app deletes the keys. A catalog's password is in
+        /// the same position exactly: catalogs arrived after the marker did.
         public var purgesAIKeys = false
     }
 
@@ -264,6 +270,7 @@ public enum InstallMarker {
         }
         if decision.purgesAIKeys {
             KeychainStorage(service: aiKeyService).deleteEveryToken()
+            KeychainStorage(service: catalogPasswordService).deleteEveryToken()
         }
         if decision.writesMarker { defaults.set(true, forKey: key) }
     }

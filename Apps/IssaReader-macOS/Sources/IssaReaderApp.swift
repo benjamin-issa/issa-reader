@@ -71,11 +71,14 @@ struct IssaReaderMacApp: App {
         .defaultSize(width: 760, height: 900)
 
         // The books the reader added from their own files, in a window of
-        // their own, reached from the sign-in link, Settings › Advanced and
-        // File › Add Book…. Kept out of the Window menu: the feature is
-        // deliberately quiet, and a reader who never looks never sees it.
+        // their own, reached from the sign-in screen's "Use Issa Reader
+        // without Storyteller", Settings › Advanced and File › Add Book….
+        // Kept out of the Window menu, as it has been since it was a quiet
+        // link: a reader who never looks never sees it.
         Window("Books on This Mac", id: "LocalBooks") {
-            LocalBooksScreen(placement: .window)
+            // In a stack since 1.11.0: a catalog's pages are pushed over the
+            // list, with the toolbar's own way back.
+            NavigationStack { LocalBooksScreen(placement: .window) }
                 .environment(services.app)
                 .environment(services.settings)
                 .environment(services.nowPlaying)

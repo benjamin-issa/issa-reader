@@ -5,13 +5,12 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 /// "On this iPhone", "On this iPad", "Books on This Mac": the books the reader
-/// added from their own files.
+/// added from their own files or downloaded from a catalog, and the catalogs.
 ///
-/// The one new screen of the feature, kept deliberately quiet. Three
-/// placements: the app's root while no server is connected (iPhone and iPad),
-/// pushed from Settings › Advanced while one is, and the Mac's own window.
-/// Everything on it is the library's (`LocalLibrary`); the screen only lays it
-/// out and turns taps into calls.
+/// Three placements: the app's root while no server is connected (iPhone and
+/// iPad), pushed from Settings › Advanced while one is, and the Mac's own
+/// window. Everything on it is the library's (`LocalLibrary`, and its
+/// `catalogs`); the screen only lays it out and turns taps into calls.
 public struct LocalBooksScreen: View {
     public enum Placement {
         /// The root, signed out: a settings button, the way back to sign-in,
@@ -48,6 +47,15 @@ public struct LocalBooksScreen: View {
     @State private var dropTargeted = false
     /// Which row's swipe is open, so opening one closes the other.
     @State private var openRow: String?
+    /// The catalog form, pushed (or, on the Mac, a sheet).
+    @State private var addingCatalog = false
+    /// The catalog being browsed.
+    @State private var browsing: OPDSCatalog?
+    /// The catalog being renamed, and the name being typed for it.
+    @State private var renaming: OPDSCatalog?
+    @State private var newName = ""
+    /// The catalog the reader has asked to remove, until they confirm.
+    @State private var removing: OPDSCatalog?
     /// The window's undo manager, so Edit › Undo (⌘Z) takes a removal back.
     @Environment(\.undoManager) private var undoManager
     #if !os(macOS)
@@ -93,7 +101,43 @@ public struct LocalBooksScreen: View {
             .sheet(item: $info) { book in
                 LocalBookInfoView(book: book) { info = nil }
             }
+            .navigationDestination(item: $browsing) { catalog in
+                CatalogBrowserScreen(catalogID: catalog.id, url: catalog.url, fallbackTitle: catalog.name)
+            }
+            #if os(macOS)
+            .sheet(isPresented: $addingCatalog) {
+                NavigationStack { AddCatalogScreen() }
+                    .frame(width: 480, height: 640)
+            }
+            #else
+            .navigationDestination(isPresented: $addingCatalog) { AddCatalogScreen() }
+            #endif
+            .alert("Rename Catalog", isPresented: isRenaming, presenting: renaming) { catalog in
+                TextField(CatalogCopy.nameLabel, text: $newName)
+                Button("Rename") { library.catalogs.rename(catalog.id, to: newName) }
+                Button("Cancel", role: .cancel) {}
+            }
+            .confirmationDialog(
+                removing.map { CatalogCopy.removeTitle($0.name) } ?? "", isPresented: isRemoving,
+                titleVisibility: .visible, presenting: removing,
+            ) { catalog in
+                Button("Remove Catalog", role: .destructive) {
+                    withAnimation(.snappy) { library.catalogs.remove(catalog.id) }
+                }
+                .accessibilityIdentifier("button.removeCatalog")
+                Button("Cancel", role: .cancel) {}
+            } message: { _ in
+                Text(CatalogCopy.removeDetail)
+            }
             .accessibilityIdentifier("screen.localBooks")
+    }
+
+    private var isRenaming: Binding<Bool> {
+        Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })
+    }
+
+    private var isRemoving: Binding<Bool> {
+        Binding(get: { removing != nil }, set: { if !$0 { removing = nil } })
     }
 
     // MARK: - Layout
@@ -107,33 +151,56 @@ public struct LocalBooksScreen: View {
         #endif
     }
 
-    private var isEmpty: Bool { library.books.isEmpty && library.imports.isEmpty }
+    /// Nothing here at all: no book, no file on its way in, no catalog.
+    private var isEmpty: Bool { hasNoBooks && library.catalogs.catalogs.isEmpty }
+
+    private var hasNoBooks: Bool { library.books.isEmpty && library.imports.isEmpty }
 
     #if !os(macOS)
     private var touchContent: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                VStack(alignment: .leading, spacing: Metrics.spacing24) {
-                    if isEmpty {
-                        emptyState
-                    } else {
-                        header
-                        importGroups
-                        booksGroup
+        // The column is at least the screen's height, so the way back to a
+        // server sits at the foot of the screen under a short list, as the
+        // design draws it, and after the last row of a long one.
+        GeometryReader { viewport in
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: Metrics.spacing24) {
+                        if isEmpty {
+                            emptyState
+                        } else {
+                            header
+                            importGroups
+                            catalogsGroup
+                            booksGroup
+                        }
+                        if placement == .standalone {
+                            Spacer(minLength: 0)
+                            wayBack
+                        }
                     }
-                    if placement == .standalone { wayBack }
+                    .frame(maxWidth: 640)
+                    .padding(.horizontal, Metrics.screenMargin)
+                    .padding(.top, Metrics.spacing16)
+                    .padding(.bottom, placement == .standalone ? 30 : Metrics.spacing16)
+                    .frame(maxWidth: .infinity, minHeight: viewport.size.height, alignment: .top)
                 }
-                .frame(maxWidth: 640)
-                .padding(.horizontal, Metrics.screenMargin)
-                .padding(.vertical, Metrics.spacing16)
-                .frame(maxWidth: .infinity)
+                .scrollContentBackground(.hidden)
+                .onChange(of: highlighted) { _, uuid in
+                    if let uuid { withAnimation(.snappy) { proxy.scrollTo(uuid, anchor: .center) } }
+                }
+                .overlay { dropOutline }
+                .dropDestination(for: URL.self) { urls, _ in drop(urls) } isTargeted: { dropTargeted = $0 }
             }
-            .scrollContentBackground(.hidden)
-            .onChange(of: highlighted) { _, uuid in
-                if let uuid { withAnimation(.snappy) { proxy.scrollTo(uuid, anchor: .center) } }
-            }
-            .overlay { dropOutline }
-            .dropDestination(for: URL.self) { urls, _ in drop(urls) } isTargeted: { dropTargeted = $0 }
+        }
+        // ⌘O on a hardware keyboard, as File › Add Book… is on the Mac. On a
+        // control of its own: the + is a menu now, and a shortcut needs a
+        // control that is always there to belong to.
+        .background {
+            Button(CatalogCopy.filesCardTitle) { choose() }
+                .keyboardShortcut("o", modifiers: .command)
+                .opacity(0)
+                .frame(width: 0, height: 0)
+                .accessibilityHidden(true)
         }
         .safeAreaInset(edge: .bottom) {
             // The tab bar carries its own when the list is pushed; standing
@@ -157,7 +224,14 @@ public struct LocalBooksScreen: View {
     private var macContent: some View {
         VStack(alignment: .leading, spacing: 0) {
             if isEmpty {
-                emptyState.frame(maxWidth: .infinity, maxHeight: .infinity)
+                // With nothing here the window is "Add your books": the two
+                // ways to add one, where the phone has a screen of its own.
+                ScrollView {
+                    AddBooksContent(onCatalog: { addingCatalog = true }, onFiles: { choose() })
+                        .frame(maxWidth: 460)
+                        .padding(Metrics.spacing32)
+                        .frame(maxWidth: .infinity)
+                }
             } else {
                 header
                     .padding(.horizontal, Metrics.spacing24)
@@ -170,7 +244,16 @@ public struct LocalBooksScreen: View {
                     .frame(maxHeight: 260)
                     .fixedSize(horizontal: false, vertical: true)
                 }
-                macList
+                catalogsGroup
+                    .padding(.horizontal, Metrics.spacing24)
+                    .padding(.bottom, Metrics.spacing12)
+                if hasNoBooks {
+                    noBooksHint
+                        .padding(.horizontal, Metrics.spacing24)
+                    Spacer(minLength: 0)
+                } else {
+                    macList
+                }
             }
             if app.playback != nil {
                 Divider()
@@ -252,11 +335,11 @@ public struct LocalBooksScreen: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: Metrics.spacing4) {
             Text(LocalBooksCopy.privacyLine)
-                .font(Typography.subhead)
+                .font(BoardType.detail)
                 .foregroundStyle(Palette.inkSecondary)
             Text(storageLine)
-                .font(Typography.footnote.monospacedDigit())
-                .foregroundStyle(Palette.inkTertiary)
+                .font(BoardType.caption.monospacedDigit())
+                .foregroundStyle(Palette.inkCaption.color)
                 .accessibilityIdentifier("localBooks.storage")
         }
         .fixedSize(horizontal: false, vertical: true)
@@ -271,6 +354,7 @@ public struct LocalBooksScreen: View {
         return parts.joined(separator: " · ")
     }
 
+    #if !os(macOS)
     private var emptyState: some View {
         VStack(spacing: Metrics.spacing12) {
             Image(systemName: "doc")
@@ -285,20 +369,29 @@ public struct LocalBooksScreen: View {
                 .foregroundStyle(Palette.inkTertiary)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
-            #if os(macOS)
-            Button("Choose a Book…") { choose() }
+            VStack(spacing: 0) {
+                Button { choose() } label: {
+                    Text("Choose a Book…")
+                        .font(Typography.callout.weight(.semibold))
+                        .foregroundStyle(Palette.tangerinePressed)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
                 .accessibilityIdentifier("localBooks.choose")
-            #else
-            Button { choose() } label: {
-                Text("Choose a Book…")
-                    .font(Typography.callout.weight(.semibold))
-                    .foregroundStyle(Palette.tangerinePressed)
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
+                // The other way a book gets here, since 1.11.0. "Add your
+                // books" does not come back once it has been used, so an
+                // emptied list offers both for itself.
+                Button { addingCatalog = true } label: {
+                    Text(CatalogCopy.catalogCardTitle)
+                        .font(Typography.callout.weight(.semibold))
+                        .foregroundStyle(Palette.tangerinePressed)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("localBooks.addCatalog")
             }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("localBooks.choose")
-            #endif
         }
         .padding(Metrics.spacing32)
         .frame(maxWidth: .infinity)
@@ -307,11 +400,99 @@ public struct LocalBooksScreen: View {
     }
 
     private var emptyFootnote: String {
-        #if os(macOS)
-        "Choose an EPUB, or drag one here from Finder. It’s copied to this Mac and read here only."
-        #else
         "Choose an EPUB from Files or iCloud Drive. It’s copied here and read on this \(LocalDevice.noun) only."
+    }
+    #endif
+
+    /// What stands where the books would, for a reader who has a catalog and
+    /// has not downloaded from it yet.
+    private var noBooksHint: some View {
+        VStack(alignment: .leading, spacing: Metrics.spacing4) {
+            Text(CatalogCopy.noBooksYet)
+                .font(BoardType.row)
+                .foregroundStyle(Palette.ink)
+            Text(CatalogCopy.noBooksHint)
+                .font(BoardType.caption)
+                .foregroundStyle(Palette.inkSecondary)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(Metrics.spacing12)
+        .frame(maxWidth: .infinity, minHeight: 78, alignment: .leading)
+        .boardCard(radius: 14)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("localBooks.noBooks")
+    }
+
+    // MARK: - Catalogs
+
+    /// The reader's catalogs, as one grouped card: a row each, with the
+    /// address that tells two of one name apart.
+    @ViewBuilder
+    private var catalogsGroup: some View {
+        let catalogs = library.catalogs.catalogs
+        if !catalogs.isEmpty {
+            VStack(alignment: .leading, spacing: Metrics.spacing8) {
+                Text(CatalogCopy.catalogsHeader)
+                    .boardLabel()
+                    .accessibilityAddTraits(.isHeader)
+                VStack(spacing: 0) {
+                    ForEach(Array(catalogs.enumerated()), id: \.element.id) { index, catalog in
+                        if index > 0 {
+                            Rectangle().fill(Palette.border).frame(height: 1)
+                                .padding(.leading, 62)
+                                .accessibilityHidden(true)
+                        }
+                        catalogRow(catalog)
+                    }
+                }
+                .background(Palette.surface)
+                .clipShape(RoundedRectangle(cornerRadius: 14))
+                .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Palette.borderStrong, lineWidth: 1))
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func catalogRow(_ catalog: OPDSCatalog) -> some View {
+        #if os(macOS)
+        Button { browsing = catalog } label: { LocalCatalogRow(catalog: catalog) }
+            .buttonStyle(.plain)
+            .contextMenu { catalogMenu(catalog) }
+        #else
+        SwipeToRemove(
+            id: "catalog.\(catalog.id)", openRow: $openRow, label: "Remove",
+            onRemove: { removing = catalog }, onTap: { browse(catalog) },
+        ) {
+            LocalCatalogRow(catalog: catalog)
+        }
+        .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: Metrics.radiusMedium))
+        .contextMenu { catalogMenu(catalog) }
+        .accessibilityAction(named: "Rename") { startRenaming(catalog) }
+        .accessibilityAction(named: "Remove Catalog") { removing = catalog }
+        .accessibilityAction { browse(catalog) }
         #endif
+    }
+
+    @ViewBuilder
+    private func catalogMenu(_ catalog: OPDSCatalog) -> some View {
+        Button("Rename…", systemImage: "pencil") { startRenaming(catalog) }
+        Divider()
+        Button(role: .destructive) { removing = catalog } label: {
+            Label("Remove Catalog", systemImage: "trash")
+        }
+    }
+
+    private func browse(_ catalog: OPDSCatalog) {
+        if openRow != nil {
+            withAnimation(.snappy) { openRow = nil }
+            return
+        }
+        browsing = catalog
+    }
+
+    private func startRenaming(_ catalog: OPDSCatalog) {
+        newName = catalog.name
+        renaming = catalog
     }
 
     // MARK: - Importing
@@ -377,7 +558,10 @@ public struct LocalBooksScreen: View {
         // every row and every cover built at once, each cover held by its row
         // where the cover cache's limit could not free it (R-62).
         LazyVStack(alignment: .leading, spacing: Metrics.spacing8) {
-            if !library.imports.isEmpty { Text("Books").overlineStyle() }
+            Text(CatalogCopy.booksHeader)
+                .boardLabel()
+                .accessibilityAddTraits(.isHeader)
+            if hasNoBooks { noBooksHint }
             ForEach(library.books) { book in
                 SwipeToRemove(
                     id: book.uuid, openRow: $openRow, label: "Remove",
@@ -390,7 +574,7 @@ public struct LocalBooksScreen: View {
                         onNoticeAction: { notice in noticeAction(notice, book) })
                 }
                 .id(book.uuid)
-                .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: Metrics.radiusMedium))
+                .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 14))
                 // Activate only: the row is a thing to move to and open, not to
                 // edit. The default interactions claim the row's own keys and
                 // drags as well, which took the swipe's drag and ⌘⌫ from it.
@@ -447,23 +631,19 @@ public struct LocalBooksScreen: View {
         Divider()
         Button(role: .destructive) { remove([book.uuid]) } label: {
             Label("Remove from this \(LocalDevice.noun)", systemImage: "trash")
-            Text("The original in \(LocalBooksCopy.originalsPlace) stays")
+            // Only of a book that has one: a downloaded book's only copy is
+            // the one being removed.
+            if book.localCopy?.catalog == nil {
+                Text("The original in \(LocalBooksCopy.originalsPlace) stays")
+            }
         }
     }
 
     /// The quiet link after the last row, back to the server sign-in. Books
     /// here stay on the device either way.
     private var wayBack: some View {
-        Button { route?.showsListSignedOut = false } label: {
-            Text("Connect to a Storyteller server")
-                .font(Typography.subhead.weight(.medium))
-                .foregroundStyle(Palette.inkTertiary)
-                .underline(true, color: Palette.borderStrong)
-                .frame(maxWidth: .infinity, minHeight: 44)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("link.connectToServer")
+        BoardLink(title: "Connect to a Storyteller server") { route?.showSignIn() }
+            .accessibilityIdentifier("link.connectToServer")
     }
     #endif
 
@@ -484,6 +664,13 @@ public struct LocalBooksScreen: View {
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
         #if os(macOS)
+        // Two plain buttons, not a menu: macOS draws a bezel of its own round
+        // a SwiftUI `Menu` in a toolbar (`scripts/mac-controls-check.sh`).
+        ToolbarItem(placement: .primaryAction) {
+            Button { addingCatalog = true } label: { Label("Add Catalog…", systemImage: "globe") }
+                .help("Add an OPDS Catalog…")
+                .accessibilityIdentifier("button.newCatalog")
+        }
         ToolbarItem(placement: .primaryAction) {
             Button { choose() } label: { Label("Add Book…", systemImage: "plus") }
                 // ⌘O here too. File › Add Book… carries it once the File menu
@@ -505,11 +692,21 @@ public struct LocalBooksScreen: View {
             }
         }
         ToolbarItem(placement: .topBarTrailing) {
-            Button { choose() } label: { Label("Add a book from Files", systemImage: "plus") }
-                // ⌘O on a hardware keyboard, as File › Add Book… is on the Mac.
-                .keyboardShortcut("o", modifiers: .command)
-                .tint(Palette.ink)
-                .accessibilityIdentifier("button.addLocalBook")
+            // Both ways to add, as "Add your books" has them.
+            Menu {
+                Button { addingCatalog = true } label: {
+                    Label(CatalogCopy.catalogCardTitle, systemImage: "globe")
+                }
+                .accessibilityIdentifier("menu.addCatalog")
+                Button { choose() } label: {
+                    Label(CatalogCopy.filesCardTitle, systemImage: "folder")
+                }
+                .accessibilityIdentifier("menu.chooseFiles")
+            } label: {
+                Label("Add", systemImage: "plus")
+            }
+            .tint(Palette.ink)
+            .accessibilityIdentifier("button.addLocalBook")
         }
         #endif
     }
@@ -521,7 +718,7 @@ public struct LocalBooksScreen: View {
         if let pending = library.pendingRemoval {
             LocalToast(
                 message: pending.message, action: "Undo",
-                spoken: LocalBooksCopy.removedSpoken(pending.titles),
+                spoken: pending.spoken,
             ) { library.undoRemoval() }
                 .transition(.move(edge: .bottom).combined(with: .opacity))
                 .accessibilityIdentifier("toast.localRemoval")
@@ -596,8 +793,9 @@ public struct LocalBooksScreen: View {
         #if os(macOS)
         selection.subtract(uuids)
         #endif
-        AccessibilityNotification.Announcement(
-            LocalBooksCopy.removedSpoken(library.pendingRemoval?.titles ?? [])).post()
+        if let pending = library.pendingRemoval {
+            AccessibilityNotification.Announcement(pending.spoken).post()
+        }
     }
 
     private func noticeAction(_ notice: LocalRowNotice, _ book: Book) {
@@ -692,10 +890,14 @@ struct LocalBookFacts {
         return parts.joined(separator: ", ")
     }
 
-    static func noticeText(_ notice: LocalRowNotice) -> String {
+    static func noticeText(_ notice: LocalRowNotice, for book: Book) -> String {
         switch notice {
         case let .imported(kind): LocalBooksCopy.notice(kind)
-        case .missing: LocalBooksCopy.restoredNotice
+        case .missing:
+            // A downloaded book has no original in Files to send the reader
+            // back to; its catalog is where it comes from again.
+            book.localCopy?.catalog.map { LocalBooksCopy.restoredNotice(fromCatalog: $0.catalogName) }
+                ?? LocalBooksCopy.restoredNotice
         }
     }
 
@@ -707,8 +909,10 @@ struct LocalBookFacts {
     }
 }
 
-/// The row card: the Reading tab's "Also reading" card with the size on device
-/// in its trailing column, and a notice strip at its foot when there is one.
+/// The row card, as 1.11.0's design draws it: at least 78 points tall, the
+/// cover at 44 by 62 with a spine down its edge, the title and author, and
+/// the size on device in the trailing column; then what the list has always
+/// added to that — narration, progress, and a notice strip when there is one.
 struct LocalBookRow: View {
     let book: Book
     let size: Int64?
@@ -739,31 +943,33 @@ struct LocalBookRow: View {
         }
         // The full width of the column at every text size: stacked, at the
         // accessibility sizes, the card otherwise shrank to its widest line.
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(Metrics.spacing12)
-        .background(Palette.surface, in: RoundedRectangle(cornerRadius: Metrics.radiusMedium))
+        .frame(maxWidth: .infinity, minHeight: 62, alignment: .leading)
+        .padding(.horizontal, Metrics.spacing12)
+        .padding(.vertical, Metrics.spacing8)
+        .background(Palette.surface, in: RoundedRectangle(cornerRadius: 14))
         .overlay(
-            RoundedRectangle(cornerRadius: Metrics.radiusMedium)
-                .strokeBorder(isHighlighted ? Palette.tangerine : Palette.border, lineWidth: 1))
+            RoundedRectangle(cornerRadius: 14)
+                .strokeBorder(isHighlighted ? Palette.tangerine : Palette.borderStrong, lineWidth: 1))
         .shadow(color: isHighlighted ? Palette.tangerine.opacity(0.35) : .clear, radius: 3)
         .animation(.snappy, value: isHighlighted)
     }
 
-    private var cover: some View {
-        // Decoded at the size drawn — 38 pt wide, 57 at the accessibility
-        // sizes — rather than 600 px for a thumbnail (R-62).
-        CoverImage(book: book, session: nil, localPixels: typeSize.isAccessibilitySize ? 260 : 180)
-            .overlay {
-                if isMissing {
-                    RoundedRectangle(cornerRadius: Metrics.radiusSmall).fill(Palette.borderStrong.opacity(0.7))
+    /// 44 by 62, and half as big again at the accessibility sizes.
+    private func cover(scale: CGFloat = 1) -> some View {
+        // Decoded at the size drawn rather than 600 px for a thumbnail (R-62).
+        SpineCover(width: 44 * scale, height: 62 * scale) {
+            CoverImage(
+                book: book, session: nil, aspect: 44.0 / 62.0,
+                localPixels: typeSize.isAccessibilitySize ? 260 : 180, cornerRadius: 0)
+                .overlay {
+                    if isMissing { Palette.borderStrong.opacity(0.7) }
                 }
-            }
-            .accessibilityHidden(true)
+        }
     }
 
     private var inline: some View {
-        HStack(alignment: .top, spacing: Metrics.spacing12) {
-            cover.frame(width: 38)
+        HStack(alignment: .center, spacing: Metrics.spacing12) {
+            cover()
             details
             Spacer(minLength: Metrics.spacing8)
             trailing
@@ -772,13 +978,13 @@ struct LocalBookRow: View {
 
     private var stacked: some View {
         VStack(alignment: .leading, spacing: Metrics.spacing8) {
-            cover.frame(width: 57)
+            cover(scale: 1.5)
             details
             HStack(spacing: Metrics.spacing4) {
                 Text([facts.percent, facts.trailing, isPlaying ? "Playing" : nil].compactMap(\.self)
                     .joined(separator: " · "))
-                    .font(Typography.caption.monospacedDigit())
-                    .foregroundStyle(Palette.inkTertiary)
+                    .font(BoardType.caption.monospacedDigit())
+                    .foregroundStyle(Palette.inkSecondary)
             }
         }
     }
@@ -786,21 +992,21 @@ struct LocalBookRow: View {
     private var details: some View {
         VStack(alignment: .leading, spacing: Metrics.spacing4) {
             Text(book.title)
-                .font(Typography.bookTitle)
+                .font(BoardType.row)
                 .foregroundStyle(isMissing ? Palette.inkSecondary : Palette.ink)
                 .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
             if !facts.author.isEmpty || (isMissing && facts.percent != nil) {
                 Text([facts.author.isEmpty ? nil : facts.author,
                       isMissing ? facts.percent.map { "\($0) read" } : nil]
                     .compactMap(\.self).joined(separator: " · "))
-                    .font(Typography.caption)
-                    .foregroundStyle(Palette.inkTertiary)
+                    .font(BoardType.caption)
+                    .foregroundStyle(Palette.inkSecondary)
                     .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
             }
             if let narration = facts.narration {
                 Label(narration, systemImage: "waveform")
-                    .font(Typography.caption)
-                    .foregroundStyle(Palette.inkTertiary)
+                    .font(BoardType.caption)
+                    .foregroundStyle(Palette.inkCaption.color)
                     .labelStyle(.titleAndIcon)
             }
             if let progress = facts.progress, !isMissing {
@@ -816,16 +1022,18 @@ struct LocalBookRow: View {
         VStack(alignment: .trailing, spacing: Metrics.spacing4) {
             if isPlaying {
                 Image(systemName: "chart.bar.fill")
-                    .font(Typography.caption)
+                    .font(BoardType.caption)
                     .foregroundStyle(Palette.tangerine)
             }
             if !isMissing, let percent = facts.percent {
-                Text(percent).font(Typography.caption.monospacedDigit()).foregroundStyle(Palette.inkTertiary)
+                Text(percent)
+                    .font(BoardType.caption.monospacedDigit())
+                    .foregroundStyle(Palette.inkCaption.color)
             }
             if let trailing = facts.trailing {
                 Text(trailing)
-                    .font(Typography.caption.monospacedDigit())
-                    .foregroundStyle(isMissing ? Palette.inkTertiary : Palette.inkSecondary)
+                    .font(BoardType.caption.monospacedDigit())
+                    .foregroundStyle(isMissing ? Palette.inkCaption.color : Palette.inkSecondary)
             }
         }
     }
@@ -836,8 +1044,8 @@ struct LocalBookRow: View {
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: Metrics.spacing8))
             : AnyLayout(HStackLayout(alignment: .center, spacing: Metrics.spacing12))
         layout {
-            Text(LocalBookFacts.noticeText(notice))
-                .font(Typography.footnote)
+            Text(LocalBookFacts.noticeText(notice, for: book))
+                .font(BoardType.caption)
                 .foregroundStyle(Palette.inkSecondary)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -849,6 +1057,54 @@ struct LocalBookRow: View {
                 .contentShape(Rectangle())
                 .accessibilityIdentifier("localBook.noticeAction")
         }
+    }
+}
+
+/// One catalog in the list's grouped card: a tile, its name, and its address,
+/// which says so when the catalog is spoken to in the clear.
+struct LocalCatalogRow: View {
+    let catalog: OPDSCatalog
+
+    var body: some View {
+        HStack(spacing: 14) {
+            BoardIconTile(symbol: "books.vertical", size: 36, radius: 10)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(catalog.name)
+                    .font(BoardType.row)
+                    .foregroundStyle(Palette.ink)
+                    .lineLimit(2)
+                address
+                    .font(BoardType.caption)
+                    .lineLimit(2)
+            }
+            .multilineTextAlignment(.leading)
+            Spacer(minLength: Metrics.spacing8)
+            Image(systemName: "chevron.right")
+                .font(BoardType.caption.weight(.semibold))
+                .foregroundStyle(Palette.inkCaption.color)
+                .accessibilityHidden(true)
+        }
+        .padding(.horizontal, Metrics.spacing12)
+        .padding(.vertical, Metrics.spacing8)
+        .frame(maxWidth: .infinity, minHeight: 60, alignment: .leading)
+        // Opaque: on the phone the row slides over its Remove button.
+        .background(Palette.surface)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(spoken)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityIdentifier("localCatalog.row")
+    }
+
+    private var address: Text {
+        let plain = Text(catalog.displayAddress).foregroundStyle(Palette.inkSecondary)
+        guard catalog.isCleartext else { return plain }
+        return Text("\(plain) \(Text(CatalogCopy.notEncryptedMark).foregroundStyle(Palette.alert))")
+    }
+
+    private var spoken: String {
+        let parts: [String?] = [catalog.name, catalog.displayAddress, catalog.isCleartext ? "Not encrypted" : nil]
+        return parts.compactMap(\.self).joined(separator: ", ")
     }
 }
 
@@ -886,7 +1142,7 @@ struct LocalBookMacRow: View {
                 .accessibilityLabel(facts.spoken)
             ForEach(facts.notices, id: \.description) { notice in
                 HStack(spacing: Metrics.spacing12) {
-                    Text(LocalBookFacts.noticeText(notice))
+                    Text(LocalBookFacts.noticeText(notice, for: book))
                         .font(Typography.footnote)
                         .foregroundStyle(Palette.inkSecondary)
                         .fixedSize(horizontal: false, vertical: true)

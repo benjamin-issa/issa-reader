@@ -32,13 +32,25 @@ public struct LocalImport: Identifiable, Equatable, Sendable {
     public let fileName: String
     /// Whose missing file this is meant to put back, for "Add Again…".
     public let reattaching: String?
+    /// The catalog entry this file was downloaded for, when it came from a
+    /// catalog rather than the picker.
+    public let origin: LocalCopy.CatalogOrigin?
+    /// A folder of the app's own that held the download, deleted once this
+    /// row has left the list: a file the reader chose is theirs and is never
+    /// touched, a file the app fetched is nobody's once it has been copied.
+    public let scratch: URL?
     public var stage: Stage
 
-    public init(source: URL, reattaching: String? = nil, id: UUID = UUID()) {
+    public init(
+        source: URL, reattaching: String? = nil, origin: LocalCopy.CatalogOrigin? = nil,
+        scratch: URL? = nil, id: UUID = UUID(),
+    ) {
         self.id = id
         self.source = source
         fileName = source.lastPathComponent
         self.reattaching = reattaching
+        self.origin = origin
+        self.scratch = scratch
         stage = .waiting
     }
 
@@ -194,7 +206,7 @@ public enum LocalBooksCopy {
     }
 
     public static var privacyLine: String {
-        "Kept only on this \(LocalDevice.noun). Nothing is sent to a server."
+        "Books are kept only on this \(LocalDevice.noun). Issa Reader contacts a catalog only to browse and download."
     }
 
     public static func notice(_ notice: LocalNotice) -> String {
@@ -210,6 +222,12 @@ public enum LocalBooksCopy {
         "Add it again from \(originalsPlace) to keep reading — your place and highlights are kept."
     }
 
+    /// The same, for a book that was downloaded: there is no original in
+    /// Files to point at, and downloading it again puts it back.
+    public static func restoredNotice(fromCatalog name: String) -> String {
+        "Download it again from \(name), or add its file from \(originalsPlace), to keep reading — your place and highlights are kept."
+    }
+
     public static var notOnDevice: String { "Not on \(LocalDevice.noun)" }
 
     public static func alreadyHere(_ title: String) -> String {
@@ -217,19 +235,25 @@ public enum LocalBooksCopy {
     }
 
     /// The undo toast: "Removed Dracula. Original kept in Files."
-    public static func removed(_ titles: [String]) -> String {
+    ///
+    /// - Parameter originalsKept: whether every book removed was added from
+    ///   the reader's files. A downloaded book has no original there, and the
+    ///   toast must not say it has.
+    public static func removed(_ titles: [String], originalsKept: Bool = true) -> String {
         if titles.count == 1, let title = titles.first {
-            return "Removed \(title). Original kept in \(originalsPlace)."
+            return "Removed \(title)." + (originalsKept ? " Original kept in \(originalsPlace)." : "")
         }
-        return "Removed \(titles.count) books. Originals kept in \(originalsPlace)."
+        return "Removed \(titles.count) books." + (originalsKept ? " Originals kept in \(originalsPlace)." : "")
     }
 
     /// What VoiceOver says for the toast.
-    public static func removedSpoken(_ titles: [String]) -> String {
+    public static func removedSpoken(_ titles: [String], originalsKept: Bool = true) -> String {
         if titles.count == 1, let title = titles.first {
-            return "Removed \(title). The original in \(originalsPlace) is kept. Undo available."
+            return "Removed \(title). "
+                + (originalsKept ? "The original in \(originalsPlace) is kept. " : "") + "Undo available."
         }
-        return "Removed \(titles.count) books. The originals in \(originalsPlace) are kept. Undo available."
+        return "Removed \(titles.count) books. "
+            + (originalsKept ? "The originals in \(originalsPlace) are kept. " : "") + "Undo available."
     }
 
     /// "Narrated · 7 h 4 min", or "Narrated" alone for a length no clock can

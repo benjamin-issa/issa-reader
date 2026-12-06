@@ -36,14 +36,16 @@ public struct SignInView: View {
     }
 
     @Environment(AppModel.self) private var app
-    /// The books the reader added from their own files, and this window's way
-    /// to them: the foot link's whole business.
+    /// The books on this device, and this window's way to them: the business
+    /// of "Use Issa Reader without Storyteller".
     @Environment(LocalLibrary.self) private var localLibrary: LocalLibrary?
     @Environment(LocalBooksRoute.self) private var localRoute: LocalBooksRoute?
     #if os(macOS)
     @Environment(\.openWindow) private var openWindow
     #endif
-    @State private var choosingLocalBooks = false
+    /// "Welcome." to an install nobody has signed in on, "Welcome back." to
+    /// one somebody has. Read once, as the form appears.
+    @State private var greeting = SignInGreeting(signedInBefore: SignInHistory.hasSignedInBefore())
     @State private var route: Route = .address
     @State private var address: String = ""
     @State private var connecting = false
@@ -57,23 +59,25 @@ public struct SignInView: View {
     public var body: some View {
         ZStack {
             Palette.paper.ignoresSafeArea()
-            content
-                .frame(maxWidth: 460)
-                .padding(Metrics.spacing32)
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("content.signIn")
+            // Centred while it fits, and scrolling when it does not: the form
+            // gained a button and a caption in 1.11.0, and at the larger text
+            // sizes, or with the keyboard up on a small phone, it is taller
+            // than the screen it used to be pinned to the middle of.
+            GeometryReader { proxy in
+                ScrollView {
+                    content
+                        .frame(maxWidth: 460)
+                        .padding(Metrics.spacing32)
+                        .frame(maxWidth: .infinity, minHeight: proxy.size.height)
+                        .accessibilityElement(children: .contain)
+                        .accessibilityIdentifier("content.signIn")
+                }
+                .scrollBounceBehavior(.basedOnSize)
+            }
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("screen.signIn")
         .onAppear { if address.isEmpty { address = app.serverAddress } }
-        .fileImporter(
-            isPresented: $choosingLocalBooks, allowedContentTypes: [.epub], allowsMultipleSelection: true,
-        ) { result in
-            // Cancelling the picker leaves the reader here; choosing books
-            // makes the list this window's root, with their rows on it.
-            guard case let .success(urls) = result, !urls.isEmpty else { return }
-            localLibrary?.importBooks(urls)
-            localRoute?.showsListSignedOut = true
-        }
     }
 
     /// Busy with this form's own connect, or with any the model has under way
@@ -160,47 +164,65 @@ public struct SignInView: View {
     /// Shown when a token has gone stale, rather than dropping the reader back
     /// to a blank address field.
     private var expiredNotice: some View {
+        // In the form's own type and colours: "Sign in again" leads to the
+        // form's routes, and backing out of one lands on the form itself.
         VStack(alignment: .leading, spacing: Metrics.spacing24) {
-            Text("Signed out").overlineStyle(Palette.tangerine)
-            Text("Your session has ended.")
-                .font(Typography.displayLarge)
-                .foregroundStyle(Palette.ink)
-            Text("Sessions last about a month. Your library and downloads are still here — sign in again to carry on.")
-                .font(Typography.body)
-                .foregroundStyle(Palette.inkSecondary)
-            Text(app.serverAddress)
-                .font(Typography.body.monospaced())
-                .foregroundStyle(Palette.inkTertiary)
-            Button {
-                Task { await startSignIn(then: .browser) }
-            } label: {
-                Text("Sign in again")
-                    .font(Typography.headline)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, Metrics.spacing12)
-                    .background(Palette.tangerine, in: RoundedRectangle(cornerRadius: Metrics.radiusMedium))
-                    .foregroundStyle(.white)
+            VStack(alignment: .leading, spacing: Metrics.spacing8) {
+                Text("Signed out").boardLabel(Palette.tangerineText.color)
+                Text("Your session has ended.")
+                    .font(BoardType.title)
+                    .tracking(BoardType.titleTracking)
+                    .foregroundStyle(Palette.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
+                Text("Sessions last about a month. Your library and downloads are still here — sign in again to carry on.")
+                    .font(BoardType.body)
+                    .lineSpacing(1)
+                    .foregroundStyle(Palette.inkSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("button.signInAgain")
-            localBooksLink
+            Text(app.serverAddress)
+                .font(BoardType.body.monospaced())
+                .foregroundStyle(Palette.inkCaption.color)
+            VStack(spacing: 0) {
+                Button("Sign in again") {
+                    Task { await startSignIn(then: .browser) }
+                }
+                .buttonStyle(BoardFilledButtonStyle())
+                .accessibilityIdentifier("button.signInAgain")
+                // A small link here, where the form has a button: this reader
+                // already has a server.
+                if localLibrary != nil {
+                    BoardLink(title: CatalogCopy.withoutStoryteller, action: useWithoutStoryteller)
+                        .accessibilityHint(withoutStorytellerHint)
+                        .accessibilityIdentifier("link.withoutStoryteller")
+                        .padding(.top, Metrics.spacing8)
+                }
+            }
         }
     }
 
+    /// The form, as 1.11.0's design draws it: eleven things in one column,
+    /// in groups 24 points apart.
     private var serverForm: some View {
         VStack(alignment: .leading, spacing: Metrics.spacing24) {
             VStack(alignment: .leading, spacing: Metrics.spacing8) {
-                Text("Issa Reader").overlineStyle(Palette.tangerine)
-                Text("Welcome back.")
-                    .font(Typography.displayLarge)
+                Text("Issa Reader").boardLabel(Palette.tangerineText.color)
+                Text(greeting.title)
+                    .font(BoardType.title)
+                    .tracking(BoardType.titleTracking)
                     .foregroundStyle(Palette.ink)
-                Text("Connect to your server and pick up exactly where the narrator left off.")
-                    .font(Typography.body)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
+                Text(greeting.lead)
+                    .font(BoardType.body)
+                    .lineSpacing(1)
                     .foregroundStyle(Palette.inkSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             VStack(alignment: .leading, spacing: Metrics.spacing8) {
-                Text("Server").overlineStyle()
+                Text("Server").boardLabel()
                 // Was `storyteller.home.arpa` — RFC 8375's home-network domain,
                 // correct and completely opaque to anyone who has not read the
                 // RFC. A placeholder's job is to show the shape of the answer.
@@ -219,31 +241,18 @@ public struct SignInView: View {
                     "Server",
                     text: $address,
                     prompt: Text(verbatim: "https://yourlibrary.com")
-                        .foregroundStyle(Palette.inkTertiary),
+                        .foregroundStyle(Palette.inkCaption.color),
                 )
                 .labelsHidden()
                 .accessibilityIdentifier("field.serverAddress")
-                // Explicit, the way LibrarySearchField is: a field that
-                // sets no colour takes the system label, which is white in
-                // Dark Mode.
-                .foregroundStyle(Palette.ink)
-                .textFieldStyle(.plain)
-                .font(Typography.body)
-                .padding(Metrics.spacing12)
-                .background(Palette.surface, in: RoundedRectangle(cornerRadius: Metrics.radiusMedium))
-                .overlay(
-                    RoundedRectangle(cornerRadius: Metrics.radiusMedium)
-                        .strokeBorder(Palette.border, lineWidth: 1),
-                )
+                .boardField()
                     #if os(iOS)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .keyboardType(.URL)
                     #endif
                 Text("Your library's web address. On your own network it might look like 192.168.1.10:8001.")
-                    .font(Typography.footnote)
-                    .foregroundStyle(Palette.inkTertiary)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .boardCaption()
 
                 // Moved here from the deleted chooser, so the fact is in view
                 // while the address that causes it is being typed. It is about
@@ -257,8 +266,7 @@ public struct SignInView: View {
                 // typed over a stored LAN server.
                 if Self.isCleartext(typed: address) {
                     Text("Not encrypted — this server is on http://.")
-                        .font(Typography.footnote)
-                        .foregroundStyle(Palette.alert)
+                        .boardCaption(Palette.alert)
                 }
             }
 
@@ -267,10 +275,7 @@ public struct SignInView: View {
             // server at all, `signInNote` about a browser session that closed
             // without finishing.
             if let error = app.loadError {
-                Text(error)
-                    .font(Typography.footnote)
-                    .foregroundStyle(Palette.alert)
-                    .fixedSize(horizontal: false, vertical: true)
+                Text(error).boardCaption(Palette.alert)
             }
             // Under the sentence that names both addresses, which is the
             // error above while an offer stands.
@@ -278,71 +283,58 @@ public struct SignInView: View {
                 cleartextOfferButton(offer)
             }
             if let signInNote {
-                Text(signInNote)
-                    .font(Typography.footnote)
-                    .foregroundStyle(Palette.inkSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                Text(signInNote).boardCaption(Palette.inkSecondary)
             }
 
             primaryAction
             separator
-            // The two quiet links touch: two 44-point targets, one above the
-            // other, neither competing with the button.
-            VStack(spacing: 0) {
-                deviceCodeLink
-                localBooksLink
-            }
+            withoutStorytellerButton
         }
     }
 
-    /// The only way in for someone without a server: read a book from their
-    /// own files on this device.
+    /// The way in for someone with no server: their own EPUB files, or an
+    /// OPDS catalog, read on this device.
     ///
-    /// The same quiet link as the device code's, and enabled whatever the
-    /// address field says — it has nothing to do with a server. With no books
-    /// yet it opens the picker at once; with some, it opens the list.
+    /// A button of the form's own weight since 1.11.0, where it was a quiet
+    /// link under the device code's: the form's first question is "do you
+    /// have a Storyteller server", and "no" deserves as plain an answer as
+    /// "yes". Enabled whatever the address field says; it has nothing to do
+    /// with a server.
     @ViewBuilder
-    private var localBooksLink: some View {
+    private var withoutStorytellerButton: some View {
         if localLibrary != nil {
-            Button(action: openLocalBooks) {
-                Text("Read a book from your files")
-                    .font(Typography.subhead.weight(.medium))
-                    .foregroundStyle(Palette.inkTertiary)
-                    .underline(true, color: Palette.borderStrong)
-                    .frame(maxWidth: .infinity, minHeight: Self.quietLinkHeight)
-                    .contentShape(Rectangle())
+            VStack(spacing: Metrics.spacing8) {
+                Button(action: useWithoutStoryteller) {
+                    HStack(spacing: Metrics.spacing8) {
+                        Image(systemName: "books.vertical")
+                            .accessibilityHidden(true)
+                        Text(CatalogCopy.withoutStoryteller)
+                    }
+                }
+                .buttonStyle(BoardOutlinedButtonStyle())
+                .accessibilityHint(withoutStorytellerHint)
+                .accessibilityIdentifier("button.withoutStoryteller")
+
+                Text(CatalogCopy.withoutStorytellerCaption)
+                    .boardCaption()
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Read a book from your files")
-            .accessibilityAddTraits(.isLink)
-            .accessibilityHint(
-                "Opens \(LocalBooksCopy.originalsPlace) to choose an EPUB to read on this \(LocalDevice.noun) without a server.")
-            .accessibilityIdentifier("link.readFromFiles")
         }
     }
 
-    /// 44 points on touch; a 28-point row on the Mac, where the link takes
-    /// Tab focus and the system draws the ring.
-    private static var quietLinkHeight: CGFloat {
-        #if os(macOS)
-        28
-        #else
-        44
-        #endif
+    private var withoutStorytellerHint: String {
+        "Reads books on this \(LocalDevice.noun) without a server."
     }
 
-    private func openLocalBooks() {
+    /// With nothing here yet, "Add your books"; otherwise the list. On the
+    /// Mac both are the one window, which decides for itself.
+    private func useWithoutStoryteller() {
         guard let localLibrary else { return }
-        let hasBooks = !localLibrary.books.isEmpty
         #if os(macOS)
         openWindow(id: "LocalBooks")
-        if !hasBooks { localLibrary.requestAdd() }
         #else
-        if hasBooks {
-            localRoute?.showsListSignedOut = true
-        } else {
-            choosingLocalBooks = true
-        }
+        localRoute?.useWithoutStoryteller(hasAnything: localLibrary.hasAnything)
         #endif
     }
 
@@ -363,19 +355,10 @@ public struct SignInView: View {
             }
         } label: {
             Text(offer.buttonTitle)
-                .font(Typography.subhead.weight(.semibold))
-                .foregroundStyle(Palette.alert)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, Metrics.spacing12)
-                .frame(maxWidth: .infinity, minHeight: 44)
-                .overlay(
-                    RoundedRectangle(cornerRadius: Metrics.radiusMedium)
-                        .strokeBorder(Palette.alert, lineWidth: 1),
-                )
-                .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        // The same red-edged button a catalog's plain-HTTP sign-in is behind:
+        // one look for "this sends a credential in the clear".
+        .buttonStyle(BoardOutlinedButtonStyle(tone: .warning))
         .disabled(busy)
         .accessibilityIdentifier("button.useCleartextServer")
     }
@@ -392,39 +375,42 @@ public struct SignInView: View {
                 Task { await startSignIn(then: .browser) }
             } label: {
                 HStack(spacing: Metrics.spacing8) {
-                    if busy { ProgressView().controlSize(.small) }
+                    if busy { ProgressView().controlSize(.small).tint(.white) }
                     Text(busy ? "Connecting…" : "Continue in browser")
-                        .font(Typography.headline)
                     if !busy {
                         // The system's glyph, not a drawn one: the HTML
                         // reference strokes it by hand only because it has no
                         // symbol set.
                         Image(systemName: "arrow.up.right")
-                            .font(Typography.footnote.weight(.semibold))
+                            .font(BoardType.caption.weight(.semibold))
+                            .accessibilityHidden(true)
                     }
                 }
             }
-            .buttonStyle(PressedFillButtonStyle())
+            .buttonStyle(BoardFilledButtonStyle())
             .disabled(address.isEmpty || busy)
 
             // One line where two sentences used to name identity providers and
             // passwords. What the reader needs to know is where they are about
             // to be sent and that they are coming back.
             Text("Your library's own sign-in page opens, then you land back here.")
-                .font(Typography.footnote)
-                .foregroundStyle(Palette.inkTertiary)
+                .boardCaption()
                 .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity)
+
+            deviceCodeLink
         }
     }
 
+    /// A line, the word "or", and a line: what is above is for a reader with
+    /// a server, and what is below for one without.
     private var separator: some View {
-        Rectangle()
-            .fill(Palette.border)
-            .frame(height: 1)
-            .frame(maxWidth: .infinity)
-            .accessibilityHidden(true)
+        HStack(spacing: 14) {
+            Rectangle().fill(Palette.borderStrong).frame(height: 1)
+            Text("or").boardCaption()
+            Rectangle().fill(Palette.borderStrong).frame(height: 1)
+        }
+        .accessibilityHidden(true)
     }
 
     /// The television's way in, and the fallback when a browser cannot open.
@@ -432,18 +418,9 @@ public struct SignInView: View {
     /// A link rather than a second button, and still a full-width 44pt target:
     /// demoting it in the hierarchy must not demote it as something to hit.
     private var deviceCodeLink: some View {
-        Button {
+        BoardLink(title: "Use a device code") {
             Task { await startSignIn(then: .deviceCode) }
-        } label: {
-            Text("Use a device code")
-                .font(Typography.subhead.weight(.medium))
-                .foregroundStyle(Palette.inkTertiary)
-                .underline(true, color: Palette.borderStrong)
-                .baselineOffset(0)
-                .frame(maxWidth: .infinity, minHeight: 44)
-                .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
         .disabled(address.isEmpty || busy)
     }
 
@@ -458,9 +435,9 @@ public struct SignInView: View {
         defer { connecting = false }
         signInNote = nil
         // A sign-in the reader started is the screen they asked for. The
-        // books-from-Files flag is this window's root while signed out, and
-        // left set it would put the list over the sign-in as the phase moves.
-        if localRoute?.showsListSignedOut == true { localRoute?.showsListSignedOut = false }
+        // books on this device are this window's root while signed out, and
+        // left showing they would be put over the sign-in as the phase moves.
+        localRoute?.showSignIn()
         if address.isEmpty { address = app.serverAddress }
         await app.connect(to: address)
         // A stored token may have signed us straight in.
@@ -490,23 +467,4 @@ public struct SignInView: View {
     private enum Destination { case browser, deviceCode }
 }
 
-/// A filled button whose fill darkens while it is held.
-///
-/// `.buttonStyle(.plain)` — what every other button in this app uses — has no
-/// pressed state at all, and this one is the screen's single primary action, so
-/// the design names a colour for it. Both colours live here rather than in the
-/// label, so there is one place that knows the pair.
-private struct PressedFillButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 14)
-            .background(
-                configuration.isPressed ? Palette.tangerinePressed : Palette.tangerine,
-                in: RoundedRectangle(cornerRadius: Metrics.radiusMedium),
-            )
-            .foregroundStyle(.white)
-            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
-    }
-}
 #endif

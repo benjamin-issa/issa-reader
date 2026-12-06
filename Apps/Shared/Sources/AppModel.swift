@@ -1272,6 +1272,8 @@ public final class AppModel {
         // before the library — and therefore the reader — is reachable.
         ensureMutationQueue()
         await recordSignedInAccount()
+        // From here on the sign-in form says "Welcome back."
+        SignInHistory.noteSignedIn()
         phase = .ready
         await refreshLibrary()
     }

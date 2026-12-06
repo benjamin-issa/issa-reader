@@ -297,6 +297,9 @@ public struct CoverImage: View {
     /// size it is drawn at, so a list of thumbnails does not hold a 600-px
     /// decode per row.
     var localPixels: CGFloat = 600
+    /// The cover's own corners. Zero for a caller that clips it to a shape of
+    /// its own, as the local list's spined thumbnail does.
+    var cornerRadius: CGFloat = Metrics.radiusSmall
 
     @State private var image: Image?
 
@@ -305,12 +308,14 @@ public struct CoverImage: View {
         aspect: CGFloat = Metrics.coverAspect,
         shape: LibraryService.CoverShape = .portrait,
         localPixels: CGFloat = 600,
+        cornerRadius: CGFloat = Metrics.radiusSmall,
     ) {
         self.book = book
         self.session = session
         self.aspect = aspect
         self.shape = shape
         self.localPixels = localPixels
+        self.cornerRadius = cornerRadius
     }
 
     public var body: some View {
@@ -331,9 +336,9 @@ public struct CoverImage: View {
                 }
             }
             .clipped()
-        .clipShape(RoundedRectangle(cornerRadius: Metrics.radiusSmall, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: Metrics.radiusSmall, style: .continuous)
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                 .strokeBorder(Palette.ink.opacity(0.10), lineWidth: 0.5),
         )
         // On the cache key, not the uuid alone. A catalogue cached by 1.2.0

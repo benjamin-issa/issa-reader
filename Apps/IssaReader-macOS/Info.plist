@@ -51,7 +51,7 @@
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Issa Reader uses the microphone to transcribe spoken Ask questions on this Mac.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Issa Reader connects to your Storyteller server on your local network.</string>
+	<string>Issa Reader connects to a Storyteller server or an OPDS catalog on your local network.</string>
 	<key>NSUserActivityTypes</key>
 	<array>
 		<string>com.benjaminissa.issareader.reading</string>

@@ -75,6 +75,12 @@ struct RootView: View {
         return local.book(open.uuid) == nil
     }
 
+    /// A book or a catalog that is really here, as opposed to a file still
+    /// being checked, which may yet be refused.
+    private var hasBookOrCatalog: Bool {
+        !local.books.isEmpty || !local.missingFiles.isEmpty || !local.catalogs.catalogs.isEmpty
+    }
+
     private func takeLocalRequest() {
         guard local.isLoaded, let uuid = localRequests.pending, local.book(uuid) != nil,
               localRequests.take() == uuid else { return }
@@ -87,7 +93,9 @@ struct RootView: View {
             // One sign-in screen for every signed-out phase, so the view a tap
             // started in is the one still on screen when that tap's task
             // finishes; see `RootScreen`.
-            switch RootScreen.for(phase: app.phase, showsListSignedOut: localRoute.showsListSignedOut) {
+            switch RootScreen.for(
+                phase: app.phase, showsListSignedOut: localRoute.showsList,
+                showsAddBooks: localRoute.showsAddBooks) {
             case .launching:
                 // Deliberately no content — but painted in the app's own ground
                 // so the launch image, this, and the library are one continuous
@@ -96,6 +104,11 @@ struct RootView: View {
                 Palette.paper.ignoresSafeArea()
             case .signIn:
                 SignInView()
+            case .addBooks:
+                // The first time a reader chooses to do without Storyteller,
+                // with nothing here yet: the two ways to add a book. Its own
+                // stack, for the catalog form it pushes.
+                NavigationStack { AddBooksScreen() }
             case .localBooks:
                 // A reader with no server who has used the link lands on their
                 // books, on this launch and every later one, until they choose
@@ -132,10 +145,21 @@ struct RootView: View {
         }
         // When the list is the root: the rule is `LocalBooksRoute`'s.
         .onChange(of: local.isLoaded, initial: true) { _, loaded in
-            if loaded { localRoute.libraryLoaded(hasBooks: local.hasAnything) }
+            guard loaded else { return }
+            localRoute.libraryLoaded(hasAnything: local.hasAnything, hasServer: !app.serverAddress.isEmpty)
+            localRoute.contentsChanged(hasAnything: local.hasAnything, hasBookOrCatalog: hasBookOrCatalog)
         }
         .onChange(of: app.phase) { old, new in
-            localRoute.phaseChanged(from: old, to: new, hasBooks: local.hasAnything)
+            localRoute.phaseChanged(from: old, to: new, hasAnything: local.hasAnything)
+        }
+        // A file chosen or a catalog added on "Add your books" is on the
+        // list, so the list is where this window goes; and the first book or
+        // catalog to exist means that screen has done its job for good.
+        .onChange(of: local.hasAnything) { _, hasAnything in
+            localRoute.contentsChanged(hasAnything: hasAnything, hasBookOrCatalog: hasBookOrCatalog)
+        }
+        .onChange(of: hasBookOrCatalog) { _, has in
+            localRoute.contentsChanged(hasAnything: local.hasAnything, hasBookOrCatalog: has)
         }
         // The session is restored by `AppServices.start()`, so that a car
         // connecting to a never-foregrounded app finds one.

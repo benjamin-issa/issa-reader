@@ -448,7 +448,8 @@ struct AdvancedSettingsRows: View {
     }
 
     #if !os(tvOS)
-    /// The way to the books added from Files while a server is signed in.
+    /// The way to the books added from Files, and to the reader's OPDS
+    /// catalogs, while a server is signed in.
     ///
     /// Always here, also at zero books, so a signed-in reader can add one
     /// without signing out; the count is shown only when there is one. Its
@@ -471,7 +472,7 @@ struct AdvancedSettingsRows: View {
             }
             .accessibilityIdentifier("settings.localBooks")
             #endif
-            Text("Books you add from \(LocalBooksCopy.originalsPlace) stay on this \(LocalDevice.noun). They aren’t sent to your server and don’t appear in Library.")
+            Text("Books you add from \(LocalBooksCopy.originalsPlace) or an OPDS catalog stay on this \(LocalDevice.noun). They aren’t sent to your server and don’t appear in Library.")
                 .font(Typography.footnote)
                 .foregroundStyle(Palette.inkTertiary)
         }
