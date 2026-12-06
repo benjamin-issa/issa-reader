@@ -1,0 +1,373 @@
+import Foundation
+import IssaCore
+import Testing
+
+@testable import IssaWatchCore
+
+/// The Watch's sign-in, one ending at a time.
+///
+/// The one rule that must never break is checked in every test that ends a
+/// sign-in, and once across all of them: a token that came from the iPhone is
+/// forgotten, never revoked, because the server revoking it signs the iPhone
+/// out too.
+@Suite("The Watch's sign-in")
+struct CredentialHandshakeTests {
+    static let server = "https://library.example.com"
+    static let grant = AuthGrant(server: server, token: "sample-token-7f3a9c", user: "reader")
+
+    static func signedIn(_ epoch: Int) -> AuthStatus { grant.status(epoch: epoch) }
+    static func signedOut(_ epoch: Int) -> AuthStatus { AuthStatus(epoch: epoch, state: .signedOut) }
+
+    /// A Watch that has followed the iPhone's sign-in at this epoch.
+    static func following(epoch: Int = 3) -> CredentialHandshake {
+        var handshake = CredentialHandshake()
+        _ = handshake.handle(.launched)
+        _ = handshake.handle(.phoneSaid(signedIn(epoch)))
+        _ = handshake.handle(.phoneAnswered(.grant(grant)))
+        _ = handshake.handle(.serverAcceptedToken(user: "reader"))
+        return handshake
+    }
+
+    static func revokes(_ effects: [CredentialHandshake.Effect]) -> Bool {
+        effects.contains { if case .revoke = $0 { true } else { false } }
+    }
+
+    // MARK: - Adopt
+
+    @Test("a Watch with no token asks the iPhone at launch, and is signed in by its answer")
+    func adopt() {
+        var handshake = CredentialHandshake()
+        #expect(handshake.phase == .asking)
+        #expect(handshake.handle(.launched) == [.askPhone])
+        // The context says the same; the question is already asked.
+        #expect(handshake.handle(.phoneSaid(Self.signedIn(3))) == [])
+        #expect(handshake.handle(.phoneAnswered(.grant(Self.grant))) == [.adopt(Self.grant, origin: .phone)])
+
+        let account = WatchAccount(server: Self.server, user: "reader", origin: .phone, epoch: 3)
+        #expect(handshake.phase == .signedIn(account))
+        #expect(handshake.account == account)
+        #expect(handshake.stored == .init(account: account, waitsForTap: false, knownServer: Self.server))
+    }
+
+    @Test("a Watch that kept its token asks nothing at launch, nor when the same context arrives again")
+    func keptToken() {
+        let account = WatchAccount(server: Self.server, user: "reader", origin: .phone, epoch: 3)
+        var handshake = CredentialHandshake(account: account)
+        #expect(handshake.phase == .signedIn(account))
+        #expect(handshake.handle(.launched) == [])
+        #expect(handshake.handle(.phoneSaid(Self.signedIn(3))) == [])
+        #expect(handshake.handle(.phoneSaid(Self.signedIn(3))) == [])
+        #expect(handshake.phase == .signedIn(account))
+    }
+
+    @Test("the server's own name for the account is kept when it gives one")
+    func accountName() {
+        var handshake = CredentialHandshake()
+        _ = handshake.handle(.launched)
+        _ = handshake.handle(.phoneAnswered(.grant(AuthGrant(server: Self.server, token: "t", user: nil))))
+        #expect(handshake.account?.user == nil)
+        _ = handshake.handle(.serverAcceptedToken(user: "Wendy"))
+        #expect(handshake.account?.user == "Wendy")
+        // No name is not a reason to lose one.
+        _ = handshake.handle(.serverAcceptedToken(user: nil))
+        #expect(handshake.account?.user == "Wendy")
+    }
+
+    @Test("a sign-in moved to another account on the iPhone is asked for again")
+    func epochMoved() {
+        var handshake = Self.following(epoch: 3)
+        #expect(handshake.handle(.phoneSaid(Self.signedIn(4))) == [.askPhone])
+        let other = AuthGrant(server: Self.server, token: "another-token", user: "wendy")
+        #expect(handshake.handle(.phoneAnswered(.grant(other))) == [.adopt(other, origin: .phone)])
+        #expect(handshake.account?.epoch == 4)
+        #expect(handshake.account?.user == "wendy")
+    }
+
+    @Test("a sign-in moved to another library forgets the token for the old one")
+    func anotherLibrary() {
+        var handshake = Self.following(epoch: 3)
+        _ = handshake.handle(.phoneSaid(AuthStatus(epoch: 4, state: .signedIn, server: "https://other.example.com")))
+        let other = AuthGrant(server: "https://other.example.com", token: "another-token")
+        let effects = handshake.handle(.phoneAnswered(.grant(other)))
+        #expect(effects == [.forget(server: Self.server), .adopt(other, origin: .phone)])
+        #expect(!Self.revokes(effects))
+    }
+
+    // MARK: - None
+
+    @Test("an iPhone that is not signed in leaves the Watch at Sign in on iPhone, with its last library")
+    func none() {
+        var handshake = CredentialHandshake()
+        _ = handshake.handle(.launched)
+        #expect(handshake.handle(.phoneAnswered(.notSignedIn(lastServer: Self.server))) == [])
+        #expect(handshake.phase == .signInOnPhone)
+        #expect(handshake.knownServer == Self.server)
+        #expect(handshake.account == nil)
+    }
+
+    @Test("an iPhone that cannot be reached leaves the Watch at Sign in on iPhone")
+    func unreachable() {
+        var handshake = CredentialHandshake()
+        _ = handshake.handle(.launched)
+        #expect(handshake.handle(.phoneUnreachable) == [])
+        #expect(handshake.phase == .signInOnPhone)
+        // Try again asks again.
+        #expect(handshake.handle(.tryAgain) == [.askPhone])
+        #expect(handshake.phase == .asking)
+    }
+
+    @Test("when the iPhone then signs in, the Watch follows without a tap")
+    func followsLater() {
+        var handshake = CredentialHandshake()
+        _ = handshake.handle(.launched)
+        _ = handshake.handle(.phoneAnswered(.notSignedIn(lastServer: nil)))
+        #expect(handshake.handle(.phoneSaid(Self.signedIn(1))) == [.askPhone])
+        // The screen does not change under the wearer while it asks.
+        #expect(handshake.phase == .signInOnPhone)
+        _ = handshake.handle(.phoneAnswered(.grant(Self.grant)))
+        #expect(handshake.phase == .signedIn(WatchAccount(server: Self.server, user: "reader", origin: .phone, epoch: 1)))
+    }
+
+    // MARK: - The iPhone signs out
+
+    @Test("the iPhone signing out forgets the token on the Watch, and tells the server nothing")
+    func phoneSignsOut() {
+        var handshake = Self.following(epoch: 3)
+        let effects = handshake.handle(.phoneSaid(Self.signedOut(4)))
+        #expect(effects == [.forget(server: Self.server)])
+        #expect(handshake.phase == .signedOut)
+        #expect(handshake.account == nil)
+        // Not the wearer's choice, so the Watch follows the next sign-in.
+        #expect(!handshake.waitsForTap)
+        #expect(handshake.handle(.phoneSaid(Self.signedIn(5))) == [.askPhone])
+        _ = handshake.handle(.phoneAnswered(.grant(Self.grant)))
+        #expect(handshake.account?.epoch == 5)
+    }
+
+    @Test("the iPhone answering that it has no sign-in ends the Watch's too")
+    func phoneAnswersNone() {
+        var handshake = Self.following(epoch: 3)
+        _ = handshake.handle(.phoneSaid(Self.signedIn(4)))
+        let effects = handshake.handle(.phoneAnswered(.notSignedIn(lastServer: Self.server)))
+        #expect(effects == [.forget(server: Self.server)])
+        #expect(handshake.phase == .signedOut)
+    }
+
+    @Test("an old context saying signed out, seen again, does not undo the sign-in made under it")
+    func staleSignedOutContext() {
+        var handshake = CredentialHandshake()
+        _ = handshake.handle(.launched)
+        // The context waiting at launch is from before the iPhone signed in.
+        _ = handshake.handle(.phoneSaid(Self.signedOut(2)))
+        _ = handshake.handle(.phoneAnswered(.grant(Self.grant)))
+        #expect(handshake.account?.epoch == 2)
+        #expect(handshake.handle(.phoneSaid(Self.signedOut(2))) == [])
+        #expect(handshake.account != nil)
+    }
+
+    // MARK: - A 401
+
+    @Test("a refused token asks the iPhone once more, without a word, and carries on if that one works")
+    func refusedThenRenewed() {
+        var handshake = Self.following()
+        let before = handshake.phase
+        #expect(handshake.handle(.serverRefusedToken) == [.askPhone])
+        #expect(handshake.phase == before)
+        let fresh = AuthGrant(server: Self.server, token: "fresh-token", user: "reader")
+        #expect(handshake.handle(.phoneAnswered(.grant(fresh))) == [.adopt(fresh, origin: .phone)])
+        #expect(handshake.handle(.serverAcceptedToken(user: "reader")) == [])
+        #expect(handshake.phase == before)
+        // And a refusal long afterwards is a new one, with its own second try.
+        #expect(handshake.handle(.serverRefusedToken) == [.askPhone])
+    }
+
+    @Test("refused twice is Library session ended")
+    func refusedTwice() {
+        var handshake = Self.following()
+        _ = handshake.handle(.serverRefusedToken)
+        _ = handshake.handle(.phoneAnswered(.grant(Self.grant)))
+        let effects = handshake.handle(.serverRefusedToken)
+        #expect(effects == [.forget(server: Self.server)])
+        #expect(handshake.phase == .sessionEnded)
+        #expect(handshake.account == nil)
+        // The same sign-in on the iPhone is not worth asking for a third time.
+        #expect(handshake.handle(.phoneSaid(Self.signedIn(3))) == [])
+        #expect(handshake.phase == .sessionEnded)
+    }
+
+    @Test("refused, with the iPhone out of reach, is Library session ended")
+    func refusedAndUnreachable() {
+        var handshake = Self.following()
+        _ = handshake.handle(.serverRefusedToken)
+        #expect(handshake.handle(.phoneUnreachable) == [.forget(server: Self.server)])
+        #expect(handshake.phase == .sessionEnded)
+    }
+
+    @Test("Library session ended corrects itself when the iPhone's context lands")
+    func endedSessionCorrects() {
+        var ended = Self.following()
+        _ = ended.handle(.serverRefusedToken)
+        _ = ended.handle(.phoneUnreachable)
+
+        // The iPhone had signed out: that is what it was.
+        var signedOut = ended
+        #expect(signedOut.handle(.phoneSaid(Self.signedOut(4))) == [])
+        #expect(signedOut.phase == .signedOut)
+
+        // The iPhone has signed in afresh: follow it.
+        var renewed = ended
+        #expect(renewed.handle(.phoneSaid(Self.signedIn(4))) == [.askPhone])
+        _ = renewed.handle(.phoneAnswered(.grant(Self.grant)))
+        _ = renewed.handle(.serverAcceptedToken(user: nil))
+        #expect(renewed.phase == .signedIn(WatchAccount(server: Self.server, user: "reader", origin: .phone, epoch: 4)))
+    }
+
+    // MARK: - Signing out on the Watch
+
+    @Test("Sign out of this Watch forgets a shared token and sends no logout")
+    func signOutHere() {
+        var handshake = Self.following()
+        let effects = handshake.handle(.signOutHere)
+        #expect(effects == [.forget(server: Self.server)])
+        #expect(!Self.revokes(effects))
+        #expect(handshake.phase == .signedOut)
+        #expect(handshake.waitsForTap)
+        #expect(handshake.stored.account == nil)
+    }
+
+    @Test("a Watch signed out on purpose waits for a tap, at this launch and the next")
+    func waitsForTap() {
+        var handshake = Self.following()
+        _ = handshake.handle(.signOutHere)
+        #expect(handshake.handle(.phoneSaid(Self.signedIn(3))) == [])
+        #expect(handshake.handle(.phoneSaid(Self.signedIn(9))) == [])
+
+        var relaunched = CredentialHandshake(
+            account: handshake.stored.account, waitsForTap: handshake.stored.waitsForTap,
+            knownServer: handshake.stored.knownServer)
+        #expect(relaunched.phase == .signedOut)
+        #expect(relaunched.handle(.launched) == [])
+        #expect(relaunched.handle(.phoneSaid(Self.signedIn(9))) == [])
+
+        // "Sign in again".
+        #expect(relaunched.handle(.tryAgain) == [.askPhone])
+        _ = relaunched.handle(.phoneAnswered(.grant(Self.grant)))
+        #expect(relaunched.account != nil)
+        #expect(!relaunched.waitsForTap)
+    }
+
+    @Test("an answer to a question asked before the wearer signed out does not sign the Watch back in")
+    func lateGrant() {
+        var handshake = Self.following(epoch: 3)
+        #expect(handshake.handle(.phoneSaid(Self.signedIn(4))) == [.askPhone])
+        _ = handshake.handle(.signOutHere)
+        #expect(handshake.handle(.phoneAnswered(.grant(Self.grant))) == [])
+        #expect(handshake.phase == .signedOut)
+        #expect(handshake.account == nil)
+    }
+
+    @Test("the iPhone's Sign out of Watch does what the Watch's own does")
+    func phoneAsksToSignOut() {
+        var handshake = Self.following()
+        let effects = handshake.handle(.phoneAskedToSignOut)
+        #expect(effects == [.forget(server: Self.server)])
+        #expect(handshake.phase == .signedOut)
+        #expect(handshake.waitsForTap)
+    }
+
+    // MARK: - A code
+
+    @Test("a code signs the Watch in on its own account, which the iPhone's sign-in does not touch")
+    func code() {
+        var handshake = CredentialHandshake()
+        _ = handshake.handle(.launched)
+        _ = handshake.handle(.phoneUnreachable)
+        let effects = handshake.handle(.codeGranted(server: Self.server, token: "code-token"))
+        #expect(effects == [.adopt(AuthGrant(server: Self.server, token: "code-token"), origin: .code)])
+        let account = WatchAccount(server: Self.server, user: nil, origin: .code, epoch: nil)
+        #expect(handshake.phase == .signedIn(account))
+
+        #expect(handshake.handle(.phoneSaid(Self.signedOut(7))) == [])
+        #expect(handshake.handle(.phoneSaid(Self.signedIn(8))) == [])
+        #expect(handshake.phase == .signedIn(account))
+    }
+
+    @Test("signing out a Watch that signed in by code revokes its own token")
+    func codeSignOut() {
+        var handshake = CredentialHandshake()
+        _ = handshake.handle(.codeGranted(server: Self.server, token: "code-token"))
+        #expect(handshake.handle(.signOutHere) == [.revoke(server: Self.server)])
+        #expect(handshake.phase == .signedOut)
+    }
+
+    @Test("a code's token refused, with no iPhone sign-in to take its place, is Library session ended")
+    func codeExpired() {
+        var handshake = CredentialHandshake()
+        _ = handshake.handle(.codeGranted(server: Self.server, token: "code-token"))
+        _ = handshake.handle(.serverAcceptedToken(user: "reader"))
+        #expect(handshake.handle(.serverRefusedToken) == [.askPhone])
+        #expect(handshake.handle(.phoneAnswered(.notSignedIn(lastServer: nil))) == [.forget(server: Self.server)])
+        #expect(handshake.phase == .sessionEnded)
+    }
+
+    // MARK: - The rule
+
+    /// Every event, in every order three deep, from a Watch holding the
+    /// iPhone's token. Whatever happens, the server is never told to revoke
+    /// it, until the Watch holds a token of its own.
+    @Test("no sequence of events revokes a token that came from the iPhone")
+    func neverRevokesASharedToken() {
+        let events: [CredentialHandshake.Event] = [
+            .launched, .phoneSaid(Self.signedIn(3)), .phoneSaid(Self.signedIn(4)), .phoneSaid(Self.signedOut(5)),
+            .phoneAnswered(.grant(Self.grant)),
+            .phoneAnswered(.grant(AuthGrant(server: "https://other.example.com", token: "t"))),
+            .phoneAnswered(.notSignedIn(lastServer: nil)), .phoneUnreachable,
+            .serverAcceptedToken(user: nil), .serverRefusedToken, .signOutHere, .phoneAskedToSignOut, .tryAgain,
+        ]
+        var sequences = 0
+        for first in events {
+            for second in events {
+                for third in events {
+                    var handshake = Self.following()
+                    for event in [first, second, third] {
+                        let effects = handshake.handle(event)
+                        #expect(!Self.revokes(effects), "\(first), \(second), \(third) revoked the iPhone's token")
+                    }
+                    sequences += 1
+                }
+            }
+        }
+        #expect(sequences == events.count * events.count * events.count)
+    }
+
+    // MARK: - Kept between launches
+
+    @Test("the account is kept in the defaults, and the token is not")
+    func stored() throws {
+        let suite = "watch-account-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = WatchAccountStore(defaults: defaults)
+        #expect(store.load() == CredentialHandshake.Stored())
+
+        let handshake = Self.following()
+        store.save(handshake.stored)
+        #expect(store.load() == handshake.stored)
+        let data = try #require(defaults.data(forKey: WatchAccountStore.key))
+        #expect(String(decoding: data, as: UTF8.self).contains(Self.grant.token) == false)
+    }
+
+    @Test("the gate hands out the session's token while open, and none once closed")
+    func gate() async {
+        struct Fixed: TokenProviding {
+            func currentToken() async -> String? { "sample-token-7f3a9c" }
+            func invalidate() async {}
+        }
+        let gate = WatchTokenGate()
+        #expect(await gate.currentToken() == nil)
+        await gate.open(onto: Fixed())
+        #expect(await gate.currentToken() == "sample-token-7f3a9c")
+        await gate.open(onto: nil)
+        #expect(await gate.currentToken() == nil)
+    }
+}
