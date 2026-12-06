@@ -100,7 +100,7 @@ enum AskAICopy {
     static let betterHeader = "Better answers"
     static let skipParatextHeader = "Book extras"
     static let skipParatextTitle = "Skip intros and previews"
-    static let skipParatextNote = "Leaves out introductions, character lists, glossaries and next-book previews so Ask stays inside the story."
+    static let skipParatextNote = "Leaves out introductions, character lists, glossaries and previews in the book you’re reading."
 
     // MARK: - 06 Default picker
 
@@ -278,5 +278,27 @@ enum AskAICopy {
     static let nudgeBody = "Use your ChatGPT or Claude account."
     static let nudgeSetUp = "Set Up"
     static let nudgeClose = "Not now"
+
+    static let seriesDownloadAction = "Download"
+    static let seriesDownloadAllTitle = "Ask across the series"
+    static func seriesDownloadPartialTitle(_ books: String) -> String { "Include \(books)" }
+    static let seriesDownloadNotDownloaded = "Not downloaded"
+    static let seriesDownloadingDetail = "You can still ask about this book."
+
+    static func seriesDownloadAll(_ books: String) -> String {
+        "Download \(books) to ask across the series"
+    }
+
+    static func seriesDownloadPartial(_ books: String, count: Int) -> String {
+        "Download \(books) to include \(count == 1 ? "it" : "them")"
+    }
+
+    static func seriesDownloading(_ books: String) -> String {
+        "Downloading \(books)…"
+    }
+
+    static func seriesDownloadFailed(_ books: String) -> String {
+        "\(books) didn’t download."
+    }
 }
 #endif

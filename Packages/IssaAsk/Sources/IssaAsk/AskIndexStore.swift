@@ -25,7 +25,7 @@ public actor AskIndexStore {
 
     private let directory: URL
     /// Whether search-time front- and back-matter paratext filtering is active.
-    /// Default off; toggled synchronously from Settings › Ask AI with zero index rebuild.
+    /// On by default; toggled synchronously from Settings › Ask AI with zero index rebuild.
     private let paratextFilteringEnabled: OSAllocatedUnfairLock<Bool>
     /// Open handles, keyed by book, each remembering the file it was opened
     /// for. A reader asks several questions in a row about one book;
@@ -42,12 +42,34 @@ public actor AskIndexStore {
 
     private var spanVectorCache: [SpanCacheKey: [EmbeddedSpan]] = [:]
     private var spanCacheOrder: [SpanCacheKey] = []
-    private static let maxCachedSpanBooks = 2
+    /// Default book cap keeps single-book RAM identical to upstream; raised
+    /// transiently by `reserveSpanCache(books:)` during a series session and
+    /// trimmed back on sheet dismiss or backgrounding.
+    private static let defaultCachedSpanBooks = 2
+    private static let maxCachedSpanBytes = 80_000_000
+    private var spanCacheBookLimit = defaultCachedSpanBooks
 
     /// Books with an `ensureEmbeddings` pass currently in flight, mirroring
     /// `building` so a background indexing pass and a live question's inline
     /// catch-up never double-embed the same pending batch.
     private var embeddingInFlight: [String: [UUID: CheckedContinuation<Void, Never>]] = [:]
+    /// Books whose names table has already had a repair attempt in this process,
+    /// bounding retries to once per launch if `NLTagger` stays unavailable.
+    private var nameRepairAttempted: Set<String> = []
+    /// The book languages the name tagger has been asked for in this process.
+    /// A build or a repair asks for itself; an index that needs neither asks
+    /// once per launch for its language and no more, which is what wakes the
+    /// tagger a question's own words are read with (`QueryTerms`,
+    /// `KinshipExtractor`).
+    private var preparedTaggerLanguages: Set<String> = []
+
+    private enum NamesState {
+        static let metaKey = "namesState"
+        static let verified = "v1:verified"
+        static let pending = "v1:pending"
+        static let unsupported = "v2:unsupported"
+        static let minimumWordsToVerify = 100
+    }
 
     /// One cached handle, and which file on disk it is a handle *to*.
     ///
@@ -62,7 +84,9 @@ public actor AskIndexStore {
     private struct OpenIndex {
         let queue: DatabaseQueue
         let identity: FileIdentity
-        var frontMatterSpines: FrontMatterClassifier.Classification
+        /// `nil` when classification has not yet succeeded or failed to decode,
+        /// distinguishing "unclassified" from "classified with nothing to hide".
+        var frontMatterSpines: FrontMatterClassifier.Classification?
     }
 
     /// Which file, as the file system means it — not which path.
@@ -85,7 +109,7 @@ public actor AskIndexStore {
         }
     }
 
-    public init(directory: URL? = nil, paratextFilteringEnabled: Bool = false) {
+    public init(directory: URL? = nil, paratextFilteringEnabled: Bool = true) {
         self.directory = directory ?? Self.defaultDirectory()
         self.paratextFilteringEnabled = OSAllocatedUnfairLock(initialState: paratextFilteringEnabled)
     }
@@ -158,6 +182,7 @@ public actor AskIndexStore {
             // `storedKey` then throws "no such table: meta".
             if let queue = try? queue(for: uuid), (try? Self.storedKey(in: queue)) == key {
                 try? ensureFrontMatterSpines(for: source, in: queue)
+                await ensureNames(for: source, in: queue)
                 return false
             }
             // One build per book at a time. Two name the same
@@ -182,7 +207,8 @@ public actor AskIndexStore {
         clearSpanCache(for: uuid)
         building[uuid] = [:]
         defer { finishBuild(of: uuid) }
-        try await build(source: source, key: key, destination: url, progress: progress)
+        let tagger = await preparedTagger(for: source.language)
+        try await build(source: source, key: key, destination: url, tagger: tagger, progress: progress)
         // Opened here so a question asked immediately afterwards finds a handle
         // rather than silently retrieving nothing.
         _ = try queue(for: source.bookUUID)
@@ -248,17 +274,25 @@ public actor AskIndexStore {
         source: BookSource,
         key: IndexKey,
         destination: URL,
+        tagger: NameFinder.Availability,
         progress: (@Sendable (AskPhase) -> Void)?,
     ) async throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let building = Self.buildingURL(for: destination)
-        try? FileManager.default.removeItem(at: building)
+        for file in Self.withCompanions(of: building) {
+            try? FileManager.default.removeItem(at: file)
+        }
 
         let total = source.package.spine.count
         // Read once, off the package the caller already opened: the manifest
         // and the contents are parsed when the EPUB is opened, and asking per
         // chapter would build the same two sets fifteen times.
         let navigation = Navigation(package: source.package)
+        let extractNames = tagger == .ready
+        var totalPassages = 0
+        var totalWords = 0
+        var totalNames = 0
+        var namesState = NamesState.verified
         do {
             let queue = try Self.openQueue(at: building)
             try Self.migrator.migrate(queue)
@@ -271,13 +305,39 @@ public actor AskIndexStore {
 
                 let parsed = await Self.parsedChapter(
                     archive: source.package.archive, href: item.href, spineIndex: index,
-                    navigation: navigation,
+                    navigation: navigation, language: source.language,
+                    extractNames: extractNames,
                 )
-                guard let parsed else { continue }
+                guard let parsed else {
+                    if navigation.excludes(item.href) { continue }
+                    throw AskFailure.indexFailed
+                }
+                totalPassages += parsed.passages.count
+                totalWords += parsed.passages.reduce(0) { $0 + $1.words }
+                totalNames += parsed.names.count
                 try Self.insert(parsed, into: queue)
             }
             try Task.checkCancellation()
+            switch tagger {
+            case .ready:
+                let taggerStayedReady = totalNames > 0
+                    || totalWords < NamesState.minimumWordsToVerify
+                    || NameFinder.isReady(for: NameFinder.nlLanguage(for: source.language) ?? .english)
+                namesState = taggerStayedReady ? NamesState.verified : NamesState.pending
+            case .unsupported:
+                namesState = NamesState.unsupported
+            case .unavailable:
+                namesState = NamesState.pending
+            }
+            if namesState == NamesState.pending {
+                IssaLog.error("ask index names unavailable", [
+                    "chapters": String(total),
+                    "passages": String(totalPassages),
+                    "words": String(totalWords),
+                ])
+            }
             _ = try Self.classifyAndStoreFrontMatter(package: source.package, in: queue)
+            try Self.storeNamesState(namesState, in: queue)
             try Self.stamp(key, into: queue)
             // Close before renaming: SQLite keeps -wal and -shm beside the file
             // and a rename with the handle open strands them under the old name.
@@ -290,7 +350,9 @@ public actor AskIndexStore {
             throw error
         }
 
-        try? FileManager.default.removeItem(at: destination)
+        for file in Self.withCompanions(of: destination) {
+            try? FileManager.default.removeItem(at: file)
+        }
         try FileManager.default.moveItem(at: building, to: destination)
         Self.excludeFromBackup(destination)
         // The excluded count, because a landmarks parse that silently finds
@@ -301,6 +363,9 @@ public actor AskIndexStore {
         // failure the size rule in `EPUBPackage.parseFrontMatter` exists for.
         IssaLog.info("ask index built", [
             "chapters": String(total),
+            "passages": String(totalPassages),
+            "names": String(totalNames),
+            "namesState": namesState,
             "frontMatter": String(navigation.frontMatter.count),
             "frontMatterShare": String(Self.frontMatterShare(of: source.package)),
         ])
@@ -415,55 +480,180 @@ public actor AskIndexStore {
     nonisolated static func parsedChapter(
         archive: EPUBArchive, href: String, spineIndex: Int,
         navigation: Navigation = Navigation(),
+        language: String? = nil,
+        extractNames: Bool = true,
     ) async -> ParsedChapter? {
         parseChapter(
-            archive: archive, href: href, spineIndex: spineIndex, navigation: navigation,
+            archive: archive, href: href, spineIndex: spineIndex,
+            navigation: navigation, language: language,
+            extractNames: extractNames,
         )
     }
 
     nonisolated static func parseChapter(
         archive: EPUBArchive, href: String, spineIndex: Int,
         navigation: Navigation = Navigation(),
+        language: String? = nil,
+        extractNames: Bool = true,
     ) -> ParsedChapter? {
-        let images = ArchiveImageSource(archive: archive)
-        guard let data = try? archive.read(href),
-              let parsed = try? HTMLContentParser(
-                  style: ReaderStyle(), loadImage: { images.image(for: $0) },
-              ).parse(xhtml: data, baseHref: href)
-        else { return nil }
+        autoreleasepool {
+            let images = ArchiveImageSource(archive: archive)
+            guard let data = try? archive.read(href),
+                  let parsed = try? HTMLContentParser(
+                      style: ReaderStyle(), loadImage: { images.image(for: $0) },
+                  ).parse(xhtml: data, baseHref: href)
+            else { return nil }
 
-        let text = parsed.text.string
-        // The row is still written, with its real length and no passages: the
-        // chapter exists, the reader can be standing in it — a dedication is a
-        // page they turn past — and it simply has nothing to retrieve. A
-        // missing row would say the spine item does not exist, which is a
-        // different and untrue thing.
-        let passages = navigation.excludes(href) ? [] : PassageChunker.indexable(
-            text: text, spineIndex: spineIndex, navigationTitles: navigation.titles,
+            let text = parsed.text.string
+            // The row is still written, with its real length and no passages: the
+            // chapter exists, the reader can be standing in it — a dedication is a
+            // page they turn past — and it simply has nothing to retrieve. A
+            // missing row would say the spine item does not exist, which is a
+            // different and untrue thing.
+            let passages = navigation.excludes(href) ? [] : PassageChunker.indexable(
+                text: text, spineIndex: spineIndex, navigationTitles: navigation.titles,
+            )
+            // Skip running `NLTagger` on excluded/empty spines or when the tagger isn't ready.
+            let names: [NameFinder.Name] = (passages.isEmpty || !extractNames)
+                ? []
+                : NameFinder.names(in: text, spineIndex: spineIndex, language: language).filter { name in
+                    passages.contains { $0.start <= name.firstOffset && name.firstOffset < $0.end }
+                }
+            return ParsedChapter(
+                spineIndex: spineIndex,
+                href: href,
+                length: (text as NSString).length,
+                passages: passages,
+                names: names,
+            )
+        }
+    }
+
+    // MARK: - Names integrity & in-place self-healing
+
+    private static func storedNamesState(in queue: DatabaseQueue) throws -> String? {
+        try queue.read { db in
+            try String.fetchOne(db, sql: "SELECT value FROM meta WHERE key = ?", arguments: [NamesState.metaKey])
+        }
+    }
+
+    private static func storeNamesState(_ state: String, in queue: DatabaseQueue) throws {
+        try queue.write { db in try storeNamesState(state, in: db) }
+    }
+
+    private static func storeNamesState(_ state: String, in db: Database) throws {
+        try db.execute(
+            sql: "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
+            arguments: [NamesState.metaKey, state],
         )
-        return ParsedChapter(
-            spineIndex: spineIndex,
-            href: href,
-            length: (text as NSString).length,
-            passages: passages,
-            // Only the people in the text that survived. A table of contents
-            // introduces nobody — its names are chapter titles, and one of them
-            // ("Alice's Evidence") would tell the boundary the reader had met
-            // Alice on the contents page — and Gutenberg's credits block
-            // introduces its transcribers, which is how "Who is David Widger?"
-            // came to sit beside "Who is Alice?" under the question field.
-            //
-            // Filtered by where the *first* mention falls, not re-tagged over
-            // each passage: `NLTagger` costs far more per call than per
-            // character, and running it two dozen times a chapter to save one
-            // row is the wrong trade on a 250,000-word book. The cost is that a
-            // name introduced in the boilerplate loses this chapter's row
-            // entirely — which for the author's name on a Gutenberg header page
-            // is the outcome wanted anyway.
-            names: NameFinder.names(in: text, spineIndex: spineIndex).filter { name in
-                passages.contains { $0.start <= name.firstOffset && name.firstOffset < $0.end }
-            },
-        )
+    }
+
+    private static func nameAndWordCounts(in queue: DatabaseQueue) throws -> (names: Int, words: Int) {
+        try queue.read { db in
+            let names = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM name") ?? 0
+            let words = try Int.fetchOne(db, sql: "SELECT COALESCE(SUM(words), 0) FROM passage") ?? 0
+            return (names, words)
+        }
+    }
+
+    private static func passagesForNameRepair(
+        in queue: DatabaseQueue,
+    ) throws -> [(spineIndex: Int, start: Int, text: String)] {
+        try queue.read { db in
+            try Row.fetchAll(db, sql: """
+                SELECT spineIndex, start, text FROM passage
+                ORDER BY spineIndex, ordinal
+                """).map { ($0["spineIndex"], $0["start"], $0["text"]) }
+        }
+    }
+
+    private static func replaceNames(_ names: [NameFinder.Name], state: String, in queue: DatabaseQueue) throws {
+        try queue.write { db in
+            try db.execute(sql: "DELETE FROM name")
+            for name in names { try insert(name, into: db) }
+            try storeNamesState(state, in: db)
+        }
+    }
+
+    /// The name tagger, asked for and remembered as asked.
+    private func preparedTagger(for language: String?) async -> NameFinder.Availability {
+        preparedTaggerLanguages.insert(language ?? "")
+        return await NameFinder.prepare(language: language)
+    }
+
+    /// Whether an index's `name` table still has to be written again.
+    ///
+    /// No for an index stamped verified or unsupported, which is every index
+    /// after its first good build. An index from before the stamp existed is
+    /// stamped here when its names are plainly there, or the book is too short
+    /// to have any.
+    private static func namesNeedRepair(in queue: DatabaseQueue) -> Bool {
+        let state = try? storedNamesState(in: queue)
+        if state == NamesState.verified || state == NamesState.unsupported { return false }
+        guard state == nil else { return true }
+        guard let counts = try? nameAndWordCounts(in: queue) else { return false }
+        guard counts.names > 0 || counts.words < NamesState.minimumWordsToVerify else { return true }
+        try? storeNamesState(NamesState.verified, in: queue)
+        return false
+    }
+
+    /// Verifies and, if needed, repairs an index's `name` table in place from its
+    /// stored passages — preserving all passages and computed `embed_span` vectors.
+    ///
+    /// The tagger is asked for only by an index that needs the repair, and
+    /// otherwise once per launch for each language: `prepare` runs for every
+    /// volume of every question, and a verified index has nothing to ask it.
+    private func ensureNames(for source: BookSource, in queue: DatabaseQueue) async {
+        let uuid = source.bookUUID
+        // At most one repair attempt per book per launch so a persistently
+        // unavailable tagger never loops.
+        let repairs = Self.namesNeedRepair(in: queue) && nameRepairAttempted.insert(uuid).inserted
+        guard repairs || !preparedTaggerLanguages.contains(source.language ?? "") else { return }
+        let tagger = await preparedTagger(for: source.language)
+        guard repairs else { return }
+        switch tagger {
+        case .unsupported:
+            try? Self.storeNamesState(NamesState.unsupported, in: queue)
+            return
+        case .unavailable:
+            try? Self.storeNamesState(NamesState.pending, in: queue)
+            return
+        case .ready:
+            break
+        }
+
+        let expectedIdentity = open[uuid]?.identity
+        let language = source.language
+        guard let passageRows = try? Self.passagesForNameRepair(in: queue) else { return }
+
+        let repaired: [NameFinder.Name] = await Task.detached(priority: .utility) {
+            let bySpine = Dictionary(grouping: passageRows, by: \.spineIndex)
+            return bySpine.keys.sorted().flatMap { spineIndex -> [NameFinder.Name] in
+                autoreleasepool {
+                    let raw = (bySpine[spineIndex] ?? []).flatMap { slice in
+                        NameFinder.names(in: slice.text, spineIndex: spineIndex, language: language).map {
+                            NameFinder.Name(
+                                name: $0.name, spineIndex: spineIndex,
+                                firstOffset: slice.start + $0.firstOffset, mentions: $0.mentions,
+                            )
+                        }
+                    }
+                    return NameFinder.merge(raw)
+                }
+            }
+        }.value
+
+        guard !Task.isCancelled,
+              let liveQueue = try? self.queue(for: uuid),
+              open[uuid]?.identity == expectedIdentity
+        else { return }
+
+        do {
+            try Self.replaceNames(repaired, state: NamesState.verified, in: liveQueue)
+            IssaLog.info("ask index names repaired", ["names": String(repaired.count)])
+        } catch {
+            IssaLog.error("ask index names repair failed", ["kind": String(describing: type(of: error))])
+        }
     }
 
     /// Writes one chapter's rows.
@@ -512,23 +702,25 @@ public actor AskIndexStore {
                 ],
             )
         }
-        for name in chapter.names {
-            // Summed rather than replaced: a character appears in many chapters
-            // and the suggestion chip wants the total, while `firstOffset` must
-            // stay the earliest so the boundary can hide someone not yet met.
-            //
-            // `nameKey` is what "RYN" and "Ryn" have in common. Stored rather
-            // than folded at query time so the grouping is indexed.
-            try db.execute(
-                sql: """
-                    INSERT INTO name(name, nameKey, spineIndex, firstOffset, mentions)
-                    VALUES (?, ?, ?, ?, ?)
-                    """,
-                arguments: [
-                    name.name, name.key, name.spineIndex, name.firstOffset, name.mentions,
-                ],
-            )
-        }
+        for name in chapter.names { try insert(name, into: db) }
+    }
+
+    /// One row per chapter a name appears in.
+    ///
+    /// Summed rather than replaced when read: a character appears in many
+    /// chapters and the suggestion chip wants the total, while `firstOffset`
+    /// must stay the earliest so the boundary can hide someone not yet met.
+    ///
+    /// `nameKey` is what "RYN" and "Ryn" have in common. Stored rather than
+    /// folded at query time so the grouping is indexed.
+    static func insert(_ name: NameFinder.Name, into db: Database) throws {
+        try db.execute(
+            sql: """
+                INSERT INTO name(name, nameKey, spineIndex, firstOffset, mentions)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+            arguments: [name.name, name.key, name.spineIndex, name.firstOffset, name.mentions],
+        )
     }
 
     // MARK: - Retrieval
@@ -545,17 +737,20 @@ public actor AskIndexStore {
     ///   rather than remembered, for the reason `queue(for:)` gives.
     public func retrieve(
         terms: QueryTerms, in bookUUID: String, before boundary: ReadingBoundary, limit: Int = 40,
+        paratext: ParatextPolicy = .readerSetting,
     ) throws -> [RetrievedPassage] {
-        guard let queue = try queue(for: bookUUID) else { return [] }
-        let hidden = hiddenFrontMatter(in: bookUUID, before: boundary)
+        guard let (queue, hidden) = try readable(
+            bookUUID, beforeSpine: boundary.spineIndex, paratext: paratext,
+        ) else { return [] }
         return try Self.retrieve(
-            terms: terms, before: boundary, limit: limit, excluding: hidden, in: queue,
+            terms: terms, before: boundary, limit: limit, excluding: hidden,
+            bookUUID: bookUUID, in: queue,
         )
     }
 
     static func retrieve(
         terms: QueryTerms, before boundary: ReadingBoundary, limit: Int,
-        excluding hidden: [Int] = [], in queue: DatabaseQueue,
+        excluding hidden: [Int] = [], bookUUID: String = "", in queue: DatabaseQueue,
     ) throws -> [RetrievedPassage] {
         // `FTSQuery.any`, not `FTS5Pattern(matchingAnyTokenIn:)`, which runs the
         // ASCII tokeniser over what it is handed: "jean'luc" went in as one
@@ -565,7 +760,7 @@ public actor AskIndexStore {
         guard let pattern = FTSQuery.any(terms.searchTokens) else { return [] }
         return try passages(
             matching: pattern, before: boundary, order: .relevance, limit: limit,
-            excluding: hidden, in: queue,
+            excluding: hidden, bookUUID: bookUUID, in: queue,
         )
     }
 
@@ -584,12 +779,14 @@ public actor AskIndexStore {
         before boundary: ReadingBoundary,
         order: PassageOrder = .relevance,
         limit: Int,
+        paratext: ParatextPolicy = .readerSetting,
     ) throws -> [RetrievedPassage] {
-        guard let queue = try queue(for: bookUUID) else { return [] }
-        let hidden = hiddenFrontMatter(in: bookUUID, before: boundary)
+        guard let (queue, hidden) = try readable(
+            bookUUID, beforeSpine: boundary.spineIndex, paratext: paratext,
+        ) else { return [] }
         return try Self.passages(
             matching: pattern, before: boundary, order: order, limit: limit,
-            excluding: hidden, in: queue,
+            excluding: hidden, bookUUID: bookUUID, in: queue,
         )
     }
 
@@ -599,12 +796,13 @@ public actor AskIndexStore {
         order: PassageOrder,
         limit: Int,
         excluding hidden: [Int] = [],
+        bookUUID: String = "",
         in queue: DatabaseQueue,
     ) throws -> [RetrievedPassage] {
         try queue.read { db in
             try bounded(
                 pattern, before: boundary, order: Scan(order), limit: limit,
-                excluding: hidden, in: db,
+                excluding: hidden, bookUUID: bookUUID, in: db,
             )
         }
     }
@@ -638,6 +836,7 @@ public actor AskIndexStore {
             switch order {
             case .relevance: self = .relevance
             case .bookOrder: self = .bookOrder
+            case .newestFirst: self = .newestFirst
             }
         }
 
@@ -668,7 +867,7 @@ public actor AskIndexStore {
     /// - Parameter pattern: nil for every passage, which is a recap.
     static func bounded(
         _ pattern: FTS5Pattern?, before boundary: ReadingBoundary, order: Scan, limit: Int,
-        excluding hidden: [Int] = [], in db: Database,
+        excluding hidden: [Int] = [], bookUUID: String = "", in db: Database,
     ) throws -> [RetrievedPassage] {
         precondition(pattern != nil || order != .relevance, "bm25 needs a pattern")
         let matching = pattern == nil ? "" : """
@@ -691,7 +890,7 @@ public actor AskIndexStore {
         ]
         if let pattern { arguments += ["pattern": pattern] }
         return try Row.fetchAll(statement, arguments: arguments)
-            .compactMap { truncated($0, at: boundary) }
+            .compactMap { truncated($0, at: boundary, bookUUID: bookUUID) }
     }
 
     /// Turns a row into a passage, cutting the straddling one to what has
@@ -705,7 +904,9 @@ public actor AskIndexStore {
     /// rendered string the reader's page was laid out from, which is why the
     /// index parses with `ArchiveImageSource`. A passage cut to nothing is
     /// dropped rather than sent empty.
-    static func truncated(_ row: Row, at boundary: ReadingBoundary) -> RetrievedPassage? {
+    static func truncated(
+        _ row: Row, at boundary: ReadingBoundary, bookUUID: String = "",
+    ) -> RetrievedPassage? {
         let spineIndex: Int = row["spineIndex"]
         let start: Int = row["start"]
         let end: Int = row["end"]
@@ -713,6 +914,7 @@ public actor AskIndexStore {
         let passage = Passage(
             spineIndex: spineIndex, ordinal: row["ordinal"],
             start: start, end: end, words: row["words"], text: text,
+            bookUUID: bookUUID,
         )
         guard spineIndex == boundary.spineIndex, end > boundary.charOffset else {
             return RetrievedPassage(passage: passage, bm25: row["score"] ?? 0, isTruncated: false)
@@ -740,10 +942,14 @@ public actor AskIndexStore {
     /// compile rather than silently answering with a stale one.
     public func recapPassages(
         in bookUUID: String, before boundary: ReadingBoundary, limit: Int,
+        paratext: ParatextPolicy = .readerSetting,
     ) throws -> [RetrievedPassage] {
-        guard let queue = try queue(for: bookUUID) else { return [] }
-        let hidden = hiddenFrontMatter(in: bookUUID, before: boundary)
-        return try Self.recapPassages(before: boundary, limit: limit, excluding: hidden, in: queue)
+        guard let (queue, hidden) = try readable(
+            bookUUID, beforeSpine: boundary.spineIndex, paratext: paratext,
+        ) else { return [] }
+        return try Self.recapPassages(
+            before: boundary, limit: limit, excluding: hidden, bookUUID: bookUUID, in: queue,
+        )
     }
 
     // MARK: - Semantic Span Storage
@@ -1052,13 +1258,14 @@ public actor AskIndexStore {
         modelID: String,
         upToSpine: Int? = nil,
         ensureSpans: Bool = false,
+        paratext: ParatextPolicy = .readerSetting,
     ) throws -> (embedded: Int, total: Int) {
-        guard let queue = try queue(for: bookUUID) else { return (0, 0) }
+        guard let (queue, hidden) = try readable(
+            bookUUID, beforeSpine: upToSpine, paratext: paratext,
+        ) else { return (0, 0) }
         if ensureSpans {
             try Self.populateEmbedSpans(modelID: modelID, in: queue)
         }
-        let hidden = upToSpine.map { hiddenFrontMatter(in: bookUUID, beforeSpine: $0) }
-            ?? allHiddenParatext(in: bookUUID)
         let exclusion = hidden.isEmpty ? ""
             : " AND spineIndex NOT IN (\(hidden.map(String.init).joined(separator: ",")))"
         return try queue.read { db in
@@ -1103,6 +1310,7 @@ public actor AskIndexStore {
         embedder: any EmbeddingModel,
         scope: EmbeddingScope = .all,
         maxSpans: Int = SemanticRetriever.Limits.indexingBatchSize,
+        paratext: ParatextPolicy = .readerSetting,
     ) async throws -> Int {
         while embeddingInFlight[bookUUID] != nil {
             try await waitForEmbedding(of: bookUUID)
@@ -1111,17 +1319,13 @@ public actor AskIndexStore {
         defer { finishEmbedding(of: bookUUID) }
 
         try Task.checkCancellation()
-        guard let activeQueue = try queue(for: bookUUID),
-              let expectedIdentity = open[bookUUID]?.identity
+        let readSpine: Int? = if case let .upToSpine(upToSpine) = scope { upToSpine } else { nil }
+        guard let (activeQueue, hidden) = try readable(
+            bookUUID, beforeSpine: readSpine, paratext: paratext,
+        ), let expectedIdentity = open[bookUUID]?.identity
         else { return 0 }
 
         try Self.populateEmbedSpans(modelID: embedder.modelID, in: activeQueue)
-        let hidden: [Int] = switch scope {
-        case let .upToSpine(upToSpine):
-            hiddenFrontMatter(in: bookUUID, beforeSpine: upToSpine)
-        case .afterSpine, .all:
-            allHiddenParatext(in: bookUUID)
-        }
         let batch = try Self.nextPendingSpans(
             modelID: embedder.modelID, scope: scope, limit: max(1, maxSpans),
             excluding: hidden, in: activeQueue,
@@ -1212,8 +1416,12 @@ public actor AskIndexStore {
         in bookUUID: String,
         modelID: String,
         before boundary: ReadingBoundary,
+        paratext: ParatextPolicy = .readerSetting,
     ) throws -> [EmbeddedSpan] {
-        guard let queue = try queue(for: bookUUID) else { return [] }
+        guard let (queue, hiddenSpines) = try readable(
+            bookUUID, beforeSpine: boundary.spineIndex, paratext: paratext,
+        ) else { return [] }
+        let hidden = Set(hiddenSpines)
         let cacheKey = SpanCacheKey(bookUUID: bookUUID, modelID: modelID)
         let allSpans: [EmbeddedSpan]
         if let cached = spanVectorCache[cacheKey] {
@@ -1247,7 +1455,6 @@ public actor AskIndexStore {
             allSpans = loaded
         }
 
-        let hidden = Set(hiddenFrontMatter(in: bookUUID, before: boundary))
         return allSpans.filter {
             !hidden.contains($0.spineIndex)
                 && ($0.spineIndex < boundary.spineIndex
@@ -1261,9 +1468,13 @@ public actor AskIndexStore {
         _ selected: [(span: EmbeddedSpan, priority: Int)],
         in bookUUID: String,
         before boundary: ReadingBoundary,
+        paratext: ParatextPolicy = .readerSetting,
     ) throws -> [PassageRanker.Ranked] {
-        guard !selected.isEmpty, let queue = try queue(for: bookUUID) else { return [] }
-        let hidden = hiddenFrontMatter(in: bookUUID, before: boundary)
+        guard !selected.isEmpty,
+              let (queue, hidden) = try readable(
+                  bookUUID, beforeSpine: boundary.spineIndex, paratext: paratext,
+              )
+        else { return [] }
         return try queue.read { db in
             var result: [PassageRanker.Ranked] = []
             result.reserveCapacity(selected.count)
@@ -1279,7 +1490,7 @@ public actor AskIndexStore {
                         "sp": span.spineIndex, "sOrd": span.startOrdinal, "eOrd": span.endOrdinal,
                         "spine": boundary.spineIndex, "offset": boundary.charOffset,
                     ])
-                let parts = rows.compactMap { Self.truncated($0, at: boundary) }
+                let parts = rows.compactMap { Self.truncated($0, at: boundary, bookUUID: bookUUID) }
                 guard !parts.isEmpty else { continue }
                 let joinedText = parts
                     .map { $0.passage.text.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -1296,6 +1507,7 @@ public actor AskIndexStore {
                     end: lastPassage.end,
                     words: PassageChunker.wordCount(joinedText),
                     text: joinedText,
+                    bookUUID: bookUUID,
                 )
                 let retrieved = RetrievedPassage(
                     passage: spanPassage,
@@ -1308,21 +1520,44 @@ public actor AskIndexStore {
         }
     }
 
-    /// Drops all decoded span vectors from memory (called on memory warnings).
+    /// Drops all decoded span vectors from memory (called on memory warnings
+    /// and when backgrounding with no active Ask job).
     public func clearAllSpanCaches() {
         spanVectorCache.removeAll()
         spanCacheOrder.removeAll()
+        spanCacheBookLimit = Self.defaultCachedSpanBooks
+    }
+
+    /// Raises the span vector cache book limit for an active series session
+    /// (bounded by `maxCachedSpanBytes`), avoiding per-question BLOB re-decoding.
+    public func reserveSpanCache(books: Int) {
+        spanCacheBookLimit = min(max(books, Self.defaultCachedSpanBooks), 16)
+    }
+
+    /// Trims decoded span vectors back to the idle single-book cap when an Ask
+    /// sheet closes or finishes in the background.
+    public func trimSpanCache() {
+        spanCacheBookLimit = Self.defaultCachedSpanBooks
+        while spanVectorCache.count > spanCacheBookLimit, let oldest = spanCacheOrder.first {
+            spanCacheOrder.removeFirst()
+            spanVectorCache.removeValue(forKey: oldest)
+        }
     }
 
     private func storeSpanCache(_ spans: [EmbeddedSpan], for key: SpanCacheKey) {
-        if spanVectorCache[key] == nil {
-            while spanVectorCache.count >= Self.maxCachedSpanBooks, let oldest = spanCacheOrder.first {
-                spanCacheOrder.removeFirst()
-                spanVectorCache.removeValue(forKey: oldest)
-            }
-        }
         spanVectorCache[key] = spans
         touchSpanCacheKey(key)
+        var totalBytes = spanVectorCache.values.reduce(0) { sum, list in
+            sum + list.reduce(0) { $0 + $1.vector.count * MemoryLayout<Float>.stride }
+        }
+        while (spanVectorCache.count > spanCacheBookLimit
+               || (totalBytes > Self.maxCachedSpanBytes && spanVectorCache.count > Self.defaultCachedSpanBooks)),
+              let oldest = spanCacheOrder.first, oldest != key {
+            spanCacheOrder.removeFirst()
+            if let removed = spanVectorCache.removeValue(forKey: oldest) {
+                totalBytes -= removed.reduce(0) { $0 + $1.vector.count * MemoryLayout<Float>.stride }
+            }
+        }
     }
 
     private func touchSpanCacheKey(_ key: SpanCacheKey) {
@@ -1346,17 +1581,54 @@ public actor AskIndexStore {
 
     static func recapPassages(
         before boundary: ReadingBoundary, limit: Int,
-        excluding hidden: [Int] = [], in queue: DatabaseQueue,
+        excluding hidden: [Int] = [], bookUUID: String = "", in queue: DatabaseQueue,
     ) throws -> [RetrievedPassage] {
         try queue.read { db in
             // Back into reading order: a recap read backwards is a worse recap.
             try bounded(
                 nil, before: boundary, order: .newestFirst, limit: limit,
-                excluding: hidden, in: db,
+                excluding: hidden, bookUUID: bookUUID, in: db,
             )
                 .sorted { ($0.passage.spineIndex, $0.passage.ordinal)
                     < ($1.passage.spineIndex, $1.passage.ordinal) }
         }
+    }
+
+    /// The closing passages of a finished book's story, for "How did the
+    /// previous book end?".
+    ///
+    /// Not simply the last passages in the file: those are an appendix, the
+    /// acknowledgments or the next book's preview. `FrontMatterClassifier`
+    /// says where the closing apparatus begins, and the story's last chapter
+    /// is the last one before it with enough prose to be a chapter — a
+    /// two-line envoi or a closing illustration is not where the story ended.
+    public func lastStoryRecapPassages(
+        in bookUUID: String, package: EPUBPackage, limit: Int, paratext: ParatextPolicy,
+    ) throws -> [RetrievedPassage] {
+        guard let (queue, hidden) = try readable(
+            bookUUID, beforeSpine: ReadingBoundary.endOfBook.spineIndex, paratext: paratext,
+        ) else { return [] }
+        let spineCount = package.spine.count
+        let scanStart = min(FrontMatterClassifier.backScanStart(weights: package.spineWeights), spineCount)
+        let storyEnd = FrontMatterClassifier.storyEnd(
+            package: package,
+            back: open[bookUUID]?.frontMatterSpines?.back ?? [],
+            openingText: try Self.openingTextBySpine(Array(scanStart ..< spineCount), in: queue),
+        )
+        let lastChapter: Int? = try queue.read { db in
+            let rows = try Row.fetchAll(db, sql: """
+                SELECT spineIndex, SUM(words) AS words FROM passage
+                WHERE \(Self.readClause(spine: "spineIndex", offset: "start", excluding: hidden))
+                GROUP BY spineIndex
+                ORDER BY spineIndex
+                """, arguments: ["spine": storyEnd - 1, "offset": Int.max])
+            return (rows.last { ($0["words"] as Int) >= 300 } ?? rows.last)?["spineIndex"]
+        }
+        guard let lastChapter else { return [] }
+        return try Self.recapPassages(
+            before: ReadingBoundary(spineIndex: lastChapter, charOffset: .max),
+            limit: limit, excluding: hidden, bookUUID: bookUUID, in: queue,
+        )
     }
 
     /// Which of these words the book has not used yet.
@@ -1385,10 +1657,38 @@ public actor AskIndexStore {
     ///   one the other retrieval methods take: unknown means unmet means refuse.
     public func unmetWords(
         _ words: [String], in bookUUID: String, before boundary: ReadingBoundary,
+        paratext: ParatextPolicy = .readerSetting,
     ) throws -> [String] {
-        guard let queue = try queue(for: bookUUID) else { return words }
-        let hidden = hiddenFrontMatter(in: bookUUID, before: boundary)
+        guard let (queue, hidden) = try readable(
+            bookUUID, beforeSpine: boundary.spineIndex, paratext: paratext,
+        ) else { return words }
         return try Self.unmetWords(words, before: boundary, excluding: hidden, in: queue)
+    }
+
+    /// Series-wide spoiler guard: a word is unmet only if it has appeared in
+    /// *neither* the current book before the reader's boundary *nor* any earlier
+    /// volume in `scope` (with paratext/next-book previews strictly excluded).
+    ///
+    /// The one place a series question's names are ruled on — the question's,
+    /// the answer's and the search tool's alike.
+    public func unmetWords(_ words: [String], in scope: AskScope) throws -> [String] {
+        // The open book first, so the common case costs one index read; then
+        // earlier books, newest first, asked only about what is still unmet.
+        try ([scope.current] + scope.earlier.reversed()).reduce(words) { remaining, volume in
+            remaining.isEmpty ? remaining : try unmetWords(remaining, in: volume)
+        }
+    }
+
+    /// The volumes of `scope` that have used at least one of `words`: where a
+    /// question about them has something to find. Asked through the same probe
+    /// as the guard above, so a book the guard cannot read is not searched.
+    public func volumesMentioning(_ words: [String], in scope: AskScope) throws -> Set<String> {
+        Set(try scope.volumes.filter { try unmetWords(words, in: $0).count < words.count }.map(\.bookUUID))
+    }
+
+    /// One volume's answer to the probe.
+    private func unmetWords(_ words: [String], in volume: AskScope.Volume) throws -> [String] {
+        try unmetWords(words, in: volume.bookUUID, before: volume.boundary, paratext: volume.paratext)
     }
 
     static func unmetWords(
@@ -1447,10 +1747,39 @@ public actor AskIndexStore {
     /// first — the suggestion chip's whole input.
     public func topNames(
         in bookUUID: String, before boundary: ReadingBoundary, limit: Int = 5,
+        paratext: ParatextPolicy = .readerSetting,
     ) throws -> [String] {
-        guard let queue = try queue(for: bookUUID) else { return [] }
-        let hidden = hiddenFrontMatter(in: bookUUID, before: boundary)
+        guard let (queue, hidden) = try readable(
+            bookUUID, beforeSpine: boundary.spineIndex, paratext: paratext,
+        ) else { return [] }
         return try Self.topNames(before: boundary, limit: limit, excluding: hidden, in: queue)
+    }
+
+    /// Union of bounded top names across every volume in `scope`, preserving
+    /// current-book names first and deduplicating by folded key.
+    public func topNames(in scope: AskScope, limit: Int = AskRetriever.Limits.knownNames) -> [String] {
+        var seen: Set<String> = []
+        return ([scope.current] + scope.earlier.reversed())
+            .flatMap { topNames(in: $0, limit: limit) }
+            .filter { seen.insert(NameFinder.Name.key(for: $0)).inserted }
+    }
+
+    /// One volume's bounded names; none from a volume that cannot be read.
+    private func topNames(in volume: AskScope.Volume, limit: Int) -> [String] {
+        (try? topNames(
+            in: volume.bookUUID, before: volume.boundary, limit: limit, paratext: volume.paratext,
+        )) ?? []
+    }
+
+    /// Union of whole-book name words across every volume in `scope` so lower-case
+    /// names from earlier books (or unread parts of the current book) are all
+    /// probed by the spoiler guard.
+    public func nameWords(in scope: AskScope) throws -> Set<String> {
+        var combined = try nameWords(in: scope.current.bookUUID)
+        for volume in scope.earlier {
+            combined.formUnion(try nameWords(in: volume.bookUUID))
+        }
+        return combined
     }
 
     static func topNames(
@@ -1612,35 +1941,46 @@ public actor AskIndexStore {
         if let cached = open[bookUUID], cached.identity == identity { return cached.queue }
         clearSpanCache(for: bookUUID)
         let queue = try Self.openQueue(at: url)
-        let frontMatter = (try? Self.storedFrontMatterSpines(in: queue)) ?? .empty
+        let frontMatter = try? Self.storedFrontMatterSpines(in: queue)
         open[bookUUID] = OpenIndex(queue: queue, identity: identity, frontMatterSpines: frontMatter)
         return queue
     }
 
+    /// Opens `bookUUID` for a read, and says which spines the read must skip.
+    ///
+    /// The prologue every bounded read shares, so the paratext rule is written
+    /// once: classified front matter behind `spineIndex` and all classified
+    /// back matter — all of both when `spineIndex` is nil, for a whole-book
+    /// count — under the reader's switch for the open book, and always for an
+    /// earlier series volume.
+    ///
+    /// Nil when there is no index, and when filtering is forced over an index
+    /// with no current classification to filter by. That is the fail-closed
+    /// half of Series Ask: an earlier book whose paratext is unknown may hold
+    /// the next book's preview, so it is not read at all.
+    private func readable(
+        _ bookUUID: String, beforeSpine spineIndex: Int?, paratext: ParatextPolicy,
+    ) throws -> (queue: DatabaseQueue, hidden: [Int])? {
+        guard let queue = try queue(for: bookUUID) else { return nil }
+        let classification = open[bookUUID]?.frontMatterSpines
+        switch paratext {
+        case .readerSetting:
+            guard paratextFilteringEnabled.withLock({ $0 }) else { return (queue, []) }
+        case .forced:
+            guard classification != nil else { return nil }
+        }
+        guard let classification, !classification.isEmpty else { return (queue, []) }
+        let hidden = spineIndex.map(classification.hidden(atSpine:)) ?? classification.all
+        return (queue, hidden.sorted())
+    }
+
     // MARK: - Paratext skip list
 
-    /// Paratext spine indices hidden for queries at `boundary`: front-matter
-    /// spines strictly behind `boundary.spineIndex` plus all back-matter spines.
-    private func hiddenFrontMatter(in bookUUID: String, before boundary: ReadingBoundary) -> [Int] {
-        hiddenFrontMatter(in: bookUUID, beforeSpine: boundary.spineIndex)
-    }
-
-    private func hiddenFrontMatter(in bookUUID: String, beforeSpine spineIndex: Int) -> [Int] {
-        guard paratextFilteringEnabled.withLock({ $0 }),
-              let classification = open[bookUUID]?.frontMatterSpines,
-              !classification.isEmpty else {
-            return []
-        }
-        return classification.hidden(atSpine: spineIndex)
-    }
-
-    private func allHiddenParatext(in bookUUID: String) -> [Int] {
-        guard paratextFilteringEnabled.withLock({ $0 }),
-              let classification = open[bookUUID]?.frontMatterSpines,
-              !classification.isEmpty else {
-            return []
-        }
-        return classification.all
+    /// Whether `bookUUID` has a verified current-version paratext classification
+    /// loaded (validating on-disk file identity via `queue(for:)`).
+    public func isParatextClassified(in bookUUID: String) -> Bool {
+        guard (try? queue(for: bookUUID)) != nil else { return false }
+        return open[bookUUID]?.frontMatterSpines != nil
     }
 
     /// Lazily ensures `meta['frontMatterSpines']` matches the current classifier
@@ -1679,10 +2019,10 @@ public actor AskIndexStore {
         }
     }
 
-    static func storedFrontMatterSpines(in queue: DatabaseQueue) throws -> FrontMatterClassifier.Classification {
+    static func storedFrontMatterSpines(in queue: DatabaseQueue) throws -> FrontMatterClassifier.Classification? {
         guard let raw = try rawFrontMatterSpines(in: queue),
               let decoded = FrontMatterClassifier.decode(raw)
-        else { return .empty }
+        else { return nil }
         return decoded
     }
 
@@ -1701,18 +2041,11 @@ public actor AskIndexStore {
         }
         var grouped: [Int: [String]] = [:]
         for row in rows {
-            let spineIndex: Int = row["spineIndex"]
-            let text: String = row["text"]
-            grouped[spineIndex, default: []].append(text)
+            grouped[row["spineIndex"], default: []].append(row["text"])
         }
-        var result: [Int: String] = [:]
-        result.reserveCapacity(grouped.count)
-        for (spineIndex, parts) in grouped {
-            result[spineIndex] = String(
-                parts.joined(separator: "\n").prefix(FrontMatterClassifier.openingTextLimit),
-            )
+        return grouped.mapValues {
+            String($0.joined(separator: "\n").prefix(FrontMatterClassifier.openingTextLimit))
         }
-        return result
     }
 
     static func openQueue(at url: URL) throws -> DatabaseQueue {
@@ -1818,11 +2151,14 @@ public enum PassageOrder: Sendable, Hashable {
     /// say who somebody is. Relevance order under the same cap keeps whichever
     /// three hundred paragraphs repeat the name most, which is the opposite.
     case bookOrder
+    /// Reverse reading order, newest read hit first.
+    case newestFirst
 
     var clause: String {
         switch self {
         case .relevance: "bm25(passage_fts)"
         case .bookOrder: "passage.spineIndex, passage.start"
+        case .newestFirst: "passage.spineIndex DESC, passage.ordinal DESC"
         }
     }
 
@@ -1835,7 +2171,7 @@ public enum PassageOrder: Sendable, Hashable {
     var score: String {
         switch self {
         case .relevance: "bm25(passage_fts)"
-        case .bookOrder: "0.0"
+        case .bookOrder, .newestFirst: "0.0"
         }
     }
 }

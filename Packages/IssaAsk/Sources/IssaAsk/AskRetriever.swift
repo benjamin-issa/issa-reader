@@ -98,6 +98,9 @@ public struct AskRetriever: Sendable {
     /// Zero for the `searchBook` tool: the recent pages are already in the
     /// prompt, and a search result is what matched the search.
     private let recencyPassages: Int
+    /// How this book's paratext is read: the reader's switch for the open
+    /// book, forced filtering and its guard set for an earlier series volume.
+    private let paratext: ParatextPolicy
 
     public init(
         store: AskIndexStore,
@@ -105,12 +108,14 @@ public struct AskRetriever: Sendable {
         boundary: ReadingBoundary,
         allowsFastPath: Bool = true,
         recencyPassages: Int = Limits.recencyPassages,
+        paratext: ParatextPolicy = .readerSetting,
     ) {
         self.store = store
         self.bookUUID = bookUUID
         self.boundary = boundary
         self.allowsFastPath = allowsFastPath
         self.recencyPassages = recencyPassages
+        self.paratext = paratext
     }
 
     // MARK: - Asking
@@ -135,7 +140,7 @@ public struct AskRetriever: Sendable {
         // general-purpose tagger misses ("Cheshire", "Ryn") is still recognised
         // as a name — and a character not yet met is still not.
         let known = (try? await store.topNames(
-            in: bookUUID, before: boundary, limit: Limits.knownNames,
+            in: bookUUID, before: boundary, limit: Limits.knownNames, paratext: paratext,
         )) ?? []
         // Thrown rather than defaulted: these decide which of the reader's
         // lower-case words the probe below checks, and an empty set would
@@ -149,7 +154,7 @@ public struct AskRetriever: Sendable {
         // the recap passages and let the model describe the Cat from memory
         // (R-04).
         let unmet = try await store.unmetWords(
-            terms.nameCandidates, in: bookUUID, before: boundary,
+            terms.nameCandidates, in: bookUUID, before: boundary, paratext: paratext,
         )
         // Retrieval is skipped when the answer is already known to be "not
         // yet": it would only cost a query whose results are thrown away.
@@ -189,7 +194,7 @@ public struct AskRetriever: Sendable {
             // profiles) so unembedded books and generic recaps behave identically
             // to upstream.
             let recap = try await store.recapPassages(
-                in: bookUUID, before: boundary, limit: limit,
+                in: bookUUID, before: boundary, limit: limit, paratext: paratext,
             )
             // A reader who opens the sheet before reading a word. The recap is
             // the first chip on it, so this is one tap away — and without the
@@ -249,12 +254,7 @@ public struct AskRetriever: Sendable {
             }
         }
 
-        var found = try await evidence(for: terms, limit: limit)
-        if found.isEmpty, terms.kind.subject != nil {
-            // A subject the book uses but never says anything about. Better a
-            // paragraph that mentions them than the sentinel.
-            found = try await general(terms, subject: nil, limit: limit)
-        }
+        let found = try await keywordEvidence(for: terms, limit: limit)
         guard !found.isEmpty else { return (.notYet(unmet: []), false) }
 
         if allowsFastPath, case let .kinship(subject, relation, _, form) = terms.kind,
@@ -269,7 +269,7 @@ public struct AskRetriever: Sendable {
         let ranked = EvidenceFinder.ranked(found)
         guard recencyPassages > 0 else { return (.evidence(ranked, kind: terms.kind), false) }
         let recent = try await store.recapPassages(
-            in: bookUUID, before: boundary, limit: recencyPassages,
+            in: bookUUID, before: boundary, limit: recencyPassages, paratext: paratext,
         )
         return (
             .evidence(
@@ -293,7 +293,7 @@ public struct AskRetriever: Sendable {
     /// from whichever scenes matched, in place of the story in order. None of
     /// them names anyone or anything in a book. Android's list is the same
     /// (`AskRetriever.genericRecapWords`), and the two are changed together.
-    private static let genericRecapWords: Set<String> = [
+    static let genericRecapWords: Set<String> = [
         "happened", "happen", "happening", "recap", "summarise", "summarize",
         "summary", "catch", "remind", "read", "reading", "story", "book",
         "chapter", "give", "brief", "quick", "short", "events", "plot",
@@ -339,23 +339,19 @@ public struct AskRetriever: Sendable {
     /// into semantic spans at top priority (`0`), skipping any passage whose
     /// character range is already covered by a semantic span, and preserving
     /// reading order.
+    ///
+    /// `SeriesRetriever` pins a series question's boundary mentions through
+    /// this too, and puts the result back into series order.
     static func mergingIdentityIntros(
         _ intros: [PassageRanker.Ranked],
         into semantic: [PassageRanker.Ranked],
     ) -> [PassageRanker.Ranked] {
         guard !intros.isEmpty else { return semantic }
-        var combined = semantic
-        for intro in intros {
-            let p = intro.retrieved.passage
-            let alreadyCovered = semantic.contains { item in
-                let s = item.retrieved.passage
-                return s.spineIndex == p.spineIndex && p.start >= s.start && p.end <= s.end
-            }
-            if !alreadyCovered {
-                combined.append(PassageRanker.Ranked(retrieved: intro.retrieved, priority: 0))
-            }
-        }
-        return combined.sorted {
+        let covering = semantic.map(\.passage)
+        let pinned = intros
+            .filter { !$0.passage.isCovered(by: covering) }
+            .map { PassageRanker.Ranked(retrieved: $0.retrieved, priority: 0) }
+        return (semantic + pinned).sorted {
             let a = $0.retrieved.passage, b = $1.retrieved.passage
             return (a.spineIndex, a.start, a.ordinal) < (b.spineIndex, b.start, b.ordinal)
         }
@@ -400,7 +396,8 @@ public struct AskRetriever: Sendable {
         let offset = (found.map(\.priority).max() ?? -1) + 1
         let extra = recapRanked(recent).filter { candidate in
             !found.contains {
-                $0.passage.spineIndex == candidate.passage.spineIndex
+                $0.passage.bookUUID == candidate.passage.bookUUID
+                    && $0.passage.spineIndex == candidate.passage.spineIndex
                     && $0.passage.start < candidate.passage.end
                     && candidate.passage.start < $0.passage.end
             }
@@ -408,6 +405,18 @@ public struct AskRetriever: Sendable {
         return (found + extra).sorted {
             ($0.passage.spineIndex, $0.passage.start) < ($1.passage.spineIndex, $1.passage.start)
         }
+    }
+
+    /// What the keyword search has for this question: the evidence, or — for
+    /// a subject the book uses but never says anything about — any paragraph
+    /// that mentions the question's words. Better that than the sentinel.
+    ///
+    /// The whole of a book's keyword retrieval, shared by a single book's
+    /// question and by each volume `SeriesRetriever` searches.
+    func keywordEvidence(for terms: QueryTerms, limit: Int) async throws -> [Evidence] {
+        let found = try await evidence(for: terms, limit: limit)
+        guard found.isEmpty, terms.kind.subject != nil else { return found }
+        return try await general(terms, subject: nil, limit: limit)
     }
 
     /// The sentences, before they are packaged. Public so a test can assert on
@@ -422,8 +431,15 @@ public struct AskRetriever: Sendable {
     ) async throws -> [Evidence] {
         switch terms.kind {
         case .recap:
+            // A recap that names someone or something ("What has happened to
+            // X so far?") is a search for them, not the last pages read. Only
+            // a series volume asks it here: a single book's recap is settled
+            // in `retrieveWithSemantic` before the evidence is looked for.
+            if Self.namesATopic(terms) {
+                return try await general(terms, subject: nil, limit: limit)
+            }
             let recap = try await store.recapPassages(
-                in: bookUUID, before: boundary, limit: limit,
+                in: bookUUID, before: boundary, limit: limit, paratext: paratext,
             )
             return EvidenceFinder.passages(Self.recapRanked(recap))
         case let .identity(subject):
@@ -469,14 +485,14 @@ public struct AskRetriever: Sendable {
         guard let strict = FTSQuery.all(subject.tokens) else { return [] }
         var passages = try await store.passages(
             matching: strict, in: bookUUID, before: boundary, order: .bookOrder,
-            limit: Limits.evidencePool,
+            limit: Limits.evidencePool, paratext: paratext,
         )
         if subject.tokens.count > 1, let introduction = passages.first,
            let short = FTSQuery.all([subject.head]) {
             let anchor = (introduction.passage.spineIndex, introduction.passage.start)
             let shortForm = try await store.passages(
                 matching: short, in: bookUUID, before: boundary, order: .bookOrder,
-                limit: Limits.evidencePool,
+                limit: Limits.evidencePool, paratext: paratext,
             ).filter { ($0.passage.spineIndex, $0.passage.start) >= anchor }
             passages = Self.merged(passages, shortForm)
         }
@@ -526,7 +542,7 @@ public struct AskRetriever: Sendable {
 
         let passages = try await store.passages(
             matching: pattern, in: bookUUID, before: boundary, order: .bookOrder,
-            limit: Limits.evidencePool,
+            limit: Limits.evidencePool, paratext: paratext,
         )
         logIfCapped(passages.count, kind: "kinship")
         // Both ceilings, as on the identity path: what this question is
@@ -603,13 +619,14 @@ public struct AskRetriever: Sendable {
             if let pattern = FTSQuery.all(subject.tokens, andAnyOf: others) {
                 candidates = try await store.passages(
                     matching: pattern, in: bookUUID, before: boundary, order: .relevance,
-                    limit: Limits.generalPool,
+                    limit: Limits.generalPool, paratext: paratext,
                 )
             }
         }
         if candidates.isEmpty {
             candidates = try await store.retrieve(
                 terms: terms, in: bookUUID, before: boundary, limit: Limits.generalPool,
+                paratext: paratext,
             )
         }
         guard !candidates.isEmpty else { return [] }

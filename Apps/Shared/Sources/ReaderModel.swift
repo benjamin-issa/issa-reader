@@ -1025,12 +1025,31 @@ public final class ReaderModel {
             phase = alreadyOnDisk ? .loading("Opening…") : .downloading(received: 0, total: 0)
             if alreadyOnDisk {
                 return content.localURL(for: book, format: format)
-            } else if let app = downloadHost {
-                return try await app.downloadAndWait(book, format: format) { [weak self] written, total in
-                    self?.phase = .downloading(received: written, total: total)
+            }
+            do {
+                if let app = downloadHost {
+                    return try await app.downloadAndWait(book, format: format) { [weak self] written, total in
+                        self?.phase = .downloading(received: written, total: total)
+                    }
+                } else {
+                    return try await content.ensureDownloaded(book, format: format)
                 }
-            } else {
-                return try await content.ensureDownloaded(book, format: format)
+            } catch {
+                // Offline fallback: if a lightweight `.ebook` is already on disk
+                // (for example from Series Ask earlier-book download) and fetching
+                // the preferred `.readaloud` fails for a non-cancellation reason,
+                // open the local `.ebook` instead of stranding the reader offline.
+                let wasCancelled = Task.isCancelled
+                    || error is CancellationError
+                    || (error as? StorytellerError == .download("Download cancelled."))
+                if !wasCancelled, format == .readaloud {
+                    let ebookOnDisk = downloadHost?.isDownloaded(book, format: .ebook)
+                        ?? content.isDownloaded(book, format: .ebook)
+                    if ebookOnDisk {
+                        return content.localURL(for: book, format: .ebook)
+                    }
+                }
+                throw error
             }
         }
     }

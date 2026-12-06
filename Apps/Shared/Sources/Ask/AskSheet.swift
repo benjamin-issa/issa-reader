@@ -31,6 +31,8 @@ struct AskSheet: View {
     var layout: Layout = .sheet
     @Environment(AskCoordinator.self) private var coordinator
     @Environment(PlaybackSettings.self) private var settings
+    @Environment(AppModel.self) private var app: AppModel?
+    @Environment(LocalLibrary.self) private var local: LocalLibrary?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     #if os(iOS)
@@ -41,6 +43,10 @@ struct AskSheet: View {
     /// next question after a conversation that takes no more.
     @State private var draft = ""
     @State private var chips: [String] = AskSuggestions.chips(topNames: [])
+    @State private var seriesResolution: AskSeriesResolution = .empty
+    @State private var seriesVolumes: [AskScope.Volume] = []
+    @State private var seriesLoadTask: Task<Void, Never>?
+    @State private var seriesDownloadTask: Task<Void, Never>?
     @State private var availability = AskAvailability.current()
     /// Whether "Use Apple's servers" is offered, and whether it can be used.
     @State private var cloud: CloudAvailability = .unavailable(reason: "not read yet")
@@ -185,7 +191,16 @@ struct AskSheet: View {
             // model is warmed only where it is ready (`AskCoordinator.prepare`).
             guard canAsk else { return }
             coordinator.prepare(for: model)
+            refreshSeries()
             chips = await coordinator.suggestions(for: model)
+        }
+        .onChange(of: downloadsKey) {
+            guard canAsk else { return }
+            refreshSeries()
+        }
+        .onDisappear {
+            seriesLoadTask?.cancel()
+            seriesLoadTask = nil
         }
     }
 
@@ -285,7 +300,7 @@ struct AskSheet: View {
                 unavailable
             } else if let job {
                 ForEach(job.earlier) { exchange in
-                    earlierTurn(exchange)
+                    earlierTurn(exchange, scope: job.seriesScope)
                 }
                 latestTurn(job)
                     .id(Self.latestTurnID)
@@ -321,14 +336,18 @@ struct AskSheet: View {
 
     /// An earlier turn: the question, the answer and what it rests on, without
     /// the footnote, the actions or the pill, which belong to the latest.
-    private func earlierTurn(_ exchange: AskJob.Exchange) -> some View {
+    private func earlierTurn(_ exchange: AskJob.Exchange, scope: AskScope?) -> some View {
         VStack(alignment: .leading, spacing: Metrics.spacing16) {
             QuestionBubble(text: exchange.question, maxWidth: bubbleWidth)
             AnswerText(text: exchange.answer.text)
             AskSourcesRow(
                 sources: exchange.answer.sources,
-                title: { model.title(inSpineItem: $0.passage.spineIndex,
-                                     atOffset: $0.passage.start) },
+                title: { source in
+                    AskSeriesResolution.sourceHeading(for: source, in: scope) {
+                        model.title(inSpineItem: $0.passage.spineIndex, atOffset: $0.passage.start)
+                    }
+                },
+                canOpen: { canOpenSource($0, scope: scope) },
                 onOpen: openInTheBook,
                 opensFirst: false,
             )
@@ -348,8 +367,17 @@ struct AskSheet: View {
     // MARK: - A new question
 
     private var newQuestion: some View {
-        VStack(alignment: .leading, spacing: Metrics.spacing16) {
+        let downloads = seriesDownloads
+        return VStack(alignment: .leading, spacing: Metrics.spacing16) {
             answerer
+
+            if showsSeriesSendButtons {
+                Text(seriesResolution.scopeCaption(omittingMissing: downloads?.coversAllMissing == true))
+                    .font(Typography.footnote)
+                    .foregroundStyle(Palette.inkTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("ask.seriesCaption")
+            }
 
             // Six, wrapped. Two of them were two spellings of the same idea —
             // "Who is X?" and the recap — and a reader who wanted to know what
@@ -363,7 +391,7 @@ struct AskSheet: View {
             FlowRow(spacing: Metrics.spacing8) {
                 ForEach(chips, id: \.self) { chip in
                     Button {
-                        send(chip)
+                        send(chip, includeSeries: false)
                     } label: {
                         Text(chip)
                             .font(Typography.footnote)
@@ -391,6 +419,10 @@ struct AskSheet: View {
                     .foregroundStyle(Palette.inkTertiary)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("ask.stillOpening")
+            }
+
+            if let downloads {
+                seriesDownloadCard(downloads)
             }
 
             if showsSetupNudge {
@@ -432,6 +464,7 @@ struct AskSheet: View {
         // the band must not keep naming it: back to the default.
         .onChange(of: choices) { _, now in
             if !now.contains(choice) { resetAnswerer() }
+            refreshSeries()
         }
     }
 
@@ -516,7 +549,7 @@ struct AskSheet: View {
     /// until they close it: the one place outside Settings that says an
     /// account can answer instead.
     private var showsSetupNudge: Bool {
-        job == nil && canAsk && providers.isEmpty && !settings.askSetupNudgeDismissed
+        job == nil && canAsk && providers.isEmpty && !settings.askSetupNudgeDismissed && seriesDownloads == nil
     }
 
     private var setupNudge: some View {
@@ -589,10 +622,184 @@ struct AskSheet: View {
         }
         .tint(Palette.tangerineText.color)
         // Back to this question, with whatever the reader changed: a place
-        // turned off is no longer where it goes.
+        // turned off is no longer where it goes, and a newly added provider or
+        // cloud toggle unlocks series warm-up immediately.
         .onDisappear {
+            coordinator.keys.refresh()
+            availability = coordinator.deviceAvailability()
+            cloud = coordinator.cloudAvailability()
             if !choices.contains(choice) { resetAnswerer() }
+            if canAsk {
+                coordinator.prepare(for: model)
+                refreshSeries()
+            }
         }
+    }
+
+    // MARK: - Series Ask
+
+    /// Resolves earlier downloaded whole-number books in the series, opens
+    /// their EPUB headers off the main actor, and starts sequential index
+    /// warm-up only when Ask is enabled and a cloud or user provider is offered
+    /// (Ask-off and device-only readers pay zero EPUB I/O and zero background
+    /// earlier-volume embedding).
+    private func refreshSeries() {
+        seriesLoadTask?.cancel()
+        let resolved = settings.askEnabled && choices.contains(where: { $0 != .device })
+            ? AskSeriesResolution.resolve(for: model.book, app: app, local: local)
+            : .empty
+        guard !resolved.isEmpty else {
+            seriesResolution = resolved
+            seriesVolumes = []
+            seriesLoadTask = nil
+            coordinator.prepareEarlierVolumes([], for: model.book.uuid)
+            return
+        }
+        seriesLoadTask = Task {
+            let opened = await Task.detached(priority: .utility) {
+                resolved.openVolumes()
+            }.value
+            guard !Task.isCancelled else { return }
+            seriesVolumes = opened.volumes
+            seriesResolution = resolved.dropping(failedNumbers: opened.failedNumbers)
+            coordinator.prepareEarlierVolumes(
+                opened.volumes.map(\.source), for: model.book.uuid,
+            )
+        }
+    }
+
+    /// Side-by-side send buttons appear whenever earlier whole-number books of
+    /// the current series are open on the device and a cloud or user provider
+    /// is selected (the on-device model stays single-book).
+    private var showsSeriesSendButtons: Bool {
+        !seriesVolumes.isEmpty && !seriesResolution.isEmpty && choice != .device
+    }
+
+    /// Bumped or changed whenever a book lands on the device or leaves it,
+    /// which is when the earlier books of the series have to be resolved again.
+    private var downloadsKey: [Int] {
+        [app?.downloadsRevision ?? 0, app?.downloadedUUIDs.count ?? 0]
+    }
+
+    /// Where the missing earlier books' downloads stand, or nil when the card
+    /// that offers them has no place here: Ask is off, the device answers
+    /// alone, the reader may not download, nothing is left to fetch, or the
+    /// offer was dismissed (or cannot be taken up offline) with nothing under
+    /// way.
+    private var seriesDownloads: AskSeriesResolution.DownloadStatus? {
+        guard settings.askEnabled, choice != .device, let app,
+              case .signedIn(let user)? = app.session?.state,
+              user.permissions?.bookDownload != false
+        else { return nil }
+        let status = seriesResolution.downloadStatus(
+            state: { app.downloads?.state(for: $0) },
+            refusal: { app.downloadRefusals[$0] },
+        )
+        guard !status.pending.isEmpty else { return nil }
+        guard status.isUnderWay
+            || (app.reachability.isOnline && !settings.isSeriesDownloadDismissed(model.book.uuid))
+        else { return nil }
+        return status
+    }
+
+    private func startEarlierSeriesDownloads(_ items: [AskSeriesResolution.DownloadItem]) {
+        guard let app, !items.isEmpty else { return }
+        seriesDownloadTask?.cancel()
+        seriesDownloadTask = Task {
+            for item in items {
+                guard !Task.isCancelled else { break }
+                _ = await app.download(item.book, format: item.format)
+                if Task.isCancelled {
+                    app.cancelDownload(item.job)
+                    break
+                }
+            }
+        }
+    }
+
+    private func seriesDownloadCard(_ downloads: AskSeriesResolution.DownloadStatus) -> some View {
+        AskSeriesDownloadCard(
+            phase: seriesResolution.downloadCardPhase(for: downloads, allMissing: !showsSeriesSendButtons),
+            refusal: downloads.active.isEmpty ? downloads.refusal : nil,
+            onDownload: { startEarlierSeriesDownloads(downloads.pending) },
+            onCancel: {
+                seriesDownloadTask?.cancel()
+                seriesDownloadTask = nil
+                for item in downloads.active { app?.cancelDownload(item.job) }
+            },
+            onRetry: { startEarlierSeriesDownloads(downloads.failed.map(\.item)) },
+            onDismiss: {
+                // What failed or was turned away goes with the card.
+                for entry in downloads.failed { app?.cancelDownload(entry.item.job) }
+                for item in downloads.pending where app?.downloadRefusals[item.job] != nil {
+                    app?.cancelDownload(item.job)
+                }
+                settings.dismissSeriesDownload(model.book.uuid)
+            },
+        )
+    }
+
+    private var seriesSendButtons: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: Metrics.spacing8) {
+                singleBookSendButton(fillsWidth: false)
+                seriesSendButton(fixedHorizontal: true)
+            }
+            VStack(spacing: Metrics.spacing8) {
+                singleBookSendButton(fillsWidth: true)
+                seriesSendButton(fixedHorizontal: false)
+            }
+        }
+    }
+
+    private func singleBookSendButton(fillsWidth: Bool) -> some View {
+        Button {
+            submit(includeSeries: false)
+        } label: {
+            Text("Ask")
+                .font(Typography.callout.weight(.semibold))
+                .foregroundStyle(Palette.ink)
+                .opacity(!draftIsEmpty ? 1 : 0.45)
+                .lineLimit(fillsWidth ? 2 : 1)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: !fillsWidth, vertical: false)
+                .frame(maxWidth: fillsWidth ? .infinity : nil, minHeight: 44)
+                .padding(.horizontal, fillsWidth ? Metrics.spacing12 : Metrics.spacing16)
+                .background(
+                    Palette.surface,
+                    in: RoundedRectangle(cornerRadius: Metrics.radiusMedium, style: .continuous),
+                )
+                .overlay {
+                    RoundedRectangle(cornerRadius: Metrics.radiusMedium, style: .continuous)
+                        .strokeBorder(Palette.borderStrong, lineWidth: 1)
+                }
+        }
+        .buttonStyle(.plain)
+        .disabled(draftIsEmpty)
+        .accessibilityIdentifier("ask.send")
+    }
+
+    private func seriesSendButton(fixedHorizontal: Bool) -> some View {
+        Button {
+            submit(includeSeries: true)
+        } label: {
+            Text(seriesResolution.buttonTitle)
+                .font(Typography.callout.weight(.semibold))
+                .foregroundStyle(.white)
+                .opacity(!draftIsEmpty ? 1 : 0.7)
+                .lineLimit(fixedHorizontal ? 1 : 2)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: fixedHorizontal, vertical: false)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .padding(.horizontal, Metrics.spacing12)
+                .background(
+                    Palette.tangerineButton.color.opacity(!draftIsEmpty ? 1 : 0.35),
+                    in: RoundedRectangle(cornerRadius: Metrics.radiusMedium, style: .continuous),
+                )
+        }
+        .buttonStyle(.plain)
+        .disabled(draftIsEmpty)
+        .accessibilityIdentifier("ask.sendSeries")
     }
 
     // MARK: - The field
@@ -622,16 +829,7 @@ struct AskSheet: View {
     /// left. A failed follow-up can be asked past — the failed question is
     /// simply not part of the conversation — but not a full one.
     private func continues(_ job: AskJob) -> Bool {
-        guard choices.contains(job.answerer), let engine = job.engine, engine.canFollowUp else { return false }
-        switch job.state {
-        case .working:
-            return false
-        case .answered:
-            return job.canFollowUp
-        case let .failed(failure):
-            return !job.isConversationFull && failure != .tooMuchContext
-                && job.earlier.count <= AskJob.followUpLimit
-        }
+        job.canContinue(offered: choices)
     }
 
     private var placeholder: String {
@@ -652,60 +850,69 @@ struct AskSheet: View {
     /// meant to send. Return sends too, and the keyboard says so.
     private var composer: some View {
         let mode = composerMode
+        let showSeriesButtons = (mode == .newQuestion && showsSeriesSendButtons)
         return VStack(spacing: 0) {
             Rectangle()
                 .fill(Palette.border)
                 .frame(height: 1)
-            HStack(spacing: Metrics.spacing4) {
-                TextField(placeholder, text: $draft)
-                    .textFieldStyle(.plain)
-                    .font(Typography.body)
-                    .foregroundStyle(Palette.ink)
-                    .submitLabel(.send)
-                    .focused($fieldFocused)
-                    .onSubmit(submit)
-                    .accessibilityIdentifier("ask.field")
-                Button(action: submit) {
-                    Image(systemName: "arrow.up")
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundStyle(Palette.surface)
-                        .frame(width: 30, height: 30)
-                        .background(
-                            draftIsEmpty ? Palette.borderStrong : Palette.tangerineText.color,
-                            in: Circle(),
-                        )
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
+            VStack(alignment: .leading, spacing: Metrics.spacing8) {
+                HStack(spacing: Metrics.spacing4) {
+                    TextField(placeholder, text: $draft)
+                        .textFieldStyle(.plain)
+                        .font(Typography.body)
+                        .foregroundStyle(Palette.ink)
+                        .submitLabel(.send)
+                        .focused($fieldFocused)
+                        .onSubmit { submit(includeSeries: showSeriesButtons) }
+                        .accessibilityIdentifier("ask.field")
+                    if !showSeriesButtons {
+                        Button { submit() } label: {
+                            Image(systemName: "arrow.up")
+                                .font(.system(size: 15, weight: .bold))
+                                .foregroundStyle(Palette.surface)
+                                .frame(width: 30, height: 30)
+                                .background(
+                                    draftIsEmpty ? Palette.borderStrong : Palette.tangerineText.color,
+                                    in: Circle(),
+                                )
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(draftIsEmpty || mode == .waiting)
+                        .accessibilityLabel(mode == .followUp ? AskAICopy.sheetSendFollowUp : AskAICopy.sheetSend)
+                        .accessibilityIdentifier("ask.send")
+                    }
                 }
-                .buttonStyle(.plain)
-                .disabled(draftIsEmpty || mode == .waiting)
-                .accessibilityLabel(mode == .followUp ? AskAICopy.sheetSendFollowUp : AskAICopy.sheetSend)
-                .accessibilityIdentifier("ask.send")
-            }
-            .padding(.leading, Metrics.spacing12)
-            .padding(.trailing, 2)
-            .frame(minHeight: 46)
-            .background(Palette.surface, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .strokeBorder(Palette.border, lineWidth: 1)
+                .padding(.leading, Metrics.spacing12)
+                .padding(.trailing, showSeriesButtons ? Metrics.spacing12 : 2)
+                .frame(minHeight: 46)
+                .background(Palette.surface, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .strokeBorder(Palette.border, lineWidth: 1)
+                }
+
+                if showSeriesButtons {
+                    seriesSendButtons
+                }
             }
             .padding(.horizontal, Metrics.spacing16)
             .padding(.top, Metrics.spacing8)
-            .padding(.bottom, Metrics.spacing12)
+            .padding(.bottom, layout == .panel ? Metrics.spacing16 : Metrics.spacing12)
         }
         .opacity(mode == .waiting ? 0.55 : 1)
         .disabled(mode == .waiting)
     }
 
-    private func submit() {
+    private func submit(includeSeries: Bool = false) {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         switch composerMode {
         case .waiting:
             return
         case .newQuestion:
-            send(text)
+            send(text, includeSeries: includeSeries)
         case .followUp:
             guard coordinator.followUp(text, bookUUID: model.book.uuid) != nil else { return }
             draft = ""
@@ -715,36 +922,55 @@ struct AskSheet: View {
             // otherwise wherever a new question starts.
             let place = job.map(\.answerer).flatMap { choices.contains($0) ? $0 : nil }
                 ?? defaultChoice ?? .device
-            ask(text, at: place)
+            ask(text, at: place, includeSeries: false)
         }
     }
 
     /// Sends a new question from the selector, or says why it could not be
     /// sent.
-    private func send(_ text: String) {
+    private func send(_ text: String, includeSeries: Bool = false) {
         // What the reader chose, if it can still take a question.
         let answerer: AskAnswerer = choices.contains(choice) ? choice : (choices.first ?? .device)
-        ask(text, at: answerer)
+        ask(text, at: answerer, includeSeries: includeSeries)
     }
 
-    /// `ask` returns nil whenever the reader's position or the book's file is
-    /// not available yet, and both are missing for the second or two a book
-    /// takes to lay out — which is exactly when a reader who tapped the sparkle
-    /// on the way in is typing. The `@discardableResult` was discarded: the
-    /// field was wiped, the keyboard went down, and nothing whatever happened,
-    /// with no message. The question is kept and the keyboard with it, because
-    /// the fix for this is to tap Send again a moment later.
-    private func ask(_ text: String, at answerer: AskAnswerer) {
+    /// The reader's position and the book's file are both missing for the
+    /// second or two a book takes to lay out — which is exactly when a reader
+    /// who tapped the sparkle on the way in is typing. Sending then used to
+    /// wipe the field, put the keyboard down, and do nothing whatever, with no
+    /// message. The question is kept and the keyboard with it, because the fix
+    /// for this is to tap Send again a moment later.
+    ///
+    /// The place is read once, here, and the coordinator asks at exactly it: a
+    /// series question's scope is built from the same source and boundary the
+    /// answer will be bounded by.
+    private func ask(_ text: String, at answerer: AskAnswerer, includeSeries: Bool = false) {
         // The device, chosen while it cannot answer yet: the caption already
         // says why, and the question stays in the field.
         if answerer == .device, !availability.isReady { return }
-        guard coordinator.ask(text, in: model, answerer: answerer) != nil else {
+        guard let source = model.askSource(), let boundary = model.readingBoundary() else {
             isStillOpening = true
             return
         }
+        coordinator.ask(
+            text, source: source, boundary: boundary, answerer: answerer,
+            seriesScope: includeSeries
+                ? seriesResolution.scope(current: source, boundary: boundary, earlier: seriesVolumes)
+                : nil,
+        )
         isStillOpening = false
         fieldFocused = false
         draft = ""
+    }
+
+    /// The job's question again, from where the reader is now and with the
+    /// earlier books it was asked with.
+    private func askAgain(_ job: AskJob) {
+        guard let source = model.askSource(), let boundary = model.readingBoundary() else { return }
+        coordinator.ask(
+            job.question, source: source, boundary: boundary, answerer: job.answerer,
+            seriesScope: job.seriesScope?.withCurrent(source: source, boundary: boundary),
+        )
     }
 
     /// Back to a new question: the conversation goes, the selector comes back
@@ -752,6 +978,7 @@ struct AskSheet: View {
     private func askAnother() {
         coordinator.discard(bookUUID: model.book.uuid)
         resetAnswerer()
+        refreshSeries()
         fieldFocused = true
     }
 
@@ -801,8 +1028,12 @@ struct AskSheet: View {
             // that.
             AskSourcesRow(
                 sources: answer.sources,
-                title: { model.title(inSpineItem: $0.passage.spineIndex,
-                                     atOffset: $0.passage.start) },
+                title: { source in
+                    AskSeriesResolution.sourceHeading(for: source, in: job.seriesScope) {
+                        model.title(inSpineItem: $0.passage.spineIndex, atOffset: $0.passage.start)
+                    }
+                },
+                canOpen: { canOpenSource($0, scope: job.seriesScope) },
                 onOpen: openInTheBook,
             )
 
@@ -816,9 +1047,9 @@ struct AskSheet: View {
                     .accessibilityIdentifier("ask.fellBack")
             }
 
-            // Kept on the boundary rather than written here, so the popover and
-            // the sheet cannot come to word the same claim differently.
-            Text(job.boundary.footer)
+            // Kept on the scope/boundary rather than written here, so the
+            // popover and the sheet cannot come to word the same claim differently.
+            Text(job.scopeFooter)
                 .font(Typography.footnote)
                 .foregroundStyle(Palette.inkSecondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -874,6 +1105,12 @@ struct AskSheet: View {
     /// taps a source has chosen the book over the answer. The excerpt is read
     /// out of the source before the sheet goes, because the job it belongs to
     /// goes with it.
+    private func canOpenSource(_ source: AskSource, scope: AskScope?) -> Bool {
+        scope?.isSeries == true
+            ? source.passage.bookUUID == model.book.uuid
+            : (source.passage.bookUUID.isEmpty || source.passage.bookUUID == model.book.uuid)
+    }
+
     private func openInTheBook(_ source: AskSource) {
         let passage = source.passage
         dismiss()
@@ -899,7 +1136,7 @@ struct AskSheet: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier(isMemoryFull ? "ask.conversationFull" : "ask.failureMessage")
             if isMemoryFull {
-                Text(job.boundary.footer)
+                Text(job.scopeFooter)
                     .font(Typography.footnote)
                     .foregroundStyle(Palette.inkSecondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -913,7 +1150,7 @@ struct AskSheet: View {
                     if isMemoryFull {
                         Button("Ask in a new chat") {
                             draft = ""
-                            coordinator.ask(job.question, in: model, answerer: job.answerer)
+                            askAgain(job)
                         }
                         .font(Typography.callout.weight(.semibold))
                         .foregroundStyle(Palette.tangerineText.color)
@@ -924,7 +1161,7 @@ struct AskSheet: View {
                             if isFollowUp {
                                 coordinator.followUp(job.question, bookUUID: model.book.uuid)
                             } else {
-                                coordinator.ask(job.question, in: model, answerer: job.answerer)
+                                askAgain(job)
                             }
                         }
                         .font(Typography.callout.weight(.semibold))

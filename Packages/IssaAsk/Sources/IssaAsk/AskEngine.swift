@@ -44,8 +44,15 @@ public actor AskEngine {
     /// How this engine asks its model: instructions, budgets, tool, reasoning.
     public nonisolated let profile: AskProfile
     /// Takes the book's name off what the model is sent, for a profile that
-    /// asks for it. Built from the question's book when not handed one.
+    /// asks for it. Built from the question's book (or merged across series
+    /// volumes) when not handed one.
     private let scrubber: BookIdentityScrubber?
+    /// The series scope this conversation is asked in (nil inside for a
+    /// single-book ask), in the box the search tool reads it from too. Narrowed
+    /// if an earlier volume fails to index or classify, and guarded before
+    /// anything is read through it.
+    private let scopeBox: AskScopeBox
+    private var scope: AskScope? { scopeBox.scope }
     /// Optional on-device embedding model backing `profile.semantic`.
     private let embedder: (any EmbeddingModel)?
     /// The conversation this engine's provider is keeping while the sheet stays
@@ -67,6 +74,10 @@ public actor AskEngine {
     /// Where the first question was asked. Every follow-up uses this pair and
     /// never reads a later position from the reader.
     private var asked: (source: BookSource, boundary: ReadingBoundary)?
+
+    /// Effective scope after any failed/unclassified earlier volumes were
+    /// dropped, so the UI footer always reflects what was actually searched.
+    public func effectiveScope() -> AskScope? { scope }
 
     /// Whether this conversation has reached the model's context limit and
     /// stopped offering follow-ups rather than degrading retrieval quality.
@@ -102,6 +113,7 @@ public actor AskEngine {
         usesNucleusSampling: Bool = AskEngine.usesNucleusSampling,
         profile: AskProfile = .shipped,
         scrubber: BookIdentityScrubber? = nil,
+        scope: AskScopeBox = AskScopeBox(nil),
         embedder: (any EmbeddingModel)? = nil,
         thread: AskThread? = nil,
         conversation: AskConversation? = nil,
@@ -113,6 +125,7 @@ public actor AskEngine {
         self.usesNucleusSampling = usesNucleusSampling
         self.profile = profile
         self.scrubber = scrubber
+        self.scopeBox = scope
         self.embedder = embedder
         self.thread = thread
         // One or the other: a provider keeps its own conversation.
@@ -158,6 +171,60 @@ public actor AskEngine {
         threadCacheKey: String? = nil,
     ) -> AskEngine {
         let scrubber = profile.scrubsBookIdentity ? package.map(BookIdentityScrubber.init) : nil
+        return makeEngine(
+            model: model, store: store, bookUUID: bookUUID, boundary: boundary,
+            turnstile: turnstile, profile: profile, scrubber: scrubber, scope: nil,
+            embedder: embedder, threadCacheKey: threadCacheKey,
+        )
+    }
+
+    /// Series-aware factory: builds a merged series scrubber and binds
+    /// `searchBook` to `scope` when `scope.isSeries` is true. Delegates to the
+    /// single-book path when `scope` has no earlier volumes so single-book asks
+    /// stay byte-for-byte identical.
+    public static func forQuestion(
+        model: any AnswerModel,
+        store: AskIndexStore,
+        scope: AskScope,
+        turnstile: AskTurnstile = AskTurnstile(),
+        profile: AskProfile = .device,
+        embedder: (any EmbeddingModel)? = nil,
+        threadCacheKey: String? = nil,
+    ) -> AskEngine {
+        guard scope.isSeries else {
+            return forQuestion(
+                model: model, store: store,
+                bookUUID: scope.current.bookUUID, boundary: scope.current.boundary,
+                turnstile: turnstile, profile: profile, package: scope.current.source.package,
+                embedder: embedder, threadCacheKey: threadCacheKey,
+            )
+        }
+        let scrubber = profile.scrubsBookIdentity
+            ? BookIdentityScrubber(
+                primary: scope.current.source.package,
+                others: scope.earlier.map(\.source.package),
+            )
+            : nil
+        return makeEngine(
+            model: model, store: store, bookUUID: scope.current.bookUUID,
+            boundary: scope.current.boundary, turnstile: turnstile, profile: profile,
+            scrubber: scrubber, scope: scope, embedder: embedder,
+            threadCacheKey: threadCacheKey,
+        )
+    }
+
+    private static func makeEngine(
+        model: any AnswerModel,
+        store: AskIndexStore,
+        bookUUID: String,
+        boundary: ReadingBoundary,
+        turnstile: AskTurnstile,
+        profile: AskProfile,
+        scrubber: BookIdentityScrubber?,
+        scope: AskScope?,
+        embedder: (any EmbeddingModel)?,
+        threadCacheKey: String?,
+    ) -> AskEngine {
         // One renderer for the prompt and for the search's results, so a
         // profile that scrubs never sends an unscrubbed excerpt through the tool.
         let render: AskPromptBuilder.Render
@@ -166,6 +233,9 @@ public actor AskEngine {
         } else {
             render = { @Sendable passage in passage.displayText }
         }
+        // One box for the engine and its tool, so the scope the engine narrows
+        // is the scope the tool searches.
+        let scopeBox = AskScopeBox(scope)
         var tools: [any AskTool] = []
         if profile.usesSearchTool {
             if model.runsItsOwnToolLoop {
@@ -176,17 +246,20 @@ public actor AskEngine {
                 tools = [BookSearchTool(
                     store: store, bookUUID: bookUUID, boundary: boundary, render: render,
                     callLimit: size.calls, passageLimit: size.passages, tokenCap: size.tokens,
-                    embedder: embedder, semanticOptions: profile.semantic,
+                    embedder: embedder, semanticOptions: profile.semantic, scope: scopeBox,
                 )]
             } else {
                 #if canImport(FoundationModels) && !os(tvOS)
-                tools = [SearchBookTool(store: store, bookUUID: bookUUID, boundary: boundary, render: render)]
+                tools = [SearchBookTool(
+                    store: store, bookUUID: bookUUID, boundary: boundary,
+                    render: render, scope: scopeBox,
+                )]
                 #endif
             }
         }
         return AskEngine(
             model: model, store: store, tools: tools, turnstile: turnstile, profile: profile,
-            scrubber: scrubber, embedder: embedder,
+            scrubber: scrubber, scope: scopeBox, embedder: embedder,
             thread: model.runsItsOwnToolLoop ? AskThread(id: threadCacheKey ?? UUID().uuidString) : nil,
             // Apple's servers: follow-ups restated, never replayed. The device
             // profile has no `followUps`, so it — and the coordinator's
@@ -326,6 +399,32 @@ public actor AskEngine {
         guard model.supportsLanguage(source.language) else { throw AskFailure.unsupportedLanguage }
 
         try await prepareIndex(source: source) { phase in continuation.yield(.phase(phase)) }
+        if var activeScope = scope, activeScope.isSeries {
+            var failedUUIDs: Set<String> = []
+            for volume in activeScope.earlier {
+                try Task.checkCancellation()
+                do {
+                    try await prepareIndex(source: volume.source) { phase in
+                        continuation.yield(.phase(phase))
+                    }
+                    if !(await store.isParatextClassified(in: volume.bookUUID)) {
+                        failedUUIDs.insert(volume.bookUUID)
+                    }
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    IssaLog.info("ask earlier volume skipped", [
+                        "kind": String(describing: type(of: error)),
+                    ])
+                    failedUUIDs.insert(volume.bookUUID)
+                }
+            }
+            activeScope = activeScope.dropping(failedUUIDs: failedUUIDs)
+            scopeBox.scope = activeScope
+            if activeScope.isSeries {
+                await store.reserveSpanCache(books: activeScope.volumes.count)
+            }
+        }
 
         if asked == nil { asked = (source, boundary) }
         if isConversationFull { throw AskFailure.tooMuchContext }
@@ -346,30 +445,25 @@ public actor AskEngine {
 
         try Task.checkCancellation()
         continuation.yield(.phase(.retrieving))
-        let retriever = AskRetriever(
-            store: store, bookUUID: source.bookUUID, boundary: boundary,
-            allowsFastPath: Self.usesKinshipFastPath && !followsUp,
-            recencyPassages: followsUp ? 0 : profile.recencyPassages,
-        )
-        let semanticRetriever = embedder.map {
-            SemanticRetriever(
-                store: store, bookUUID: source.bookUUID, boundary: boundary, embedder: $0,
-            )
-        }
         // Fifteen on the window the number was measured against, more on a
         // larger one: the builder packs to the ceiling, and the ceiling grows.
         // A follow-up already has the first turn's excerpts and recent pages in
         // front of the model, so it takes bounded ±1 neighbour hits instead.
+        let retrievalLimit = followsUp
+            ? followUpLimit
+            : profile.excerptLimit ?? AskRetriever.Limits.excerpts(for: model.contextSize)
         let followUpSemantic = profile.semantic.map { _ in
             AskProfile.SemanticOptions.followUp(passages: followUpLimit, ceiling: followUpCeiling)
         }
-        let (retrieval, usedSemantic) = try await retriever.retrieveWithSemantic(
+        let activeSemanticOptions = followsUp ? followUpSemantic : profile.semantic
+        let (retrieval, usedSemantic) = try await retrieve(
             question: question,
-            limit: followsUp
-                ? followUpLimit
-                : profile.excerptLimit ?? AskRetriever.Limits.excerpts(for: model.contextSize),
-            semanticRetriever: semanticRetriever,
-            semanticOptions: followsUp ? followUpSemantic : profile.semantic,
+            source: source,
+            boundary: boundary,
+            limit: retrievalLimit,
+            allowsFastPath: Self.usesKinshipFastPath && !followsUp,
+            recencyPassages: followsUp ? 0 : profile.recencyPassages,
+            semanticOptions: activeSemanticOptions,
         )
 
         switch retrieval {
@@ -430,6 +524,9 @@ public actor AskEngine {
                 []
             }
             var ranked = rawRanked
+            let volumeOrder: (String) -> Int = { [scope] uuid in
+                scope?.volumeOrder(for: uuid) ?? 0
+            }
             if isContinuation, let prior = lastExchange {
                 let contextual = AskFollowUp.contextualQuery(question: sanitised, after: prior)
                 if contextual != sanitised {
@@ -437,14 +534,20 @@ public actor AskEngine {
                     // this pass only looks for what "she" or "that" refers to,
                     // beside the question's own retrieval, and a restated
                     // follow-up's own pass is already a first question's size.
-                    let (ctxRetrieval, _) = try await retriever.retrieveWithSemantic(
+                    let ctxRetrieval = try await retrieve(
                         question: contextual,
+                        source: source,
+                        boundary: boundary,
                         limit: followUpLimit,
-                        semanticRetriever: semanticRetriever,
+                        allowsFastPath: false,
+                        recencyPassages: 0,
                         semanticOptions: followUpSemantic,
-                    )
+                    ).retrieval
                     if case let .evidence(ctxFound, _) = ctxRetrieval, !ctxFound.isEmpty {
-                        ranked = AskFollowUp.mergingRanked(primary: ctxFound, secondary: rawRanked)
+                        ranked = AskFollowUp.mergingRanked(
+                            primary: ctxFound, secondary: rawRanked,
+                            interleaving: true, volumeOrder: volumeOrder,
+                        )
                     }
                 }
             }
@@ -481,6 +584,7 @@ public actor AskEngine {
                     AskFollowUp.mergingRanked(
                         primary: PassageRanker.best(seeded.evidence, count: 4),
                         secondary: pickedFresh,
+                        volumeOrder: volumeOrder,
                     )
                 } else {
                     pickedFresh
@@ -494,6 +598,7 @@ public actor AskEngine {
                 candidates = AskFollowUp.mergingRanked(
                     primary: conversation.carried(limit: options.carriedExcerpts),
                     secondary: ranked,
+                    volumeOrder: volumeOrder,
                 )
             } else {
                 candidates = ranked
@@ -527,10 +632,16 @@ public actor AskEngine {
             // Everything read so far, for a profile that sends it — used on
             // the first question when semantic spans are off or catching up
             // mid-book so fallback matches upstream 100%. On a follow-up the
-            // read text is already in the conversation.
-            // Not for a restated follow-up either: this path carries no
-            // history note, and the earlier turns would silently go.
-            if !followsUp, !restates, !usedSemantic, profile.shape == .everythingRead {
+            // read text is already in the conversation. Not for a restated
+            // follow-up either: this path carries no history note, and the
+            // earlier turns would silently go. Skip when answering a
+            // previous-book recap (whose evidence lives strictly in Book N-1).
+            let isEarlierBookRecap: Bool = if case .evidence(_, .recap) = retrieval {
+                candidates.contains { !$0.passage.bookUUID.isEmpty && $0.passage.bookUUID != source.bookUUID }
+            } else {
+                false
+            }
+            if !followsUp, !restates, !usedSemantic, !isEarlierBookRecap, profile.shape == .everythingRead {
                 do {
                     generated = try await generateEverythingRead(
                         question: sanitised, ranked: candidates, options: options, source: source,
@@ -602,6 +713,67 @@ public actor AskEngine {
         }
     }
 
+    private func retrieve(
+        question: String,
+        source: BookSource,
+        boundary: ReadingBoundary,
+        limit: Int,
+        allowsFastPath: Bool,
+        recencyPassages: Int,
+        semanticOptions: AskProfile.SemanticOptions?,
+    ) async throws -> (retrieval: AskRetriever.Retrieval, usedSemantic: Bool) {
+        try await AskRetriever.retrieve(
+            question: question,
+            store: store, bookUUID: source.bookUUID, boundary: boundary, scope: scope,
+            limit: limit,
+            allowsFastPath: allowsFastPath,
+            recencyPassages: recencyPassages,
+            embedder: embedder,
+            semanticOptions: semanticOptions,
+        )
+    }
+
+    private var activeInstructions: String {
+        scope?.isSeries == true
+            ? profile.instructions + AskPromptBuilder.seriesInstructionsAddendum
+            : profile.instructions
+    }
+
+    private var seriesContextNote: String? {
+        guard let scope, scope.isSeries, let currentNumber = scope.current.bookNumber else { return nil }
+        let earlierNumbers = scope.earlier.compactMap(\.bookNumber)
+        guard !earlierNumbers.isEmpty else { return nil }
+        return AskPromptBuilder.seriesContextLine(
+            currentNumber: currentNumber,
+            earlierNumbers: earlierNumbers,
+            missingNumbers: scope.missingNumbers,
+        )
+    }
+
+    private var hasSeriesSearchTool: Bool {
+        scope?.isSeries == true && !tools.isEmpty
+    }
+
+    private func seriesReminder(base: String?) -> String? {
+        guard hasSeriesSearchTool else { return base }
+        guard let base else { return AskPromptBuilder.seriesSearchNote }
+        return base + " " + AskPromptBuilder.seriesSearchNote
+    }
+
+    private var bookLabeler: AskPromptBuilder.BookLabel {
+        guard let scope, scope.isSeries else { return { _ in nil } }
+        return { passage in scope.bookLabel(for: passage) }
+    }
+
+    private func unmetInScope(
+        _ words: [String], bookUUID: String, boundary: ReadingBoundary,
+    ) async throws -> [String] {
+        if let scope, scope.isSeries {
+            return try await store.unmetWords(words, in: scope)
+        }
+        return try await store.unmetWords(words, in: bookUUID, before: boundary)
+    }
+
     /// Asks with everything before the reader's place, from the first chapter
     /// on — `BookIdentityScrubber.storyStart` — oldest dropped to fit.
     ///
@@ -623,6 +795,15 @@ public actor AskEngine {
         )
         .map(\.passage)
         .filter { $0.spineIndex >= start }
+        let earlierRanked: [PassageRanker.Ranked] = if let scope, scope.isSeries {
+            ranked.filter { scope.isEarlierBook($0.passage) }
+        } else {
+            []
+        }
+        let instructions = activeInstructions
+        let contextNote = seriesContextNote
+        let seriesNote: String? = hasSeriesSearchTool ? AskPromptBuilder.seriesSearchNote : nil
+        let bookLabel = bookLabeler
         return try await turnstile.withTurn { () async throws -> (answer: AskAnswer, shown: [Int: Passage]) in
             try Task.checkCancellation()
             // The budget is the model's whole window, in the model's own
@@ -631,6 +812,7 @@ public actor AskEngine {
             // packs from the cheap estimate, scaled to the provider's
             // tokeniser; a large prompt is then counted by the provider
             // itself and, only if it would not fit, cut further.
+            //
             // Room for the searches the model may make when the book does not
             // fit — each result, and the thinking sent back with each turn —
             // or the turn after a search overflows the window it was asked to
@@ -647,14 +829,18 @@ public actor AskEngine {
                 AskPromptBuilder.buildEverythingRead(
                     question: question,
                     passages: read,
+                    earlierRanked: earlierRanked,
                     ceiling: Int(Double(tokens) / scale),
                     contextSize: Int(Double(self.model.contextSize) / scale),
-                    instructions: self.profile.instructions,
+                    instructions: instructions,
                     responseTokens: self.profile.responseTokens,
                     finishedBefore: boundary.spineIndex,
                     style: self.profile.promptStyle,
                     reminder: self.profile.reminder,
                     cutNote: self.tools.isEmpty ? nil : AskPromptBuilder.cutNote,
+                    seriesSearchNote: seriesNote,
+                    contextNote: contextNote,
+                    bookLabel: bookLabel,
                     render: render,
                 )
             }
@@ -662,7 +848,7 @@ public actor AskEngine {
             if Double(built.promptTokens) * scale > Double(Self.countAbove) {
                 for _ in 0..<2 {
                     guard let counted = await self.model.exactTokenCount(
-                        instructions: self.profile.instructions, prompt: built.prompt, tools: self.tools,
+                        instructions: instructions, prompt: built.prompt, tools: self.tools,
                     ), counted > ceiling else { break }
                     // Over by the provider's count. Its count is the truth
                     // about this book's tokens, so the ratio it shows replaces
@@ -696,7 +882,9 @@ public actor AskEngine {
             for tool in tools {
                 shown.merge(await tool.passagesShown()) { _, fromTool in fromTool }
             }
-            let resolved = AskAnswerParser.resolving(answer, among: shown, priorities: Self.priorities(of: ranked))
+            let resolved = AskAnswerParser.resolving(
+                answer, among: shown, priorities: Self.priorities(of: ranked),
+            )
             return (resolved, shown)
         }
     }
@@ -845,7 +1033,7 @@ public actor AskEngine {
         guard !answer.notYetRevealed else { return answer }
         let candidates = Self.unvettedNames(in: answer.text)
         guard !candidates.isEmpty else { return answer }
-        let unmet = try await store.unmetWords(candidates, in: bookUUID, before: boundary)
+        let unmet = try await unmetInScope(candidates, bookUUID: bookUUID, boundary: boundary)
         guard !unmet.isEmpty else { return answer }
 
         // Never the words themselves: an unmet name is a spoiler, and the log
@@ -999,11 +1187,12 @@ public actor AskEngine {
         into continuation: AsyncThrowingStream<AskEvent, any Error>.Continuation,
     ) async throws -> (answer: AskAnswer, shown: [Int: Passage]) {
         let activeCeiling = passageCeilingOverride ?? self.profile.passageCeiling
-        let activeReminder: String? = if followsUp {
-            AskPromptBuilder.followUpReminder
-        } else {
-            self.profile.reminder
-        }
+        let activeReminder = seriesReminder(
+            base: followsUp ? AskPromptBuilder.followUpReminder : self.profile.reminder,
+        )
+        let instructions = activeInstructions
+        let contextNote = followsUp ? nil : seriesContextNote
+        let bookLabel = bookLabeler
         return try await turnstile.withTurn { () async throws -> (answer: AskAnswer, shown: [Int: Passage]) in
             var lastFailure = AskFailure.tooMuchContext
             // Single-turn asks (4K on-device / 32K cloud) keep shrinking
@@ -1018,7 +1207,7 @@ public actor AskEngine {
                     ranked: attempt,
                     contextSize: self.model.contextSize,
                     hasTool: !self.tools.isEmpty,
-                    instructions: self.profile.instructions,
+                    instructions: instructions,
                     passageCeiling: activeCeiling,
                     responseTokens: self.profile.responseTokens,
                     render: render,
@@ -1026,6 +1215,8 @@ public actor AskEngine {
                     reminder: activeReminder,
                     numberingFrom: firstOrdinal,
                     priorMatchNote: priorMatchNote,
+                    contextNote: contextNote,
+                    bookLabel: bookLabel,
                     tokenCount: { [model = self.model] text in
                         try await model.tokenCount(for: text)
                     },
@@ -1157,7 +1348,7 @@ public actor AskEngine {
         var met: Set<String> = []
         var isHeld = false
         let snapshots = model.answer(
-            instructions: profile.instructions,
+            instructions: activeInstructions,
             prompt: built.prompt,
             tools: streamTools ?? tools,
             options: options,
@@ -1193,7 +1384,7 @@ public actor AskEngine {
             guard visible != shown else { continue }
             let unprobed = Self.unvettedNames(in: visible).filter { !met.contains($0) }
             if !unprobed.isEmpty {
-                let unmet = try await store.unmetWords(unprobed, in: bookUUID, before: boundary)
+                let unmet = try await unmetInScope(unprobed, bookUUID: bookUUID, boundary: boundary)
                 guard unmet.isEmpty else {
                     // Never the words: an unmet name is a spoiler, and the log
                     // is exported by the reader and pasted into an email.

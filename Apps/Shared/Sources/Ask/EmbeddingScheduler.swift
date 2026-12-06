@@ -16,6 +16,9 @@ enum EmbeddingPolicy {
     enum Tier: Sendable, Equatable {
         /// Spans up to and including the reader's current chapter (`spineIndex <= current`).
         case catchUp
+        /// Downloaded earlier books in the open book's series, finished newest-first
+        /// with paratext skipped so Series Ask reaches full semantic retrieval.
+        case earlierVolumes
         /// Unread chapters ahead of the reader (`spineIndex > current`).
         case lookAhead
     }
@@ -147,7 +150,7 @@ enum EmbeddingPolicy {
             }
             return Pace(batchSize: 8, cooldown: .zero, priority: .utility)
 
-        case .lookAhead:
+        case .lookAhead, .earlierVolumes:
             if conditions.inThermalHysteresis { return nil }
             var baseCooldown: Duration
             let batchSize: Int
@@ -169,17 +172,18 @@ enum EmbeddingPolicy {
     }
 }
 
-/// Single-loop, three-tier foreground scheduler for on-device book embeddings.
+/// Single-loop, foreground scheduler for on-device book embeddings.
 ///
-/// - **Tier 1 (Catch-up):** Runs hard up to `currentSpine` with a debounced
-///   spinner beside Ask, stepping down gently after 10 s on battery so long
-///   mid-book catch-ups stay cool, and boosting to `.userInitiated` if the Ask
-///   sheet opens.
-/// - **Tier 2 (Look-ahead):** Quietly finishes unread chapters (`spine > current`)
-///   at `.background` QoS with micro-bursts + timer-coalesced cooldowns (~7%
-///   duty cycle on battery) and no spinner.
-/// - **Tier 3 (Plugged-in boost):** Finishes unread chapters in ~1–2 min while
-///   charging and thermally nominal.
+/// - **Catch-up:** Runs hard up to `currentSpine` with a debounced spinner
+///   beside Ask, stepping down gently after 10 s on battery so long mid-book
+///   catch-ups stay cool, and boosting to `.userInitiated` if the Ask sheet
+///   opens.
+/// - **Earlier series volumes:** Once read chapters are caught up, quietly
+///   embeds downloaded earlier books in the series (newest first, finishing
+///   each to 100% with paratext skipped) at look-ahead pacing and no spinner.
+/// - **Look-ahead:** Quietly finishes unread chapters (`spine > current`) at
+///   `.background` QoS with micro-bursts + timer-coalesced cooldowns (~7% duty
+///   cycle on battery, faster while charging) and no spinner.
 /// - **Memory lifecycle:** Automatically unloads `embed_512` (~170 MB) 60 s after
 ///   embedding/Ask goes idle, prewarms on Ask sheet open (~1.7 s warm reload
 ///   while typing), and tracks a per-OS-build compile marker so the one-time
@@ -201,8 +205,16 @@ final class EmbeddingScheduler {
     /// Loads the model ahead of a question, and says whether it is loaded.
     /// The model's own `prewarm`, unless a test says how long one takes.
     private let prewarm: @Sendable (CoreMLEmbeddingModel) async -> Bool
+    /// Optional deterministic device conditions for unit tests (nil in production).
+    private let conditionsOverride: (@MainActor () -> EmbeddingPolicy.DeviceConditions)?
 
     private var activeBook: ActiveBook?
+    /// Downloaded earlier series volumes keyed by the open book's UUID, ordered
+    /// newest-first (Book N-1 → N-2 → … → 1) so the most recent book finishes first.
+    private var earlierVolumesByBook: [String: [BookSource]] = [:]
+    /// The earlier volume UUID currently being prepared/embedded, so removing
+    /// a download mid-batch stops the driver immediately.
+    private var embeddingEarlierUUID: String?
     private var openAskSheets: Set<String> = []
     private var isAppActive = true
     private var isOnDeviceAskRunning = false
@@ -257,6 +269,7 @@ final class EmbeddingScheduler {
         onIndexingBooksChanged: @escaping @MainActor (Set<String>) -> Void,
         centre: NotificationCenter = .default,
         prewarm: (@Sendable (CoreMLEmbeddingModel) async -> Bool)? = nil,
+        conditionsOverride: (@MainActor () -> EmbeddingPolicy.DeviceConditions)? = nil,
     ) {
         self.store = store
         self.preparer = preparer
@@ -265,6 +278,7 @@ final class EmbeddingScheduler {
         self.activeEmbedderProvider = activeEmbedder
         self.onIndexingBooksChanged = onIndexingBooksChanged
         self.prewarm = prewarm ?? { await $0.prewarm() }
+        self.conditionsOverride = conditionsOverride
 
         #if os(iOS)
         batteryStateObserver.centre = centre
@@ -299,14 +313,25 @@ final class EmbeddingScheduler {
     }
 
     func deactivateBook(_ bookUUID: String) {
-        if activeBook?.source.bookUUID == bookUUID {
-            activeBook = nil
-            sustainedCatchUpStart = nil
-            stopDriver()
-            clearSpinner()
-            scheduleIdleUnloadIfIdle()
-        }
+        if activeBook?.source.bookUUID == bookUUID { clearActiveBook() }
+        earlierVolumesByBook.removeValue(forKey: bookUUID)
         openAskSheets.remove(bookUUID)
+    }
+
+    private func clearActiveBook() {
+        activeBook = nil
+        sustainedCatchUpStart = nil
+        stopDriver()
+        clearSpinner()
+        scheduleIdleUnloadIfIdle()
+    }
+
+    /// Starts the driver again when the earlier volume it was embedding is no
+    /// longer one it may: stopping it is what takes the batch in flight with it.
+    private func restartDriver(ifEmbeddingEarlier isGone: (String) -> Bool) {
+        guard let earlier = embeddingEarlierUUID, isGone(earlier) else { return }
+        stopDriver()
+        ensureDriverRunningOrWake()
     }
 
     func askSheetOpened(bookUUID: String) {
@@ -345,6 +370,7 @@ final class EmbeddingScheduler {
 
     func appDidBecomeActive() {
         isAppActive = true
+        if !openAskSheets.isEmpty { prewarmModel(priority: .userInitiated) }
         ensureDriverRunningOrWake()
     }
 
@@ -400,15 +426,53 @@ final class EmbeddingScheduler {
         clearSpinner()
     }
 
+    /// Registers downloaded earlier volumes for `currentBookUUID` (ordered
+    /// newest-first so Book N-1 reaches 100% semantic readiness first).
+    /// Passing an empty list clears the queue and interrupts any in-flight
+    /// earlier-volume batch for this book.
+    func setEarlierVolumes(_ sources: [BookSource], for currentBookUUID: String) {
+        var seen: Set<String> = [currentBookUUID]
+        let unique = sources.filter { seen.insert($0.bookUUID).inserted }
+        let previousUUIDs = earlierVolumesByBook[currentBookUUID]?.map(\.bookUUID) ?? []
+        let nextUUIDs = unique.map(\.bookUUID)
+        guard previousUUIDs != nextUUIDs else { return }
+
+        if unique.isEmpty {
+            earlierVolumesByBook.removeValue(forKey: currentBookUUID)
+        } else {
+            earlierVolumesByBook[currentBookUUID] = unique
+        }
+        guard activeBook?.source.bookUUID == currentBookUUID else { return }
+        restartDriver { !nextUUIDs.contains($0) }
+        if !unique.isEmpty { ensureDriverRunningOrWake() }
+    }
+
+    /// Drops `bookUUID` from both active and earlier-series queues so deleting
+    /// a download never recreates its `.sqlite` index.
+    func removeBook(_ bookUUID: String) {
+        indexingBooks.remove(bookUUID)
+        keepEarlierVolumes { $0 != bookUUID }
+        deactivateBook(bookUUID)
+        restartDriver { $0 == bookUUID }
+    }
+
     func purgeBooks(keeping kept: Set<String>) {
         openAskSheets = openAskSheets.filter { kept.contains($0) }
         indexingBooks = indexingBooks.filter { kept.contains($0) }
-        if let active = activeBook, !kept.contains(active.source.bookUUID) {
-            activeBook = nil
-            stopDriver()
-            clearSpinner()
-            scheduleIdleUnloadIfIdle()
-        }
+        keepEarlierVolumes(where: kept.contains)
+        if let active = activeBook, !kept.contains(active.source.bookUUID) { clearActiveBook() }
+        restartDriver { !kept.contains($0) }
+    }
+
+    /// Drops every earlier volume, and every open book's queue of them, that
+    /// `isKept` turns away.
+    private func keepEarlierVolumes(where isKept: (String) -> Bool) {
+        earlierVolumesByBook = earlierVolumesByBook
+            .filter { isKept($0.key) }
+            .compactMapValues { list in
+                let remaining = list.filter { isKept($0.bookUUID) }
+                return remaining.isEmpty ? nil : remaining
+            }
     }
 
     // MARK: - Driver Loop
@@ -446,6 +510,7 @@ final class EmbeddingScheduler {
         driverTask?.cancel()
         driverTask = nil
         driverID = nil
+        embeddingEarlierUUID = nil
     }
 
     private func wakeSleep() {
@@ -458,6 +523,7 @@ final class EmbeddingScheduler {
             if driverID == id {
                 driverTask = nil
                 driverID = nil
+                embeddingEarlierUUID = nil
                 clearSpinner()
                 scheduleIdleUnloadIfIdle()
             }
@@ -466,8 +532,10 @@ final class EmbeddingScheduler {
         var sessionWritten = 0
         var sessionStart: ContinuousClock.Instant?
         var sessionBookUUID: String?
+        var completedEarlier: Set<String> = []
 
         while !Task.isCancelled {
+            embeddingEarlierUUID = nil
             guard isAppActive,
                   let book = activeBook,
                   let embedder = activeEmbedderProvider()
@@ -480,6 +548,7 @@ final class EmbeddingScheduler {
                 sessionWritten = 0
                 sessionStart = nil
                 sustainedCatchUpStart = nil
+                completedEarlier.removeAll()
             }
 
             if let prep = book.preparation {
@@ -524,21 +593,31 @@ final class EmbeddingScheduler {
 
             let readMissing = max(0, readProgress.total - readProgress.embedded)
             let bookMissing = max(0, bookProgress.total - bookProgress.embedded)
+            let nextEarlier = (earlierVolumesByBook[uuid] ?? []).first {
+                !completedEarlier.contains($0.bookUUID)
+            }
 
-            if readMissing == 0, bookMissing == 0 {
+            let tier: EmbeddingPolicy.Tier
+            if readMissing > 0 {
+                tier = .catchUp
+            } else if nextEarlier != nil {
+                tier = .earlierVolumes
+            } else if bookMissing > 0 {
+                tier = .lookAhead
+            } else {
                 clearSpinner()
                 sustainedCatchUpStart = nil
                 flushTimingLog(bookUUID: uuid, written: sessionWritten, start: sessionStart)
                 sessionWritten = 0
                 sessionStart = nil
-                // Book is 100% embedded. Only run the one-time cold compile
-                // warm-up if this OS build has never compiled `embed_512` yet.
+                // Book (and any earlier series books) are 100% embedded. Only
+                // run the one-time cold compile warm-up if this OS build has
+                // never compiled `embed_512` yet.
                 maybeRunOneTimeCompileWarmup(for: embedder)
                 break
             }
 
-            let tier: EmbeddingPolicy.Tier = readMissing > 0 ? .catchUp : .lookAhead
-            if tier == .lookAhead {
+            if tier != .catchUp {
                 clearSpinner()
                 sustainedCatchUpStart = nil
             } else if sustainedCatchUpStart == nil {
@@ -567,20 +646,52 @@ final class EmbeddingScheduler {
             }
 
             cancelIdleUnload()
-            if tier == .catchUp {
-                scheduleSpinnerIfNeeded(for: uuid, readMissing: readMissing)
-            }
 
-            let scope: AskIndexStore.EmbeddingScope = tier == .catchUp
-                ? .upToSpine(targetSpine)
-                : .afterSpine(targetSpine)
+            let targetUUID: String
+            let scope: AskIndexStore.EmbeddingScope
+            let paratext: ParatextPolicy
+            if tier == .earlierVolumes, let earlier = nextEarlier {
+                embeddingEarlierUUID = earlier.bookUUID
+                let isPending: Bool
+                do {
+                    _ = try await preparer.prepareIndex(source: earlier)
+                    guard !Task.isCancelled else { break }
+                    let progress = try await store.embeddingProgress(
+                        in: earlier.bookUUID,
+                        modelID: embedder.modelID,
+                        ensureSpans: true,
+                        paratext: .forced,
+                    )
+                    guard !Task.isCancelled else { break }
+                    isPending = progress.embedded < progress.total
+                } catch is CancellationError {
+                    break
+                } catch {
+                    logEarlierVolumeSkipped(error)
+                    isPending = false
+                }
+                guard isPending else {
+                    completedEarlier.insert(earlier.bookUUID)
+                    continue
+                }
+                targetUUID = earlier.bookUUID
+                scope = .all
+                paratext = .forced
+            } else {
+                if tier == .catchUp {
+                    scheduleSpinnerIfNeeded(for: uuid, readMissing: readMissing)
+                }
+                targetUUID = uuid
+                scope = tier == .catchUp ? .upToSpine(targetSpine) : .afterSpine(targetSpine)
+                paratext = .readerSetting
+            }
 
             let burstStart = clock.now
             let written: Int
             do {
                 // Execute each burst in a bounded child task at the tier's exact
-                // QoS so look-ahead runs on Efficiency cores without inheriting
-                // any earlier `.userInitiated` elevation.
+                // QoS so look-ahead and earlier-volume work run on Efficiency
+                // cores without inheriting any earlier `.userInitiated` elevation.
                 //
                 // It is a task of its own, so stopping the driver does not
                 // reach it unless it is told: a driver that is stopped takes
@@ -589,10 +700,11 @@ final class EmbeddingScheduler {
                 let store = self.store
                 let burst = Task(priority: pace.priority) {
                     try await store.embedNextBatch(
-                        in: uuid,
+                        in: targetUUID,
                         embedder: embedder,
                         scope: scope,
                         maxSpans: pace.batchSize,
+                        paratext: paratext,
                     )
                 }
                 written = try await withTaskCancellationHandler {
@@ -602,6 +714,12 @@ final class EmbeddingScheduler {
                 }
             } catch is CancellationError {
                 break
+            } catch where targetUUID != uuid {
+                // One earlier volume that cannot be embedded is passed over
+                // for this run; the open book and the others carry on.
+                logEarlierVolumeSkipped(error)
+                completedEarlier.insert(targetUUID)
+                continue
             } catch {
                 IssaLog.info("ask background embedding paused", [
                     "kind": String(describing: type(of: error)),
@@ -615,10 +733,15 @@ final class EmbeddingScheduler {
             guard !Task.isCancelled else { break }
 
             if written > 0 {
-                if sessionStart == nil { sessionStart = burstStart }
-                sessionWritten += written
+                if targetUUID == uuid {
+                    if sessionStart == nil { sessionStart = burstStart }
+                    sessionWritten += written
+                }
                 recordCompileMarker(for: embedder.modelID)
                 updateThroughputBaseline(written: written, elapsed: burstStart.duration(to: clock.now))
+            } else if tier == .earlierVolumes {
+                completedEarlier.insert(targetUUID)
+                continue
             } else {
                 break
             }
@@ -629,6 +752,12 @@ final class EmbeddingScheduler {
         }
 
         flushTimingLog(bookUUID: sessionBookUUID, written: sessionWritten, start: sessionStart)
+    }
+
+    private func logEarlierVolumeSkipped(_ error: any Error) {
+        IssaLog.info("ask earlier-volume embedding skipped", [
+            "kind": String(describing: type(of: error)),
+        ])
     }
 
     private func interruptibleSleep(_ duration: Duration) async {
@@ -646,6 +775,7 @@ final class EmbeddingScheduler {
     // MARK: - Conditions & Metrics
 
     private func currentConditions() -> EmbeddingPolicy.DeviceConditions {
+        if let conditionsOverride { return conditionsOverride() }
         let info = ProcessInfo.processInfo
         let isCharging: Bool
         let batteryLevel: Float?
