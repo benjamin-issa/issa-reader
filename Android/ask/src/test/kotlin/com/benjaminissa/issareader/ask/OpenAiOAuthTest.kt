@@ -919,10 +919,64 @@ class OpenAiOAuthTest {
     fun `ProviderCatalog parses Sign in with ChatGPT v1 models format and filters visibility`() = runBlocking {
         json(planModels)
         val models = ProviderCatalog.models(ProviderKind.OPENAI, "oauth-token", client, server.url("/v1/"))
-        assertEquals(listOf("gpt-6.2-sol", "gpt-6.1-terra"), models.map { it.id })
-        assertEquals("GPT-6.2 Sol", models[0].displayName)
+        // Terra leads: it is the model a new connection starts on. It was
+        // Sol, floated above the Terra the server listed first.
+        assertEquals(listOf("gpt-6.1-terra", "gpt-6.2-sol"), models.map { it.id })
+        assertEquals("GPT-6.1 Terra", models[0].displayName)
         assertTrue(models[0].supportsEffort)
-        assertEquals(400_000, models[1].contextSize)
+        assertEquals(400_000, models[0].contextSize)
+        assertEquals("GPT-6.2 Sol", models[1].displayName)
+    }
+
+    /**
+     * A plan's list comes in the server's order and without dates. The newest
+     * Terra is found by its version alone and moved to the front; nothing
+     * else changes place.
+     */
+    @Test
+    fun `a ChatGPT plan's list leads with its newest Terra and keeps the server's order behind it`() = runBlocking {
+        json(
+            """
+            {"models":[
+              {"slug":"gpt-6.2-astra","display_name":"GPT-6.2 Astra","visibility":"list"},
+              {"slug":"gpt-5.6-terra","display_name":"GPT-5.6 Terra","visibility":"list"},
+              {"slug":"gpt-6.2-sol","display_name":"GPT-6.2 Sol","visibility":"list"},
+              {"slug":"gpt-6.1-terra","display_name":"GPT-6.1 Terra","visibility":"list"},
+              {"slug":"gpt-6-luna","display_name":"GPT-6 Luna","visibility":"list"},
+              {"slug":"gpt-6.1-terra","display_name":"GPT-6.1 Terra","visibility":"list"}
+            ]}
+            """.trimIndent(),
+        )
+        val models = ProviderCatalog.models(ProviderKind.OPENAI, "oauth-token", client, server.url("/v1/"))
+        assertEquals(listOf("gpt-6.1-terra", "gpt-6.2-astra", "gpt-5.6-terra", "gpt-6.2-sol", "gpt-6-luna"), models.map { it.id })
+        assertTrue(models.all { it.created == null })
+        assertEquals(models[0], ProviderKind.OPENAI.preferredModel(models))
+    }
+
+    @Test
+    fun `a ChatGPT plan with no Terra still leads with Sol, and one with neither keeps the server's order`() = runBlocking {
+        json(
+            """
+            {"models":[
+              {"slug":"gpt-6-luna","display_name":"GPT-6 Luna","visibility":"list"},
+              {"slug":"gpt-6.2-sol","display_name":"GPT-6.2 Sol","visibility":"list"}
+            ]}
+            """.trimIndent(),
+        )
+        val first = ProviderCatalog.models(ProviderKind.OPENAI, "oauth-token", client, server.url("/v1/"))
+        assertEquals(listOf("gpt-6.2-sol", "gpt-6-luna"), first.map { it.id })
+
+        json(
+            """
+            {"models":[
+              {"slug":"gpt-6-luna","display_name":"GPT-6 Luna","visibility":"list"},
+              {"slug":"gpt-6.2-astra","display_name":"GPT-6.2 Astra","visibility":"list"}
+            ]}
+            """.trimIndent(),
+        )
+        val second = ProviderCatalog.models(ProviderKind.OPENAI, "oauth-token", client, server.url("/v1/"))
+        assertEquals(listOf("gpt-6-luna", "gpt-6.2-astra"), second.map { it.id })
+        assertEquals("gpt-6-luna", ProviderKind.OPENAI.preferredModel(second)?.id)
     }
 
     @Test
@@ -942,6 +996,7 @@ class OpenAiOAuthTest {
             """.trimIndent(),
         )
         val models = ProviderCatalog.models({ "at_plan" }, client, server.url("/v1/"))
+        // The plan's one Terra is hidden, so Sol is where a connection starts.
         assertEquals("the preferred model first, then the server's order, each once", listOf("gpt-6.2-sol", "gpt-6-luna", "gpt-6.2-astra", "gpt-4.1"), models.map { it.id })
         val luna = models[1]
         assertEquals("an empty name is made from the slug", "GPT-6 Luna", luna.displayName)
@@ -965,7 +1020,7 @@ class OpenAiOAuthTest {
     fun `a plan's list is asked for again with a refreshed token, once`() = runBlocking {
         respond { request -> if (request.headers["Authorization"] == "Bearer expired_token") refusal(401) else MockResponse.Builder().body(planModels).build() }
         val tokens = Tokens()
-        assertEquals(listOf("gpt-6.2-sol", "gpt-6.1-terra"), ProviderCatalog.models(tokens.provider, client, server.url("/v1/")).map { it.id })
+        assertEquals(listOf("gpt-6.1-terra", "gpt-6.2-sol"), ProviderCatalog.models(tokens.provider, client, server.url("/v1/")).map { it.id })
         assertEquals(2, server.requestCount)
         assertEquals(listOf("expired_token"), tokens.rejected)
     }

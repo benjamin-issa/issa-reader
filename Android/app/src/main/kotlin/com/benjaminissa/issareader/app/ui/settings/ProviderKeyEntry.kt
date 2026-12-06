@@ -132,7 +132,7 @@ internal fun ProviderKeyEntry(kind: ProviderKind, coordinator: AskCoordinator, o
             try {
                 val models = coordinator.models(kind, candidate)
                 checked = candidate
-                chosen = models.preferred(kind)
+                chosen = kind.preferredModel(models)
                 step = KeyStep.Choose(models)
             } catch (cancelled: CancellationException) {
                 throw cancelled

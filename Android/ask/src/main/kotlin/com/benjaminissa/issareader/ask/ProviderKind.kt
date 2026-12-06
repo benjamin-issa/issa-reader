@@ -55,15 +55,33 @@ enum class ProviderKind(val rawValue: String) {
         }
 
     /**
-     * The model preselected when a key is registered, if the key can use it:
-     * each provider's best in the 1.8.0 study (Claude Opus 5.5 94%, GPT-6.2 Sol
-     * 97%, on 144 questions from the reader's library).
+     * The model a new connection starts on, out of those the account lists.
+     *
+     * Anthropic's is its best in the 1.8.0 study (Claude Opus 5.5, 94% on 144
+     * questions from the reader's library), when the key can use it.
+     *
+     * OpenAI's was that study's best too (GPT-6.2 Sol, 97%), and is now the
+     * newest Terra the account lists. Testers found Terra answers nearly as
+     * well as Sol at a fraction of the cost, and the cost is the reader's:
+     * questions are billed to their own account or counted against their
+     * plan. "The newest" rather than one id, so the default moves with the
+     * family instead of waiting for a release of the app; an account with no
+     * Terra keeps the old preference, Sol.
+     *
+     * The first model listed when none of those is there. One rule for a
+     * ChatGPT plan and an API key, and one place for it: the list is ordered
+     * by this ([ProviderCatalog]) and the screen preselects by it, and the
+     * two disagreeing is a row at the top that is not the one ticked.
+     *
+     * Only for a connection being made. A reader already connected keeps the
+     * model stored with their account.
+     *
+     * @return null only when [among] is empty.
      */
-    val preferredModelId: String
-        get() = when (this) {
-            ANTHROPIC -> "claude-opus-5-5"
-            OPENAI -> "gpt-6.2-sol"
-        }
+    fun preferredModel(among: List<ProviderModel>): ProviderModel? = when (this) {
+        ANTHROPIC -> among.firstOrNull { it.id == "claude-opus-5-5" } ?: among.firstOrNull()
+        OPENAI -> newestTerra(among) ?: among.firstOrNull { it.id == "gpt-6.2-sol" } ?: among.firstOrNull()
+    }
 
     /**
      * Models the provider study measured with the app's prompts, marked
@@ -75,9 +93,80 @@ enum class ProviderKind(val rawValue: String) {
             OPENAI -> setOf("gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-6-luna")
         }
 
+    /** The version a Terra's id names, and whether the id is the family's own or a variant of it. */
+    internal data class TerraVersion(val version: List<Long>, val isVariant: Boolean)
+
     companion object {
         /** The provider a stored name stands for, or null for one this build does not know. */
         fun fromRawValue(raw: String?): ProviderKind? = entries.firstOrNull { it.rawValue == raw }
+
+        /**
+         * The newest of OpenAI's Terra models in a list, or null when it has
+         * none.
+         *
+         * By the version in the id first, compared as numbers: 6.10 is newer
+         * than 6.9, and as text it is older. Then the family's own id before
+         * a variant of it (a dated snapshot, a preview), since that id is the
+         * one the study ran. Then the release date where the list gives one,
+         * which a ChatGPT plan's does not. Then the order listed, so the same
+         * list always gives the same answer.
+         */
+        internal fun newestTerra(among: List<ProviderModel>): ProviderModel? {
+            class Candidate(val offset: Int, val model: ProviderModel, val terra: TerraVersion)
+
+            fun precedes(lhs: Candidate, rhs: Candidate): Boolean {
+                if (isNewer(lhs.terra.version, rhs.terra.version)) return true
+                if (isNewer(rhs.terra.version, lhs.terra.version)) return false
+                if (lhs.terra.isVariant != rhs.terra.isVariant) return rhs.terra.isVariant
+                val left = lhs.model.created
+                val right = rhs.model.created
+                return if (left != null && right != null && left != right) left > right else lhs.offset < rhs.offset
+            }
+
+            var newest: Candidate? = null
+            among.forEachIndexed { offset, model ->
+                val terra = terraVersion(model.id) ?: return@forEachIndexed
+                val candidate = Candidate(offset, model, terra)
+                val best = newest
+                if (best == null || precedes(candidate, best)) newest = candidate
+            }
+            return newest?.model
+        }
+
+        /**
+         * The version a Terra's id names, or null when the id is not a
+         * Terra's.
+         *
+         * `gpt-6.1-terra` is 6.1; `gpt-7-terra` is 7;
+         * `gpt-6.1-terra-2026-08-07` is 6.1 and a variant. Strict about the
+         * shape: a reader's fine-tune (`ft:gpt-6.1-terra:…`) names the family
+         * and is not a model to choose for them, and an id with the word
+         * somewhere else in it is some other model.
+         */
+        internal fun terraVersion(id: String): TerraVersion? {
+            val lower = id.lowercase()
+            if (!lower.startsWith("gpt-")) return null
+            val parts = lower.removePrefix("gpt-").split("-")
+            if (parts.size < 2 || parts[1] != "terra") return null
+            val version = parts[0].split(".").map { number ->
+                if (number.isEmpty() || !number.all { it in '0'..'9' }) return null
+                number.toLongOrNull() ?: return null
+            }
+            return TerraVersion(version, isVariant = parts.size > 2)
+        }
+
+        /**
+         * Major, then minor, then whatever follows, each as a number; a part
+         * one id leaves out counts as zero, so 7 and 7.0 are the same version.
+         */
+        private fun isNewer(lhs: List<Long>, rhs: List<Long>): Boolean {
+            for (index in 0 until maxOf(lhs.size, rhs.size)) {
+                val left = lhs.getOrElse(index) { 0 }
+                val right = rhs.getOrElse(index) { 0 }
+                if (left != right) return left > right
+            }
+            return false
+        }
     }
 }
 

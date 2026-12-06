@@ -86,7 +86,7 @@ internal fun ChatGPTConnect(coordinator: AskCoordinator, onBack: () -> Unit, onU
 
     val ready = pending as? PendingSignIn.Ready
     if (ready != null) {
-        var chosen by remember(ready) { mutableStateOf(ready.models.preferred(ProviderKind.OPENAI)) }
+        var chosen by remember(ready) { mutableStateOf(ProviderKind.OPENAI.preferredModel(ready.models)) }
         // As for a key: a new account starts as the default, a sign-in that
         // replaces OpenAI's key or sign-in starts where the reader left it.
         var makeDefault by remember(ready) {

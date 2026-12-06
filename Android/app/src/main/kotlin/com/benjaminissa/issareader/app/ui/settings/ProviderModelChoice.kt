@@ -89,9 +89,6 @@ internal fun LazyListScope.modelChoices(
     }
 }
 
-/** The model a list starts on: the provider's preferred one where it is offered, else the first. */
-internal fun List<ProviderModel>.preferred(kind: ProviderKind): ProviderModel? = firstOrNull { it.id == kind.preferredModelId } ?: firstOrNull()
-
 /**
  * "Make it my default", on unless the reader turns it off: connecting an
  * account is usually so as to ask with it.

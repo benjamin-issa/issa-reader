@@ -6,6 +6,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
@@ -87,6 +88,7 @@ class ProviderKeySetupTest {
     private val checked: MutableList<String> = Collections.synchronizedList(ArrayList())
     private val opus = ProviderModel("claude-opus-5-5", "Claude Opus 5.5", 1_000_000, supportsEffort = true)
     private val sol = ProviderModel("gpt-6.2-sol", "GPT-6.2 Sol", 1_050_000, supportsEffort = true)
+    private val terra = ProviderModel("gpt-6.1-terra", "GPT-6.1 Terra", 1_050_000, supportsEffort = true)
     private val luna = ProviderModel("gpt-6-luna", "GPT-6 Luna", 400_000)
     private val email = "reader@example.com"
 
@@ -95,7 +97,7 @@ class ProviderKeySetupTest {
     private var browserOpened = 0
 
     /** What the plan's model list answers: a list, or what went wrong reading it. */
-    private var planModels: () -> List<ProviderModel> = { listOf(luna, sol) }
+    private var planModels: () -> List<ProviderModel> = { listOf(luna, sol, terra) }
     private val revoked: MutableList<OpenAiOAuthSession> = Collections.synchronizedList(ArrayList())
 
     private fun session(email: String? = this.email) = OpenAiOAuthSession(
@@ -174,7 +176,7 @@ class ProviderKeySetupTest {
         compose.onNodeWithTag("aiKey.signInWithChatGPT").performClick()
         compose.waitForIdle()
         browserAnswer.complete(answer)
-        compose.waitUntil(5_000) { exists("aiKey.model.gpt-6.2-sol") }
+        compose.waitUntil(5_000) { exists("aiKey.model.gpt-6.1-terra") }
     }
 
     // A key
@@ -223,17 +225,19 @@ class ProviderKeySetupTest {
         showKey(ProviderKind.OPENAI)
         compose.onNodeWithTag("aiKey.field").performTextInput("sk-test-1")
         compose.onNodeWithTag("aiKey.check").performClick()
-        listed.complete(listOf(luna, sol))
+        listed.complete(listOf(luna, sol, terra))
         compose.waitUntil(5_000) { exists("aiKey.agree") }
-        // The preferred model is chosen, wherever it is in the list.
-        compose.onNodeWithTag("aiKey.model.gpt-6.2-sol").assertIsSelected()
+        // The preferred model is chosen, wherever it is in the list: the
+        // newest Terra, where it was Sol.
+        compose.onNodeWithTag("aiKey.model.gpt-6.1-terra").assertIsSelected()
+        compose.onNodeWithTag("aiKey.model.gpt-6.2-sol").assertIsNotSelected()
 
         compose.onNode(hasTestTag("aiKey.makeDefault") and isToggleable()).performClick()
         compose.onNode(hasTestTag("aiKey.makeDefault") and isToggleable()).assertIsOff()
         compose.onNodeWithTag("aiKey.agree").performClick()
         compose.waitForIdle()
 
-        assertEquals(sol, coordinator.keys.registration(ProviderKind.OPENAI)?.model)
+        assertEquals(terra, coordinator.keys.registration(ProviderKind.OPENAI)?.model)
         assertNull(settings.askDefaultAnswerer)
         assertTrue("connected is on", coordinator.isProviderOn(ProviderKind.OPENAI))
     }
@@ -365,19 +369,20 @@ class ProviderKeySetupTest {
         assertEquals(1, browserOpened)
 
         browserAnswer.complete(session())
-        compose.waitUntil(5_000) { exists("aiKey.model.gpt-6.2-sol") }
+        compose.waitUntil(5_000) { exists("aiKey.model.gpt-6.1-terra") }
 
         // The plan's list, in the plan's words, with the preferred model chosen whatever its place in it.
         says(AskAICopy.MODEL_HEADER_PLAN)
         says(AskAICopy.MODEL_FOOTER_PLAN)
         doesNotSay(AskAICopy.MODEL_HEADER_KEY)
         says(AskAICopy.makeDefaultSub("ChatGPT"))
-        compose.onNodeWithTag("aiKey.model.gpt-6.2-sol").assertIsSelected()
-        assertEquals("both are models the app was tested with", 2, compose.onAllNodes(hasText(AskAICopy.MODEL_TESTED)).fetchSemanticsNodes().size)
+        compose.onNodeWithTag("aiKey.model.gpt-6.1-terra").assertIsSelected()
+        compose.onNodeWithTag("aiKey.model.gpt-6.2-sol").assertIsNotSelected()
+        assertEquals("all three are models the app was tested with", 3, compose.onAllNodes(hasText(AskAICopy.MODEL_TESTED)).fetchSemanticsNodes().size)
         assertNull("nothing is saved by signing in", tokens.read("openai.oauth"))
         assertFalse(coordinator.keys.hasAny)
 
-        // The other row of the two, and it is that one that is chosen.
+        // Another row of the three, and it is that one that is chosen.
         compose.onNodeWithTag("aiKey.model.gpt-6-luna").performClick()
         compose.onNodeWithTag("aiKey.model.gpt-6-luna").assertIsSelected()
         assertNull(defaults.getString(AIKeys.REGISTRATIONS_KEY))
@@ -493,7 +498,7 @@ class ProviderKeySetupTest {
         browserAnswer.complete(
             OpenAiOAuthSession("at_b", "rt_b", Instant.now().plusSeconds(3600), clientId = "oaiapp_issued", hostId = "urn:uuid:host-1", accountEmail = email),
         )
-        compose.waitUntil(5_000) { exists("aiKey.model.gpt-6.2-sol") }
+        compose.waitUntil(5_000) { exists("aiKey.model.gpt-6.1-terra") }
 
         compose.onNodeWithContentDescription("Back").performClick()
         compose.waitForIdle()
@@ -517,7 +522,7 @@ class ProviderKeySetupTest {
         browserAnswer.complete(
             OpenAiOAuthSession("at_b", "rt_b", Instant.now().plusSeconds(3600), clientId = "oaiapp_issued", hostId = "urn:uuid:host-1", accountEmail = email),
         )
-        compose.waitUntil(5_000) { exists("aiKey.model.gpt-6.2-sol") }
+        compose.waitUntil(5_000) { exists("aiKey.model.gpt-6.1-terra") }
 
         showing = false
         compose.waitForIdle()
@@ -537,7 +542,7 @@ class ProviderKeySetupTest {
         }
         compose.onNodeWithTag("aiKey.signInWithChatGPT").performClick()
         browserAnswer.complete(session())
-        compose.waitUntil(5_000) { exists("aiKey.model.gpt-6.2-sol") }
+        compose.waitUntil(5_000) { exists("aiKey.model.gpt-6.1-terra") }
         assertTrue(coordinator.pendingSignIn is PendingSignIn.Ready)
 
         showing = false
@@ -580,7 +585,7 @@ class ProviderKeySetupTest {
         assertEquals("and no second page was opened", 1, browserOpened)
 
         browserAnswer.complete(session())
-        compose.waitUntil(5_000) { exists("aiKey.model.gpt-6.2-sol") }
+        compose.waitUntil(5_000) { exists("aiKey.model.gpt-6.1-terra") }
         says(AskAICopy.MODEL_HEADER_PLAN)
     }
 
@@ -718,10 +723,13 @@ class ProviderKeySetupTest {
 
         says(AskAICopy.MODEL_HEADER_PLAN)
         says(AskAICopy.MODEL_FOOTER_PLAN)
+        // The account's own model, though the list now leads with Terra: a
+        // reader already connected is not moved.
         compose.onNodeWithTag("aiKey.model.gpt-6.2-sol").assertIsSelected()
+        compose.onNodeWithTag("aiKey.model.gpt-6.1-terra").assertIsNotSelected()
         compose.onNodeWithTag("aiKey.useModel").assertHasNoClickAction()
 
-        // The other row of the list, which is not the one in use.
+        // Another row of the list, which is not the one in use.
         compose.onNodeWithTag("aiKey.model.gpt-6-luna").performClick()
         compose.onNodeWithTag("aiKey.useModel").performClick()
 

@@ -79,10 +79,13 @@ class AskAIScreenshotTest {
     private val listed = CompletableDeferred<List<ProviderModel>>()
     private val browserAnswer = CompletableDeferred<OpenAiOAuthSession>()
 
+    private val terra = ProviderModel("gpt-6.1-terra", "GPT-6.1 Terra", 1_050_000, supportsEffort = true)
     private val sol = ProviderModel("gpt-6.2-sol", "GPT-6.2 Sol", 1_050_000, supportsEffort = true)
     private val astra = ProviderModel("gpt-6.2-astra", "GPT-6.2 Astra", 1_050_000)
-    private val terra = ProviderModel("gpt-6.1-terra", "GPT-6.1 Terra", 1_050_000)
     private val luna = ProviderModel("gpt-6-luna", "GPT-6 Luna", 400_000)
+
+    /** A ChatGPT plan's list as the catalogue orders it: the model a connection starts on, then the server's order. */
+    private val planModels = listOf(terra, sol, astra, luna)
     private val opus = ProviderModel("claude-opus-5-5", "Claude Opus 5.5", 1_000_000, supportsEffort = true)
     private val sonnet = ProviderModel("claude-sonnet-5-5", "Claude Sonnet 5.5", 1_000_000)
     private val haiku = ProviderModel("claude-haiku-5-5", "Claude Haiku 5.5", 200_000)
@@ -100,7 +103,7 @@ class AskAIScreenshotTest {
         centre = SignOutCentre(),
         keys = AIKeys(TestTokens(), defaults),
         catalog = { _, _ -> listed.await() },
-        chatGpt = ChatGptSignIn(browser = OpenAiSignInBrowser { _, _, _ -> browserAnswer.await() }, catalog = { listOf(sol, astra, terra, luna) }),
+        chatGpt = ChatGptSignIn(browser = OpenAiSignInBrowser { _, _, _ -> browserAnswer.await() }, catalog = { planModels }),
     )
 
     @After
@@ -146,7 +149,7 @@ class AskAIScreenshotTest {
         defaultPlace = "OpenAI",
         device = DeviceCardModel(available = true, isDefault = false),
         accounts = listOf(
-            AccountRowModel(AccountMethod.CHATGPT, AskAICopy.accountSubChatGpt("GPT-6.2 Sol"), connected = true, isDefault = true),
+            AccountRowModel(AccountMethod.CHATGPT, AskAICopy.accountSubChatGpt("GPT-6.1 Terra"), connected = true, isDefault = true),
             AccountRowModel(AccountMethod.OPENAI_KEY, AskAICopy.REPLACES_CHATGPT, connected = false),
             AccountRowModel(AccountMethod.ANTHROPIC_KEY, AskAICopy.accountSubKey("Claude Opus 5.5"), connected = true, isOn = false),
         ),
@@ -216,7 +219,7 @@ class AskAIScreenshotTest {
                 offered = listOf(AskAnswerer.OPENAI, AskAnswerer.DEVICE),
                 switchedOff = listOf(ProviderKind.ANTHROPIC),
                 current = AskAnswerer.OPENAI,
-                title = { AskDefaults.choiceTitle(it, mapOf(AskAnswerer.OPENAI to "GPT-6.2 Sol", AskAnswerer.ANTHROPIC to "Claude Opus 5.5")[it], noun = "phone") },
+                title = { AskDefaults.choiceTitle(it, mapOf(AskAnswerer.OPENAI to "GPT-6.1 Terra", AskAnswerer.ANTHROPIC to "Claude Opus 5.5")[it], noun = "phone") },
                 onChoose = {},
                 onDismiss = {},
                 noun = "phone",
@@ -288,7 +291,7 @@ class AskAIScreenshotTest {
         chatGpt()
         compose.onNodeWithTag("aiKey.signInWithChatGPT").performClick()
         browserAnswer.complete(session())
-        waitFor("aiKey.model.gpt-6.2-sol")
+        waitFor("aiKey.model.gpt-6.1-terra")
         capture("askai-11-chatgpt-model-402")
     }
 
@@ -305,7 +308,7 @@ class AskAIScreenshotTest {
         key(ProviderKind.OPENAI)
         compose.onNodeWithTag("aiKey.field").performTextInput("sk-proj-test-1")
         compose.onNodeWithTag("aiKey.check").performClick()
-        listed.complete(listOf(sol, astra, terra, luna))
+        listed.complete(planModels)
         waitFor("aiKey.agree")
         capture("askai-14-key-model-402")
     }
@@ -352,14 +355,14 @@ class AskAIScreenshotTest {
 
     @Test @Config(qualifiers = "w402dp-h1300dp-xxhdpi")
     fun manageChatGpt() {
-        coordinator.registerSignIn(ProviderKind.OPENAI, session(), sol, makeDefault = true)
+        coordinator.registerSignIn(ProviderKind.OPENAI, session(), terra, makeDefault = true)
         show { ProviderManagePage(ProviderKind.OPENAI, coordinator, onBack = {}, onChangeModel = {}, onKey = {}) }
         capture("askai-20-manage-chatgpt-402")
     }
 
     @Test @Config(qualifiers = "w402dp-h874dp-xxhdpi")
     fun signOut() {
-        coordinator.registerSignIn(ProviderKind.OPENAI, session(), sol)
+        coordinator.registerSignIn(ProviderKind.OPENAI, session(), terra)
         show { ProviderManagePage(ProviderKind.OPENAI, coordinator, onBack = {}, onChangeModel = {}, onKey = {}) }
         compose.onNodeWithTag("aiKey.remove").performClick()
         capture("askai-21-sign-out-402")
@@ -444,7 +447,7 @@ class AskAIScreenshotTest {
                     choices = listOf(AskAnswerer.OPENAI, AskAnswerer.DEVICE),
                     chosen = AskAnswerer.OPENAI,
                     default = AskAnswerer.OPENAI,
-                    title = { AskDefaults.choiceTitle(it, if (it == AskAnswerer.OPENAI) "GPT-6.2 Sol" else null, noun = "phone") },
+                    title = { AskDefaults.choiceTitle(it, if (it == AskAnswerer.OPENAI) "GPT-6.1 Terra" else null, noun = "phone") },
                     band = AskDisclosure.caption(AskAnswerer.OPENAI, chatGptPlan = true, noun = "phone"),
                     onChoose = {},
                     noun = "phone",
