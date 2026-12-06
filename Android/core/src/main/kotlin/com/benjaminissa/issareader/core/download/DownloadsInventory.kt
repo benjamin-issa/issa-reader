@@ -181,6 +181,20 @@ data class DownloadsInventory(
         fun departed(previous: Set<String>, current: Set<String>): Set<String> = previous - current
 
         /**
+         * The books with something to listen to on the device: a read-along
+         * or an audiobook, whatever else is there.
+         *
+         * The car's reading of the same directory. "Downloaded" by book
+         * stopped meaning "will play with no signal" when an ebook could be
+         * downloaded on its own, and the Ask sheet can fetch a whole series'
+         * ebooks in one tap: every one of them then stood on the car's
+         * offline shelf with no audio behind it. Named and here for the
+         * reason [departed] is.
+         */
+        fun booksWithAudio(editions: Map<String, Set<BookContentService.Format>>): Set<String> =
+            editions.filterValues { formats -> formats.any { it.carriesAudio } }.keys
+
+        /**
          * Walks the disk and groups what it finds, off the caller's thread.
          * One directory read for both the per-file sizes and the total;
          * non-recursive, because downloads are flat files.

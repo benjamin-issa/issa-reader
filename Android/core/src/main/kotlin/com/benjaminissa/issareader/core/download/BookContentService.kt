@@ -68,6 +68,16 @@ class BookContentService(private val client: ApiClient, cacheDirectory: File? = 
          */
         val carriesText: Boolean get() = this != AUDIOBOOK
 
+        /**
+         * Whether this edition can be listened to with nothing but itself.
+         *
+         * A read-along carries its narration inside the EPUB and an audiobook
+         * is nothing else; an ebook has none. So a book with only its ebook
+         * on the device is downloaded and still cannot be played without a
+         * signal, which is the one thing a car asks.
+         */
+        val carriesAudio: Boolean get() = this != EBOOK
+
         companion object {
             fun fromRawValue(raw: String): Format? = entries.firstOrNull { it.rawValue == raw }
         }
@@ -280,14 +290,35 @@ class BookContentService(private val client: ApiClient, cacheDirectory: File? = 
          * "sign out and delete my downloads" — so it is answered.
          */
         @Throws(IOException::class)
-        fun downloadedBookUuids(directory: File? = null): Set<String> {
+        fun downloadedBookUuids(directory: File? = null): Set<String> = downloadedEditions(directory).keys
+
+        /**
+         * Every book with a file on disk and which of its editions they are,
+         * from the same single directory read.
+         *
+         * For a caller that has to tell the editions apart across a whole
+         * library: "is this book on the device" and "can this book be played
+         * with no signal" have different answers once an ebook can be
+         * downloaded on its own, and asking [downloadedFormats] of every book
+         * to find out is the per-book `stat`s the single read exists to avoid.
+         *
+         * Throws, and answers an absent directory with nothing, for the
+         * reasons [downloadedBookUuids] gives.
+         */
+        @Throws(IOException::class)
+        fun downloadedEditions(directory: File? = null): Map<String, Set<Format>> {
             val base = directory ?: preparedDefaultDirectory
             val names = try {
                 Files.newDirectoryStream(base.toPath()).use { stream -> stream.map { it.fileName.toString() } }
             } catch (_: NoSuchFileException) {
-                return emptySet()
+                return emptyMap()
             }
-            return names.mapNotNull(::bookUuid).toSet()
+            val editions = HashMap<String, MutableSet<Format>>()
+            for (name in names) {
+                val (bookUuid, format) = decodeFilename(name) ?: continue
+                editions.getOrPut(bookUuid) { mutableSetOf() }.add(format)
+            }
+            return editions
         }
 
         /** The uuid a download's filename encodes, or null if it is not one of ours. */

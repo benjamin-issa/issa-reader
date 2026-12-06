@@ -4,6 +4,8 @@ import android.net.Uri
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.session.MediaConstants
+import com.benjaminissa.issareader.core.download.BookContentService.Format
+import com.benjaminissa.issareader.core.download.DownloadsInventory
 import com.benjaminissa.issareader.core.sync.CarCatalogue
 import com.benjaminissa.issareader.playback.android.SessionMediaIds
 import org.junit.Assert.assertEquals
@@ -111,7 +113,7 @@ class AutoBrowseTreeTest {
     fun aRowSaysWhatCarPlaySaid() {
         val catalogue = AutoBrowseTree.catalogue(
             listOf(book("Dracula", author = "Bram Stoker", progress = 0.5, positionTimestamp = 10.0, audioDuration = 7200.0)),
-            downloadedUuids = setOf("dracula"),
+            downloadedAudioUuids = setOf("dracula"),
         )
         val cover = Uri.parse("content://com.benjaminissa.issareader.covers/key")
         val row = AutoBrowseTree.items(catalogue, CarCatalogue.Shelf.RECENT) { cover }.single()
@@ -125,6 +127,50 @@ class AutoBrowseTreeTest {
         assertEquals(MediaConstants.EXTRAS_VALUE_COMPLETION_STATUS_PARTIALLY_PLAYED, extras.getInt(MediaConstants.EXTRAS_KEY_COMPLETION_STATUS))
         assertEquals(0.5, extras.getDouble(MediaConstants.EXTRAS_KEY_COMPLETION_PERCENTAGE), 0.0)
         assertEquals(MediaConstants.EXTRAS_VALUE_STATUS_DOWNLOADED, extras.getLong(MediaConstants.EXTRAS_KEY_DOWNLOAD_STATUS))
+    }
+
+    /**
+     * The Downloaded tab, and each row's downloaded mark, go by the audio on
+     * the phone: a book whose ebook alone is here plays nothing in a tunnel.
+     * `CarCatalogueTest`'s six books, with the ebook-only ones second, fourth
+     * and last, and each row asked for by the book it stands for.
+     */
+    @Test
+    fun onlyAudioOnThePhoneIsDownloaded() {
+        val books = listOf(
+            book("Alice", progress = 0.5, positionTimestamp = 60.0),
+            book("Dracula", progress = 0.5, positionTimestamp = 50.0),
+            book("Emma", progress = 0.5, positionTimestamp = 40.0, narrated = true),
+            book("Kidnapped", progress = 0.5, positionTimestamp = 30.0, narrated = true),
+            book("Persuasion", progress = 0.5, positionTimestamp = 20.0),
+            book("Walden", progress = 0.5, positionTimestamp = 10.0, narrated = true),
+        )
+        val onDisk = mapOf(
+            "alice" to setOf(Format.AUDIOBOOK),
+            "dracula" to setOf(Format.EBOOK),
+            "emma" to setOf(Format.EBOOK, Format.READALOUD),
+            "kidnapped" to setOf(Format.EBOOK),
+            "persuasion" to setOf(Format.AUDIOBOOK, Format.EBOOK),
+            "walden" to setOf(Format.EBOOK),
+        )
+        val catalogue = AutoBrowseTree.catalogue(books, downloadedAudioUuids = DownloadsInventory.booksWithAudio(onDisk))
+
+        val tab = AutoBrowseTree.items(catalogue, CarCatalogue.Shelf.DOWNLOADED)
+        assertEquals(listOf("alice", "emma", "persuasion").map(SessionMediaIds::book), tab.map { it.mediaId })
+
+        fun MediaItem.downloadStatus() = mediaMetadata.extras?.getLong(MediaConstants.EXTRAS_KEY_DOWNLOAD_STATUS)
+        val library = AutoBrowseTree.items(catalogue, CarCatalogue.Shelf.LIBRARY)
+        assertEquals(listOf("alice", "dracula", "emma", "kidnapped", "persuasion", "walden").map(SessionMediaIds::book), library.map { it.mediaId })
+        // A middle row and the last one, and the row between them that is on the phone.
+        assertEquals(SessionMediaIds.book("kidnapped"), library[3].mediaId)
+        assertEquals(MediaConstants.EXTRAS_VALUE_STATUS_NOT_DOWNLOADED, library[3].downloadStatus())
+        assertEquals(SessionMediaIds.book("walden"), library[5].mediaId)
+        assertEquals(MediaConstants.EXTRAS_VALUE_STATUS_NOT_DOWNLOADED, library[5].downloadStatus())
+        assertEquals(SessionMediaIds.book("persuasion"), library[4].mediaId)
+        assertEquals(MediaConstants.EXTRAS_VALUE_STATUS_DOWNLOADED, library[4].downloadStatus())
+        assertEquals(MediaConstants.EXTRAS_VALUE_STATUS_NOT_DOWNLOADED, library[1].downloadStatus())
+        assertEquals(MediaConstants.EXTRAS_VALUE_STATUS_DOWNLOADED, library[0].downloadStatus())
+        assertEquals(MediaConstants.EXTRAS_VALUE_STATUS_DOWNLOADED, library[2].downloadStatus())
     }
 
     /** Not started, and finished, read as such. */
@@ -178,7 +224,7 @@ class AutoBrowseTreeTest {
                 book("Listed Locally", progress = 0.2, positionTimestamp = 40.0),
                 book("Server", progress = 0.1, positionTimestamp = 30.0),
             ),
-            downloadedUuids = setOf("mine", "listed-locally", "server"),
+            downloadedAudioUuids = setOf("mine", "listed-locally", "server"),
             localUuids = setOf("listed-locally"),
         )
         for (shelf in CarCatalogue.Shelf.entries) {

@@ -340,6 +340,69 @@ class DownloadFilenameTest {
     }
 
     /**
+     * The same read, with the editions kept: the car needs to know which
+     * books have their audio here, and one `stat` per book per format to find
+     * out is what the single read exists to avoid.
+     */
+    @Test
+    fun editionsByBookFromOneRead() {
+        val directory = temporaryDirectory("issa-editions")
+        directory.mkdirs()
+        try {
+            val one = "11111111-1111-4111-8111-111111111111"
+            val two = "22222222-2222-4222-8222-222222222222"
+            val three = "33333333-3333-4333-8333-333333333333"
+            val names = listOf(
+                "$one-ebook.epub", "$one-readaloud.epub",
+                "$two-audiobook.epub", "$two-audiobook-manifest.json",
+                "$three-ebook.epub", "notes.txt", "..-ebook.epub",
+            )
+            for (name in names) File(directory, name).writeBytes(ByteArray(0))
+            val editions = BookContentService.downloadedEditions(directory)
+            assertEquals(
+                mapOf(
+                    one to setOf(BookContentService.Format.EBOOK, BookContentService.Format.READALOUD),
+                    two to setOf(BookContentService.Format.AUDIOBOOK),
+                    three to setOf(BookContentService.Format.EBOOK),
+                ),
+                editions,
+            )
+            // The by-book set is the same read with the editions dropped.
+            assertEquals(editions.keys, BookContentService.downloadedBookUuids(directory))
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    /**
+     * A directory that is not there has no editions, and one that cannot be
+     * read throws: the read's failures are [BookContentService.downloadedBookUuids]'
+     * own, and so is what stands for "unreadable" under a privileged user.
+     */
+    @Test
+    fun editionsShareTheReadsFailures() {
+        assertTrue(BookContentService.downloadedEditions(temporaryDirectory("issa-absent")).isEmpty())
+
+        val directory = temporaryDirectory("issa-unreadable")
+        directory.mkdirs()
+        try {
+            File(directory, "$UUID-readaloud.epub").writeBytes(ByteArray(0))
+            Files.setPosixFilePermissions(directory.toPath(), PosixFilePermissions.fromString("---------"))
+            if (Files.isReadable(directory.toPath())) {
+                Files.setPosixFilePermissions(directory.toPath(), PosixFilePermissions.fromString("rwxr-xr-x"))
+                val notADirectory = File(directory, "Books")
+                notADirectory.writeText("a file where the directory should be")
+                assertThrowing<IOException> { BookContentService.downloadedEditions(notADirectory) }
+            } else {
+                assertThrowing<IOException> { BookContentService.downloadedEditions(directory) }
+            }
+        } finally {
+            Files.setPosixFilePermissions(directory.toPath(), PosixFilePermissions.fromString("rwxr-xr-x"))
+            directory.deleteRecursively()
+        }
+    }
+
+    /**
      * A directory that cannot be read is an error, not an empty library: the
      * sweep downstream reads "no books on disk" as "every book departed" and
      * deletes what none of them can get back.

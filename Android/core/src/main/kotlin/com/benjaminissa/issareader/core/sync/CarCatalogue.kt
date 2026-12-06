@@ -18,7 +18,20 @@ import com.benjaminissa.issareader.core.model.swiftMin
  */
 class CarCatalogue(
     val books: List<Book>,
-    val downloadedUuids: Set<String> = emptySet(),
+    /**
+     * The books whose read-along or audiobook is on the phone.
+     *
+     * Not the books with *a* download. This was `downloadedUuids`, the
+     * library's set, which holds a book as soon as any edition of it is on
+     * the device, and that was the same thing only while nobody downloaded an
+     * ebook by itself. The Ask sheet now fetches the ebooks of a whole series
+     * in one tap, and each of them stood on the Downloaded shelf marked as
+     * playable offline: a row that streams, or in a tunnel does nothing. The
+     * name says which set is wanted so the next caller cannot hand over the
+     * other one. The library's own Downloaded shelf stays by book, because it
+     * lists what is on the device rather than what can be played.
+     */
+    val downloadedAudioUuids: Set<String> = emptySet(),
 ) {
     /**
      * The car's tabs.
@@ -61,7 +74,8 @@ class CarCatalogue(
         val progress: Double?,
         /**
          * Whether it will play with no signal, which in a car is the
-         * difference between working and not.
+         * difference between working and not. True only when the audio is on
+         * the phone: the book's ebook being there plays nothing.
          */
         val isDownloaded: Boolean,
     )
@@ -102,7 +116,7 @@ class CarCatalogue(
             // never yet opened is precisely what this shelf exists to offer.
             // In-progress books come first, most recently positioned on top;
             // unstarted downloads follow in the library's own order.
-            Shelf.DOWNLOADED -> playable.filter { it.uuid in downloadedUuids }
+            Shelf.DOWNLOADED -> playable.filter { it.uuid in downloadedAudioUuids }
                 .sortedByDescending { it.position?.timestamp ?: 0.0 }
         }
         return selected.take(limit).map(::entry)
@@ -113,7 +127,7 @@ class CarCatalogue(
         title = book.title,
         subtitle = subtitle(book),
         progress = book.progress,
-        isDownloaded = book.uuid in downloadedUuids,
+        isDownloaded = book.uuid in downloadedAudioUuids,
     )
 
     /** Driving glanceability: author plus time remaining. */

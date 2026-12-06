@@ -71,7 +71,7 @@ class IssaPlaybackServiceTest {
 
     @Before
     fun setUp() {
-        host = FakeHost(books = listOf(dracula, dune, fresh, silent, mine), downloaded = setOf("dune", "mine"))
+        host = FakeHost(books = listOf(dracula, dune, fresh, silent, mine), downloadedAudio = setOf("dune", "mine"))
         TestPlaybackService.nextHost = host
         controller = Robolectric.buildService(TestPlaybackService::class.java).create()
         service = controller.get()

@@ -2,6 +2,8 @@ package com.benjaminissa.issareader.core.sync
 
 import com.benjaminissa.issareader.core.bookJson
 import com.benjaminissa.issareader.core.decodeBook
+import com.benjaminissa.issareader.core.download.BookContentService.Format
+import com.benjaminissa.issareader.core.download.DownloadsInventory
 import com.benjaminissa.issareader.core.model.Book
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -119,7 +121,7 @@ class CarCatalogueTest {
                 book("OnDevice", progress = 0.5, positionTimestamp = 10.0),
                 book("Streamed", progress = 0.5, positionTimestamp = 20.0),
             ),
-            downloadedUuids = setOf("OnDevice"),
+            downloadedAudioUuids = setOf("OnDevice"),
         )
         val entries = catalogue.entries(CarCatalogue.Shelf.DOWNLOADED, limit = PLENTY)
         assertEquals(listOf("OnDevice"), entries.map { it.title })
@@ -138,11 +140,65 @@ class CarCatalogueTest {
                 book("HalfDone", progress = 0.5, positionTimestamp = 10.0),
                 book("Streamed", progress = 0.5, positionTimestamp = 20.0),
             ),
-            downloadedUuids = setOf("FreshDownload", "HalfDone"),
+            downloadedAudioUuids = setOf("FreshDownload", "HalfDone"),
         )
         val titles = catalogue.entries(CarCatalogue.Shelf.DOWNLOADED, limit = PLENTY).map { it.title }
         // In progress first, most recent on top; unstarted downloads follow.
         assertEquals(listOf("HalfDone", "FreshDownload"), titles)
+    }
+
+    /**
+     * The bug this pins. The shelf was handed the library's by-book set, in
+     * which a book counts as soon as any edition is on the phone, and the Ask
+     * sheet downloads a whole series' ebooks in one tap: every one of them
+     * then stood on the car's offline shelf with no audio on the phone.
+     *
+     * Six books the car could play, in the order the server lists them, and
+     * the disk as it would be read. The ebook-only downloads are the second,
+     * the fourth and the last, never the first: a rule that only spared the
+     * top row would pass a test that only looked there.
+     */
+    @Test
+    fun ebookOnlyDownloadsAreNotPlayableOffline() {
+        val books = listOf(
+            book("Alice", progress = 0.5, positionTimestamp = 60.0),
+            book("Dracula", progress = 0.5, positionTimestamp = 50.0),
+            book("Emma", progress = 0.5, positionTimestamp = 40.0, narrated = true),
+            book("Kidnapped", progress = 0.5, positionTimestamp = 30.0, narrated = true),
+            book("Persuasion", progress = 0.5, positionTimestamp = 20.0),
+            book("Walden", progress = 0.5, positionTimestamp = 10.0, narrated = true),
+        )
+        val onDisk = mapOf(
+            "Alice" to setOf(Format.AUDIOBOOK),
+            "Dracula" to setOf(Format.EBOOK),
+            "Emma" to setOf(Format.EBOOK, Format.READALOUD),
+            "Kidnapped" to setOf(Format.EBOOK),
+            "Persuasion" to setOf(Format.AUDIOBOOK, Format.EBOOK),
+            "Walden" to setOf(Format.EBOOK),
+        )
+        val catalogue = CarCatalogue(books = books, downloadedAudioUuids = DownloadsInventory.booksWithAudio(onDisk))
+
+        val shelf = catalogue.entries(CarCatalogue.Shelf.DOWNLOADED, limit = PLENTY)
+        assertEquals(listOf("Alice", "Emma", "Persuasion"), shelf.map { it.bookUuid })
+        assertTrue(shelf.all { it.isDownloaded })
+        for (absent in listOf("Dracula", "Kidnapped", "Walden")) {
+            assertFalse("$absent has only its ebook on the phone", shelf.any { it.bookUuid == absent })
+        }
+
+        // And on the shelves that list every book, the row says the same.
+        val library = catalogue.entries(CarCatalogue.Shelf.LIBRARY, limit = PLENTY)
+        assertEquals(listOf("Alice", "Dracula", "Emma", "Kidnapped", "Persuasion", "Walden"), library.map { it.bookUuid })
+        assertEquals(
+            mapOf("Alice" to true, "Dracula" to false, "Emma" to true, "Kidnapped" to false, "Persuasion" to true, "Walden" to false),
+            library.associate { it.bookUuid to it.isDownloaded },
+        )
+        // By row as well as by name: a middle row and the last one.
+        assertEquals("Kidnapped", library[3].bookUuid)
+        assertFalse(library[3].isDownloaded)
+        assertEquals("Walden", library[5].bookUuid)
+        assertFalse(library[5].isDownloaded)
+        assertEquals("Persuasion", library[4].bookUuid)
+        assertTrue(library[4].isDownloaded)
     }
 
     /** A download does not jump the queue on the other shelves. */
@@ -153,7 +209,7 @@ class CarCatalogueTest {
                 book("Streamed", progress = 0.5, positionTimestamp = 900.0),
                 book("OnDevice", progress = 0.5, positionTimestamp = 100.0),
             ),
-            downloadedUuids = setOf("OnDevice"),
+            downloadedAudioUuids = setOf("OnDevice"),
         )
         assertEquals(listOf("Streamed", "OnDevice"), catalogue.entries(CarCatalogue.Shelf.RECENT, limit = PLENTY).map { it.title })
     }

@@ -74,7 +74,8 @@ fun book(
 /** The app, as far as the media service sees it, with every call it makes recorded. */
 class FakeHost(
     var books: List<Book> = emptyList(),
-    var downloaded: Set<String> = emptySet(),
+    /** The books whose audio is on the phone: the app's `downloadedAudioUuids`. */
+    var downloadedAudio: Set<String> = emptySet(),
     var localUuids: Set<String> = emptySet(),
     map: CommandMap = CommandMap(),
 ) : MediaHost {
@@ -101,7 +102,7 @@ class FakeHost(
         this.sink = sink
     }
 
-    override val catalogue: CarCatalogue get() = AutoBrowseTree.catalogue(books, downloaded, localUuids)
+    override val catalogue: CarCatalogue get() = AutoBrowseTree.catalogue(books, downloadedAudio, localUuids)
 
     override fun observeLibrary(onChange: () -> Unit): AutoCloseable {
         libraryObservers += onChange
