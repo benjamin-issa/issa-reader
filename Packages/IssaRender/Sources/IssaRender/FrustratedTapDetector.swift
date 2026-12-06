@@ -61,11 +61,6 @@ public struct FrustratedTapDetector: Sendable, Equatable {
         return true
     }
 
-    /// Forgets the burst so far.
-    public mutating func reset() {
-        taps.removeAll()
-    }
-
     /// Whether every tap held is within the window and the radius of `first`.
     private func holdsTogether(from first: Tap) -> Bool {
         taps.allSatisfy { tap in

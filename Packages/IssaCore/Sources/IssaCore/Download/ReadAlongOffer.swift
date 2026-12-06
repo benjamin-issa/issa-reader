@@ -175,9 +175,6 @@ public enum ReadAlongOffer: Equatable, Sendable {
         return "Read-along downloading, \(Self.percent(fraction)) percent"
     }
 
-    /// Whether a download of the read-along can be asked for.
-    public var canDownload: Bool { intent == .download }
-
     /// What is said over the page when the download finishes while the ebook
     /// is still open, and the button beside it.
     public static let readyNotice = "Read-along ready"

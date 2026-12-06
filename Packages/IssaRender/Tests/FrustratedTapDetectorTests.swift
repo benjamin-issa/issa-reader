@@ -14,17 +14,10 @@ import Testing
 struct FrustratedTapDetectorTests {
     private static let spot = CGPoint(x: 200, y: 400)
 
-    /// Feeds taps in order and returns what each one answered.
-    private func feed(
-        _ taps: [(time: TimeInterval, point: CGPoint, zone: ReaderTapZone)],
-        into detector: inout FrustratedTapDetector,
-    ) -> [Bool] {
-        taps.map { detector.tap(at: $0.point, time: $0.time, zone: $0.zone) }
-    }
-
+    /// Feeds taps in order to one detector and returns what each one answered.
     private func feed(_ taps: [(time: TimeInterval, point: CGPoint, zone: ReaderTapZone)]) -> [Bool] {
         var detector = FrustratedTapDetector()
-        return feed(taps, into: &detector)
+        return taps.map { detector.tap(at: $0.point, time: $0.time, zone: $0.zone) }
     }
 
     @Test("three quick taps on one spot fire on the third")
@@ -212,18 +205,6 @@ struct FrustratedTapDetectorTests {
             (10.8, Self.spot, .middle),
             (11.0, Self.spot, .middle),
         ]) == [false, false, true, false, false, true])
-    }
-
-    @Test("reset forgets the burst so far")
-    func resetForgets() {
-        var detector = FrustratedTapDetector()
-        #expect(feed([(10.0, Self.spot, .middle), (10.2, Self.spot, .middle)], into: &detector)
-            == [false, false])
-        detector.reset()
-        #expect(feed([(10.4, Self.spot, .middle), (10.6, Self.spot, .middle)], into: &detector)
-            == [false, false])
-        let third = detector.tap(at: Self.spot, time: 10.8, zone: .middle)
-        #expect(third)
     }
 
     @Test("the limits are the design's: three taps, two seconds, 44 points")
