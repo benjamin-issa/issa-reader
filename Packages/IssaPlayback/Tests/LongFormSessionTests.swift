@@ -1,0 +1,144 @@
+import Foundation
+import Testing
+
+@testable import IssaPlayback
+
+/// The Watch's audio session is activated by a call that answers later, and
+/// `play` cannot wait for it. So the answer is kept, and a play is refused
+/// until it is yes.
+///
+/// On watchOS `AudioPlayer.activateAudioSession()` reads a `LongFormSession`
+/// and `activateLongFormSession()` fills it from the system. Neither runs on
+/// the Mac these tests run on, which has no audio session to activate. What
+/// runs here is the same `LongFormSession`, read by a player through the same
+/// seam, with the system's answer supplied by the test.
+@MainActor
+@Suite("A play waits for the Watch's audio session")
+struct LongFormSessionTests {
+    init() { StartChecks.byHand() }
+
+    /// A player with a file loaded, whose plays ask `session` as the Watch's do.
+    private func player(asking session: LongFormSession) async -> AudioPlayer {
+        let player = AudioPlayer()
+        player.activateSession = { session.isActive }
+        let outcome = await player.load(url: SilentAudio.url, href: "silence.wav")
+        #expect(outcome == .loaded)
+        return player
+    }
+
+    @Test("a session nobody has activated is not active")
+    func startsInactive() {
+        #expect(!LongFormSession().isActive)
+    }
+
+    @Test("the activation's answer is kept, and handed back")
+    func keepsTheAnswer() async {
+        let session = LongFormSession()
+        let given = await session.activate { true }
+        #expect(given)
+        #expect(session.isActive)
+        let refused = await session.activate { false }
+        #expect(!refused)
+        #expect(!session.isActive, "an activation the system refused left the session counted as active")
+    }
+
+    @Test("a play before the session is active starts nothing, and says the audio was not given")
+    func playIsRefusedUntilActivated() async {
+        let session = LongFormSession()
+        let player = await player(asking: session)
+
+        player.play()
+
+        #expect(!player.isPlaying)
+        #expect(player.engineRate == 0, "the player was started over a session the Watch does not have")
+        #expect(player.startFailure == .audioBusy)
+    }
+
+    @Test("once the activation has succeeded the same play plays")
+    func playAfterActivationPlays() async {
+        let session = LongFormSession()
+        let player = await player(asking: session)
+        player.play()
+        #expect(!player.isPlaying)
+
+        _ = await session.activate { true }
+        player.play()
+
+        #expect(player.isPlaying)
+    }
+
+    /// The wearer dismissed the picker, or nothing can play: the activation
+    /// answers no, and the play that follows is refused like the first.
+    @Test("an activation the system refuses leaves the play refused")
+    func refusedActivation() async {
+        let session = LongFormSession()
+        let player = await player(asking: session)
+
+        _ = await session.activate { false }
+        player.play()
+
+        #expect(!player.isPlaying)
+        #expect(player.engineRate == 0)
+    }
+
+    /// Interrupted, given back, or lost with its headphones: the session is
+    /// no longer the app's, and a play needs a new activation. This is what
+    /// keeps a book from carrying on out loud by itself after its headphones
+    /// have gone.
+    @Test("a session that has ended refuses the next play until it is activated again")
+    func endedSessionRefusesAgain() async {
+        let session = LongFormSession()
+        let player = await player(asking: session)
+        _ = await session.activate { true }
+        player.play()
+        #expect(player.isPlaying)
+
+        player.pause(reason: .routeLoss)
+        session.ended()
+        player.play()
+        #expect(!player.isPlaying)
+        #expect(player.engineRate == 0)
+
+        _ = await session.activate { true }
+        player.play()
+        #expect(player.isPlaying)
+    }
+
+    /// The narration running on into its next file is a play too. With the
+    /// session still active it goes straight through, as it must: nothing is
+    /// awaited between one file and the next.
+    @Test("with the session active a later play needs no second activation")
+    func activeSessionServesLaterPlays() async {
+        let session = LongFormSession()
+        let player = await player(asking: session)
+        _ = await session.activate { true }
+        player.play()
+        player.pause()
+
+        player.play(because: .nextFile)
+
+        #expect(player.isPlaying)
+    }
+
+    /// How the Watch resumes after an interruption: the activation is awaited
+    /// and the play is the tail of a start. A pause made while it waited is
+    /// the listener's last word.
+    @Test("a resume that waits on the activation plays after it, unless the listener paused meanwhile")
+    func resumeIsAStart() async {
+        let session = LongFormSession()
+        let player = await player(asking: session)
+
+        let token = player.beginStart()
+        _ = await session.activate { true }
+        #expect(player.playAfterStart(token, because: .callEnded))
+        #expect(player.isPlaying)
+
+        player.pause()
+        session.ended()
+        let second = player.beginStart()
+        player.pause()
+        _ = await session.activate { true }
+        #expect(!player.playAfterStart(second, because: .callEnded), "a pause made during the wait was undone")
+        #expect(!player.isPlaying)
+    }
+}
