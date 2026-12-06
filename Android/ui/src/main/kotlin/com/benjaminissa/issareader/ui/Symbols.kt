@@ -110,6 +110,8 @@ object Symbols {
     @DrawableRes val lock: Int = R.drawable.ms_lock
     /** `magnifyingglass` */
     @DrawableRes val magnifyingglass: Int = R.drawable.ms_search
+    /** `mic.fill` */
+    @DrawableRes val micFill: Int = R.drawable.ms_mic_fill
     /** `minus` */
     @DrawableRes val minus: Int = R.drawable.ms_remove
     /** `minus.circle` */
@@ -152,6 +154,8 @@ object Symbols {
     @DrawableRes val starSlash: Int = R.drawable.ms_close
     /** `stop.circle` */
     @DrawableRes val stopCircle: Int = R.drawable.ms_stop_circle
+    /** `stop.fill` */
+    @DrawableRes val stopFill: Int = R.drawable.ms_stop_fill
     /** `tag` */
     @DrawableRes val tag: Int = R.drawable.ms_sell
     /** `tags` */
