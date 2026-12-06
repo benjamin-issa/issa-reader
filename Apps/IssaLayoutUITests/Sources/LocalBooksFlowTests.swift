@@ -1,8 +1,8 @@
 import XCTest
 
 /// A book from the reader's files, end to end, as a reader with no server meets
-/// it: the quiet link on the sign-in screen, the list, the reader with its
-/// narration, back again, and a removal taken back.
+/// it: "Use Issa Reader without Storyteller" on the sign-in screen, the list,
+/// the reader with its narration, back again, and a removal taken back.
 ///
 /// The system's document picker cannot be driven, so the book arrives the way
 /// the picker would hand it over — a URL into `LocalLibrary.importBooks` —
@@ -49,17 +49,17 @@ final class LocalBooksFlowTests: XCTestCase {
 
     func testReadAndRemoveABookFromFiles() {
         let app = launch()
-        XCTAssertTrue(app.otherElements["screen.signIn"].waitForExistence(timeout: 30), "no sign-in screen")
-        let link = app.buttons["link.readFromFiles"].firstMatch
-        XCTAssertTrue(link.waitForExistence(timeout: 10), "no quiet link to the books from Files")
+        XCTAssertTrue(app.bringUpSignIn(), "no sign-in screen")
+        let link = app.buttons["button.withoutStoryteller"].firstMatch
+        XCTAssertTrue(link.waitForExistence(timeout: 10), "no way to the books on this device")
         // The planted book is added as the app starts. With it on the device
-        // the link opens the list; without it, the picker — which is this
-        // test's failure, so it waits for the book first.
+        // the button opens the list; without it, "Add your books" — which is
+        // this test's failure, so it waits for the book first.
         Thread.sleep(forTimeInterval: 3)
         link.tap()
 
         XCTAssertTrue(app.descendants(matching: .any)["screen.localBooks"].waitForExistence(timeout: 15),
-                      "the link did not open the local list")
+                      "the button did not open the local list")
         let book = row(in: app)
         XCTAssertTrue(book.waitForExistence(timeout: 15), "the planted book is not on the list")
         XCTAssertTrue(book.label.contains("Narrated"), "a read-along must say it is narrated: \(book.label)")
@@ -122,8 +122,9 @@ final class LocalBooksFlowTests: XCTestCase {
     /// app on the simulator; it is a hand check.)
     func testHardwareKeyboard() {
         let app = launch()
-        let link = app.buttons["link.readFromFiles"].firstMatch
-        XCTAssertTrue(link.waitForExistence(timeout: 30), "no quiet link to the books from Files")
+        XCTAssertTrue(app.bringUpSignIn(), "no sign-in screen")
+        let link = app.buttons["button.withoutStoryteller"].firstMatch
+        XCTAssertTrue(link.waitForExistence(timeout: 30), "no way to the books on this device")
         Thread.sleep(forTimeInterval: 3)
         link.tap()
         XCTAssertTrue(row(in: app).waitForExistence(timeout: 15), "the planted book is not on the list")

@@ -29,10 +29,10 @@ final class AppServices {
     /// `ReaderModel` the moment its screen goes away and an answer has to
     /// outlive that — including all the way into the background.
     let ask: AskCoordinator
-    /// The books the reader added from their own files, for the whole process
-    /// like `ask`: every window's list and reader, and an account's exit, use
-    /// this one.
-    let local = LocalLibrary()
+    /// The books the reader added from their own files or downloaded from a
+    /// catalog, for the whole process like `ask`: every window's list and
+    /// reader, and an account's exit, use this one.
+    let local: LocalLibrary
 
     /// Held because `UNUserNotificationCenter` keeps its delegate weakly, and a
     /// delegate nobody owns is a notification tap that does nothing.
@@ -57,9 +57,12 @@ final class AppServices {
         if ProcessInfo.processInfo.arguments.contains("-IssaUITestFixture") {
             AskProviderFixture.resetSettings(settings)
         }
+        // Its own books and catalogs, and no network, when a test asks.
+        local = CatalogFixture.libraryIfRequested() ?? LocalLibrary()
         #else
         app = AppModel()
         ask = AskCoordinator()
+        local = LocalLibrary()
         #endif
     }
 

@@ -115,12 +115,30 @@ final class LayoutSweepTests: XCTestCase {
         let app = XCUIApplication()
         // And not the books-from-Files list, which a reader who has used its
         // link lands on instead: an earlier test on this device may have.
+        // As a first launch sees it: "Welcome.", whatever an earlier test on
+        // this device signed in to, and with nothing on the device: a book
+        // an earlier test left would be where the app opens instead.
         app.launchArguments = [
             "-IssaUITestFixture", "-issa.lastServer", "", "-issa.local.showsListSignedOut", "NO",
+            "-issa.signedInBefore", "NO", "-IssaUITestFixtureCatalogs", "none",
         ]
         app.launch()
 
-        XCTAssertTrue(app.otherElements["screen.signIn"].waitForExistence(timeout: 30))
+        XCTAssertTrue(app.signInScreen.waitForExistence(timeout: 30))
+        XCTAssertTrue(app.staticTexts["Welcome."].exists, "a first launch is not welcomed back")
+        // The form's eleven things, the ones a query can name: both ways in,
+        // and the button for a reader with no server, under them.
+        let browser = app.buttons["Continue in browser"].firstMatch
+        let code = app.buttons["Use a device code"].firstMatch
+        let without = app.buttons["button.withoutStoryteller"].firstMatch
+        XCTAssertTrue(browser.exists && code.exists && without.exists, "the sign-in form is missing a way in")
+        XCTAssertEqual(without.label, "Use Issa Reader without Storyteller")
+        XCTAssertTrue(without.isEnabled, "the button for a reader with no server waits on a server address")
+        XCTAssertLessThan(browser.frame.maxY, code.frame.minY + 1)
+        XCTAssertLessThan(code.frame.maxY, without.frame.minY + 1)
+        XCTAssertGreaterThanOrEqual(without.frame.height, 52 - 0.5, "the outlined button is shorter than drawn")
+        XCTAssertGreaterThanOrEqual(browser.frame.height, 50 - 0.5, "the filled button is shorter than drawn")
+        XCTAssertGreaterThanOrEqual(code.frame.height, 44 - 0.5, "the device-code link is not a full target")
         let reference = try LayoutReference.read(from: app)
         let root = try app.snapshot()
 
@@ -133,6 +151,17 @@ final class LayoutSweepTests: XCTestCase {
         // point is that there is one.
         assertScrollContentFits(root, reference)
         capture(app, "signIn")
+
+        // And as a reader who has signed in before sees it.
+        app.terminate()
+        app.launchArguments = [
+            "-IssaUITestFixture", "-issa.lastServer", "", "-issa.local.showsListSignedOut", "NO",
+            "-issa.signedInBefore", "YES", "-IssaUITestFixtureCatalogs", "none",
+        ]
+        app.launch()
+        XCTAssertTrue(app.signInScreen.waitForExistence(timeout: 30))
+        XCTAssertTrue(app.staticTexts["Welcome back."].exists, "a returning reader is not welcomed back")
+        capture(app, "signInReturning")
     }
 
     /// The sign-in form offering a locked-out device its saved sign-in over
@@ -148,14 +177,18 @@ final class LayoutSweepTests: XCTestCase {
             "-IssaUITestFixture", "-IssaUITestFixtureCleartextOffer",
             "-issa.lastServer", "https://issa-fixture.test",
             "-issa.local.showsListSignedOut", "NO",
+            // A device with a saved sign-in has signed in before, whatever
+            // an earlier test on this simulator settled.
+            "-issa.signedInBefore", "YES",
         ]
         app.launch()
 
-        XCTAssertTrue(app.otherElements["screen.signIn"].waitForExistence(timeout: 30))
+        XCTAssertTrue(app.signInScreen.waitForExistence(timeout: 30))
         let button = app.buttons["button.useCleartextServer"].firstMatch
         XCTAssertTrue(button.waitForExistence(timeout: 30), "no offer on the sign-in form")
         XCTAssertTrue(button.isHittable, "the offer's button cannot be pressed")
         XCTAssertTrue(button.label.contains("not encrypted"), "the offer's button says \(button.label)")
+        XCTAssertTrue(app.staticTexts["Welcome back."].exists, "a device with a saved sign-in is not welcomed back")
         let reference = try LayoutReference.read(from: app)
         let root = try app.snapshot()
         assertHorizontallyContained(root, reference, screen: "signInOffer")
@@ -183,15 +216,17 @@ final class LayoutSweepTests: XCTestCase {
             "-issa.local.showsListSignedOut", "NO",
         ]
         app.launch()
-        XCTAssertTrue(app.otherElements["screen.signIn"].waitForExistence(timeout: 30))
+        // The form, or, with the planted book already on the device, the
+        // list, whose way back leads to the form.
+        XCTAssertTrue(app.bringUpSignIn(), "no sign-in screen")
         // The planted book is added as the app starts; give it the moment.
-        let link = app.buttons["link.readFromFiles"].firstMatch
-        XCTAssertTrue(link.waitForExistence(timeout: 10), "no link to the books from Files")
+        let link = app.buttons["button.withoutStoryteller"].firstMatch
+        XCTAssertTrue(link.waitForExistence(timeout: 10), "no way to the books on this device")
         Thread.sleep(forTimeInterval: 3)
         link.tap()
 
         let list = app.descendants(matching: .any)["screen.localBooks"]
-        XCTAssertTrue(list.waitForExistence(timeout: 15), "the link did not open the local list")
+        XCTAssertTrue(list.waitForExistence(timeout: 15), "the button did not open the local list")
         let row = app.descendants(matching: .any)["localBook.row"].firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 15), "the planted book was not added")
         let reference = try LayoutReference.read(from: app)
@@ -235,6 +270,185 @@ final class LayoutSweepTests: XCTestCase {
         assertHorizontallyContained(empty, reference, screen: "localBooksEmpty")
         assertScrollContentFits(empty, reference)
         capture(app, "localBooksEmpty")
+    }
+
+    // MARK: - Without Storyteller
+
+    /// The catalog fixture: a local library of the launch's own, with nothing
+    /// on it but the catalogs named, and a catalog client that never reaches
+    /// the network (`CatalogFixture`).
+    private func launchWithoutServer(catalogs: String, _ extra: [String] = []) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "-IssaUITestFixture", "-issa.lastServer", "", "-issa.local.showsListSignedOut", "NO",
+            "-issa.local.hasAddedBefore", "NO", "-issa.signedInBefore", "NO",
+            "-IssaUITestFixtureCatalogs", catalogs,
+        ] + extra
+        app.launch()
+        return app
+    }
+
+    /// Replaces what is in the catalog form's address field, and leaves the
+    /// keyboard down so the form under it can be photographed.
+    private func typeCatalogAddress(_ address: String, in app: XCUIApplication) {
+        let field = app.textFields["field.catalogAddress"].firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 15), "no address field on the catalog form")
+        // At its trailing edge, so the cursor is after the last character
+        // and the deletes below take all of them: a tap on the text itself
+        // puts the cursor where it lands.
+        field.coordinate(withNormalizedOffset: CGVector(dx: 0.96, dy: 0.5)).tap()
+        let existing = (field.value as? String) ?? ""
+        // The placeholder is reported as the value of an empty field.
+        if !existing.isEmpty, existing != "https://books.example.org/opds" {
+            field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: existing.count))
+        }
+        field.typeText(address + "\n")
+    }
+
+    /// "Add your books", then "Add a catalog" in each of the three states the
+    /// design draws: a catalog found, one that asks for a sign-in, and one
+    /// that asks for it over plain HTTP.
+    func testWithoutStorytellerScreens() throws {
+        let app = launchWithoutServer(catalogs: "none")
+        let button = app.buttons["button.withoutStoryteller"].firstMatch
+        XCTAssertTrue(button.waitForExistence(timeout: 30), "no button for a reader without a server")
+        button.tap()
+
+        XCTAssertTrue(app.descendants(matching: .any)["screen.addBooks"].waitForExistence(timeout: 15),
+                      "the first press did not lead to Add your books")
+        XCTAssertTrue(app.staticTexts["Add your books."].exists)
+        let catalogCard = app.descendants(matching: .any)["addBooks.catalog"].firstMatch
+        let filesCard = app.descendants(matching: .any)["addBooks.files"].firstMatch
+        XCTAssertTrue(catalogCard.exists && filesCard.exists, "Add your books is missing a card")
+        let reference = try LayoutReference.read(from: app)
+        recordReference(reference)
+        var root = try app.snapshot()
+        assertHorizontallyContained(root, reference, screen: "addBooks")
+        assertScrollContentFits(root, reference)
+        capture(app, "addBooks")
+
+        catalogCard.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["screen.addCatalog"].waitForExistence(timeout: 15),
+                      "the catalog card did not open the catalog form")
+        let submit = app.buttons["button.addCatalog"].firstMatch
+        let chip = app.descendants(matching: .any)["addCatalog.found"].firstMatch
+        let warning = app.descendants(matching: .any)["addCatalog.notEncrypted"].firstMatch
+
+        // Found, with no sign-in.
+        typeCatalogAddress("catalog.issa-fixture.test/opds", in: app)
+        XCTAssertTrue(chip.waitForExistence(timeout: 20), "the catalog was not found")
+        XCTAssertTrue(chip.label.contains("Found “Maple Street Library”"), "the chip says \(chip.label)")
+        XCTAssertTrue(chip.label.contains("No sign-in needed."), "the chip says \(chip.label)")
+        XCTAssertEqual(submit.label, "Add Catalog")
+        XCTAssertFalse(warning.exists, "an https catalog is called not encrypted")
+        root = try app.snapshot()
+        assertHorizontallyContained(root, reference, screen: "addCatalogFound")
+        assertScrollContentFits(root, reference)
+        capture(app, "addCatalogFound")
+
+        // A sign-in, over HTTPS: the ordinary button.
+        typeCatalogAddress("signin.issa-fixture.test/opds", in: app)
+        XCTAssertTrue(app.textFields["field.catalogUsername"].waitForExistence(timeout: 20),
+                      "a catalog that asks for a sign-in offered no username field")
+        XCTAssertTrue(chip.label.contains("This catalog asks you to sign in."), "the chip says \(chip.label)")
+        XCTAssertEqual(submit.label, "Sign in and Add Catalog")
+        XCTAssertFalse(submit.isEnabled, "the sign-in button can be pressed with nothing typed")
+        XCTAssertFalse(warning.exists)
+        // With a username and password in, as the design draws it: the
+        // button in its usual filled style, and not pressed.
+        let username = app.textFields["field.catalogUsername"].firstMatch
+        username.tap()
+        username.typeText("reader\n")
+        let password = app.secureTextFields["field.catalogPassword"].firstMatch
+        password.tap()
+        password.typeText("maple-street\n")
+        XCTAssertTrue(submit.isEnabled)
+        root = try app.snapshot()
+        assertHorizontallyContained(root, reference, screen: "addCatalogSignIn")
+        assertScrollContentFits(root, reference)
+        capture(app, "addCatalogSignIn")
+
+        // A sign-in over plain HTTP: the warning, and the button that names
+        // the address. Colour is the contact sheet's to show.
+        typeCatalogAddress("192.168.1.10:8080/opds", in: app)
+        XCTAssertTrue(warning.waitForExistence(timeout: 20), "a plain-http catalog carries no warning")
+        XCTAssertEqual(warning.label, "Not encrypted — this catalog is on http://.")
+        XCTAssertEqual(submit.label, "Sign in over http://192.168.1.10:8080 (not encrypted)")
+        XCTAssertTrue(app.staticTexts[
+            "Your password would cross this network as plain text. Nothing is sent until you press the button."
+        ].exists, "the plain-text warning is not under the button")
+        // What was typed for the last address is still in the fields, so the
+        // button is at full strength; nothing has been sent with it.
+        XCTAssertTrue(submit.isEnabled)
+        root = try app.snapshot()
+        assertHorizontallyContained(root, reference, screen: "addCatalogSignInHTTP")
+        assertScrollContentFits(root, reference)
+        capture(app, "addCatalogSignInHTTP")
+    }
+
+    /// "On this iPhone" with catalogs on it, then a catalog browsed: its
+    /// folders, a page of books of every kind, and one book's own page.
+    func testCatalogScreens() throws {
+        let app = launchWithoutServer(
+            catalogs: "two", ["-IssaUITestFixtureLocalImport", "local-import.epub"])
+        // With a catalog here the app opens on the list.
+        let list = app.descendants(matching: .any)["screen.localBooks"]
+        XCTAssertTrue(list.waitForExistence(timeout: 30), "an app with catalogs and no server did not open on the list")
+        let rows = app.descendants(matching: .any).matching(identifier: "localCatalog.row")
+        XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: 15), "the planted catalogs are not on the list")
+        XCTAssertEqual(rows.count, 2)
+        XCTAssertTrue(rows.element(boundBy: 1).label.contains("Not encrypted"),
+                      "a plain-http catalog's row does not say so: \(rows.element(boundBy: 1).label)")
+        XCTAssertFalse(rows.element(boundBy: 0).label.contains("Not encrypted"))
+        XCTAssertTrue(app.descendants(matching: .any)["localBook.row"].firstMatch.waitForExistence(timeout: 20),
+                      "the planted book was not added")
+        // Past the "Added" row, so the picture is the list at rest.
+        Thread.sleep(forTimeInterval: 3)
+        let reference = try LayoutReference.read(from: app)
+        recordReference(reference)
+        var root = try app.snapshot()
+        assertHorizontallyContained(root, reference, screen: "localBooksCatalogs")
+        assertScrollContentFits(root, reference)
+        capture(app, "localBooksCatalogs")
+
+        // The + menu: both ways to add.
+        app.buttons["button.addLocalBook"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Add an OPDS catalog"].firstMatch.waitForExistence(timeout: 10),
+                      "the + menu has no catalog row")
+        XCTAssertTrue(app.buttons["Choose EPUB files"].firstMatch.exists, "the + menu has no files row")
+        capture(app, "localBooksAddMenu")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.6)).tap()
+
+        // The catalog's first page: folders.
+        rows.element(boundBy: 0).tap()
+        XCTAssertTrue(app.descendants(matching: .any)["screen.catalogBrowser"].waitForExistence(timeout: 15),
+                      "the catalog's row did not open it")
+        let folder = app.descendants(matching: .any)["catalog.folder"].firstMatch
+        XCTAssertTrue(folder.waitForExistence(timeout: 20), "the catalog's first page has no folders")
+        root = try app.snapshot()
+        assertHorizontallyContained(root, reference, screen: "catalogFolders")
+        assertScrollContentFits(root, reference)
+        capture(app, "catalogFolders")
+
+        // A page of books: one to download, ones that cannot be.
+        folder.tap()
+        let book = app.descendants(matching: .any)["catalog.book"].firstMatch
+        XCTAssertTrue(book.waitForExistence(timeout: 20), "the folder has no books")
+        XCTAssertTrue(app.descendants(matching: .any)["catalog.download"].firstMatch.exists,
+                      "no book offers a download")
+        XCTAssertTrue(app.staticTexts["Not supported"].firstMatch.exists, "a PDF is not marked Not supported")
+        root = try app.snapshot()
+        assertHorizontallyContained(root, reference, screen: "catalogBooks")
+        assertScrollContentFits(root, reference)
+        capture(app, "catalogBooks")
+
+        // And a book's own page.
+        book.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["screen.catalogEntry"].waitForExistence(timeout: 15))
+        // Captured, not measured: on iPad a form sheet's dimming layer is an
+        // image wider than the window, and it is the system's, not ours.
+        capture(app, "catalogEntry")
+        app.buttons["Done"].firstMatch.tap()
     }
 
     // MARK: - Signed in
