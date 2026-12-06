@@ -28,10 +28,12 @@ struct AskCopyRulesTests {
             AskAICopy.appleFactCost, AskAICopy.appleFactFallback,
             AskAICopy.accountsFactCost, AskAICopy.accountsFactFallback, AskAICopy.accountsNote,
             AskAICopy.chipDevice, AskAICopy.chipApple, AskAICopy.pickerOffSubtitle,
-            AskAICopy.appleConsentBody, AskAICopy.addIntro, AskAICopy.addChatGPTSubtitle,
+            AskAICopy.appleConsentBody, AskAICopy.appleConsentSent, AskAICopy.addIntro,
+            AskAICopy.addChatGPTSubtitle,
             AskAICopy.addOpenAIKeySubtitle, AskAICopy.addAnthropicKeySubtitle, AskAICopy.anthropicWhy,
             AskAICopy.addFooter, AskAICopy.chatGPTIntro, AskAICopy.chatGPTFactCost, AskAICopy.factWhen,
-            AskAICopy.chatGPTFactSignIn, AskAICopy.chatGPTFooter, AskAICopy.chatGPTSigningInFooter,
+            AskAICopy.chatGPTFactSignIn, AskAICopy.chatGPTConsent, AskAICopy.chatGPTFooter,
+            AskAICopy.chatGPTSigningInFooter,
             AskAICopy.modelFooterPlan, AskAICopy.modelFooterKey,
             AskAICopy.manageFooterSignIn, AskAICopy.manageFooterKey, AskAICopy.signOutBody,
             AskAICopy.searchFactPassages, AskAICopy.searchFactLeaves, AskAICopy.searchFactTokens,
@@ -153,6 +155,29 @@ struct AskCopyRulesTests {
             let device = AskDisclosure.caption(for: .device, authMethod: .apiKey, offersSeries: offersSeries)
             #expect(device.sent.isEmpty, "the device is sent nothing, series or not")
         }
+    }
+
+    // MARK: - What a reader agrees to
+
+    /// The two halves every consent has: what a question sends and to whom,
+    /// and what a question across a series adds. A review of 1.11.0 found the
+    /// second half said nowhere but under the Ask sheet's send buttons.
+    @Test("every consent says what a question sends, and what a series question adds")
+    func consentsNameTheSeries() {
+        var consents = [(AskAICopy.appleConsentSent, "Apple"), (AskAICopy.chatGPTConsent, "OpenAI")]
+        for kind in ProviderKind.allCases { consents.append((AskAICopy.keyConsent(kind), kind.displayName)) }
+        for (sentence, company) in consents {
+            #expect(sentence.contains("your question"), "“\(sentence)”")
+            #expect(sentence.contains("up to your place"), "“\(sentence)”")
+            #expect(sentence.contains("are sent to \(company)."), "“\(sentence)”")
+            #expect(sentence.contains("If you ask across a series, passages from the earlier books"), "“\(sentence)”")
+        }
+        // A reader's own account is sent the book so far, not a selection of
+        // it; Apple's servers are sent passages. The sentences do not blur
+        // the two.
+        #expect(AskAICopy.appleConsentSent.contains("passages from the book up to your place"))
+        #expect(AskAICopy.chatGPTConsent.contains("your question and the book up to your place"))
+        #expect(AskAICopy.keyConsent(.anthropic).contains("your question and the book up to your place"))
     }
 
     // MARK: - Contrast

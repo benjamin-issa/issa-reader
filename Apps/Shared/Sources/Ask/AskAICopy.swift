@@ -122,6 +122,14 @@ enum AskAICopy {
 
     static let appleConsentTitle = "Use Apple’s servers?"
     static let appleConsentBody = "Only for questions you send to Apple’s servers, or all of them if you make it your default."
+    /// What turning them on agrees to, in the shape of a key's consent.
+    static var appleConsentSent: String {
+        "When you ask with Apple’s servers, your question and passages from the book up to your place are sent to Apple. \(consentSeries)"
+    }
+    /// The second half of every consent: a question asked across a series.
+    private static var consentSeries: String {
+        "If you ask across a series, passages from the earlier books on this \(device) are sent too."
+    }
     static let appleConsentOn = "Turn On"
     static let appleConsentNotNow = "Not Now"
     static let routeApple = "Apple"
@@ -155,6 +163,10 @@ enum AskAICopy {
     static let chatGPTAgree = "Agree and Sign In"
     static let useKeyInstead = "Use an API Key Instead"
     static let chatGPTFooter = "You’ll sign in on OpenAI’s website. Nothing about your books is sent until you ask."
+    /// What Agree and Sign In agrees to, above the button.
+    static var chatGPTConsent: String {
+        "When you ask with ChatGPT, your question and the book up to your place are sent to OpenAI. \(consentSeries)"
+    }
     static let chatGPTSigningIn = "Signing in with ChatGPT…"
     static let chatGPTSigningInFooter = "Finish signing in on OpenAI’s website, then come back here."
     static let modelTitle = "Choose a model"
@@ -194,7 +206,7 @@ enum AskAICopy {
     static let modelHeaderKey = "Models your key can use"
     static let modelFooterKey = "Larger models answer better and cost more per question."
     static func keyConsent(_ kind: ProviderKind) -> String {
-        "When you ask with this key, your question and the book up to where you are are sent to \(kind.displayName)."
+        "When you ask with this key, your question and the book up to your place are sent to \(kind.displayName). \(consentSeries)"
     }
     static let keyAgree = "Agree and Add Key"
 

@@ -296,6 +296,14 @@ private struct AskChatGPTConnect: View {
                     .askRowGroup()
                     .accessibilityIdentifier("ask.chatGPT.signingIn")
                 } else {
+                    // What the button agrees to, directly above it, as a
+                    // key's is above Agree and Add Key.
+                    Text(AskAICopy.chatGPTConsent)
+                        .font(.footnote)
+                        .foregroundStyle(Palette.inkSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 4)
+                        .accessibilityIdentifier("ask.chatGPT.consent")
                     VStack(spacing: 4) {
                         Button(AskAICopy.chatGPTAgree) { signIn() }
                             .buttonStyle(AskPrimaryButtonStyle())
