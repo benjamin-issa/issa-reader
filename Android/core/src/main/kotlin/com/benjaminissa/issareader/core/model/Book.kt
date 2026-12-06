@@ -6,13 +6,17 @@ import com.benjaminissa.issareader.core.sync.LibraryService
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.descriptors.PrimitiveKind
+import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
 import kotlinx.serialization.descriptors.SerialDescriptor
 import kotlinx.serialization.descriptors.buildClassSerialDescriptor
 import kotlinx.serialization.descriptors.element
+import kotlinx.serialization.descriptors.nullable
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.JsonDecoder
 import kotlinx.serialization.json.JsonEncoder
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -420,11 +424,55 @@ data class SeriesMembership(
     val name: String,
     val featured: Boolean? = null,
     /** Position within the series; fractional values are legal (e.g. 1.5 for a novella). */
+    @Serializable(with = PositionSerializer::class)
     val position: Double? = null,
     val createdAt: FlexibleDate? = null,
     val updatedAt: FlexibleDate? = null,
 ) {
     val id: String get() = uuid
+
+    /**
+     * A position as either server writes it, and never a reason to lose the
+     * book.
+     *
+     * Storyteller 2.x sends a number; 3.x may send the same number as a
+     * string ("1", "1.5"). Both are read, the string with the whitespace
+     * around it trimmed. Anything else — a string that is no number, a value
+     * that is not finite, a boolean, an object — is no position at all, as it
+     * is in Swift's `init(from:)`.
+     *
+     * Throwing would not stay local: it would fail the membership, and the
+     * membership would fail its `Book`, so one series row somebody typed
+     * "prologue" into would take the book off the shelf
+     * (`Catalogue` skips a row it cannot decode). A book without a number is
+     * drawn without one, which every screen already does.
+     */
+    internal object PositionSerializer : KSerializer<Double?> {
+        override val descriptor: SerialDescriptor =
+            PrimitiveSerialDescriptor("com.benjaminissa.issareader.core.model.SeriesPosition", PrimitiveKind.DOUBLE).nullable
+
+        override fun serialize(encoder: Encoder, value: Double?) {
+            if (value == null) encoder.encodeNull() else encoder.encodeDouble(value)
+        }
+
+        override fun deserialize(decoder: Decoder): Double? {
+            val json = decoder as? JsonDecoder
+                ?: throw IllegalStateException("A series position is only read from JSON")
+            val primitive = json.decodeJsonElement() as? JsonPrimitive ?: return null
+            if (primitive is JsonNull) return null
+            val text = if (primitive.isString) primitive.content.trim() else primitive.content
+            return parse(text)?.takeIf { it.isFinite() }
+        }
+
+        /**
+         * Swift's `Double(_:)`, which takes no type suffix: Java's parser
+         * reads "1f" and "2d" as numbers, and those are not positions.
+         */
+        private fun parse(text: String): Double? {
+            if (text.isEmpty() || text.last() in "fFdD") return null
+            return text.toDoubleOrNull()
+        }
+    }
 }
 
 @Serializable
