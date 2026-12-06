@@ -274,14 +274,14 @@ object AskAnswerParser {
      * a model writes "Sources: none" under a refusal, and a footer the parser
      * did not recognise stayed in the text as prose.
      */
-    internal val citationWords: Set<String> = setOf("and", "section", "sections", "none")
+    internal val citationWords: Set<String> = setOf("and", "book", "books", "section", "sections", "none")
 
     /**
      * …and the ones that introduce a chapter rather than a citation, so the
      * number after them is not an ordinal. One list, read by both
      * [isCitationTail] and [ordinals].
      */
-    internal val chapterWords: Set<String> = setOf("section", "sections")
+    internal val chapterWords: Set<String> = setOf("book", "books", "section", "sections")
 
     /** Whether what follows the label reads as citations and nothing else. */
     internal fun isCitationTail(tail: String): Boolean {

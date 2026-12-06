@@ -30,14 +30,20 @@ import com.benjaminissa.issareader.epub.EpubPackage
  * None of this stops a model recognising a famous book from its prose; the
  * engine's vetting of the answer is what holds the spoiler line.
  *
+ * @param titles the title of the book, or of every book of a series the
+ *   question reads.
  * @param storyStart the spine index the story starts at.
  */
 class BookIdentityScrubber(
-    title: String?,
+    titles: List<String>,
     authors: List<String>,
     chapterTitles: List<String>,
     val storyStart: Int = 0,
 ) {
+    /** One book's, by its title. */
+    constructor(title: String?, authors: List<String>, chapterTitles: List<String>, storyStart: Int = 0) :
+        this(listOfNotNull(title), authors, chapterTitles, storyStart)
+
     private val headings: Set<String>
     private val replacements: List<Regex>
 
@@ -48,19 +54,22 @@ class BookIdentityScrubber(
             if (whole.graphemeCount() >= SHORTEST_HEADING) headings.add(whole)
             for (part in parts(whole)) if (part.graphemeCount() >= SHORTEST_HEADING) headings.add(part)
         }
-        val titles = ArrayList<String>()
-        val wholeTitle = title?.trimmingWhitespaceAndNewlines()
-        if (!wholeTitle.isNullOrEmpty()) {
-            titles.add(wholeTitle)
+        val kept = ArrayList<String>()
+        for (rawTitle in titles) {
+            val wholeTitle = rawTitle.trimmingWhitespaceAndNewlines()
+            if (wholeTitle.isEmpty()) continue
+            kept.add(wholeTitle)
             // The main title without its subtitle, which is how the running
             // text more often names it.
             val colon = wholeTitle.indexOfFirst { it == ':' || it == ';' }
             if (colon >= 0) {
                 val main = wholeTitle.substring(0, colon).trimmingWhitespaces()
-                if (main.graphemeCount() >= 6) titles.add(main)
+                if (main.graphemeCount() >= 6) kept.add(main)
             }
         }
         val names = ArrayList<String>()
+        // Once each: every book of a series names the same author.
+        val seenNames = HashSet<String>()
         for (author in authors) {
             val trimmed = author.trimmingWhitespaceAndNewlines()
             // A sort name, "Carroll, Lewis", is written "Lewis Carroll" in a
@@ -74,11 +83,11 @@ class BookIdentityScrubber(
             // A full name only — two words or more — so a one-word pen name
             // that is also an ordinary word is never rewritten in prose.
             if (natural.split(' ').count { it.isNotEmpty() } < 2 || natural.graphemeCount() < 6) continue
-            names.add(natural)
-            if (natural != trimmed) names.add(trimmed)
+            if (seenNames.add(natural.lowercasedSwift())) names.add(natural)
+            if (natural != trimmed && seenNames.add(trimmed.lowercasedSwift())) names.add(trimmed)
         }
         // A line that is the title, or "by" and an author, is front matter.
-        val lines = titles.map(::normalised) + names.flatMap { listOf(normalised(it), "by " + normalised(it)) }
+        val lines = kept.map(::normalised) + names.flatMap { listOf(normalised(it), "by " + normalised(it)) }
         for (line in lines) if (line.graphemeCount() >= SHORTEST_HEADING) headings.add(line)
         this.headings = headings
         replacements = names.sortedByDescending { it.graphemeCount() }.mapNotNull(::pattern)
@@ -109,6 +118,21 @@ class BookIdentityScrubber(
             chapterTitles = epubPackage.navigation.map { it.title },
             storyStart = storyStart(epubPackage),
         )
+
+        /**
+         * The scrubber for a question over a series: the titles, authors and
+         * chapter headings of every volume, and [primary]'s story start for
+         * everything-read.
+         */
+        fun of(primary: EpubPackage, others: List<EpubPackage>): BookIdentityScrubber {
+            val all = listOf(primary) + others
+            return BookIdentityScrubber(
+                titles = all.mapNotNull { it.metadata.title },
+                authors = all.flatMap { it.metadata.authors },
+                chapterTitles = all.flatMap { volume -> volume.navigation.map { it.title } },
+                storyStart = storyStart(primary),
+            )
+        }
 
         /** Navigation titles that name apparatus rather than story. */
         private val APPARATUS = setOf(

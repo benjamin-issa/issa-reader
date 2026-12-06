@@ -25,6 +25,9 @@ import kotlinx.coroutines.ensureActive
  *   without the model: [AskEngine.usesKinshipFastPath] for the engine.
  * @param recencyPassages how many of the passages just read to add behind what
  *   the search found.
+ * @param paratext how this book's front and back matter is read: the reader's
+ *   switch for the open book, forced filtering and its guard for an earlier
+ *   volume of a series.
  */
 class AskRetriever(
     private val store: AskIndexStore,
@@ -32,6 +35,7 @@ class AskRetriever(
     private val boundary: ReadingBoundary,
     private val allowsFastPath: Boolean = true,
     private val recencyPassages: Int = Limits.recencyPassages,
+    private val paratext: ParatextPolicy = ParatextPolicy.READER_SETTING,
 ) {
     /** What retrieval decided. */
     sealed interface Retrieval {
@@ -140,7 +144,7 @@ class AskRetriever(
         // The book's own names, bounded by the position, so an invented one the
         // general-purpose finder misses ("Cheshire", "Ryn") is still recognised
         // as a name — and a character not yet met is still not.
-        val known = runCatching { store.topNames(bookUuid, boundary, Limits.knownNames) }.getOrElse {
+        val known = runCatching { store.topNames(bookUuid, boundary, Limits.knownNames, paratext) }.getOrElse {
             if (it is kotlinx.coroutines.CancellationException) throw it
             emptyList()
         }
@@ -155,7 +159,7 @@ class AskRetriever(
         // Cat?" is a recap by its pattern, and skipping the probe for it took
         // the recap passages and let the model describe the Cat from memory
         // (R-04).
-        val unmet = store.unmetWords(terms.nameCandidates, bookUuid, boundary)
+        val unmet = store.unmetWords(terms.nameCandidates, bookUuid, boundary, paratext)
         // Retrieval is skipped when the answer is already known to be "not
         // yet": it would only cost a query whose results are thrown away.
         if (unmet.isNotEmpty()) return SemanticRetrieval(Retrieval.NotYet(unmet), usedSemantic = false)
@@ -190,7 +194,7 @@ class AskRetriever(
 
             // "What has happened so far?" names nothing: the last passages
             // read, in order, exactly as without the spans.
-            val recap = store.recapPassages(bookUuid, boundary, limit)
+            val recap = store.recapPassages(bookUuid, boundary, limit, paratext)
             // A reader who opens the sheet before reading a word. The recap is
             // the first chip on it, so this is one tap away — and without the
             // guard it ran a generation over no excerpts at all.
@@ -246,20 +250,14 @@ class AskRetriever(
             }
         }
 
-        var found = evidence(terms, limit)
-        if (found.isEmpty() && terms.kind.subject != null) {
-            // A subject the book uses but never says anything about. Better a
-            // paragraph that mentions them than the sentinel.
-            found = general(terms, subject = null, limit = limit)
-        }
+        val found = keywordEvidence(terms, limit)
         if (found.isEmpty()) return SemanticRetrieval(Retrieval.NotYet(emptyList()), usedSemantic = false)
 
-        val settled = found
-        kinshipAnswer(terms, evidence = { settled }, known)?.let { return it }
+        kinshipAnswer(terms, evidence = { found }, known)?.let { return it }
 
         val ranked = EvidenceFinder.ranked(found)
         if (recencyPassages <= 0) return SemanticRetrieval(Retrieval.Found(ranked, terms.kind), usedSemantic = false)
-        val recent = store.recapPassages(bookUuid, boundary, recencyPassages)
+        val recent = store.recapPassages(bookUuid, boundary, recencyPassages, paratext)
         return SemanticRetrieval(
             Retrieval.Found(withRecency(ranked, inReadersChapter(recent, boundary)), terms.kind),
             usedSemantic = false,
@@ -288,6 +286,20 @@ class AskRetriever(
     }
 
     /**
+     * What the keyword search has for this question: the evidence, or — for a
+     * subject the book uses but never says anything about — any paragraph
+     * that mentions the question's words. Better that than the sentinel.
+     *
+     * The whole of a book's keyword retrieval, shared by a single book's
+     * question and by each volume [SeriesRetriever] searches.
+     */
+    internal suspend fun keywordEvidence(terms: QueryTerms, limit: Int): List<Evidence> {
+        val found = evidence(terms, limit)
+        if (found.isNotEmpty() || terms.kind.subject == null) return found
+        return general(terms, subject = null, limit = limit)
+    }
+
+    /**
      * The sentences, before they are packaged. Public so a test can assert on
      * the evidence itself rather than on what the prompt did with it.
      *
@@ -295,7 +307,17 @@ class AskRetriever(
      */
     suspend fun evidence(terms: QueryTerms, limit: Int = Limits.excerpts): List<Evidence> =
         when (val kind = terms.kind) {
-            QuestionKind.Recap -> EvidenceFinder.passages(recapRanked(store.recapPassages(bookUuid, boundary, limit)))
+            QuestionKind.Recap ->
+                // A recap that names someone or something ("What has happened
+                // to X so far?") is a search for them, not the last pages
+                // read. Only a volume of a series asks it here: one book's
+                // recap is settled in `retrieveWithSemantic` before the
+                // evidence is looked for.
+                if (namesATopic(terms)) {
+                    general(terms, subject = null, limit = limit)
+                } else {
+                    EvidenceFinder.passages(recapRanked(store.recapPassages(bookUuid, boundary, limit, paratext)))
+                }
             is QuestionKind.Identity -> identity(kind.subject, limit)
             is QuestionKind.Kinship -> kinship(terms, kind.subject, kind.relation, kind.other, limit)
             is QuestionKind.General -> general(terms, kind.subject, limit)
@@ -319,12 +341,12 @@ class AskRetriever(
      */
     private suspend fun identity(subject: Subject, limit: Int): List<Evidence> {
         val strict = FtsQuery.all(subject.tokens) ?: return emptyList()
-        var passages = store.passages(strict, bookUuid, boundary, PassageOrder.BOOK_ORDER, Limits.evidencePool)
+        var passages = store.passages(strict, bookUuid, boundary, PassageOrder.BOOK_ORDER, Limits.evidencePool, paratext)
         val introduction = passages.firstOrNull()
         val short = FtsQuery.all(listOf(subject.head))
         if (subject.tokens.size > 1 && introduction != null && short != null) {
             val anchor = introduction.passage.spineIndex to introduction.passage.start
-            val shortForm = store.passages(short, bookUuid, boundary, PassageOrder.BOOK_ORDER, Limits.evidencePool)
+            val shortForm = store.passages(short, bookUuid, boundary, PassageOrder.BOOK_ORDER, Limits.evidencePool, paratext)
                 .filter { compare(it.passage.spineIndex to it.passage.start, anchor) >= 0 }
             passages = merged(passages, shortForm)
         }
@@ -359,7 +381,7 @@ class AskRetriever(
             FtsQuery.all(subject.tokens, andAnyOf = words)
         } ?: return emptyList()
 
-        val passages = store.passages(pattern, bookUuid, boundary, PassageOrder.BOOK_ORDER, Limits.evidencePool)
+        val passages = store.passages(pattern, bookUuid, boundary, PassageOrder.BOOK_ORDER, Limits.evidencePool, paratext)
         logIfCapped(passages.size, "kinship")
         // Both ceilings, as on the identity path.
         val found = EvidenceFinder.kinship(subject, relation, passages, minOf(limit, EvidenceFinder.Limits.kinshipSentences))
@@ -389,10 +411,10 @@ class AskRetriever(
             val others = optionalTerms(terms, subject)
             val pattern = FtsQuery.all(subject.tokens, andAnyOf = others)
             if (pattern != null) {
-                candidates = store.passages(pattern, bookUuid, boundary, PassageOrder.RELEVANCE, Limits.generalPool)
+                candidates = store.passages(pattern, bookUuid, boundary, PassageOrder.RELEVANCE, Limits.generalPool, paratext)
             }
         }
-        if (candidates.isEmpty()) candidates = store.retrieve(terms, bookUuid, boundary, Limits.generalPool)
+        if (candidates.isEmpty()) candidates = store.retrieve(terms, bookUuid, boundary, Limits.generalPool, paratext)
         if (candidates.isEmpty()) return emptyList()
         return EvidenceFinder.passages(PassageRanker.rank(candidates, terms, maxOf(1, limit)))
     }
@@ -426,7 +448,7 @@ class AskRetriever(
          * in a book. The Swift list is the same (`AskRetriever.genericRecapWords`),
          * and the two are changed together.
          */
-        private val genericRecapWords = setOf(
+        internal val genericRecapWords = setOf(
             "happened", "happen", "happening", "recap", "summarise", "summarize",
             "summary", "catch", "remind", "read", "reading", "story", "book",
             "chapter", "give", "brief", "quick", "short", "events", "plot",
@@ -475,23 +497,56 @@ class AskRetriever(
          *
          * An introduction a span already covers is left out rather than sent
          * twice, and the whole is put back into reading order.
+         *
+         * [SeriesRetriever] pins a series question's boundary mentions through
+         * this too, and puts the result back into the series' order.
          */
         internal fun mergingIdentityIntros(
             intros: List<PassageRanker.Ranked>,
             semantic: List<PassageRanker.Ranked>,
         ): List<PassageRanker.Ranked> {
             if (intros.isEmpty()) return semantic
-            val combined = semantic.toMutableList()
-            for (intro in intros) {
-                val passage = intro.passage
-                val alreadyCovered = semantic.any {
-                    it.passage.spineIndex == passage.spineIndex &&
-                        passage.start >= it.passage.start && passage.end <= it.passage.end
-                }
-                if (!alreadyCovered) combined.add(PassageRanker.Ranked(intro.retrieved, priority = 0))
-            }
-            return combined.sortedWith(
+            val covering = semantic.map { it.passage }
+            val pinned = intros
+                .filter { !it.passage.isCovered(covering) }
+                .map { PassageRanker.Ranked(it.retrieved, priority = 0) }
+            return (semantic + pinned).sortedWith(
                 compareBy({ it.passage.spineIndex }, { it.passage.start }, { it.passage.ordinal }),
+            )
+        }
+
+        /**
+         * One question's retrieval, over the open book alone or over a
+         * series.
+         *
+         * The dispatch [AskEngine] and the `searchBook` tool share, so a
+         * search the model asks for can never look somewhere the question
+         * itself did not: a scope with earlier volumes admitted to it goes to
+         * [SeriesRetriever], anything else is the single-book path it always
+         * was.
+         */
+        internal suspend fun retrieve(
+            question: String,
+            store: AskIndexStore,
+            bookUuid: String,
+            boundary: ReadingBoundary,
+            scope: AskScope?,
+            limit: Int,
+            allowsFastPath: Boolean,
+            recencyPassages: Int,
+            reservesCurrentFloor: Boolean = true,
+            embedder: EmbeddingModel?,
+            semanticOptions: AskProfile.SemanticOptions?,
+        ): SemanticRetrieval {
+            if (scope != null && scope.isSeries) {
+                return SeriesRetriever(store, scope, recencyPassages, reservesCurrentFloor)
+                    .retrieveWithSemantic(question, limit, embedder, semanticOptions)
+            }
+            return AskRetriever(store, bookUuid, boundary, allowsFastPath, recencyPassages).retrieveWithSemantic(
+                question = question,
+                limit = limit,
+                semanticRetriever = embedder?.let { SemanticRetriever(store, bookUuid, boundary, it) },
+                semanticOptions = semanticOptions,
             )
         }
 
@@ -524,7 +579,8 @@ class AskRetriever(
             val offset = (found.maxOfOrNull { it.priority } ?: -1) + 1
             val extra = recapRanked(recent).filter { candidate ->
                 found.none {
-                    it.passage.spineIndex == candidate.passage.spineIndex &&
+                    it.passage.bookUuid == candidate.passage.bookUuid &&
+                        it.passage.spineIndex == candidate.passage.spineIndex &&
                         it.passage.start < candidate.passage.end &&
                         candidate.passage.start < it.passage.end
                 }

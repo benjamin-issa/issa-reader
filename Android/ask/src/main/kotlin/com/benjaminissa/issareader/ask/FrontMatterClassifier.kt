@@ -379,6 +379,71 @@ object FrontMatterClassifier {
         return swept
     }
 
+    // Where the story ends
+
+    /**
+     * The first spine of a finished book's closing apparatus: everything from
+     * here on is back matter, an appendix or notes. The spine count when the
+     * story runs to the last spine.
+     */
+    internal fun storyEnd(epubPackage: EpubPackage, back: Set<Int>, openingText: Map<Int, String>): Int = storyEnd(
+        spineHrefs = epubPackage.spine.map { it.href },
+        navigation = epubPackage.navigation.map { NavEntry(it.title, it.href) },
+        spineWeights = epubPackage.spineWeights,
+        back = back,
+        openingText = openingText,
+    )
+
+    /**
+     * The earliest of the classified back matter and, past the middle of the
+     * book ([backScanStart]), the first spine that the contents — or, for a
+     * spine the contents does not list, its own first line — heads as back
+     * matter, an appendix or notes.
+     *
+     * Wider than [classifyBack], and it hides nothing. An in-story appendix,
+     * the book's own notes and an afterword nobody corroborated all stay
+     * searchable; none of them is where the story ended, which is the only
+     * thing this is asked ("How did the previous book end?").
+     *
+     * @param openingText the opening text of the spines from [backScanStart] on.
+     */
+    internal fun storyEnd(
+        spineHrefs: List<String>,
+        navigation: List<NavEntry>,
+        spineWeights: List<Double>,
+        back: Set<Int>,
+        openingText: Map<Int, String>,
+    ): Int {
+        val classifiedEnd = minOf(back.minOrNull() ?: spineHrefs.size, spineHrefs.size)
+        val bySpine = groupNavigation(spineHrefs, navigation)
+        val weights = resolvedWeights(spineWeights, spineHrefs.size)
+        val scanStart = minOf(backScanStart(weights), classifiedEnd)
+        return (scanStart until classifiedEnd).firstOrNull { spineIndex ->
+            val titles = bySpine[spineIndex]
+            if (!titles.isNullOrEmpty()) {
+                titles.map(BookIdentityScrubber::normalised).any(::isClosingHeading)
+            } else {
+                // A section the contents does not list is known by its own
+                // first line, when that is short enough to be a heading and
+                // not a paragraph of prose that opens on the same word.
+                val firstLine = foldQuotes(firstNonEmptyLine(openingText[spineIndex] ?: ""))
+                firstLine.graphemeCount() <= 80 && isClosingHeading(firstLine)
+            }
+        } ?: classifiedEnd
+    }
+
+    /**
+     * Headings that close a book without being paratext [classifyBack] hides
+     * on sight: reference sections printed after the last chapter.
+     */
+    private val closingReferencePrefixes: List<String> = listOf("terminology", "discussion guide", "a guide for")
+
+    private fun isClosingHeading(norm: String): Boolean =
+        isAppendixHeading(norm) || isNotesHeading(norm) ||
+            matchesPrefix(norm, singleBackPrefixes) ||
+            matchesPrefix(norm, corroboratedBack) ||
+            matchesPrefix(norm, closingReferencePrefixes)
+
     // Persistence
 
     /** A classification as `meta['frontMatterSpines']` holds it, such as `"v4:3,6|66,67,68"`. */
@@ -624,7 +689,7 @@ object FrontMatterClassifier {
         if (weights.size == count && weights.sum() > 0) weights else List(count) { 1.0 }
 
     /** The first spine whose preceding cumulative weight reaches half the book's. */
-    private fun backScanStart(weights: List<Double>): Int {
+    internal fun backScanStart(weights: List<Double>): Int {
         val total = weights.sum()
         if (total <= 0 || weights.size <= 2) return weights.size
         val half = total * 0.50

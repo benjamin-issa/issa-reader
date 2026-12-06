@@ -32,6 +32,13 @@ data class Passage(
      * late, which is a word of the next sentence the reader has not read.
      */
     val text: String,
+    /**
+     * Which book this passage belongs to. Empty for a passage built by hand
+     * for one book; stamped by [AskIndexStore] on every read, so a
+     * conversation over several books of a series never confuses two
+     * passages that share a chapter index and character offsets.
+     */
+    val bookUuid: String = "",
 ) {
     val range: TextRange get() = TextRange(start, end - start)
 

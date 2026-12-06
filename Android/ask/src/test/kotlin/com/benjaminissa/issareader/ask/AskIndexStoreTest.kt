@@ -631,6 +631,124 @@ class AskIndexStoreTest {
         // Hashed, not stripped, so it still names the same file every time.
         assertEquals(AskIndexStore.indexUrl(directory, "../../Library/Preferences/x"), hostile)
     }
+
+    // 1.11.0
+
+    /**
+     * Swift's `coldEmbedderSkipsSemanticImmediately`: an embedder that is not
+     * in memory sends a question to the keyword search at once, and is never
+     * asked to embed it.
+     */
+    @Test
+    fun `a cold embedder is never called on a live question`() = runBlocking {
+        val cold = object : EmbeddingModel {
+            override val modelId = "cold-test"
+            var calls = 0
+
+            override suspend fun isReadyForImmediateQuery(): Boolean = false
+
+            override suspend fun embed(texts: List<String>, mode: EmbeddingMode): List<FloatArray> {
+                calls += 1
+                return emptyList()
+            }
+        }
+        val (store, source, directory) = AskFixture.preparedStore()
+        try {
+            val boundary = AskFixture.endOf(AskFixture.Spine.chapterVI)
+            val result = SemanticRetriever(store, source.bookUuid, boundary, cold).retrieveIfReady(
+                sanitisedQuestion = "Who is Alice?",
+                knownNames = listOf("Alice"),
+                bookNames = setOf("alice"),
+                options = AskProfile.SemanticOptions.PROVIDER,
+                fallbackLimit = 15,
+            )
+            assertNull(result)
+            assertEquals("a cold embedder must not be called on a live question", 0, cold.calls)
+            // Nor was anything written for it: the spans are laid out when a
+            // model that can embed them asks.
+            assertEquals(AskIndexStore.EmbeddingProgress(0, 0), store.embeddingProgress(source.bookUuid, cold.modelId))
+        } finally {
+            AskFixture.remove(directory)
+        }
+    }
+
+    /**
+     * Android's own, for a rule 1.11.0 brought to both clients: a chapter
+     * that will not parse fails the build, where it used to be left out of an
+     * index that then answered as if those pages had never been read.
+     */
+    @Test
+    fun `a chapter that cannot be read fails the build, and no half index is left`() = runBlocking {
+        val directory = AskFixture.temporaryDirectory()
+        try {
+            val whole = File(directory, "whole.epub")
+            TestEpub.write(
+                whole,
+                title = "The Salt Road",
+                authors = listOf("Test Author"),
+                chapters = listOf(
+                    TestEpub.Chapter("ch1.xhtml", "Chapter 1", "Maren left the marsh at dawn."),
+                    TestEpub.Chapter("ch2.xhtml", "Chapter 2", "Maren crossed the causeway."),
+                    TestEpub.Chapter("ch3.xhtml", "Chapter 3", "At the last, Maren lit the beacon on the sea wall."),
+                ),
+            )
+            // The same book with its second chapter's file gone from the archive.
+            val holed = File(directory, "holed.epub")
+            java.util.zip.ZipFile(whole).use { zip ->
+                java.util.zip.ZipOutputStream(holed.outputStream()).use { out ->
+                    for (entry in zip.entries()) {
+                        if (entry.name.endsWith("ch2.xhtml")) continue
+                        out.putNextEntry(java.util.zip.ZipEntry(entry.name))
+                        zip.getInputStream(entry).use { it.copyTo(out) }
+                        out.closeEntry()
+                    }
+                }
+            }
+            val store = AskIndexStore(directory)
+            val source = BookSource("holed-book", holed)
+            try {
+                store.prepare(source)
+                fail("a book with a chapter missing was indexed as if it were whole")
+            } catch (failure: AskFailure) {
+                assertEquals(AskFailure.IndexFailed, failure)
+            }
+            assertFalse(store.isPrepared(source))
+            val url = store.indexUrl(source.bookUuid)
+            assertFalse(url.exists())
+            for (file in AskIndexStore.withCompanions(AskIndexStore.buildingUrl(url))) assertFalse(file.name, file.exists())
+
+            // The whole book builds, in the same store.
+            assertTrue(store.prepare(BookSource("whole-book", whole)))
+        } finally {
+            AskFixture.remove(directory)
+        }
+    }
+
+    /**
+     * Android's own, for the same: what SQLite kept beside an index, or
+     * beside a build that died, does not outlive the build that replaces it.
+     */
+    @Test
+    fun `a build clears what was kept beside the files it replaces`() = runBlocking {
+        val directory = AskFixture.temporaryDirectory()
+        try {
+            val store = AskIndexStore(directory)
+            val source = AskFixture.source()
+            val url = store.indexUrl(source.bookUuid)
+            directory.mkdirs()
+            val strays = (AskIndexStore.withCompanions(url) + AskIndexStore.withCompanions(AskIndexStore.buildingUrl(url)))
+                .filter { it != url }
+            for (stray in strays) stray.writeText("left behind")
+
+            assertTrue(store.prepare(source))
+
+            for (stray in strays) assertFalse("${stray.name} outlived the build", stray.exists())
+            assertTrue(store.isPrepared(source))
+            assertTrue(store.topNames(source.bookUuid, AskFixture.endOf(AskFixture.Spine.chapterVI), limit = 10).contains("Alice"))
+        } finally {
+            AskFixture.remove(directory)
+        }
+    }
 }
 
 /**

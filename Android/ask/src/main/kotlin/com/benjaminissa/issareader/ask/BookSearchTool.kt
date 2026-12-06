@@ -31,6 +31,8 @@ import kotlinx.coroutines.CancellationException
  *   scenes by meaning as the first pass did, once what has been read is
  *   embedded. With [semanticOptions] null, or no embedder, a search is the
  *   keyword retrieval.
+ * @param scope the conversation's scope, shared with the engine that narrows
+ *   it: a series, when the earlier volumes are searched beside the open book.
  */
 class BookSearchTool(
     private val store: AskIndexStore,
@@ -44,8 +46,11 @@ class BookSearchTool(
     private val tokenCap: Int = DEFAULT_TOKEN_CAP,
     private val embedder: EmbeddingModel? = null,
     private val semanticOptions: AskProfile.SemanticOptions? = null,
+    scope: AskScopeBox = AskScopeBox(null),
 ) : AskTool {
     override val name: String = "searchBook"
+
+    private val scopeBox: AskScopeBox = scope
 
     /**
      * Written in the second person and stating the bound, because the model
@@ -53,7 +58,15 @@ class BookSearchTool(
      * before it hits it.
      */
     override val toolDescription: String
-        get() = if (callLimit == 2) DESCRIPTION else DESCRIPTION.replace("You may search at most twice.", "You may search at most $callLimit times.")
+        get() {
+            if (scopeBox.scope?.isSeries == true) {
+                val limit = if (callLimit == 2) "twice" else "$callLimit times"
+                return "Search the earlier books the reader has finished and the part of this book they have already read " +
+                    "for more excerpts. Use this only when the excerpts you were given do not answer the question. " +
+                    "You may search at most $limit."
+            }
+            return if (callLimit == 2) DESCRIPTION else DESCRIPTION.replace("You may search at most twice.", "You may search at most $callLimit times.")
+        }
 
     override val parametersJsonSchema: String get() = PARAMETERS_JSON_SCHEMA
 
@@ -77,12 +90,11 @@ class BookSearchTool(
         // sentence is not a search result. No recency padding: the pages just
         // read are already in the prompt, and a search should return what
         // matched it.
-        val retriever = AskRetriever(store, bookUuid, boundary, allowsFastPath = false, recencyPassages = 0)
+        //
         // Spans only where the cap comfortably holds them: a span is some 300
         // tokens, and under a tight cap the short passages of the keyword
         // search come back whole where a span would be cut mid-paragraph.
         val useSemantic = tokenCap >= MINIMUM_SEMANTIC_TOKEN_CAP
-        val semanticRetriever = if (useSemantic) embedder?.let { SemanticRetriever(store, bookUuid, boundary, it) } else null
         val excluded = budget.excludedPassages()
         // A first question's searches are as they always were. Only a
         // follow-up's widen, to make up for the excerpts already shown, and
@@ -96,8 +108,20 @@ class BookSearchTool(
         } else {
             null
         }
+        // The scope as the engine has narrowed it: the search looks where the
+        // question did, and nowhere else.
+        val scope = scopeBox.scope
         val retrieval = try {
-            retriever.retrieveWithSemantic(query, fetchLimit, semanticRetriever, toolSemanticOptions).retrieval
+            AskRetriever.retrieve(
+                question = query,
+                store = store, bookUuid = bookUuid, boundary = boundary, scope = scope,
+                limit = fetchLimit,
+                allowsFastPath = false,
+                recencyPassages = 0,
+                reservesCurrentFloor = false,
+                embedder = if (useSemantic) embedder else null,
+                semanticOptions = toolSemanticOptions,
+            ).retrieval
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -111,7 +135,8 @@ class BookSearchTool(
         // Counts only, never the query.
         IssaLog.debug("ask tool searched", mapOf("found" to ranked.size.toString()))
         if (ranked.isEmpty()) return if (found.isNotEmpty()) ALREADY_SHOWN else NO_MATCHES
-        val (text, shown) = excerpts(ranked.map { it.passage }, firstOrdinal, render, tokenCap)
+        val bookLabel = AskPromptBuilder.BookLabel { passage -> scope?.bookLabel(passage) }
+        val (text, shown) = excerpts(ranked.map { it.passage }, firstOrdinal, render, tokenCap, bookLabel)
         budget.record(shown)
         return text
     }
@@ -167,13 +192,14 @@ class BookSearchTool(
             numberingFrom: Int,
             render: AskPromptBuilder.Render = AskPromptBuilder.asStored,
             tokenCap: Int = DEFAULT_TOKEN_CAP,
+            bookLabel: AskPromptBuilder.BookLabel = AskPromptBuilder.noBookLabel,
         ): Pair<String, Map<Int, Passage>> {
             val lines = ArrayList<String>()
             val shown = LinkedHashMap<Int, Passage>()
             var spent = 0
             for ((offset, passage) in passages.withIndex()) {
                 val ordinal = numberingFrom + offset
-                val head = "[$ordinal] (Section ${passage.spineIndex + 1}) "
+                val head = "[$ordinal] (${AskPromptBuilder.location(passage, bookLabel.label(passage))}) "
                 val room = tokenCap - spent - AskPromptBuilder.estimatedTokens(head)
                 if (room <= 20 && lines.isNotEmpty()) break
                 val body = truncated(render.text(passage), maxOf(room, 20))

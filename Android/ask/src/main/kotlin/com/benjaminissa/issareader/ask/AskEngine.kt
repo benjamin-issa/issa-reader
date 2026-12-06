@@ -45,7 +45,11 @@ import kotlin.math.ceil
  *   Gemini Nano's unless the question goes to a reader's own provider.
  * @param scrubber takes the book's name off what the model is sent, for a
  *   profile that asks for it. Built from the question's book when not handed
- *   one.
+ *   one; [forQuestion] hands over one for every volume of a series.
+ * @param scope the series this conversation is asked in, in the box the search
+ *   tool reads it from too; nothing inside for a question about one book.
+ *   Narrowed when an earlier volume fails to index or to classify, and guarded
+ *   before anything is read through it.
  * @param embedder the on-device embedding model behind [AskProfile.semantic].
  *   Without one, or without the profile's options, retrieval is the keyword
  *   search alone.
@@ -60,9 +64,21 @@ class AskEngine(
     private val usesNucleusSampling: Boolean = AskEngine.usesNucleusSampling,
     private val profile: AskProfile = AskProfile.DEVICE,
     private val scrubber: BookIdentityScrubber? = null,
+    scope: AskScopeBox = AskScopeBox(null),
     private val embedder: EmbeddingModel? = null,
     private val thread: AskThread? = null,
 ) {
+    private val scopeBox: AskScopeBox = scope
+
+    private val scope: AskScope? get() = scopeBox.scope
+
+    /**
+     * The scope as it stands, after any earlier volume that failed or was
+     * not classified has been dropped: what the footer under an answer has to
+     * describe is what was actually searched.
+     */
+    fun effectiveScope(): AskScope? = scope
+
     // The conversation
     //
     // Swift keeps this state on an actor. Here one question of a conversation
@@ -243,6 +259,29 @@ class AskEngine(
         if (!model.supportsLanguage(source.language)) throw AskFailure.UnsupportedLanguage
 
         prepareIndex(source) { phase -> emit(AskEvent.Phase(phase)) }
+        val asking = scope
+        if (asking != null && asking.isSeries) {
+            // Each earlier volume is indexed like the open book. One that
+            // will not index, or that has no classification to hide its
+            // front and back matter by, is left out and said to have been:
+            // one unreadable book does not cost the reader their answer.
+            val failedUuids = HashSet<String>()
+            for (volume in asking.earlier) {
+                currentCoroutineContext().ensureActive()
+                try {
+                    prepareIndex(volume.source) { phase -> emit(AskEvent.Phase(phase)) }
+                    if (!store.isParatextClassified(volume.bookUuid)) failedUuids.add(volume.bookUuid)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Throwable) {
+                    IssaLog.info("ask earlier volume skipped", mapOf("kind" to failure.javaClass.simpleName))
+                    failedUuids.add(volume.bookUuid)
+                }
+            }
+            val narrowed = asking.dropping(failedUuids)
+            scopeBox.scope = narrowed
+            if (narrowed.isSeries) store.reserveSpanCache(narrowed.volumes.size)
+        }
 
         if (asked == null) asked = Asked(source, boundary)
         if (thread?.isFull == true) throw AskFailure.TooMuchContext
@@ -255,22 +294,19 @@ class AskEngine(
 
         currentCoroutineContext().ensureActive()
         emit(AskEvent.Phase(AskPhase.Retrieving))
-        val retriever = AskRetriever(
-            store, source.bookUuid, boundary,
-            allowsFastPath = usesKinshipFastPath && !followsUp,
-            recencyPassages = if (followsUp) 0 else profile.recencyPassages,
-        )
-        val semanticRetriever = embedder?.let { SemanticRetriever(store, source.bookUuid, boundary, it) }
         // Fifteen on the window the number was measured against, more on a
         // larger one: the builder packs to the ceiling, and the ceiling grows.
         // A profile can set its own, as a reader's provider does. A follow-up
         // already has the first turn's excerpts and recent pages in front of
         // the model, so it takes bounded hits with the span either side.
         val followUpSemantic = profile.semantic?.let { AskProfile.SemanticOptions.followUp(followUpLimit, followUpCeiling) }
-        val (retrieval, usedSemantic) = retriever.retrieveWithSemantic(
+        val (retrieval, usedSemantic) = retrieve(
             question = question,
+            source = source,
+            boundary = boundary,
             limit = if (followsUp) followUpLimit else profile.excerptLimit ?: AskRetriever.Limits.excerpts(model.contextSize),
-            semanticRetriever = semanticRetriever,
+            allowsFastPath = usesKinshipFastPath && !followsUp,
+            recencyPassages = if (followsUp) 0 else profile.recencyPassages,
             semanticOptions = if (followsUp) followUpSemantic else profile.semantic,
         )
 
@@ -323,18 +359,31 @@ class AskEngine(
 
         val rawRanked = (retrieval as? AskRetriever.Retrieval.Found)?.ranked ?: emptyList()
         var ranked = rawRanked
+        // Where a book stands in the series, read once: the scope does not
+        // change again within a question.
+        val series = scope
+        val volumeOrder: (String) -> Int = { uuid -> series?.volumeOrder(uuid) ?: 0 }
         val prior = lastExchange
         if (isContinuation && prior != null) {
             val contextual = AskFollowUp.contextualQuery(sanitised, prior)
             if (contextual != sanitised) {
-                val contextualRetrieval = retriever.retrieveWithSemantic(
+                // Not the kinship fast path and not the recent pages: this
+                // pass only looks for what "she" or "that" refers to, beside
+                // the question's own retrieval.
+                val contextualRetrieval = retrieve(
                     question = contextual,
+                    source = source,
+                    boundary = boundary,
                     limit = followUpLimit,
-                    semanticRetriever = semanticRetriever,
+                    allowsFastPath = false,
+                    recencyPassages = 0,
                     semanticOptions = followUpSemantic,
                 ).retrieval
                 if (contextualRetrieval is AskRetriever.Retrieval.Found && contextualRetrieval.ranked.isNotEmpty()) {
-                    ranked = AskFollowUp.mergingRanked(primary = contextualRetrieval.ranked, secondary = rawRanked)
+                    ranked = AskFollowUp.mergingRanked(
+                        primary = contextualRetrieval.ranked, secondary = rawRanked,
+                        interleaving = true, volumeOrder = volumeOrder,
+                    )
                 }
             }
         }
@@ -352,7 +401,9 @@ class AskEngine(
             val cap = if (isContinuation) (if (matchingPrior.isEmpty()) 8 else 6) else 16
             val pickedFresh = PassageRanker.best(fresh, cap)
             if (seeded != null) {
-                AskFollowUp.mergingRanked(primary = PassageRanker.best(seeded.evidence, 4), secondary = pickedFresh)
+                AskFollowUp.mergingRanked(
+                    primary = PassageRanker.best(seeded.evidence, 4), secondary = pickedFresh, volumeOrder = volumeOrder,
+                )
             } else {
                 pickedFresh
             }
@@ -373,8 +424,11 @@ class AskEngine(
         // same way. Not when the excerpts are semantic spans, which are sent
         // instead of the whole book; with the spans off or still catching up,
         // this is the profile exactly as it was. On a follow-up the read text
-        // is already in the conversation.
-        if (!followsUp && !usedSemantic && profile.shape == AskProfile.ContextShape.EVERYTHING_READ) {
+        // is already in the conversation. Nor for a recap of the previous
+        // book, whose evidence is all in that book.
+        val isEarlierBookRecap = retrieval is AskRetriever.Retrieval.Found && retrieval.kind == QuestionKind.Recap &&
+            candidates.any { it.passage.bookUuid.isNotEmpty() && it.passage.bookUuid != source.bookUuid }
+        if (!followsUp && !usedSemantic && !isEarlierBookRecap && profile.shape == AskProfile.ContextShape.EVERYTHING_READ) {
             try {
                 generated = generateEverythingRead(sanitised, candidates, options, source, boundary, render, emit)
             } catch (_: AskFailure.TooMuchContext) {
@@ -422,6 +476,64 @@ class AskEngine(
         emit(AskEvent.Answered(final))
     }
 
+    /** One question's retrieval: over the series when there is one, over the open book otherwise. */
+    private suspend fun retrieve(
+        question: String,
+        source: BookSource,
+        boundary: ReadingBoundary,
+        limit: Int,
+        allowsFastPath: Boolean,
+        recencyPassages: Int,
+        semanticOptions: AskProfile.SemanticOptions?,
+    ): AskRetriever.SemanticRetrieval = AskRetriever.retrieve(
+        question = question,
+        store = store, bookUuid = source.bookUuid, boundary = boundary, scope = scope,
+        limit = limit,
+        allowsFastPath = allowsFastPath,
+        recencyPassages = recencyPassages,
+        embedder = embedder,
+        semanticOptions = semanticOptions,
+    )
+
+    /** The profile's instructions, with the series' paragraph after them when earlier books are read too. */
+    private val activeInstructions: String
+        get() = if (scope?.isSeries == true) profile.instructions + AskPromptBuilder.seriesInstructionsAddendum else profile.instructions
+
+    /** Where in the series the reader is, said above the question; nothing for one book, or a book with no number. */
+    private val seriesContextNote: String?
+        get() {
+            val scope = scope ?: return null
+            if (!scope.isSeries) return null
+            val currentNumber = scope.current.bookNumber ?: return null
+            val earlierNumbers = scope.earlier.mapNotNull { it.bookNumber }
+            if (earlierNumbers.isEmpty()) return null
+            return AskPromptBuilder.seriesContextLine(currentNumber, earlierNumbers, scope.missingNumbers)
+        }
+
+    private val hasSeriesSearchTool: Boolean get() = scope?.isSeries == true && tools.isNotEmpty()
+
+    /** The reminder after the question, with the series' nudge to search behind it when the search is offered. */
+    private fun seriesReminder(base: String?): String? {
+        if (!hasSeriesSearchTool) return base
+        if (base == null) return AskPromptBuilder.seriesSearchNote
+        return base + " " + AskPromptBuilder.seriesSearchNote
+    }
+
+    /** The number each excerpt's book is labelled with, in a series; no label for one book. */
+    private val bookLabeler: AskPromptBuilder.BookLabel
+        get() {
+            val scope = scope
+            if (scope == null || !scope.isSeries) return AskPromptBuilder.noBookLabel
+            return AskPromptBuilder.BookLabel { scope.bookLabel(it) }
+        }
+
+    /** The spoiler probe over what this question may read: the series, or the one book. */
+    private suspend fun unmetInScope(words: List<String>, bookUuid: String, boundary: ReadingBoundary): List<String> {
+        val scope = scope
+        if (scope != null && scope.isSeries) return store.unmetWords(words, scope)
+        return store.unmetWords(words, bookUuid, boundary)
+    }
+
     /**
      * What the model is asked to do with its sampler, for this one question.
      *
@@ -467,6 +579,12 @@ class AskEngine(
         val read = store.recapPassages(source.bookUuid, boundary, EVERYTHING_READ_LIMIT)
             .map { it.passage }
             .filter { it.spineIndex >= start }
+        val series = scope
+        val earlierRanked = if (series != null && series.isSeries) ranked.filter { series.isEarlierBook(it.passage) } else emptyList()
+        val instructions = activeInstructions
+        val contextNote = seriesContextNote
+        val seriesNote = if (hasSeriesSearchTool) AskPromptBuilder.seriesSearchNote else null
+        val bookLabel = bookLabeler
         return turnstile.withTurn {
             currentCoroutineContext().ensureActive()
             // The budget is the model's whole window, in the model's own
@@ -488,18 +606,22 @@ class AskEngine(
                 passages = read,
                 ceiling = (tokens / scale).toInt(),
                 contextSize = (model.contextSize / scale).toInt(),
-                instructions = profile.instructions,
+                instructions = instructions,
                 responseTokens = profile.responseTokens,
                 finishedBefore = boundary.spineIndex,
                 style = profile.promptStyle,
                 reminder = profile.reminder,
                 cutNote = if (tools.isEmpty()) null else AskPromptBuilder.cutNote,
                 render = render,
+                earlierRanked = earlierRanked,
+                seriesSearchNote = seriesNote,
+                contextNote = contextNote,
+                bookLabel = bookLabel,
             )
             var built = build(ceiling)
             if (built.promptTokens * scale > COUNT_ABOVE) {
                 for (round in 0 until 2) {
-                    val counted = model.exactTokenCount(profile.instructions, built.prompt, tools) ?: break
+                    val counted = model.exactTokenCount(instructions, built.prompt, tools) ?: break
                     if (counted <= ceiling) break
                     // Over by the provider's count. Its count is the truth
                     // about this book's tokens, so the ratio it shows replaces
@@ -550,7 +672,7 @@ class AskEngine(
         if (answer.notYetRevealed) return answer
         val candidates = unvettedNames(answer.text)
         if (candidates.isEmpty()) return answer
-        val unmet = store.unmetWords(candidates, bookUuid, boundary)
+        val unmet = unmetInScope(candidates, bookUuid, boundary)
         if (unmet.isEmpty()) return answer
         // Never the words themselves: an unmet name is a spoiler, and the log is
         // exported by the reader and pasted into an email.
@@ -589,7 +711,10 @@ class AskEngine(
         priorMatchNote: String? = null,
         emit: suspend (AskEvent) -> Unit,
     ): Generated {
-        val reminder = if (followsUp) AskPromptBuilder.followUpReminder else profile.reminder
+        val reminder = seriesReminder(if (followsUp) AskPromptBuilder.followUpReminder else profile.reminder)
+        val instructions = activeInstructions
+        val contextNote = if (followsUp) null else seriesContextNote
+        val bookLabel = bookLabeler
         return turnstile.withTurn {
             var lastFailure: AskFailure = AskFailure.TooMuchContext
             // A single question keeps its shrinking retries when the first
@@ -604,7 +729,7 @@ class AskEngine(
                     contextSize = model.contextSize,
                     hasTool = tools.isNotEmpty(),
                     tokenCount = { text -> model.tokenCount(text) },
-                    instructions = profile.instructions,
+                    instructions = instructions,
                     passageCeiling = passageCeilingOverride ?: profile.passageCeiling,
                     responseTokens = profile.responseTokens,
                     render = render,
@@ -612,6 +737,8 @@ class AskEngine(
                     reminder = reminder,
                     numberingFrom = numberingFrom,
                     priorMatchNote = priorMatchNote,
+                    contextNote = contextNote,
+                    bookLabel = bookLabel,
                 )
                 if (followsUp) {
                     val priorTokens = thread?.committedTokens ?: (threadBytes() / AskPromptBuilder.Budget.charactersPerToken).toInt()
@@ -701,7 +828,7 @@ class AskEngine(
         // is looked up once; and whether an unmet one has stopped the drawing.
         val met = HashSet<String>()
         var isHeld = false
-        model.answer(profile.instructions, built.prompt, tools, options).collect { snapshot ->
+        model.answer(activeInstructions, built.prompt, tools, options).collect { snapshot ->
             // Per snapshot: the reader who taps Cancel expects the words to
             // stop arriving, not to finish and then be thrown away.
             currentCoroutineContext().ensureActive()
@@ -721,7 +848,7 @@ class AskEngine(
             if (visible == shown) return@collect
             val unprobed = unvettedNames(visible).filter { it !in met }
             if (unprobed.isNotEmpty()) {
-                val unmet = store.unmetWords(unprobed, bookUuid, boundary)
+                val unmet = unmetInScope(unprobed, bookUuid, boundary)
                 if (unmet.isNotEmpty()) {
                     // Never the words: an unmet name is a spoiler.
                     IssaLog.info("ask held a streamed answer back", mapOf("unmet" to unmet.size.toString()))
@@ -801,6 +928,57 @@ class AskEngine(
             threadCacheKey: String? = null,
         ): AskEngine {
             val scrubber = if (profile.scrubsBookIdentity) epubPackage?.let(BookIdentityScrubber::of) else null
+            return makeEngine(model, store, bookUuid, boundary, turnstile, profile, scrubber, scope = null, embedder, threadCacheKey)
+        }
+
+        /**
+         * The engine for a question that may read the earlier books of a
+         * series: one scrubber for every volume's title, authors and
+         * headings, and a search bound to [scope]. With no earlier volume in
+         * the scope this is the single-book engine exactly, so a question
+         * about one book is asked byte for byte as it always was.
+         */
+        fun forQuestion(
+            model: AnswerModel,
+            store: AskIndexStore,
+            scope: AskScope,
+            turnstile: AskTurnstile = AskTurnstile(),
+            profile: AskProfile = AskProfile.DEVICE,
+            embedder: EmbeddingModel? = null,
+            threadCacheKey: String? = null,
+        ): AskEngine {
+            if (!scope.isSeries) {
+                return forQuestion(
+                    model, store, scope.current.bookUuid, scope.current.boundary, turnstile, profile,
+                    epubPackage = scope.current.source.epubPackage, embedder = embedder, threadCacheKey = threadCacheKey,
+                )
+            }
+            val scrubber = if (profile.scrubsBookIdentity) {
+                BookIdentityScrubber.of(scope.current.source.epubPackage, scope.earlier.map { it.source.epubPackage })
+            } else {
+                null
+            }
+            return makeEngine(
+                model, store, scope.current.bookUuid, scope.current.boundary, turnstile, profile, scrubber, scope, embedder,
+                threadCacheKey,
+            )
+        }
+
+        private fun makeEngine(
+            model: AnswerModel,
+            store: AskIndexStore,
+            bookUuid: String,
+            boundary: ReadingBoundary,
+            turnstile: AskTurnstile,
+            profile: AskProfile,
+            scrubber: BookIdentityScrubber?,
+            scope: AskScope?,
+            embedder: EmbeddingModel?,
+            threadCacheKey: String?,
+        ): AskEngine {
+            // One box for the engine and its tool, so the scope the engine
+            // narrows is the scope the tool searches.
+            val scopeBox = AskScopeBox(scope)
             val tools = if (profile.usesSearchTool && model.runsItsOwnToolLoop) {
                 val render = scrubber?.let { found -> AskPromptBuilder.Render { found.scrub(it.displayText) } } ?: AskPromptBuilder.asStored
                 listOf(
@@ -809,7 +987,7 @@ class AskEngine(
                         callLimit = BookSearchTool.PROVIDER_CALLS,
                         passageLimit = BookSearchTool.PROVIDER_PASSAGES,
                         tokenCap = BookSearchTool.PROVIDER_TOKENS,
-                        embedder = embedder, semanticOptions = profile.semantic,
+                        embedder = embedder, semanticOptions = profile.semantic, scope = scopeBox,
                     ),
                 )
             } else {
@@ -817,7 +995,7 @@ class AskEngine(
             }
             return AskEngine(
                 model = model, store = store, tools = tools, turnstile = turnstile, profile = profile,
-                scrubber = scrubber, embedder = embedder,
+                scrubber = scrubber, scope = scopeBox, embedder = embedder,
                 // A provider keeps a conversation, named by the coordinator's
                 // key for this book so its cache is reused; Gemini Nano does not.
                 thread = if (model.runsItsOwnToolLoop) threadCacheKey?.let(::AskThread) ?: AskThread() else null,

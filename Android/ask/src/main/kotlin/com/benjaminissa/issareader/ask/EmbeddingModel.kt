@@ -26,6 +26,12 @@ interface EmbeddingModel {
      * exception is read as a failure on the texts themselves.
      */
     suspend fun embed(texts: List<String>, mode: EmbeddingMode): List<FloatArray>
+
+    /**
+     * Whether a live question can be embedded at once, without waiting for
+     * the model to be loaded. True unless a model says otherwise.
+     */
+    suspend fun isReadyForImmediateQuery(): Boolean = true
 }
 
 /**

@@ -5,7 +5,7 @@ package com.benjaminissa.issareader.ask
  * the model in this conversation.
  */
 internal fun Passage.isCovered(shown: Iterable<Passage>): Boolean =
-    shown.any { it.spineIndex == spineIndex && start >= it.start && end <= it.end }
+    shown.any { it.bookUuid == bookUuid && it.spineIndex == spineIndex && start >= it.start && end <= it.end }
 
 /**
  * Follow-up retrieval, deduplication and context-window helpers, kept out of
@@ -74,17 +74,34 @@ internal object AskFollowUp {
     }
 
     /**
-     * The contextualised follow-up's hits ahead of the raw ones, each passage
-     * once, given back in book order with priorities in that relevance order.
+     * Two ranked lists as one, each passage once, given back in the order
+     * they are read — earlier books of a series first — with priorities in
+     * relevance order.
+     *
+     * @param interleaving for the contextualised follow-up's hits and the raw
+     *   ones, which are taken turn about so neither list crowds out the other
+     *   under a tight cap. Otherwise the primary list ranks ahead of the
+     *   secondary.
+     * @param volumeOrder where a book stands in the series; one book alone
+     *   needs none.
      */
-    fun mergingRanked(primary: List<PassageRanker.Ranked>, secondary: List<PassageRanker.Ranked>): List<PassageRanker.Ranked> {
+    fun mergingRanked(
+        primary: List<PassageRanker.Ranked>,
+        secondary: List<PassageRanker.Ranked>,
+        interleaving: Boolean = false,
+        volumeOrder: (String) -> Int = { 0 },
+    ): List<PassageRanker.Ranked> {
         val seen = HashSet<Passage>()
         val merged = ArrayList<PassageRanker.Ranked>()
-        val byRelevance = primary.sortedBy { it.priority } + secondary.sortedBy { it.priority }
+        val first = primary.sortedBy { it.priority }
+        val second = secondary.sortedBy { it.priority }
+        val byRelevance = if (interleaving) interleave(listOf(first, second)) else first + second
         for (item in byRelevance) {
             if (seen.add(item.passage)) merged.add(PassageRanker.Ranked(item.retrieved, priority = merged.size))
         }
-        return merged.sortedWith(compareBy({ it.passage.spineIndex }, { it.passage.start }))
+        return merged.sortedWith(
+            compareBy({ volumeOrder(it.passage.bookUuid) }, { it.passage.spineIndex }, { it.passage.start }),
+        )
     }
 
     private val topicJumpStarters: Set<String> = setOf(
@@ -146,7 +163,9 @@ internal object AskFollowUp {
         val questionTerms = QueryTerms.extract(after.question).terms
         val anchors = ArrayList<String>()
         val seen = HashSet(existing)
-        for (term in answerNames + questionTerms) {
+        // The question's own words first: under the length cap they are what
+        // the follow-up is about, ahead of whoever else the answer named.
+        for (term in questionTerms + answerNames) {
             if (term.graphemeCount() >= 3 && seen.add(term)) {
                 anchors.add(term)
                 if (anchors.size >= 10) break

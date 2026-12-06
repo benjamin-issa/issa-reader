@@ -66,4 +66,14 @@ data class ReadingBoundary(
     val footer: String
         get() = "Answered based on content from the book up to this point. " +
             "The AI model can hallucinate or generate incorrect answers."
+
+    companion object {
+        /**
+         * A finished earlier volume: [AskIndexStore.readClause] admits every
+         * passage that is not hidden, and
+         * [FrontMatterClassifier.Classification.hidden] hides all of the front
+         * and back matter, a next book's preview at the back included.
+         */
+        val END_OF_BOOK = ReadingBoundary(spineIndex = Int.MAX_VALUE, charOffset = Int.MAX_VALUE)
+    }
 }
