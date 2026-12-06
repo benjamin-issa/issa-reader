@@ -6,13 +6,13 @@ import os
 ///
 /// `volumeAvailableCapacityForImportantUsage` — which reports space the system
 /// would free by purging caches, and is the honest number for a download the
-/// user asked for — does not exist on tvOS, where the plain capacity is all
-/// there is.
+/// user asked for — does not exist on tvOS or watchOS, where the plain
+/// capacity is all there is.
 public enum DiskSpace {
     public static func available(
         at url: URL = StorageRoot.url,
     ) -> Int64? {
-        #if os(tvOS)
+        #if os(tvOS) || os(watchOS)
         guard let values = try? url.resourceValues(forKeys: [.volumeAvailableCapacityKey]),
               let capacity = values.volumeAvailableCapacity else { return nil }
         return Int64(capacity)

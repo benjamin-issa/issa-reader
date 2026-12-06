@@ -7,6 +7,11 @@ let package = Package(
         .iOS(.v26),
         .macOS(.v26),
         .tvOS(.v26),
+        // The Apple Watch companion links IssaCore, IssaEPUB, IssaPlayback and
+        // IssaWatchCore, and nothing else: no IssaUI, no renderer, no Ask.
+        // SwiftPM has no per-target platform list, so the rest are declared for
+        // watchOS too and simply never built there.
+        .watchOS(.v26),
     ],
     products: [
         .library(name: "IssaCore", targets: ["IssaCore"]),
