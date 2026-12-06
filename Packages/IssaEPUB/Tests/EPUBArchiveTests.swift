@@ -11,7 +11,10 @@ import Testing
 /// whatever server the reader points the app at — throws `malformedArchive`
 /// rather than trapping. A trap here is an uncatchable crash on every attempt
 /// to open the book, repeated forever because the download is cached.
-private enum ZIPBytes {
+///
+/// Internal, not private: `ArchiveBackingTests` reads the same crafted
+/// archives through the other backing.
+enum ZIPBytes {
     static func le16(_ value: UInt16) -> Data {
         Data([UInt8(value & 0xFF), UInt8(value >> 8)])
     }
@@ -377,7 +380,7 @@ struct SlicedArchiveTests {
 struct TruncatedZip64ExtraTests {
     /// The same shape as `zip64ExtraArchive`, but the 0x0001 field declares
     /// only `declared` bytes of payload while the archive keeps eight.
-    private static func archive(declaredFieldSize declared: UInt16) -> Data {
+    static func archive(declaredFieldSize declared: UInt16) -> Data {
         var out = Data()
         let name = Data("a".utf8)
         out.append(contentsOf: [0x50, 0x4B, 0x01, 0x02])
@@ -1141,9 +1144,15 @@ struct StreamingExtractTests {
     }
 
     func archive() throws -> EPUBArchive {
+        try EPUBArchive(data: Self.bytes())
+    }
+
+    /// The archive as bytes, so `ArchiveBackingTests` can put the same one on
+    /// disk and read it a range at a time.
+    static func bytes() throws -> Data {
         let original = Data(Self.text.utf8)
         let deflated = try #require(InflateHonestyTests.deflate(original))
-        return try EPUBArchive(data: ZIPBytes.archive([
+        return ZIPBytes.archive([
             .init(name: "OEBPS/Audio/track.mp3", payload: deflated, method: 8,
                   declaredUncompressedSize: UInt32(original.count)),
             .init(name: "OEBPS/Audio/stored.mp3", payload: original),
@@ -1155,7 +1164,7 @@ struct StreamingExtractTests {
                   declaredUncompressedSize: 0xFFFF_FFFE),
             .init(name: "empty.css", payload: Data([0x03, 0x00]), method: 8, declaredUncompressedSize: 0),
             .init(name: "liar.bin", payload: Data("ten bytes!".utf8), declaredUncompressedSize: 11),
-        ]))
+        ])
     }
 
     /// The point of it: past the in-memory cap, `read` refuses and `extract`

@@ -55,9 +55,12 @@ enum Inflate {
             throw EPUBError.malformedArchive("implausible uncompressed size \(expectedSize)")
         }
         // A stored-size of zero means the central directory did not know it;
-        // fall back to a generous guess and grow if needed.
+        // fall back to a generous guess and grow if needed. Saturating, like
+        // `plausibleCeiling`: eight times a payload of 256 MB is past a
+        // 32-bit `Int`, and the product is only ever a guess to be capped.
+        let (guess, overflow) = data.count.multipliedReportingOverflow(by: 8)
         var capacity = expectedSize > 0 ? expectedSize : min(
-            max(data.count * 8, 64 * 1024), plausibleCeiling)
+            max(overflow ? Int.max : guess, 64 * 1024), plausibleCeiling)
 
         for _ in 0 ..< 4 {
             // One byte more than declared, so "filled the buffer exactly" can be
@@ -120,15 +123,40 @@ enum Inflate {
         _ source: UnsafeRawBufferPointer, expectedSize: Int, ceiling: Int, sliceSize: Int,
         write: (UnsafeRawBufferPointer) throws -> Void,
     ) throws -> Int {
-        guard !source.isEmpty else { return 0 }
+        // The whole payload in one run: the decoder is handed all of it at
+        // its first call, and every call from then on finalises.
+        try stream(
+            compressedSize: source.count, expectedSize: expectedSize, ceiling: ceiling,
+            sliceSize: sliceSize, refill: { _ in source }, write: write)
+    }
+
+    /// `stream`, for a payload that is not in memory: `refill` hands over the
+    /// compressed bytes a run at a time.
+    ///
+    /// The one implementation of the checks above, so a payload read off the
+    /// disk a slice at a time answers to exactly the rules a mapped one does.
+    ///
+    /// - Parameters:
+    ///   - compressedSize: the payload's whole length.
+    ///   - refill: called with how many compressed bytes have been handed
+    ///     over so far, each time the decoder has taken everything it was
+    ///     given and the payload has more. It returns the next run, starting
+    ///     at that offset, which must stay valid until it is called again. A
+    ///     run longer than what is left is cut to it.
+    static func stream(
+        compressedSize: Int, expectedSize: Int, ceiling: Int, sliceSize: Int,
+        refill: (_ consumed: Int) throws -> UnsafeRawBufferPointer,
+        write: (UnsafeRawBufferPointer) throws -> Void,
+    ) throws -> Int {
+        guard compressedSize > 0 else { return 0 }
         // The empty member Python's zipfile writes; see `raw`.
-        guard expectedSize != 0 || source.count > 2 else { return 0 }
-        let plausible = plausibleCeiling(compressedSize: source.count, cap: ceiling)
+        guard expectedSize != 0 || compressedSize > 2 else { return 0 }
+        let plausible = plausibleCeiling(compressedSize: compressedSize, cap: ceiling)
         guard expectedSize <= plausible else {
             throw EPUBError.malformedArchive("implausible uncompressed size \(expectedSize)")
         }
         let limit = expectedSize > 0 ? expectedSize : plausible
-        guard let input = source.bindMemory(to: UInt8.self).baseAddress, sliceSize > 0 else { return 0 }
+        guard sliceSize > 0 else { return 0 }
 
         let stream = UnsafeMutablePointer<compression_stream>.allocate(capacity: 1)
         defer { stream.deallocate() }
@@ -139,23 +167,43 @@ enum Inflate {
 
         let slice = UnsafeMutablePointer<UInt8>.allocate(capacity: sliceSize)
         defer { slice.deallocate() }
-        stream.pointee.src_ptr = input
-        stream.pointee.src_size = source.count
+        // Nothing to read yet, said with a pointer that is at least valid.
+        stream.pointee.src_ptr = UnsafePointer(slice)
+        stream.pointee.src_size = 0
 
+        // How much of the payload the decoder has been handed.
+        var handed = 0
         var written = 0
         while true {
+            if stream.pointee.src_size == 0, handed < compressedSize {
+                let run = try refill(handed)
+                guard let input = run.bindMemory(to: UInt8.self).baseAddress, !run.isEmpty else {
+                    // A payload with more to come that hands over nothing.
+                    throw EPUBError.malformedArchive("truncated deflate stream")
+                }
+                let taken = min(run.count, compressedSize - handed)
+                stream.pointee.src_ptr = input
+                stream.pointee.src_size = taken
+                handed += taken
+            }
             stream.pointee.dst_ptr = slice
             stream.pointee.dst_size = sliceSize
-            // The whole payload is already in `src`, so every call finalises.
+            // Finalised from the call that holds the payload's last byte, and
+            // not before: until then the end of what the decoder has is not
+            // the end of the stream.
+            let finalising = handed == compressedSize
             let status = compression_stream_process(
-                stream, Int32(bitPattern: COMPRESSION_STREAM_FINALIZE.rawValue))
+                stream, finalising ? Int32(bitPattern: COMPRESSION_STREAM_FINALIZE.rawValue) : 0)
             let produced = sliceSize - stream.pointee.dst_size
-            written += produced
-            guard written <= limit else {
+            // Counted without trapping: where `Int` is 32 bits the limit can
+            // sit within a slice of `Int.max`.
+            let (total, overflow) = written.addingReportingOverflow(produced)
+            guard !overflow, total <= limit else {
                 throw EPUBError.malformedArchive(expectedSize > 0
                     ? "entry inflates past its declared size of \(expectedSize)"
                     : "implausible uncompressed size past \(limit)")
             }
+            written = total
             if produced > 0 { try write(UnsafeRawBufferPointer(start: slice, count: produced)) }
             switch status {
             case COMPRESSION_STATUS_END:
@@ -166,6 +214,17 @@ enum Inflate {
                 return written
             case COMPRESSION_STATUS_OK where produced > 0:
                 continue
+            case COMPRESSION_STATUS_OK where !finalising && stream.pointee.src_size == 0:
+                // Everything handed over so far is taken and the payload has
+                // more: the next pass refills.
+                continue
+            case COMPRESSION_STATUS_OK where !finalising:
+                // Took nothing and made nothing, with input in hand and room
+                // to write: what the decoder does with a stream it cannot
+                // read, for as long as it thinks more may be coming. Asked
+                // again it would answer the same for ever. Handed the whole
+                // payload at once it calls this an error, and so it is here.
+                throw EPUBError.malformedArchive("inflate failed")
             case COMPRESSION_STATUS_OK:
                 // All the input consumed, nothing produced, and no end of
                 // stream: the payload was cut short.
