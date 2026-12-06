@@ -450,19 +450,45 @@ final class LayoutSweepTests: XCTestCase {
     ///
     /// Returns the window reference and the page, with the bars showing; nil
     /// after recording the failure when the reader never got that far.
-    private func openReader(_ app: XCUIApplication) throws -> (reference: LayoutReference, page: XCUIElement)? {
+    private func openReader(
+        _ app: XCUIApplication, titled title: String = "Peter and Wendy",
+    ) throws -> (reference: LayoutReference, page: XCUIElement)? {
+        guard let reference = try openBook(app, titled: title) else { return nil }
+        let page = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "value BEGINSWITH %@", "Page "))
+            .firstMatch
+        guard page.waitForExistence(timeout: 60) else {
+            capture(app, "reader")
+            XCTFail("the reader never drew a page: is the planted EPUB on disk under this book's name?")
+            return nil
+        }
+        // The bars, so their layout is measured too. The middle of the page
+        // toggles them; the edges would turn it.
+        let back = app.buttons["Back to the book"].firstMatch
+        if !back.waitForExistence(timeout: 3) {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            XCTAssertTrue(back.waitForExistence(timeout: 10), "the reader's bars never showed")
+        }
+        return (reference, page)
+    }
+
+    /// As far as the reader's screen, with the first-run guide out of the
+    /// way: the shelf's search, the book screen, Read. For a test whose
+    /// reader comes up with something over the page, which `openReader`'s wait
+    /// for the page would not see through.
+    private func openBook(_ app: XCUIApplication, titled title: String) throws -> LayoutReference? {
         waitForLibrary(app)
         selectTab("Library", in: app)
         let search = app.textFields["Title, author, narrator, series, tag"]
         XCTAssertTrue(search.waitForExistence(timeout: 15), "no library search field")
         search.tap()
-        search.typeText("Peter and Wendy\n")
+        search.typeText("\(title)\n")
         let book = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@",
-                                  "cell.book.", "Peter and Wendy"))
+                                  "cell.book.", title))
             .firstMatch
         guard book.waitForExistence(timeout: 15) else {
-            XCTFail("the read-along book is not on the shelf")
+            XCTFail("\(title) is not on the shelf")
             return nil
         }
         book.tap()
@@ -487,22 +513,7 @@ final class LayoutSweepTests: XCTestCase {
         if coach.waitForExistence(timeout: 20) {
             coach.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         }
-        let page = app.descendants(matching: .any)
-            .matching(NSPredicate(format: "value BEGINSWITH %@", "Page "))
-            .firstMatch
-        guard page.waitForExistence(timeout: 60) else {
-            capture(app, "reader")
-            XCTFail("the reader never drew a page: is the planted EPUB on disk under this book's name?")
-            return nil
-        }
-        // The bars, so their layout is measured too. The middle of the page
-        // toggles them; the edges would turn it.
-        let back = app.buttons["Back to the book"].firstMatch
-        if !back.waitForExistence(timeout: 3) {
-            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-            XCTAssertTrue(back.waitForExistence(timeout: 10), "the reader's bars never showed")
-        }
-        return (reference, page)
+        return reference
     }
 
     func testReaderScreen() throws {
@@ -520,6 +531,158 @@ final class LayoutSweepTests: XCTestCase {
         // After the capture, which is the chrome as a reader first sees it.
         assertChromeLeavesThePageAlone(app, page)
         if !readerHasRail { assertEllipsisMenuHoldsContents(app) }
+    }
+
+    // MARK: - The read-along, from an ebook
+
+    /// The fixture's ebook whose read-along is still on the server
+    /// (`ReadAlongOfferFixture`): 312 MB, aligned, and never served.
+    private static let offeredBook = "The Time Machine"
+
+    private func launchOffer(_ state: String) -> XCUIApplication {
+        launch(["-issa.library.mode", "all", "-IssaUITestFixtureReadAlongOffer", state])
+    }
+
+    /// An open menu's row by the start of its label. A row with a second line
+    /// reads the two as one label, and at an accessibility text size is not a
+    /// button to the tree, so neither an exact label nor a `buttons` query
+    /// finds it.
+    private func menuRow(_ app: XCUIApplication, beginning title: String) -> XCUIElement {
+        app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label BEGINSWITH %@", title))
+            .firstMatch
+    }
+
+    /// Whether anything on screen says `words`, as its label or in it.
+    private func says(_ app: XCUIApplication, _ words: String) -> Bool {
+        app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS %@", words))
+            .firstMatch.exists
+    }
+
+    /// The ellipsis menu of an ebook with its read-along a download away:
+    /// Contents, then "Download Read-Along" and its size.
+    ///
+    /// The book this replaces had only a Contents button in its bar. With an
+    /// offer it has the menu, of two rows, which therefore opens below the
+    /// bar and not over it.
+    func testReadAlongOfferRow() throws {
+        let app = launchOffer("available")
+        guard try openReader(app, titled: Self.offeredBook) != nil else { return }
+        let more = app.descendants(matching: .any)["reader.more"].firstMatch
+        guard more.waitForExistence(timeout: 10) else {
+            capture(app, "readerReadAlongRow")
+            return XCTFail("an ebook with its read-along on offer has no ellipsis menu")
+        }
+        XCTAssertFalse(app.buttons["reader.contents"].exists,
+                       "Contents is still a button of its own beside the menu")
+        XCTAssertEqual(more.label, "More", "no ring is drawn, so the button says nothing of one")
+        XCTAssertFalse(app.buttons["Play narration"].exists,
+                       "the planted ebook narrates: this is not the state under test")
+        let barBottom = app.buttons["Back to the book"].firstMatch.frame.maxY
+
+        more.tap()
+        let contents = app.descendants(matching: .any)["Contents"].firstMatch
+        XCTAssertTrue(contents.waitForExistence(timeout: 5), "the ellipsis menu has no Contents")
+        let row = menuRow(app, beginning: "Download Read-Along")
+        XCTAssertTrue(row.exists, "the menu has no Download Read-Along row")
+        XCTAssertTrue(says(app, "312 MB"), "the row does not say how large the read-along is")
+        XCTAssertFalse(stopNarrationItem(app).exists, "an ebook's menu lists Stop Narration")
+        if row.exists, !readerHasRail {
+            // Directly under Contents. A rail's menu opens upward and lists
+            // its rows the other way up.
+            XCTAssertGreaterThan(row.frame.minY, contents.frame.minY - 0.5,
+                                 "the read-along's row is above Contents")
+            XCTAssertGreaterThan(row.frame.maxY, barBottom + 0.5,
+                                 "the open menu ends on the top bar")
+        }
+        capture(app, "readerReadAlongRow")
+        closeMenu(app, below: max(row.exists ? row.frame.maxY : 0, contents.frame.maxY))
+        XCTAssertTrue(app.buttons["Back to the book"].firstMatch.waitForExistence(timeout: 5))
+    }
+
+    /// The tip, hanging from the menu button: its two sentences, the Download
+    /// button naming the size, and a close button a finger can hit.
+    ///
+    /// Raised by the fixture rather than by tapping: it takes three taps
+    /// inside two seconds, which a test runner cannot promise
+    /// (`FrustratedTapDetectorTests` holds the counting to its limits).
+    func testReadAlongTip() throws {
+        let app = launchOffer("tip")
+        guard let reference = try openBook(app, titled: Self.offeredBook) else { return }
+        let download = app.buttons["reader.readAlongTip.download"].firstMatch
+        guard download.waitForExistence(timeout: 60) else {
+            capture(app, "readerReadAlongTip")
+            return XCTFail("the read-along tip never came up")
+        }
+        XCTAssertTrue(says(app, "Listen with the read-along"), "the tip has no title")
+        XCTAssertTrue(
+            says(app, "Only the ebook is on this device. Download the read-along to hear this book read aloud."),
+            "the tip does not say what it is offering")
+        XCTAssertEqual(download.label, "Download · 312 MB")
+        let close = app.buttons["reader.readAlongTip.close"].firstMatch
+        XCTAssertTrue(close.exists, "the tip has no close button")
+
+        // Inside the window with room to spare, at every width and text size.
+        let window = reference.window
+        for (name, element) in [("Download", download), ("close", close)] where element.exists {
+            let frame = element.frame
+            XCTAssertGreaterThanOrEqual(frame.height, 43.5, "the tip's \(name) is \(frame.height) points tall")
+            XCTAssertGreaterThanOrEqual(frame.minX, window.minX + 12 - 0.5, "the tip's \(name) runs off the left")
+            XCTAssertLessThanOrEqual(frame.maxX, window.maxX - 12 + 0.5, "the tip's \(name) runs off the right")
+            XCTAssertLessThanOrEqual(frame.maxY, window.maxY, "the tip's \(name) runs off the bottom")
+        }
+        if close.exists {
+            XCTAssertGreaterThanOrEqual(close.frame.width, 43.5, "the close button is under a finger's 44")
+        }
+        // The bar it points at is showing, and the tip stands below it.
+        if !readerHasRail {
+            let more = app.descendants(matching: .any)["reader.more"].firstMatch
+            if more.exists {
+                XCTAssertGreaterThanOrEqual(download.frame.minY, more.frame.maxY,
+                                            "the tip is drawn over the bar it points at")
+            }
+        }
+        capture(app, "readerReadAlongTip")
+
+        // Its close button takes it down and leaves the reader as it was.
+        close.tap()
+        let gone = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in !download.exists }, object: nil)
+        XCTAssertEqual(XCTWaiter().wait(for: [gone], timeout: 5), .completed, "the tip did not close")
+        XCTAssertTrue(app.buttons["Back to the book"].firstMatch.waitForExistence(timeout: 5),
+                      "closing the tip took the bars with it")
+    }
+
+    /// A download in flight: the ring around the menu button, which says so to
+    /// VoiceOver, and the row turned to "Cancel Download" with how far it is.
+    ///
+    /// The ring's colours and its place around the glyph are the contact
+    /// sheet's to show; no accessibility query can see either.
+    func testReadAlongDownloading() throws {
+        let app = launchOffer("downloading")
+        guard try openReader(app, titled: Self.offeredBook) != nil else { return }
+        let more = app.descendants(matching: .any)["reader.more"].firstMatch
+        guard more.waitForExistence(timeout: 10) else {
+            capture(app, "readerReadAlongRing")
+            return XCTFail("an ebook whose read-along is downloading has no ellipsis menu")
+        }
+        XCTAssertEqual(more.label, "More. Read-along downloading, 42 percent")
+        XCTAssertGreaterThanOrEqual(more.frame.width, 43.5, "the ring changed the button's size")
+        XCTAssertGreaterThanOrEqual(more.frame.height, 43.5, "the ring changed the button's size")
+        capture(app, "readerReadAlongRing")
+
+        more.tap()
+        let contents = app.descendants(matching: .any)["Contents"].firstMatch
+        XCTAssertTrue(contents.waitForExistence(timeout: 5), "the ellipsis menu has no Contents")
+        let row = menuRow(app, beginning: "Cancel Download")
+        XCTAssertTrue(row.exists, "the menu has no Cancel Download row")
+        XCTAssertTrue(says(app, "Read-along · 42% of 312 MB"), "the row does not say how far the download is")
+        XCTAssertFalse(menuRow(app, beginning: "Download Read-Along").exists,
+                       "the menu still offers the download it is cancelling")
+        capture(app, "readerReadAlongCancel")
+        closeMenu(app, below: max(row.exists ? row.frame.maxY : 0, contents.frame.maxY))
+        XCTAssertTrue(app.buttons["Back to the book"].firstMatch.waitForExistence(timeout: 5))
     }
 
     /// The Ask sheet for a reader with nothing set up: the device's band under

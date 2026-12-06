@@ -2,8 +2,9 @@
 """Builds a readaloud EPUB matching Storyteller's aligner output byte-for-byte
 in structure, so the reader can be tested without running a real alignment.
 
-    make-readalong-fixture.py [OUT]      v2 book, readalong.epub by default
-    make-readalong-fixture.py --v3 OUT   v3 book, e.g. readalong-v3.epub
+    make-readalong-fixture.py [OUT]        v2 book, readalong.epub by default
+    make-readalong-fixture.py --v3 OUT     v3 book, e.g. readalong-v3.epub
+    make-readalong-fixture.py --plain OUT  the v2 book's text as a plain ebook
 
 The default mirrors libraries/align/src/align/align.ts at tag web-v2.14.21:
   - <span id="{chapterId}-s{n}"> around each sentence
@@ -49,6 +50,11 @@ that opens mid-file in chapter one's track (untitled bonus tracks), or
 chapter one's last sentence with an after-hole in each of three files
 (titled ones). Those, and word granularity, are stated by hand in
 SMILV3Tests and ReadalongV3Tests instead.
+
+--plain is the same two chapters with nothing to narrate them: no overlays, no
+audio, no sentence spans. It is the ebook edition of the book the default mode
+aligns, for the layout sweep's screens of an ebook whose read-along is still
+on the server; an ebook that carried overlays would open with a play button.
 """
 import sys, zipfile, pathlib
 from collections import namedtuple
@@ -179,6 +185,55 @@ def v2_members():
         yield f"OEBPS/{cid}.xhtml", xhtml(cid, title, rows)
         yield f"OEBPS/MediaOverlays/{cid}.smil", smil(cid, rows, audio)
         yield f"OEBPS/Audio/{audio}", PLACEHOLDER_AUDIO
+
+
+def plain_xhtml(title, rows):
+    paragraphs = "\n".join(f"      <p>{text}</p>" for _, text, _, _ in rows if text)
+    return f"""<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+  <head>
+    <title>{title}</title>
+  </head>
+  <body>
+    <section epub:type="chapter">
+      <h1>{title}</h1>
+{paragraphs}
+    </section>
+  </body>
+</html>
+"""
+
+
+def plain_opf():
+    items = [f'    <item id="{cid}" href="{cid}.xhtml" media-type="application/xhtml+xml"/>' for cid, _, _, _ in CHAPTERS]
+    refs = [f'    <itemref idref="{cid}"/>' for cid, _, _, _ in CHAPTERS]
+    return f"""<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.w3.org/2000/opf" version="3.0" unique-identifier="uid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="uid">urn:uuid:issa-ebook-fixture</dc:identifier>
+    <dc:title>The Patient Record of the Days</dc:title>
+    <dc:language>en</dc:language>
+    <dc:creator>A. Fixture</dc:creator>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+{chr(10).join(items)}
+  </manifest>
+  <spine>
+{chr(10).join(refs)}
+  </spine>
+</package>
+"""
+
+
+def plain_members():
+    """The v2 book as the server's ebook edition has it: the same chapters
+    under the same names, so a place kept in one edition is a place in the
+    other, and nothing that narrates them."""
+    yield "OEBPS/content.opf", plain_opf()
+    yield "OEBPS/nav.xhtml", nav()
+    for cid, title, rows, _ in CHAPTERS:
+        yield f"OEBPS/{cid}.xhtml", plain_xhtml(title, rows)
 
 
 CSS = ".-epub-media-overlay-active { background-color: #ffb; }\n"
@@ -480,9 +535,9 @@ def write(out, members):
 
 if __name__ == "__main__":
     args = sys.argv[1:]
-    if args[:1] == ["--v3"]:
+    if args[:1] in (["--v3"], ["--plain"]):
         if len(args) != 2:
-            sys.exit("usage: make-readalong-fixture.py [OUT] | --v3 OUT")
-        write(pathlib.Path(args[1]), v3_members())
+            sys.exit("usage: make-readalong-fixture.py [OUT] | --v3 OUT | --plain OUT")
+        write(pathlib.Path(args[1]), v3_members() if args[0] == "--v3" else plain_members())
     else:
         write(pathlib.Path(args[0] if args else "readalong.epub"), v2_members())
