@@ -1170,7 +1170,7 @@ final class LayoutSweepTests: XCTestCase {
         // by its own words, so a row that lost them is a row missing.
         for row in [
             "To Apple’s servers:", "To your AI account:", "Across a series:",
-            "The same goes for books you added from your files.", "In a follow-up:",
+            "Books you added from your files are sent the same way when you ask about them.", "In a follow-up:",
             "Spoken questions are turned into text", "OpenAI also gets a random caching code",
         ] {
             XCTAssertTrue(sentence(startingWith: row, in: app).exists, "no “\(row)” row under What is sent")

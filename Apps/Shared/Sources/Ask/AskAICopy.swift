@@ -126,7 +126,7 @@ enum AskAICopy {
     }
     /// Nothing in Ask asks where a book came from: one the reader added from
     /// their files is indexed, searched and sent as one from their server is.
-    static let sentOwnFiles = "The same goes for books you added from your files."
+    static let sentOwnFiles = "Books you added from your files are sent the same way when you ask about them."
     static let sentFollowUp = "In a follow-up: the earlier questions and answers of that conversation."
     /// "Saved", not "kept": that word is held back for what another company
     /// does with what it is sent (`AskCopyRulesTests.forbidden`). And
