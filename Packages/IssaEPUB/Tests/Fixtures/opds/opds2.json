@@ -1,0 +1,86 @@
+{
+  "metadata": {
+    "title": "Maple Street Library",
+    "numberOfItems": 4
+  },
+  "links": [
+    {"rel": "self", "href": "/opds2/home.json", "type": "application/opds+json"},
+    {"rel": ["start"], "href": "/opds2/home.json", "type": "application/opds+json"},
+    {"rel": "next", "href": "home.json?page=2", "type": "application/opds+json"},
+    {"rel": "search", "href": "/opds2/search{?query}", "type": "application/opds+json", "templated": true}
+  ],
+  "navigation": [
+    {"href": "/opds2/new.json", "title": "New Arrivals", "type": "application/opds+json", "rel": "current"},
+    {"href": "shelves.json", "title": "Shelves", "type": "application/opds+json"},
+    {"href": "/opds2/by{?letter}", "title": "Never a row: a template is not an address", "type": "application/opds+json", "templated": true}
+  ],
+  "publications": [
+    {
+      "metadata": {
+        "@type": "http://schema.org/Book",
+        "title": "Alice's Adventures in Wonderland",
+        "author": "Lewis Carroll",
+        "identifier": "urn:maple:book:alice",
+        "language": "en",
+        "description": "<p>Alice follows a white rabbit down a hole.</p>"
+      },
+      "links": [
+        {"rel": "self", "href": "/opds2/books/alice.json", "type": "application/opds-publication+json"},
+        {"rel": "http://opds-spec.org/acquisition/open-access", "href": "books/alice.epub", "type": "application/epub+zip"},
+        {"rel": "http://opds-spec.org/acquisition/open-access", "href": "books/alice.pdf", "type": "application/pdf"}
+      ],
+      "images": [
+        {"href": "covers/alice-thumb.png", "type": "image/png", "width": 120, "height": 180},
+        {"href": "covers/alice.png", "type": "image/png", "width": 800, "height": 1200}
+      ]
+    },
+    {
+      "metadata": {
+        "title": {"en": "Dracula", "fr": "Dracula, le vampire"},
+        "author": [{"name": "Bram Stoker", "sortAs": "Stoker, Bram"}],
+        "identifier": "urn:maple:book:dracula"
+      },
+      "links": [
+        {"rel": ["http://opds-spec.org/acquisition"], "href": "books/dracula.pdf", "type": "application/pdf"}
+      ],
+      "images": [
+        {"href": "covers/dracula.png", "type": "image/png"}
+      ]
+    }
+  ],
+  "groups": [
+    {
+      "metadata": {"title": "Staff Picks"},
+      "links": [
+        {"rel": "self", "href": "/opds2/picks.json", "type": "application/opds+json"}
+      ],
+      "publications": [
+        {
+          "metadata": {
+            "title": "The Time Machine",
+            "author": ["H. G. Wells", {"name": {"en": "A. Fixture"}}],
+            "identifier": "urn:maple:book:time-machine"
+          },
+          "links": [
+            {"rel": "http://opds-spec.org/acquisition", "href": "/opds2/books/time-machine.epub", "type": "application/epub+zip"}
+          ]
+        },
+        {
+          "metadata": {
+            "title": "Peter and Wendy",
+            "author": {"name": "J. M. Barrie"}
+          },
+          "links": [
+            {"rel": "http://opds-spec.org/acquisition/borrow", "href": "borrow/peter-and-wendy", "type": "application/epub+zip"}
+          ]
+        }
+      ]
+    },
+    {
+      "metadata": {"title": "Browse"},
+      "navigation": [
+        {"href": "/opds2/authors.json", "title": "Authors", "type": "application/opds+json"}
+      ]
+    }
+  ]
+}

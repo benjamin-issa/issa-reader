@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Hand-written for the tests and for Tools/opds-fixture-server.py: the
+     first page of an invented catalog, as OPDS 1.2 would have it. -->
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:opds="http://opds-spec.org/2010/catalog">
+  <id>urn:uuid:5c1c0f0e-6d0b-4c56-9a0e-000000000001</id>
+  <title>Maple Street Library</title>
+  <updated>2026-12-01T09:00:00Z</updated>
+  <author>
+    <name>Maple Street Library</name>
+  </author>
+  <link rel="self" href="/opds/root.xml" type="application/atom+xml;profile=opds-catalog;kind=navigation"/>
+  <link rel="start" href="/opds/root.xml" type="application/atom+xml;profile=opds-catalog;kind=navigation"/>
+  <link rel="search" href="/opds/opensearch.xml" type="application/opensearchdescription+xml" title="Search the library"/>
+  <entry>
+    <id>urn:uuid:5c1c0f0e-6d0b-4c56-9a0e-000000000010</id>
+    <title>All Books</title>
+    <updated>2026-12-01T09:00:00Z</updated>
+    <content type="text">Every book in the library, by title.</content>
+    <link rel="subsection" href="/opds/acquisition.xml" type="application/atom+xml;profile=opds-catalog;kind=acquisition"/>
+  </entry>
+  <entry>
+    <id>urn:uuid:5c1c0f0e-6d0b-4c56-9a0e-000000000011</id>
+    <title>New Arrivals</title>
+    <updated>2026-12-01T09:00:00Z</updated>
+    <content type="text">Added this month.</content>
+    <link rel="http://opds-spec.org/sort/new" href="paged-1.xml" type="application/atom+xml;profile=opds-catalog;kind=acquisition"/>
+  </entry>
+  <entry>
+    <id>urn:uuid:5c1c0f0e-6d0b-4c56-9a0e-000000000012</id>
+    <title>Shelves</title>
+    <updated>2026-12-01T09:00:00Z</updated>
+    <content type="text">Browse by shelf.</content>
+    <link href="/opds/shelves.xml" type="application/atom+xml;profile=opds-catalog;kind=navigation"/>
+  </entry>
+</feed>

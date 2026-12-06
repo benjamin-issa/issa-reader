@@ -1,0 +1,12 @@
+{
+  "id": "https://catalog.example.org/auth",
+  "title": "Maple Street Library",
+  "authentication": [
+    {
+      "type": "http://opds-spec.org/auth/oauth/password",
+      "links": [
+        {"rel": "authenticate", "href": "https://catalog.example.org/token", "type": "application/json"}
+      ]
+    }
+  ]
+}

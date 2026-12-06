@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The last page: `previous` and `first`, and no `next`. -->
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <id>urn:uuid:5c1c0f0e-6d0b-4c56-9a0e-000000000005</id>
+  <title>New Arrivals</title>
+  <updated>2026-12-01T09:00:00Z</updated>
+  <link rel="self" href="/opds/paged-2.xml" type="application/atom+xml;profile=opds-catalog;kind=acquisition"/>
+  <link rel="start" href="/opds/root.xml" type="application/atom+xml;profile=opds-catalog;kind=navigation"/>
+  <link rel="first" href="paged-1.xml" type="application/atom+xml;profile=opds-catalog;kind=acquisition"/>
+  <link rel="previous" href="paged-1.xml" type="application/atom+xml;profile=opds-catalog;kind=acquisition"/>
+  <entry>
+    <id>urn:maple:book:time-machine</id>
+    <title>The Time Machine</title>
+    <author><name>H. G. Wells</name></author>
+    <updated>2026-11-21T09:00:00Z</updated>
+    <link rel="http://opds-spec.org/acquisition" href="books/time-machine.epub" type="application/epub+zip"/>
+  </entry>
+  <entry>
+    <id>urn:maple:book:peter-and-wendy</id>
+    <title>Peter and Wendy</title>
+    <author><name>J. M. Barrie</name></author>
+    <updated>2026-11-23T09:00:00Z</updated>
+    <link rel="http://opds-spec.org/acquisition/borrow" href="borrow/peter-and-wendy" type="application/epub+zip"/>
+  </entry>
+</feed>

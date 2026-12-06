@@ -1,0 +1,92 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- An acquisition feed with one of every kind of entry the format rule has
+     to sort: an EPUB offered outright, an EPUB among other formats, a PDF
+     alone, an EPUB that is only lent, other e-reader formats, and a book that
+     is only sold. Links are written relative to this file on purpose. -->
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:dc="http://purl.org/dc/terms/" xmlns:opds="http://opds-spec.org/2010/catalog">
+  <id>urn:uuid:5c1c0f0e-6d0b-4c56-9a0e-000000000003</id>
+  <title>All Books</title>
+  <updated>2026-12-01T09:00:00Z</updated>
+  <link rel="self" href="acquisition.xml" type="application/atom+xml;profile=opds-catalog;kind=acquisition"/>
+  <link rel="start" href="/opds/root.xml" type="application/atom+xml;profile=opds-catalog;kind=navigation"/>
+  <link rel="up" href="root.xml" type="application/atom+xml;profile=opds-catalog;kind=navigation"/>
+  <link rel="search" href="search?q={searchTerms}" type="application/atom+xml;profile=opds-catalog;kind=acquisition"/>
+  <entry>
+    <id>urn:maple:book:alice</id>
+    <title>Alice's Adventures in Wonderland</title>
+    <author>
+      <name>Lewis Carroll</name>
+      <uri>authors/carroll.xml</uri>
+    </author>
+    <updated>2026-11-20T09:00:00Z</updated>
+    <dc:language>en</dc:language>
+    <summary type="html">&lt;p&gt;Alice follows a white rabbit down a hole &amp;amp; into Wonderland.&lt;/p&gt;&lt;p&gt;First published in &lt;b&gt;1865&lt;/b&gt;.&lt;/p&gt;</summary>
+    <link rel="http://opds-spec.org/image" href="covers/alice.png" type="image/png"/>
+    <link rel="http://opds-spec.org/image/thumbnail" href="covers/alice-thumb.png" type="image/png"/>
+    <link rel="http://opds-spec.org/acquisition/open-access" href="books/alice.epub" type="application/epub+zip" length="189231"/>
+    <link rel="http://opds-spec.org/acquisition/open-access" href="books/alice.pdf" type="application/pdf"/>
+  </entry>
+  <entry>
+    <id>urn:maple:book:time-machine</id>
+    <title>The Time Machine</title>
+    <author>
+      <name>H. G. Wells</name>
+    </author>
+    <updated>2026-11-21T09:00:00Z</updated>
+    <content type="xhtml">
+      <div xmlns="http://www.w3.org/1999/xhtml">
+        <p>A Victorian inventor travels to the year 802,701.</p>
+        <p>He finds the Eloi and the Morlocks.</p>
+      </div>
+    </content>
+    <link rel="http://opds-spec.org/image" href="/opds/covers/time-machine.png" type="image/png"/>
+    <link rel="http://opds-spec.org/acquisition" href="books/time-machine.epub" type="application/epub+zip; charset=binary"/>
+  </entry>
+  <entry>
+    <id>urn:maple:book:dracula</id>
+    <title>Dracula</title>
+    <author>
+      <name>Bram Stoker</name>
+    </author>
+    <updated>2026-11-22T09:00:00Z</updated>
+    <summary>Jonathan Harker's journal, and what came of his visit to Transylvania.</summary>
+    <link rel="http://opds-spec.org/image" href="covers/dracula.png" type="image/png"/>
+    <link rel="http://opds-spec.org/acquisition/open-access" href="books/dracula.pdf" type="application/pdf"/>
+  </entry>
+  <entry>
+    <id>urn:maple:book:peter-and-wendy</id>
+    <title>Peter and Wendy</title>
+    <author>
+      <name>J. M. Barrie</name>
+    </author>
+    <updated>2026-11-23T09:00:00Z</updated>
+    <summary>The boy who would not grow up.</summary>
+    <link rel="http://opds-spec.org/acquisition/borrow" href="borrow/peter-and-wendy" type="application/epub+zip"/>
+  </entry>
+  <entry>
+    <id>urn:maple:book:frankenstein</id>
+    <title>Frankenstein; or, The Modern Prometheus</title>
+    <author>
+      <name>Mary Shelley</name>
+    </author>
+    <updated>2026-11-24T09:00:00Z</updated>
+    <link rel="http://opds-spec.org/acquisition" href="books/frankenstein.kepub.epub" type="application/kepub+zip"/>
+    <link rel="http://opds-spec.org/acquisition" href="books/frankenstein.mobi" type="application/x-mobipocket-ebook"/>
+  </entry>
+  <entry>
+    <id>urn:maple:book:lighthouse</id>
+    <title>The Lighthouse Book</title>
+    <author>
+      <name>A. Fixture</name>
+    </author>
+    <author>
+      <name>B. Fixture</name>
+    </author>
+    <updated>2026-11-25T09:00:00Z</updated>
+    <link rel="http://opds-spec.org/acquisition/buy" href="https://shop.example.org/buy/lighthouse" type="text/html">
+      <opds:price currencycode="USD">4.99</opds:price>
+      <opds:indirectAcquisition type="application/epub+zip"/>
+    </link>
+    <link rel="http://opds-spec.org/acquisition/sample" href="books/lighthouse-sample.epub" type="application/epub+zip"/>
+  </entry>
+</feed>

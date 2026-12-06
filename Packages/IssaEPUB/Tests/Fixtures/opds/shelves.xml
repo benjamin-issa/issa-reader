@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- A second level of folders, so a browser has somewhere to drill into. -->
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <id>urn:uuid:5c1c0f0e-6d0b-4c56-9a0e-000000000002</id>
+  <title>Shelves</title>
+  <updated>2026-12-01T09:00:00Z</updated>
+  <link rel="self" href="/opds/shelves.xml" type="application/atom+xml;profile=opds-catalog;kind=navigation"/>
+  <link rel="start" href="/opds/root.xml" type="application/atom+xml;profile=opds-catalog;kind=navigation"/>
+  <link rel="up" href="/opds/root.xml" type="application/atom+xml;profile=opds-catalog;kind=navigation"/>
+  <entry>
+    <id>urn:uuid:5c1c0f0e-6d0b-4c56-9a0e-000000000020</id>
+    <title>Adventure</title>
+    <updated>2026-12-01T09:00:00Z</updated>
+    <link rel="subsection" href="acquisition.xml" type="application/atom+xml;profile=opds-catalog;kind=acquisition"/>
+  </entry>
+  <entry>
+    <id>urn:uuid:5c1c0f0e-6d0b-4c56-9a0e-000000000021</id>
+    <title>Gothic</title>
+    <updated>2026-12-01T09:00:00Z</updated>
+    <link rel="subsection" href="paged-1.xml" type="application/atom+xml;profile=opds-catalog;kind=acquisition"/>
+  </entry>
+</feed>
