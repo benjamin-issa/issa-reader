@@ -18,15 +18,23 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import com.benjaminissa.issareader.app.NoMotion
+import com.benjaminissa.issareader.app.ask.AskAICopy
 import com.benjaminissa.issareader.app.ask.AskDefaults
+import com.benjaminissa.issareader.app.ask.AskSeriesDownloadPhase
+import com.benjaminissa.issareader.app.ask.AskVoiceFailure
+import com.benjaminissa.issareader.app.ask.AskVoiceSession
 import com.benjaminissa.issareader.app.ui.ask.AskAnswererChoice
 import com.benjaminissa.issareader.app.ui.ask.AskDisclosure
+import com.benjaminissa.issareader.app.ui.ask.AskSeriesCardView
+import com.benjaminissa.issareader.app.ui.ask.AskSeriesView
 import com.benjaminissa.issareader.app.ui.ask.AskSheetActions
 import com.benjaminissa.issareader.app.ui.ask.AskSheetContent
+import com.benjaminissa.issareader.app.ui.ask.AskVoiceView
 import com.benjaminissa.issareader.app.ui.ask.LocalAskMotion
 import com.benjaminissa.issareader.app.ui.ask.SetupNudge
 import com.benjaminissa.issareader.ask.AskAnswerer
 import com.benjaminissa.issareader.ask.AskSuggestions
+import com.benjaminissa.issareader.ask.AskVoiceAlternative
 import com.benjaminissa.issareader.ui.IssaTheme
 import com.benjaminissa.issareader.ui.Palette
 import com.benjaminissa.issareader.app.model.AppModel
@@ -326,6 +334,149 @@ abstract class SweepScreenshotTest(private val device: Sweep.Device, private val
             directory.deleteRecursively()
         }
     }
+
+    // 1.11.0: the series and the voice, each state drawn on its own as the sheets above are.
+
+    private val seriesCaption = "Series searches Books 1–2 and sends excerpts from them alongside this book up to here."
+
+    /** The compose state with one of the reader's accounts chosen, which is where the series and the card are offered. */
+    private fun askSheetState(name: String, question: String = "", series: AskSeriesView? = null, voice: AskVoiceView? = AskVoiceView()) {
+        compose.setContent {
+            IssaTheme(darkTheme = false, eink = eink) {
+                CompositionLocalProvider(LocalAskMotion provides false) {
+                    Column(Modifier.fillMaxSize().background(Palette.paper)) {
+                        Spacer(Modifier.height(AppDriver.STATUS_BAR))
+                        AskSheetContent(
+                            notice = null,
+                            isReady = true,
+                            job = null,
+                            chips = AskSuggestions.chips(listOf("Alice", "White Rabbit")),
+                            question = question,
+                            onQuestionChange = {},
+                            isStillOpening = false,
+                            actions = AskSheetActions(),
+                            focusesField = false,
+                            answererChoice = AskAnswererChoice(
+                                choices = listOf(AskAnswerer.OPENAI, AskAnswerer.DEVICE),
+                                chosen = AskAnswerer.OPENAI,
+                                default = AskAnswerer.OPENAI,
+                                title = { AskDefaults.choiceTitle(it, if (it == AskAnswerer.OPENAI) "GPT-6.2 Sol" else null) },
+                                band = AskDisclosure.caption(AskAnswerer.OPENAI, chatGptPlan = true),
+                                onChoose = {},
+                            ),
+                            series = series,
+                            voice = voice,
+                        )
+                    }
+                }
+            }
+        }
+        capture(name)
+    }
+
+    /**
+     * Two earlier books on the phone and a third that is not: the two send
+     * buttons with the caption that says what the series one takes, the
+     * microphone at rest in the field, and the card offering the missing book.
+     */
+    @Test
+    fun askSheetSeries() = askSheetState(
+        "askSheetSeries",
+        question = "What does the Queen want?",
+        series = AskSeriesView(
+            buttonTitle = "Ask series",
+            caption = seriesCaption,
+            card = AskSeriesCardView(
+                AskSeriesDownloadPhase.Offer(
+                    title = AskAICopy.seriesDownloadPartialTitle("Book 3"),
+                    detail = "${AskAICopy.SERIES_DOWNLOAD_NOT_DOWNLOADED} · 1.2 MB",
+                    a11yLabel = AskAICopy.seriesDownloadPartial("Book 3", count = 1),
+                ),
+            ),
+        ),
+    )
+
+    /** None of the earlier books here yet: the card offers them all, and Send is still one. */
+    @Test
+    fun askSheetSeriesOffer() = askSheetState(
+        "askSheetSeriesOffer",
+        series = AskSeriesView(
+            card = AskSeriesCardView(
+                AskSeriesDownloadPhase.Offer(
+                    title = AskAICopy.SERIES_DOWNLOAD_ALL_TITLE,
+                    detail = "Books 1–3 · 4.1 MB",
+                    a11yLabel = AskAICopy.seriesDownloadAll("Books 1–3"),
+                ),
+            ),
+        ),
+    )
+
+    @Test
+    fun askSheetSeriesDownloading() = askSheetState(
+        "askSheetSeriesDownloading",
+        series = AskSeriesView(
+            buttonTitle = "Ask Books 1–4",
+            caption = seriesCaption,
+            card = AskSeriesCardView(
+                AskSeriesDownloadPhase.Downloading(AskAICopy.seriesDownloading("Books 1–3"), AskAICopy.SERIES_DOWNLOADING_DETAIL, fraction = 0.3),
+            ),
+        ),
+    )
+
+    @Test
+    fun askSheetSeriesFailed() = askSheetState(
+        "askSheetSeriesFailed",
+        series = AskSeriesView(
+            card = AskSeriesCardView(
+                AskSeriesDownloadPhase.Failed(AskAICopy.seriesDownloadFailed("Books 1–2"), reason = "Not enough space on this device."),
+                refusal = "Waiting for Wi-Fi to download this.",
+            ),
+        ),
+    )
+
+    /** Listening: what has been settled on in ink, what is still being heard in the quiet ink, and the series' buttons under it. */
+    @Test
+    fun askSheetVoiceListening() = askSheetState(
+        "askSheetVoiceListening",
+        question = "Who is the White Rabbit and why",
+        series = AskSeriesView(buttonTitle = "Ask Books 1–3", caption = seriesCaption),
+        voice = AskVoiceView(
+            phase = AskVoiceSession.Phase.Listening,
+            isListening = true,
+            stableText = "Who is the White Rabbit",
+            volatileText = "and why",
+            level = { 0.7f },
+        ),
+    )
+
+    /** The same with one Send, as the phone's own model or a follow-up has it. */
+    @Test
+    fun askSheetVoiceListeningAlone() = askSheetState(
+        "askSheetVoiceListeningAlone",
+        question = "Who is the White Rabbit and why",
+        voice = AskVoiceView(
+            phase = AskVoiceSession.Phase.Listening,
+            isListening = true,
+            stableText = "Who is the White Rabbit",
+            volatileText = "and why",
+            level = { 0.7f },
+        ),
+    )
+
+    /** A dictation just ended, with a name the reader has met among what else was heard. */
+    @Test
+    fun askSheetVoiceChips() = askSheetState(
+        "askSheetVoiceChips",
+        question = "Who is the white rabbet?",
+        voice = AskVoiceView(alternatives = listOf(AskVoiceAlternative("white rabbet", "White Rabbit", 11..22))),
+    )
+
+    /** The microphone refused: the reason, and the way to the system's settings. */
+    @Test
+    fun askSheetVoiceBanner() = askSheetState(
+        "askSheetVoiceBanner",
+        voice = AskVoiceView(banner = AskVoiceView.Banner.of(AskVoiceSession.Phase.Unavailable(AskVoiceFailure.MICROPHONE_PERMISSION_DENIED))),
+    )
 
     @Test
     fun libraryDark() {
