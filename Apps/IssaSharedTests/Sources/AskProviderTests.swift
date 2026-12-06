@@ -484,6 +484,38 @@ struct AskProviderTests {
         #expect(restored.key(for: .anthropic) == nil)
     }
 
+    // MARK: - The model a connection starts on
+
+    /// The sweep draws the "Choose a model" page from the fixture's lists, so
+    /// they have to be lists the real catalogue could have returned: led by
+    /// the model a new connection starts on. For OpenAI that is the newest
+    /// Terra, where it was Sol.
+    @Test("the UI fixture's lists lead with the model a new connection starts on")
+    func fixtureListsLeadWithThePreferredModel() throws {
+        for kind in ProviderKind.allCases {
+            let models = try #require(AskProviderFixture.models[kind])
+            #expect(kind.preferredModel(among: models) == models.first, "\(kind.rawValue)")
+        }
+        #expect(AskProviderFixture.models[.openAI]?.first?.id == "gpt-6.1-terra")
+        #expect(AskProviderFixture.models[.anthropic]?.first?.id == "claude-opus-5-5")
+    }
+
+    /// And the OpenAI one has to put both halves of that page on screen: the
+    /// short list of tested models, and the row the rest are folded under.
+    /// With only tested models in it, as it had, the sweep never drew the row.
+    @Test("the UI fixture's OpenAI list has tested models and others")
+    func fixtureListExercisesBothGroups() throws {
+        let models = try #require(AskProviderFixture.models[.openAI])
+        let groups = ProviderKind.openAI.modelGroups(
+            for: models, chosen: ProviderKind.openAI.preferredModel(among: models))
+        #expect(groups.shown.map(\.id) == ["gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6-luna"])
+        #expect(Set(groups.shown.map(\.id)) == ProviderKind.openAI.testedModelIDs)
+        #expect(groups.others.map(\.id) == ["gpt-5.6-terra", "gpt-5.6-sol", "gpt-4.1-mini", "gpt-4o"])
+        #expect(!groups.othersStartOpen)
+        // The rows the sweep presses, by name: a middle one of the folded.
+        #expect(groups.others[2].id == "gpt-4.1-mini")
+    }
+
     @Test("the origin pill names the provider and the model, never Apple, for a key's answer")
     func pillLabels() {
         let before = AskOriginLabel.forState(.unanswered(.anthropic), providerModel: "Claude Sonnet 5.5")

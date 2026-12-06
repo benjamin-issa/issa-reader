@@ -68,9 +68,19 @@ enum AskProviderFixture {
             ProviderModel(id: "claude-sonnet-5-5", displayName: "Claude Sonnet 5.5", contextSize: 1_000_000, supportsEffort: true),
             ProviderModel(id: "claude-haiku-5-5", displayName: "Claude Haiku 5.5", contextSize: 1_000_000, supportsEffort: true),
         ],
+        // As the catalogue orders an account's list: the model a new
+        // connection starts on, then the rest. The four the app was tested
+        // with, and four it was not, so the "Choose a model" page draws both
+        // its short list and the "Other models" row that holds the rest.
         .openAI: [
+            ProviderModel(id: "gpt-6.1-terra", displayName: "GPT-6.1 Terra", contextSize: 1_050_000, supportsEffort: true),
             ProviderModel(id: "gpt-6.2-sol", displayName: "GPT-6.2 Sol", contextSize: 1_050_000, supportsEffort: true),
+            ProviderModel(id: "gpt-6.2-astra", displayName: "GPT-6.2 Astra", contextSize: 1_050_000, supportsEffort: true),
             ProviderModel(id: "gpt-6-luna", displayName: "GPT-6 Luna", contextSize: 1_050_000, supportsEffort: true),
+            ProviderModel(id: "gpt-5.6-terra", displayName: "GPT-5.6 Terra", contextSize: 400_000, supportsEffort: true),
+            ProviderModel(id: "gpt-5.6-sol", displayName: "GPT-5.6 Sol", contextSize: 400_000, supportsEffort: true),
+            ProviderModel(id: "gpt-4.1-mini", displayName: "GPT-4.1 Mini", contextSize: 1_047_576),
+            ProviderModel(id: "gpt-4o", displayName: "GPT-4o", contextSize: 128_000),
         ],
     ]
 
@@ -88,7 +98,10 @@ enum AskProviderFixture {
         let keys = AIKeys(keychain: MemoryKeys(), defaults: defaults)
         if let index = arguments.firstIndex(of: keysArgument), index + 1 < arguments.count {
             for name in arguments[index + 1].split(separator: ",") {
-                guard let kind = ProviderKind(rawValue: String(name)), let model = models[kind]?.first else { continue }
+                // The model a reader connecting now would be started on.
+                guard let kind = ProviderKind(rawValue: String(name)),
+                      let model = kind.preferredModel(among: models[kind] ?? [])
+                else { continue }
                 keys.register(kind, key: "fixture-\(kind.rawValue)-key", model: model)
             }
         }

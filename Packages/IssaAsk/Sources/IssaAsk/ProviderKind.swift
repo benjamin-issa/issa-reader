@@ -149,6 +149,78 @@ public enum ProviderKind: String, Sendable, Hashable, Codable, CaseIterable {
     }
 }
 
+extension ProviderKind {
+    /// The list a reader chooses a model from, laid out for this provider:
+    /// see `ProviderModelGroups`.
+    ///
+    /// - Parameters:
+    ///   - models: what the account lists, in the catalogue's order.
+    ///   - chosen: the model ticked as the page opens: the one preselected
+    ///     for a new connection, or the one stored with an account.
+    public func modelGroups(
+        for models: [ProviderModel], chosen: ProviderModel?,
+    ) -> ProviderModelGroups {
+        ProviderModelGroups(
+            models: models, tested: testedModelIDs,
+            preselectedID: preferredModel(among: models)?.id, chosenID: chosen?.id,
+        )
+    }
+}
+
+/// How the list a reader chooses a model from is laid out.
+///
+/// An account lists every model it may use, and for OpenAI that is dozens.
+/// On the iPad's sheet the list filled the card and read as the whole page:
+/// testers ticked a model and closed it, never reaching the button below that
+/// connects. So the models the app was tested with are the list, and the rest
+/// are one row, "Other models", that opens.
+///
+/// A value rather than a view's `filter`, because the three rules below are
+/// each a way for a reader to lose sight of their own choice.
+public struct ProviderModelGroups: Sendable, Equatable {
+    /// The rows always in view: the tested models in the catalogue's order,
+    /// the preselected one leading. Every model, when none is a tested one.
+    public let shown: [ProviderModel]
+    /// The rows under "Other models", in the catalogue's order. Empty when
+    /// there is nothing to fold, and then the row is not drawn.
+    public let others: [ProviderModel]
+    /// Whether "Other models" opens already unfolded: only when the ticked
+    /// model is inside it, which a closed row would hide.
+    public let othersStartOpen: Bool
+
+    /// - Parameters:
+    ///   - models: what the account lists, in the catalogue's order.
+    ///   - tested: the ids the provider study ran (`testedModelIDs`).
+    ///   - preselectedID: the model a new connection starts on.
+    ///   - chosenID: the model ticked as the page opens.
+    public init(
+        models: [ProviderModel], tested: Set<String>, preselectedID: String?, chosenID: String?,
+    ) {
+        var shown = models.filter { tested.contains($0.id) }
+        // An account with none of the tested models has no short list to
+        // offer: everything it has, as before, and no row that opens.
+        guard !shown.isEmpty else {
+            self.shown = models
+            others = []
+            othersStartOpen = false
+            return
+        }
+        if let index = shown.firstIndex(where: { $0.id == preselectedID }), index > 0 {
+            shown.insert(shown.remove(at: index), at: 0)
+        }
+        self.shown = shown
+        others = models.filter { !tested.contains($0.id) }
+        othersStartOpen = others.contains { $0.id == chosenID }
+    }
+
+    /// Whether this model is one of the folded ones, for the closed row to
+    /// name it: a reader who folds the list over their choice still sees it.
+    public func isAmongOthers(_ model: ProviderModel?) -> Bool {
+        guard let model else { return false }
+        return others.contains { $0.id == model.id }
+    }
+}
+
 /// One model a reader's key can use, as the provider listed it.
 ///
 /// Stored with the key's registration (not the key itself — that is in the

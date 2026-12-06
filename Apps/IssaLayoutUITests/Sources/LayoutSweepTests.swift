@@ -895,11 +895,47 @@ final class LayoutSweepTests: XCTestCase {
         check.tap()
         let luna = app.buttons["aiKey.model.gpt-6-luna"].firstMatch
         XCTAssertTrue(luna.waitForExistence(timeout: 10), "the key's models are listed")
-        capture(app, "askModel")
-        luna.tap()
-        // Leaving here stores nothing.
+        // The button is in a bar under the list, in view as the page opens:
+        // nothing is scrolled to reach it. As the list's last row it was off
+        // the bottom of a long list, and on the iPad's sheet testers ticked a
+        // model and closed the page without ever connecting (1.11.0 (78)).
         let agree = app.buttons["aiKey.agree"].firstMatch
-        reveal(agree, in: app)
+        XCTAssertTrue(agree.waitForExistence(timeout: 10), "no Agree and Add Key")
+        XCTAssertTrue(agree.isHittable && app.frame.contains(agree.frame),
+                      "Agree and Add Key is not in view as the page opens")
+        XCTAssertTrue(app.switches["ask.model.makeDefault"].firstMatch.exists, "Make it my default left the page")
+        // The model a new OpenAI connection starts on is the newest Terra,
+        // first in the list and ticked.
+        let terra = app.buttons["aiKey.model.gpt-6.1-terra"].firstMatch
+        let sol = app.buttons["aiKey.model.gpt-6.2-sol"].firstMatch
+        XCTAssertTrue(terra.exists && terra.isSelected, "the newest Terra is not the model preselected")
+        XCTAssertFalse(sol.exists && sol.isSelected, "Sol is still the model preselected")
+        // The models the app was not tested with are one row, closed.
+        let untested = app.buttons["aiKey.model.gpt-4.1-mini"].firstMatch
+        XCTAssertFalse(untested.exists, "an untested model is listed outside Other models")
+        capture(app, "askModel")
+        let others = app.buttons.matching(NSPredicate(
+            format: "identifier == %@ OR label == %@", "aiKey.model.others", "Other models",
+        )).firstMatch
+        revealAboveBar(others, in: app)
+        XCTAssertTrue(others.exists, "no Other models row")
+        others.tap()
+        // A middle row of the folded ones, by identity, then the last of the
+        // tested: each tick lands on the row pressed and nowhere else.
+        XCTAssertTrue(untested.waitForExistence(timeout: 10), "Other models did not open")
+        revealAboveBar(untested, in: app)
+        untested.tap()
+        XCTAssertTrue(untested.isSelected, "the untested model pressed is not the one ticked")
+        let above = app.buttons["aiKey.model.gpt-5.6-sol"].firstMatch
+        XCTAssertFalse(above.exists && above.isSelected, "the tick landed on the row above the one pressed")
+        XCTAssertFalse(terra.exists && terra.isSelected, "two models are ticked")
+        XCTAssertTrue(agree.isHittable, "Agree and Add Key left the page when Other models opened")
+        capture(app, "askModelOthers")
+        revealAboveBar(luna, in: app, towardsTop: true)
+        luna.tap()
+        XCTAssertTrue(luna.isSelected, "Luna was pressed and is not the model ticked")
+        XCTAssertFalse(untested.exists && untested.isSelected, "the earlier choice is still ticked")
+        // Leaving here stores nothing. Still without a scroll.
         XCTAssertTrue(agree.exists && agree.isHittable, "Agree and Add Key cannot be reached")
         agree.tap()
 
@@ -923,6 +959,32 @@ final class LayoutSweepTests: XCTestCase {
         manage.tap()
         XCTAssertTrue(app.descendants(matching: .any)["screen.ask.manage.openai"].waitForExistence(timeout: 10))
         capture(app, "askManage")
+        // The account's Model page has the same bar: Use This Model is in
+        // view under the list, with the model connected (Luna, the last of
+        // the tested) ticked, and a middle row pressed is the one stored.
+        let changeModel = app.buttons["aiKey.changeModel"].firstMatch
+        reveal(changeModel, in: app)
+        changeModel.tap()
+        let useModel = app.buttons["aiKey.useModel"].firstMatch
+        XCTAssertTrue(useModel.waitForExistence(timeout: 10), "the Model page has no Use This Model")
+        XCTAssertTrue(useModel.isHittable && app.frame.contains(useModel.frame),
+                      "Use This Model is not in view as the page opens")
+        XCTAssertFalse(useModel.isEnabled, "Use This Model is offered for the model already in use")
+        revealAboveBar(luna, in: app)
+        XCTAssertTrue(luna.exists && luna.isSelected, "the model connected is not the one ticked")
+        let astra = app.buttons["aiKey.model.gpt-6.2-astra"].firstMatch
+        revealAboveBar(astra, in: app, towardsTop: true)
+        astra.tap()
+        XCTAssertTrue(astra.isSelected, "the model pressed is not the one ticked")
+        XCTAssertFalse(luna.exists && luna.isSelected, "the tick stayed on the model in use")
+        capture(app, "askManageModel")
+        XCTAssertTrue(useModel.isEnabled && useModel.isHittable, "Use This Model cannot be pressed")
+        useModel.tap()
+        let stored = app.buttons.matching(NSPredicate(
+            format: "identifier == %@ AND (label CONTAINS %@ OR value CONTAINS %@)",
+            "aiKey.changeModel", "GPT-6.2 Astra", "GPT-6.2 Astra",
+        )).firstMatch
+        XCTAssertTrue(stored.waitForExistence(timeout: 10), "the account's model is not the one chosen")
         let remove = app.buttons["aiKey.remove"].firstMatch
         reveal(remove, in: app)
         remove.tap()
@@ -1103,6 +1165,52 @@ final class LayoutSweepTests: XCTestCase {
         for _ in 0..<12 where !(element.exists && element.isHittable) {
             app.swipeUp(velocity: .slow)
         }
+    }
+
+    /// Scrolls a list of models that has a bar fixed under it until `element`
+    /// is whole between the page's title bar and that bar, where a tap on its
+    /// middle reaches it.
+    ///
+    /// Not `reveal`, for two reasons. It stops at `isHittable`, which a row
+    /// lying under the bar still is: on this test's first run the tap that
+    /// followed never ticked the row on the iPad, and at the largest text the
+    /// tap meant for "Other models" took the whole sheet away, the row being
+    /// under the part of the bar that holds the button. And it swipes from
+    /// the middle of the screen, which at the largest text is the bar.
+    ///
+    /// In short drags, each less than the room a row has to land in: a longer
+    /// one can carry a tall row from under the bar to under the title in one
+    /// move, and it is never seen in between.
+    ///
+    /// - Parameter towardsTop: where to look for a row the list has not drawn:
+    ///   above what is showing, or below it.
+    private func revealAboveBar(_ element: XCUIElement, in app: XCUIApplication, towardsTop: Bool = false) {
+        let bar = app.descendants(matching: .any)["ask.pinnedBar"].firstMatch
+        guard bar.waitForExistence(timeout: 10) else { return XCTFail("the page has no bar under its list") }
+        let bottom = bar.frame.minY
+        // The page's own title bar: the lowest one above the bar. A sheet's
+        // sits below the one of the page behind it.
+        let top = app.navigationBars.allElementsBoundByIndex
+            .map(\.frame.maxY).filter { $0 < bottom }.max() ?? app.frame.minY
+        let room = bottom - top
+        guard room >= 120 else { return XCTFail("the bar leaves no list to scroll") }
+        let inView = {
+            element.exists && element.frame.minY >= top && element.frame.maxY <= bottom
+        }
+        let step = min(160, room * 0.4)
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        let lower = origin.withOffset(CGVector(dx: bar.frame.midX, dy: bottom - 24))
+        let upper = origin.withOffset(CGVector(dx: bar.frame.midX, dy: bottom - 24 - step))
+        for _ in 0..<24 where !inView() {
+            // A row that is drawn says which side of the room it is on.
+            let above = element.exists ? element.frame.minY < top : towardsTop
+            if above {
+                upper.press(forDuration: 0.1, thenDragTo: lower, withVelocity: .slow, thenHoldForDuration: 0.3)
+            } else {
+                lower.press(forDuration: 0.1, thenDragTo: upper, withVelocity: .slow, thenHoldForDuration: 0.3)
+            }
+        }
+        XCTAssertTrue(inView(), "\(element) could not be brought between the title bar and the bar under the list")
     }
 
     /// Taps a switch by its knob, where XCUITest exposes one: a tap on the

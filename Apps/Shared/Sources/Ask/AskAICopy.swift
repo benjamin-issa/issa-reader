@@ -156,6 +156,8 @@ enum AskAICopy {
     static let modelTitle = "Choose a model"
     static let modelHeaderPlan = "Models your ChatGPT plan can use"
     static let modelTested = "Tested with Issa Reader"
+    /// The row the untested models are folded under.
+    static let modelOthers = "Other models"
     static let modelFooterPlan = "Larger models answer better and use more of your plan’s limit."
     static let makeDefaultTitle = "Make it my default"
     /// "ChatGPT" for a sign-in, the company for a key.

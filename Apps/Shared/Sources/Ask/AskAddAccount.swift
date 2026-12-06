@@ -516,6 +516,9 @@ private struct AskProviderKeyEntry: View {
 
 /// The model, whether new questions start here, and the button that stores
 /// the credential — the first moment anything is saved.
+///
+/// The list scrolls; the switch, a key's consent and the button stand under
+/// it in a bar that does not.
 private struct AskProviderModelChoice: View {
     let kind: ProviderKind
     let isChatGPT: Bool
@@ -535,7 +538,14 @@ private struct AskProviderModelChoice: View {
         @Bindable var flow = flow
         List {
             ProviderModelList(kind: kind, models: flow.models, chosen: $flow.chosen, isChatGPTPlan: isChatGPT)
-            SettingsSection(note: isChatGPT ? nil : AskAICopy.keyConsent(kind)) {
+        }
+        .paperListBackground()
+        .accessibilityIdentifier("screen.ask.model")
+        // Everything that finishes the page, fixed under the list rather than
+        // at the end of it: see `AskPinnedBar` for what went wrong when it
+        // scrolled.
+        .askPinnedBar {
+            AskPinnedBarDetails {
                 Toggle(isOn: $flow.makeDefault) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(AskAICopy.makeDefaultTitle).foregroundStyle(Palette.ink)
@@ -543,28 +553,32 @@ private struct AskProviderModelChoice: View {
                             .font(.footnote)
                             .foregroundStyle(Palette.inkSecondary)
                     }
+                    // The whole width but the switch's: outside a list's
+                    // row nothing else sends the switch to the far edge,
+                    // and on the Mac it would sit against its label.
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .toggleStyle(.switch)
                 .tint(Palette.tangerine)
                 .accessibilityIdentifier("ask.model.makeDefault")
-            }
-            .paperRowBackground()
-            Section {
-                Button(isChatGPT ? AskAICopy.chatGPTConnect : AskAICopy.keyAgree) { connect() }
-                    .buttonStyle(AskPrimaryButtonStyle())
-                    .disabled(flow.chosen == nil)
-                    .listRowBackground(Color.clear)
-                    .listRowInsets(EdgeInsets())
-                    .accessibilityIdentifier("aiKey.agree")
-                if let problem = flow.problem {
-                    AskProblem(text: problem)
-                        .listRowBackground(Color.clear)
+                // A key's consent, where the button that agrees to it is:
+                // pressing the button is the agreement, so the sentence
+                // is never further from it than the line above.
+                if !isChatGPT {
+                    Text(AskAICopy.keyConsent(kind))
+                        .settingsFooter()
+                        .accessibilityIdentifier("ask.model.consent")
                 }
             }
+            Button(isChatGPT ? AskAICopy.chatGPTConnect : AskAICopy.keyAgree) { connect() }
+                .buttonStyle(AskPrimaryButtonStyle())
+                .disabled(flow.chosen == nil)
+                .accessibilityIdentifier("aiKey.agree")
+            if let problem = flow.problem {
+                AskProblem(text: problem)
+            }
         }
-        .paperListBackground()
         .navigationTitle(AskAICopy.modelTitle)
-        .accessibilityIdentifier("screen.ask.model")
         .onAppear {
             guard replacing == nil else { return }
             let had = coordinator.keys.registration(for: target) != nil
