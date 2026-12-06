@@ -1,0 +1,392 @@
+import Foundation
+import IssaCore
+import Testing
+
+@testable import IssaWatchCore
+
+@Suite("What a download looks like on the Watch")
+struct DownloadPresentationTests {
+    typealias Conditions = DownloadPresentation.Conditions
+
+    static let onWiFiCharging = Conditions(isOnWiFi: true, isCharging: true, idle: 0)
+    static let size: Int64 = 640_000_000
+    static let fetching = DownloadManager.State.downloading(
+        fractionCompleted: 0.42, bytesWritten: 270_000_000, totalBytes: 640_000_000)
+
+    static func make(
+        _ state: DownloadManager.State?, onWatch: Bool = false, stall: StalledDownloads.Reason? = nil,
+        _ conditions: Conditions = DownloadPresentationTests.onWiFiCharging,
+    ) -> DownloadPresentation? {
+        DownloadPresentation.make(
+            state: state, isOnWatch: onWatch, expectedBytes: size, stall: stall, conditions: conditions)
+    }
+
+    // MARK: - The four states
+
+    @Test("Downloading: bytes are arriving over Wi-Fi")
+    func downloading() {
+        #expect(Self.make(Self.fetching)
+            == .downloading(fraction: 0.42, writtenBytes: 270_000_000, totalBytes: 640_000_000))
+        // The same off the charger, while bytes keep coming.
+        let onBattery = Conditions(isOnWiFi: true, isCharging: false, idle: 3)
+        #expect(Self.make(Self.fetching, onBattery)
+            == .downloading(fraction: 0.42, writtenBytes: 270_000_000, totalBytes: 640_000_000))
+    }
+
+    @Test("a download just asked for is Downloading at nothing, with the catalogue's size")
+    func queued() {
+        #expect(Self.make(.queued) == .downloading(fraction: 0, writtenBytes: 0, totalBytes: Self.size))
+        // A transfer that has not learnt its length shows the catalogue's.
+        let unsized = DownloadManager.State.downloading(fractionCompleted: 0, bytesWritten: 1_000, totalBytes: -1)
+        #expect(Self.make(unsized) == .downloading(fraction: 0, writtenBytes: 1_000, totalBytes: Self.size))
+    }
+
+    @Test("Waiting: the Watch is off Wi-Fi")
+    func waitingOffWiFi() {
+        let offWiFi = Conditions(isOnWiFi: false, isCharging: true, idle: 0)
+        #expect(Self.make(Self.fetching, offWiFi) == .waiting)
+        #expect(Self.make(.queued, offWiFi) == .waiting)
+    }
+
+    @Test("Waiting: nothing has arrived for twenty seconds and the Watch is not charging")
+    func waitingStalled() {
+        #expect(Self.make(Self.fetching, Conditions(isOnWiFi: true, isCharging: false, idle: 19.9))
+            == .downloading(fraction: 0.42, writtenBytes: 270_000_000, totalBytes: 640_000_000))
+        #expect(Self.make(Self.fetching, Conditions(isOnWiFi: true, isCharging: false, idle: 20)) == .waiting)
+        #expect(Self.make(.queued, Conditions(isOnWiFi: true, isCharging: false, idle: 45)) == .waiting)
+        // On the charger and on Wi-Fi, silence is only a slow server.
+        #expect(Self.make(Self.fetching, Conditions(isOnWiFi: true, isCharging: true, idle: 600))
+            == .downloading(fraction: 0.42, writtenBytes: 270_000_000, totalBytes: 640_000_000))
+        // Nobody was timing it: not known to be stalled.
+        #expect(Self.make(Self.fetching, Conditions(isOnWiFi: true, isCharging: false, idle: nil))
+            == .downloading(fraction: 0.42, writtenBytes: 270_000_000, totalBytes: 640_000_000))
+        #expect(DownloadPresentation.stallAfter == 20)
+    }
+
+    @Test("Ready offline: the archive is in place, whatever the download manager remembers")
+    func readyOffline() {
+        #expect(Self.make(nil, onWatch: true) == .readyOffline)
+        #expect(Self.make(.finished) == .readyOffline)
+        #expect(Self.make(Self.fetching, onWatch: true) == .readyOffline)
+        #expect(Self.make(.failed("anything"), onWatch: true, stall: .failed("anything")) == .readyOffline)
+    }
+
+    @Test("Not enough room: refused before it began")
+    func notEnoughRoomBeforeStarting() {
+        let stall = StalledDownloads.Reason.noRoom(needed: 640_000_000, free: 310_000_000)
+        #expect(Self.make(nil, stall: stall) == .notEnoughRoom(needed: 640_000_000, free: 310_000_000))
+    }
+
+    @Test("Not enough room: the same screen when room runs out part-way")
+    func notEnoughRoomPartWay() {
+        let stall = StalledDownloads.Reason.noRoom(needed: 370_000_000, free: 40_000_000)
+        #expect(Self.make(.failed("The operation couldn’t be completed."), stall: stall)
+            == .notEnoughRoom(needed: 370_000_000, free: 40_000_000))
+    }
+
+    // MARK: - Where the buttons lead
+
+    @Test("Pause leaves the ring where it stopped")
+    func paused() {
+        #expect(Self.make(.paused(fractionCompleted: 0.42)) == .paused(fraction: 0.42))
+        // Paused is the wearer's doing: it is not waiting, wherever the Watch is.
+        #expect(Self.make(.paused(fractionCompleted: 0.42), Conditions(isOnWiFi: false, isCharging: false, idle: 99))
+            == .paused(fraction: 0.42))
+    }
+
+    @Test("a failure keeps its reason, from the download manager or, after a relaunch, from the list")
+    func failed() {
+        #expect(Self.make(.failed("The server returned 500.")) == .failed("The server returned 500."))
+        #expect(Self.make(nil, stall: .failed("The server returned 500.")) == .failed("The server returned 500."))
+    }
+
+    @Test("a download under way again is no longer whatever stopped it before")
+    func restarted() {
+        let stall = StalledDownloads.Reason.noRoom(needed: 1, free: 0)
+        #expect(Self.make(Self.fetching, stall: stall)
+            == .downloading(fraction: 0.42, writtenBytes: 270_000_000, totalBytes: 640_000_000))
+    }
+
+    @Test("no download and no book is nothing to show")
+    func nothing() {
+        #expect(Self.make(nil) == nil)
+    }
+
+    @Test("which states are in hand, and which need the wearer")
+    func kinds() {
+        let inFlight: [DownloadPresentation] = [
+            .downloading(fraction: 0, writtenBytes: 0, totalBytes: 0), .waiting, .paused(fraction: 0),
+        ]
+        let stopped: [DownloadPresentation] = [.notEnoughRoom(needed: 1, free: 0), .failed("x")]
+        #expect(inFlight.allSatisfy { $0.isInFlight && !$0.needsAttention })
+        #expect(stopped.allSatisfy { !$0.isInFlight && $0.needsAttention })
+        #expect(!DownloadPresentation.readyOffline.isInFlight)
+        #expect(!DownloadPresentation.readyOffline.needsAttention)
+    }
+
+    // MARK: - The clock behind "no bytes for twenty seconds"
+
+    @Test("the stall clock counts from when the byte count last moved")
+    func stallClock() {
+        let start = Date(timeIntervalSince1970: 1_796_500_000)
+        var clock = DownloadStallClock()
+        #expect(clock.idle("dracula", at: start) == nil)
+
+        clock.observe("dracula", bytes: 0, at: start)
+        #expect(clock.idle("dracula", at: start.addingTimeInterval(12)) == 12)
+        // Seen again with nothing new: still counting from the first sight.
+        clock.observe("dracula", bytes: 0, at: start.addingTimeInterval(12))
+        #expect(clock.idle("dracula", at: start.addingTimeInterval(25)) == 25)
+        // Bytes arrive: the count starts over.
+        clock.observe("dracula", bytes: 4_096, at: start.addingTimeInterval(26))
+        #expect(clock.idle("dracula", at: start.addingTimeInterval(30)) == 4)
+        // Each book has its own.
+        #expect(clock.idle("alice", at: start.addingTimeInterval(30)) == nil)
+
+        clock.forget("dracula")
+        #expect(clock.idle("dracula", at: start.addingTimeInterval(31)) == nil)
+    }
+}
+
+@Suite("The iPhone's Keep on Apple Watch switches")
+struct DesiredBooksReconcilerTests {
+    typealias Action = DesiredBooksReconciler.Action
+
+    static let offered: Set<String> = ["alice", "dracula", "emma", "kim"]
+
+    /// The Watch, as far as the reconciler needs to know it.
+    struct Watch {
+        var reconciler = DesiredBooksReconciler()
+        var onWatch: Set<String> = []
+        var inFlight: Set<String> = []
+        var playing: String?
+        /// Books whose download could not start for want of room: wanted,
+        /// stalled, and counted as in hand so they are not asked for again.
+        var stalled: Set<String> = []
+        var noRoomFor: Set<String> = []
+
+        /// One pass, with the actions carried out the way the app does.
+        mutating func apply(_ desired: DesiredBooks, offered: Set<String>? = DesiredBooksReconcilerTests.offered) -> [Action] {
+            let actions = reconciler.reconcile(
+                desired, onWatch: onWatch, inFlight: inFlight.union(stalled), offered: offered, playing: playing)
+            for action in actions {
+                switch action {
+                case let .download(id):
+                    if noRoomFor.contains(id) { stalled.insert(id) } else { inFlight.insert(id) }
+                case let .remove(id):
+                    onWatch.remove(id)
+                    inFlight.remove(id)
+                    stalled.remove(id)
+                }
+            }
+            return actions
+        }
+
+        mutating func finishDownloads() {
+            onWatch.formUnion(inFlight)
+            inFlight = []
+        }
+    }
+
+    // MARK: - On
+
+    @Test("a book switched on is fetched, once")
+    func on() {
+        var watch = Watch()
+        let desired = DesiredBooks(revision: 1, books: ["dracula", "alice"])
+        #expect(watch.apply(desired) == [.download("dracula"), .download("alice")])
+        // The same context, handed over again at every launch.
+        #expect(watch.apply(desired) == [])
+        watch.finishDownloads()
+        #expect(watch.apply(desired) == [])
+    }
+
+    @Test("a book already on the Watch, or on its way, is not fetched again")
+    func alreadyThere() {
+        var watch = Watch()
+        watch.onWatch = ["dracula"]
+        watch.inFlight = ["alice"]
+        #expect(watch.apply(DesiredBooks(revision: 1, books: ["dracula", "alice", "emma"])) == [.download("emma")])
+    }
+
+    @Test("a book the wearer removed is not fetched again for a switch that never moved")
+    func removedOnTheWatch() {
+        var watch = Watch()
+        let desired = DesiredBooks(revision: 1, books: ["dracula"])
+        _ = watch.apply(desired)
+        watch.finishDownloads()
+        // Removed on the Watch, or cleared a day after it was finished.
+        watch.onWatch = []
+        #expect(watch.apply(desired) == [])
+        // Nor when some other switch moves.
+        #expect(watch.apply(DesiredBooks(revision: 2, books: ["dracula", "alice"])) == [.download("alice")])
+    }
+
+    @Test("a book the Watch cannot play is not asked for, and is tried again once it can")
+    func notOffered() {
+        var watch = Watch()
+        let desired = DesiredBooks(revision: 1, books: ["a-book-with-no-read-along", "dracula"])
+        #expect(watch.apply(desired) == [.download("dracula")])
+        #expect(watch.apply(desired) == [])
+        // The server has since aligned it.
+        let wider = Self.offered.union(["a-book-with-no-read-along"])
+        #expect(watch.apply(desired, offered: wider) == [.download("a-book-with-no-read-along")])
+    }
+
+    @Test("with no catalogue yet, nothing is fetched and nothing is marked done")
+    func noCatalogue() {
+        var watch = Watch()
+        let desired = DesiredBooks(revision: 1, books: ["dracula"])
+        #expect(watch.apply(desired, offered: nil) == [])
+        #expect(watch.apply(desired) == [.download("dracula")])
+    }
+
+    @Test("a book listed twice is fetched once")
+    func listedTwice() {
+        var watch = Watch()
+        #expect(watch.apply(DesiredBooks(revision: 1, books: ["dracula", "dracula"])) == [.download("dracula")])
+    }
+
+    // MARK: - Off
+
+    @Test("a book switched off comes off the Watch, once")
+    func off() {
+        var watch = Watch()
+        _ = watch.apply(DesiredBooks(revision: 1, books: ["dracula", "alice"]))
+        watch.finishDownloads()
+        let desired = DesiredBooks(revision: 2, books: ["alice"])
+        #expect(watch.apply(desired) == [.remove("dracula")])
+        #expect(watch.onWatch == ["alice"])
+        #expect(watch.apply(desired) == [])
+    }
+
+    @Test("a book switched off while it is still on its way stops being fetched")
+    func offWhileFetching() {
+        var watch = Watch()
+        _ = watch.apply(DesiredBooks(revision: 1, books: ["dracula"]))
+        #expect(watch.apply(DesiredBooks(revision: 2, books: [])) == [.remove("dracula")])
+        #expect(watch.inFlight.isEmpty)
+    }
+
+    @Test("a book the wearer downloaded themselves is not removed by a switch that was never on")
+    func neverSwitchedOn() {
+        var watch = Watch()
+        watch.onWatch = ["emma"]
+        #expect(watch.apply(DesiredBooks(revision: 1, books: [])) == [])
+        #expect(watch.apply(DesiredBooks(revision: 2, books: ["dracula"])) == [.download("dracula")])
+        #expect(watch.apply(DesiredBooks(revision: 3, books: [])) == [.remove("dracula")])
+        #expect(watch.onWatch == ["emma"])
+    }
+
+    @Test("the book that is playing is not removed until it has stopped")
+    func offWhilePlaying() {
+        var watch = Watch()
+        _ = watch.apply(DesiredBooks(revision: 1, books: ["dracula"]))
+        watch.finishDownloads()
+        watch.playing = "dracula"
+        let desired = DesiredBooks(revision: 2, books: [])
+        #expect(watch.apply(desired) == [])
+        #expect(watch.onWatch == ["dracula"])
+        // The next pass, with the same context and nothing playing.
+        watch.playing = nil
+        #expect(watch.apply(desired) == [.remove("dracula")])
+    }
+
+    @Test("off and on again fetches it again")
+    func offAndOn() {
+        var watch = Watch()
+        _ = watch.apply(DesiredBooks(revision: 1, books: ["dracula"]))
+        watch.finishDownloads()
+        _ = watch.apply(DesiredBooks(revision: 2, books: []))
+        #expect(watch.apply(DesiredBooks(revision: 3, books: ["dracula"])) == [.download("dracula")])
+    }
+
+    // MARK: - Keep my current book
+
+    @Test("the iPhone's current book follows onto the Watch when the switch is on")
+    func keepCurrent() {
+        var watch = Watch()
+        #expect(watch.apply(DesiredBooks(revision: 1, books: [], keepCurrent: false, current: "dracula")) == [])
+        let desired = DesiredBooks(revision: 2, books: [], keepCurrent: true, current: "dracula")
+        #expect(watch.apply(desired) == [.download("dracula")])
+        #expect(watch.apply(desired) == [])
+    }
+
+    @Test("when the iPhone moves on, the next book follows and the last is left where it is")
+    func currentMovesOn() {
+        var watch = Watch()
+        _ = watch.apply(DesiredBooks(revision: 1, books: [], keepCurrent: true, current: "dracula"))
+        watch.finishDownloads()
+        let moved = DesiredBooks(revision: 2, books: [], keepCurrent: true, current: "alice")
+        #expect(watch.apply(moved) == [.download("alice")])
+        #expect(watch.onWatch.contains("dracula"))
+        // Nor does turning the switch off take anything away.
+        watch.finishDownloads()
+        #expect(watch.apply(DesiredBooks(revision: 3, books: [], keepCurrent: false, current: "alice")) == [])
+        #expect(watch.onWatch == ["dracula", "alice"])
+    }
+
+    @Test("a book switched off that is still the current book stays, as the current book")
+    func switchedOffButCurrent() {
+        var watch = Watch()
+        _ = watch.apply(DesiredBooks(revision: 1, books: ["dracula"], keepCurrent: true, current: "dracula"))
+        watch.finishDownloads()
+        #expect(watch.apply(DesiredBooks(revision: 2, books: [], keepCurrent: true, current: "dracula")) == [])
+        #expect(watch.onWatch == ["dracula"])
+    }
+
+    // MARK: - Stale revisions
+
+    @Test("a set numbered below the last one acted on is ignored whole")
+    func stale() {
+        var watch = Watch()
+        _ = watch.apply(DesiredBooks(revision: 5, books: ["dracula"]))
+        watch.finishDownloads()
+        let before = watch.reconciler
+        #expect(watch.apply(DesiredBooks(revision: 4, books: ["alice"])) == [])
+        #expect(watch.reconciler == before)
+        #expect(watch.onWatch == ["dracula"])
+        // The next real change is acted on from where things stood.
+        #expect(watch.apply(DesiredBooks(revision: 6, books: ["alice"])) == [.remove("dracula"), .download("alice")])
+    }
+
+    // MARK: - No room
+
+    /// The owner's rule: a book the iPhone asked for that there is no room
+    /// for stays wanted, and is not asked for again in a loop.
+    @Test("a book there is no room for stays wanted and is not asked for again")
+    func noRoomIsNotRetried() {
+        var watch = Watch()
+        watch.noRoomFor = ["dracula"]
+        let desired = DesiredBooks(revision: 1, books: ["dracula", "alice"])
+        #expect(watch.apply(desired) == [.download("dracula"), .download("alice")])
+        #expect(watch.stalled == ["dracula"])
+        // Pass after pass, launch after launch: nothing more is asked.
+        for _ in 0 ..< 5 { #expect(watch.apply(desired) == []) }
+        #expect(watch.reconciler.applied == ["dracula", "alice"])
+        // Another switch moving does not ask for it again either.
+        #expect(watch.apply(DesiredBooks(revision: 2, books: ["dracula", "alice", "emma"])) == [.download("emma")])
+        #expect(watch.stalled == ["dracula"])
+    }
+
+    @Test("switching off a book there was no room for takes it off the list")
+    func noRoomThenSwitchedOff() {
+        var watch = Watch()
+        watch.noRoomFor = ["dracula"]
+        _ = watch.apply(DesiredBooks(revision: 1, books: ["dracula"]))
+        #expect(watch.apply(DesiredBooks(revision: 2, books: [])) == [.remove("dracula")])
+        #expect(watch.stalled.isEmpty)
+    }
+
+    @Test("what has been acted on is kept between launches")
+    func kept() throws {
+        var watch = Watch()
+        _ = watch.apply(DesiredBooks(revision: 3, books: ["dracula"], keepCurrent: true, current: "alice"))
+        let data = try JSONEncoder().encode(watch.reconciler)
+        let back = try JSONDecoder().decode(DesiredBooksReconciler.self, from: data)
+        #expect(back == watch.reconciler)
+        #expect(back.revision == 3)
+        #expect(back.applied == ["dracula"])
+        #expect(back.followed == ["alice"])
+    }
+}
