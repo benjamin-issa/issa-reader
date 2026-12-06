@@ -188,6 +188,31 @@ The counter never restarts for a new marketing version, because a macOS
 allow a reset (Apple TN2420), the Mac App Store would not, and one shared counter
 is the only way all three can carry the same number.
 
+## Release tags
+
+Every build submitted to App Review gets an annotated tag, `v<version>-<build>`
+(`v1.10.0-77`), pushed to GitHub when the submission goes in:
+
+```
+git tag -a v1.10.0-77 <commit> -m "1.10.0 (77): the build submitted to App Review …"
+git push origin v1.10.0-77
+```
+
+- The tag goes on the commit the build was **archived from**, usually
+  "Version X (N)", not on `main`'s merge commit or the branch tip. To check,
+  the archives `release.sh` leaves in `$TMPDIR/issa-release-<build>/` carry a
+  `CreationDate` that should fall after that commit and before any later app
+  change.
+- The message opens "<version> (<build>): the build submitted to App Review",
+  then says which platforms Apple received, when, and what the build carries.
+- When platforms ship different builds, tag each build's commit and name its
+  platform in the message.
+- The build number is in the name because a version App Review sends back ships
+  again as a new build, which gets its own tag. A pushed tag is never moved.
+- These are plain tags, not GitHub Releases, which this repository keeps for
+  the search model's files (`embeddinggemma-*`). TestFlight-only builds and
+  Android releases are not tagged.
+
 ## macOS App Store specifics
 
 - **The Mac's product is named "Issa Reader"**, not the target name. `PRODUCT_NAME`
