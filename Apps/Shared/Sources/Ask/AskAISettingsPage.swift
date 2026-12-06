@@ -137,6 +137,10 @@ struct AskAISettingsPage: View {
                         if showsAppleCard { appleCard }
                         accountsCard
                     }
+                    AskSectionHeader(title: AskAICopy.sentHeader)
+                    AskWhatIsSentCard(facts: AskSentFact.shown(
+                        deviceAnswers: deviceSupported, appleServersShown: showsAppleCard,
+                    ))
                     AskSectionHeader(title: AskAICopy.skipParatextHeader)
                     HStack(spacing: 12) {
                         Text(AskAICopy.skipParatextTitle)

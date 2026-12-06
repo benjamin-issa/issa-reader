@@ -101,6 +101,51 @@ enum AskAICopy {
     static let accountKeyAgain = "Enter key again"
     static let accountAdd = "Add"
     static func accountSwitch(_ kind: ProviderKind) -> String { "Use \(kind.displayName) in Ask AI" }
+
+    // MARK: - What is sent when you ask
+
+    // One row each, under the cards (`AskSentFact`). Every row says what
+    // `AskEngine` and the two wires put in a request, and no more: a row the
+    // code stops backing comes out, it is not softened.
+    static let sentHeader = "What is sent when you ask"
+    static var sentDevice: String { "On this \(device): nothing. The answer is made here." }
+    /// "Passages": Apple's servers are asked with the excerpts found for the
+    /// question and the pages just read (`AskProfile.cloud`).
+    static let sentApple = "To Apple’s servers: your question, and passages from the book up to your place."
+    /// "The book", not passages of it: a reader's own account is sent
+    /// everything read so far, as far as the model's window takes it
+    /// (`AskProfile.provider(for:)`).
+    static let sentAccounts = "To your AI account: your question, and the book up to your place."
+    /// "Anywhere in": an earlier book is taken as read to its end
+    /// (`AskScope.Volume.earlier`), so the reader's place bounds the open
+    /// book and no other. "On this device", not "downloaded": an earlier book
+    /// added from the reader's files counts as much as one downloaded from
+    /// their server.
+    static var sentSeries: String {
+        "Across a series: passages from anywhere in the earlier books on this \(device), with their book numbers."
+    }
+    /// Nothing in Ask asks where a book came from: one the reader added from
+    /// their files is indexed, searched and sent as one from their server is.
+    static let sentOwnFiles = "The same goes for books you added from your files."
+    static let sentFollowUp = "In a follow-up: the earlier questions and answers of that conversation."
+    /// "Saved", not "kept": that word is held back for what another company
+    /// does with what it is sent (`AskCopyRulesTests.forbidden`). And
+    /// "audio", since no recording is made: the microphone's buffers go to
+    /// the recogniser on the device and nowhere else.
+    static var sentVoice: String {
+        "Spoken questions are turned into text on this \(device). The audio isn’t saved or sent."
+    }
+    /// The identifier `AskCoordinator.bookCacheKey` makes and `OpenAIWire`
+    /// sends, with a key and with a ChatGPT plan alike. Anthropic is sent
+    /// none.
+    static var sentOpenAICode: String {
+        "OpenAI also gets a random caching code with each question, the same for one book while the app is open. It’s made on this \(device) and says nothing about you or the book."
+    }
+    /// Only what no request is ever built from: the reading boundary is a
+    /// clause of every read of the index, a series question opens the
+    /// earlier books of that series and no others, and neither wire is handed
+    /// the server or the session.
+    static let sentNever = "Never sent: anything past your place in the book you’re reading, any book outside its series, or your server’s address and sign-in."
     static let betterHeader = "Better answers"
     static let skipParatextHeader = "Book extras"
     static let skipParatextTitle = "Skip intros and previews"

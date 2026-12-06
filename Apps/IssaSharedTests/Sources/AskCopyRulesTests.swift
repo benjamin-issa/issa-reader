@@ -1,5 +1,6 @@
 import Foundation
 import IssaAsk
+import IssaCore
 import IssaUI
 import Testing
 
@@ -55,7 +56,14 @@ struct AskCopyRulesTests {
             AskAICopy.voiceDownloadFailed, AskAICopy.voiceAudioUnavailable, AskAICopy.voiceActionLabel,
             AskAICopy.voiceHoldHint, AskAICopy.voiceStopLabel, AskAICopy.voiceCancelLabel,
             AskAICopy.voiceOpenSettings, AskAICopy.voiceOnDeviceNote, AskAICopy.voiceDidYouMean("Alice"),
+            AskAICopy.sentHeader,
         ]
+        // Every row of "What is sent when you ask", whatever the device shows.
+        all += AskSentFact.allCases.map(\.text)
+        // The caption under the Ask sheet's send buttons, in each of its
+        // shapes: one earlier book or several, with a book that is not
+        // downloaded, and with one that could not be opened.
+        all += Self.seriesCaptions
         for kind in ProviderKind.allCases {
             all += [
                 AskAICopy.bandProvider(kind), AskAICopy.bandKey(kind), AskAICopy.policyName(kind),
@@ -77,6 +85,31 @@ struct AskCopyRulesTests {
         return all
     }
 
+    /// `AskSeriesResolution.scopeCaption`, as the sheet can show it. Its
+    /// words come from the books' numbers alone, so the books are stubs.
+    static var seriesCaptions: [String] {
+        func entry(_ number: Int) -> SeriesGroup.EarlierBooks.Entry {
+            let json: [String: Any] = [
+                "uuid": "book-\(number)", "title": "Book",
+                "authors": [], "narrators": [], "creators": [], "collections": [], "identifiers": [],
+                "tags": [], "series": [],
+            ]
+            let book = try! JSONDecoder().decode(Book.self, from: JSONSerialization.data(withJSONObject: json))
+            return SeriesGroup.EarlierBooks.Entry(
+                book: book, number: number, fileURL: URL(fileURLWithPath: "/dev/null"),
+            )
+        }
+        let one = AskSeriesResolution(currentNumber: 2, usable: [entry(1)], missingNumbers: [])
+        let gaps = AskSeriesResolution(
+            currentNumber: 5, usable: [entry(1), entry(2)], missingNumbers: [3], failedNumbers: [4],
+        )
+        return [
+            one.scopeCaption(omittingMissing: false),
+            gaps.scopeCaption(omittingMissing: false),
+            gaps.scopeCaption(omittingMissing: true),
+        ]
+    }
+
     /// What another company does with what it receives, and promises about
     /// what is left out of the book: never said.
     static let forbidden = [
@@ -94,15 +127,23 @@ struct AskCopyRulesTests {
             for word in Self.forbidden {
                 #expect(!words.contains(word), "“\(sentence)” says “\(word)”")
             }
-            // "Never sent" promises something is left out. The one sentence
-            // that says it is about where Issa Reader itself sends a question
-            // an account could not answer — nowhere — which the app does
-            // promise, and which the design's copy says word for word.
-            if sentence != AskAICopy.accountsFactFallback {
+            // "Never sent" promises something is left out. Two sentences say
+            // it, and both promise what Issa Reader itself does. One is about
+            // where it sends a question an account could not answer —
+            // nowhere — in the design's own words. The other closes "What is
+            // sent when you ask", and names only what no request is built
+            // from: text past the reading boundary, which every read of the
+            // index is bounded by; books outside the series, which a question
+            // never opens; and the reader's server and sign-in, which the Ask
+            // engine is never handed. Neither is the promise the rule is
+            // about, that a book's name is left out of its own text.
+            if !Self.promisesOfItsOwn.contains(sentence) {
                 #expect(!sentence.lowercased().contains("never sent"), "“\(sentence)”")
             }
         }
     }
+
+    static var promisesOfItsOwn: [String] { [AskAICopy.accountsFactFallback, AskAICopy.sentNever] }
 
     // MARK: - What each band lists
 
@@ -178,6 +219,46 @@ struct AskCopyRulesTests {
         #expect(AskAICopy.appleConsentSent.contains("passages from the book up to your place"))
         #expect(AskAICopy.chatGPTConsent.contains("your question and the book up to your place"))
         #expect(AskAICopy.keyConsent(.anthropic).contains("your question and the book up to your place"))
+    }
+
+    // MARK: - What is sent when you ask
+
+    @Test("the section lists a place only where the page shows its card")
+    func sentRowsFollowTheCards() {
+        let everything = AskSentFact.shown(deviceAnswers: true, appleServersShown: true)
+        #expect(everything == AskSentFact.allCases)
+        #expect(everything.first == .device && everything.last == .neverSent)
+
+        // A device that cannot run Apple Intelligence still draws Apple's
+        // card, disabled, to say why: its row stays, the device's goes.
+        let noDeviceModel = AskSentFact.shown(deviceAnswers: false, appleServersShown: true)
+        #expect(!noDeviceModel.contains(.device))
+        #expect(noDeviceModel.first == .appleServers)
+
+        // A build or system that cannot reach Apple's servers draws no card
+        // for them, and the section does not name them either.
+        let noServers = AskSentFact.shown(deviceAnswers: true, appleServersShown: false)
+        #expect(!noServers.contains(.appleServers))
+        #expect(noServers.prefix(2) == [.device, .accounts])
+
+        // Whatever the device, the rest is listed, in the same order: a
+        // reader with nothing connected sees what an account would be sent.
+        let always: [AskSentFact] = [.accounts, .series, .ownFiles, .followUp, .voice, .openAICode, .neverSent]
+        for deviceAnswers in [false, true] {
+            for appleServersShown in [false, true] {
+                let rows = AskSentFact.shown(deviceAnswers: deviceAnswers, appleServersShown: appleServersShown)
+                #expect(rows.filter(always.contains) == always)
+            }
+        }
+    }
+
+    @Test("every row has its own sentence and an icon")
+    func sentRowsAreDistinct() {
+        let sentences = AskSentFact.allCases.map(\.text)
+        #expect(Set(sentences).count == sentences.count)
+        for fact in AskSentFact.allCases {
+            #expect(!fact.text.isEmpty && !fact.symbol.isEmpty, "\(fact)")
+        }
     }
 
     // MARK: - Contrast
