@@ -3092,7 +3092,7 @@ class AppModel(
                 is DownloadManager.State.Paused -> onProgress(lastWritten, lastTotal)
                 DownloadManager.State.Queued -> Unit
                 // Only the reader's Cancel clears a claimed job's state.
-                null -> throw StorytellerError.Download("Download cancelled.")
+                null -> throw StorytellerError.Download(DOWNLOAD_CANCELLED)
             }
             delay(250)
         }
@@ -3572,6 +3572,12 @@ class AppModel(
 
         /** How long the removal toast stands, in milliseconds. */
         const val REMOVAL_UNDO_WINDOW_MILLIS = 6_000L
+
+        /**
+         * What a wait for a download fails with when the reader cancelled it:
+         * the one failure an open does not look for another edition after.
+         */
+        const val DOWNLOAD_CANCELLED = "Download cancelled."
 
         /** A sentence a person can act on, with the recovery hint appended. */
         fun message(error: Throwable): String = describe(error)
