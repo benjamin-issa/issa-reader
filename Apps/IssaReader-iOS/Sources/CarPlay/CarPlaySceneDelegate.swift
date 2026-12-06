@@ -27,7 +27,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         self.interfaceController = interfaceController
         CarPlayBridge.shared.surfaceDidConnect()
         // Re-read the disk before the shelves are built. The Downloaded shelf
-        // filters on `downloadedUUIDs` and nothing else, and that set was only
+        // filters on `downloadedAudioUUIDs` and nothing else, and that set was only
         // refreshed when the *phone* app went active — which this scene does
         // not make happen. A car connecting to a process that has been in the
         // background since breakfast was offered whatever was downloaded then;

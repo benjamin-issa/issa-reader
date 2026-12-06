@@ -134,6 +134,14 @@ public struct BookContentService: Sendable {
         /// not — so a book left with only an audiobook has no text on the
         /// device, and neither of those derived files has anything behind it.
         public var carriesText: Bool { self != .audiobook }
+
+        /// Whether this edition can be listened to with nothing but itself.
+        ///
+        /// A read-along carries its narration inside the EPUB and an audiobook
+        /// is nothing else; an ebook has none. So a book with only its ebook
+        /// on the device is downloaded and still cannot be played without a
+        /// signal, which is the one thing a car asks.
+        public var carriesAudio: Bool { self != .ebook }
     }
 
     public func localURL(for book: Book, format: Format) -> URL {
@@ -284,14 +292,36 @@ public struct BookContentService: Sendable {
     /// empty set — that is what a fresh install and a "sign out and delete my
     /// downloads" both leave behind — so it is answered rather than thrown.
     public static func downloadedBookUUIDs(in directory: URL? = nil) throws -> Set<String> {
+        Set(try downloadedEditions(in: directory).keys)
+    }
+
+    /// Every book with a file on disk and which of its editions they are, from
+    /// the same single directory read.
+    ///
+    /// For a caller that has to tell the editions apart across a whole
+    /// library: "is this book on the device" and "can this book be played
+    /// with no signal" have different answers once an ebook can be downloaded
+    /// on its own, and asking `downloadedFormats` of every book to find out is
+    /// the per-book `stat`s the single read exists to avoid.
+    ///
+    /// Throws, and answers an absent directory with nothing, for the reasons
+    /// `downloadedBookUUIDs` gives.
+    public static func downloadedEditions(
+        in directory: URL? = nil,
+    ) throws -> [String: Set<Format>] {
         let directory = directory ?? preparedDefaultDirectory
         let names: [String]
         do {
             names = try FileManager.default.contentsOfDirectory(atPath: directory.path)
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-            return []
+            return [:]
         }
-        return Set(names.compactMap(bookUUID(fromFilename:)))
+        var editions: [String: Set<Format>] = [:]
+        for name in names {
+            guard let named = decodeFilename(name) else { continue }
+            editions[named.bookUUID, default: []].insert(named.format)
+        }
+        return editions
     }
 
     /// The uuid a download's filename encodes, or nil if it is not one of ours.

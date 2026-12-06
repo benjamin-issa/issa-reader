@@ -234,6 +234,56 @@ struct DownloadFilenameTests {
         #expect(try BookContentService.downloadedBookUUIDs(in: directory) == [one, two])
     }
 
+    /// The same read, with the editions kept: the car needs to know which
+    /// books have their audio here, and one `stat` per book per format to find
+    /// out is what the single read exists to avoid.
+    @Test("the one read says which editions each book has")
+    func editionsByBookFromOneRead() throws {
+        let directory = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appending(path: "issa-editions-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let one = "11111111-1111-4111-8111-111111111111"
+        let two = "22222222-2222-4222-8222-222222222222"
+        let three = "33333333-3333-4333-8333-333333333333"
+        for name in ["\(one)-ebook.epub", "\(one)-readaloud.epub",
+                     "\(two)-audiobook.epub", "\(two)-audiobook-manifest.json",
+                     "\(three)-ebook.epub", "notes.txt", "..-ebook.epub"] {
+            try Data().write(to: directory.appending(path: name))
+        }
+        let editions = try BookContentService.downloadedEditions(in: directory)
+        #expect(editions == [
+            one: [.ebook, .readaloud],
+            two: [.audiobook],
+            three: [.ebook],
+        ])
+        // The by-book set is the same read with the editions dropped.
+        #expect(try BookContentService.downloadedBookUUIDs(in: directory) == Set(editions.keys))
+    }
+
+    @Test("a directory that is not there has no editions, and one that cannot be read throws")
+    func editionsShareTheReadsFailures() throws {
+        let absent = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appending(path: "issa-absent-\(UUID().uuidString)", directoryHint: .isDirectory)
+        #expect(try BookContentService.downloadedEditions(in: absent).isEmpty)
+
+        let directory = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appending(path: "issa-unreadable-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.setAttributes(
+                [.posixPermissions: 0o755], ofItemAtPath: directory.path)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        try Data().write(to: directory.appending(path: "\(Self.uuid)-readaloud.epub"))
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o000], ofItemAtPath: directory.path)
+        #expect(throws: (any Error).self) {
+            try BookContentService.downloadedEditions(in: directory)
+        }
+    }
+
     /// The distinction the reconciliation sweep is built on.
     ///
     /// This read was a `try?` coalesced to `[]`, and downstream of it every

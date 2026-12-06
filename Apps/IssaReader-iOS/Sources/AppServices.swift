@@ -123,7 +123,7 @@ final class AppServices {
     /// controls belong to.
     private func connectCarPlay() {
         let bridge = CarPlayBridge.shared
-        bridge.update(books: app.books, downloaded: app.downloadedUUIDs)
+        bridge.update(books: app.books, downloadedAudio: app.downloadedAudioUUIDs)
         // That first update ran before the async restore has produced any
         // books. The later ones cannot live in a view's `.onChange`: when the
         // car is what launched the app there is no window scene, no `RootView`
@@ -242,7 +242,9 @@ final class AppServices {
     private func observeLibraryForCarPlay() {
         withObservationTracking {
             _ = app.books
-            _ = app.downloadedUUIDs
+            // The books whose audio is on the phone, not the books with any
+            // download: an ebook arriving changes nothing a car can play.
+            _ = app.downloadedAudioUUIDs
         } onChange: { [weak self] in
             // `onChange` fires on willSet and off the main actor; the hop is
             // also what defers the read until the new values have landed.
@@ -250,7 +252,8 @@ final class AppServices {
             // make the inner one a formality.
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                CarPlayBridge.shared.update(books: app.books, downloaded: app.downloadedUUIDs)
+                CarPlayBridge.shared.update(
+                    books: app.books, downloadedAudio: app.downloadedAudioUUIDs)
                 observeLibraryForCarPlay()
             }
         }

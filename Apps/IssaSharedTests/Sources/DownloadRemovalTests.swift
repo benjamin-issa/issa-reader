@@ -888,8 +888,9 @@ extension WidgetStorage {
         /// The window was visible to the rows of one section and to nothing else.
         ///
         /// `downloadedUUIDs` is what the offline shelf filters on, what CarPlay's
-        /// catalogue is built from and what the library's arrangement sorts by, and
-        /// for the whole six seconds it went on reporting the edition as present.
+        /// catalogue was then built from and what the library's arrangement sorts
+        /// by, and for the whole six seconds it went on reporting the edition as
+        /// present.
         /// So every surface but the one the reader was looking at offered a book
         /// whose file was about to be deleted; in a car, in a tunnel, that is
         /// silence, and `CarPlaySceneDelegate` says so in as many words.
@@ -936,6 +937,114 @@ extension WidgetStorage {
             #expect(!app.isDownloaded(bookUUID: uuid, format: .ebook), "but this edition is going")
             #expect(app.isDownloaded(bookUUID: uuid, format: .readaloud))
             app.commitPendingRemoval()
+        }
+
+        // MARK: - What the car is told
+
+        /// The car's Downloaded shelf was built from `downloadedUUIDs`, where a
+        /// book counts as soon as any edition is here. The Ask sheet fetches a
+        /// series' ebooks in one tap, and every one of them then stood on that
+        /// shelf with nothing on the phone to play.
+        ///
+        /// Three books, and the ebook-only one is the second planted, not the
+        /// first: each is asked for by its own uuid.
+        @Test("a book with only its ebook on the device is downloaded but not playable offline")
+        func theAudioSetLeavesEbookOnlyBooksOut() throws {
+            let app = AppModel(keychain: InMemoryTokens(), notificationCentre: NotificationCenter())
+            let readaloudOnly = Self.freshUUID()
+            let ebookOnly = Self.freshUUID()
+            let ebookAndAudiobook = Self.freshUUID()
+            let files = [
+                try Self.plant(readaloudOnly, format: .readaloud),
+                try Self.plant(ebookOnly, format: .ebook),
+                try Self.plant(ebookAndAudiobook, format: .ebook),
+                try Self.plant(ebookAndAudiobook, format: .audiobook),
+            ]
+            defer { for url in files { try? FileManager.default.removeItem(at: url) } }
+            app.refreshDownloadedSet()
+
+            for uuid in [readaloudOnly, ebookOnly, ebookAndAudiobook] {
+                #expect(app.downloadedUUIDs.contains(uuid), "the library's shelf is by book")
+            }
+            #expect(app.downloadedAudioUUIDs.contains(readaloudOnly))
+            #expect(!app.downloadedAudioUUIDs.contains(ebookOnly),
+                    "an ebook plays nothing in a car")
+            #expect(app.downloadedAudioUUIDs.contains(ebookAndAudiobook))
+
+            // And the catalogue the car is built from agrees, row by row.
+            let books = [
+                SharedFixtures.book("Alice", uuid: readaloudOnly, readaloud: true),
+                SharedFixtures.book("Dracula", uuid: ebookOnly, readaloud: true),
+                SharedFixtures.book("Emma", uuid: ebookAndAudiobook, readaloud: true),
+            ]
+            let catalogue = CarPlayCatalogue(
+                books: books, downloadedAudioUUIDs: app.downloadedAudioUUIDs)
+            #expect(Set(catalogue.entries(for: .downloaded, limit: 10).map(\.bookUUID))
+                == [readaloudOnly, ebookAndAudiobook])
+        }
+
+        /// The undo window, per edition. A book with a read-along and an ebook
+        /// keeps its place on the library's shelf while the read-along waits out
+        /// its six seconds, and that is right: the ebook is staying. The car must
+        /// not go by that, because the file it would play is the one going.
+        @Test("a read-along inside its undo window is off the car's shelf while its ebook stays")
+        func theUndoWindowTakesAudioFromTheCarAtOnce() throws {
+            let app = AppModel(keychain: InMemoryTokens(), notificationCentre: NotificationCenter())
+            let other = Self.freshUUID()
+            let uuid = Self.freshUUID()
+            let files = [
+                try Self.plant(other, format: .audiobook),
+                try Self.plant(uuid, format: .ebook),
+                try Self.plant(uuid, format: .readaloud, bytes: 64),
+            ]
+            defer { for url in files { try? FileManager.default.removeItem(at: url) } }
+            app.refreshDownloadedSet()
+            #expect(app.downloadedAudioUUIDs.contains(uuid))
+
+            app.removeDownload(bookUUID: uuid, format: .readaloud, title: "Dracula",
+                               undoWindow: .seconds(600))
+
+            #expect(app.downloadedUUIDs.contains(uuid), "the ebook is still on the device")
+            #expect(!app.downloadedAudioUUIDs.contains(uuid),
+                    "the car was still being offered audio about to be deleted")
+            #expect(app.downloadedAudioUUIDs.contains(other), "and only that book's")
+
+            // A refresh inside the window reads the file, which is still there,
+            // and must not put the book back.
+            app.refreshDownloadedSet()
+            #expect(!app.downloadedAudioUUIDs.contains(uuid))
+
+            app.undoPendingRemoval()
+            #expect(app.downloadedAudioUUIDs.contains(uuid), "undo puts it back with no fetch")
+
+            app.removeDownload(bookUUID: uuid, format: .readaloud, title: "Dracula",
+                               undoWindow: .seconds(600))
+            app.commitPendingRemoval()
+            #expect(app.downloadedUUIDs.contains(uuid))
+            #expect(!app.downloadedAudioUUIDs.contains(uuid))
+            #expect(app.downloadedAudioUUIDs.contains(other))
+        }
+
+        /// The other way round: the ebook going changes nothing a car can play.
+        @Test("an ebook inside its undo window leaves the book's audio on the car's shelf")
+        func removingTheEbookLeavesTheAudioSetAlone() throws {
+            let app = AppModel(keychain: InMemoryTokens(), notificationCentre: NotificationCenter())
+            let uuid = Self.freshUUID()
+            let ebookOnly = Self.freshUUID()
+            let files = [
+                try Self.plant(uuid, format: .ebook),
+                try Self.plant(uuid, format: .audiobook),
+                try Self.plant(ebookOnly, format: .ebook),
+            ]
+            defer { for url in files { try? FileManager.default.removeItem(at: url) } }
+            app.refreshDownloadedSet()
+
+            app.removeDownload(bookUUID: uuid, format: .ebook, title: "Dracula",
+                               undoWindow: .seconds(600))
+            #expect(app.downloadedAudioUUIDs.contains(uuid))
+            #expect(!app.downloadedAudioUUIDs.contains(ebookOnly))
+            app.undoPendingRemoval()
+            #expect(app.downloadedAudioUUIDs.contains(uuid))
         }
 
         /// The X on a transfer row says "Cancel" and is drawn on a progress bar,
