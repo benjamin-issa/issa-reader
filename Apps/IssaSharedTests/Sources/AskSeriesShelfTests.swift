@@ -390,8 +390,8 @@ struct AskSeriesShelfTests {
         #expect(!reloaded.isSeriesDownloadDismissed("book-4"))
     }
 
-    @Test("end-to-end: downloads lightweight ebooks for Series Ask, then opening an earlier book fetches and opens its full read-along")
-    func endToEndSeriesEbookDownloadThenReadalongUpgradeOnOpen() async throws {
+    @Test("end-to-end: downloads lightweight ebooks for Series Ask, then an earlier book opens as that ebook and its read-along is one download away in the reader")
+    func endToEndSeriesEbookDownloadThenReadalongFromTheReader() async throws {
         let plainEbookURL = try AskCoordinatorTests.source().fileURL
         let readalongURL = try #require(
             Bundle(for: BundleMarker.self).url(forResource: "readalong", withExtension: "epub"),
@@ -498,24 +498,42 @@ struct AskSeriesShelfTests {
         #expect(openedEbooks.failedNumbers.isEmpty)
         #expect(openedEbooks.volumes.count == 2)
 
-        // 4. Now open Book 1 normally in the Reader — it must pick `.readaloud`, download it, and open with narration!
-        #expect(app.readingFormat(for: b1) == .readaloud)
+        // 4. Opening Book 1 normally now opens the ebook that is on the device and fetches
+        //    nothing (1.11.0 build 79: what is on the device comes first). Until then this
+        //    open went by the server's word and downloaded the whole read-along.
+        #expect(app.readingFormat(for: b1) == .ebook)
         let reader = ReaderModel(book: b1, session: session)
         reader.downloadHost = app
         await reader.open(pageSize: CGSize(width: 390, height: 700))
 
         #expect(reader.phase == .ready, "Book 1 should open cleanly, got \(reader.phase)")
-        #expect(reader.fileURL == b1ReadalongURL,
-                "opening Book 1 should upgrade to the full read-along")
-        #expect(reader.timeline != nil, "opened Book 1 must carry full read-along narration timeline")
-        #expect(app.isDownloaded(b1, format: .readaloud))
-        #expect(app.isDownloaded(b1, format: .ebook), "small ebook remains beside read-along until removed")
+        #expect(reader.fileURL == b1EbookURL, "opening Book 1 should open the ebook on the device")
+        #expect(reader.openedFormat == .ebook)
+        #expect(!server.requestedTargets().contains { $0.contains("format=readaloud") },
+                "opening a downloaded ebook must not fetch the read-along, got \(server.requestedTargets())")
+        #expect(reader.readAlongOffer == .available(bytes: readalongBytes.count),
+                "the reader should offer the read-along it did not fetch")
 
+        // 5. The reader's own row downloads it, and the book then opens as the read-along.
+        await reader.downloadReadAlong()
+        let readalongLanded = await waitFor(within: .seconds(15)) {
+            app.isDownloaded(b1, format: .readaloud)
+        }
+        #expect(readalongLanded, "the read-along asked for in the reader should arrive")
+        #expect(app.isDownloaded(b1, format: .ebook), "small ebook remains beside read-along until removed")
         let allRequests = server.requestedTargets()
         #expect(allRequests.contains { $0.contains(b1.uuid) && $0.contains("format=readaloud") },
-                "opening Book 1 must fetch format=readaloud from server, got \(allRequests)")
+                "the reader's download must fetch format=readaloud from server, got \(allRequests)")
 
-        // 5. Series Ask on Book 3 now seamlessly prefers Book 1's newly downloaded read-along.
+        #expect(app.readingFormat(for: b1) == .readaloud)
+        let reopened = ReaderModel(book: b1, session: session)
+        reopened.downloadHost = app
+        await reopened.open(pageSize: CGSize(width: 390, height: 700))
+        #expect(reopened.phase == .ready, "Book 1 should reopen cleanly, got \(reopened.phase)")
+        #expect(reopened.fileURL == b1ReadalongURL, "with the read-along on the device, it is what opens")
+        #expect(reopened.timeline != nil, "the reopened Book 1 must carry its narration timeline")
+
+        // 6. Series Ask on Book 3 now seamlessly prefers Book 1's newly downloaded read-along.
         let afterUpgrade = AskSeriesResolution.resolve(for: b3, app: app, local: nil)
         #expect(afterUpgrade.buttonTitle == "Ask Books 1–3")
         #expect(afterUpgrade.usable.first?.fileURL == b1ReadalongURL)
@@ -534,7 +552,9 @@ struct AskSeriesShelfTests {
 
 /// Minimal loopback HTTP server for exercising real `DownloadManager` background
 /// transfers (`nsurlsessiond`) and `ReaderModel.open` over `127.0.0.1`.
-private final class SeriesDownloadLoopbackServer: @unchecked Sendable {
+///
+/// Not private: `ReadAlongInReaderTests` downloads a read-along through it too.
+final class SeriesDownloadLoopbackServer: @unchecked Sendable {
     private let listener: NWListener
     private let lock = NSLock()
     private var targets: [String] = []

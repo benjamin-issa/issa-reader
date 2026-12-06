@@ -148,6 +148,7 @@ enum FixtureLibrary {
                 IssaLog.failure("plant fixture download", error, ["book": row.title])
             }
         }
+        ReadAlongOfferFixture.prepareDownloads()
         IssaLog.info("planted fixture downloads", ["count": String(planted)])
     }
 
@@ -159,7 +160,7 @@ enum FixtureLibrary {
     }
 
     static var booksJSON: Data {
-        let objects = rows.map { row -> [String: Any] in
+        var objects = rows.map { row -> [String: Any] in
             var book: [String: Any] = [
                 "uuid": row.uuid,
                 "title": row.title,
@@ -230,6 +231,9 @@ enum FixtureLibrary {
             }
             return book
         }
+        // And the book whose read-along is still on the server, on a launch
+        // that asked for it (`ReadAlongOfferFixture`).
+        if let offered = ReadAlongOfferFixture.catalogueRow { objects.append(offered) }
         return (try? JSONSerialization.data(withJSONObject: objects)) ?? Data("[]".utf8)
     }
 

@@ -88,6 +88,9 @@ public struct ReaderScreen: View {
             if let session {
                 model = app.reader(
                     for: book, session: session, style: settings.style(for: book.uuid))
+                #if ISSA_UITEST_FIXTURE
+                if let model { ReadAlongOfferFixture.stage(model) }
+                #endif
             } else {
                 #if !os(tvOS)
                 if let local {
@@ -224,6 +227,16 @@ public struct ReaderView: View {
     // and used to be told about none of them.
     @AppStorage("issa.hasSeenReaderCoach") private var hasSeenReaderCoach = false
     @AppStorage("issa.hasSeenNarrationTip") private var hasSeenNarrationTip = false
+    /// The read-along tip: over the page on the phone, a popover on the Mac's
+    /// toolbar item.
+    @State private var showsReadAlongTip = false
+    /// Counts taps in the middle of the page towards the tip. Fed from the
+    /// page's one tap handler; see `FrustratedTapDetector`.
+    @State private var tapDetector = FrustratedTapDetector()
+    /// When the tip was last dismissed, in seconds since 1970, for its quiet
+    /// hour. Kept between launches, and for every book: a reader who closed
+    /// it in one book has been told.
+    @AppStorage(ReadAlongTipPolicy.dismissedAtKey) private var readAlongTipDismissedAt = 0.0
     #endif
     @Environment(\.dismiss) private var dismiss
     @Environment(PlaybackSettings.self) private var settings
@@ -737,10 +750,35 @@ public struct ReaderView: View {
         // likely to have closed the sheet and be waiting — without this the only
         // sign the app is working disappears with the top bar.
         .overlay(alignment: .topTrailing) { askBadge }
+        // The read-along tip, hanging from the menu button wherever the bar
+        // or the rail has put it, over the chrome it points at.
+        .overlayPreferenceValue(ReaderMoreAnchorKey.self) { more in
+            if showsReadAlongTip {
+                ReadAlongTipOverlay(
+                    model: model, button: more,
+                    barBottom: deviceInsets.top + ReaderChrome.barHeight,
+                    rail: readerLayout.railSide.map { (side: $0, width: readerLayout.railWidth) },
+                    onDownload: downloadFromReadAlongTip,
+                    onClose: { showsReadAlongTip = false })
+            }
+        }
         // The first-run gesture guide sits above even the chrome and swallows
         // the tap that dismisses it, so the page below does not also turn.
         .overlay { coachOverlay }
+        #if ISSA_UITEST_FIXTURE
+        // The layout sweep's tip, which three taps inside two seconds cannot
+        // be relied on to raise from a test runner.
+        .onChange(of: model.phase == .ready, initial: true) { _, isReady in
+            if isReady, ReadAlongOfferFixture.showsTip, model.offersReadAlong { presentReadAlongTip() }
+        }
         #endif
+        #endif
+        // However the tip went — its close button, a tap or click outside it,
+        // its Download, or the offer changing under it — its quiet hour
+        // starts from then.
+        .onChange(of: showsReadAlongTip) { wasShowing, isShowing in
+            if wasShowing, !isShowing { readAlongTipDismissedAt = Date().timeIntervalSince1970 }
+        }
         #endif
     }
 
@@ -807,6 +845,14 @@ public struct ReaderView: View {
                 .accessibilityLabel("Open player")
         }
 
+        // Where the player's item stands in a narrated book: the read-along
+        // this ebook could be, while there is anything to say about it.
+        if model.offersReadAlong {
+            ReadAlongToolbarItem(model: model, showsTip: $showsReadAlongTip) {
+                downloadFromReadAlongTip()
+            }
+        }
+
         if showsAskPill {
             if ask.isIndexingEmbeddings(for: model.book.uuid) {
                 ProgressView()
@@ -855,6 +901,13 @@ public struct ReaderView: View {
             hasMarker: model.hasNarrationMarker)
     }
 
+    /// Says what this window's book offers about its read-along, for the
+    /// Playback menu's item. Read here, in a function, and not in the body.
+    private func reportReadAlong() {
+        KeyReaderReadAlong.shared.update(
+            token: narrationToken, isKey: isActiveScene, title: model.readAlongOffer.menuTitle)
+    }
+
     /// What each reading command does, in one place.
     private func perform(_ command: ReaderCommand) {
         switch command {
@@ -887,6 +940,10 @@ public struct ReaderView: View {
         case .playPause:
             guard model.hasNarration else { return }
             Task { await model.togglePlayback() }
+        // Whatever the offer is now, as the menu item's words say it.
+        case .readAlong:
+            guard let intent = model.readAlongOffer.intent else { return }
+            Task { await model.performReadAlong(intent) }
         case .volumeUp, .volumeDown:
             guard model.hasNarration else { return }
             VolumeTrimControl.nudge(
@@ -942,6 +999,33 @@ public struct ReaderView: View {
         guard showsAskPill else { return }
         ask.voice.requestLaunch(for: model.book.uuid)
         presentAskSheet()
+    }
+
+    /// Takes a tap in the middle of the page, and says whether it was the one
+    /// that should bring up the read-along tip instead of toggling the bars.
+    ///
+    /// Nothing is counted in a book with no offer, which is nearly every
+    /// book: the tap is the plain toggle it always was.
+    private func tapAsksForReadAlong(at location: CGPoint) -> Bool {
+        guard model.offersReadAlong, !showsReadAlongTip else { return false }
+        guard tapDetector.tap(
+            at: location, time: ProcessInfo.processInfo.systemUptime, zone: .middle)
+        else { return false }
+        return ReadAlongTipPolicy.mayShow(
+            offer: model.readAlongOffer, tapToPlay: model.style.tapToPlay,
+            dismissedAt: readAlongTipDismissedAt, now: Date().timeIntervalSince1970)
+    }
+
+    /// Brings the tip up, and the bar it points at with it.
+    private func presentReadAlongTip() {
+        model.showChrome()
+        showsReadAlongTip = true
+    }
+
+    /// The tip's own Download: the tip goes, and the read-along is asked for.
+    private func downloadFromReadAlongTip() {
+        showsReadAlongTip = false
+        Task { await model.downloadReadAlong() }
     }
     #endif
 
@@ -1051,9 +1135,10 @@ public struct ReaderView: View {
 
     /// The tools on the right of the top bar: Ask when it is on offer, Find,
     /// text options, Marks, the bookmark, and an ellipsis menu holding
-    /// whatever `fit` has folded into it, Contents and, in a narrated book,
-    /// Stop Narration. Where that would be Contents alone, Contents is a
-    /// button of its own instead (`ReaderOverflow`).
+    /// whatever `fit` has folded into it, Contents, the read-along's row in
+    /// an ebook that has one on offer and, in a narrated book, Stop
+    /// Narration. Where that would be Contents alone, Contents is a button of
+    /// its own instead (`ReaderOverflow`).
     ///
     /// Find and Marks are the Mac toolbar's own glyphs and words, so the same
     /// two actions look the same on every platform that has room to show them.
@@ -1128,7 +1213,7 @@ public struct ReaderView: View {
 
         switch ReaderOverflow(
             foldsFind: !fit.showsFind, foldsMarks: !fit.showsMarks,
-            hasNarration: model.hasNarration,
+            hasNarration: model.hasNarration, offersReadAlong: model.offersReadAlong,
         ) {
         case .contentsButton:
             Button { showsContents = true } label: {
@@ -1137,7 +1222,7 @@ public struct ReaderView: View {
             .accessibilityIdentifier("reader.contents")
             .accessibilityLabel("Contents")
         case .menu(let rows):
-            Menu {
+            ReaderMoreMenu(model: model) {
                 ForEach(rows, id: \.self) { row in
                     switch row {
                     case .find:
@@ -1146,6 +1231,10 @@ public struct ReaderView: View {
                         Button("Marks", systemImage: "bookmark.square") { showsAnnotations = true }
                     case .contents:
                         Button("Contents", systemImage: "list.bullet") { showsContents = true }
+                    case .readAlong:
+                        // A view of its own, as the item below is: its words
+                        // follow a download, and are its own to be redrawn for.
+                        ReadAlongMenuRow(model: model)
                     case .stopNarration:
                         // A view of its own, so that what it reads is its own
                         // to be redrawn for. Whether narration has left a
@@ -1159,10 +1248,7 @@ public struct ReaderView: View {
                         }
                     }
                 }
-            } label: {
-                Image(systemName: "ellipsis.circle").topBarTarget()
             }
-            .accessibilityIdentifier("reader.more")
         }
     }
 
@@ -1402,7 +1488,15 @@ public struct ReaderView: View {
                     ) {
                     case .back: turner.requestTurn(forward: false)
                     case .forward: turner.requestTurn(forward: true)
-                    case .middle: model.toggleChrome()
+                    case .middle:
+                        // The third of a burst of taps on an ebook whose
+                        // read-along is a download away is answered with the
+                        // tip; every other tap here is the toggle it was.
+                        if tapAsksForReadAlong(at: location) {
+                            presentReadAlongTip()
+                        } else {
+                            model.toggleChrome()
+                        }
                     }
                 }
                 // One drag recogniser for the whole page: it tracks the
@@ -1694,13 +1788,24 @@ public struct ReaderView: View {
         // Says whether this is the narrated book in front, for Playback ›
         // Play — which otherwise had nothing to act on until narration had
         // been started from the page. Each window clears only itself.
-        .onChange(of: isActiveScene, initial: true) { reportNarration() }
+        .onChange(of: isActiveScene, initial: true) {
+            reportNarration()
+            reportReadAlong()
+        }
         .onChange(of: model.hasNarration) { reportNarration() }
+        .onReceive(NotificationCenter.default.publisher(for: ReaderCommand.readAlong.notification)) { _ in
+            if isActiveScene { perform(.readAlong) }
+        }
         // Stop Narration is enabled only while there is a mark to clear. Said
         // from a view of its own: the mark changes with every sentence, and
         // observed here it redrew this whole screen on each.
         .background(NarrationMarkerReporter(model: model, report: reportNarration))
-        .onDisappear { KeyReaderNarration.shared.left(narrationToken) }
+        // And what its book offers about its read-along, the same way.
+        .background(ReadAlongOfferReporter(model: model, report: reportReadAlong))
+        .onDisappear {
+            KeyReaderNarration.shared.left(narrationToken)
+            KeyReaderReadAlong.shared.left(narrationToken)
+        }
         #endif
         // A re-resolve, not an assignment: `model.style = settings.readerStyle`
         // would throw away this book's own settings the moment the reader
@@ -2183,12 +2288,13 @@ public struct ReaderView: View {
 /// so a menu of one row sits on the bar itself, over Find, the text options,
 /// Marks and the bookmark, in a thinner glass that lets them show through. A
 /// menu of two rows or more reaches below the bar. A narrated book's menu
-/// always has two, Contents and Stop Narration; a book with nothing to narrate
-/// and nothing folded into the menu has only Contents, which then stands in
-/// the bar as a button of its own.
+/// always has two, Contents and Stop Narration, and so has an ebook's whose
+/// read-along is on offer, Contents and the read-along's row; a book with
+/// nothing to narrate, nothing on offer and nothing folded into the menu has
+/// only Contents, which then stands in the bar as a button of its own.
 enum ReaderOverflow: Equatable {
     enum Row: Hashable {
-        case find, marks, contents, stopNarration
+        case find, marks, contents, readAlong, stopNarration
     }
 
     /// The ellipsis menu, with these rows in this order. Always two or more.
@@ -2196,11 +2302,17 @@ enum ReaderOverflow: Equatable {
     /// Contents alone, as a top-bar button.
     case contentsButton
 
-    init(foldsFind: Bool, foldsMarks: Bool, hasNarration: Bool) {
+    /// - Parameter offersReadAlong: the book is open as its ebook and there
+    ///   is something to say about its read-along (`ReadAlongOffer`): to
+    ///   download it, cancel that, or switch to it.
+    init(foldsFind: Bool, foldsMarks: Bool, hasNarration: Bool, offersReadAlong: Bool = false) {
         var rows: [Row] = []
         if foldsFind { rows.append(.find) }
         if foldsMarks { rows.append(.marks) }
         rows.append(.contents)
+        // Directly under Contents, where Stop Narration is in a narrated
+        // book, so everything about the voice is in one place.
+        if offersReadAlong { rows.append(.readAlong) }
         if hasNarration { rows.append(.stopNarration) }
         self = rows.count < 2 ? .contentsButton : .menu(rows)
     }

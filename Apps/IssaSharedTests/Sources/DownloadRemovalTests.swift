@@ -118,6 +118,49 @@ extension WidgetStorage {
             #expect(app.readingFormat(for: book) == .ebook)
         }
 
+        /// The ebook has the same rule, now that one on the device is opened
+        /// ahead of a read-along that would have to be fetched: asked of the
+        /// disk, an ebook on its way out was still there to choose, and the
+        /// open read a file about to be deleted from under it.
+        @Test("an ebook being removed is not the edition Read opens, and one taken back is")
+        func readingFormatSeesTheEbooksUndoWindow() throws {
+            let app = AppModel(keychain: InMemoryTokens(), notificationCentre: NotificationCenter())
+            let uuid = Self.freshUUID()
+            var book = SharedFixtures.book("Dracula", uuid: uuid, readaloud: true)
+            book.readaloud?.status = "ALIGNED"
+            #expect(app.readingFormat(for: book) == .readaloud,
+                    "nothing on the device: the aligned read-along is fetched, as it always was")
+
+            let file = try Self.plant(uuid, format: .ebook)
+            defer { try? FileManager.default.removeItem(at: file) }
+            #expect(app.readingFormat(for: book) == .ebook,
+                    "the ebook is on the device, so it is opened and nothing is fetched")
+
+            app.removeDownload(bookUUID: uuid, format: .ebook, title: "Dracula", undoWindow: .seconds(600))
+            #expect(FileManager.default.fileExists(atPath: file.path), "still in its undo window")
+            #expect(app.readingFormat(for: book) == .readaloud)
+
+            app.undoPendingRemoval()
+            #expect(app.readingFormat(for: book) == .ebook)
+        }
+
+        /// Both editions on the device, and the read-along on its way out:
+        /// the ebook is what is left to open, with no download.
+        @Test("with the read-along being removed, the ebook beside it is what Read opens")
+        func theEbookIsLeftWhenTheReadalongGoes() throws {
+            let app = AppModel(keychain: InMemoryTokens(), notificationCentre: NotificationCenter())
+            let uuid = Self.freshUUID()
+            var book = SharedFixtures.book("Dracula", uuid: uuid, readaloud: true)
+            book.readaloud?.status = "ALIGNED"
+            let ebook = try Self.plant(uuid, format: .ebook)
+            let readaloud = try Self.plant(uuid, format: .readaloud, bytes: 64)
+            defer { for url in [ebook, readaloud] { try? FileManager.default.removeItem(at: url) } }
+            #expect(app.readingFormat(for: book) == .readaloud, "the read-along on the device comes first")
+
+            app.removeDownload(bookUUID: uuid, format: .readaloud, title: "Dracula", undoWindow: .seconds(600))
+            #expect(app.readingFormat(for: book) == .ebook)
+        }
+
         // MARK: - One edition, not the book
 
         /// The book screen removes a single edition, and the model refreshes a set

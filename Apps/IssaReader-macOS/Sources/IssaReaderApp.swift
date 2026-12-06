@@ -219,6 +219,7 @@ struct IssaCommands: Commands {
             .disabled(nowPlaying.coordinator == nil)
 
             StopNarrationCommand()
+            ReadAlongCommand()
 
             Divider()
             // Posted, not opened here: `openWindow` reads from the environment,
@@ -321,6 +322,22 @@ struct StopNarrationCommand: View {
     var body: some View {
         Button("Stop Narration") { ReaderCommand.stopNarration.post() }
             .disabled(!keyReader.keyReaderHasMarker)
+    }
+}
+
+/// Playback › Download Read-Along, Cancel Download or Switch to Read-Along:
+/// what the book in front offers about its read-along while its ebook is
+/// open, in the toolbar item's place for a reader at the keyboard.
+///
+/// A view for the reason `StopNarrationCommand` is one: its words and whether
+/// it is enabled follow the reader window that is key. Greyed out, under its
+/// first name, when that window has nothing to offer.
+struct ReadAlongCommand: View {
+    private let keyReader = KeyReaderReadAlong.shared
+
+    var body: some View {
+        Button(keyReader.title ?? KeyReaderReadAlong.idleTitle) { ReaderCommand.readAlong.post() }
+            .disabled(keyReader.title == nil)
     }
 }
 
