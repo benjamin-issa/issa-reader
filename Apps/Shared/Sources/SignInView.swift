@@ -69,14 +69,15 @@ public struct SignInView: View {
                         .frame(maxWidth: 460)
                         .padding(Metrics.spacing32)
                         .frame(maxWidth: .infinity, minHeight: proxy.size.height)
+                        // The screen's identifier, on the column itself: on
+                        // the stack around a scroll view it reached no
+                        // element a test could find.
                         .accessibilityElement(children: .contain)
-                        .accessibilityIdentifier("content.signIn")
+                        .accessibilityIdentifier("screen.signIn")
                 }
                 .scrollBounceBehavior(.basedOnSize)
             }
         }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("screen.signIn")
         .onAppear { if address.isEmpty { address = app.serverAddress } }
     }
 
@@ -387,7 +388,7 @@ public struct SignInView: View {
                     }
                 }
             }
-            .buttonStyle(BoardFilledButtonStyle())
+            .buttonStyle(BoardFilledButtonStyle(dimsWhenDisabled: false))
             .disabled(address.isEmpty || busy)
 
             // One line where two sentences used to name identity providers and

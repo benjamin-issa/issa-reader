@@ -90,6 +90,10 @@ extension View {
 /// The fill used to be the lighter tangerine, which white text reads poorly
 /// on (2.7:1); this one is 6:1.
 struct BoardFilledButtonStyle: ButtonStyle {
+    /// Whether the button fades while it cannot be pressed. Not on the
+    /// sign-in form, whose button waits on an address in full colour, as it
+    /// always has and as the design draws it.
+    var dimsWhenDisabled = true
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
@@ -103,7 +107,7 @@ struct BoardFilledButtonStyle: ButtonStyle {
             .background(
                 Palette.tangerineButton.color.opacity(configuration.isPressed ? 0.82 : 1),
                 in: RoundedRectangle(cornerRadius: 12))
-            .opacity(isEnabled ? 1 : 0.5)
+            .opacity(isEnabled || !dimsWhenDisabled ? 1 : 0.5)
             .contentShape(RoundedRectangle(cornerRadius: 12))
             .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
     }
@@ -172,8 +176,17 @@ struct BoardLink: View {
                 .frame(maxWidth: .infinity, minHeight: Self.height)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(Style())
         .accessibilityAddTraits(.isLink)
+    }
+
+    /// Fainter while it is held, and not while it waits: the sign-in form's
+    /// device-code link waits on an address beside a button that waits in
+    /// full colour, and the plain style would wash it out.
+    private struct Style: ButtonStyle {
+        func makeBody(configuration: Configuration) -> some View {
+            configuration.label.opacity(configuration.isPressed ? 0.6 : 1)
+        }
     }
 }
 

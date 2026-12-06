@@ -460,12 +460,15 @@ public struct LocalBooksScreen: View {
             .contextMenu { catalogMenu(catalog) }
         #else
         SwipeToRemove(
-            id: "catalog.\(catalog.id)", openRow: $openRow, label: "Remove",
+            id: "catalog.\(catalog.id)", openRow: $openRow, label: "Remove", cornerRadius: 0,
             onRemove: { removing = catalog }, onTap: { browse(catalog) },
         ) {
             LocalCatalogRow(catalog: catalog)
         }
-        .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: Metrics.radiusMedium))
+        // Its own height and no more: the button behind the row takes all
+        // the height it is offered, and this column is offered the screen's.
+        .fixedSize(horizontal: false, vertical: true)
+        .contentShape(.contextMenuPreview, Rectangle())
         .contextMenu { catalogMenu(catalog) }
         .accessibilityAction(named: "Rename") { startRenaming(catalog) }
         .accessibilityAction(named: "Remove Catalog") { removing = catalog }
@@ -564,7 +567,7 @@ public struct LocalBooksScreen: View {
             if hasNoBooks { noBooksHint }
             ForEach(library.books) { book in
                 SwipeToRemove(
-                    id: book.uuid, openRow: $openRow, label: "Remove",
+                    id: book.uuid, openRow: $openRow, label: "Remove", cornerRadius: 14,
                     onRemove: { remove([book.uuid]) }, onTap: { tap(book) },
                 ) {
                     LocalBookRow(

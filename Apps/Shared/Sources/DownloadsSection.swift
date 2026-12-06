@@ -640,6 +640,9 @@ struct SwipeToRemove<Content: View>: View {
     @Binding var openRow: String?
     /// The revealed button's word.
     let label: String
+    /// The row's own corners, which the button behind it is clipped to: a
+    /// card rounder than the clip shows the button's colour at its corners.
+    let cornerRadius: CGFloat
     let onRemove: () -> Void
     let onTap: () -> Void
     @ViewBuilder let content: () -> Content
@@ -647,12 +650,14 @@ struct SwipeToRemove<Content: View>: View {
     /// Spelled out: the memberwise one is private, because `drag` is.
     init(
         id: String, openRow: Binding<String?>, label: String = "Delete",
+        cornerRadius: CGFloat = Metrics.radiusMedium,
         onRemove: @escaping () -> Void, onTap: @escaping () -> Void,
         @ViewBuilder content: @escaping () -> Content,
     ) {
         self.id = id
         _openRow = openRow
         self.label = label
+        self.cornerRadius = cornerRadius
         self.onRemove = onRemove
         self.onTap = onTap
         self.content = content
@@ -702,7 +707,7 @@ struct SwipeToRemove<Content: View>: View {
                     }
                 }
         }
-        .clipShape(RoundedRectangle(cornerRadius: Metrics.radiusMedium))
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
         .animation(.snappy, value: isOpen)
     }
 

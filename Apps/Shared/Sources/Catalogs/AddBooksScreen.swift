@@ -100,7 +100,9 @@ struct AddBooksScreen: View {
             AddBooksContent(onCatalog: { addingCatalog = true }, onFiles: { choosing = true })
                 .frame(maxWidth: 460)
                 .padding(.horizontal, Metrics.spacing32)
-                .padding(.top, Metrics.spacing24)
+                // The design starts the column 127 points down; the bar
+                // above it ends at 117.
+                .padding(.top, 10)
                 .padding(.bottom, Metrics.spacing32)
                 .frame(maxWidth: .infinity)
         }
