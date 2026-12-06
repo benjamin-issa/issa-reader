@@ -343,7 +343,7 @@ private struct AskChatGPTConnect: View {
                 guard !Task.isCancelled, flow.signInID == id, isShowing else { return }
                 flow.session = session
                 flow.models = models
-                flow.chosen = models.first { $0.id == ProviderKind.openAI.preferredModelID } ?? models.first
+                flow.chosen = ProviderKind.openAI.preferredModel(among: models)
                 path.append(.chatGPTModels)
             } catch let failure as OpenAIOAuth.Failure {
                 guard flow.signInID == id else { return }
@@ -499,7 +499,7 @@ private struct AskProviderKeyEntry: View {
                 guard !Task.isCancelled, isShowing else { return }
                 flow.checkedKey = candidate
                 flow.models = models
-                flow.chosen = models.first { $0.id == kind.preferredModelID } ?? models.first
+                flow.chosen = kind.preferredModel(among: models)
                 path.append(.keyModels(kind))
             } catch {
                 guard !Task.isCancelled, isShowing else { return }

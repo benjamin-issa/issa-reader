@@ -596,9 +596,34 @@ struct ProviderPlumbingTests {
         let (session, _) = StubProvider.session([.init(body: list, contentType: "application/json")])
         let models = try await ProviderCatalog.models(.openAI, key: "k", session: session)
         // No model older than Ask can use, and no alias that takes no tools.
+        // This key lists no Terra, so Sol leads as it always did.
         #expect(models.map(\.id) == ["gpt-6.2-sol", "gpt-6-luna", "gpt-4.1-mini", "gpt-4o"])
         #expect(models[0].displayName == "GPT-6.2 Sol")
         #expect(models[0].supportsEffort && !models[2].supportsEffort)
+    }
+
+    /// Sol was the model a new OpenAI key started on, and led the list. The
+    /// newest Terra does now: older than Sol here, and listed after it, and
+    /// first all the same, with the rest newest first behind it.
+    @Test("a key's list leads with the newest Terra, then the rest newest first")
+    func openAICatalogLeadsWithTerra() async throws {
+        let list = """
+        {"object":"list","data":[
+          {"id":"gpt-4o","object":"model","created":1715000000,"owned_by":"openai"},
+          {"id":"gpt-6.2-sol","object":"model","created":1790000000,"owned_by":"openai"},
+          {"id":"gpt-5.6-terra","object":"model","created":1760000000,"owned_by":"openai"},
+          {"id":"gpt-6.2-astra","object":"model","created":1790000005,"owned_by":"openai"},
+          {"id":"gpt-6.1-terra","object":"model","created":1785000000,"owned_by":"openai"},
+          {"id":"gpt-6-luna","object":"model","created":1780000000,"owned_by":"openai"}
+        ]}
+        """
+        let (session, _) = StubProvider.session([.init(body: list, contentType: "application/json")])
+        let models = try await ProviderCatalog.models(.openAI, key: "k", session: session)
+        #expect(models.map(\.id) == [
+            "gpt-6.1-terra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-luna", "gpt-5.6-terra", "gpt-4o",
+        ])
+        // What the page ticks is what the list leads with.
+        #expect(ProviderKind.openAI.preferredModel(among: models) == models[0])
     }
 
     @Test("a key that may not list models is told apart from a refused one")
@@ -775,11 +800,21 @@ struct ToolTurnTextTests {
         #expect(ProviderHTTP.defaultSession.delegate is ProviderHTTP.RefusesRedirects)
     }
 
+    /// Of the ids the app ships as tested today: an account that lists all
+    /// of them is started on one of them, so the row ticked as the page opens
+    /// is in the short list and says "Tested with Issa Reader".
     @Test("each provider's preselected model is one the study marked Tested")
-    func preferredIsTested() {
+    func preferredIsTested() throws {
         for kind in ProviderKind.allCases {
-            #expect(kind.testedModelIDs.contains(kind.preferredModelID))
+            let listed = kind.testedModelIDs.sorted().map {
+                ProviderModel(id: $0, displayName: $0, contextSize: 1_000_000)
+            }
+            let preferred = try #require(kind.preferredModel(among: listed))
+            #expect(kind.testedModelIDs.contains(preferred.id))
         }
+        #expect(ProviderKind.openAI.preferredModel(among: ProviderKind.openAI.testedModelIDs.sorted().map {
+            ProviderModel(id: $0, displayName: $0, contextSize: 1_000_000)
+        })?.id == "gpt-6.1-terra")
     }
 
     @Test("a book that does not fit leaves room in the window for the searches it is told to make")
