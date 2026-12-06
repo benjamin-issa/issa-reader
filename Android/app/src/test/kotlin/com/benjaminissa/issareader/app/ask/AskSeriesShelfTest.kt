@@ -36,6 +36,7 @@ import com.benjaminissa.issareader.ask.ScriptedAnswerModel
 import com.benjaminissa.issareader.core.InMemoryKeyValueStore
 import com.benjaminissa.issareader.core.download.BookContentService
 import com.benjaminissa.issareader.core.download.DownloadManager
+import com.benjaminissa.issareader.core.download.ReadAlongOffer
 import com.benjaminissa.issareader.core.model.Book
 import com.benjaminissa.issareader.core.model.LocalBookMetadata
 import com.benjaminissa.issareader.core.model.LocalCopy
@@ -518,11 +519,11 @@ class AskSeriesShelfTest : AppSuite() {
 
     /**
      * End to end: the small ebooks of the earlier books are downloaded for
-     * Series Ask, and then opening one of them to read fetches and opens its
-     * whole read-along.
+     * Series Ask, and then one of them opened to read opens as that ebook,
+     * with its read-along one download away in the reader.
      */
     @Test
-    fun endToEndSeriesEbookDownloadThenReadalongUpgradeOnOpen() = mainTest {
+    fun endToEndSeriesEbookDownloadThenReadalongFromTheReader() = mainTest {
         val library = library(testScope())
         try {
             val app = library.app
@@ -568,8 +569,10 @@ class AskSeriesShelfTest : AppSuite() {
             assertTrue(openedEbooks.failedNumbers.isEmpty())
             assertEquals(listOf(b1.uuid, b2.uuid), openedEbooks.volumes.map { it.bookUuid })
 
-            // 4. Book 1 opened to read: the read-along is what is wanted, fetched, and opened with its narration.
-            assertEquals(BookContentService.Format.READALOUD, app.readingFormat(b1))
+            // 4. Book 1 opened to read: the ebook that is on the phone is what opens, and nothing is
+            //    fetched (1.11.0 build 79: what is on the device comes first). Until then this open
+            //    went by the server's word and downloaded the whole read-along.
+            assertEquals(BookContentService.Format.EBOOK, app.readingFormat(b1))
             val reader = ReaderModel(b1, library.session, testServices(library.scope))
             reader.downloadHost = app
             val opening = library.scope.launch { reader.open(PageSize(390.0, 700.0)) }
@@ -581,17 +584,53 @@ class AskSeriesShelfTest : AppSuite() {
                 },
             )
             assertEquals(ReaderModel.Phase.Ready, reader.phase)
-            assertEquals("opening Book 1 should move up to the whole read-along", b1Readalong, reader.fileUrl)
-            assertNotNull("the read-along's narration came with it", reader.timeline)
-            assertTrue(app.isDownloaded(b1, BookContentService.Format.READALOUD))
-            assertTrue("the small ebook stays beside the read-along until it is removed", app.isDownloaded(b1, BookContentService.Format.EBOOK))
+            assertEquals("opening Book 1 should open the ebook on the phone", b1Ebook, reader.fileUrl)
+            assertEquals(BookContentService.Format.EBOOK, reader.openedFormat)
+            assertNull("an ebook has no narration", reader.timeline)
             assertTrue(
-                "opening Book 1 must ask the server for its read-along: ${library.requested}",
-                library.requested.any { b1.uuid in it && "format=readaloud" in it },
+                "opening a downloaded ebook must not fetch the read-along: ${library.requested}",
+                library.requested.none { "format=readaloud" in it },
             )
-            reader.readalong?.player?.pause()
+            assertEquals("opening a downloaded ebook asked the server for something: ${library.requested}", 2, library.requested.size)
+            assertEquals(
+                "the reader should offer the read-along it did not fetch",
+                ReadAlongOffer.Available(readalongBytes.size.toLong()), reader.readAlongOffer,
+            )
 
-            // 5. Series Ask on Book 3 now reads Book 1 from the read-along that has arrived.
+            // 5. The reader's own row downloads it, and the book then opens as its read-along.
+            reader.downloadReadAlong()
+            assertTrue(
+                "the read-along asked for in the reader should arrive: ${library.manager.states.value} ${app.downloadRefusals}",
+                waitUntil(15.seconds) {
+                    library.serve(ebookBytes, readalongBytes)
+                    app.isDownloaded(b1, BookContentService.Format.READALOUD)
+                },
+            )
+            assertTrue("the small ebook stays beside the read-along until it is removed", app.isDownloaded(b1, BookContentService.Format.EBOOK))
+            // Book 1's, and nobody else's: the row acts on the book it is in.
+            val readalongsAsked = library.requested.filter { "format=readaloud" in it }
+            assertEquals("the reader's download must ask the server for one read-along: ${library.requested}", 1, readalongsAsked.size)
+            assertTrue("and for Book 1's: $readalongsAsked", b1.uuid in readalongsAsked.single())
+            assertFalse(app.isDownloaded(b2, BookContentService.Format.READALOUD))
+
+            assertEquals(BookContentService.Format.READALOUD, app.readingFormat(b1))
+            val reopened = ReaderModel(b1, library.session, testServices(library.scope))
+            reopened.downloadHost = app
+            val reopening = library.scope.launch { reopened.open(PageSize(390.0, 700.0)) }
+            assertTrue(
+                "Book 1 should open again: ${reopened.phase}",
+                waitUntil(30.seconds) {
+                    library.serve(ebookBytes, readalongBytes)
+                    reopening.isCompleted
+                },
+            )
+            assertEquals(ReaderModel.Phase.Ready, reopened.phase)
+            assertEquals("with the read-along on the phone, it is what opens", b1Readalong, reopened.fileUrl)
+            assertEquals(BookContentService.Format.READALOUD, reopened.openedFormat)
+            assertNotNull("the read-along's narration came with it", reopened.timeline)
+            reopened.readalong?.player?.pause()
+
+            // 6. Series Ask on Book 3 now reads Book 1 from the read-along that has arrived.
             val afterUpgrade = AskSeriesResolution.resolve(b3, app, local = null)
             assertEquals("Ask Books 1–3", afterUpgrade.buttonTitle)
             assertEquals(b1Readalong, afterUpgrade.usable.first().fileUrl)
@@ -605,30 +644,51 @@ class AskSeriesShelfTest : AppSuite() {
     // Android's own
 
     /**
-     * The other side of that open, with no connection: the read-along cannot
-     * be fetched, and the ebook Series Ask left on the phone is opened in its
-     * place — for a failure, and never for the reader's own cancel.
+     * The other side of that open, with no connection. An ebook that is on
+     * the phone is opened without the server being asked for anything (since
+     * build 79, what is on the device comes first), so what is left for the
+     * fallback is the open that had already set out for the read-along when
+     * the ebook arrived: Series Ask's download of an earlier book landing
+     * while its read-along is still on its way. That read-along cannot be
+     * fetched, and the ebook is opened in its place — for a failure, and
+     * never for the reader's own cancel.
      */
     @Test
-    fun `a read-along that cannot be fetched opens the ebook already on the phone, and a cancelled one opens nothing`() = mainTest {
+    fun `a read-along that cannot be fetched opens the ebook that reached the phone meanwhile, and a cancelled one opens nothing`() = mainTest {
         val library = library(testScope())
         try {
             val app = library.app
-            val (b1, b2, _) = threeBooks()
+            val (b1, b2, b3) = threeBooks()
             val directory = BookContentService.defaultDirectory()
             directory.mkdirs()
-            // The second book of the two: the one whose ebook is here.
-            val ebook = BookContentService.localUrl(directory, b2.uuid, BookContentService.Format.EBOOK).apply { writeBytes(ebookBytes) }
-            app.books = listOf(b1, b2)
+            app.books = listOf(b1, b2, b3)
             app.rebuildDerived()
             app.refreshDownloadedSet()
-            assertEquals(BookContentService.Format.READALOUD, app.readingFormat(b2))
 
-            // The download fails as one does offline.
+            /** A book's ebook reaching the phone, as Series Ask's download of it does. */
+            fun ebookArrives(book: Book): File {
+                val file = BookContentService.localUrl(directory, book.uuid, BookContentService.Format.EBOOK).apply { writeBytes(ebookBytes) }
+                app.refreshDownloadedSet()
+                return file
+            }
+
+            /** Whether this book's read-along is being fetched: its own, by its address. */
+            fun fetchingReadalong(book: Book): Boolean = library.backends.flatMap { it.started }.any {
+                val address = it.request?.url?.toString().orEmpty()
+                it.state == HeldTransfer.State.RUNNING && book.uuid in address && "format=readaloud" in address
+            }
+
+            // Nothing of the second book is on the phone: its read-along is what Read sets out for.
+            assertEquals(BookContentService.Format.READALOUD, app.readingFormat(b2))
             val reader = ReaderModel(b2, library.session, testServices(library.scope))
             reader.downloadHost = app
             val opening = library.scope.launch { reader.open(PageSize(390.0, 700.0)) }
             val job = DownloadManager.Job(b2.uuid, BookContentService.Format.READALOUD)
+            assertTrue("the open never asked for the read-along: ${reader.phase}", waitUntil(15.seconds) { fetchingReadalong(b2) })
+            // The second book of the three: the one whose ebook arrives while it waits.
+            val ebook = ebookArrives(b2)
+
+            // The download fails as one does offline.
             assertTrue(
                 waitUntil(15.seconds) {
                     library.failOffline()
@@ -637,8 +697,28 @@ class AskSeriesShelfTest : AppSuite() {
             )
             assertEquals("the ebook should open in the read-along's place: ${reader.phase}", ReaderModel.Phase.Ready, reader.phase)
             assertEquals(ebook, reader.fileUrl)
+            assertEquals("the edition open is the one that opened, not the one asked for", BookContentService.Format.EBOOK, reader.openedFormat)
             assertNull("an ebook has no narration", reader.timeline)
             assertTrue(library.manager.state(job) is DownloadManager.State.Failed)
+            // And from inside that ebook the read-along that would not come can be asked for again.
+            assertTrue("${reader.readAlongOffer}", reader.readAlongOffer is ReadAlongOffer.Failed)
+            assertEquals(ReadAlongOffer.Intent.DOWNLOAD, reader.readAlongOffer.intent)
+
+            // With its ebook on the phone, the same book now opens without the server being asked at all.
+            assertEquals(BookContentService.Format.EBOOK, app.readingFormat(b2))
+            val asked = library.backends.sumOf { it.started.size }
+            val again = ReaderModel(b2, library.session, testServices(library.scope))
+            again.downloadHost = app
+            val openingAgain = library.scope.launch { again.open(PageSize(390.0, 700.0)) }
+            assertTrue(
+                waitUntil(15.seconds) {
+                    library.failOffline()
+                    openingAgain.isCompleted
+                },
+            )
+            assertEquals(ReaderModel.Phase.Ready, again.phase)
+            assertEquals(ebook, again.fileUrl)
+            assertEquals("an ebook on the phone was opened by asking the server first", asked, library.backends.sumOf { it.started.size })
 
             // The first book has no ebook here: the same failure is a failure.
             val bare = ReaderModel(b1, library.session, testServices(library.scope))
@@ -652,12 +732,13 @@ class AskSeriesShelfTest : AppSuite() {
             )
             assertTrue("${bare.phase}", bare.phase is ReaderModel.Phase.Failed)
 
-            // And the reader's own cancel of the read-along opens nothing, ebook or no.
-            library.manager.clear(job)
-            val cancelled = ReaderModel(b2, library.session, testServices(library.scope))
+            // And the reader's own cancel of the read-along opens nothing, ebook or no: the
+            // third book's, whose ebook arrives while its read-along is still being fetched.
+            val cancelled = ReaderModel(b3, library.session, testServices(library.scope))
             cancelled.downloadHost = app
             val cancelledOpening = library.scope.launch { cancelled.open(PageSize(390.0, 700.0)) }
-            assertTrue(waitUntil(15.seconds) { library.backends.flatMap { it.started }.any { it.state == HeldTransfer.State.RUNNING } })
+            assertTrue(waitUntil(15.seconds) { fetchingReadalong(b3) })
+            ebookArrives(b3)
             cancelled.cancelDownload()
             assertTrue(waitUntil(15.seconds) { cancelledOpening.isCompleted })
             assertTrue("a cancelled download opened ${cancelled.fileUrl}: ${cancelled.phase}", cancelled.phase is ReaderModel.Phase.Failed)
