@@ -556,7 +556,9 @@ public struct EbookFormat: Codable, Hashable, Sendable {
     public var isEpub2: Bool?
     public var fingerprint: String?
     public var pageCount: Int?
-    public var fileSize: Int?
+    /// Nil for a size this device's `Int` cannot hold as well as for none;
+    /// `$fileSize` is the server's number at its full width.
+    @PlatformByteCount public var fileSize: Int? = nil
     public var identifiers: [Identifier]
     public var createdAt: FlexibleDate?
     public var updatedAt: FlexibleDate?
@@ -571,7 +573,9 @@ public struct AudiobookFormat: Codable, Hashable, Sendable {
     public var fingerprint: String?
     /// Seconds.
     public var duration: Double?
-    public var fileSize: Int?
+    /// Nil for a size this device's `Int` cannot hold as well as for none;
+    /// `$fileSize` is the server's number at its full width.
+    @PlatformByteCount public var fileSize: Int? = nil
     public var identifiers: [Identifier]
     public var createdAt: FlexibleDate?
     public var updatedAt: FlexibleDate?
@@ -593,7 +597,9 @@ public struct ReadaloudFormat: Codable, Hashable, Sendable {
     public var fingerprint: String?
     public var pageCount: Int?
     public var duration: Double?
-    public var fileSize: Int?
+    /// Nil for a size this device's `Int` cannot hold as well as for none;
+    /// `$fileSize` is the server's number at its full width.
+    @PlatformByteCount public var fileSize: Int? = nil
     public var identifiers: [Identifier]
     public var createdAt: FlexibleDate?
     public var updatedAt: FlexibleDate?
