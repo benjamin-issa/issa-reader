@@ -558,6 +558,75 @@ public final class DownloadManager: NSObject {
         adopt(await session.tasks.2)
     }
 
+    // MARK: - Woken for the session's events
+
+    /// Whether the session has said it has no more events to deliver, with
+    /// nobody yet waiting to hear it.
+    ///
+    /// Kept, because the two can come in either order. A launch for a
+    /// finished transfer builds this manager first, and the session may have
+    /// replayed everything and reported itself done before the code that was
+    /// woken gets as far as waiting.
+    private var backgroundEventsDelivered = false
+    /// Whoever is waiting to hear it, by a number of their own so that a wait
+    /// cancelled early removes only itself.
+    private var backgroundEventsWaiters: [Int: CheckedContinuation<Void, Never>] = [:]
+    private var backgroundEventsWaiterID = 0
+
+    /// Returns once the session has delivered everything it had for this
+    /// launch: every finished transfer moved into place, every state written.
+    ///
+    /// For an app woken in the background because a transfer finished. On
+    /// watchOS that is `.backgroundTask(.urlSession(identifier))`, and the
+    /// system takes the closure's return to mean the app is done and may be
+    /// suspended again; returning before the session has handed over its
+    /// events leaves a finished book sitting in the system's staging folder
+    /// until the next launch. So that closure awaits this.
+    ///
+    /// Returns at once if the session reported itself done since the last
+    /// call. Returns, too, when the waiting task is cancelled, which is how
+    /// the system says the time it allowed has run out.
+    public func finishBackgroundEvents() async {
+        if backgroundEventsDelivered {
+            backgroundEventsDelivered = false
+            return
+        }
+        backgroundEventsWaiterID &+= 1
+        let id = backgroundEventsWaiterID
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                // Cancelled before it could wait: there is nobody to resume it.
+                if Task.isCancelled {
+                    continuation.resume()
+                } else {
+                    backgroundEventsWaiters[id] = continuation
+                }
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                self?.backgroundEventsWaiters.removeValue(forKey: id)?.resume()
+            }
+        }
+    }
+
+    /// The session has delivered every event it was holding.
+    ///
+    /// Internal rather than private, so a test can say what the session
+    /// would: it reports this only to a process the system woke for it.
+    func backgroundEventsDidFinish() {
+        guard !backgroundEventsWaiters.isEmpty else {
+            backgroundEventsDelivered = true
+            return
+        }
+        let waiters = backgroundEventsWaiters
+        backgroundEventsWaiters = [:]
+        for waiter in waiters.values { waiter.resume() }
+    }
+
+    /// How many are waiting on `finishBackgroundEvents()`. Internal, for the
+    /// tests that have to know a wait has begun before they end it.
+    var backgroundEventsWaiterCount: Int { backgroundEventsWaiters.count }
+
     /// Takes on the transfers the system carried on with, and stops the ones
     /// this manager has let go of since they started.
     ///
@@ -685,6 +754,18 @@ extension DownloadManager: URLSessionDownloadDelegate {
         }
         guard !deliberate else { return }
         Task { @MainActor [weak self] in self?.sessionDidBecomeInvalid(error) }
+    }
+
+    /// Every event the session held for a background launch has been handed
+    /// to the callbacks below.
+    ///
+    /// Hopped to the actor like each of them, and after them: this is called
+    /// last, on the same serial queue, and a task made for the main actor is
+    /// enqueued there as it is made. So by the time a waiter is resumed the
+    /// finished transfers before it have written their states and called
+    /// `onFinished`.
+    public nonisolated func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
+        Task { @MainActor [weak self] in self?.backgroundEventsDidFinish() }
     }
 
     public nonisolated func urlSession(
