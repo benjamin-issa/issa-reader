@@ -32,7 +32,7 @@ struct AskEmbeddingCoordinatorTests {
             availability: .unsupportedDevice, providers: [.openAI], askEnabled: true, modelState: .notInstalled,
             hardwareSupported: true,
         ))
-        // Unsupported older hardware (< 6 GB RAM or < 16-core ANE) -> hidden when not installed,
+        // Unsupported older hardware (< 4 GB RAM or < 16-core ANE) -> hidden when not installed,
         // so the app falls back cleanly to upstream.
         #expect(!AskAISettingsPage.offersSearchModel(
             availability: .unsupportedDevice, providers: [.openAI], askEnabled: true, modelState: .notInstalled,
@@ -154,6 +154,14 @@ struct AskEmbeddingCoordinatorTests {
         let critical = EmbeddingPolicy.DeviceConditions(thermalState: .critical, askSheetOpen: true)
         #expect(EmbeddingPolicy.pace(tier: .catchUp, conditions: critical) == nil)
         #expect(EmbeddingPolicy.pace(tier: .lookAhead, conditions: critical) == nil)
+
+        // 9. Earlier series volumes match look-ahead pacing across every condition.
+        for sample in [liveAsk, nomBattery, contended, charging, hysteresis, fair, lpmClosed, lpmOpen, lowBatt, critical] {
+            #expect(
+                EmbeddingPolicy.pace(tier: .earlierVolumes, conditions: sample)
+                    == EmbeddingPolicy.pace(tier: .lookAhead, conditions: sample),
+            )
+        }
     }
 
     @Test("EmbeddingScheduler stop-then-restart keeps the replacement driver intact")
@@ -594,6 +602,104 @@ struct AskEmbeddingCoordinatorTests {
 
         coordinator.removeEmbeddingModel()
         #expect(wake.holds.count == 6, "nothing to let go of twice")
+    }
+
+    private final class BundleMarker {}
+
+    @Test("EmbeddingScheduler finishes earlier series books newest-first to 100% readiness with paratext skipped")
+    func schedulerEmbedsEarlierVolumesNewestFirst() async throws {
+        actor OrderCheckingEmbedder: EmbeddingModel {
+            nonisolated let modelID = "fast-series-mock"
+            private let store: AskIndexStore
+            private let book3UUID: String
+            private let book2UUID: String
+            private(set) var sawBook3DoneBeforeBook2Started = false
+            private(set) var sawBook2BeforeBook3Done = false
+
+            init(store: AskIndexStore, book3UUID: String, book2UUID: String) {
+                self.store = store
+                self.book3UUID = book3UUID
+                self.book2UUID = book2UUID
+            }
+
+            func embed(_ texts: [String], mode: EmbeddingMode) async throws -> [[Float]] {
+                let p3 = try? await store.embeddingProgress(
+                    in: book3UUID, modelID: modelID, upToSpine: nil,
+                    ensureSpans: false, paratext: .forced,
+                )
+                let p2 = try? await store.embeddingProgress(
+                    in: book2UUID, modelID: modelID, upToSpine: nil,
+                    ensureSpans: false, paratext: .forced,
+                )
+                if let p3, p3.total > 0, p3.embedded == p3.total, (p2?.embedded ?? 0) == 0 {
+                    sawBook3DoneBeforeBook2Started = true
+                }
+                if let p2, p2.embedded > 0, let p3, p3.embedded < p3.total {
+                    sawBook2BeforeBook3Done = true
+                }
+                return texts.map { _ in [1, 0, 0, 0] }
+            }
+        }
+
+        let directory = URL.temporaryDirectory.appending(path: "issa-series-embed-\(UUID().uuidString)")
+        let suiteName = "AskEmbeddingCoordinatorTests.series.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { AskCoordinatorTests.cleanUp(directory, suiteName) }
+
+        let store = AskIndexStore(directory: directory)
+        let fixtureURL = try #require(
+            Bundle(for: BundleMarker.self).url(forResource: "readalong", withExtension: "epub"),
+        )
+        let book4 = try BookSource(bookUUID: "series-b4", fileURL: fixtureURL)
+        let book3 = try BookSource(bookUUID: "series-b3", fileURL: fixtureURL)
+        let book2 = try BookSource(bookUUID: "series-b2", fileURL: fixtureURL)
+        let book1 = try BookSource(bookUUID: "series-b1", fileURL: fixtureURL)
+
+        let embedder = OrderCheckingEmbedder(
+            store: store, book3UUID: book3.bookUUID, book2UUID: book2.bookUUID,
+        )
+        let preparer = AskEngine(
+            model: ScriptedAnswerModel(turns: []),
+            store: store,
+            turnstile: AskTurnstile(),
+            embedder: embedder,
+        )
+        let scheduler = EmbeddingScheduler(
+            store: store,
+            preparer: preparer,
+            defaults: defaults,
+            coreMLEmbedder: nil,
+            activeEmbedder: { embedder },
+            onIndexingBooksChanged: { _ in },
+            centre: NotificationCenter(),
+            conditionsOverride: { .init(thermalState: .nominal, isCharging: true, batteryLevel: 1.0) },
+        )
+
+        // Register newest-first (Book 3 then Book 2) before activating Book 4.
+        scheduler.setEarlierVolumes([book3, book2], for: book4.bookUUID)
+        scheduler.activateBook(source: book4, chapterIndex: 0)
+
+        let allReady = await Self.eventually {
+            let p3 = try? await store.embeddingProgress(
+                in: book3.bookUUID, modelID: embedder.modelID, upToSpine: nil,
+                ensureSpans: false, paratext: .forced,
+            )
+            let p2 = try? await store.embeddingProgress(
+                in: book2.bookUUID, modelID: embedder.modelID, upToSpine: nil,
+                ensureSpans: false, paratext: .forced,
+            )
+            guard let p3, let p2, p3.total > 0, p2.total > 0 else { return false }
+            return p3.embedded == p3.total && p2.embedded == p2.total
+        }
+        #expect(allReady, "both earlier volumes should reach 100% non-paratext semantic readiness")
+        #expect(await embedder.sawBook3DoneBeforeBook2Started, "Book 3 should finish 100% before Book 2 starts")
+        #expect(await !embedder.sawBook2BeforeBook3Done, "Book 2 must never embed before Book 3 finishes")
+
+        // Clearing earlier volumes (e.g. switching to device-only) stops Book 1 from ever embedding.
+        scheduler.setEarlierVolumes([book1], for: book4.bookUUID)
+        scheduler.setEarlierVolumes([], for: book4.bookUUID)
+        scheduler.removeBook(book2.bookUUID)
+        scheduler.deactivateBook(book4.bookUUID)
     }
 }
 #endif

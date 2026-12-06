@@ -36,6 +36,17 @@ struct AskCopyRulesTests {
             AskAICopy.searchFactPassages, AskAICopy.searchFactLeaves, AskAICopy.searchFactTokens,
             AskAICopy.searchPage1, AskAICopy.searchPage2, AskAICopy.searchPage3, AskAICopy.searchPage4,
             AskAICopy.searchPageSource, AskAICopy.sheetCaptionChatGPT, AskAICopy.nudgeTitle, AskAICopy.nudgeBody,
+            AskAICopy.skipParatextNote,
+            AskAICopy.seriesDownloadAction,
+            AskAICopy.seriesDownloadAllTitle,
+            AskAICopy.seriesDownloadPartialTitle("Book 2"),
+            AskAICopy.seriesDownloadNotDownloaded,
+            AskAICopy.seriesDownloadingDetail,
+            AskAICopy.seriesDownloadAll("Books 1–3"),
+            AskAICopy.seriesDownloadPartial("Book 2", count: 1),
+            AskAICopy.seriesDownloadPartial("Books 1–2", count: 2),
+            AskAICopy.seriesDownloading("Books 1–3"),
+            AskAICopy.seriesDownloadFailed("Book 2"),
         ]
         for kind in ProviderKind.allCases {
             all += [
@@ -126,8 +137,10 @@ struct AskCopyRulesTests {
             all.append(Pairing(name: "the \(name) band's heading", ink: tone.ink, ground: tone.fill))
             all.append(Pairing(name: "the \(name) icon on its circle", ink: tone.ink, ground: tone.badge))
         }
-        // The Add pill's label.
+        // The Add pill's label and the failed series download card pairings.
         all.append(Pairing(name: "the Add pill", ink: Palette.tangerineText, ground: Palette.Band.provider.badge))
+        all.append(Pairing(name: "warning card detail", ink: inkSecondary, ground: Palette.Band.warning.fill))
+        all.append(Pairing(name: "warning card dismiss", ink: Palette.Band.warning.ink, ground: Palette.Band.warning.fill))
         return all
     }()
 

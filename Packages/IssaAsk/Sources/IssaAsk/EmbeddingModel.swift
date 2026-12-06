@@ -11,6 +11,14 @@ public protocol EmbeddingModel: Sendable {
 
     /// Embeds a batch of strings, returning one L2-normalised vector per input.
     func embed(_ texts: [String], mode: EmbeddingMode) async throws -> [[Float]]
+
+    /// True when a live query can embed immediately without blocking on a cold
+    /// model load or Neural Engine compile.
+    func isReadyForImmediateQuery() async -> Bool
+}
+
+public extension EmbeddingModel {
+    func isReadyForImmediateQuery() async -> Bool { true }
 }
 
 /// Asymmetric query vs. document prompt mode (matches EmbeddingGemma-2's

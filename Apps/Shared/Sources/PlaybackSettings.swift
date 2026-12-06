@@ -106,9 +106,25 @@ public final class PlaybackSettings {
         didSet { defaults.set(askSetupNudgeDismissed, forKey: Self.askSetupNudgeDismissedKey) }
     }
 
+    /// Book UUIDs for which the reader dismissed the earlier-books download
+    /// offer in the Ask sheet (per book, so advancing to the next book in the
+    /// series offers the backfill again if earlier books are still missing).
+    public var askSeriesDownloadDismissed: [String] {
+        didSet { defaults.set(askSeriesDownloadDismissed, forKey: Self.askSeriesDownloadDismissedKey) }
+    }
+
+    public func isSeriesDownloadDismissed(_ bookUUID: String) -> Bool {
+        !bookUUID.isEmpty && askSeriesDownloadDismissed.contains(bookUUID)
+    }
+
+    public func dismissSeriesDownload(_ bookUUID: String) {
+        guard !bookUUID.isEmpty, !askSeriesDownloadDismissed.contains(bookUUID) else { return }
+        askSeriesDownloadDismissed.append(bookUUID)
+    }
+
     /// Whether Ask skips classified front- and back-matter paratext
     /// (introductions, character lists, glossaries, next-book previews) at
-    /// search time. Off by default until the reader opts in.
+    /// search time. On by default.
     public var askSkipParatext: Bool {
         didSet { defaults.set(askSkipParatext, forKey: Self.askSkipParatextKey) }
     }
@@ -202,6 +218,7 @@ public final class PlaybackSettings {
     private static let askAppleServersAgreedKey = "issa.ask.appleServersAgreed"
     private static let askProvidersOffKey = "issa.ask.providersOff"
     private static let askSetupNudgeDismissedKey = "issa.ask.setupNudgeDismissed"
+    private static let askSeriesDownloadDismissedKey = "issa.ask.seriesDownloadDismissed"
     private static let askSkipParatextKey = "issa.ask.skipParatext"
     /// Written by builds up to 1.9.0 (72): whether a question started on
     /// Apple's servers. Read once, by `migrateAskDefaults`, and removed.
@@ -308,7 +325,8 @@ public final class PlaybackSettings {
         askAppleServersAgreed = store.object(forKey: Self.askAppleServersAgreedKey) as? Bool ?? false
         askProvidersOff = store.stringArray(forKey: Self.askProvidersOffKey) ?? []
         askSetupNudgeDismissed = store.object(forKey: Self.askSetupNudgeDismissedKey) as? Bool ?? false
-        askSkipParatext = store.object(forKey: Self.askSkipParatextKey) as? Bool ?? false
+        askSeriesDownloadDismissed = store.stringArray(forKey: Self.askSeriesDownloadDismissedKey) ?? []
+        askSkipParatext = store.object(forKey: Self.askSkipParatextKey) as? Bool ?? true
         // Slide unless the reader chose otherwise — including a value this
         // build cannot read, which a later build might one day write. Absent
         // until the picker is first moved, as `progressScope` is.
@@ -334,6 +352,8 @@ public final class PlaybackSettings {
                 // account's to take (`keptBookUUIDsKey`).
                 self?.bookStyles = self?.bookStyles.filter { kept.contains($0.key) } ?? [:]
                 self?.bookVolumeTrims = self?.bookVolumeTrims.filter { kept.contains($0.key) } ?? [:]
+                self?.askSeriesDownloadDismissed =
+                    self?.askSeriesDownloadDismissed.filter { kept.contains($0) } ?? []
                 // The old key as well. It is per-book state keyed by a book
                 // uuid, which is the whole reason this hook exists, and leaving
                 // the previous account's levels in a key a shipped build still

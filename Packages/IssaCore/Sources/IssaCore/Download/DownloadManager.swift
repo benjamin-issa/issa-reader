@@ -106,6 +106,7 @@ public final class DownloadManager: NSObject {
     /// the temporary file is deleted the instant the callback returns, so the
     /// move cannot wait for a hop to the main actor.
     private nonisolated let destinationFor: @Sendable (Job) -> URL
+    private let sessionConfiguration: URLSessionConfiguration?
     private var session: URLSession!
     private var tasks: [Job: URLSessionDownloadTask] = [:]
     private var resumeData: [Job: Data] = [:]
@@ -263,12 +264,14 @@ public final class DownloadManager: NSObject {
         tokens: any TokenProviding,
         identifier: String = "com.benjaminissa.issareader.downloads",
         fenceStore: UserDefaults? = .standard,
+        sessionConfiguration: URLSessionConfiguration? = nil,
         destinationFor: @escaping @Sendable (Job) -> URL,
     ) {
         self.baseURL = baseURL
         self.tokens = tokens
         self.identifier = identifier
         self.fenceStore = fenceStore
+        self.sessionConfiguration = sessionConfiguration
         self.destinationFor = destinationFor
         super.init()
 
@@ -283,6 +286,9 @@ public final class DownloadManager: NSObject {
     }
 
     private func makeSession() -> URLSession {
+        if let sessionConfiguration {
+            return URLSession(configuration: sessionConfiguration, delegate: self, delegateQueue: nil)
+        }
         let configuration = URLSessionConfiguration.background(withIdentifier: identifier)
         // A book is worth finishing even if the reader locks the phone.
         configuration.sessionSendsLaunchEvents = true
