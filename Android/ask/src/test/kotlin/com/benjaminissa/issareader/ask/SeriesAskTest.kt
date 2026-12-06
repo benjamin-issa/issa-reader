@@ -274,6 +274,16 @@ class SeriesAskTest {
         assertTrue(second.notYetRevealed)
         assertEquals(AskAnswer.Origin.WITHHELD, second.origin)
         assertEquals(AskAnswerParser.notYetSentinel, second.text)
+
+        // Android's own: this follow-up reached the model as one — it was the
+        // answer that was withheld. A follow-up in a series carries the
+        // follow-up reminder and then the series' search note, is asked under
+        // the series' instructions, and is not told again where the reader is.
+        assertEquals(2, model.received.size)
+        val followUp = model.received.last()
+        assertTrue(followUp.prompt.contains(AskPromptBuilder.followUpReminder + " " + AskPromptBuilder.seriesSearchNote))
+        assertFalse(followUp.prompt.contains("partway through Book 2"))
+        assertTrue(followUp.instructions.endsWith(AskPromptBuilder.seriesInstructionsAddendum))
     }
 
     /** A recap that names someone, by keyword, searches for them instead of returning the last pages read. */
