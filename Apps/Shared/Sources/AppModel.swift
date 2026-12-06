@@ -3671,10 +3671,15 @@ public final class AppModel {
     ///
     /// Through `isDownloaded`, not the disk: a read-along inside its undo
     /// window is on its way out, and choosing it would send the open down the
-    /// download path, which takes the removal back.
+    /// download path, which takes the removal back. The ebook the same: one
+    /// being removed is not a reason to pass over the read-along the server
+    /// would otherwise be asked for.
     public func readingFormat(for book: Book) -> BookContentService.Format? {
         BookContentService.preferredReadingFormat(
-            for: book, readaloudOnDevice: isDownloaded(book, format: .readaloud))
+            for: book,
+            readaloudOnDevice: isDownloaded(book, format: .readaloud),
+            ebookOnDevice: BookContentService.opensDownloadedEbookFirst
+                && isDownloaded(book, format: .ebook))
     }
 
     public func startListening(

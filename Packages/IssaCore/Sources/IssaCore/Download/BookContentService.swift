@@ -247,12 +247,43 @@ public struct BookContentService: Sendable {
     /// `ReaderModel` was constructing an entire service, and three filesystem
     /// syscalls with it, just to ask.
     public static func preferredReadingFormat(for book: Book) -> Format? {
-        let readaloudUsable = book.readaloud?.filepath != nil && book.readaloud?.missing != true
+        let readaloudUsable = servesReadaloud(book)
         let ebookUsable = book.ebook != nil && book.ebook?.missing != true
         if readaloudUsable, book.readaloud?.isAligned == true { return .readaloud }
         if ebookUsable { return .ebook }
         if readaloudUsable { return .readaloud }
         return nil
+    }
+
+    /// Whether the server has a read-along file to hand over: a path, and not
+    /// one it has lost.
+    private static func servesReadaloud(_ book: Book) -> Bool {
+        book.readaloud?.filepath != nil && book.readaloud?.missing != true
+    }
+
+    /// Whether the server has a read-along worth fetching for its narration:
+    /// a file it can hand over, and aligned.
+    ///
+    /// The read-along Read fetches when nothing of the book is on the device,
+    /// and so the one the reader offers to a book opened as its ebook
+    /// (`ReadAlongOffer`). One still being aligned is not it: the same
+    /// megabytes, and no voice at the end of them.
+    public static func servesAlignedReadaloud(_ book: Book) -> Bool {
+        servesReadaloud(book) && book.readaloud?.isAligned == true
+    }
+
+    /// Whether an ebook on the device is opened ahead of a read-along that
+    /// would have to be fetched.
+    ///
+    /// Everywhere but the television, which exists for the read-along and
+    /// keeps the rule it had: there the aligned edition is fetched whatever
+    /// else is here.
+    public static var opensDownloadedEbookFirst: Bool {
+        #if os(tvOS)
+        false
+        #else
+        true
+        #endif
     }
 
     /// The edition to open on this device.
@@ -263,13 +294,30 @@ public struct BookContentService: Sendable {
     /// the ebook, a reader offline with no ebook downloaded could not open a
     /// book they had with them.
     public func preferredReadingFormat(for book: Book) -> Format? {
-        Self.preferredReadingFormat(for: book, readaloudOnDevice: isDownloaded(book, format: .readaloud))
+        Self.preferredReadingFormat(
+            for: book,
+            readaloudOnDevice: isDownloaded(book, format: .readaloud),
+            ebookOnDevice: Self.opensDownloadedEbookFirst && isDownloaded(book, format: .ebook))
     }
 
     /// The same, for a caller with its own view of the disk: `AppModel` counts
     /// an edition inside its undo window as gone.
-    public static func preferredReadingFormat(for book: Book, readaloudOnDevice: Bool) -> Format? {
+    ///
+    /// What is on the device comes first, the read-along ahead of the ebook,
+    /// and only a book with neither goes by the server's word. Resume used to
+    /// go by it whenever the read-along was not here, so a reader with the
+    /// ebook downloaded waited out several hundred megabytes of an edition
+    /// they had not asked for, or offline could not open the book at all.
+    ///
+    /// - Parameter ebookOnDevice: false where the rule does not apply
+    ///   (`opensDownloadedEbookFirst`), which leaves the rule as it was.
+    public static func preferredReadingFormat(
+        for book: Book, readaloudOnDevice: Bool, ebookOnDevice: Bool,
+    ) -> Format? {
         if book.readaloud != nil, readaloudOnDevice { return .readaloud }
+        // The file here reads whatever the server has since done with its
+        // own copy, as the read-along's does.
+        if book.ebook != nil, ebookOnDevice { return .ebook }
         return preferredReadingFormat(for: book)
     }
 

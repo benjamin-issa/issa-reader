@@ -135,6 +135,115 @@ struct BookFormatTests {
         #expect(BookContentService.preferredReadingFormat(for: subject) == .ebook)
     }
 
+    // MARK: - What is on the device comes first
+
+    /// Resume went by the server's word whenever the read-along was not here,
+    /// so a reader with the ebook downloaded waited out several hundred
+    /// megabytes they had not asked for, and offline could not open the book.
+    @Test("an ebook on the device is opened rather than fetching the aligned read-along")
+    func aDownloadedEbookIsOpenedWithoutADownload() {
+        let subject = book(
+            ebook: (missing: nil, ()),
+            readaloud: (filepath: "r.epub", aligned: true, missing: nil))
+        #expect(BookContentService.preferredReadingFormat(
+            for: subject, readaloudOnDevice: false, ebookOnDevice: true) == .ebook)
+    }
+
+    @Test("a read-along on the device is opened ahead of an ebook that is here too")
+    func theReadalongOnTheDeviceComesFirst() {
+        let subject = book(
+            ebook: (missing: nil, ()),
+            readaloud: (filepath: "r.epub", aligned: true, missing: nil))
+        #expect(BookContentService.preferredReadingFormat(
+            for: subject, readaloudOnDevice: true, ebookOnDevice: true) == .readaloud)
+        // Whatever the server is doing to its own copy meanwhile.
+        let redone = book(
+            ebook: (missing: nil, ()),
+            readaloud: (filepath: "r.epub", aligned: false, missing: nil))
+        #expect(BookContentService.preferredReadingFormat(
+            for: redone, readaloudOnDevice: true, ebookOnDevice: true) == .readaloud)
+    }
+
+    @Test("with neither edition on the device the rule is the server's, as it was")
+    func nothingOnTheDeviceGoesByTheServer() {
+        let aligned = book(
+            ebook: (missing: nil, ()),
+            readaloud: (filepath: "r.epub", aligned: true, missing: nil))
+        let unaligned = book(
+            ebook: (missing: nil, ()),
+            readaloud: (filepath: "r.epub", aligned: false, missing: nil))
+        let readaloudOnly = book(readaloud: (filepath: "r.epub", aligned: false, missing: nil))
+        let audiobookOnly = book(audiobook: (filepath: "a.m4b", missing: nil))
+        for subject in [aligned, unaligned, readaloudOnly, audiobookOnly] {
+            #expect(BookContentService.preferredReadingFormat(
+                for: subject, readaloudOnDevice: false, ebookOnDevice: false)
+                == BookContentService.preferredReadingFormat(for: subject))
+        }
+        #expect(BookContentService.preferredReadingFormat(
+            for: aligned, readaloudOnDevice: false, ebookOnDevice: false) == .readaloud)
+    }
+
+    /// The file here reads whatever the server has since done with its copy,
+    /// which is the read-along's rule too.
+    @Test("an ebook on the device is read even after the server has lost its own")
+    func aDownloadedEbookOutlivesTheServersCopy() {
+        let subject = book(
+            ebook: (missing: true, ()),
+            readaloud: (filepath: "r.epub", aligned: true, missing: nil))
+        #expect(BookContentService.preferredReadingFormat(
+            for: subject, readaloudOnDevice: false, ebookOnDevice: true) == .ebook)
+    }
+
+    /// The flags are about files, and a file under a name the book has no
+    /// edition for is not a reason to open that edition.
+    @Test("a file on the device for an edition the book does not have is passed over")
+    func aFileWithNoEditionBehindItIsNotOpened() {
+        let readaloudOnly = book(readaloud: (filepath: "r.epub", aligned: true, missing: nil))
+        #expect(BookContentService.preferredReadingFormat(
+            for: readaloudOnly, readaloudOnDevice: false, ebookOnDevice: true) == .readaloud)
+        let ebookOnly = book(ebook: (missing: nil, ()))
+        #expect(BookContentService.preferredReadingFormat(
+            for: ebookOnly, readaloudOnDevice: true, ebookOnDevice: false) == .ebook)
+    }
+
+    @Test("the service asks its own directory about both editions")
+    func theServiceLooksForBothEditions() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appending(path: "issa-format-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let client = APIClient(
+            baseURL: URL(string: "https://library.example")!, tokens: FormatTokens(),
+            session: URLSession(configuration: .ephemeral))
+        let content = BookContentService(client: client, cacheDirectory: directory)
+        let subject = book(
+            ebook: (missing: nil, ()),
+            readaloud: (filepath: "r.epub", aligned: true, missing: nil))
+
+        #expect(content.preferredReadingFormat(for: subject) == .readaloud, "nothing here: the server's word")
+
+        try Data([0]).write(to: content.localURL(for: subject, format: .ebook))
+        #expect(content.preferredReadingFormat(for: subject) == .ebook, "the ebook is here, so nothing is fetched")
+
+        try Data([0]).write(to: content.localURL(for: subject, format: .readaloud))
+        #expect(content.preferredReadingFormat(for: subject) == .readaloud, "the read-along is here too")
+    }
+
+    @Test("a read-along is worth fetching only with a file, not lost, and aligned")
+    func whichReadalongIsWorthFetching() {
+        #expect(BookContentService.servesAlignedReadaloud(
+            book(readaloud: (filepath: "r.epub", aligned: true, missing: nil))))
+        #expect(BookContentService.servesAlignedReadaloud(
+            book(readaloud: (filepath: "r.epub", aligned: true, missing: false))))
+        #expect(!BookContentService.servesAlignedReadaloud(
+            book(readaloud: (filepath: "r.epub", aligned: false, missing: nil))))
+        #expect(!BookContentService.servesAlignedReadaloud(
+            book(readaloud: (filepath: nil, aligned: true, missing: nil))))
+        #expect(!BookContentService.servesAlignedReadaloud(
+            book(readaloud: (filepath: "r.epub", aligned: true, missing: true))))
+        #expect(!BookContentService.servesAlignedReadaloud(book(ebook: (missing: nil, ()))))
+    }
+
     // MARK: - What the library grid promises
 
     /// The server creates a readaloud row when alignment is *requested*, so
