@@ -181,6 +181,8 @@ struct IssaCommands: Commands {
             // ⇧⌘A, not ⌘A, which is Select All in every text field on the page.
             Button("Ask About This Book…") { ReaderCommand.ask.post() }
                 .keyboardShortcut("a", modifiers: [.command, .shift])
+            Button("Ask by Voice…") { ReaderCommand.askByVoice.post() }
+                .keyboardShortcut("a", modifiers: [.command, .shift, .option])
             Divider()
             Button("Add Bookmark") { ReaderCommand.bookmark.post() }
                 .keyboardShortcut("d", modifiers: .command)

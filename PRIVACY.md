@@ -102,6 +102,13 @@ described in the next section.
   files, or sign out (books from your server). Your questions and the answers
   are never written down: they exist while the sheet is open and are gone when
   you close it.
+- **Ask by voice stays on your device.** If you hold the Ask button or tap the
+  microphone in the Ask sheet, Issa Reader transcribes your spoken question
+  locally using Apple's on-device Speech framework (downloading Apple's on-device
+  language model from Apple once if your device does not already have it). Audio
+  is processed in memory, is never written to disk, and never leaves your device.
+  Transcribed text stays in the Ask box until you choose to send it, at which
+  point it follows whichever answerer you selected below.
 - **An optional on-device search model**, if you choose to download it in
   Settings › Ask AI about this book (~307 MB, excluded from iCloud backup). It
   indexes the book locally on your device; only what you have already read in

@@ -47,6 +47,11 @@ struct AskCopyRulesTests {
             AskAICopy.seriesDownloadPartial("Books 1–2", count: 2),
             AskAICopy.seriesDownloading("Books 1–3"),
             AskAICopy.seriesDownloadFailed("Book 2"),
+            AskAICopy.voicePreparing, AskAICopy.voiceListening, AskAICopy.voiceDownloading,
+            AskAICopy.voiceDidntCatchThat, AskAICopy.voiceMicDenied, AskAICopy.voiceUnsupported,
+            AskAICopy.voiceDownloadFailed, AskAICopy.voiceAudioUnavailable, AskAICopy.voiceActionLabel,
+            AskAICopy.voiceHoldHint, AskAICopy.voiceStopLabel, AskAICopy.voiceCancelLabel,
+            AskAICopy.voiceOpenSettings, AskAICopy.voiceOnDeviceNote, AskAICopy.voiceDidYouMean("Alice"),
         ]
         for kind in ProviderKind.allCases {
             all += [

@@ -29,12 +29,15 @@ struct AskSheet: View {
 
     let model: ReaderModel
     var layout: Layout = .sheet
+    let sheetID: UUID
     @Environment(AskCoordinator.self) private var coordinator
     @Environment(PlaybackSettings.self) private var settings
     @Environment(AppModel.self) private var app: AppModel?
     @Environment(LocalLibrary.self) private var local: LocalLibrary?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.openURL) private var openURL
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
@@ -42,6 +45,10 @@ struct AskSheet: View {
     /// What the reader is typing: the first question, a follow-up, or the
     /// next question after a conversation that takes no more.
     @State private var draft = ""
+    /// The names the reader has met, read once when a voice turn starts: the
+    /// same read gives the recogniser its hints and, when the turn ends, says
+    /// which of Apple's alternatives is worth offering as a correction.
+    @State private var voiceReadNames: [String] = []
     @State private var chips: [String] = AskSuggestions.chips(topNames: [])
     @State private var seriesResolution: AskSeriesResolution = .empty
     @State private var seriesVolumes: [AskScope.Volume] = []
@@ -177,9 +184,10 @@ struct AskSheet: View {
             cloud = coordinator.cloudAvailability()
             if job == nil, !cloudRead {
                 resetAnswerer()
-                // Focused on open, not on the sheet's: the reader opened this
-                // to type.
-                fieldFocused = true
+                // Focused on open when typing; skip keyboard flash when launching voice.
+                if coordinator.voice.pendingLaunchBookUUID != model.book.uuid {
+                    fieldFocused = true
+                }
             }
             cloudRead = true
             // Before the availability guard: a notification was delivered while
@@ -192,7 +200,16 @@ struct AskSheet: View {
             guard canAsk else { return }
             coordinator.prepare(for: model)
             refreshSeries()
+            if coordinator.voice.consumePendingLaunch(for: model.book.uuid) {
+                startVoiceCapture(for: voiceTarget)
+            }
             chips = await coordinator.suggestions(for: model)
+        }
+        .onChange(of: coordinator.voice.pendingLaunchBookUUID) { _, pending in
+            guard pending == model.book.uuid, canAsk else { return }
+            if coordinator.voice.consumePendingLaunch(for: model.book.uuid) {
+                startVoiceCapture(for: voiceTarget)
+            }
         }
         .onChange(of: downloadsKey) {
             guard canAsk else { return }
@@ -754,7 +771,7 @@ struct AskSheet: View {
 
     private func singleBookSendButton(fillsWidth: Bool) -> some View {
         Button {
-            submit(includeSeries: false)
+            sendFromButton(includeSeries: false)
         } label: {
             Text("Ask")
                 .font(Typography.callout.weight(.semibold))
@@ -781,7 +798,7 @@ struct AskSheet: View {
 
     private func seriesSendButton(fixedHorizontal: Bool) -> some View {
         Button {
-            submit(includeSeries: true)
+            sendFromButton(includeSeries: true)
         } label: {
             Text(seriesResolution.buttonTitle)
                 .font(Typography.callout.weight(.semibold))
@@ -850,47 +867,55 @@ struct AskSheet: View {
     /// meant to send. Return sends too, and the keyboard says so.
     private var composer: some View {
         let mode = composerMode
+        let target = voiceTarget
+        let listening = isListening
+        let alternatives = listening ? [] : voiceAlternatives
         let showSeriesButtons = (mode == .newQuestion && showsSeriesSendButtons)
         return VStack(spacing: 0) {
             Rectangle()
                 .fill(Palette.border)
                 .frame(height: 1)
             VStack(alignment: .leading, spacing: Metrics.spacing8) {
-                HStack(spacing: Metrics.spacing4) {
-                    TextField(placeholder, text: $draft)
-                        .textFieldStyle(.plain)
-                        .font(Typography.body)
-                        .foregroundStyle(Palette.ink)
-                        .submitLabel(.send)
-                        .focused($fieldFocused)
-                        .onSubmit { submit(includeSeries: showSeriesButtons) }
-                        .accessibilityIdentifier("ask.field")
-                    if !showSeriesButtons {
-                        Button { submit() } label: {
-                            Image(systemName: "arrow.up")
-                                .font(.system(size: 15, weight: .bold))
-                                .foregroundStyle(Palette.surface)
-                                .frame(width: 30, height: 30)
-                                .background(
-                                    draftIsEmpty ? Palette.borderStrong : Palette.tangerineText.color,
-                                    in: Circle(),
-                                )
-                                .frame(width: 44, height: 44)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(draftIsEmpty || mode == .waiting)
-                        .accessibilityLabel(mode == .followUp ? AskAICopy.sheetSendFollowUp : AskAICopy.sheetSend)
-                        .accessibilityIdentifier("ask.send")
-                    }
+                if !alternatives.isEmpty {
+                    voiceAlternativesBar(alternatives)
                 }
-                .padding(.leading, Metrics.spacing12)
-                .padding(.trailing, showSeriesButtons ? Metrics.spacing12 : 2)
-                .frame(minHeight: 46)
-                .background(Palette.surface, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 11, style: .continuous)
-                        .strokeBorder(Palette.border, lineWidth: 1)
+                if !listening, coordinator.voice.showsBanner(for: target, bookUUID: model.book.uuid, sheetID: sheetID) {
+                    voiceBanner
+                }
+                if listening {
+                    voiceLiveField(mode: mode, showSeriesButtons: showSeriesButtons)
+                } else {
+                    HStack(spacing: Metrics.spacing4) {
+                        TextField(placeholder, text: $draft)
+                            .textFieldStyle(.plain)
+                            .font(Typography.body)
+                            .foregroundStyle(Palette.ink)
+                            .submitLabel(.send)
+                            .focused($fieldFocused)
+                            .onSubmit { submit(includeSeries: showSeriesButtons) }
+                            .onChange(of: draft) {
+                                coordinator.voice.clearNotice(forBookUUID: model.book.uuid, sheetID: sheetID)
+                            }
+                            .accessibilityIdentifier("ask.field")
+                        voiceMicButton(for: target, disabled: mode == .waiting)
+                        if !showSeriesButtons {
+                            Button { submit() } label: {
+                                sendCircleIcon(enabled: !draftIsEmpty && mode != .waiting)
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(draftIsEmpty || mode == .waiting)
+                            .accessibilityLabel(mode == .followUp ? AskAICopy.sheetSendFollowUp : AskAICopy.sheetSend)
+                            .accessibilityIdentifier("ask.send")
+                        }
+                    }
+                    .padding(.leading, Metrics.spacing12)
+                    .padding(.trailing, 2)
+                    .frame(minHeight: 46)
+                    .background(Palette.surface, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            .strokeBorder(Palette.border, lineWidth: 1)
+                    }
                 }
 
                 if showSeriesButtons {
@@ -903,6 +928,9 @@ struct AskSheet: View {
         }
         .opacity(mode == .waiting ? 0.55 : 1)
         .disabled(mode == .waiting)
+        #if os(iOS)
+        .sensoryFeedback(.impact(flexibility: .soft, intensity: 0.6), trigger: coordinator.voice.micReadyPulse)
+        #endif
     }
 
     private func submit(includeSeries: Bool = false) {
@@ -1113,8 +1141,300 @@ struct AskSheet: View {
 
     private func openInTheBook(_ source: AskSource) {
         let passage = source.passage
+        // The reader is leaving for the page, so narration the voice paused
+        // stays paused: closing the sheet would otherwise start it again.
+        coordinator.voice.sheetClosed(bookUUID: model.book.uuid, sheetID: sheetID, resumingPlayback: false)
         dismiss()
         Task { await model.go(to: passage) }
+    }
+
+    // MARK: - Voice
+
+    private var voiceTarget: AskVoiceSession.Target {
+        composerMode == .followUp ? .followUp : .compose
+    }
+
+    private var isListening: Bool {
+        coordinator.voice.isListening(for: voiceTarget, bookUUID: model.book.uuid, sheetID: sheetID)
+    }
+
+    private static var voiceControlSize: CGFloat {
+        #if os(macOS)
+        32
+        #else
+        44
+        #endif
+    }
+
+    private func sendFromButton(includeSeries: Bool) {
+        if isListening {
+            stopAndSend(includeSeries: includeSeries)
+        } else {
+            submit(includeSeries: includeSeries)
+        }
+    }
+
+    private func sendCircleIcon(enabled: Bool) -> some View {
+        Image(systemName: "arrow.up")
+            .font(.system(size: 15, weight: .bold))
+            .foregroundStyle(Palette.surface)
+            .frame(width: 30, height: 30)
+            .background(enabled ? Palette.tangerineText.color : Palette.borderStrong, in: Circle())
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
+    }
+
+    private func voiceMicButton(for target: AskVoiceSession.Target, disabled: Bool) -> some View {
+        Button { startVoiceCapture(for: target) } label: {
+            Image(systemName: "mic.fill")
+                .font(.system(size: 16, weight: .medium))
+                .foregroundStyle(disabled ? Palette.inkTertiary : Palette.inkSecondary)
+                .frame(width: Self.voiceControlSize, height: Self.voiceControlSize)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .accessibilityLabel(AskAICopy.voiceActionLabel)
+        .accessibilityIdentifier("ask.voice.mic")
+    }
+
+    private func startVoiceCapture(for target: AskVoiceSession.Target) {
+        guard composerMode != .waiting else { return }
+        fieldFocused = false
+        voiceReadNames = []
+        let player = model.readalong?.player
+        let existing = draft
+        let source = model.askSource()
+        let boundary = model.readingBoundary()
+        let coordinator = self.coordinator
+        coordinator.voice.start(
+            bookUUID: model.book.uuid,
+            sheetID: sheetID,
+            target: target,
+            existingText: existing,
+            hintsProvider: {
+                // Wait for any in-flight earlier-book EPUB header load (~10 ms)
+                // so tap-mic and Hold-to-Open both get full series hints.
+                await seriesLoadTask?.value
+                guard let resolvedSource = source ?? model.askSource(),
+                      let resolvedBoundary = boundary ?? model.readingBoundary()
+                else { return [] }
+                // The conversation's own scope once there is one; otherwise
+                // the one a series question asked now would have.
+                let conversation = job?.seriesScope.flatMap { $0.isSeries ? $0 : nil }
+                let vocabulary = await coordinator.voiceVocabulary(
+                    for: resolvedSource, boundary: resolvedBoundary,
+                    seriesScope: conversation ?? seriesResolution.scope(
+                        current: resolvedSource, boundary: resolvedBoundary, earlier: seriesVolumes,
+                    ),
+                )
+                voiceReadNames = vocabulary.allReadNames
+                return vocabulary.hints
+            },
+            pausing: player,
+        ) { updated in
+            draft = updated
+        }
+    }
+
+    /// Stops listening and sends what was heard. Only a turn that finishes
+    /// with something heard is sent: one that is cancelled, fails or times out
+    /// with nothing leaves the field as it is.
+    private func stopAndSend(includeSeries: Bool) {
+        guard !draftIsEmpty else { return }
+        coordinator.voice.stop { submit(includeSeries: includeSeries) }
+    }
+
+    /// One-tap "Did you mean <Name>?" corrections, offered while the field
+    /// still holds the transcript as it was heard: where one of Apple's own
+    /// alternatives for a segment is a name the reader has met and the
+    /// transcript's wording is not.
+    private var voiceAlternatives: [AskVoiceAlternative] {
+        let transcript = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let segments = coordinator.voice.alternativeSegments(
+            for: transcript, bookUUID: model.book.uuid, target: voiceTarget,
+        )
+        guard !segments.isEmpty, !voiceReadNames.isEmpty else { return [] }
+        return AskVoiceAlternative.suggestions(
+            for: transcript, segments: segments, readNames: voiceReadNames, limit: 1,
+        )
+    }
+
+    @ViewBuilder
+    private func voiceLiveField(mode: ComposerMode, showSeriesButtons: Bool) -> some View {
+        let voice = coordinator.voice
+        let stable = voice.stableText
+        let volatile = voice.volatileText
+        let hasText = !voice.combinedText.isEmpty
+        let maxHeight: CGFloat = dynamicTypeSize.isAccessibilitySize ? 140 : 104
+
+        VStack(alignment: .leading, spacing: Metrics.spacing8) {
+            ScrollView {
+                Group {
+                    if voice.phase == .downloading {
+                        Text(AskAICopy.voiceDownloading).foregroundStyle(Palette.inkTertiary)
+                    } else if voice.phase == .preparing {
+                        Text(AskAICopy.voicePreparing).foregroundStyle(Palette.inkTertiary)
+                    } else if !hasText {
+                        Text(AskAICopy.voiceListening).foregroundStyle(Palette.inkTertiary)
+                    } else {
+                        Text(liveAttributedTranscript(stable: stable, volatile: volatile))
+                    }
+                }
+                .font(Typography.body)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+            .defaultScrollAnchor(.bottom)
+            .frame(minHeight: 28, maxHeight: maxHeight)
+            .accessibilityIdentifier("ask.voice.liveText")
+
+            HStack(spacing: Metrics.spacing8) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: Metrics.spacing8) {
+                        VoiceLevelBars(voice: voice, reduceMotion: reduceMotion)
+                        Text(AskAICopy.voiceOnDeviceNote)
+                            .font(Typography.caption)
+                            .foregroundStyle(Palette.inkTertiary)
+                            .lineLimit(1)
+                    }
+                    VoiceLevelBars(voice: voice, reduceMotion: reduceMotion)
+                }
+
+                Spacer(minLength: 4)
+
+                Button {
+                    coordinator.voice.cancel(forBookUUID: model.book.uuid, sheetID: sheetID, restoreText: true)
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Palette.inkSecondary)
+                        .frame(width: Self.voiceControlSize, height: Self.voiceControlSize)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(AskAICopy.voiceCancelLabel)
+                .accessibilityIdentifier("ask.voice.cancel")
+
+                Button {
+                    coordinator.voice.stop()
+                } label: {
+                    Image(systemName: "stop.fill")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(Palette.ink)
+                        .frame(width: 30, height: 30)
+                        .background(Palette.Band.neutral.badge.color, in: Circle())
+                        .frame(width: Self.voiceControlSize, height: Self.voiceControlSize)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(AskAICopy.voiceStopLabel)
+                .accessibilityIdentifier("ask.voice.stop")
+
+                if !showSeriesButtons {
+                    Button { stopAndSend(includeSeries: false) } label: {
+                        sendCircleIcon(enabled: hasText && mode != .waiting)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!hasText || mode == .waiting)
+                    .accessibilityLabel(mode == .followUp ? AskAICopy.sheetSendFollowUp : AskAICopy.sheetSend)
+                    .accessibilityIdentifier("ask.send")
+                }
+            }
+        }
+        .padding(.horizontal, Metrics.spacing12)
+        .padding(.vertical, Metrics.spacing8)
+        .background(Palette.surface, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .strokeBorder(Palette.tangerineText.color.opacity(0.65), lineWidth: 1.5)
+        }
+    }
+
+    private func liveAttributedTranscript(stable: String, volatile: String) -> AttributedString {
+        var result = AttributedString(stable)
+        result.foregroundColor = Palette.ink
+        if !volatile.isEmpty {
+            let separator = AskVoiceText.separator(between: stable, and: volatile)
+            var tail = AttributedString(separator + volatile)
+            tail.foregroundColor = Palette.inkTertiary
+            result.append(tail)
+        }
+        return result
+    }
+
+    private func voiceAlternativesBar(_ alternatives: [AskVoiceAlternative]) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: Metrics.spacing8) {
+                ForEach(alternatives, id: \.self) { alt in
+                    Button {
+                        // An edited transcript is no longer the one the
+                        // alternatives were heard for, so the chips go with it.
+                        draft = alt.applied(to: draft)
+                    } label: {
+                        Text(AskAICopy.voiceDidYouMean(alt.replacement))
+                            .font(Typography.footnote.weight(.medium))
+                            .foregroundStyle(Palette.tangerineText.color)
+                            .lineLimit(2)
+                            .padding(.horizontal, Metrics.spacing12)
+                            .padding(.vertical, 7)
+                            .frame(minHeight: 36)
+                            .background(Palette.Band.provider.badge.color, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("ask.voice.alt.\(alt.replacement)")
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var voiceBanner: some View {
+        let message: String = switch coordinator.voice.phase {
+        case let .notice(text): text
+        case let .unavailable(failure): failure.message
+        default: ""
+        }
+        let isDenied: Bool = if case .unavailable(.microphonePermissionDenied) = coordinator.voice.phase { true } else { false }
+        if !message.isEmpty {
+            let bannerLayout = dynamicTypeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: Metrics.spacing4))
+                : AnyLayout(HStackLayout(spacing: Metrics.spacing8))
+            bannerLayout {
+                Text(message)
+                    .font(Typography.footnote)
+                    .foregroundStyle(Palette.inkSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if !dynamicTypeSize.isAccessibilitySize {
+                    Spacer(minLength: 4)
+                }
+                if isDenied {
+                    Button(AskAICopy.voiceOpenSettings) { openMicrophoneSettings() }
+                        .font(Typography.footnote.weight(.semibold))
+                        .foregroundStyle(Palette.tangerineText.color)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                        .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, Metrics.spacing12)
+            .padding(.vertical, Metrics.spacing8)
+            .background(Palette.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(Palette.border, lineWidth: 1)
+            }
+        }
+    }
+
+    private func openMicrophoneSettings() {
+        #if os(iOS)
+        if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+        #elseif os(macOS)
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") {
+            openURL(url)
+        }
+        #endif
     }
 
     // MARK: - Failure and unavailability
@@ -1305,6 +1625,30 @@ private struct PlaceholderBars: View {
             }
         }
         .accessibilityLabel("Working out the answer")
+    }
+}
+
+/// Subtle five-bar live microphone level indicator. Reads `voice.level` inside
+/// its own view so 20 Hz level updates never re-evaluate the Ask conversation.
+private struct VoiceLevelBars: View {
+    let voice: AskVoiceSession
+    let reduceMotion: Bool
+    private static let weights: [CGFloat] = [0.45, 0.85, 1.0, 0.75, 0.5]
+
+    var body: some View {
+        let active = voice.phase == .listening
+        let level = voice.level
+        HStack(spacing: 3) {
+            ForEach(Array(Self.weights.enumerated()), id: \.offset) { _, weight in
+                let clamped = active ? max(0.18, CGFloat(level) * weight) : 0.18
+                Capsule()
+                    .fill(active ? Palette.tangerineText.color : Palette.borderStrong)
+                    .frame(width: 3, height: 4 + clamped * 12)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.08), value: level)
+            }
+        }
+        .frame(height: 18)
+        .accessibilityHidden(true)
     }
 }
 #endif

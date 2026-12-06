@@ -17,6 +17,7 @@ import SwiftUI
 /// dragged the panel open to finish one answer is usually about to ask another.
 struct AskPanel: View {
     let model: ReaderModel
+    let sheetID: UUID
 
     @AppStorage("issa.ask.panel.width") private var width = AskPanel.defaultWidth
     @AppStorage("issa.ask.panel.height") private var height = AskPanel.defaultHeight
@@ -47,7 +48,7 @@ struct AskPanel: View {
         // The sheet scrolls its own conversation and pins the field at the
         // foot (1.10.0), so it fills the frame rather than being wrapped in a
         // scroller of its own.
-        AskSheet(model: model, layout: .panel)
+        AskSheet(model: model, layout: .panel, sheetID: sheetID)
             // Clamped here too: a height saved before 1.10.0 raised the
             // minimum may be below it.
             .frame(

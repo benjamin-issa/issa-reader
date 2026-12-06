@@ -796,6 +796,7 @@ public final class AudioPlayer {
         source = nil
         currentTime = 0
         duration = 0
+        lastStopReason = nil
     }
 
     /// What the newest `load` opened, so `rebuildEngine` can open it again on
@@ -873,6 +874,8 @@ public final class AudioPlayer {
         case rebuild
         /// The book moved between the car and the reader.
         case handOff
+        /// Ask by voice closed and resumed playback it had paused.
+        case askEnded
     }
 
     public func play(because reason: StartReason = .reader) {
@@ -916,6 +919,7 @@ public final class AudioPlayer {
         wasPlayingBeforeInterruption = false
         latchedAt = nil
         interruptedAt = nil
+        lastStopReason = nil
         // Every start but the rebuild's own gets one rebuild if it turns out
         // to make no sound; the rebuild's start gets none, so a dead audio
         // system ends in a stop and a message rather than a loop.
@@ -1033,6 +1037,8 @@ public final class AudioPlayer {
         case systemPause
         /// A play the system refused, over a book that was already playing.
         case refused
+        /// Ask by voice paused playback while capturing the reader's question.
+        case voiceInput
 
         /// What the reader is told about a stop of this kind, which they did
         /// not ask for and would otherwise only hear as silence. Nil for the
@@ -1042,16 +1048,23 @@ public final class AudioPlayer {
             case .itemFailed: .wouldNotOpen
             case .watchdog, .engineFailed: .audioStopped
             case .requested, .interruption, .systemSuspension, .routeLoss, .sessionEnded, .unloaded,
-                 .systemPause, .refused: nil
+                 .systemPause, .refused, .voiceInput: nil
             }
         }
     }
+
+    /// Why the book that was playing last stopped, until it plays again or is
+    /// unloaded. A stop that found nothing playing does not replace it, so a
+    /// reader can still be told apart from, say, a call that came in while Ask
+    /// by voice already had the narration paused.
+    public private(set) var lastStopReason: StopReason?
 
     /// Stops, without counting as the listener's pause: what `pause()` does,
     /// and what an interruption's pause is.
     private func stopPlaying(reason: StopReason) {
         let wasPlaying = isPlaying
         if isPlaying {
+            lastStopReason = reason
             IssaLog.info("audio stopped", [
                 "reason": reason.rawValue,
                 "file": currentAudioHref ?? "",

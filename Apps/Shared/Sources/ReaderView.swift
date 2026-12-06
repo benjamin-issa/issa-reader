@@ -157,6 +157,8 @@ public struct ReaderView: View {
     #if !os(tvOS)
     /// The Ask sheet on the phone, the Ask popover on the Mac.
     @State private var showsAsk = false
+    /// Fresh identifier per presentation so multi-window voice sessions stay isolated.
+    @State private var askSheetID = UUID()
     /// Whether the answer has outgrown the half sheet. Measured rather than
     /// guessed: a two-line answer and a nine-line one are different failures in
     /// a medium detent.
@@ -601,13 +603,13 @@ public struct ReaderView: View {
         // it, growing only when an answer genuinely needs the room. The Mac
         // gets a popover instead, anchored on its toolbar button.
         .sheet(isPresented: $showsAsk, onDismiss: {
-            ask.sheetDismissed(bookUUID: model.book.uuid)
+            ask.sheetDismissed(bookUUID: model.book.uuid, sheetID: askSheetID)
             // Back to half height for the next question. Without this one long
             // answer leaves every later sheet opening full-height over the page,
             // which is the thing the medium detent exists to avoid.
             askDetent = .medium
         }) {
-            AskSheet(model: model) { height in
+            AskSheet(model: model, sheetID: askSheetID) { height in
                 // A little slack: the detent is about whether the answer fits,
                 // not about the last two points of a footer.
                 if height > 300 { askDetent = .large }
@@ -630,15 +632,19 @@ public struct ReaderView: View {
             guard requested == model.book.uuid else { return }
             ask.reopenRequest = nil
             askDetent = .medium
-            showsAsk = true
+            presentAskSheet()
         }
         // Re-read when the app comes forward, not on every pass: the reader may
         // have just been to Settings to turn Apple Intelligence on, and this is
-        // the screen they came back to.
+        // the screen they came back to. Cancel voice only on `.background` so
+        // the iOS first-run microphone permission alert (`.inactive`) does not
+        // abort the capture it was just requested for.
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
                 askAvailability = ask.deviceAvailability()
                 ask.readerDidBecomeActive(for: model, askEnabled: settings.askEnabled)
+            } else if phase == .background {
+                ask.voice.cancel(forBookUUID: model.book.uuid, sheetID: askSheetID, restoreText: false)
             }
         }
         // Keep on-device semantic embeddings caught up while Ask is enabled
@@ -808,7 +814,7 @@ public struct ReaderView: View {
                     .help("Indexing book for search…")
                     .accessibilityLabel("Indexing book for search")
             }
-            Button { showsAsk = true } label: {
+            Button { presentAskSheet() } label: {
                 Image(systemName: "sparkles")
                     .symbolEffect(
                         .pulse.byLayer, options: .repeating,
@@ -823,7 +829,7 @@ public struct ReaderView: View {
                         }
                     }
             }
-            .help("Ask about this book (⇧⌘A)")
+            .help("Ask about this book (⇧⌘A · ⌥⇧⌘A for voice)")
             .accessibilityLabel("Ask about this book")
             // A popover, not a sheet: the page the question is about has to
             // stay on screen, and a Mac sheet covers the window it belongs to.
@@ -834,11 +840,11 @@ public struct ReaderView: View {
             // fixed frame around a view that reports its full height is how an
             // answer came to be cut off with no way to see the rest.
             .popover(isPresented: $showsAsk, arrowEdge: .top) {
-                AskPanel(model: model)
+                AskPanel(model: model, sheetID: askSheetID)
             }
             .onChange(of: showsAsk) { _, showing in
                 // A popover has no `onDismiss`, so the close is observed here.
-                if !showing { ask.sheetDismissed(bookUUID: model.book.uuid) }
+                if !showing { ask.sheetDismissed(bookUUID: model.book.uuid, sheetID: askSheetID) }
             }
         }
     }
@@ -869,7 +875,10 @@ public struct ReaderView: View {
         // nothing to play it at.
         case .ask:
             guard showsAskPill else { return }
-            showsAsk = true
+            presentAskSheet()
+        case .askByVoice:
+            guard showsAskPill else { return }
+            openAskByVoice()
         // Guarded as the menu item is enabled, so a stale post cannot clear a
         // place that is not there.
         case .stopNarration:
@@ -920,6 +929,19 @@ public struct ReaderView: View {
         if job?.state.isWorking == true { return "Answer being prepared" }
         if job?.state.isAnswered == true { return "Answer ready" }
         return "Ask about this book"
+    }
+
+    private func presentAskSheet() {
+        if !showsAsk {
+            askSheetID = UUID()
+            showsAsk = true
+        }
+    }
+
+    private func openAskByVoice() {
+        guard showsAskPill else { return }
+        ask.voice.requestLaunch(for: model.book.uuid)
+        presentAskSheet()
     }
     #endif
 
@@ -997,7 +1019,7 @@ public struct ReaderView: View {
         let job = ask.job(for: model.book.uuid)
         if !model.chromeVisible, showsAskPill,
            job?.state.isWorking == true || job?.state.isAnswered == true {
-            Button { showsAsk = true } label: {
+            Button { presentAskSheet() } label: {
                 AskStatusBadge(theme: model.style.theme, job: job)
             }
             .buttonStyle(.plain)
@@ -1052,24 +1074,29 @@ public struct ReaderView: View {
             // row of tools — which is not what asking a question is. The two
             // states it still has to show are said with the glyph itself, the
             // way the Mac toolbar has always said them.
-            Button { showsAsk = true } label: {
-                Image(systemName: "sparkles")
-                    .symbolEffect(
-                        .pulse.byLayer, options: .repeating,
-                        isActive: askJob?.state.isWorking ?? false,
-                    )
-                    .overlay(alignment: .topTrailing) {
-                        if askJob?.state.isAnswered == true {
-                            Circle()
-                                .fill(model.style.theme.accent)
-                                .frame(width: 6, height: 6)
-                                .offset(x: 3, y: -2)
-                        }
+            Image(systemName: "sparkles")
+                .symbolEffect(
+                    .pulse.byLayer, options: .repeating,
+                    isActive: askJob?.state.isWorking ?? false,
+                )
+                .overlay(alignment: .topTrailing) {
+                    if askJob?.state.isAnswered == true {
+                        Circle()
+                            .fill(model.style.theme.accent)
+                            .frame(width: 6, height: 6)
+                            .offset(x: 3, y: -2)
                     }
-                    .topBarTarget()
-            }
-            .accessibilityIdentifier("reader.ask")
-            .accessibilityLabel(askLabel(for: askJob))
+                }
+                .topBarTarget()
+                .contentShape(Rectangle())
+                .onTapGesture { presentAskSheet() }
+                .onLongPressGesture(minimumDuration: 0.35) { openAskByVoice() }
+                .accessibilityAddTraits(.isButton)
+                .accessibilityRemoveTraits(.isImage)
+                .accessibilityIdentifier("reader.ask")
+                .accessibilityLabel(askLabel(for: askJob))
+                .accessibilityHint(AskAICopy.voiceHoldHint)
+                .accessibilityAction(named: AskAICopy.voiceActionLabel) { openAskByVoice() }
         }
 
         if fit.showsFind {
@@ -1654,6 +1681,9 @@ public struct ReaderView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: ReaderCommand.ask.notification)) { _ in
             if isActiveScene { perform(.ask) }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: ReaderCommand.askByVoice.notification)) { _ in
+            if isActiveScene { perform(.askByVoice) }
         }
         .onReceive(NotificationCenter.default.publisher(for: ReaderCommand.playPause.notification)) { _ in
             if isActiveScene { perform(.playPause) }
