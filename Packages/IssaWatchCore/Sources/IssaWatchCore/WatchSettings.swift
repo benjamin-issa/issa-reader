@@ -51,7 +51,7 @@ public struct WatchSettings: Equatable, Sendable {
     }
 
     /// One setting: its value, when it was last changed, and where.
-    public struct Field<Value: WatchSettingValue>: Equatable, Sendable {
+    public struct Field<Value: Equatable & Sendable>: Equatable, Sendable {
         public let value: Value
         /// Milliseconds since 1970, by the clock of the device that made the
         /// change; 0 for a default nobody has changed. Whole milliseconds, so
@@ -69,24 +69,6 @@ public struct WatchSettings: Equatable, Sendable {
         /// A default nobody has changed, which loses to any change.
         init(default value: Value) {
             self.init(value: value, modifiedAt: 0, origin: .standard)
-        }
-
-        /// Whether this is the change that stands when the two meet.
-        ///
-        /// The later one. At the same instant, the one from the device that
-        /// ranks higher. And for the same instant on the same device, which
-        /// a device does not write (see `WatchSettings.set`) but a damaged
-        /// copy could claim, the greater value: any rule will do there so
-        /// long as both devices apply the same one, because what matters is
-        /// that they end up holding the same thing.
-        func supersedes(_ other: Field) -> Bool {
-            if modifiedAt != other.modifiedAt { return modifiedAt > other.modifiedAt }
-            if origin != other.origin { return origin.rank > other.origin.rank }
-            return Value.settingPrecedes(other.value, value)
-        }
-
-        func merged(with other: Field) -> Field {
-            other.supersedes(self) ? other : self
         }
     }
 
@@ -139,9 +121,44 @@ public struct WatchSettings: Equatable, Sendable {
     ///
     /// - Parameters:
     ///   - field: which setting, as a key path: `\.playbackSpeed`.
-    ///   - value: the new value. One the setting cannot hold is brought to
-    ///     the nearest it can (`WatchSettingValue.settingNormalized`).
-    public mutating func set<Value>(
+    ///   - value: the new value. A speed off the players' ladder is brought
+    ///     to the nearest on it, and a size below nothing to nothing.
+    public mutating func set(
+        _ field: WritableKeyPath<WatchSettings, Field<Bool>>, to value: Bool, at now: Date, on device: Origin,
+    ) {
+        change(field, to: value, at: now, on: device)
+    }
+
+    public mutating func set(
+        _ field: WritableKeyPath<WatchSettings, Field<Double>>, to value: Double, at now: Date, on device: Origin,
+    ) {
+        change(field, to: value, at: now, on: device)
+    }
+
+    public mutating func set(
+        _ field: WritableKeyPath<WatchSettings, Field<Int64>>, to value: Int64, at now: Date, on device: Origin,
+    ) {
+        change(field, to: value, at: now, on: device)
+    }
+
+    public mutating func set(
+        _ field: WritableKeyPath<WatchSettings, Field<SpeakerPolicy>>, to value: SpeakerPolicy,
+        at now: Date, on device: Origin,
+    ) {
+        change(field, to: value, at: now, on: device)
+    }
+
+    public mutating func set(
+        _ field: WritableKeyPath<WatchSettings, Field<ButtonAction>>, to value: ButtonAction,
+        at now: Date, on device: Origin,
+    ) {
+        change(field, to: value, at: now, on: device)
+    }
+
+    /// The one implementation behind the five. They are five, and not one
+    /// generic method, so that what a setting can hold is this module's
+    /// business: see `WatchSettingValue`.
+    private mutating func change<Value: WatchSettingValue>(
         _ field: WritableKeyPath<WatchSettings, Field<Value>>, to value: Value,
         at now: Date, on device: Origin,
     ) {
@@ -194,7 +211,11 @@ public struct WatchSettings: Equatable, Sendable {
 
 /// A value a Watch setting can hold: one a property list can carry, with an
 /// order to settle a tie by.
-public protocol WatchSettingValue: Equatable, Sendable {
+///
+/// Internal, and so are its conformances: the five kinds of value below are
+/// all a setting is, and nothing outside this module gains a member on `Bool`
+/// or `Double` for it.
+protocol WatchSettingValue: Equatable, Sendable {
     /// The value as a property list holds it.
     var settingPropertyList: Any { get }
     /// Reads one back, or nil for anything this version cannot take as one.
@@ -206,51 +227,52 @@ public protocol WatchSettingValue: Equatable, Sendable {
     var settingNormalized: Self { get }
 }
 
-public extension WatchSettingValue {
+extension WatchSettingValue {
     var settingNormalized: Self { self }
 }
 
 extension Bool: WatchSettingValue {
-    public var settingPropertyList: Any { self }
+    var settingPropertyList: Any { self }
 
-    public init?(settingPropertyList value: Any) {
+    init?(settingPropertyList value: Any) {
         guard let value = LinkFields.boolean(value) else { return nil }
         self = value
     }
 
-    public static func settingPrecedes(_ lhs: Bool, _ rhs: Bool) -> Bool { !lhs && rhs }
+    static func settingPrecedes(_ lhs: Bool, _ rhs: Bool) -> Bool { !lhs && rhs }
 }
 
-/// A playback speed. Kept on the ladder the players use, so a value from a
-/// version with a wider one is brought back to the nearest this one plays.
+/// A playback speed, the one setting that is a `Double`. Kept on the ladder
+/// the players use, so a value from a version with a wider one is brought
+/// back to the nearest this one plays.
 extension Double: WatchSettingValue {
-    public var settingPropertyList: Any { self }
+    var settingPropertyList: Any { self }
 
-    public init?(settingPropertyList value: Any) {
+    init?(settingPropertyList value: Any) {
         guard let value = LinkFields.number(value) else { return nil }
         self = value.settingNormalized
     }
 
-    public static func settingPrecedes(_ lhs: Double, _ rhs: Double) -> Bool { lhs < rhs }
+    static func settingPrecedes(_ lhs: Double, _ rhs: Double) -> Bool { lhs < rhs }
 
-    public var settingNormalized: Double { PlaybackRate.clamped(self) }
+    var settingNormalized: Double { PlaybackRate.clamped(self) }
 }
 
 /// A size in bytes, never negative.
 extension Int64: WatchSettingValue {
-    public var settingPropertyList: Any { NSNumber(value: self) }
+    var settingPropertyList: Any { NSNumber(value: self) }
 
-    public init?(settingPropertyList value: Any) {
+    init?(settingPropertyList value: Any) {
         guard let value = LinkFields.integer(value), value >= 0 else { return nil }
         self = value
     }
 
-    public static func settingPrecedes(_ lhs: Int64, _ rhs: Int64) -> Bool { lhs < rhs }
+    static func settingPrecedes(_ lhs: Int64, _ rhs: Int64) -> Bool { lhs < rhs }
 
-    public var settingNormalized: Int64 { Swift.max(self, 0) }
+    var settingNormalized: Int64 { Swift.max(self, 0) }
 }
 
-public extension WatchSettingValue where Self: RawRepresentable, RawValue == String {
+extension WatchSettingValue where Self: RawRepresentable, RawValue == String {
     var settingPropertyList: Any { rawValue }
 
     /// Nil for a name this version does not know: a choice added later is
@@ -261,6 +283,26 @@ public extension WatchSettingValue where Self: RawRepresentable, RawValue == Str
     }
 
     static func settingPrecedes(_ lhs: Self, _ rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
+}
+
+extension WatchSettings.Field where Value: WatchSettingValue {
+    /// Whether this is the change that stands when the two meet.
+    ///
+    /// The later one. At the same instant, the one from the device that
+    /// ranks higher. And for the same instant on the same device, which a
+    /// device does not write (see `WatchSettings.set`) but a damaged copy
+    /// could claim, the greater value: any rule will do there so long as
+    /// both devices apply the same one, because what matters is that they
+    /// end up holding the same thing.
+    func supersedes(_ other: Self) -> Bool {
+        if modifiedAt != other.modifiedAt { return modifiedAt > other.modifiedAt }
+        if origin != other.origin { return origin.rank > other.origin.rank }
+        return Value.settingPrecedes(other.value, value)
+    }
+
+    func merged(with other: Self) -> Self {
+        other.supersedes(self) ? other : self
+    }
 }
 
 extension WatchSettings.SpeakerPolicy: WatchSettingValue {}
@@ -317,7 +359,7 @@ public extension WatchSettings {
         static let origin = "origin"
     }
 
-    private static func entry<Value>(_ field: Field<Value>) -> [String: Any] {
+    private static func entry<Value: WatchSettingValue>(_ field: Field<Value>) -> [String: Any] {
         [
             Key.value: field.value.settingPropertyList,
             Key.modifiedAt: NSNumber(value: field.modifiedAt),
@@ -325,7 +367,7 @@ public extension WatchSettings {
         ]
     }
 
-    private static func field<Value>(_ fields: LinkFields, _ key: String) -> Field<Value>? {
+    private static func field<Value: WatchSettingValue>(_ fields: LinkFields, _ key: String) -> Field<Value>? {
         guard let entry = fields.optionalFields(key),
               let raw = entry.values[Key.value], let value = Value(settingPropertyList: raw),
               let modifiedAt = entry.optionalInt64(Key.modifiedAt), modifiedAt >= 0,
