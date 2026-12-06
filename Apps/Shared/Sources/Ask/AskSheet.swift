@@ -546,7 +546,9 @@ struct AskSheet: View {
         if choice == .cloud, let limit = Self.cloudLimitSentence(for: cloud) {
             return .warning(limit)
         }
-        return .caption(for: choice, authMethod: choiceAuthMethod)
+        // The third label only where this book has earlier ones to send: the
+        // same condition as the caption and the button that would send them.
+        return .caption(for: choice, authMethod: choiceAuthMethod, offersSeries: showsSeriesSendButtons)
     }
 
     private var choiceAuthMethod: AIKeys.AuthMethod {

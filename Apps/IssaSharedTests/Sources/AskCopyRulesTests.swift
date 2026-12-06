@@ -20,7 +20,8 @@ struct AskCopyRulesTests {
     static var disclosures: [String] {
         var all: [String] = [
             AskAICopy.bandDevice, AskAICopy.bandApple, AskAICopy.bandAccounts, AskAICopy.bandChatGPT,
-            AskAICopy.labelQuestion, AskAICopy.labelBook, AskAICopy.applePolicyName,
+            AskAICopy.labelQuestion, AskAICopy.labelBook, AskAICopy.labelEarlierBooks,
+            AskAICopy.applePolicyName,
             AskAICopy.spoilers, AskAICopy.rowNothingConnected, AskAICopy.masterOffNote,
             AskAICopy.defaultNote, AskAICopy.defaultNoteNone, AskAICopy.factFree, AskAICopy.factOffline,
             AskAICopy.deviceUnavailableBand, AskAICopy.deviceUnavailableFact,
@@ -62,7 +63,13 @@ struct AskCopyRulesTests {
         }
         for answerer in AskAnswerer.allCases {
             for method in [AIKeys.AuthMethod.apiKey, .chatGPTOAuth] {
-                all.append(AskDisclosure.caption(for: answerer, authMethod: method).heading)
+                for offersSeries in [false, true] {
+                    // As VoiceOver reads the band: the heading and every
+                    // label under it.
+                    all.append(AskDisclosure.caption(
+                        for: answerer, authMethod: method, offersSeries: offersSeries,
+                    ).spoken)
+                }
             }
         }
         return all
@@ -95,16 +102,57 @@ struct AskCopyRulesTests {
         }
     }
 
-    @Test("every place that sends something names both things it sends")
+    // MARK: - What each band lists
+
+    /// Every band a place that sends something is drawn with, outside the Ask
+    /// sheet: the cards, the consent pages, the key pages and the manage pages.
+    static var bandsThatSend: [AskDisclosure] {
+        var bands: [AskDisclosure] = [.apple, .accounts, .chatGPT]
+        for kind in ProviderKind.allCases { bands += [.provider(kind), .key(kind)] }
+        return bands
+    }
+
+    @Test("every place that sends something names all three things it can be sent")
     func labelsWhereSomethingIsSent() {
-        #expect(AskDisclosure.apple.showsLabels)
-        #expect(AskDisclosure.accounts.showsLabels)
-        #expect(AskDisclosure.chatGPT.showsLabels)
-        for kind in ProviderKind.allCases {
-            #expect(AskDisclosure.provider(kind).showsLabels)
-            #expect(AskDisclosure.key(kind).showsLabels)
+        for band in Self.bandsThatSend {
+            #expect(band.sent == [.question, .book, .earlierBooks], "\(band.heading)")
+            #expect(band.sent.map(\.title) == [
+                "Your question", "The book so far", "Earlier books, if you ask across the series",
+            ], "\(band.heading)")
+            #expect(band.showsLabels)
         }
-        #expect(!AskDisclosure.device.showsLabels, "nothing leaves the device, so nothing is listed")
+        #expect(AskDisclosure.device.sent.isEmpty, "nothing leaves the device, so nothing is listed")
+        #expect(!AskDisclosure.device.showsLabels)
+        #expect(AskDisclosure.warning("This iPhone can’t run Apple Intelligence.").sent.isEmpty)
+    }
+
+    @Test("VoiceOver hears the heading and every label as one sentence")
+    func bandsAreSpokenWhole() {
+        #expect(AskDisclosure.apple.spoken
+            == "Sent to Apple when you ask with it: Your question, The book so far, Earlier books, if you ask across the series")
+        for band in Self.bandsThatSend {
+            for label in band.sent { #expect(band.spoken.contains(label.title), "\(band.heading)") }
+        }
+        #expect(AskDisclosure.device.spoken == AskAICopy.bandDevice, "nothing is listed after it")
+    }
+
+    /// The sheet speaks for one book. Where that book has earlier ones on the
+    /// device to send, its band names them; where it has none, it does not
+    /// name what this question cannot send.
+    @Test("the Ask sheet's band names earlier books only where it offers to send them")
+    func sheetBandFollowsTheSeriesOffer() {
+        for answerer in [AskAnswerer.cloud, .openAI, .anthropic] {
+            for method in [AIKeys.AuthMethod.apiKey, .chatGPTOAuth] {
+                let offered = AskDisclosure.caption(for: answerer, authMethod: method, offersSeries: true)
+                #expect(offered.sent == [.question, .book, .earlierBooks], "\(answerer)")
+                let single = AskDisclosure.caption(for: answerer, authMethod: method, offersSeries: false)
+                #expect(single.sent == [.question, .book], "\(answerer)")
+            }
+        }
+        for offersSeries in [false, true] {
+            let device = AskDisclosure.caption(for: .device, authMethod: .apiKey, offersSeries: offersSeries)
+            #expect(device.sent.isEmpty, "the device is sent nothing, series or not")
+        }
     }
 
     // MARK: - Contrast

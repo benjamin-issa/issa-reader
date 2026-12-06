@@ -32,6 +32,10 @@ enum AskAICopy {
     static func bandKey(_ kind: ProviderKind) -> String { "Sent to \(kind.displayName) when you ask with this key" }
     static let labelQuestion = "Your question"
     static let labelBook = "The book so far"
+    /// The third thing a place can be sent (1.11.0), and the only one that
+    /// depends on how the question is asked: the label says so itself, since
+    /// the cards in Settings show it whatever book is open.
+    static let labelEarlierBooks = "Earlier books, if you ask across the series"
 
     static let governedBy = "Governed by"
     static let applePolicyName = "Apple’s privacy policy"
