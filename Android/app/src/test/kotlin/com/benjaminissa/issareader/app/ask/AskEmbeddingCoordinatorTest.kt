@@ -4,18 +4,32 @@ import com.benjaminissa.issareader.app.TestEpub
 import com.benjaminissa.issareader.app.TestTokens
 import com.benjaminissa.issareader.app.ask.AskHarness.Companion.boundary
 import com.benjaminissa.issareader.app.ask.AskHarness.Companion.source
+import com.benjaminissa.issareader.ask.AskAnswer
 import com.benjaminissa.issareader.ask.AskAnswerer
 import com.benjaminissa.issareader.ask.AskAvailability
+import com.benjaminissa.issareader.ask.AskEngine
+import com.benjaminissa.issareader.ask.AskFailure
+import com.benjaminissa.issareader.ask.AskIndexStore
+import com.benjaminissa.issareader.ask.AskPhase
 import com.benjaminissa.issareader.ask.BookSource
+import com.benjaminissa.issareader.ask.EmbeddingMode
 import com.benjaminissa.issareader.ask.EmbeddingModel
+import com.benjaminissa.issareader.ask.ParatextPolicy
 import com.benjaminissa.issareader.ask.ProviderKind
 import com.benjaminissa.issareader.ask.ProviderModel
 import com.benjaminissa.issareader.ask.ScriptedAnswerModel
 import com.benjaminissa.issareader.ask.android.EmbeddingModelError
 import com.benjaminissa.issareader.ask.android.EmbeddingModelState
+import com.benjaminissa.issareader.testing.Fixtures
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -23,6 +37,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.Executors
+import kotlin.coroutines.EmptyCoroutineContext
 
 /**
  * The optional search model, as the coordinator wires it: Swift's
@@ -577,6 +593,167 @@ class AskEmbeddingCoordinatorTest {
             coordinator.prepare(source("other-uuid"))
             delay(100)
             assertEquals(1, searchModel.prewarms.get())
+        }
+    }
+
+    @Test
+    fun `coming back to the app with the sheet still open loads the model again`() = harness().use { harness ->
+        harness.run {
+            checked()
+            coordinator.prepare(source())
+            waitUntil("the model to be loaded") { searchModel!!.prewarms.get() == 1 }
+            coordinator.appDidEnterBackground()
+            assertEquals(1, searchModel!!.unloads.get())
+            coordinator.appDidBecomeActive()
+            waitUntil("the model to be loaded again") { searchModel.prewarms.get() == 2 }
+            assertTrue(searchModel.isResident)
+
+            // The sheet closed while the reader was away: nothing to load it for.
+            coordinator.sheetDismissed(source().bookUuid)
+            coordinator.appDidEnterBackground()
+            coordinator.appDidBecomeActive()
+            delay(100)
+            assertEquals(2, searchModel.prewarms.get())
+        }
+    }
+
+    // The earlier books of a series (1.11.0)
+
+    /** A question holds indexing back while it is at work on this phone, and no longer. */
+    @Test
+    fun `a provider's question is at work on this phone only while it reads the index`() {
+        val provider = AskAnswerer.OPENAI
+        fun working(phase: AskPhase) = AskJob.State.Working(phase)
+        // Swift's change: these two used to leave indexing running beside the question's own search.
+        assertTrue(AskCoordinator.isAtWorkOnThisPhone(provider, working(AskPhase.PreparingIndex(done = 1, total = 9))))
+        assertTrue(AskCoordinator.isAtWorkOnThisPhone(provider, working(AskPhase.Retrieving)))
+        assertFalse("the provider has it: the phone is free", AskCoordinator.isAtWorkOnThisPhone(provider, working(AskPhase.Thinking)))
+        assertFalse(AskCoordinator.isAtWorkOnThisPhone(provider, working(AskPhase.Answering)))
+        // The phone's own model has the processor for the whole of its answer.
+        for (phase in listOf(AskPhase.PreparingIndex(0, 1), AskPhase.Retrieving, AskPhase.Thinking, AskPhase.Answering)) {
+            assertTrue("$phase", AskCoordinator.isAtWorkOnThisPhone(AskAnswerer.DEVICE, working(phase)))
+        }
+        // And a question that is over is nobody's work.
+        val answered = AskJob.State.Answered(AskAnswer(text = "A", citations = emptyList(), notYetRevealed = false))
+        for (answerer in listOf(AskAnswerer.DEVICE, provider)) {
+            assertFalse(AskCoordinator.isAtWorkOnThisPhone(answerer, answered))
+            assertFalse(AskCoordinator.isAtWorkOnThisPhone(answerer, AskJob.State.Failed(AskFailure.Unavailable)))
+        }
+    }
+
+    private fun seriesVolume(uuid: String) = BookSource(uuid, Fixtures.epub("readalong.epub"))
+
+    @Test
+    fun `the sheet's earlier volumes are indexed and handed to the scheduler newest first, and closing the sheet lets go of them`() =
+        harness().use { harness ->
+            harness.run {
+                checked()
+                val open = source()
+                val book1 = seriesVolume("series-b1")
+                val book2 = seriesVolume("series-b2")
+                val book3 = seriesVolume("series-b3")
+                coordinator.readerShowing(open, chapterIndex = 2)
+
+                // Oldest first, as the series is read; newest first, as it is worked through.
+                coordinator.prepareEarlierVolumes(listOf(book1, book2, book3), open.bookUuid)
+                assertEquals(listOf("series-b3", "series-b2", "series-b1"), coordinator.earlierVolumesBeingEmbedded(open.bookUuid))
+                val warmUp = checkNotNull(coordinator.earlierWarmUpTask()) { "nothing was warmed" }
+                // The same books again are the same warm-up, not another.
+                coordinator.prepareEarlierVolumes(listOf(book1, book2, book3), open.bookUuid)
+                assertSame(warmUp, coordinator.earlierWarmUpTask())
+                warmUp.join()
+                assertNull("a warm-up that finished clears itself", coordinator.earlierWarmUpTask())
+                for (volume in listOf(book1, book2, book3)) {
+                    assertTrue("${volume.bookUuid} has no index", coordinator.store.isParatextClassified(volume.bookUuid))
+                }
+                assertEquals("getting ready is never a call to the phone's model", 0, platform.modelCalls)
+
+                // A download deleted is dropped from the list by name: the middle one, here.
+                coordinator.remove("series-b2")
+                assertEquals(listOf("series-b3", "series-b1"), coordinator.earlierVolumesBeingEmbedded(open.bookUuid))
+
+                // The reader chose the phone's own model, or left the series: none.
+                coordinator.prepareEarlierVolumes(emptyList(), open.bookUuid)
+                assertTrue(coordinator.earlierVolumesBeingEmbedded(open.bookUuid).isEmpty())
+                assertNull(coordinator.earlierWarmUpTask())
+            }
+        }
+
+    /**
+     * Swift's `schedulerEmbedsEarlierVolumesNewestFirst`, against the real
+     * index: with the open book done, Book 3 is embedded to its end before
+     * Book 2 is begun, each with its front and back matter left out.
+     */
+    @Test
+    fun `the scheduler finishes earlier series books newest first, each to its end, with their extras left out`() {
+        class OrderCheckingEmbedder(private val store: AskIndexStore, private val book3: String, private val book2: String) : EmbeddingModel {
+            override val modelId = "fast-series-mock"
+
+            @Volatile var sawBook3DoneBeforeBook2Started = false
+
+            @Volatile var sawBook2BeforeBook3Done = false
+
+            override suspend fun embed(texts: List<String>, mode: EmbeddingMode): List<FloatArray> {
+                val p3 = runCatching { store.embeddingProgress(book3, modelId, null, ensureSpans = false, paratext = ParatextPolicy.FORCED) }.getOrNull()
+                val p2 = runCatching { store.embeddingProgress(book2, modelId, null, ensureSpans = false, paratext = ParatextPolicy.FORCED) }.getOrNull()
+                if (p3 != null && p3.total > 0 && p3.embedded == p3.total && (p2?.embedded ?: 0) == 0) sawBook3DoneBeforeBook2Started = true
+                if (p2 != null && p2.embedded > 0 && p3 != null && p3.embedded < p3.total) sawBook2BeforeBook3Done = true
+                return texts.map { floatArrayOf(1f, 0f, 0f, 0f) }
+            }
+        }
+
+        val directory = AskHarness.temporaryDirectory()
+        val dispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        val scope = CoroutineScope(SupervisorJob() + dispatcher)
+        try {
+            val store = AskIndexStore(directory)
+            val book4 = seriesVolume("series-b4")
+            val book3 = seriesVolume("series-b3")
+            val book2 = seriesVolume("series-b2")
+            val book1 = seriesVolume("series-b1")
+            val embedder = OrderCheckingEmbedder(store, book3.bookUuid, book2.bookUuid)
+            val preparer = AskEngine(model = ScriptedAnswerModel(), store = store)
+            val scheduler = EmbeddingScheduler(
+                scope = scope,
+                work = StoreEmbeddingWork(store) { preparer.prepareIndex(it) },
+                model = null,
+                activeEmbedder = { embedder },
+                // Cool and on the charger, as Swift's test says its phone is.
+                environment = FakeEnvironment(),
+                batchContext = { EmptyCoroutineContext },
+            )
+            runBlocking(dispatcher) {
+                withTimeout(120_000) {
+                    // Newest first, Book 3 then Book 2, before Book 4 is opened.
+                    scheduler.setEarlierVolumes(listOf(book3, book2), book4.bookUuid)
+                    scheduler.activateBook(book4, chapterIndex = 0)
+
+                    suspend fun finished(uuid: String): Boolean {
+                        val progress = runCatching { store.embeddingProgress(uuid, embedder.modelId, null, ensureSpans = false, paratext = ParatextPolicy.FORCED) }.getOrNull()
+                        return progress != null && progress.total > 0 && progress.embedded == progress.total
+                    }
+                    while (!(finished(book3.bookUuid) && finished(book2.bookUuid))) delay(20)
+                    assertTrue("Book 3 should be finished before Book 2 is begun", embedder.sawBook3DoneBeforeBook2Started)
+                    assertFalse("Book 2 must never be embedded before Book 3 is finished", embedder.sawBook2BeforeBook3Done)
+
+                    // Taking the earlier volumes away keeps Book 1 from ever being embedded.
+                    scheduler.setEarlierVolumes(listOf(book1), book4.bookUuid)
+                    scheduler.setEarlierVolumes(emptyList(), book4.bookUuid)
+                    scheduler.removeBook(book2.bookUuid)
+                    scheduler.deactivateBook(book4.bookUuid)
+                    delay(100)
+                    assertFalse(scheduler.isDriverRunning)
+                    val book1Progress = runCatching {
+                        store.embeddingProgress(book1.bookUuid, embedder.modelId, null, ensureSpans = false, paratext = ParatextPolicy.FORCED)
+                    }.getOrNull()
+                    assertEquals("Book 1 was embedded after the series was taken away", 0, book1Progress?.embedded ?: 0)
+                }
+            }
+            scheduler.close()
+        } finally {
+            scope.cancel()
+            dispatcher.close()
+            directory.deleteRecursively()
         }
     }
 

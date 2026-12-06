@@ -15,6 +15,7 @@ import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -99,7 +100,9 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import com.benjaminissa.issareader.app.ask.AskAICopy
 import com.benjaminissa.issareader.app.ask.AskCoordinator
+import com.benjaminissa.issareader.app.local.LocalLibrary
 import com.benjaminissa.issareader.app.model.AppModel
 import com.benjaminissa.issareader.app.model.Clipboard
 import com.benjaminissa.issareader.app.model.CustomFonts
@@ -170,6 +173,8 @@ class ReaderEnvironment(
     val nowPlaying: NowPlayingController? = null,
     val ask: AskCoordinator? = null,
     val fontImport: FontImport = FontImport(CustomFonts(fonts), contentResolver = null),
+    /** The reader's own books, which a series may run through as well as the server's. */
+    val local: LocalLibrary? = null,
 )
 
 /** The sheets the reader presents, one at a time. */
@@ -269,6 +274,16 @@ fun ReaderView(
 
     // The setting *and* the device: the sparkle shows only where Ask can run.
     val showsAsk = environment.ask?.isOffered == true
+
+    // Ask, opened already listening: what holding the sparkle does, where the
+    // phone has a recogniser of its own. The sheet takes the request up as it
+    // opens.
+    val askByVoice: (() -> Unit)? = environment.ask?.takeIf { showsAsk && it.voice.isAvailable }?.let { ask ->
+        {
+            ask.voice.requestLaunch(uuid)
+            sheet = ReaderSheetKind.ASK
+        }
+    }
 
     BoxWithConstraints(
         Modifier
@@ -384,6 +399,7 @@ fun ReaderView(
             indexing = showsAsk && ask != null && ask.isIndexing(uuid),
             onClose = onClose,
             onSheet = { sheet = it },
+            onAskByVoice = askByVoice,
             stopNarrationEnabled = model.hasNarrationMarker && environment.app?.isHandingOffToReader(model.book.uuid) != true,
             // On the app's scope, not the screen's: a stop that writes an
             // audiobook's position first must not be cut off halfway by the
@@ -493,7 +509,13 @@ fun ReaderView(
         ReaderSheetKind.ASK -> {
             val ask = environment.ask
             if (ask != null) {
-                AskSheet(model = model, coordinator = ask) { sheet = null }
+                AskSheet(
+                    model = model,
+                    coordinator = ask,
+                    app = environment.app,
+                    local = environment.local,
+                    appScope = environment.appScope,
+                ) { sheet = null }
             } else {
                 LaunchedEffect(Unit) { sheet = null }
             }
@@ -936,6 +958,7 @@ private fun TopBar(
     indexing: Boolean,
     onClose: () -> Unit,
     onSheet: (ReaderSheetKind) -> Unit,
+    onAskByVoice: (() -> Unit)?,
     stopNarrationEnabled: Boolean,
     onStopNarration: () -> Unit,
     modifier: Modifier = Modifier,
@@ -971,6 +994,9 @@ private fun TopBar(
             Box(contentAlignment = Alignment.CenterStart) {
                 // The sparkle says its state with the glyph: a pulse while an
                 // answer is being worked out, the accent's dot when one waits.
+                // A tap opens Ask to type; a long press opens it listening.
+                // To TalkBack the long press is an action by name, as the
+                // iPhone's is, and its hint is worded from that name.
                 BarGlyph(
                     Symbols.sparkles, askState.label, theme, enabled = visible, modifier = Modifier.testTag("reader.ask"),
                     glyph = {
@@ -978,6 +1004,8 @@ private fun TopBar(
                             AskSparkle(askState, tint = theme.text.color, dot = theme.accent.color)
                         }
                     },
+                    onLongClick = onAskByVoice,
+                    onLongClickLabel = AskAICopy.VOICE_ACTION_LABEL,
                 ) {
                     onSheet(ReaderSheetKind.ASK)
                 }
@@ -1077,19 +1105,34 @@ private fun BarGlyph(
     iconSize: Dp = 24.dp,
     modifier: Modifier = Modifier,
     glyph: (@Composable () -> Unit)? = null,
+    onLongClick: (() -> Unit)? = null,
+    onLongClickLabel: String? = null,
     onClick: () -> Unit,
 ) {
     Box(
         modifier
             .size(width = barGlyphWidth, height = readerBarHeight)
-            .clickable(
+            .combinedClickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = glyphIndication(20.dp),
                 enabled = enabled,
                 role = Role.Button,
+                onLongClickLabel = onLongClickLabel.takeIf { onLongClick != null },
+                onLongClick = onLongClick,
                 onClick = onClick,
             )
-            .semantics { contentDescription = label },
+            .semantics {
+                contentDescription = label
+                // A screen reader's own menu of actions, where a press cannot be held.
+                if (onLongClick != null && onLongClickLabel != null && enabled) {
+                    customActions = listOf(
+                        CustomAccessibilityAction(onLongClickLabel) {
+                            onLongClick()
+                            true
+                        },
+                    )
+                }
+            },
         contentAlignment = Alignment.Center,
     ) {
         if (glyph != null) {

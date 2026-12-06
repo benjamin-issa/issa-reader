@@ -171,6 +171,8 @@ class AskHarness(
     var networkCost: NetworkCost = NetworkCost(),
     /** The phone's heat and power: cool and on the charger, unless a test says otherwise. */
     val environment: FakeEnvironment = FakeEnvironment(),
+    /** Ask by voice, made on the coordinator's own thread: none, unless a test is about it. */
+    voice: ((CoroutineScope) -> AskVoiceSession)? = null,
 ) : AutoCloseable {
     val dispatcher: ExecutorCoroutineDispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
     val scope = CoroutineScope(SupervisorJob() + dispatcher)
@@ -206,6 +208,7 @@ class AskHarness(
         embeddingEnvironment = environment,
         // On the coordinator's own thread, and at no priority: there is no phone under this.
         embeddingBatchContext = { EmptyCoroutineContext },
+        voice = voice?.invoke(scope),
     )
 
     /** Runs [block] on the coordinator's own thread, as the app runs everything on the main one. */

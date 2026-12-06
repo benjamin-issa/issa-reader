@@ -190,6 +190,9 @@ enum class ReaderCommand(val rawValue: String) {
     /** A question about the book in front. */
     ASK("ask"),
 
+    /** The same, by voice: Ask opens already listening, on the phone's own recogniser. */
+    ASK_BY_VOICE("askByVoice"),
+
     /** Play with no player yet: the narrated book in front starts its narration. */
     PLAY_PAUSE("playPause"),
 }

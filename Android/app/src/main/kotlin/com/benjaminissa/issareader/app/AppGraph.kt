@@ -3,6 +3,7 @@ package com.benjaminissa.issareader.app
 import android.content.ComponentCallbacks2
 import android.content.Context
 import android.os.Handler
+import android.os.LocaleList
 import android.os.Looper
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.lifecycle.DefaultLifecycleObserver
@@ -10,12 +11,16 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import com.benjaminissa.issareader.app.ask.AIKeys
 import com.benjaminissa.issareader.app.ask.AndroidEmbeddingEnvironment
+import com.benjaminissa.issareader.app.ask.AndroidOnDeviceSpeech
+import com.benjaminissa.issareader.app.ask.AndroidSpeechVoiceCapture
 import com.benjaminissa.issareader.app.ask.ChatGptSignIn
 import com.benjaminissa.issareader.app.ask.AskCoordinator
 import com.benjaminissa.issareader.app.ask.AskNotificationRouter
 import com.benjaminissa.issareader.app.ask.AskNotifier
+import com.benjaminissa.issareader.app.ask.AskVoiceSession
 import com.benjaminissa.issareader.app.ask.GeminiNanoPlatform
 import com.benjaminissa.issareader.app.ask.LiteRtSearchModel
+import com.benjaminissa.issareader.app.ask.MicrophonePermission
 import com.benjaminissa.issareader.app.ask.NetworkCost
 import com.benjaminissa.issareader.app.ask.PlayModelPack
 import com.benjaminissa.issareader.app.ask.SearchModel
@@ -57,9 +62,11 @@ import com.benjaminissa.issareader.core.networking.ApiClient
 import com.benjaminissa.issareader.core.networking.ServerAddress
 import com.benjaminissa.issareader.core.sync.LibraryService
 import com.benjaminissa.issareader.playback.MediaBackend
+import com.benjaminissa.issareader.playback.MicrophoneSession
 import com.benjaminissa.issareader.playback.android.AndroidDurationMeasurer
 import com.benjaminissa.issareader.playback.android.AndroidMediaSupport
 import com.benjaminissa.issareader.playback.android.ExoMediaBackend
+import com.benjaminissa.issareader.playback.android.MicrophoneFocus
 import com.benjaminissa.issareader.render.android.ReaderFonts
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -243,6 +250,32 @@ class AppGraph(
     val searchModelDownloads = SearchModelDownloadWork(context, searchModel, mainScope)
 
     /**
+     * The system's question about the microphone, which the Ask sheet puts
+     * when a voice turn asks: one for the turn and the sheet to share.
+     */
+    val microphonePermission: MicrophonePermission = MicrophonePermission.of(context)
+
+    /**
+     * Ask by voice: the one turn of the app, on the system's on-device
+     * recogniser and nothing else. Built at launch and costing nothing: it
+     * asks the system whether there is such a recogniser only when a screen
+     * wants to know, and opens the microphone only when the reader taps it.
+     */
+    val askVoice: AskVoiceSession = AskVoiceSession(
+        capture = AndroidSpeechVoiceCapture(
+            speech = AndroidOnDeviceSpeech(context),
+            permission = microphonePermission,
+            scope = mainScope,
+            systemLocales = {
+                val locales = LocaleList.getDefault()
+                List(locales.size()) { locales[it] }
+            },
+        ),
+        microphone = MicrophoneSession(MicrophoneFocus(context), mainScope),
+        scope = mainScope,
+    )
+
+    /**
      * Every question in flight, above the reader: `AppModel.readerDidClose`
      * evicts a reader's model the moment its screen goes away, and an answer
      * has to outlive that.
@@ -267,6 +300,8 @@ class AppGraph(
         searchModelDownloads = searchModelDownloads,
         networkCost = { NetworkCost.current(context) },
         embeddingEnvironment = AndroidEmbeddingEnvironment(context),
+        voice = askVoice,
+        microphonePermission = microphonePermission,
     )
 
     /** What a tapped Ask notification opens: the book, and its answer's sheet. */

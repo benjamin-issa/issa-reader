@@ -57,6 +57,16 @@ class HeldTransfer(
         }
     }
 
+    /** The transfer ending without its file, as one does when the connection goes. */
+    fun fail(message: String) {
+        if (state != State.RUNNING) return
+        state = State.CANCELING
+        post {
+            events.onCompleted(this, TransferError(TransferError.Kind.OTHER, message))
+            state = State.COMPLETED
+        }
+    }
+
     /** The file arriving, as the backend would hand it over, then the transfer ending. */
     fun finish(file: File, mimeType: String = "application/epub+zip") {
         if (state != State.RUNNING) return

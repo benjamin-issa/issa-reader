@@ -18,6 +18,7 @@ import com.benjaminissa.issareader.core.model.ReadingProgress
 import com.benjaminissa.issareader.core.model.ReadiumLocator
 import com.benjaminissa.issareader.core.model.StoredPosition
 import com.benjaminissa.issareader.core.model.asProgression
+import com.benjaminissa.issareader.core.networking.StorytellerError
 import com.benjaminissa.issareader.core.sync.PositionOrigin
 import com.benjaminissa.issareader.core.sync.ProgressService
 import com.benjaminissa.issareader.epub.EpubFontResolver
@@ -766,12 +767,31 @@ class ReaderModel(
             val alreadyOnDisk = downloadHost?.isDownloaded(book, opening.format) ?: content.isDownloaded(book, opening.format)
             phase = if (alreadyOnDisk) Phase.Loading("Opening…") else Phase.Downloading(0, 0)
             val host = downloadHost
-            when {
-                alreadyOnDisk -> content.localUrl(book, opening.format)
-                host != null -> host.downloadAndWait(book, opening.format) { written, total ->
-                    phase = Phase.Downloading(written, total)
+            if (alreadyOnDisk) {
+                content.localUrl(book, opening.format)
+            } else {
+                try {
+                    if (host != null) {
+                        host.downloadAndWait(book, opening.format) { written, total ->
+                            phase = Phase.Downloading(written, total)
+                        }
+                    } else {
+                        content.ensureDownloaded(book, opening.format)
+                    }
+                } catch (error: Exception) {
+                    // Offline: when the small ebook is already here — from
+                    // Series Ask's download of an earlier book, say — and the
+                    // read-along that was wanted could not be fetched for any
+                    // reason but the reader's own cancel, the ebook is opened
+                    // rather than leaving the reader with nothing.
+                    val wasCancelled = !currentCoroutineContext().isActive ||
+                        error is CancellationException ||
+                        (error as? StorytellerError.Download)?.reason == AppModel.DOWNLOAD_CANCELLED
+                    val ebookOnDisk = !wasCancelled && opening.format == BookContentService.Format.READALOUD &&
+                        (host?.isDownloaded(book, BookContentService.Format.EBOOK) ?: content.isDownloaded(book, BookContentService.Format.EBOOK))
+                    if (!ebookOnDisk) throw error
+                    content.localUrl(book, BookContentService.Format.EBOOK)
                 }
-                else -> content.ensureDownloaded(book, opening.format)
             }
         }
     }
@@ -2554,7 +2574,12 @@ class ReaderModel(
         val page = currentPage ?: return null
         val entry = readalong?.activeEntry
         val href = currentSpineHref
-        if (isPlaying && entry != null && href != null &&
+        // Still the voice while Ask by voice has it paused to listen: the
+        // reader has heard no further than the sentence it stopped on, and a
+        // question asked across that pause must not be bounded by the whole
+        // page instead.
+        val narrating = isPlaying || readalong?.player?.lastStopReason == AudioPlayer.StopReason.VOICE_INPUT
+        if (narrating && entry != null && href != null &&
             ReadiumLocator(href = entry.textHref, type = XHTML).matchesHref(href)
         ) {
             val range = layout.fragmentRange(entry.fragmentId)

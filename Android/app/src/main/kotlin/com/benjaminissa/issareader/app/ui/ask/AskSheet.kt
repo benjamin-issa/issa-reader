@@ -1,7 +1,11 @@
 package com.benjaminissa.issareader.app.ui.ask
 
 import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.EaseInOut
@@ -11,9 +15,11 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -48,13 +54,16 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -63,10 +72,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
@@ -74,29 +87,51 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.constrainHeight
+import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.dp
 import com.benjaminissa.issareader.app.ask.AskAICopy
 import com.benjaminissa.issareader.app.ask.AskCoordinator
 import com.benjaminissa.issareader.app.ask.AskDefaults
 import com.benjaminissa.issareader.app.ask.AskDevice
 import com.benjaminissa.issareader.app.ask.AskJob
+import com.benjaminissa.issareader.app.ask.AskSeriesDownloadPhase
+import com.benjaminissa.issareader.app.ask.AskSeriesResolution
+import com.benjaminissa.issareader.app.ask.AskVoiceFailure
+import com.benjaminissa.issareader.app.ask.AskVoiceSession
+import com.benjaminissa.issareader.app.ask.AskVoiceText
+import com.benjaminissa.issareader.app.ask.askBookSource
+import com.benjaminissa.issareader.app.ask.askBoundary
+import com.benjaminissa.issareader.app.local.LocalLibrary
+import com.benjaminissa.issareader.app.model.AppModel
 import com.benjaminissa.issareader.app.model.Clipboard
 import com.benjaminissa.issareader.app.reader.ReaderModel
+import com.benjaminissa.issareader.app.ui.local.isAccessibilityTextSize
 import com.benjaminissa.issareader.ask.AskAnswer
 import com.benjaminissa.issareader.ask.AskAnswerer
 import com.benjaminissa.issareader.ask.AskFailure
+import com.benjaminissa.issareader.ask.AskScope
 import com.benjaminissa.issareader.ask.AskSource
 import com.benjaminissa.issareader.ask.AskSuggestions
+import com.benjaminissa.issareader.ask.AskVoiceAlternative
 import com.benjaminissa.issareader.ask.Passage
+import com.benjaminissa.issareader.core.Session
 import com.benjaminissa.issareader.ui.BetaPill
 import com.benjaminissa.issareader.ui.EInk
 import com.benjaminissa.issareader.ui.Metrics
@@ -107,8 +142,16 @@ import com.benjaminissa.issareader.ui.Symbols
 import com.benjaminissa.issareader.ui.Typography
 import com.benjaminissa.issareader.ui.WaitingIndicator
 import com.benjaminissa.issareader.ui.einkOutline
-import kotlin.math.roundToInt
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.UUID
+import kotlin.math.roundToInt
 
 /**
  * A conversation about the book on screen, nothing kept: the sheet the
@@ -129,20 +172,36 @@ import kotlinx.coroutines.launch
  * page the question is about stays visible behind it, growing to the full
  * height only when an answer genuinely needs the room — the iPhone's medium
  * and large detents.
+ *
+ * @param app the reader's library and its downloads, which the earlier books
+ *   of a series are found in and fetched through; null in a screen built
+ *   without one, where a series is never offered.
+ * @param local the reader's own books, which a series may run through too.
+ * @param appScope where a download the reader starts here runs, so closing
+ *   the sheet does not stop it.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AskSheet(model: ReaderModel, coordinator: AskCoordinator, onDismiss: () -> Unit) {
+fun AskSheet(
+    model: ReaderModel,
+    coordinator: AskCoordinator,
+    app: AppModel? = null,
+    local: LocalLibrary? = null,
+    appScope: CoroutineScope? = null,
+    onDismiss: () -> Unit,
+) {
     val uuid = model.book.uuid
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
     val scope = rememberCoroutineScope()
     var large by remember(uuid) { mutableStateOf(false) }
     var closed by remember(uuid) { mutableStateOf(false) }
+    // A name for this presentation, so a voice turn belongs to the sheet that started it.
+    val sheetId = remember(uuid) { UUID.randomUUID() }
 
     fun close() {
         if (closed) return
         closed = true
-        coordinator.sheetDismissed(uuid)
+        coordinator.sheetDismissed(uuid, sheetId)
         onDismiss()
     }
 
@@ -165,6 +224,26 @@ fun AskSheet(model: ReaderModel, coordinator: AskCoordinator, onDismiss: () -> U
         }
     }
 
+    // The microphone, asked for the first time the reader taps it: the voice
+    // turn decides when, and only a screen can ask. Put once for each ask,
+    // however often the screen is rebuilt while the system's question is up.
+    val microphone = coordinator.microphonePermission
+    var microphoneAsked by rememberSaveable(uuid) { mutableStateOf(false) }
+    val microphoneLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        microphoneAsked = false
+        microphone?.answered(granted)
+    }
+    val asksForMicrophone = microphone?.isAsking == true
+    LaunchedEffect(asksForMicrophone) {
+        if (!asksForMicrophone) {
+            microphoneAsked = false
+            return@LaunchedEffect
+        }
+        if (microphoneAsked) return@LaunchedEffect
+        microphoneAsked = true
+        microphoneLauncher.launch(Manifest.permission.RECORD_AUDIO)
+    }
+
     PaperSheet(
         onDismissRequest = ::close,
         sheetState = sheetState,
@@ -174,6 +253,10 @@ fun AskSheet(model: ReaderModel, coordinator: AskCoordinator, onDismiss: () -> U
         AskSheetBody(
             model = model,
             coordinator = coordinator,
+            sheetId = sheetId,
+            app = app,
+            local = local,
+            appScope = appScope ?: scope,
             height = if (large) null else LocalConfiguration.current.screenHeightDp.dp * MEDIUM_FRACTION,
             onContentHeight = { height ->
                 // A little slack: the detent is about whether the answer fits,
@@ -182,6 +265,10 @@ fun AskSheet(model: ReaderModel, coordinator: AskCoordinator, onDismiss: () -> U
             },
             onDone = ::dismiss,
             onOpenSource = { passage ->
+                // The reader is leaving for the page, so narration the voice
+                // paused stays paused: closing the sheet would otherwise
+                // start it again.
+                coordinator.voice.sheetClosed(uuid, sheetId, resumingPlayback = false)
                 // A departure rather than a detour: closing discards the
                 // answer, so the passage is read out before the sheet goes.
                 dismiss()
@@ -202,6 +289,10 @@ private val LARGE_THRESHOLD = 300.dp
 private fun AskSheetBody(
     model: ReaderModel,
     coordinator: AskCoordinator,
+    sheetId: UUID,
+    app: AppModel?,
+    local: LocalLibrary?,
+    appScope: CoroutineScope,
     height: Dp?,
     onContentHeight: (Dp) -> Unit,
     onDone: () -> Unit,
@@ -209,7 +300,20 @@ private fun AskSheetBody(
 ) {
     val uuid = model.book.uuid
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
+    val voice = coordinator.voice
     var question by rememberSaveable(uuid) { mutableStateOf("") }
+    // The names the reader has met, read once as a voice turn starts: the
+    // same read leans the recogniser towards them and, when the turn ends,
+    // says which of its other readings is worth offering as a correction.
+    var voiceReadNames by remember(uuid) { mutableStateOf<List<String>>(emptyList()) }
+    // The earlier books of this book's series: what the library holds, the
+    // volumes opened from it, and the work that opens them.
+    var seriesResolution by remember(uuid) { mutableStateOf(AskSeriesResolution.empty) }
+    var seriesVolumes by remember(uuid) { mutableStateOf<List<AskScope.Volume>>(emptyList()) }
+    val seriesLoad = remember(uuid) { arrayOfNulls<Job>(1) }
+    val seriesDownload = remember(uuid) { arrayOfNulls<Job>(1) }
     var chips by remember(uuid) { mutableStateOf(AskSuggestions.chips(emptyList())) }
     // Whether the last Send arrived before the book had finished laying out.
     var isStillOpening by remember(uuid) { mutableStateOf(false) }
@@ -222,6 +326,75 @@ private fun AskSheetBody(
     // across the activity being rebuilt, as its own stack is; a ChatGPT
     // sign-in it lost track of anyway is taken up when the page next opens.
     var showingSettings by rememberSaveable(uuid) { mutableStateOf(false) }
+
+    // The places this question could go, the default first: only those that
+    // are on. Empty only where nothing can answer, and the sheet then says so.
+    val default = coordinator.defaultAnswerer
+    val choices = AskDefaults.defaultFirst(coordinator.offeredAnswerers, default)
+    val chosen = if (choices.isEmpty()) null else if (choice.answerer in choices) choice.answerer else default ?: choices.first()
+    val job = coordinator.job(uuid)
+    val mode = ComposerMode.of(job, choices)
+    val voiceTarget = if (mode == ComposerMode.FOLLOW_UP) AskVoiceSession.Target.FOLLOW_UP else AskVoiceSession.Target.COMPOSE
+
+    // Finds the earlier whole-number books of the series that are on the
+    // phone, opens their EPUBs' directories off the main thread, and starts
+    // their indexes warming — only with Ask on and one of the reader's own
+    // providers offered: a reader with Ask off, or with the phone's model
+    // alone, pays for no file read and no embedding of an earlier volume.
+    fun refreshSeries() {
+        seriesLoad[0]?.cancel()
+        val resolved = if (coordinator.isEnabled && coordinator.offeredAnswerers.any { it != AskAnswerer.DEVICE }) {
+            AskSeriesResolution.resolve(model.book, app, local)
+        } else {
+            AskSeriesResolution.empty
+        }
+        if (resolved.isEmpty) {
+            seriesResolution = resolved
+            seriesVolumes = emptyList()
+            seriesLoad[0] = null
+            coordinator.prepareEarlierVolumes(emptyList(), uuid)
+            return
+        }
+        seriesLoad[0] = scope.launch {
+            val opened = withContext(Dispatchers.IO) { resolved.openVolumes() }
+            ensureActive()
+            seriesVolumes = opened.volumes
+            seriesResolution = resolved.dropping(opened.failedNumbers)
+            coordinator.prepareEarlierVolumes(opened.volumes.map { it.source }, uuid)
+        }
+    }
+
+    fun startVoiceCapture(target: AskVoiceSession.Target) {
+        if (ComposerMode.of(coordinator.job(uuid), choices) == ComposerMode.WAITING) return
+        focusManager.clearFocus()
+        voiceReadNames = emptyList()
+        val source = model.askBookSource()
+        val boundary = model.askBoundary()
+        voice.start(
+            bookUuid = uuid,
+            sheetId = sheetId,
+            target = target,
+            existingText = question,
+            hintsProvider = hints@{
+                // After the earlier books' EPUBs have been opened, if they
+                // are being, so a tap on the microphone and a long press on
+                // the sparkle both get the whole series' names.
+                seriesLoad[0]?.join()
+                val resolvedSource = source ?: model.askBookSource() ?: return@hints emptyList()
+                val resolvedBoundary = boundary ?: model.askBoundary() ?: return@hints emptyList()
+                // The conversation's own scope once there is one; otherwise
+                // the one a series question asked now would have.
+                val conversation = coordinator.job(uuid)?.seriesScope?.takeIf { it.isSeries }
+                val vocabulary = coordinator.voiceVocabulary(
+                    resolvedSource, resolvedBoundary,
+                    conversation ?: seriesResolution.scope(resolvedSource, resolvedBoundary, seriesVolumes),
+                )
+                voiceReadNames = vocabulary.allReadNames
+                vocabulary.hints
+            },
+            pausing = model.readalong?.player,
+        ) { updated -> question = updated }
+    }
 
     // Keyed on whether the book has finished opening. The sparkle can open
     // this sheet while the book is still laying out, when there is no file to
@@ -246,17 +419,48 @@ private fun AskSheetBody(
         // is ever warmed (`AskCoordinator.prepare`).
         if (!coordinator.canAsk) return@LaunchedEffect
         coordinator.prepare(model)
+        refreshSeries()
+        // A long press on the sparkle opened this to listen.
+        if (voice.consumePendingLaunch(uuid)) startVoiceCapture(voiceTarget)
         chips = coordinator.suggestions(model)
     }
 
-    // The places this question could go, the default first: only those that
-    // are on. Empty only where nothing can answer, and the sheet then says so.
-    val default = coordinator.defaultAnswerer
-    val choices = AskDefaults.defaultFirst(coordinator.offeredAnswerers, default)
-    val answererChoice = if (choices.isEmpty()) {
+    // The same, asked for with the sheet already up.
+    val pendingLaunch = voice.pendingLaunchBookUuid
+    LaunchedEffect(pendingLaunch) {
+        if (pendingLaunch != uuid || !coordinator.canAsk) return@LaunchedEffect
+        if (voice.consumePendingLaunch(uuid)) startVoiceCapture(voiceTarget)
+    }
+
+    // The earlier books are resolved again whenever a book lands on the phone
+    // or leaves it, and whenever the places a question can go change.
+    LaunchedEffect(uuid) {
+        snapshotFlow { Triple(app?.downloadsRevision, app?.downloadedUuids?.size, coordinator.offeredAnswerers) }
+            .drop(1)
+            .collect { if (coordinator.canAsk) refreshSeries() }
+    }
+    DisposableEffect(uuid) {
+        onDispose {
+            seriesLoad[0]?.cancel()
+            seriesLoad[0] = null
+        }
+    }
+
+    // Typing over a notice is the reader moving on from it.
+    LaunchedEffect(uuid) {
+        snapshotFlow { question }.drop(1).collect { voice.clearNotice(uuid, sheetId) }
+    }
+
+    // A tick as the microphone opens: the reader may be looking at the page, not the sheet.
+    val haptics = LocalHapticFeedback.current
+    val micReady = voice.micReadyPulse
+    LaunchedEffect(micReady) {
+        if (micReady > 0 && voice.isListening(voiceTarget, uuid, sheetId)) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+    }
+
+    val answererChoice = if (chosen == null) {
         null
     } else {
-        val chosen = if (choice.answerer in choices) choice.answerer else default ?: choices.first()
         AskAnswererChoice(
             choices = choices,
             chosen = chosen,
@@ -271,25 +475,201 @@ private fun AskSheetBody(
         )
     }
 
-    val job = coordinator.job(uuid)
-
     // Sends a question to [place] as a new conversation, or says why it could
     // not be sent: a book still laying out has no position or file yet, and a
     // question dropped then vanished with no message. The question is kept,
     // because the fix is to send it again a moment later.
-    fun askAt(text: String, place: AskAnswerer): Boolean {
+    //
+    // The place is read once, here, and the coordinator asks at exactly it: a
+    // series question's scope is built from the same file and boundary the
+    // answer will be bounded by.
+    fun askAt(text: String, place: AskAnswerer, includeSeries: Boolean = false): Boolean {
         val asked = text.trim()
         if (asked.isEmpty()) return false
         // Gemini Nano, chosen while it cannot answer yet: the caption already
         // says why, and the question stays in the field.
         if (place == AskAnswerer.DEVICE && coordinator.deviceNotice != null) return false
-        if (coordinator.ask(asked, model, place) == null) {
+        val source = model.askBookSource()
+        val boundary = model.askBoundary()
+        val sent = if (source == null || boundary == null) {
+            null
+        } else {
+            coordinator.ask(
+                asked, source, boundary, place,
+                seriesScope = if (includeSeries) seriesResolution.scope(source, boundary, seriesVolumes) else null,
+            )
+        }
+        if (sent == null) {
             isStillOpening = true
             return false
         }
         isStillOpening = false
         question = ""
         return true
+    }
+
+    // The job's question again, from where the reader is now and with the
+    // earlier books it was asked with.
+    fun askAgain(failed: AskJob) {
+        val source = model.askBookSource() ?: return
+        val boundary = model.askBoundary() ?: return
+        coordinator.ask(failed.question, source, boundary, failed.answerer, seriesScope = failed.seriesScope?.withCurrent(source, boundary))
+    }
+
+    // The series half of a new question: its own send button where an earlier
+    // book is open on the phone and one of the reader's providers is chosen
+    // (the phone's own model answers about one book), and the card for the
+    // earlier books that are not here yet.
+    val showsSeriesSend = seriesVolumes.isNotEmpty() && !seriesResolution.isEmpty && chosen != null && chosen != AskAnswerer.DEVICE
+    val downloadStates = app?.downloads?.states?.collectAsState()?.value
+    val signedIn = app?.session?.state?.collectAsState()?.value as? Session.State.SignedIn
+    val isOnline = app?.reachability?.isOnline?.collectAsState()?.value ?: false
+    val seriesDownloads = if (app == null) {
+        null
+    } else {
+        seriesResolution.offeredDownloads(
+            askEnabled = coordinator.isEnabled,
+            deviceChosen = chosen == null || chosen == AskAnswerer.DEVICE,
+            // A reader signed in to the server, whom it has not told may not download.
+            mayDownload = signedIn != null && signedIn.user.permissions?.bookDownload != false,
+            isOnline = isOnline,
+            dismissed = coordinator.isSeriesDownloadDismissed(uuid),
+            state = { downloadStates?.get(it) },
+            refusal = { app.downloadRefusals[it] },
+        )
+    }
+
+    fun startEarlierSeriesDownloads(items: List<AskSeriesResolution.DownloadItem>) {
+        if (app == null || items.isEmpty()) return
+        seriesDownload[0]?.cancel()
+        // On the app's scope: a download the reader asked for goes on when the sheet closes.
+        seriesDownload[0] = appScope.launch {
+            for (item in items) {
+                if (!isActive) break
+                app.download(item.book, item.format)
+                if (!isActive) {
+                    app.cancelDownload(item.job)
+                    break
+                }
+            }
+        }
+    }
+
+    val series = AskSeriesView(
+        buttonTitle = if (showsSeriesSend) seriesResolution.buttonTitle else null,
+        caption = if (showsSeriesSend) seriesResolution.scopeCaption(omittingMissing = seriesDownloads?.coversAllMissing == true) else null,
+        card = seriesDownloads?.let { downloads ->
+            AskSeriesCardView(
+                phase = seriesResolution.downloadCardPhase(downloads, allMissing = !showsSeriesSend),
+                refusal = if (downloads.active.isEmpty()) downloads.refusal else null,
+                onDownload = { startEarlierSeriesDownloads(downloads.pending) },
+                onCancel = {
+                    seriesDownload[0]?.cancel()
+                    seriesDownload[0] = null
+                    for (item in downloads.active) app?.cancelDownload(item.job)
+                },
+                onRetry = { startEarlierSeriesDownloads(downloads.failed.map { it.item }) },
+                onDismiss = {
+                    // What failed or was turned away goes with the card.
+                    for (entry in downloads.failed) app?.cancelDownload(entry.item.job)
+                    for (item in downloads.pending) if (app?.downloadRefusals?.get(item.job) != null) app.cancelDownload(item.job)
+                    coordinator.dismissSeriesDownload(uuid)
+                },
+            )
+        },
+    )
+
+    val actions = AskSheetActions(
+        // A new question, where the selector says.
+        send = { askAt(it, answererChoice?.chosen ?: AskAnswerer.DEVICE) },
+        // The same, with the earlier books of the series.
+        sendSeries = { askAt(it, answererChoice?.chosen ?: AskAnswerer.DEVICE, includeSeries = true) },
+        // The next question of the conversation on screen, at its locked
+        // boundary and place.
+        followUp = followUp@{ text ->
+            val asked = text.trim()
+            if (asked.isEmpty() || coordinator.followUp(asked, uuid) == null) return@followUp false
+            question = ""
+            true
+        },
+        // A conversation that takes no more: a fresh one at the place it
+        // was at while that is still on, otherwise where a new question
+        // starts.
+        askAnew = { text ->
+            val place = coordinator.job(uuid)?.answerer?.takeIf { it in choices } ?: default ?: choices.firstOrNull() ?: AskAnswerer.DEVICE
+            askAt(text, place)
+        },
+        askAt = { text, place -> askAt(text, place) },
+        // Asked again where it was asked, straight to the coordinator, as
+        // the iPhone's does: whatever the reader has typed since stays in
+        // the field, and so does what the field last said about the book
+        // opening.
+        tryAgain = { failed ->
+            if (failed.earlier.isNotEmpty()) coordinator.followUp(failed.question, uuid) else askAgain(failed)
+        },
+        // A conversation too long to go on, asked afresh with the books it was asked with.
+        newChat = { full ->
+            question = ""
+            askAgain(full)
+        },
+        cancel = { coordinator.cancel(uuid) },
+        // The conversation goes, and the selector comes back at the default.
+        askAnother = {
+            coordinator.discard(uuid)
+            resetChoice()
+            refreshSeries()
+        },
+        // Non-expiring: an answer is the reader's, and a Copy that empties
+        // itself after two minutes is a Copy that sometimes does nothing.
+        copy = { Clipboard.copy(context, it, lifetime = null) },
+        // Only where Gemini Nano can answer, and only when the reader asks.
+        answerOnDevice = if (coordinator.isReady) ({ coordinator.ask(it, model, AskAnswerer.DEVICE) }) else null,
+        done = onDone,
+        sourceTitle = { model.title(it.passage.spineIndex, it.passage.start) },
+        canOpenSource = { source, scope -> AskSourcePlace.canOpen(source, scope, uuid) },
+        openSource = { onOpenSource(it.passage) },
+        contentHeight = onContentHeight,
+        resetChoice = resetChoice,
+    )
+
+    // Ask by voice, where this phone has a recogniser of its own: the
+    // microphone in the field, what is heard as it is heard, and one
+    // correction offered while the field still holds the transcript as it
+    // was heard. Where there is none, nothing of it is drawn.
+    val listening = voice.isListening(voiceTarget, uuid, sheetId)
+    val voiceView = if (!voice.isAvailable) {
+        null
+    } else {
+        val transcript = question.trim()
+        val segments = if (listening) emptyList() else voice.alternativeSegments(transcript, uuid, voiceTarget)
+        AskVoiceView(
+            phase = voice.phase,
+            isListening = listening,
+            stableText = voice.stableText,
+            volatileText = voice.volatileText,
+            level = { voice.level },
+            banner = if (!listening && voice.showsBanner(voiceTarget, uuid, sheetId)) AskVoiceView.Banner.of(voice.phase) else null,
+            alternatives = if (segments.isEmpty() || voiceReadNames.isEmpty()) {
+                emptyList()
+            } else {
+                AskVoiceAlternative.suggestions(transcript, segments, voiceReadNames, limit = 1)
+            },
+            onMic = { startVoiceCapture(voiceTarget) },
+            onCancel = { voice.cancel(uuid, sheetId, restoreText = true) },
+            onStop = { voice.stop() },
+            // Stops listening and sends what was heard. Only a turn that
+            // finishes with something heard is sent: one that is cancelled,
+            // fails or times out with nothing leaves the field as it is.
+            onStopAndSend = { includeSeries ->
+                if (question.isNotBlank()) {
+                    voice.stop(sending = { actions.submit(question, ComposerMode.of(coordinator.job(uuid), choices), includeSeries) })
+                }
+            },
+            // An edited transcript is no longer the one the alternatives were
+            // heard for, so the chip goes with it.
+            onApply = { alternative -> question = alternative.applied(question) },
+            onOpenSettings = { AskVoiceSettings.open(context) },
+        )
     }
 
     AskSheetContent(
@@ -301,53 +681,7 @@ private fun AskSheetBody(
         onQuestionChange = { question = it },
         isStillOpening = isStillOpening,
         height = height,
-        actions = AskSheetActions(
-            // A new question, where the selector says.
-            send = { askAt(it, answererChoice?.chosen ?: AskAnswerer.DEVICE) },
-            // The next question of the conversation on screen, at its locked
-            // boundary and place.
-            followUp = followUp@{ text ->
-                val asked = text.trim()
-                if (asked.isEmpty() || coordinator.followUp(asked, uuid) == null) return@followUp false
-                question = ""
-                true
-            },
-            // A conversation that takes no more: a fresh one at the place it
-            // was at while that is still on, otherwise where a new question
-            // starts.
-            askAnew = { text ->
-                val place = coordinator.job(uuid)?.answerer?.takeIf { it in choices } ?: default ?: choices.firstOrNull() ?: AskAnswerer.DEVICE
-                askAt(text, place)
-            },
-            askAt = ::askAt,
-            // Asked again where it was asked, straight to the coordinator, as
-            // the iPhone's does: whatever the reader has typed since stays in
-            // the field, and so does what the field last said about the book
-            // opening.
-            tryAgain = { failed ->
-                if (failed.earlier.isNotEmpty()) {
-                    coordinator.followUp(failed.question, uuid)
-                } else {
-                    coordinator.ask(failed.question, model, failed.answerer)
-                }
-            },
-            cancel = { coordinator.cancel(uuid) },
-            // The conversation goes, and the selector comes back at the default.
-            askAnother = {
-                coordinator.discard(uuid)
-                resetChoice()
-            },
-            // Non-expiring: an answer is the reader's, and a Copy that empties
-            // itself after two minutes is a Copy that sometimes does nothing.
-            copy = { Clipboard.copy(context, it, lifetime = null) },
-            // Only where Gemini Nano can answer, and only when the reader asks.
-            answerOnDevice = if (coordinator.isReady) ({ coordinator.ask(it, model, AskAnswerer.DEVICE) }) else null,
-            done = onDone,
-            sourceTitle = { model.title(it.passage.spineIndex, it.passage.start) },
-            openSource = { onOpenSource(it.passage) },
-            contentHeight = onContentHeight,
-            resetChoice = resetChoice,
-        ),
+        actions = actions,
         answererChoice = answererChoice,
         providerModel = job?.providerModelName ?: coordinator.providerModelName(answererChoice?.chosen ?: AskAnswerer.DEVICE),
         // As the question was sent, once there is one; as it would be sent, before.
@@ -357,6 +691,10 @@ private fun AskSheetBody(
         } else {
             null
         },
+        series = series,
+        // Typing is what a reader who opened this means to do, unless they opened it to speak.
+        focusesField = remember(uuid) { voice.pendingLaunchBookUuid != uuid },
+        voice = voiceView,
     )
 
     if (showingSettings) {
@@ -367,6 +705,12 @@ private fun AskSheetBody(
                 // A default changed on the page is where the question starts,
                 // unless the reader had picked already.
                 choice.offerDefault(coordinator.defaultAnswerer ?: AskAnswerer.DEVICE)
+                // Back to this question, with whatever the reader changed: an
+                // account added on the page brings the series with it at once.
+                if (coordinator.canAsk) {
+                    coordinator.prepare(model)
+                    refreshSeries()
+                }
             },
         )
     }
@@ -424,10 +768,113 @@ internal class AskAnswererChoice(
 /** The prompt at the foot of the compose state, for a reader with no account of their own. */
 internal class SetupNudge(val onSetUp: () -> Unit, val onDismiss: () -> Unit)
 
+/**
+ * The series half of a new question, as the sheet draws it.
+ *
+ * @param buttonTitle the second send button — "Ask Books 1–3", "Ask series" —
+ *   or null where a series cannot be asked from here: no earlier book is
+ *   open on the phone, or the phone's own model is chosen.
+ * @param caption which earlier books a series question searches and sends
+ *   from, said with the button.
+ * @param card the offer to download the earlier books that are not here.
+ */
+internal class AskSeriesView(
+    val buttonTitle: String? = null,
+    val caption: String? = null,
+    val card: AskSeriesCardView? = null,
+)
+
+/** The earlier-books download card, and what its controls do. */
+internal class AskSeriesCardView(
+    val phase: AskSeriesDownloadPhase,
+    val refusal: String? = null,
+    val onDownload: () -> Unit = {},
+    val onCancel: () -> Unit = {},
+    val onRetry: () -> Unit = {},
+    val onDismiss: () -> Unit = {},
+)
+
+/**
+ * Ask by voice as the sheet draws it, for the field on screen. There is one
+ * only where the phone has a recogniser of its own; without one the sheet has
+ * no microphone.
+ *
+ * @param isListening whether a turn is under way for this field: the live
+ *   transcript stands where the field was.
+ * @param level the microphone's level, read where the bars are drawn and
+ *   nowhere else, so twenty readings a second redraw the bars alone.
+ * @param banner what a turn that could not start, or heard nothing, says.
+ * @param alternatives the corrections on offer for what was last dictated.
+ * @param onStopAndSend stops listening and sends what was heard, with the
+ *   earlier books of the series when asked.
+ */
+internal class AskVoiceView(
+    val phase: AskVoiceSession.Phase = AskVoiceSession.Phase.Idle,
+    val isListening: Boolean = false,
+    val stableText: String = "",
+    val volatileText: String = "",
+    val level: () -> Float = { 0f },
+    val banner: Banner? = null,
+    val alternatives: List<AskVoiceAlternative> = emptyList(),
+    val onMic: () -> Unit = {},
+    val onCancel: () -> Unit = {},
+    val onStop: () -> Unit = {},
+    val onStopAndSend: (includeSeries: Boolean) -> Unit = {},
+    val onApply: (AskVoiceAlternative) -> Unit = {},
+    val onOpenSettings: () -> Unit = {},
+    val noun: String = AskDevice.noun,
+) {
+    /**
+     * The line over the field after a turn that did not end in words.
+     *
+     * @param offersSettings whether it ends with the way to the system's
+     *   settings: only a refused microphone is the reader's to put right there.
+     */
+    data class Banner(val message: String, val offersSettings: Boolean) {
+        companion object {
+            fun of(phase: AskVoiceSession.Phase, noun: String = AskDevice.noun): Banner? = when (phase) {
+                is AskVoiceSession.Phase.Notice -> Banner(phase.text, offersSettings = false)
+                is AskVoiceSession.Phase.Unavailable -> Banner(
+                    phase.failure.message(noun),
+                    offersSettings = phase.failure == AskVoiceFailure.MICROPHONE_PERMISSION_DENIED,
+                )
+                else -> null
+            }?.takeIf { it.message.isNotEmpty() }
+        }
+    }
+}
+
+/** The app's page in the system's settings, where a refused microphone is turned back on. */
+internal object AskVoiceSettings {
+    fun intent(packageName: String): Intent =
+        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))
+
+    fun open(context: Context) {
+        runCatching { context.startActivity(intent(context.packageName).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+    }
+}
+
+/** Whether an excerpt is one the open book can be opened at. */
+internal object AskSourcePlace {
+    /**
+     * In a series question only an excerpt named as the open book's; in a
+     * question about one book, also one that names no book at all, as every
+     * excerpt was before a question could read more than one.
+     */
+    fun canOpen(source: AskSource, scope: AskScope?, openBookUuid: String): Boolean =
+        if (scope?.isSeries == true) {
+            source.passage.bookUuid == openBookUuid
+        } else {
+            source.passage.bookUuid.isEmpty() || source.passage.bookUuid == openBookUuid
+        }
+}
+
 /** What the sheet's controls do, so the drawing can be shown without a reader or a coordinator behind it. */
 internal class AskSheetActions(
     /** A new question, where the selector says. @return whether it went; false keeps it in the field. */
     val send: (String) -> Boolean = { true },
+    /** The same, taking the earlier books of the series with it. @return whether it went. */
+    val sendSeries: (String) -> Boolean = { true },
     /** The next question of the conversation on screen. @return whether it went. */
     val followUp: (String) -> Boolean = { true },
     /** A fresh conversation at the place the last one was at, or the default. @return whether it went. */
@@ -439,6 +886,8 @@ internal class AskSheetActions(
      * follow-up — leaving the field and its notes as they are.
      */
     val tryAgain: (AskJob) -> Unit = {},
+    /** "Ask in a new chat": a conversation too long to go on, asked afresh where it was asked. */
+    val newChat: (AskJob) -> Unit = { job -> askAt(job.question, job.answerer) },
     val cancel: () -> Unit = {},
     /** The conversation goes and the selector comes back at the default; the field is focused by the sheet. */
     val askAnother: () -> Unit = {},
@@ -449,13 +898,35 @@ internal class AskSheetActions(
      */
     val answerOnDevice: ((String) -> Unit)? = null,
     val done: () -> Unit = {},
+    /** The chapter an excerpt of the open book is in. */
     val sourceTitle: (AskSource) -> String? = { null },
+    /** Whether "Open in the book" can go to an excerpt: not to one from an earlier book of the series. */
+    val canOpenSource: (AskSource, AskScope?) -> Boolean = { _, _ -> true },
     val openSource: (AskSource) -> Unit = {},
     /** The conversation's height once it holds an answer, for the sheet to decide whether to grow. */
     val contentHeight: (Dp) -> Unit = {},
     /** Puts the question's destination back to the reader's default, as a new question starts. */
     val resetChoice: () -> Unit = {},
-)
+) {
+    /**
+     * Sends what is in the field as [mode] says: a new question — with the
+     * earlier books of the series when [includeSeries] — a follow-up, or a
+     * fresh conversation. One place, so Send, the keyboard and a dictation
+     * that is sent as it ends all go the same way.
+     *
+     * @return whether it went.
+     */
+    fun submit(text: String, mode: ComposerMode, includeSeries: Boolean = false): Boolean {
+        val asked = text.trim()
+        if (asked.isEmpty()) return false
+        return when (mode) {
+            ComposerMode.WAITING -> false
+            ComposerMode.NEW_QUESTION -> if (includeSeries) sendSeries(asked) else send(asked)
+            ComposerMode.FOLLOW_UP -> followUp(asked)
+            ComposerMode.ANOTHER -> askAnew(asked)
+        }
+    }
+}
 
 /** What Send does, decided by what is on screen, and what the field's placeholder says it will do. */
 internal enum class ComposerMode {
@@ -488,15 +959,7 @@ internal enum class ComposerMode {
          * can be asked past — the failed question is simply not part of the
          * conversation — but not a full one.
          */
-        fun continues(job: AskJob, offered: List<AskAnswerer>): Boolean {
-            if (job.answerer !in offered || job.engine?.canFollowUp != true) return false
-            return when (val state = job.state) {
-                is AskJob.State.Working -> false
-                is AskJob.State.Answered -> job.canFollowUp
-                is AskJob.State.Failed ->
-                    !job.isConversationFull && state.failure != AskFailure.TooMuchContext && job.earlier.size <= AskJob.FOLLOW_UP_LIMIT
-            }
-        }
+        fun continues(job: AskJob, offered: List<AskAnswerer>): Boolean = job.canContinue(offered)
     }
 }
 
@@ -517,6 +980,10 @@ internal enum class ComposerMode {
  * @param chatGptPlan whether that provider is asked through the reader's
  *   ChatGPT sign-in, for the pill to say "plan" where it would say "key".
  * @param setupNudge the set-up prompt, drawn with a new question only, or null.
+ * @param series the series half of a new question: its send button, its
+ *   caption and the card for the earlier books not on the phone.
+ * @param voice Ask by voice, or null where the phone cannot listen: no
+ *   microphone is drawn then.
  */
 @Composable
 internal fun AskSheetContent(
@@ -535,6 +1002,8 @@ internal fun AskSheetContent(
     providerModel: String? = null,
     chatGptPlan: Boolean = false,
     setupNudge: SetupNudge? = null,
+    series: AskSeriesView? = null,
+    voice: AskVoiceView? = null,
 ) {
     // What the pill under the latest turn has to say, when it has anything:
     // nothing for a notice or a failure, which have nothing to disclose, and
@@ -562,16 +1031,8 @@ internal fun AskSheetContent(
     val focusManager = LocalFocusManager.current
     val density = LocalDensity.current
 
-    fun submit() {
-        val text = question.trim()
-        if (text.isEmpty()) return
-        val sent = when (mode) {
-            ComposerMode.WAITING -> false
-            ComposerMode.NEW_QUESTION -> actions.send(text)
-            ComposerMode.FOLLOW_UP -> actions.followUp(text)
-            ComposerMode.ANOTHER -> actions.askAnew(text)
-        }
-        if (sent) focusManager.clearFocus()
+    fun submit(includeSeries: Boolean) {
+        if (actions.submit(question, mode, includeSeries)) focusManager.clearFocus()
     }
 
     // Ask another: the conversation goes, and the field is ready to type into.
@@ -605,21 +1066,26 @@ internal fun AskSheetContent(
             when {
                 notice != null -> Unavailable(notice)
                 job != null -> {
-                    for (exchange in job.earlier) EarlierTurn(exchange, sheetActions)
+                    for (exchange in job.earlier) EarlierTurn(exchange, job.seriesScope, sheetActions)
                     LatestTurn(job, offered, sheetActions, pill, latest)
                 }
-                else -> NewQuestion(chips, onQuestionChange, isStillOpening, sheetActions, focusesField, focus, answererChoice, setupNudge.takeIf { isReady })
+                else -> NewQuestion(
+                    chips, onQuestionChange, isStillOpening, sheetActions, focusesField, focus, answererChoice,
+                    setupNudge.takeIf { isReady }, series,
+                )
             }
         }
-        if (notice == null) Composer(question, onQuestionChange, mode, conversing = job?.engine != null, focus, ::submit)
+        if (notice == null) {
+            Composer(question, onQuestionChange, mode, conversing = job?.engine != null, focus, ::submit, series, voice)
+        }
     }
 }
 
 /** [AskSheetActions] with its Ask another replaced, everything else as it was. */
 private fun AskSheetActions.copyAskingAnother(askAnother: () -> Unit) = AskSheetActions(
-    send = send, followUp = followUp, askAnew = askAnew, askAt = askAt, tryAgain = tryAgain, cancel = cancel, askAnother = askAnother,
-    copy = copy, answerOnDevice = answerOnDevice, done = done, sourceTitle = sourceTitle, openSource = openSource,
-    contentHeight = contentHeight, resetChoice = resetChoice,
+    send = send, sendSeries = sendSeries, followUp = followUp, askAnew = askAnew, askAt = askAt, tryAgain = tryAgain, newChat = newChat,
+    cancel = cancel, askAnother = askAnother, copy = copy, answerOnDevice = answerOnDevice, done = done, sourceTitle = sourceTitle,
+    canOpenSource = canOpenSource, openSource = openSource, contentHeight = contentHeight, resetChoice = resetChoice,
 )
 
 // Chrome
@@ -786,13 +1252,14 @@ private fun AnswerText(text: String, modifier: Modifier = Modifier) {
  * latest.
  */
 @Composable
-private fun EarlierTurn(exchange: AskJob.Exchange, actions: AskSheetActions) {
+private fun EarlierTurn(exchange: AskJob.Exchange, scope: AskScope?, actions: AskSheetActions) {
     Stack(Modifier.testTag("ask.turn.earlier")) {
         QuestionBubble(exchange.question)
         AnswerText(exchange.answer.text)
         AskSourcesRow(
             sources = exchange.answer.sources,
-            title = actions.sourceTitle,
+            title = { source -> AskSeriesResolution.sourceHeading(source, scope, actions.sourceTitle) },
+            canOpen = { actions.canOpenSource(it, scope) },
             onOpen = actions.openSource,
             opensFirst = false,
             tag = "ask.sources.earlier",
@@ -832,10 +1299,17 @@ private fun NewQuestion(
     focus: FocusRequester,
     answererChoice: AskAnswererChoice?,
     setupNudge: SetupNudge?,
+    series: AskSeriesView?,
 ) {
     val focusManager = LocalFocusManager.current
     Stack {
         if (answererChoice != null) AnswererPicker(answererChoice)
+
+        // What the series button takes with the question, said before it is
+        // pressed. In the ink a sentence about what is sent is read in.
+        if (series?.buttonTitle != null && series.caption != null) {
+            Text(series.caption, style = Typography.footnote, color = Palette.inkSecondary, modifier = Modifier.testTag("ask.seriesCaption"))
+        }
 
         // Six, wrapped: the chips are different lengths, and a fixed row
         // leaves the last one half off the screen.
@@ -875,7 +1349,19 @@ private fun NewQuestion(
             )
         }
 
-        if (setupNudge != null) SetupNudgeCard(setupNudge)
+        series?.card?.let { card ->
+            AskSeriesDownloadCard(
+                card.phase,
+                onDownload = card.onDownload,
+                onCancel = card.onCancel,
+                onRetry = card.onRetry,
+                onDismiss = card.onDismiss,
+                refusal = card.refusal,
+            )
+        }
+
+        // One offer at a time: the series' card stands in the prompt's place.
+        if (setupNudge != null && series?.card == null) SetupNudgeCard(setupNudge)
     }
     // Focused on appear: the reader opened this to type. And every new
     // question starts at the reader's default.
@@ -1028,6 +1514,13 @@ private fun SetupNudgeCard(nudge: SetupNudge) {
  * filled — because Done at the top was what readers tapped when they meant to
  * send. The keyboard's action sends too, and says so. While an answer is being
  * worked out, the whole of it waits, dimmed.
+ *
+ * Where the earlier books of a series can go with a new question, Send
+ * becomes two buttons under the field: this book, and the series. Where the
+ * phone can listen, the field has a microphone; while it is listening, what
+ * is heard stands in the field's place.
+ *
+ * @param onSubmit sends what is in the field, with the series when asked.
  */
 @Composable
 private fun Composer(
@@ -1036,7 +1529,9 @@ private fun Composer(
     mode: ComposerMode,
     conversing: Boolean,
     focus: FocusRequester,
-    onSubmit: () -> Unit,
+    onSubmit: (includeSeries: Boolean) -> Unit,
+    series: AskSeriesView?,
+    voice: AskVoiceView?,
 ) {
     val waiting = mode == ComposerMode.WAITING
     val canSend = question.isNotBlank() && !waiting
@@ -1049,37 +1544,66 @@ private fun Composer(
         // Nano's answer never promises one.
         ComposerMode.WAITING -> if (conversing) AskAICopy.SHEET_FIELD_FOLLOW_UP else AskAICopy.SHEET_FIELD_ANOTHER
     }
+    // The series is a new question's to take: a follow-up keeps the books its conversation began with.
+    val seriesTitle = series?.buttonTitle?.takeIf { mode == ComposerMode.NEW_QUESTION }
+    val listening = voice?.isListening == true
+    val alternatives = if (listening) emptyList() else voice?.alternatives.orEmpty()
+    val banner = voice?.banner?.takeIf { !listening }
     val shape = RoundedCornerShape(11.dp)
+
+    // A button under the field sends what is being said, once it has been heard, as it sends what was typed.
+    fun sendFromButton(includeSeries: Boolean) {
+        if (voice != null && listening) voice.onStopAndSend(includeSeries) else onSubmit(includeSeries)
+    }
+
     Column(Modifier.fillMaxWidth().alpha(if (waiting) 0.55f else 1f)) {
         Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.border))
-        Row(
+        Column(
             Modifier
                 .padding(start = Metrics.spacing16, end = Metrics.spacing16, top = Metrics.spacing8, bottom = Metrics.spacing12)
-                .fillMaxWidth()
-                .heightIn(min = 46.dp)
-                .background(Palette.surface, shape)
-                .border(1.dp, Palette.border, shape)
-                .padding(start = Metrics.spacing12),
-            verticalAlignment = Alignment.CenterVertically,
+                .fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(Metrics.spacing8),
         ) {
-            BasicTextField(
-                value = question,
-                onValueChange = onQuestionChange,
-                enabled = !waiting,
-                textStyle = Typography.body.copy(color = Palette.ink),
-                cursorBrush = SolidColor(Palette.tangerine),
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Send),
-                keyboardActions = KeyboardActions(onSend = { onSubmit() }),
-                modifier = Modifier.weight(1f).focusRequester(focus).testTag("ask.field"),
-                decorationBox = { field ->
-                    Box(contentAlignment = Alignment.CenterStart) {
-                        if (question.isEmpty()) Text(placeholder, style = Typography.body, color = Palette.inkTertiary, maxLines = 1)
-                        field()
+            if (voice != null && alternatives.isNotEmpty()) VoiceAlternativesBar(alternatives, voice.onApply)
+            if (voice != null && banner != null) VoiceBanner(banner, voice.onOpenSettings)
+            if (voice != null && listening) {
+                VoiceLiveField(voice, followUp = mode == ComposerMode.FOLLOW_UP, canSend = !waiting, showsSend = seriesTitle == null)
+            } else {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 46.dp)
+                        .background(Palette.surface, shape)
+                        .border(1.dp, Palette.border, shape)
+                        .padding(start = Metrics.spacing12),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    BasicTextField(
+                        value = question,
+                        onValueChange = onQuestionChange,
+                        enabled = !waiting,
+                        textStyle = Typography.body.copy(color = Palette.ink),
+                        cursorBrush = SolidColor(Palette.tangerine),
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Send),
+                        keyboardActions = KeyboardActions(onSend = { onSubmit(seriesTitle != null) }),
+                        modifier = Modifier.weight(1f).focusRequester(focus).testTag("ask.field"),
+                        decorationBox = { field ->
+                            Box(contentAlignment = Alignment.CenterStart) {
+                                if (question.isEmpty()) Text(placeholder, style = Typography.body, color = Palette.inkTertiary, maxLines = 1)
+                                field()
+                            }
+                        },
+                    )
+                    if (voice != null) VoiceMicButton(enabled = !waiting, onClick = voice.onMic)
+                    if (seriesTitle == null) {
+                        SendButton(enabled = canSend, followUp = mode == ComposerMode.FOLLOW_UP, onClick = { onSubmit(false) })
                     }
-                },
-            )
-            SendButton(enabled = canSend, followUp = mode == ComposerMode.FOLLOW_UP, onClick = onSubmit)
+                }
+            }
+            if (seriesTitle != null) {
+                SeriesSendButtons(seriesTitle, enabled = canSend, onAsk = { sendFromButton(false) }, onAskSeries = { sendFromButton(true) })
+            }
         }
     }
 }
@@ -1110,6 +1634,291 @@ private fun SendButton(enabled: Boolean, followUp: Boolean, onClick: () -> Unit)
     }
 }
 
+// The series
+
+/**
+ * Send, as two: "Ask" for this book alone, and the series button beside it,
+ * which says how far it reaches. Side by side, the series taking the room
+ * that is left; one over the other at the largest text sizes.
+ */
+@Composable
+private fun SeriesSendButtons(seriesTitle: String, enabled: Boolean, onAsk: () -> Unit, onAskSeries: () -> Unit) {
+    if (isAccessibilityTextSize()) {
+        Column(verticalArrangement = Arrangement.spacedBy(Metrics.spacing8)) {
+            SeriesSendButton("Ask", filled = false, enabled, onAsk, Modifier.fillMaxWidth().testTag("ask.send"))
+            SeriesSendButton(seriesTitle, filled = true, enabled, onAskSeries, Modifier.fillMaxWidth().testTag("ask.sendSeries"))
+        }
+    } else {
+        Row(horizontalArrangement = Arrangement.spacedBy(Metrics.spacing8)) {
+            SeriesSendButton("Ask", filled = false, enabled, onAsk, Modifier.testTag("ask.send"))
+            SeriesSendButton(seriesTitle, filled = true, enabled, onAskSeries, Modifier.weight(1f).testTag("ask.sendSeries"))
+        }
+    }
+}
+
+/** One of the pair: outlined on the surface for this book, filled in the accent for the series. */
+@Composable
+private fun SeriesSendButton(title: String, filled: Boolean, enabled: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val eink = Palette.isEInk
+    val shape = RoundedCornerShape(if (eink) EInk.radius else Metrics.radiusMedium)
+    // A panel has no half-tone to dim with: a button that cannot be pressed
+    // yet is drawn as an outline there, and its words in the quiet ink.
+    val ground = when {
+        !filled -> Palette.surface
+        eink -> if (enabled) Palette.ink else Palette.paper
+        else -> Palette.accentText.copy(alpha = if (enabled) 1f else 0.35f)
+    }
+    val label = when {
+        eink -> if (!enabled) Palette.inkTertiary else if (filled) Palette.paper else Palette.ink
+        filled -> Palette.surface.copy(alpha = if (enabled) 1f else 0.7f)
+        else -> Palette.ink.copy(alpha = if (enabled) 1f else 0.45f)
+    }
+    Box(
+        modifier
+            .heightIn(min = 48.dp)
+            .clip(shape)
+            .background(ground)
+            .then(if (eink) Modifier.border(EInk.outline, Palette.ink, shape) else if (filled) Modifier else Modifier.border(1.dp, Palette.borderStrong, shape))
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(horizontal = if (filled) Metrics.spacing12 else Metrics.spacing16, vertical = Metrics.spacing8),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            title,
+            style = Typography.callout.copy(fontWeight = FontWeight.SemiBold),
+            color = label,
+            maxLines = if (filled) 2 else 1,
+            textAlign = TextAlign.Center,
+        )
+    }
+}
+
+// Voice
+
+/** The microphone in the field: 48 to hit, as Send is. */
+@Composable
+private fun VoiceMicButton(enabled: Boolean, onClick: () -> Unit) {
+    Box(
+        Modifier
+            .size(48.dp)
+            .clip(CircleShape)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = AskAICopy.VOICE_ACTION_LABEL }
+            .testTag("ask.voice.mic"),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            painterResource(Symbols.micFill),
+            contentDescription = null,
+            tint = if (enabled) Palette.inkSecondary else Palette.inkTertiary,
+            modifier = Modifier.size(22.dp),
+        )
+    }
+}
+
+/**
+ * What is being heard, where the field was: the words the recogniser has
+ * settled on in ink and the ones it is still deciding in the quiet ink, with
+ * the level, the way out, the way to stop, and Send.
+ *
+ * @param showsSend false where the series' two buttons stand under it and send instead.
+ */
+@Composable
+private fun VoiceLiveField(voice: AskVoiceView, followUp: Boolean, canSend: Boolean, showsSend: Boolean) {
+    val shape = RoundedCornerShape(11.dp)
+    val hasText = voice.stableText.isNotEmpty() || voice.volatileText.isNotEmpty()
+    val scroll = rememberScrollState()
+    // The newest words stay in sight as the transcript outgrows its box.
+    LaunchedEffect(voice.stableText, voice.volatileText) { scroll.scrollTo(scroll.maxValue) }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .background(Palette.surface, shape)
+            .border(1.5.dp, if (Palette.isEInk) Palette.ink else Palette.accentText.copy(alpha = 0.65f), shape)
+            .padding(horizontal = Metrics.spacing12, vertical = Metrics.spacing8),
+        verticalArrangement = Arrangement.spacedBy(Metrics.spacing8),
+    ) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 28.dp, max = if (isAccessibilityTextSize()) 140.dp else 104.dp)
+                .verticalScroll(scroll)
+                .testTag("ask.voice.liveText"),
+        ) {
+            val waitingFor = when {
+                voice.phase == AskVoiceSession.Phase.Downloading -> AskAICopy.VOICE_DOWNLOADING
+                voice.phase == AskVoiceSession.Phase.Preparing -> AskAICopy.VOICE_PREPARING
+                !hasText -> AskAICopy.VOICE_LISTENING
+                else -> null
+            }
+            if (waitingFor != null) {
+                Text(waitingFor, style = Typography.body, color = Palette.inkTertiary)
+            } else {
+                Text(
+                    buildAnnotatedString {
+                        withStyle(SpanStyle(color = Palette.ink)) { append(voice.stableText) }
+                        if (voice.volatileText.isNotEmpty()) {
+                            withStyle(SpanStyle(color = Palette.inkTertiary)) {
+                                append(AskVoiceText.separator(voice.stableText, voice.volatileText))
+                                append(voice.volatileText)
+                            }
+                        }
+                    },
+                    style = Typography.body,
+                )
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Metrics.spacing8)) {
+            VoiceLevelBars(active = voice.phase == AskVoiceSession.Phase.Listening, level = voice.level)
+            // Said where there is room for it, and left out where there is not.
+            WhenItFits(Modifier.weight(1f)) {
+                Text(AskAICopy.voiceOnDeviceNote(voice.noun), style = Typography.caption, color = Palette.inkSecondary, maxLines = 1, softWrap = false)
+            }
+            Box(
+                Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .clickable(role = Role.Button, onClick = voice.onCancel)
+                    .semantics { contentDescription = AskAICopy.VOICE_CANCEL_LABEL }
+                    .testTag("ask.voice.cancel"),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(painterResource(Symbols.xmark), contentDescription = null, tint = Palette.inkSecondary, modifier = Modifier.size(18.dp))
+            }
+            Box(
+                Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .clickable(role = Role.Button, onClick = voice.onStop)
+                    .semantics { contentDescription = AskAICopy.VOICE_STOP_LABEL }
+                    .testTag("ask.voice.stop"),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    Modifier.size(30.dp).background(Palette.neutralTint, CircleShape).einkOutline(CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(painterResource(Symbols.stopFill), contentDescription = null, tint = Palette.ink, modifier = Modifier.size(16.dp))
+                }
+            }
+            if (showsSend) SendButton(enabled = hasText && canSend, followUp = followUp, onClick = { voice.onStopAndSend(false) })
+        }
+    }
+}
+
+/**
+ * Draws [content] at its own width when that fits in the room given, and
+ * nothing when it does not: for words that are better left out than cut short.
+ */
+@Composable
+private fun WhenItFits(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    Layout(content, modifier) { measurables, constraints ->
+        val placeable = measurables.firstOrNull()?.measure(Constraints())?.takeIf { it.width <= constraints.maxWidth }
+        layout(constraints.constrainWidth(placeable?.width ?: 0), constraints.constrainHeight(placeable?.height ?: 0)) {
+            placeable?.place(0, 0)
+        }
+    }
+}
+
+/**
+ * Five bars for the microphone's level. The level is read here and nowhere
+ * else, so its twenty readings a second redraw these alone.
+ */
+@Composable
+private fun VoiceLevelBars(active: Boolean, level: () -> Float) {
+    val color = if (active) Palette.accentText else Palette.borderStrong
+    Canvas(
+        Modifier
+            .size(width = 27.dp, height = 18.dp)
+            .clearAndSetSemantics {},
+    ) {
+        val heard = if (active) level() else 0f
+        val barWidth = 3.dp.toPx()
+        val gap = 3.dp.toPx()
+        for ((index, weight) in VOICE_BAR_WEIGHTS.withIndex()) {
+            val reach = if (active) maxOf(0.18f, heard * weight) else 0.18f
+            val barHeight = (4.dp.toPx() + reach * 12.dp.toPx()).coerceAtMost(size.height)
+            drawRoundRect(
+                color,
+                topLeft = Offset(index * (barWidth + gap), (size.height - barHeight) / 2),
+                size = Size(barWidth, barHeight),
+                cornerRadius = CornerRadius(barWidth / 2),
+            )
+        }
+    }
+}
+
+private val VOICE_BAR_WEIGHTS = floatArrayOf(0.45f, 0.85f, 1.0f, 0.75f, 0.5f)
+
+/**
+ * "Did you mean Kestrel?": a name the reader has met, which the recogniser
+ * itself heard as a runner-up. A tap puts it in the one place it was heard.
+ */
+@Composable
+private fun VoiceAlternativesBar(alternatives: List<AskVoiceAlternative>, onApply: (AskVoiceAlternative) -> Unit) {
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Metrics.spacing8)) {
+        for (alternative in alternatives) {
+            Box(
+                Modifier
+                    .heightIn(min = 40.dp)
+                    .clip(CircleShape)
+                    .background(Palette.accentTint)
+                    .einkOutline(CircleShape)
+                    .clickable(role = Role.Button) { onApply(alternative) }
+                    .padding(horizontal = Metrics.spacing12, vertical = 7.dp)
+                    .testTag("ask.voice.alt.${alternative.replacement}"),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    AskAICopy.voiceDidYouMean(alternative.replacement),
+                    style = Typography.footnote.copy(fontWeight = FontWeight.Medium),
+                    color = Palette.accentDeep,
+                    maxLines = 2,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Why a voice turn ended without words: nothing was caught, or it could not
+ * start — and, for a microphone the reader has refused, the way to the
+ * system's settings, where only they can allow it.
+ */
+@Composable
+private fun VoiceBanner(banner: AskVoiceView.Banner, onOpenSettings: () -> Unit) {
+    val shape = RoundedCornerShape(if (Palette.isEInk) EInk.radius else 10.dp)
+    val settings: @Composable () -> Unit = {
+        Box(
+            Modifier
+                .heightIn(min = 44.dp)
+                .clip(RoundedCornerShape(Metrics.radiusSmall))
+                .clickable(role = Role.Button, onClick = onOpenSettings)
+                .testTag("ask.voice.openSettings"),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(AskAICopy.VOICE_OPEN_SETTINGS, style = Typography.footnote.copy(fontWeight = FontWeight.SemiBold), color = Palette.accentText, maxLines = 1)
+        }
+    }
+    val box = Modifier
+        .fillMaxWidth()
+        .background(Palette.surface, shape)
+        .border(if (Palette.isEInk) EInk.outline else 1.dp, if (Palette.isEInk) Palette.ink else Palette.border, shape)
+        .padding(horizontal = Metrics.spacing12, vertical = Metrics.spacing8)
+        .testTag("ask.voice.banner")
+    if (isAccessibilityTextSize()) {
+        Column(box, verticalArrangement = Arrangement.spacedBy(Metrics.spacing4)) {
+            Text(banner.message, style = Typography.footnote, color = Palette.inkSecondary)
+            if (banner.offersSettings) settings()
+        }
+    } else {
+        Row(box, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Metrics.spacing8)) {
+            Text(banner.message, style = Typography.footnote, color = Palette.inkSecondary, modifier = Modifier.weight(1f))
+            if (banner.offersSettings) settings()
+        }
+    }
+}
+
 // Working
 
 @Composable
@@ -1132,10 +1941,15 @@ private fun Answered(job: AskJob, answer: AskAnswer, actions: AskSheetActions, p
     AnswerText(answer.text, Modifier.testTag("ask.answer"))
     // Part of the answer, so the height an opened excerpt adds is height the
     // sheet should grow to fit.
-    AskSourcesRow(sources = answer.sources, title = actions.sourceTitle, onOpen = actions.openSource)
-    // Kept on the boundary rather than written here, so no two screens can
-    // come to word the same claim differently.
-    Text(job.boundary.footer, style = Typography.footnote, color = Palette.inkSecondary)
+    AskSourcesRow(
+        sources = answer.sources,
+        title = { source -> AskSeriesResolution.sourceHeading(source, job.seriesScope, actions.sourceTitle) },
+        canOpen = { actions.canOpenSource(it, job.seriesScope) },
+        onOpen = actions.openSource,
+    )
+    // Kept on the scope and the boundary rather than written here, so no two
+    // screens can come to word the same claim differently.
+    Text(job.scopeFooter, style = Typography.footnote, color = Palette.inkSecondary, modifier = Modifier.testTag("ask.footer"))
     endNote(job)?.let { (text, tag) ->
         Text(text, style = Typography.footnote, color = Palette.inkSecondary, modifier = Modifier.testTag(tag))
     }
@@ -1166,7 +1980,7 @@ private fun Failed(job: AskJob, failure: AskFailure, offered: List<AskAnswerer>,
         color = Palette.ink,
         modifier = Modifier.testTag(if (isMemoryFull) "ask.conversationFull" else "ask.failureMessage"),
     )
-    if (isMemoryFull) Text(job.boundary.footer, style = Typography.footnote, color = Palette.inkSecondary)
+    if (isMemoryFull) Text(job.scopeFooter, style = Typography.footnote, color = Palette.inkSecondary)
     // The reader's provider refused, ran out or could not be reached: Gemini
     // Nano may well answer, and asking it is the reader's call — where it can
     // answer at all. Never asked behind their back. On a follow-up it is a new
@@ -1184,7 +1998,7 @@ private fun Failed(job: AskJob, failure: AskFailure, offered: List<AskAnswerer>,
             if (isMemoryFull) {
                 SheetButton(
                     AskAICopy.SHEET_NEW_CHAT,
-                    onClick = { actions.askAt(job.question, job.answerer) },
+                    onClick = { actions.newChat(job) },
                     color = Palette.accentText,
                     emphasised = true,
                     modifier = Modifier.testTag("ask.newChatFromFull"),
