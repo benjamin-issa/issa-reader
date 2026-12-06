@@ -232,7 +232,6 @@ struct ReadAlongTipCard: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityElement(children: .combine)
-                .accessibilityAddTraits(.isHeader)
                 .accessibilityFocused($focused)
             }
             // A view of its own for the size on it, which is the offer's.
