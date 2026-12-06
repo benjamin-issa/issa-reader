@@ -16,20 +16,27 @@ import org.junit.Test
  * in the menu. Ported from `ReaderOverflowTests.swift`.
  */
 class ReaderOverflowTest {
-    private data class Combination(val foldsFind: Boolean, val foldsMarks: Boolean, val hasNarration: Boolean)
+    private data class Combination(
+        val foldsFind: Boolean,
+        val foldsMarks: Boolean,
+        val hasNarration: Boolean,
+        val offersReadAlong: Boolean,
+    )
 
     private val combinations = listOf(false, true).flatMap { find ->
         listOf(false, true).flatMap { marks ->
-            listOf(false, true).map { Combination(find, marks, it) }
+            listOf(false, true).flatMap { narration ->
+                listOf(false, true).map { Combination(find, marks, narration, it) }
+            }
         }
     }
 
-    private fun of(c: Combination) = ReaderOverflow.of(c.foldsFind, c.foldsMarks, c.hasNarration)
+    private fun of(c: Combination) = ReaderOverflow.of(c.foldsFind, c.foldsMarks, c.hasNarration, c.offersReadAlong)
 
     /** No combination makes a menu of one row. */
     @Test
     fun neverOneRow() {
-        assertEquals(8, combinations.size)
+        assertEquals(16, combinations.size)
         for (c in combinations) {
             val overflow = of(c)
             if (overflow is ReaderOverflow.Menu) {
@@ -41,7 +48,7 @@ class ReaderOverflowTest {
     /** A narrated book's menu always lists Contents, then Stop Narration. */
     @Test
     fun narratedBookKeepsTheMenu() {
-        for (c in combinations.filter { it.hasNarration }) {
+        for (c in combinations.filter { it.hasNarration && !it.offersReadAlong }) {
             val overflow = of(c)
             if (overflow !is ReaderOverflow.Menu) {
                 fail("no menu for $c")
@@ -63,6 +70,10 @@ class ReaderOverflowTest {
             ReaderOverflow.ContentsButton,
             ReaderOverflow.of(foldsFind = false, foldsMarks = false, hasNarration = false),
         )
+        assertEquals(
+            ReaderOverflow.ContentsButton,
+            ReaderOverflow.of(foldsFind = false, foldsMarks = false, hasNarration = false, offersReadAlong = false),
+        )
     }
 
     /** Folded tools come first, in the bar's order. */
@@ -76,6 +87,67 @@ class ReaderOverflowTest {
             ReaderOverflow.Menu(listOf(Row.FIND, Row.MARKS, Row.CONTENTS, Row.STOP_NARRATION)),
             ReaderOverflow.of(foldsFind = true, foldsMarks = true, hasNarration = true),
         )
+    }
+
+    // The read-along's row
+
+    /**
+     * The book that had only a Contents button: an ebook, nothing folded. An
+     * offer gives it the menu, and the menu is two rows.
+     */
+    @Test
+    fun anOfferMakesTheMenu() {
+        assertEquals(
+            ReaderOverflow.Menu(listOf(Row.CONTENTS, Row.READ_ALONG)),
+            ReaderOverflow.of(foldsFind = false, foldsMarks = false, hasNarration = false, offersReadAlong = true),
+        )
+    }
+
+    /** The read-along's row is directly after Contents, whatever else is in the menu. */
+    @Test
+    fun theRowFollowsContents() {
+        for (c in combinations.filter { it.offersReadAlong }) {
+            val overflow = of(c)
+            if (overflow !is ReaderOverflow.Menu) {
+                fail("no menu for $c")
+                continue
+            }
+            val contents = overflow.rows.indexOf(Row.CONTENTS)
+            assertTrue("no Contents for $c", contents >= 0)
+            assertEquals(
+                "the read-along's row is not under Contents for $c: ${overflow.rows}",
+                Row.READ_ALONG, overflow.rows.getOrNull(contents + 1),
+            )
+            assertEquals(1, overflow.rows.count { it == Row.READ_ALONG })
+        }
+        assertEquals(
+            ReaderOverflow.Menu(listOf(Row.FIND, Row.MARKS, Row.CONTENTS, Row.READ_ALONG)),
+            ReaderOverflow.of(foldsFind = true, foldsMarks = true, hasNarration = false, offersReadAlong = true),
+        )
+    }
+
+    /**
+     * An ebook file that carries narration of its own and has a read-along on
+     * the server besides: both rows, the offer in Stop Narration's old place
+     * and Stop Narration after it.
+     */
+    @Test
+    fun theRowAndStopNarration() {
+        assertEquals(
+            ReaderOverflow.Menu(listOf(Row.CONTENTS, Row.READ_ALONG, Row.STOP_NARRATION)),
+            ReaderOverflow.of(foldsFind = false, foldsMarks = false, hasNarration = true, offersReadAlong = true),
+        )
+    }
+
+    /** No offer, no row. */
+    @Test
+    fun noOfferNoRow() {
+        for (c in combinations.filter { !it.offersReadAlong }) {
+            val overflow = of(c)
+            if (overflow is ReaderOverflow.Menu) {
+                assertTrue("a read-along row with nothing on offer for $c", Row.READ_ALONG !in overflow.rows)
+            }
+        }
     }
 
     // TopBarFit: what the window can hold, which is what feeds the above

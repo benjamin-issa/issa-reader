@@ -385,14 +385,16 @@ enum class TopBarFit(val showsFind: Boolean, val showsMarks: Boolean) {
  * What the last square of the reader's top bar holds: the ellipsis menu, or
  * Contents on its own.
  *
- * Never a menu of one row: a book with nothing to narrate and nothing folded
- * into the menu has only Contents, which then stands in the bar as a button
- * of its own. A narrated book's menu always has two rows, Contents and Stop
- * Narration (greyed while nothing is lit), so the menu does not change shape
- * between one sentence and the next. As the iPhone has it.
+ * Never a menu of one row: a book with nothing to narrate, nothing on offer
+ * and nothing folded into the menu has only Contents, which then stands in
+ * the bar as a button of its own. A narrated book's menu always has two rows,
+ * Contents and Stop Narration (greyed while nothing is lit), so the menu does
+ * not change shape between one sentence and the next; and so has an ebook's
+ * whose read-along is on offer, Contents and the read-along's row. As the
+ * iPhone has it.
  */
 sealed interface ReaderOverflow {
-    enum class Row { FIND, MARKS, CONTENTS, STOP_NARRATION }
+    enum class Row { FIND, MARKS, CONTENTS, READ_ALONG, STOP_NARRATION }
 
     /** The ellipsis menu, with these rows in this order. Always two or more. */
     data class Menu(val rows: List<Row>) : ReaderOverflow
@@ -401,11 +403,19 @@ sealed interface ReaderOverflow {
     data object ContentsButton : ReaderOverflow
 
     companion object {
-        fun of(foldsFind: Boolean, foldsMarks: Boolean, hasNarration: Boolean): ReaderOverflow {
+        /**
+         * @param offersReadAlong the book is open as its ebook and there is
+         *   something to say about its read-along (`ReadAlongOffer`): to
+         *   download it, cancel that, or switch to it.
+         */
+        fun of(foldsFind: Boolean, foldsMarks: Boolean, hasNarration: Boolean, offersReadAlong: Boolean = false): ReaderOverflow {
             val rows = buildList {
                 if (foldsFind) add(Row.FIND)
                 if (foldsMarks) add(Row.MARKS)
                 add(Row.CONTENTS)
+                // Directly under Contents, where Stop Narration is in a
+                // narrated book, so everything about the voice is in one place.
+                if (offersReadAlong) add(Row.READ_ALONG)
                 if (hasNarration) add(Row.STOP_NARRATION)
             }
             return if (rows.size < 2) ContentsButton else Menu(rows)
