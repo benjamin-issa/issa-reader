@@ -90,6 +90,44 @@ struct DownloadBackgroundEventsTests {
         await manager.shutDown()
     }
 
+    /// A report nobody waited on belongs to the launch that made it. Hours
+    /// later, another launch's wait has to hear that launch's own report, or
+    /// the app says it is done before its transfers have been handed over.
+    @Test("a report from long ago does not end a later wait")
+    func anOldReportIsNotBelieved() async {
+        let manager = manager()
+        let start = ContinuousClock.now
+        manager.backgroundEventsClock = { start }
+        manager.backgroundEventsDidFinish()
+        manager.backgroundEventsClock = { start + .seconds(3600) }
+
+        let wait = Wait(on: manager)
+        await settle { manager.backgroundEventsWaiterCount == 1 }
+        #expect(manager.backgroundEventsWaiterCount == 1)
+        #expect(!wait.isDone, "a report an hour old ended this launch's wait")
+
+        manager.backgroundEventsDidFinish()
+        await settle { wait.isDone }
+        #expect(wait.isDone)
+        await manager.shutDown()
+    }
+
+    /// At the edge of how long a report stands, it still does.
+    @Test("a report made moments ago still ends the wait that follows it")
+    func aRecentReportIsBelieved() async {
+        let manager = manager()
+        let start = ContinuousClock.now
+        manager.backgroundEventsClock = { start }
+        manager.backgroundEventsDidFinish()
+        let lifetime = manager.backgroundEventsReportLifetime
+        manager.backgroundEventsClock = { start + lifetime }
+
+        let wait = Wait(on: manager)
+        await settle { wait.isDone }
+        #expect(wait.isDone)
+        await manager.shutDown()
+    }
+
     @Test("one report ends every wait there is")
     func everyWaiterIsResumed() async {
         let manager = manager()

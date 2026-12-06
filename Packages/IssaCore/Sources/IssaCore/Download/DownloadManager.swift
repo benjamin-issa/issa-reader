@@ -560,14 +560,24 @@ public final class DownloadManager: NSObject {
 
     // MARK: - Woken for the session's events
 
-    /// Whether the session has said it has no more events to deliver, with
+    /// When the session last said it had no more events to deliver, with
     /// nobody yet waiting to hear it.
     ///
     /// Kept, because the two can come in either order. A launch for a
     /// finished transfer builds this manager first, and the session may have
     /// replayed everything and reported itself done before the code that was
     /// woken gets as far as waiting.
-    private var backgroundEventsDelivered = false
+    private var backgroundEventsDeliveredAt: ContinuousClock.Instant?
+    /// How long such a report stands. It is one launch's: the wait it is
+    /// kept for begins moments after it, in the same wake. A report nobody
+    /// waited on, from a launch hours back, must not end the wait of a later
+    /// one before that launch's own transfers have been handed over. A
+    /// variable so a test can make one old.
+    var backgroundEventsReportLifetime: Duration = .seconds(30)
+    /// The clock that lifetime is read on: one that keeps counting while the
+    /// app is suspended, which is where a stale report's hours go. A
+    /// variable so a test can move it.
+    var backgroundEventsClock: () -> ContinuousClock.Instant = { ContinuousClock.now }
     /// Whoever is waiting to hear it, by a number of their own so that a wait
     /// cancelled early removes only itself.
     private var backgroundEventsWaiters: [Int: CheckedContinuation<Void, Never>] = [:]
@@ -583,13 +593,15 @@ public final class DownloadManager: NSObject {
     /// events leaves a finished book sitting in the system's staging folder
     /// until the next launch. So that closure awaits this.
     ///
-    /// Returns at once if the session reported itself done since the last
-    /// call. Returns, too, when the waiting task is cancelled, which is how
-    /// the system says the time it allowed has run out.
+    /// Returns at once if the session reported itself done moments ago, with
+    /// nobody yet waiting. Returns, too, when the waiting task is cancelled,
+    /// which is how the system says the time it allowed has run out.
     public func finishBackgroundEvents() async {
-        if backgroundEventsDelivered {
-            backgroundEventsDelivered = false
-            return
+        if let reported = backgroundEventsDeliveredAt {
+            // Spent either way: fresh, it ends this wait; stale, it is
+            // nobody's.
+            backgroundEventsDeliveredAt = nil
+            if backgroundEventsClock() - reported <= backgroundEventsReportLifetime { return }
         }
         backgroundEventsWaiterID &+= 1
         let id = backgroundEventsWaiterID
@@ -615,7 +627,7 @@ public final class DownloadManager: NSObject {
     /// would: it reports this only to a process the system woke for it.
     func backgroundEventsDidFinish() {
         guard !backgroundEventsWaiters.isEmpty else {
-            backgroundEventsDelivered = true
+            backgroundEventsDeliveredAt = backgroundEventsClock()
             return
         }
         let waiters = backgroundEventsWaiters
