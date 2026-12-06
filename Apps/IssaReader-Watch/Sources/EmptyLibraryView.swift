@@ -29,6 +29,9 @@ struct EmptyLibraryView: View {
         }
         .background(WatchColors.screen.color)
         .navigationTitle("Issa Reader")
+        // In the title bar, beside the time. Left to itself the system sets
+        // a first screen's title large, on a line of its own under the bar.
+        .navigationBarTitleDisplayMode(.inline)
     }
 
     enum Identifier {
