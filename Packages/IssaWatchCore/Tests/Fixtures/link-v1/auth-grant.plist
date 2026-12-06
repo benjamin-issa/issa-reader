@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>server</key>
+	<string>https://library.example.com</string>
+	<key>t</key>
+	<string>auth.grant</string>
+	<key>token</key>
+	<string>sample-token-7f3a9c</string>
+	<key>user</key>
+	<string>reader</string>
+	<key>v</key>
+	<integer>1</integer>
+</dict>
+</plist>

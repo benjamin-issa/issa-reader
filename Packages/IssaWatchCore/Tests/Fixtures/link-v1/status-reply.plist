@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>status</key>
+	<dict>
+		<key>books</key>
+		<array>
+			<dict>
+				<key>bytes</key>
+				<integer>640000000</integer>
+				<key>fraction</key>
+				<real>1</real>
+				<key>id</key>
+				<string>book-time-machine</string>
+				<key>state</key>
+				<string>onWatch</string>
+				<key>title</key>
+				<string>The Time Machine</string>
+			</dict>
+			<dict>
+				<key>bytes</key>
+				<integer>3200000000</integer>
+				<key>fraction</key>
+				<real>0.41999999999999998</real>
+				<key>id</key>
+				<string>book-dracula</string>
+				<key>state</key>
+				<string>downloading</string>
+				<key>title</key>
+				<string>Dracula</string>
+			</dict>
+			<dict>
+				<key>bytes</key>
+				<integer>210000000</integer>
+				<key>fraction</key>
+				<real>0.0</real>
+				<key>id</key>
+				<string>book-alice</string>
+				<key>state</key>
+				<string>waiting</string>
+				<key>title</key>
+				<string>Alice’s Adventures in Wonderland</string>
+			</dict>
+		</array>
+		<key>freeBytes</key>
+		<integer>6200000000</integer>
+		<key>signedIn</key>
+		<true/>
+		<key>usedBytes</key>
+		<integer>1500000000</integer>
+	</dict>
+	<key>t</key>
+	<string>status</string>
+	<key>v</key>
+	<integer>1</integer>
+</dict>
+</plist>

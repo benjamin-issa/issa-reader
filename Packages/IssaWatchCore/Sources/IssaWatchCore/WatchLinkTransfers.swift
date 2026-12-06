@@ -1,0 +1,127 @@
+import Foundation
+import IssaCore
+
+// User-info transfers: queued by the system, kept on disk until the other
+// device can take them, and delivered in the order they were sent. For what
+// must arrive however long it takes, and may arrive twice.
+
+// MARK: - Watch to iPhone
+
+/// What the Watch leaves for the iPhone.
+public enum WatchTransfer: WatchLinkTransfer {
+    /// A bookmark made on the Watch, as the Watch saved it. Its identifier is
+    /// what makes a second delivery of the same one harmless.
+    case bookmarkAdd(Annotation)
+    /// A book handed to an iPhone that could not be reached: it is left
+    /// ready there, at the place, for when the iPhone is next picked up.
+    case handoffReady(Handoff)
+
+    public var propertyList: [String: Any] {
+        switch self {
+        case let .bookmarkAdd(annotation):
+            var writer = LinkWriter.payload(type: Name.bookmarkAdd)
+            writer.set(Key.annotation, try? Self.encoder.encode(annotation))
+            return writer.values
+        case let .handoffReady(handoff):
+            var writer = LinkWriter.payload(type: Name.handoffReady)
+            handoff.write(to: &writer)
+            return writer.values
+        }
+    }
+
+    public init(propertyList: [String: Any]) throws {
+        let fields = try LinkFields(payload: propertyList)
+        switch try fields.type() {
+        case Name.bookmarkAdd:
+            guard let data = fields.optionalData(Key.annotation),
+                  let annotation = try? Self.decoder.decode(Annotation.self, from: data)
+            else { throw WatchLinkError.malformed(Key.annotation) }
+            self = .bookmarkAdd(annotation)
+        case Name.handoffReady:
+            self = .handoffReady(try Handoff(fields))
+        case let other:
+            throw WatchLinkError.unknownType(other)
+        }
+    }
+
+    // The annotation travels as the JSON the model already has, inside the
+    // property list, so a bookmark is one shape on the Watch, on the link and
+    // on the iPhone. Every choice the coders offer is made here, in one
+    // place, because the two ends are different builds and neither may leave
+    // one to a default: dates as `Date` writes itself, which comes back the
+    // exact instant it went, and a number that is not one written as a word,
+    // so a locator holding a NaN costs that field and not the bookmark.
+    private static var encoder: JSONEncoder {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .deferredToDate
+        encoder.nonConformingFloatEncodingStrategy = .convertToString(
+            positiveInfinity: "inf", negativeInfinity: "-inf", nan: "nan")
+        encoder.outputFormatting = .sortedKeys
+        return encoder
+    }
+
+    private static var decoder: JSONDecoder {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .deferredToDate
+        decoder.nonConformingFloatDecodingStrategy = .convertFromString(
+            positiveInfinity: "inf", negativeInfinity: "-inf", nan: "nan")
+        return decoder
+    }
+
+    private enum Name {
+        static let bookmarkAdd = "bookmark.add"
+        static let handoffReady = "handoff.ready"
+    }
+
+    private enum Key {
+        static let annotation = "annotation"
+    }
+}
+
+// MARK: - iPhone to Watch
+
+/// What the iPhone leaves for the Watch: something to do, from the Watch
+/// Settings page.
+public enum PhoneTransfer: WatchLinkTransfer {
+    /// "Remove": take this book off the Watch. Its place is kept.
+    case remove(bookID: String)
+    /// "Sign out of Watch": forget the sign-in. The Watch's downloads stay.
+    case signOut
+
+    public var propertyList: [String: Any] {
+        var writer = LinkWriter.payload(type: Self.name)
+        switch self {
+        case let .remove(bookID):
+            writer.set(Key.operation, Operation.remove)
+            writer.set(Key.id, bookID)
+        case .signOut:
+            writer.set(Key.operation, Operation.signOut)
+        }
+        return writer.values
+    }
+
+    public init(propertyList: [String: Any]) throws {
+        let fields = try LinkFields(payload: propertyList)
+        let type = try fields.type()
+        guard type == Self.name else { throw WatchLinkError.unknownType(type) }
+        switch try fields.string(Key.operation) {
+        case Operation.remove: self = .remove(bookID: try fields.string(Key.id))
+        case Operation.signOut: self = .signOut
+        // A command from a later version: refused by name, so the Watch does
+        // nothing where it does not know what was asked.
+        case let other: throw WatchLinkError.unknownType("\(Self.name) \(other)")
+        }
+    }
+
+    private static let name = "command"
+
+    private enum Operation {
+        static let remove = "remove"
+        static let signOut = "signOut"
+    }
+
+    private enum Key {
+        static let operation = "op"
+        static let id = "id"
+    }
+}
