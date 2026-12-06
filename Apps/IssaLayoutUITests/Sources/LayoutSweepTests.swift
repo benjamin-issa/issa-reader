@@ -967,6 +967,10 @@ final class LayoutSweepTests: XCTestCase {
                 tapSwitch(servers)
             }
             XCTAssertTrue(turnOn.waitForExistence(timeout: 10), "turning them on asks first")
+            // What Turn On agrees to is said whole: a question across a
+            // series sends the earlier books' passages too (1.11.0 (79)).
+            XCTAssertTrue(sentence(startingWith: "When you ask with Apple’s servers", in: app).label
+                .contains("If you ask across a series"), "the consent does not say what a series question sends")
             capture(app, "askAppleServers")
             app.buttons["ask.appleServers.notNow"].firstMatch.tap()
             XCTAssertEqual(servers.value as? String, "0", "Not Now left Apple's servers on")
@@ -978,18 +982,6 @@ final class LayoutSweepTests: XCTestCase {
             tapSwitch(servers)
             tapSwitch(servers)
             XCTAssertFalse(turnOn.waitForExistence(timeout: 2), "the consent was asked a second time")
-        }
-
-        // The search model, and how it works.
-        let howItWorks = app.buttons["settings.ask.searchModel.howItWorks"].firstMatch
-        if howItWorks.waitForExistence(timeout: 5) {
-            reveal(howItWorks, in: app)
-            howItWorks.tap()
-            XCTAssertTrue(app.descendants(matching: .any)["screen.ask.searchModel"].waitForExistence(timeout: 10))
-            capture(app, "askSearchModel")
-            app.goBack()
-        } else {
-            XCTFail("the search model's card is missing")
         }
 
         // Adding an account: the three ways in are each a row, and each Add
@@ -1021,6 +1013,9 @@ final class LayoutSweepTests: XCTestCase {
         let agreeChatGPT = app.buttons["ask.chatGPT.agree"].firstMatch
         XCTAssertTrue(agreeChatGPT.waitForExistence(timeout: 10), "ChatGPT asks for agreement before signing in")
         XCTAssertFalse(threeWays.exists, "ChatGPT's Add asked which way again")
+        XCTAssertTrue(sentence(startingWith: "When you ask with ChatGPT", in: app).label
+            .contains("If you ask across a series"),
+            "ChatGPT's page does not say what a question sends before Agree and Sign In")
         capture(app, "askChatGPT")
         // A key instead, from ChatGPT's page, and back to ChatGPT's — not to
         // the three ways.
@@ -1067,6 +1062,8 @@ final class LayoutSweepTests: XCTestCase {
         XCTAssertTrue(agree.isHittable && app.frame.contains(agree.frame),
                       "Agree and Add Key is not in view as the page opens")
         XCTAssertTrue(app.switches["ask.model.makeDefault"].firstMatch.exists, "Make it my default left the page")
+        XCTAssertTrue(sentence(startingWith: "When you ask with this key", in: app).label
+            .contains("If you ask across a series"), "the key's consent does not say what a series question sends")
         // The model a new OpenAI connection starts on is the newest Terra,
         // first in the list and ticked.
         let terra = app.buttons["aiKey.model.gpt-6.1-terra"].firstMatch
@@ -1156,8 +1153,57 @@ final class LayoutSweepTests: XCTestCase {
         confirm.tap()
         XCTAssertTrue(addOpenAIKey.waitForExistence(timeout: 10), "the key was not removed")
 
-        // Ask off: only the switch is left.
-        for _ in 0..<10 where !app.switches["settings.ask.toggle"].firstMatch.isHittable {
+        // Down the rest of the page, in its own order. The search model used
+        // to be looked at before the accounts, from the foot of the page and
+        // back up; with the section between them that way back is, at the
+        // largest text, longer than `settle` drags.
+        //
+        // What is sent, in one place, under the cards: from its heading, and
+        // again from its last row where one screen does not hold it all (a
+        // small phone, the largest text).
+        let sentHeading = sentence(startingWith: "What is sent when you ask", in: app)
+        let sentLast = sentence(startingWith: "Never sent:", in: app)
+        reveal(sentHeading, in: app)
+        XCTAssertTrue(sentHeading.exists, "the section that says what is sent is missing")
+        bringToTop(sentHeading, in: app)
+        // Every row a device that answers, with Apple's servers offered, has:
+        // by its own words, so a row that lost them is a row missing.
+        for row in [
+            "To Apple’s servers:", "To your AI account:", "Across a series:",
+            "The same goes for books you added from your files.", "In a follow-up:",
+            "Spoken questions are turned into text", "OpenAI also gets a random caching code",
+        ] {
+            XCTAssertTrue(sentence(startingWith: row, in: app).exists, "no “\(row)” row under What is sent")
+        }
+        // The device's row by its end: the device's card begins "On this" too.
+        XCTAssertTrue(app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label ENDSWITH %@", ": nothing. The answer is made here.")).firstMatch.exists,
+            "no row for the device under What is sent")
+        capture(app, "askSent")
+        if !(sentLast.exists && sentLast.isHittable && app.frame.contains(sentLast.frame)) {
+            // To the top, not merely into reach: at the largest text the row
+            // is most of a screen, and one that can be tapped at the foot of
+            // the page is still mostly under the tab bar.
+            reveal(sentLast, in: app)
+            bringToTop(sentLast, in: app)
+            capture(app, "askSentEnd")
+        }
+        XCTAssertTrue(sentLast.exists, "the section does not end on what is never sent")
+
+        // The search model, and how it works.
+        let howItWorks = app.buttons["settings.ask.searchModel.howItWorks"].firstMatch
+        if howItWorks.waitForExistence(timeout: 5) {
+            reveal(howItWorks, in: app)
+            howItWorks.tap()
+            XCTAssertTrue(app.descendants(matching: .any)["screen.ask.searchModel"].waitForExistence(timeout: 10))
+            capture(app, "askSearchModel")
+            app.goBack()
+        } else {
+            XCTFail("the search model's card is missing")
+        }
+
+        // Ask off: only the switch is left. From the foot of the page now.
+        for _ in 0..<16 where !app.switches["settings.ask.toggle"].firstMatch.isHittable {
             app.swipeDown(velocity: .fast)
         }
         tapSwitch(app.switches["settings.ask.toggle"].firstMatch)
@@ -1296,6 +1342,32 @@ final class LayoutSweepTests: XCTestCase {
                 lower.press(forDuration: 0.1, thenDragTo: upper, withVelocity: .slow, thenHoldForDuration: 0.3)
             }
             sleep(1)
+        }
+    }
+
+    /// The text on screen that begins with `words`: a sentence of the Ask AI
+    /// pages, found by what it says.
+    private func sentence(startingWith words: String, in app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", words)).firstMatch
+    }
+
+    /// Drags the page until `element` is just under the title bar, for a
+    /// picture of what follows it: `reveal` stops as soon as an element can
+    /// be tapped, which for one coming up from below is the foot of the
+    /// screen, with everything under it still out of sight.
+    ///
+    /// Slow drags with a hold, so no momentum carries the page on, each no
+    /// longer than the distance left.
+    private func bringToTop(_ element: XCUIElement, in app: XCUIApplication) {
+        let bars = app.navigationBars.allElementsBoundByIndex.map(\.frame.maxY)
+        let top = (bars.max() ?? app.frame.minY) + 8
+        for _ in 0..<8 {
+            guard element.exists else { return }
+            let distance = element.frame.minY - top
+            guard distance > 16 else { return }
+            let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7))
+            let to = from.withOffset(CGVector(dx: 0, dy: -min(distance, app.frame.height * 0.4)))
+            from.press(forDuration: 0.1, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.3)
         }
     }
 
