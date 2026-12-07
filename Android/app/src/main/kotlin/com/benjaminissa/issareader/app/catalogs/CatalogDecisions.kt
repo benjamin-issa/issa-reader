@@ -107,6 +107,9 @@ object CatalogCopy {
     const val ADDING = "Adding…"
     const val EMPTY_FEED = "Nothing here yet"
     const val NO_RESULTS = "No results"
+
+    /** What a page with no entries says: a search's, that it found none. */
+    fun emptyPage(isSearch: Boolean): String = if (isSearch) NO_RESULTS else EMPTY_FEED
     const val TRY_AGAIN = "Try Again"
     const val SIGN_IN_AGAIN_TITLE = "Sign in to this catalog"
     const val SIGN_IN_AGAIN_DETAIL = "Its saved sign-in is missing or no longer works."

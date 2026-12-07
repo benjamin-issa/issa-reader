@@ -112,18 +112,22 @@ import java.net.URI
  *
  * @param fallbackTitle what to call the page until its feed has said: the
  *   catalog's name, the folder's, or the words searched for.
- * @param onOpen somewhere a row or a search leads: its address, and what to
- *   call it meanwhile.
+ * @param isSearch whether this page is a search's results.
+ * @param onOpen somewhere a row leads: its address, and what to call it
+ *   meanwhile.
+ * @param onSearched where a search leads, and the words searched for.
  */
 @OptIn(ExperimentalComposeUiApi::class, ExperimentalMaterial3Api::class)
 @Composable
 internal fun CatalogBrowserScreen(
     catalogId: String,
     fallbackTitle: String,
+    isSearch: Boolean,
     model: CatalogFeedModel,
     library: LocalLibrary,
     onBack: () -> Unit,
     onOpen: (URI, String) -> Unit,
+    onSearched: (URI, String) -> Unit,
 ) {
     val app = LocalAppEnvironment.current.app
     val catalog = library.catalogs.catalog(catalogId)
@@ -138,7 +142,7 @@ internal fun CatalogBrowserScreen(
         if (words.isEmpty() || link == null || catalog == null) return
         app.scope.launch {
             try {
-                onOpen(library.catalogs.searchUrl(link, words, catalog), words)
+                onSearched(library.catalogs.searchUrl(link, words, catalog), words)
             } catch (_: OpdsError) {
                 searchFailed = true
             }
@@ -184,6 +188,7 @@ internal fun CatalogBrowserScreen(
                         model = model,
                         catalog = catalog,
                         library = library,
+                        empty = CatalogCopy.emptyPage(isSearch),
                         query = query,
                         onQueryChange = { query = it },
                         onSearch = ::search,
@@ -220,11 +225,13 @@ internal fun CatalogBrowserScreen(
     }
 }
 
+/** @param empty what the page says when it has no entries. */
 @Composable
 private fun EntryList(
     model: CatalogFeedModel,
     catalog: OpdsCatalog,
     library: LocalLibrary,
+    empty: String,
     query: String,
     onQueryChange: (String) -> Unit,
     onSearch: () -> Unit,
@@ -250,7 +257,7 @@ private fun EntryList(
         if (model.entries.isEmpty()) {
             item(key = "empty") {
                 Text(
-                    CatalogCopy.EMPTY_FEED,
+                    empty,
                     style = BoardType.detail,
                     color = Palette.inkSecondary,
                     textAlign = TextAlign.Center,

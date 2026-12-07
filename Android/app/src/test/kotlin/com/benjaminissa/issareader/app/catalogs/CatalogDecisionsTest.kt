@@ -359,6 +359,12 @@ class CatalogNamesTest {
         assertEquals("books.example.org", CatalogCopy.tidied("   ", fallback = url))
         assertEquals(CatalogCopy.NAME_LIMIT + 1, CatalogCopy.tidied("n".repeat(300), fallback = url).length)
     }
+
+    @Test
+    fun `an empty page says nothing is here yet, and an empty search that it found nothing`() {
+        assertEquals("Nothing here yet", CatalogCopy.emptyPage(isSearch = false))
+        assertEquals("No results", CatalogCopy.emptyPage(isSearch = true))
+    }
 }
 
 /**

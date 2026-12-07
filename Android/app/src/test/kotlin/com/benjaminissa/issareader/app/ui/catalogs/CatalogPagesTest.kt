@@ -1,5 +1,6 @@
 package com.benjaminissa.issareader.app.ui.catalogs
 
+import androidx.compose.runtime.saveable.SaverScope
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -70,5 +71,25 @@ class CatalogPagesTest {
 
         pages.pop(again)
         assertTrue(pages.stack.isEmpty())
+    }
+
+    /** A rotation or a restart brings back a search's page as a search's, keys and all. */
+    @Test
+    fun `the stack comes back as it was saved`() {
+        val pages = CatalogPages(
+            listOf(
+                CatalogPage.Browser("c", "https://catalog.example.org/opds", "Maple Street Library"),
+                CatalogPage.Browser("c", "https://catalog.example.org/opds/search?q=time", "time", isSearch = true),
+            ),
+        )
+        val scope = object : SaverScope {
+            override fun canBeSaved(value: Any): Boolean = true
+        }
+        val saved = checkNotNull(with(CatalogPages.Saver) { scope.save(pages) })
+        assertEquals(pages.stack, checkNotNull(CatalogPages.Saver.restore(saved)).stack)
+
+        val adding = CatalogPages(listOf(CatalogPage.AddCatalog()))
+        val savedAdd = checkNotNull(with(CatalogPages.Saver) { scope.save(adding) })
+        assertEquals(adding.stack, checkNotNull(CatalogPages.Saver.restore(savedAdd)).stack)
     }
 }

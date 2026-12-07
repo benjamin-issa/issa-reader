@@ -184,11 +184,14 @@ internal sealed interface CatalogPage {
      *
      * @param title what to call the page until its feed has said: the
      *   catalog's name, the folder's, or the words searched for.
+     * @param isSearch reached by a search: empty, it says there were no
+     *   results rather than that there is nothing here.
      */
     data class Browser(
         val catalogId: String,
         val url: String,
         val title: String,
+        val isSearch: Boolean = false,
         override val key: String = UUID.randomUUID().toString(),
     ) : CatalogPage
 }
@@ -249,7 +252,8 @@ internal class CatalogPages(initial: List<CatalogPage> = emptyList()) {
                 pages.stack.flatMap { page ->
                     when (page) {
                         is CatalogPage.AddCatalog -> listOf("add", "", "", "", page.key)
-                        is CatalogPage.Browser -> listOf("browse", page.catalogId, page.url, page.title, page.key)
+                        is CatalogPage.Browser ->
+                            listOf(if (page.isSearch) "search" else "browse", page.catalogId, page.url, page.title, page.key)
                     }
                 }
             },
@@ -259,7 +263,7 @@ internal class CatalogPages(initial: List<CatalogPage> = emptyList()) {
                         when {
                             fields.size < 5 -> null
                             fields[0] == "add" -> CatalogPage.AddCatalog(fields[4])
-                            else -> CatalogPage.Browser(fields[1], fields[2], fields[3], fields[4])
+                            else -> CatalogPage.Browser(fields[1], fields[2], fields[3], isSearch = fields[0] == "search", key = fields[4])
                         }
                     },
                 )
@@ -302,10 +306,12 @@ internal fun CatalogPagesHost(pages: CatalogPages, library: LocalLibrary, scope:
                 is CatalogPage.Browser -> CatalogBrowserScreen(
                     catalogId = top.catalogId,
                     fallbackTitle = top.title,
+                    isSearch = top.isSearch,
                     model = pages.model(top, library, scope),
                     library = library,
                     onBack = pages::pop,
                     onOpen = { url, title -> pages.push(CatalogPage.Browser(top.catalogId, url.toString(), title)) },
+                    onSearched = { url, words -> pages.push(CatalogPage.Browser(top.catalogId, url.toString(), words, isSearch = true)) },
                 )
             }
         }
