@@ -25,6 +25,7 @@ import com.benjaminissa.issareader.app.ask.AskVoiceFailure
 import com.benjaminissa.issareader.app.ask.AskVoiceSession
 import com.benjaminissa.issareader.app.ui.ask.AskAnswererChoice
 import com.benjaminissa.issareader.app.ui.ask.AskDisclosure
+import com.benjaminissa.issareader.app.ui.ask.AskSentFact
 import com.benjaminissa.issareader.app.ui.ask.AskSeriesCardView
 import com.benjaminissa.issareader.app.ui.ask.AskSeriesView
 import com.benjaminissa.issareader.app.ui.ask.AskSheetActions
@@ -40,6 +41,7 @@ import com.benjaminissa.issareader.ui.Palette
 import com.benjaminissa.issareader.app.model.AppModel
 import com.benjaminissa.issareader.app.ui.fixture.AppDriver
 import com.benjaminissa.issareader.app.ui.fixture.FixtureServer
+import com.benjaminissa.issareader.app.ui.fixture.PageDrag
 import com.benjaminissa.issareader.app.ui.fixture.Sweep
 import com.benjaminissa.issareader.ui.Metrics
 import com.benjaminissa.issareader.app.ask.AskJob
@@ -189,6 +191,25 @@ abstract class SweepScreenshotTest(private val device: Sweep.Device, private val
         compose.onNodeWithTag("settings.ask.toggle").performClick()
         driver.waitFor { driver.environment.settings.askEnabled && driver.exists(hasTestTag("settings.ask.card.device")) }
         capture("askAI")
+
+        // What is sent, in one place, under the cards: from its heading, and
+        // again from its last row where one screen does not hold it all, as
+        // the iPhone's sweep photographs it (askSent, askSentEnd).
+        val page = PageDrag(compose, "screen.askAI", settle = driver::settle)
+        val heading = hasTestTag("settings.ask.sent.header")
+        val last = hasTestTag("settings.ask.sent.neverSent")
+        page.bringToTop(heading)
+        check(driver.exists(heading)) { "the section that says what is sent is missing" }
+        // The fixture's phone answers and hears, so the section opens on the
+        // row for it and has the one for a spoken question.
+        check(driver.exists(hasTestTag("settings.ask.sent.${AskSentFact.DEVICE.tag}"))) { "no row for the phone under What is sent" }
+        capture("askAISent")
+        if (!page.isInView(last)) {
+            page.bringIntoView(last)
+            capture("askAISentEnd")
+        }
+        check(driver.exists(hasTestTag("settings.ask.sent.${AskSentFact.VOICE.tag}"))) { "no row for a spoken question under What is sent" }
+        check(page.isInView(last)) { "the section does not end on what is never sent" }
     }
 
     /**

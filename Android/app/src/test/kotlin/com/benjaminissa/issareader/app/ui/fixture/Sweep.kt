@@ -4,7 +4,10 @@ import com.benjaminissa.issareader.app.local.LocalBooksRoute
 import com.benjaminissa.issareader.app.local.LocalLibrary
 import androidx.test.core.app.ApplicationProvider
 import com.benjaminissa.issareader.app.ask.AskCoordinator
+import com.benjaminissa.issareader.app.ask.AskVoiceSession
 import com.benjaminissa.issareader.app.ask.CountingPlatform
+import com.benjaminissa.issareader.app.ask.RecordingMicrophone
+import com.benjaminissa.issareader.app.ask.ScriptedVoiceCapture
 import com.benjaminissa.issareader.app.model.AppModel
 import com.benjaminissa.issareader.app.model.BrowserSignInModel
 import com.benjaminissa.issareader.app.model.CoverCache
@@ -24,6 +27,7 @@ import com.benjaminissa.issareader.core.Session
 import com.benjaminissa.issareader.core.StorageRoot
 import com.benjaminissa.issareader.core.auth.HttpDeviceGrantTransport
 import com.benjaminissa.issareader.core.networking.MonitoredReachability
+import com.benjaminissa.issareader.playback.MicrophoneSession
 import com.benjaminissa.issareader.render.android.ReaderFonts
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
@@ -118,7 +122,13 @@ object Sweep {
             versionText = "1.5.1 (52)",
             // Settings carries Ask's section, as the iPhone's sweep shows it:
             // off, so nothing is asked of the stand-in for Gemini Nano.
-            ask = AskCoordinator(settings, CountingPlatform(), defaults, scope, AskIndexStore(File(root, "Ask"))),
+            // On a phone with a speech recogniser of its own, as most the
+            // sheets are compared with are: Ask AI's page says what a spoken
+            // question sends only where one can be asked.
+            ask = AskCoordinator(
+                settings, CountingPlatform(), defaults, scope, AskIndexStore(File(root, "Ask")),
+                voice = AskVoiceSession(ScriptedVoiceCapture(scope), MicrophoneSession(RecordingMicrophone(), scope), scope),
+            ),
         )
     }
 }
