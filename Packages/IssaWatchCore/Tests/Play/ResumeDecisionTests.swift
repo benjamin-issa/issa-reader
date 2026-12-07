@@ -43,7 +43,7 @@ struct ResumeDecisionTests {
     ) -> ResumeDecision {
         ResumeDecision.resolve(
             bookID: bookID, local: local, server: server, manifest: manifest,
-            timeline: timeline, phoneWrites: phone)
+            timeline: timeline, phoneWrites: PhoneWritesHistory(phone))
     }
 
     @Test("a book nobody has opened starts at the beginning, and may be saved from there")
@@ -185,7 +185,7 @@ struct ResumeDecisionTests {
             timestamp: 2_000)
         let decision = ResumeDecision.resolve(
             bookID: Self.bookID, local: nil, server: stored, manifest: book.manifest,
-            timeline: book.timeline, phoneWrites: PositionWrites())
+            timeline: book.timeline, phoneWrites: PhoneWritesHistory())
         let expected = try #require(book.manifest.bookTime(inFile: entry.audioHref, offset: entry.start))
         #expect(decision.bookTime == expected)
         #expect(decision.isTrusted)
@@ -200,16 +200,65 @@ struct AttributionTests {
     func thePhones() {
         var phone = PositionWrites()
         phone.timestamps["book-1"] = 1_765_000_000_123
-        #expect(PositionAttribution.source(of: 1_765_000_000_123, bookID: "book-1", phoneWrites: phone) == .phone)
+        #expect(
+            PositionAttribution.source(
+                of: 1_765_000_000_123, bookID: "book-1", phoneWrites: PhoneWritesHistory(phone)) == .phone)
     }
 
     @Test("any other timestamp is another device's: a different instant, another book's, or nothing published")
     func somebodyElses() {
         var phone = PositionWrites()
         phone.timestamps["book-1"] = 1_765_000_000_123
-        #expect(PositionAttribution.source(of: 1_765_000_000_124, bookID: "book-1", phoneWrites: phone) == .anotherDevice)
-        #expect(PositionAttribution.source(of: 1_765_000_000_123, bookID: "book-2", phoneWrites: phone) == .anotherDevice)
-        #expect(PositionAttribution.source(of: 5, bookID: "book-1", phoneWrites: PositionWrites()) == .anotherDevice)
+        let history = PhoneWritesHistory(phone)
+        #expect(PositionAttribution.source(of: 1_765_000_000_124, bookID: "book-1", phoneWrites: history) == .anotherDevice)
+        #expect(PositionAttribution.source(of: 1_765_000_000_123, bookID: "book-2", phoneWrites: history) == .anotherDevice)
+        #expect(PositionAttribution.source(of: 5, bookID: "book-1", phoneWrites: PhoneWritesHistory()) == .anotherDevice)
+    }
+
+    /// The iPhone publishes its newest write for a book and nothing older.
+    /// The place on the server can be the one before.
+    @Test("a place the iPhone has since written past is still the iPhone's, if the Watch saw it published")
+    func theLastFew() {
+        var history = PhoneWritesHistory()
+        let first = history.remember(PositionWrites(["book-1": 100]))
+        let second = history.remember(PositionWrites(["book-1": 200]))
+        let again = history.remember(PositionWrites(["book-1": 200]))
+        #expect(first && second)
+        #expect(!again, "nothing new in the same word twice")
+        #expect(PositionAttribution.source(of: 100, bookID: "book-1", phoneWrites: history) == .phone)
+        #expect(PositionAttribution.source(of: 200, bookID: "book-1", phoneWrites: history) == .phone)
+        // Four are kept for a book, and the oldest goes first.
+        for timestamp in [300.0, 400, 500] { history.remember(PositionWrites(["book-1": timestamp])) }
+        #expect(history.timestamps["book-1"] == [200, 300, 400, 500])
+        #expect(!history.wrote(100, for: "book-1"))
+        #expect(PhoneWritesHistory.perBook == 4)
+    }
+
+    @Test("no more books are remembered than the iPhone publishes, and the ones heard of longest ago go first")
+    func bounded() {
+        var history = PhoneWritesHistory()
+        for book in 0 ..< 40 {
+            history.remember(PositionWrites(["book-\(book)": Double(1_000 + book)]))
+        }
+        #expect(history.timestamps.count == PhoneWritesHistory.bookLimit)
+        #expect(!history.wrote(1_000, for: "book-0"))
+        #expect(history.wrote(1_039, for: "book-39"))
+        #expect(history.wrote(1_008, for: "book-8"))
+    }
+
+    @Test("what the iPhone published is still known after a relaunch")
+    func kept() async {
+        let directory = PlayFixtures.scratch("phone-writes")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let first = WatchPlaceStore(directory: directory)
+        _ = await first.rememberPhoneWrites(PositionWrites(["book-1": 100]))
+        _ = await first.rememberPhoneWrites(PositionWrites(["book-1": 200]))
+        // Another launch: a store made afresh over the same folder.
+        let second = WatchPlaceStore(directory: directory)
+        let history = await second.rememberPhoneWrites(PositionWrites(["book-1": 300]))
+        #expect(history.timestamps["book-1"] == [100, 200, 300])
+        // And its file is not mistaken for a book's place.
+        #expect(await second.unsent().isEmpty)
     }
 
     @Test("the words for each")
@@ -225,7 +274,8 @@ struct AttributionTests {
             writes: PositionWrites(["book-1": 1_765_000_000_123]))
         let received = try PhoneContext(propertyList: context.propertyList)
         #expect(
-            PositionAttribution.source(of: 1_765_000_000_123, bookID: "book-1", phoneWrites: received.writes)
+            PositionAttribution.source(
+                of: 1_765_000_000_123, bookID: "book-1", phoneWrites: PhoneWritesHistory(received.writes))
                 == .phone)
     }
 }

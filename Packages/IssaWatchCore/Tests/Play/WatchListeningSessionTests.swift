@@ -639,6 +639,29 @@ struct WatchListeningSessionTests {
         await rig.tearDown()
     }
 
+    /// The iPhone answers once it has tried to play, which from a cold
+    /// start is ten seconds and more.
+    @Test("while the iPhone makes up its mind the Watch has stopped, let go of the sound, and claims nothing")
+    func playOnPhoneWaits() async {
+        let rig = await Rig()
+        await rig.fakes.link.answer(.playing)
+        await rig.fakes.link.hold()
+        await rig.session.open()
+        await rig.session.play(chapter: 1)
+
+        let session: WatchListeningSession = rig.session
+        let handingOff = Task { await session.handOffToPhone() }
+        #expect(await playerEventually { await !rig.fakes.link.handoffs.isEmpty }, "the iPhone was never asked")
+        #expect(!rig.session.isPlaying)
+        #expect(rig.session.audioReleases >= 1, "the iPhone was asked to play while the Watch held the headphones")
+        #expect(await rig.fakes.link.queued.isEmpty, "left for later while the iPhone was still answering")
+
+        await rig.fakes.link.release()
+        #expect(await handingOff.value?.outcome == .playing)
+        #expect(await rig.fakes.link.queued.isEmpty)
+        await rig.tearDown()
+    }
+
     @Test("with the iPhone out of reach the book is left ready there")
     func phoneOutOfReach() async throws {
         let rig = await Rig()
@@ -703,12 +726,17 @@ struct WatchListeningSessionTests {
         await rig.session.open()
         await rig.session.play(chapter: 2)
         rig.session.pause()
-        let coordinator = try rig.coordinator
-        let href = coordinator.tracks[coordinator.trackIndex].href
+        let chunks = try rig.coordinator.tracks.map(\.href)
         await rig.session.close()
         #expect(rig.session.phase == .closed)
         #expect(rig.session.coordinator == nil)
-        #expect(await rig.places.place(for: Self.bookID)?.anchor.audioHref == href)
+        // In the chapter that was playing, which opens with the fourth
+        // chunk, and not back where the book was opened. Which of the
+        // chapter's chunks is not asked: the fixture's files are an eighth
+        // of a second long, and one can run out under the pause.
+        let kept = try #require(await rig.places.place(for: Self.bookID))
+        let chunk = try #require(chunks.firstIndex(of: kept.anchor.audioHref))
+        #expect(chunk >= 3, "the place kept is before the chapter that was playing")
         await rig.tearDown()
     }
 }

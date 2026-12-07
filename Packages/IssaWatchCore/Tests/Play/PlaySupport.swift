@@ -92,11 +92,31 @@ actor PlayerLinkStub: WatchLinkPort {
     private(set) var queued: [WatchTransfer] = []
     private(set) var listens: [LastListen] = []
 
+    /// Whether the iPhone answers with the empty reply it sends for a
+    /// message it could not read.
+    private var answersEmptily = false
+    /// Whether the iPhone is still making up its mind, and who is waiting.
+    private var isHeld = false
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+
     func answer(_ reply: HandoffReply?) { self.reply = reply }
+    func answerEmptily() { answersEmptily = true }
     func phoneWrote(_ timestamp: Double, for bookID: String) { phone.timestamps[bookID] = timestamp }
+
+    /// The iPhone takes its time: no answer until `release()`.
+    func hold() { isHeld = true }
+    func release() {
+        isHeld = false
+        waiting.forEach { $0.resume() }
+        waiting = []
+    }
 
     func handOff(_ handoff: Handoff) async throws -> HandoffReply {
         handoffs.append(handoff)
+        if isHeld { await withCheckedContinuation { waiting.append($0) } }
+        // What a real link does with what comes back: reads it, and throws
+        // if it is not an answer.
+        if answersEmptily { return try HandoffReply(propertyList: [:]) }
         guard let reply else { throw Unreachable() }
         return reply
     }

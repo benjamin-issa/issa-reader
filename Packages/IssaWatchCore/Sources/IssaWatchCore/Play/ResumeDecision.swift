@@ -106,8 +106,8 @@ public struct ResumeDecision: Equatable, Sendable {
     ///   - local: the Watch's own place, if it has played this book.
     ///   - server: the position the library holds, fresh where the server
     ///     could be asked and the cached one where it could not.
-    ///   - phoneWrites: the timestamps of the positions the iPhone says it
-    ///     wrote. A position names no device, so this is the only way to
+    ///   - phoneWrites: the timestamps of the positions the iPhone has said
+    ///     it wrote. A position names no device, so this is the only way to
     ///     know the newer place was the iPhone's.
     public static func resolve(
         bookID: String,
@@ -115,7 +115,7 @@ public struct ResumeDecision: Equatable, Sendable {
         server: StoredPosition?,
         manifest: AudiobookManifest,
         timeline: SMILTimeline?,
-        phoneWrites: PositionWrites,
+        phoneWrites: PhoneWritesHistory,
     ) -> ResumeDecision {
         let own = local.flatMap { place(of: $0, in: manifest) }
         let theirs = server.flatMap { place(of: $0, in: manifest, timeline: timeline) }
@@ -196,7 +196,7 @@ public struct ResumeDecision: Equatable, Sendable {
 /// "iPhone" for those would be a guess.
 public enum PositionAttribution {
     public static func source(
-        of timestamp: Double, bookID: String, phoneWrites: PositionWrites,
+        of timestamp: Double, bookID: String, phoneWrites: PhoneWritesHistory,
     ) -> ResumeDecision.PickedUp.Source {
         phoneWrites.wrote(timestamp, for: bookID) ? .phone : .anotherDevice
     }
@@ -207,5 +207,55 @@ public enum PositionAttribution {
         case .phone: WatchPlayerText.pickedUpFromPhone
         case .anotherDevice: WatchPlayerText.pickedUpFromAnotherDevice
         }
+    }
+}
+
+/// The timestamps the iPhone has said it wrote, the last few for each book.
+///
+/// The iPhone publishes one timestamp a book, its newest. If it writes twice
+/// between two looks at the server, the position the Watch then finds there
+/// may be the earlier of the two, and against the newest alone it would read
+/// as somebody else's. So each timestamp the Watch sees the iPhone publish is
+/// kept, a few a book, and a place is the iPhone's if it matches any of them.
+/// The iPhone keeps the Watch's the same way.
+///
+/// Small and bounded: a handful of numbers for each of the books the iPhone
+/// itself keeps track of.
+public struct PhoneWritesHistory: Codable, Equatable, Sendable {
+    /// How many timestamps are kept for a book.
+    public static let perBook = 4
+    /// How many books are kept: as many as the iPhone publishes.
+    public static let bookLimit = 32
+
+    /// By book, oldest first.
+    public private(set) var timestamps: [String: [Double]]
+
+    public init(_ writes: PositionWrites = PositionWrites()) {
+        timestamps = writes.timestamps.mapValues { [$0] }
+    }
+
+    /// Takes in what the iPhone publishes now.
+    ///
+    /// - Returns: whether anything new was learnt.
+    @discardableResult
+    public mutating func remember(_ writes: PositionWrites) -> Bool {
+        var changed = false
+        for (bookID, timestamp) in writes.timestamps where timestamps[bookID]?.contains(timestamp) != true {
+            timestamps[bookID] = Array((timestamps[bookID, default: []] + [timestamp]).suffix(Self.perBook))
+            changed = true
+        }
+        // The books heard of longest ago go first.
+        if timestamps.count > Self.bookLimit {
+            let stale = timestamps
+                .sorted { ($0.value.max() ?? 0) < ($1.value.max() ?? 0) }
+                .prefix(timestamps.count - Self.bookLimit)
+            for (bookID, _) in stale { timestamps[bookID] = nil }
+        }
+        return changed
+    }
+
+    /// Whether the iPhone wrote the position with this timestamp.
+    public func wrote(_ timestamp: Double, for bookID: String) -> Bool {
+        timestamps[bookID]?.contains(timestamp) ?? false
     }
 }

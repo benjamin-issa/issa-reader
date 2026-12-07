@@ -84,6 +84,24 @@ public actor WatchPlaceStore {
         save(held, for: bookID)
     }
 
+    /// Not a `.json`: every file that is one is a book's place, named by
+    /// whatever a server called the book.
+    private var phoneWritesURL: URL { directory.appending(path: "phone-writes") }
+
+    /// Takes in the timestamps the iPhone publishes now, and answers with
+    /// every one it has been seen to publish: the last few for each book.
+    ///
+    /// Kept across launches, beside the places it is used to explain.
+    public func rememberPhoneWrites(_ writes: PositionWrites) -> PhoneWritesHistory {
+        var history = (try? Data(contentsOf: phoneWritesURL))
+            .flatMap { try? JSONDecoder().decode(PhoneWritesHistory.self, from: $0) }
+            ?? PhoneWritesHistory()
+        guard history.remember(writes), let data = try? JSONEncoder().encode(history) else { return history }
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try? data.write(to: phoneWritesURL, options: .atomic)
+        return history
+    }
+
     /// Forgets a book's place: for a wearer who starts a book again from the
     /// library's own record, and for tests.
     public func remove(_ bookID: String) {

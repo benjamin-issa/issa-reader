@@ -59,6 +59,36 @@ struct HandoffTests {
         #expect(delivered == .handoffReady(handoff))
     }
 
+    /// The iPhone answers only after it has tried: it keeps the place, asks
+    /// its library for the book, starts listening, and then says which.
+    /// From a cold start that is ten seconds and more.
+    @Test("an iPhone that takes its time is waited for: nothing is claimed, and nothing queued, until it answers")
+    func aSlowAnswer() async {
+        let link = PlayerLinkStub()
+        await link.answer(.playing)
+        await link.hold()
+        let handoff = WatchHandoff.payload(bookID: "book-1", sample: Self.sample, timestamp: 7)
+        let sending = Task { await WatchHandoff.send(handoff, over: link) }
+        while await link.handoffs.isEmpty { await Task.yield() }
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(await link.queued.isEmpty, "the request was left for later while the iPhone was still answering")
+        await link.release()
+        #expect(await sending.value == .playing)
+        #expect(await link.queued.isEmpty)
+    }
+
+    /// What the iPhone sends back at once for a message it could not read.
+    @Test("an empty answer is no answer: the book is left ready, and never said to be playing")
+    func anEmptyAnswer() async {
+        #expect(throws: WatchLinkError.self) { try HandoffReply(propertyList: [:]) }
+        let link = PlayerLinkStub()
+        await link.answer(.playing)
+        await link.answerEmptily()
+        let handoff = WatchHandoff.payload(bookID: "book-1", sample: Self.sample, timestamp: 7)
+        #expect(await WatchHandoff.send(handoff, over: link) == .ready)
+        #expect(await link.queued == [.handoffReady(handoff)])
+    }
+
     @Test("the screen names the place by how far into the book it is")
     func theWords() {
         #expect(WatchPlayerText.handedOff(from: Self.sample.bookTime) == "From 5h 02m. The Watch has stopped.")
@@ -114,6 +144,28 @@ struct BookmarkTransferTests {
         #expect(mark.locator.locations?.totalProgression == sample.locator.locations?.totalProgression)
         #expect(mark.locator.sentenceID == entry.fragmentID)
         #expect(mark.locator.sentenceID == "ch03-s0", "the sentence the fixture's third chapter opens with")
+    }
+
+    /// The iPhone keeps a bookmark once for each identifier, so the
+    /// identifier is the bookmark: one of its own, and the same however
+    /// often the link delivers it.
+    @Test("each bookmark has an identifier of its own, and keeps it across deliveries")
+    func identifiers() throws {
+        let (book, directory) = try Self.opened()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let (sample, _) = try Self.sample(in: book)
+        let first = WatchBookmark.annotation(bookID: Self.bookID, sample: sample, timeline: book.timeline)
+        let second = WatchBookmark.annotation(bookID: Self.bookID, sample: sample, timeline: book.timeline)
+        #expect(first.id != second.id, "two bookmarks at one place are two bookmarks")
+        #expect(!first.id.isEmpty)
+        let transfer = WatchTransfer.bookmarkAdd(first)
+        for _ in 0 ..< 3 {
+            guard case let .bookmarkAdd(arrived) = try WatchTransfer(propertyList: transfer.propertyList) else {
+                Issue.record("not a bookmark")
+                return
+            }
+            #expect(arrived.id == first.id)
+        }
     }
 
     @Test("with no overlay in hand the mark is still made, without a sentence")

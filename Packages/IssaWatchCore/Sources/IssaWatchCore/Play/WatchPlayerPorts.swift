@@ -87,7 +87,15 @@ public protocol WatchShelfPort: Sendable {
 public protocol WatchLinkPort: Sendable {
     /// Sends `WatchRequest.handoffPlay` and waits for the iPhone's answer.
     ///
-    /// - Throws: when the iPhone cannot be reached, or does not answer.
+    /// The iPhone answers once it has tried to play, which from a cold
+    /// start is ten seconds and more: the wait is as long as the link's own,
+    /// and the player shows that it is waiting for all of it.
+    ///
+    /// - Throws: when the iPhone cannot be reached, when it does not answer,
+    ///   and when what comes back is not a `HandoffReply`. An iPhone that
+    ///   could not read the message answers with an empty dictionary, which
+    ///   `HandoffReply(propertyList:)` refuses: that is no answer, and never
+    ///   "playing".
     func handOff(_ handoff: Handoff) async throws -> HandoffReply
     /// Leaves a transfer for the iPhone, to arrive whenever it can.
     func queue(_ transfer: WatchTransfer) async

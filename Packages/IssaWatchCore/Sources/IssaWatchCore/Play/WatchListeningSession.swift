@@ -147,6 +147,8 @@ public final class WatchListeningSession {
     /// How many times the audio has been given back, for tests: giving it
     /// back does nothing a Mac can see.
     @ObservationIgnored private(set) var audioReleases = 0
+    /// The save a stop began, while it is out.
+    @ObservationIgnored private var stopSave: Task<Void, Never>?
 
     public init(bookID: String, dependencies: Dependencies) {
         self.bookID = bookID
@@ -234,7 +236,7 @@ public final class WatchListeningSession {
 
         let local = await places.place(for: bookID)
         let server = await storedPosition()
-        let phoneWrites = await ports.link.phoneWrites()
+        let phoneWrites = await places.rememberPhoneWrites(await ports.link.phoneWrites())
         func decide(over book: WatchReadaloud) -> ResumeDecision {
             ResumeDecision.resolve(
                 bookID: bookID, local: local, server: server, manifest: book.manifest,
@@ -497,7 +499,7 @@ public final class WatchListeningSession {
             clock.session.playbackStopped(at: now())
             // Where the wearer stopped, now, and not at the next tick: a
             // Watch app that has gone quiet may not be given one.
-            if !isFinished { Task { [weak self] in await self?.save(stopping: true) } }
+            if !isFinished { stopSave = Task { [weak self] in _ = await self?.save(stopping: true) } }
         }
         onPlayingChange?(playing)
     }
@@ -726,6 +728,9 @@ public final class WatchListeningSession {
     /// the player being closed.
     public func saveNow() async {
         await save(stopping: true)
+        // And the one a pause began, if it is still out: the place is kept
+        // by the time this returns, whoever was keeping it.
+        await stopSave?.value
     }
 
     /// Whether the clock is held: the book opened somewhere the Watch could
@@ -750,12 +755,14 @@ public final class WatchListeningSession {
         // behind a place this Watch could not read.
         await save(origin: .chosen, stopping: true, always: true)
         let timestamp = writer.lastSavedTimestamp ?? (now().timeIntervalSince1970 * 1000).rounded()
+        // The headphones are the iPhone's to take, and before it is asked:
+        // it answers "playing" only if the book can be heard there, and
+        // takes its time finding out.
+        releaseAudio()
+        badge = nil
         let outcome = await WatchHandoff.send(
             WatchHandoff.payload(bookID: bookID, sample: sample, timestamp: timestamp),
             over: ports.link)
-        // The headphones are the iPhone's to take now.
-        releaseAudio()
-        badge = nil
         return HandoffReceipt(outcome: outcome, bookTime: sample.bookTime)
     }
 
@@ -773,7 +780,8 @@ public final class WatchListeningSession {
         let server = await storedPosition()
         let decision = ResumeDecision.resolve(
             bookID: bookID, local: local, server: server, manifest: readaloud.manifest,
-            timeline: readaloud.timeline, phoneWrites: await ports.link.phoneWrites())
+            timeline: readaloud.timeline,
+            phoneWrites: await places.rememberPhoneWrites(await ports.link.phoneWrites()))
         guard let time = decision.bookTime, abs(time - coordinator.bookTime) >= 1 else { return }
         let total = coordinator.totalDuration
         writer.begin(
@@ -827,6 +835,11 @@ public final class WatchListeningSession {
         }
         coordinator.player.pause()
         if !isFinished { await save(stopping: true) }
+        // The pause before this one may have a save of its own still out,
+        // holding the place this one was then told is already taken. The
+        // book is not closed until that place has been kept.
+        await stopSave?.value
+        stopSave = nil
         coordinator.player.removeRateObservers()
         coordinator.player.endSession()
         coordinator.onChapterChange = nil
