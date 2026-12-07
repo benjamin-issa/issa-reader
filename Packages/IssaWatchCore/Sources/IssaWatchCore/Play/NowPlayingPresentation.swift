@@ -181,7 +181,12 @@ public enum WatchPlayerMetrics {
     /// The one Play button of a player opened paused.
     public static let playFirstHeight: Double = 44
     public static let cardCorner: Double = 15
-    public static let rowGap: Double = 5
+    public static let rowGap: Double = 4
+    /// From the Now Playing page's controls to the bottom of the screen.
+    public static let bottomMargin: Double = 9
+    /// How much of the gap the system leaves under the title bar the Now
+    /// Playing page takes for itself.
+    public static let titleGapTaken: Double = 4
     /// The round badge over a confirmation: a bookmark, the iPhone.
     public static let badge: Double = 42
     public static let promptGlyph: Double = 32
