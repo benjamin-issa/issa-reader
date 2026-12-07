@@ -279,10 +279,11 @@ series already downloaded on your device are sent too, with book numbers: the
 number of the book you are reading, the numbers of the earlier books, and the
 numbers of any that could not be searched. A question across a series is never
 answered on your device; it is offered only where an account you connected can
-take it. With an API key, a very long question may first be sent to the same
-provider's token-counting service, to measure whether it fits; that request
-carries the same question and book text, to the same company, under the same
-key. If you ask follow-up questions (from version
+take it. With an API key, when the question and the book text together come
+close to what the model can take — in practice, a long book, however short the
+question — they may first be sent to the same provider's token-counting service,
+to measure whether they fit; that request carries the same question and book
+text, to the same company, under the same key. If you ask follow-up questions (from version
 1.10.0) while that Ask screen stays open, earlier questions and answers from
 that screen are sent again to the same provider so it can keep the thread
 together. Everything in the conversation stays in memory only and is gone when

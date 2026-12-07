@@ -229,10 +229,11 @@ question and the book you are reading, up to your place (plus, when you choose
 to ask across a series, excerpts from anywhere in earlier whole-number books of
 that series already downloaded on your device, with the number of the book you
 are reading, the numbers of the earlier books, and the numbers of any that
-could not be searched). With an API key, a very long question may first be sent
-to the same provider's token-counting service, to measure whether it fits; that
-request carries the same question and book text, to the same company, under the
-same key. If you ask follow-up
+could not be searched). With an API key, when the question and the book text
+together come close to what the model can take — in practice, a long book, however
+short the question — they may first be sent to the same provider's
+token-counting service, to measure whether they fit; that request carries the
+same question and book text, to the same company, under the same key. If you ask follow-up
 questions while that Ask screen stays open, earlier questions and answers from
 that screen are sent again to the same provider so it can keep the thread
 together. Everything in the conversation stays in memory only and is gone when
@@ -298,8 +299,10 @@ the next heading.
   only; and, in the app's preferences, your server's address, the name you
   are signed in under, and your account's identifier on that server, which is
   how the Watch can tell that a different account has signed in.
-- A cached copy of your library's list — titles, authors and covers — so the
-  list draws offline. It is emptied when the Watch signs out.
+- A cached copy of your library's list — titles, authors and covers, with each
+  book's reading status and saved place as your server last gave them — so the
+  list draws offline. It is emptied when the Watch signs out; the covers of
+  books still on the Watch stay with those books.
 - The read-along books you download to the Watch.
 - For each of those books: its size, your place in it, and when you last opened
   it and finished it. Your place is kept after a book is removed, so you can
@@ -311,8 +314,11 @@ the next heading.
 - Which books the iPhone asked it to remove while one of them was playing, so
   the removal still happens after the app is closed, and a counter that puts
   the iPhone's requests in order.
-- The Watch's settings: speed, the speaker rule, how finished books are cleared
-  and how much room books may take.
+- The Watch's settings: speed, the speaker rule, how finished books are cleared,
+  how much room books may take, what a double tap and the Action button do,
+  whether your current book is kept on the Watch, and whether your iPhone
+  offers to continue from it. With them, a note that the speaker has been used
+  and one that a sign-out notice has been read.
 - A small snapshot of the current book — title, author, chapter, progress and a
   small cover — for the complications and the Smart Stack card, in a container
   readable only by Issa Reader on the Watch and its own widgets.
