@@ -8,7 +8,31 @@ Written in Swift 6 for iOS 26, macOS 26, tvOS 26 and watchOS 26, built with
 Xcode 27.1. The Android app is written in Kotlin with Jetpack Compose for
 Android 11 and later; see [Android](#android).
 
-![Read-along on iPhone](docs/screenshots/ios-09-readalong-highlight.png)
+<p align="center">
+  <img src="docs/screenshots/ios-09-readalong-highlight.png" width="13%" alt="Read-along on iPhone: the sentence being narrated is highlighted">
+  <img src="docs/screenshots/ios-24-book.png" width="13%" alt="A book's own screen on iPhone">
+  <img src="docs/screenshots/ios-21-readalong-offer.png" width="13%" alt="Inside an ebook, the offer to download its read-along">
+  <img src="docs/screenshots/ios-22-catalog.png" width="13%" alt="Browsing an OPDS catalog on iPhone">
+  <img src="docs/screenshots/ios-23-ask.png" width="13%" alt="Ask about this book, answered from the part already read">
+  <img src="docs/screenshots/ios-20-signin.png" width="13%" alt="The sign-in screen, with the way in without a server">
+  <img src="docs/screenshots/android-01-readalong.png" width="13%" alt="Read-along on Android">
+</p>
+<p align="center">
+  <img src="docs/screenshots/watch-01-home.png" width="16%" alt="Apple Watch: the book to resume">
+  <img src="docs/screenshots/watch-02-now-playing.png" width="16%" alt="Apple Watch: Now Playing">
+  <img src="docs/screenshots/watch-03-library.png" width="16%" alt="Apple Watch: the library's read-along books">
+  <img src="docs/screenshots/watch-04-downloading.png" width="16%" alt="Apple Watch: a book downloading">
+</p>
+<p align="center">
+  <img src="docs/screenshots/macos-02-library.png" width="33%" alt="The library on the Mac">
+  <img src="docs/screenshots/macos-03-catalog.png" width="25%" alt="A catalog on the Mac">
+  <img src="docs/screenshots/tvos-03-library.png" width="39%" alt="The library on Apple TV">
+</p>
+
+Top row: iPhone (read-along; a book; the read-along offered from inside its
+ebook; a catalog; Ask; sign-in) and Android. Middle: Apple Watch. Bottom: the
+Mac and Apple TV. Every book shown is in the public domain or invented for the
+tests.
 
 ## Download
 
