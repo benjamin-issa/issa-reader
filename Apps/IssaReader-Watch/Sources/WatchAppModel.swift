@@ -635,18 +635,24 @@ final class WatchAppModel {
 
     /// How a book's cover is asked of the library, or nil when there is no
     /// library to ask or the book is not in it.
-    func coverFetch(for bookID: String) -> (@Sendable (Int) async -> Data?)? {
+    func coverFetch(for bookID: String) -> (@Sendable (Int) async -> WatchCoverAnswer)? {
         guard dependencies.isLive, let session, let book = books[bookID] else { return nil }
         let service = LibraryService(client: session.client)
         return { pixels in
             // The square cover is the audio's own, and a read-along has one;
-            // the portrait one is the fallback, drawn cropped.
+            // the portrait one is the fallback, drawn cropped. The portrait
+            // asking falls back to the square in its turn, so its answer is
+            // the library's last word on the book.
             if let data = try? await service.coverData(
                 for: book, shape: .square, pixelWidth: pixels, pixelHeight: pixels) {
-                return data
+                return .cover(data)
             }
-            return try? await service.coverData(
-                for: book, shape: .portrait, pixelWidth: pixels, pixelHeight: pixels)
+            do {
+                return .cover(try await service.coverData(
+                    for: book, shape: .portrait, pixelWidth: pixels, pixelHeight: pixels))
+            } catch {
+                return WatchCoverAnswer(error)
+            }
         }
     }
 

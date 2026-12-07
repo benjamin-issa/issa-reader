@@ -1,5 +1,6 @@
 import Foundation
 import IssaCore
+import IssaWatchCore
 import Observation
 import SwiftUI
 import UIKit
@@ -14,9 +15,9 @@ import UIKit
 @MainActor
 final class WatchCovers {
     private var images: [String: UIImage] = [:]
-    /// Books asked after and not found, so a row scrolling by does not ask
-    /// again each time it appears.
-    private var missing: Set<String> = []
+    /// Books the library has said have no cover, so a row scrolling by does
+    /// not ask again each time it appears.
+    private var absences = WatchCoverAbsences()
     private var loading: Set<String> = []
     private let directory: URL
 
@@ -43,10 +44,10 @@ final class WatchCovers {
 
     /// Finds a book's cover: in memory, on disk, or from the library.
     ///
-    /// - Parameter fetch: asks the library for the cover's bytes. Nil when
-    ///   there is no library to ask, signed out or in a fixture.
-    func load(_ bookID: String, fetch: (@Sendable (Int) async -> Data?)?) async {
-        guard images[bookID] == nil, !missing.contains(bookID), loading.insert(bookID).inserted else { return }
+    /// - Parameter fetch: asks the library for the cover. Nil when there is
+    ///   no library to ask, signed out or in a fixture.
+    func load(_ bookID: String, fetch: (@Sendable (Int) async -> WatchCoverAnswer)?) async {
+        guard images[bookID] == nil, !absences.isAbsent(bookID), loading.insert(bookID).inserted else { return }
         defer { loading.remove(bookID) }
 
         let file = file(for: bookID)
@@ -55,8 +56,17 @@ final class WatchCovers {
             return
         }
         guard let fetch else { return }
-        guard let data = await fetch(Self.pixels), let image = UIImage(data: data) else {
-            missing.insert(bookID)
+        // A row that scrolled away calls its asking off, and that is no
+        // answer: the cover is asked for again when the row comes back.
+        let answer = await fetch(Self.pixels)
+        guard case let .cover(data) = answer else {
+            absences.note(answer, for: bookID)
+            return
+        }
+        // An answer that is not a picture is the library's word too, and
+        // asking again would only bring the same bytes.
+        guard let image = UIImage(data: data) else {
+            absences.note(.absent, for: bookID)
             return
         }
         images[bookID] = image
@@ -84,6 +94,6 @@ final class WatchCovers {
             images[id] = nil
             try? FileManager.default.removeItem(at: directory.appending(path: name))
         }
-        missing = []
+        absences = WatchCoverAbsences()
     }
 }
