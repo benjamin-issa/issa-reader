@@ -363,6 +363,22 @@ struct CatalogBookCopyTests {
         #expect(LocalLibrary.PendingRemoval(books: mixed).spoken == "Removed 3 books. Undo available.")
     }
 
+    @Test("Book info names the catalog a downloaded book came from; a book from Files reads as it did")
+    func bookInfo() {
+        let downloaded = book("Dracula", fromCatalog: true).localCopy
+        #expect(LocalBookInfoView.addedFrom(downloaded) == "Maple Street Library")
+        #expect(LocalBookInfoView.keptLine(downloaded) == "A copy kept by Issa Reader, downloaded from Maple Street Library.")
+        #expect(LocalBookInfoView.missingReason(downloaded, progress: 0.4)
+            == LocalBooksCopy.restoredNotice(fromCatalog: "Maple Street Library"))
+
+        let fromFiles = book("Dracula", fromCatalog: false).localCopy
+        #expect(LocalBookInfoView.addedFrom(fromFiles) == "Files")
+        #expect(LocalBookInfoView.keptLine(fromFiles)
+            == "A copy kept by Issa Reader. The original in Files stays where it is.")
+        #expect(LocalBookInfoView.missingReason(fromFiles, progress: nil)
+            == "Your place and highlights came back from the backup, but the EPUB didn’t. Choose Dracula.epub again to keep reading.")
+    }
+
     @Test("a downloaded book whose file did not come back from a backup points at its catalog")
     func restoredNotice() {
         let downloaded = book("Dracula", fromCatalog: true)
