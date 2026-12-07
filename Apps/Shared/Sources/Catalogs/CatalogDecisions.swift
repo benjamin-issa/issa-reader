@@ -105,6 +105,9 @@ enum CatalogCopy {
     static let adding = "Adding…"
     static let emptyFeed = "Nothing here yet"
     static let noResults = "No results"
+    /// What a page with no entries says: a search that found nothing is not
+    /// a folder with nothing in it yet.
+    static func empty(searched: Bool) -> String { searched ? noResults : emptyFeed }
     static let tryAgain = "Try Again"
     static let signInAgainTitle = "Sign in to this catalog"
     static let signInAgainDetail = "Its saved sign-in is missing or no longer works."

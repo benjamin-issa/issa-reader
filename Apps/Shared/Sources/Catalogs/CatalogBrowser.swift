@@ -133,6 +133,7 @@ struct CatalogBrowserScreen: View {
     struct Destination: Hashable {
         let url: URL
         let title: String
+        var isSearch = false
     }
 
     let catalogID: String
@@ -140,6 +141,9 @@ struct CatalogBrowserScreen: View {
     /// What to call the page until its feed has said: the catalog's name, the
     /// folder's, or the words searched for.
     let fallbackTitle: String
+    /// Reached by a search, whose empty page found nothing rather than
+    /// holding nothing.
+    var isSearch = false
 
     @Environment(LocalLibrary.self) private var library
     @State private var model: CatalogFeedModel?
@@ -160,7 +164,8 @@ struct CatalogBrowserScreen: View {
             .searchable(when: model?.search != nil, text: $query)
             .onSubmit(of: .search) { search() }
             .navigationDestination(item: $destination) { place in
-                CatalogBrowserScreen(catalogID: catalogID, url: place.url, fallbackTitle: place.title)
+                CatalogBrowserScreen(
+                    catalogID: catalogID, url: place.url, fallbackTitle: place.title, isSearch: place.isSearch)
             }
             .sheet(item: $detail) { entry in
                 if let catalog { CatalogEntryDetail(entry: entry, catalog: catalog) }
@@ -213,7 +218,7 @@ struct CatalogBrowserScreen: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: Metrics.spacing8) {
                 if model.entries.isEmpty {
-                    Text(CatalogCopy.emptyFeed)
+                    Text(CatalogCopy.empty(searched: isSearch))
                         .font(BoardType.detail)
                         .foregroundStyle(Palette.inkSecondary)
                         .frame(maxWidth: .infinity)
@@ -315,7 +320,7 @@ struct CatalogBrowserScreen: View {
         Task {
             do throws(OPDSError) {
                 let url = try await library.catalogs.searchURL(for: link, query: words, in: catalog)
-                destination = Destination(url: url, title: words)
+                destination = Destination(url: url, title: words, isSearch: true)
             } catch {
                 searchFailed = true
             }

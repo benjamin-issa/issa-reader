@@ -291,6 +291,13 @@ struct CatalogPagingTests {
         #expect(CatalogPaging.next(nil, visited: [first]) == nil)
     }
 
+    @MainActor
+    @Test("an empty page reached by a search found nothing; any other has nothing in it yet")
+    func emptyPage() {
+        #expect(CatalogCopy.empty(searched: true) == "No results")
+        #expect(CatalogCopy.empty(searched: false) == "Nothing here yet")
+    }
+
     @Test("entries fall under the headings a grouped page gave them, in order")
     func sections() {
         let all = entries(["a", "b"]) + entries(["c"], group: "Staff Picks") + entries(["d", "e"], group: "Browse")
