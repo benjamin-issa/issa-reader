@@ -517,8 +517,8 @@ public struct ReaderView: View {
         }
         #if os(iOS) || os(macOS)
         // Handoff: the same book, at the same place, on the Mac or the iPad.
-        // Not for a book from the reader's own files, which is never sent
-        // anywhere — and the other device could not open it anyway.
+        // Not for a book from the reader's own files, which PRIVACY.md keeps
+        // out of Handoff — and the other device could not open it anyway.
         .userActivity(BookActivity.type, isActive: model.publishesToSystem) { activity in
             let made = BookActivity.make(book: model.book, progress: model.bookProgress)
             activity.title = made.title

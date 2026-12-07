@@ -416,7 +416,9 @@ public final class ReaderModel {
 
     /// Whether this book may appear outside the app: the widget's snapshot
     /// and Handoff. A book from the reader's files never does — PRIVACY.md
-    /// promises they are never sent anywhere, and Handoff is a send.
+    /// promises they reach neither, and Handoff is a send. (A question the
+    /// reader sends to a cloud answerer about one is the one thing that
+    /// carries its text off the device, and the policy says so.)
     public var publishesToSystem: Bool { !isLocal }
 
     /// The EPUB this model opened, once `open` has found it: the download for a

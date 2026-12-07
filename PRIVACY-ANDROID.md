@@ -1,6 +1,6 @@
 # Privacy Policy — Issa Reader for Android
 
-**Effective 3 December 2026.**
+**Effective 7 December 2026.**
 
 ## The short version
 
@@ -13,8 +13,12 @@ sign-in all travel between your device and *that* server. The developer of Issa
 Reader operates no server, receives no copy of any of it, and has no technical
 means of obtaining it.
 
-Issa Reader can also open EPUB books you choose from your own files, with no
-server at all. Those books, and your place in them, stay on your device.
+Issa Reader can also open EPUB books you choose from your own files, or (from
+version 1.11.0) download from a book catalog (OPDS) whose address you add, with
+no Storyteller server at all. Those books, and your place in them, stay on your
+device, unless you choose to send a question about one to an AI provider, as
+described below. A catalog you add is contacted only when you add it, browse it
+or download from it.
 
 If you turn on "Ask AI about your books", Google's ML Kit library, which runs the
 on-device model that answers, sends Google diagnostics about its own use. It
@@ -24,8 +28,13 @@ turn it on.
 If you add your own Anthropic or OpenAI API key in Settings › Ask AI, or (from
 version 1.9.0) sign in there with your ChatGPT account, a question you choose to
 send to that provider goes there, with the book you are reading up to your
-place, under your account with them. Nothing changes unless you add a key or
-sign in.
+place (and, from version 1.11.0, when you choose to ask across a series,
+excerpts from earlier downloaded whole-number books in that series), under your
+account with them. Nothing changes unless you add a key or sign in.
+
+From version 1.11.0 you can speak a question instead of typing it. Your phone's
+own on-device speech recognition turns it into text; the app itself never
+records you and sends no audio anywhere.
 
 From version 1.9.0 you can also download an optional search model, which runs
 on your device and helps "Ask AI about your books" find earlier scenes. It is
@@ -38,7 +47,7 @@ The rest of this document says exactly what that means, because Google Play's
 requires a policy to identify what is collected, name every third party that
 receives data, and explain retention and deletion. All three are answered below.
 
-## Three parties, and which is which
+## The parties, and which is which
 
 Confusing these is the single easiest mistake to make about an app of this shape,
 so they are named up front.
@@ -49,10 +58,11 @@ so they are named up front.
 | **Your Storyteller server** | A computer you or somebody you know operates, at an address you type into the app. It holds your library and your reading position. **It is not operated by the developer of Issa Reader.** |
 | **Google** | Distributes the app through Google Play, and provides system features the app uses. Google's own privacy policy governs anything Google receives. |
 | **An AI provider you choose** (optional) | Anthropic or OpenAI, only if you add your own API key in Settings › Ask AI or, from version 1.9.0, sign in there with your ChatGPT account. Their privacy policy governs what they receive, under your account with them. |
+| **A catalog you add** (optional, from version 1.11.0) | A book catalog (OPDS) at an address you type into the app, run by whoever publishes it. **It is not operated by the developer of Issa Reader.** Its operator's own policy governs what it receives. |
 
 This policy covers the first only. What your server does with your data is
 governed by whoever runs it — which, for most people using Issa Reader, is
-themselves.
+themselves. The same goes for a catalog and whoever runs that.
 
 ## What the app collects
 
@@ -68,7 +78,8 @@ contains these third-party software libraries:
 - [OkHttp](https://square.github.io/okhttp/), which carries the app's requests to
   your server — and, only if you add your own AI key or sign in with ChatGPT,
   the questions you send to that provider, and, only if you choose to download
-  the search model, that one download — and to no one else.
+  the search model, that one download, and, only if you add a catalog, the
+  requests you make of it — and to no one else.
 - Google's [ML Kit](https://developers.google.com/ml-kit), used only by "Ask AI
   about this book", and not started at all until you turn that feature on. What
   it sends Google is described below.
@@ -132,6 +143,9 @@ described in the next section.
   already read. It is built on your device the first time you ask a question
   about that book or, from version 1.9.0, once you have downloaded the optional
   search model, when you open a book with "Ask AI about your books" turned on.
+  From version 1.11.0, when an AI account you connected is available, one is
+  also built for each earlier whole-number book of the same series that is
+  downloaded on your device, so a question across the series can search them.
   It is excluded from backup, and is deleted when you delete the
   download, remove a book you added from your files, or sign out (books from
   your server). Your questions and the answers are never written down: they
@@ -150,14 +164,24 @@ described in the next section.
   app's local database, which is backed up with the app's preferences. Removing
   a book deletes the copy, its position and its highlights; the original file is
   not touched. Signing out of a server does not remove them.
+- **Catalogs you add, and the books you download from them** (from version
+  1.11.0). For each catalog: the name you gave it, its address, the date you
+  added it, and, if it asks for a sign-in, your username and the kind of sign-in
+  it uses. These are kept in a file in the app's own storage, which is excluded
+  from backup. A catalog's password is encrypted with a key held in the Android
+  Keystore, in storage excluded from backup and device transfer, and is deleted
+  when you remove the catalog. A book you download from a catalog is kept
+  exactly as a book from your files is, with a note of which catalog it came
+  from on the book's record in the local database. The pages of a catalog and
+  its covers are held in memory while you browse and are not kept.
 
 Uninstalling the app deletes all of the above.
 
 ## What the app sends, and to whom
 
-Exactly two destinations, and others only if you add them: an AI provider, and
-the one-time download of the optional search model, each described below. There
-are no others.
+Exactly two destinations, and others only if you add them: an AI provider, the
+one-time download of the optional search model, and a catalog, each described
+below. There are no others.
 
 **1. The Storyteller server you configured.** The app sends your sign-in, and
 thereafter an authentication token, in order to list your library, download books
@@ -181,9 +205,31 @@ Android to download it from Google. What Google does with what it receives is
 governed by [Google's Privacy Policy](https://policies.google.com/privacy), and
 all of this stops when you turn the feature off.
 
-**Books you add from your files are never sent anywhere** — not to your server,
-not to the widget or the launcher's shortcuts. They are read from the copy on
-your device, and nothing about them leaves it.
+**Books you add from your files, or download from a catalog, are not sent to
+your server, to the widget or to the launcher's shortcuts.** They are read from the copy on your device. One
+thing can send part of such a book, and it is yours to choose: a question about
+it that you send to an AI account you connected carries passages from it,
+exactly as it would for a book from your server (see 3, below), and so does a
+question across a series that such a book belongs to. Asked on your device,
+nothing about the book leaves it.
+
+**Ask by voice stays on your phone (from version 1.11.0).** If you tap the
+microphone in the Ask screen, or press and hold the Ask button in the reader,
+the app asks Android's on-device speech recognition to listen and hand back
+text. The app asks for the microphone permission the first time, because
+Android requires it of any app that starts recognition, but it never opens the
+microphone itself: no audio reaches the app, and none is recorded, written to
+storage or sent anywhere by the app. Only the recogniser Android provides for
+recognition on the device, without a server, is used. Where a phone has none,
+the microphone is not offered at all, and the app never falls back to a
+recogniser that could use a server. To help it hear the names in your book,
+the app gives that on-device recogniser up to 80 names you have already met in
+what you have read, and in a series' earlier books where a question across the
+series is on offer (Android 13 and later). If the language is not yet on your
+phone, Android's speech service downloads it; that download is the system's
+own, and the app passes it only the language. The text stays in the Ask box
+until you choose to send it, and then follows whichever answerer you selected,
+as a typed question does.
 
 **"Ask AI about your books" sends your questions nowhere unless you choose a
 provider of your own (3, below).** It is answered by Gemini Nano, the on-device
@@ -227,7 +273,16 @@ an Anthropic or OpenAI API key of your own. Nothing about Ask changes until you
 do. Adding one shows what will be sent and to whom, and saves nothing until you
 agree. After that, a question goes to that provider only when you choose it in
 the Ask screen, or make it your default in Settings: the question and the book
-you are reading, up to your place. If you ask follow-up questions (from version
+you are reading, up to your place. From version 1.11.0, when you choose to ask
+across a series, excerpts from anywhere in earlier whole-number books of that
+series already downloaded on your device are sent too, with book numbers: the
+number of the book you are reading, the numbers of the earlier books, and the
+numbers of any that could not be searched. A question across a series is never
+answered on your device; it is offered only where an account you connected can
+take it. With an API key, a very long question may first be sent to the same
+provider's token-counting service, to measure whether it fits; that request
+carries the same question and book text, to the same company, under the same
+key. If you ask follow-up questions (from version
 1.10.0) while that Ask screen stays open, earlier questions and answers from
 that screen are sent again to the same provider so it can keep the thread
 together. Everything in the conversation stays in memory only and is gone when
@@ -260,14 +315,35 @@ the app sends OpenAI its name, a random identifier for this installation, and
 the address on your own device that OpenAI's page should hand the result back
 to. As with a key, the app shows what will be sent and to whom before anything
 is saved, and after that a question goes to OpenAI only when you choose it: the
-question and the book you are reading, up to your place, with follow-up
-questions and the caching identifier as described above. Those requests count
+question and the book you are reading, up to your place, with a series'
+earlier books, follow-up questions and the caching identifier as described
+above. Those requests count
 toward your ChatGPT plan's usage limits. They are made under your ChatGPT
 account, not an API account. Governed by
 [OpenAI's privacy policy](https://openai.com/policies/privacy-policy/) and the
 data controls in your ChatGPT account's own settings, which are yours to check
 and to change. Signing out in Settings › Ask AI deletes the tokens from
 your device and asks OpenAI to revoke them. The developer receives nothing.
+
+**4. A catalog, only if you add one (from version 1.11.0).** On the sign-in
+screen and under **On this phone** you can add a book catalog (OPDS) by typing
+its address. The app then asks that address, and the addresses its pages name,
+for what you open: the catalog's pages, a search you type (the words go in the
+request), cover images, and a book you choose to download. A cover or a book
+may be served by a different host than the catalog itself, if the catalog's
+pages say so. These are ordinary web requests: the catalog, and any such host,
+sees your IP address, the page or file asked for, and the name and version of
+the networking library the app uses (OkHttp). The app keeps no cookies from a
+catalog and sends it no identifier, and nothing about your library, your
+reading position, your highlights or your Storyteller server. If a catalog asks
+for a sign-in, the username and password you type are sent only after you press
+the button, only in answer to the catalog's own request for them, and only to
+the address the form shows when you press it: never to another host, including
+one that address later redirects to. The app tries HTTPS first. If you type an
+`http://` address, or a bare address that answers only over HTTP, that traffic
+is unencrypted, a password included; the form warns you and the button names
+the address before anything is sent. What a catalog logs or retains is
+determined by its operator. The developer receives nothing.
 
 **If you choose to share a diagnostics log**, the export goes wherever *you* send
 it — mail, messages, a file. Credentials are redacted before they are written, but
@@ -283,13 +359,16 @@ app on its own account is Google, and only the ML Kit diagnostics described
 above, once you turn on "Ask AI about your books".** Google's own privacy policy
 governs them. The others are yours to make: a question you choose to send to an AI
 provider with your own key or sign-in, which goes to your own account with them
-under their terms, and the search model's download, if you ask for it. For
-completeness:
+under their terms; the search model's download, if you ask for it; and the
+requests you make of a catalog you added. For completeness:
 
 - **AndroidX, OkHttp, LiteRT-LM and LiteRT** — libraries that run on your
   device. OkHttp talks only to your server, to an AI provider you added your
-  own key for or signed in to, and to GitHub for the search model's one
-  download where Google Play does not deliver it; the others send nothing.
+  own key for or signed in to, to GitHub for the search model's one
+  download where Google Play does not deliver it, and to a catalog you added;
+  the others send nothing.
+- **A catalog you add, and any host its pages point to for a cover or a book** —
+  receives the requests described above because you directed the app to it.
 - **Anthropic and OpenAI** — receive nothing unless you add your own key, or
   sign in with ChatGPT, and send a question to them, as described above.
   Signing in with ChatGPT is itself a request to OpenAI. Their own privacy
@@ -302,8 +381,8 @@ completeness:
 - **Google** — distributes the app, delivers the optional search model's file
   through Google Play where it can, if you choose to download it, and provides
   the Keystore, the backup service, the launcher's shortcuts, the widget
-  system, Android Auto, and ML Kit with the on-device model. Governed by
-  Google's own privacy policy.
+  system, Android Auto, on-device speech recognition, and ML Kit with the
+  on-device model. Governed by Google's own privacy policy.
 - **Your server operator** — receives the data described above because you
   directed the app to talk to them. If that is you, you are your own operator.
 - **The Storyteller project** — publishes the server software under the MIT
@@ -325,7 +404,10 @@ can:
 - sign out in **Settings**, which discards the stored token and, at your option,
   the books you have downloaded;
 - delete individual downloads under **Downloads & storage**;
-- remove a book you added from your files under **On this phone**;
+- remove a book you added from your files or downloaded from a catalog under
+  **On this phone**;
+- remove a catalog in the same place, which deletes its saved address, username
+  and password; books you downloaded from it stay until you remove them;
 - remove an AI key you added, or sign out of ChatGPT, under **Settings ›
   Ask AI**; signing out of ChatGPT also asks OpenAI to revoke the tokens it
   issued;
@@ -348,13 +430,17 @@ stops any more being sent.
 is governed by its own policy; the developer holds none of it. Nothing more is
 sent to either once the model is on your device.
 
+**At a catalog you added:** what it keeps of the requests you made of it is
+governed by its operator; the developer holds none of it. Removing the catalog
+stops any more being sent.
+
 **On your server:** deleting your account or your data there is a matter for its
 operator and for Storyteller's own controls. The developer of Issa Reader cannot
 reach it.
 
 **Withdrawing consent** is therefore simply turning Ask off, removing an AI key,
-signing out of ChatGPT, signing out or uninstalling the app; there is no
-separate consent held by the developer to withdraw.
+signing out of ChatGPT, removing a catalog, signing out or uninstalling the
+app; there is no separate consent held by the developer to withdraw.
 
 ## Your rights under GDPR, UK GDPR and CCPA
 
@@ -366,28 +452,31 @@ The developer of Issa Reader is **not a data controller or data processor of any
 personal data** in connection with this app, holding none. Those rights are
 therefore exercised against the operator of the Storyteller server you use — which
 is very often yourself. If somebody else runs your server, direct your request to
-them. For the ML Kit diagnostics, Google is the controller, and requests go to
-Google.
+them. For a catalog you added, the same goes for whoever runs it. For the ML
+Kit diagnostics, Google is the controller, and requests go to Google.
 
 ## Children
 
 Issa Reader is not directed at children and knowingly collects no information
 from anyone, of any age. It contains no advertising, no in-app purchases, no
-social features and no messaging. The books shown are whatever the server you
-connect to provides; the app itself supplies none.
+social features and no messaging. The books shown are whatever the server or
+catalog you connect to provides, or you add from your own files; the app itself
+supplies none.
 
 ## Security
 
-Your sign-in token, and any AI key or ChatGPT sign-in you add, are encrypted
-with keys held in the Android Keystore rather than kept in ordinary app
-storage. Requests to an AI provider, to OpenAI's sign-in and to GitHub
+Your sign-in token, any AI key or ChatGPT sign-in you add, and any catalog
+password are encrypted with keys held in the Android Keystore rather than kept
+in ordinary app storage. Requests to an AI provider, to OpenAI's sign-in and to GitHub
 use HTTPS only, and trust only the certificate authorities Android ships with;
 the search model's file is also checked against a fixed size and SHA-256
 before it is used, whether Google Play delivered it or the app downloaded it.
 Network requests to your server use HTTPS
 wherever your server offers it; if you deliberately enter an `http://` address
 for a server on your own network, the app honours that choice, and that traffic
-is unencrypted. Data on your device is protected by your screen lock and
+is unencrypted. The same holds for a catalog, where the app also warns you
+before a password would travel unencrypted. Data on your device is protected by
+your screen lock and
 Android's file-based encryption.
 
 No system is perfectly secure, and no assurance of absolute security is given.
@@ -398,8 +487,8 @@ Issa Reader is free, open-source software published under the MIT licence and
 provided **"as is", without warranty of any kind**, as set out in the
 [LICENSE](LICENSE) file. To the fullest extent permitted by law, the developer
 accepts no liability for the practices, security, availability or content of any
-Storyteller server, for the Storyteller software itself, or for any loss arising
-from use of this app.
+Storyteller server or catalog, for the Storyteller software itself, or for any
+loss arising from use of this app.
 
 Nothing in this policy limits any right you have that cannot lawfully be limited.
 
