@@ -108,6 +108,26 @@ struct WatchListeningSessionTests {
             try coordinator.player.onFinishedFile?()
         }
 
+        /// Every chunk runs out in turn, the last one too, and the shelf has
+        /// been told the book was finished.
+        func runToTheEnd() async throws {
+            let coordinator = try coordinator
+            for next in 1 ..< coordinator.tracks.count {
+                try #require(await playerEventually { await self.session.unpackedChunks().contains(next) })
+                try chunkEnds()
+                try #require(await playerEventually { coordinator.trackIndex == next })
+            }
+            try chunkEnds()
+            try #require(await playerEventually {
+                await self.fakes.shelf.finished == [WatchListeningSessionTests.bookID]
+            })
+        }
+
+        /// How many places the shelf has been told of.
+        func placesKept() async -> Int {
+            await fakes.shelf.places[WatchListeningSessionTests.bookID]?.count ?? 0
+        }
+
         /// A library the Watch is signed in to and cannot reach, holding
         /// this position for the book.
         func signIn(holding position: StoredPosition?) async throws {
@@ -213,6 +233,46 @@ struct WatchListeningSessionTests {
         // Only once.
         try rig.chunkEnds()
         #expect(await !playerEventually { ended == 2 })
+        await rig.tearDown()
+    }
+
+    @Test("Play at the end of a book starts it again")
+    func playAtTheEnd() async throws {
+        let rig = await Rig()
+        await rig.session.open()
+        try await rig.runToTheEnd()
+        #expect(rig.session.isFinished)
+
+        await rig.session.play()
+        let coordinator = try rig.coordinator
+        #expect(coordinator.trackIndex == 0)
+        #expect(coordinator.chapterIndex == 0)
+        #expect(!rig.session.isFinished)
+        rig.session.pause()
+        await rig.tearDown()
+    }
+
+    /// Back fifteen seconds after the end, then Play, started the book
+    /// from nothing and saved nothing as a place the wearer had chosen,
+    /// over the end the server had been told of.
+    @Test("moved back from the end, a book has not ended: Play carries on from there, and the place saved is there")
+    func movedBackFromTheEnd() async throws {
+        let rig = await Rig()
+        await rig.session.open()
+        try await rig.runToTheEnd()
+        let coordinator = try rig.coordinator
+        let end = coordinator.bookTime
+        #expect(await rig.placesKept() == 1, "the end, saved as the end")
+
+        await rig.session.skip(by: -15)
+        #expect(!rig.session.isFinished)
+        await rig.session.play()
+        #expect(coordinator.trackIndex >= 3, "the book was started again from its beginning")
+        rig.session.pause()
+
+        #expect(await playerEventually { await rig.placesKept() >= 2 })
+        let kept = await rig.fakes.shelf.places[Self.bookID] ?? []
+        #expect(kept.dropFirst().allSatisfy { $0.bookTime > end - 20 }, "saved at \(kept.map(\.bookTime))")
         await rig.tearDown()
     }
 

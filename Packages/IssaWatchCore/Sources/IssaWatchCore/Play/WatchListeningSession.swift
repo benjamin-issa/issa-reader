@@ -436,7 +436,8 @@ public final class WatchListeningSession {
             disconnection = nil
             if isFinished {
                 // Play on a book that has ended starts it again, which is a
-                // place the wearer named.
+                // place the wearer named. Ended and still at its end: any
+                // move short of the end has taken it out of having ended.
                 isFinished = false
                 await moving(intoChunk: 0) { await coordinator.seek(toProgress: 0) }
             }
@@ -603,6 +604,7 @@ public final class WatchListeningSession {
         guard let coordinator, phase == .ready else { return }
         let target = max(0, min(coordinator.bookTime + delta, coordinator.totalDuration))
         await moving(intoChunk: chunk(atBookTime: target)) { await coordinator.skip(by: delta) }
+        moved(to: target)
     }
 
     /// A place named outright, in seconds into the book: the system's own
@@ -615,6 +617,15 @@ public final class WatchListeningSession {
         await moving(intoChunk: chunk(atBookTime: target)) {
             await coordinator.seek(toProgress: target / total)
         }
+        moved(to: target)
+    }
+
+    /// A book that ended and is moved short of its end has not ended any
+    /// more: Play carries on from there, and the place is saved again as
+    /// it moves. Only Play pressed at the end starts the book again.
+    private func moved(to target: TimeInterval) {
+        guard let coordinator, target < coordinator.totalDuration else { return }
+        isFinished = false
     }
 
     /// A chapter chosen from the list. It plays from the chapter's start if
@@ -646,6 +657,7 @@ public final class WatchListeningSession {
         await moving(intoChunk: chunk(atBookTime: pickedUp.wayBack)) {
             await coordinator.seek(toProgress: pickedUp.wayBack / total)
         }
+        moved(to: pickedUp.wayBack)
         await save(origin: .chosen, stopping: !coordinator.player.isPlaying, always: true)
     }
 
