@@ -14,6 +14,14 @@ import Foundation
 /// fetch it again. A book is removed for its switch going off once. And a
 /// set numbered below the last one acted on is ignored whole.
 ///
+/// **A book is acted on once its download has begun**, not when it is asked
+/// for. The app begins what a pass asks for one book at a time, after the
+/// pass, and watchOS stops a Watch app between one moment and the next: a
+/// book marked as done when it was asked for, and stopped before it was
+/// begun, would stay wanted and never arrive. So a `.download` is asked for
+/// again by every pass until the app says it has begun it, or put it on its
+/// stalled list (`began`), or a pass finds it on its way.
+///
 /// "Keep my current book on the Watch" only ever adds. When the iPhone moves
 /// on to another book the one before it is left where it is, for the wearer
 /// or for Cleanup: it may be the book in their ears.
@@ -136,21 +144,37 @@ public struct DesiredBooksReconciler: Equatable, Sendable, Codable {
             }
         }
 
-        // Switched on, in the order the iPhone lists them.
+        // Switched on, in the order the iPhone lists them. One asked for now
+        // is marked when it has begun.
         var seen = Set<String>()
         for id in desired.books where seen.insert(id).inserted && !applied.contains(id) {
-            if fetch(id, onWatch: onWatch, inFlight: inFlight, offered: offered, into: &actions) {
+            if fetch(id, onWatch: onWatch, inFlight: inFlight, offered: offered, into: &actions) == .inHand {
                 applied.insert(id)
                 followed.remove(id)
             }
         }
 
-        if let current, !applied.contains(current), !followed.contains(current) {
-            if fetch(current, onWatch: onWatch, inFlight: inFlight, offered: offered, into: &actions) {
+        if let current, !applied.contains(current), !followed.contains(current), !seen.contains(current) {
+            if fetch(current, onWatch: onWatch, inFlight: inFlight, offered: offered, into: &actions) == .inHand {
                 followed.insert(current)
             }
         }
         return actions
+    }
+
+    /// The app has begun the download a `.download` asked for, or put the
+    /// book on its stalled list with the reason it could not: either way it
+    /// is in hand, and it is not asked for again while its switch stays on,
+    /// or while it is the iPhone's current book.
+    ///
+    /// - Parameter desired: the set the `.download` was asked for under.
+    public mutating func began(_ id: String, for desired: DesiredBooks) {
+        if desired.books.contains(id) {
+            applied.insert(id)
+            followed.remove(id)
+        } else if desired.keepCurrent, desired.current == id {
+            followed.insert(id)
+        }
     }
 
     /// The iPhone's "Remove" for a book has arrived (`PhoneTransfer.remove`).
@@ -181,16 +205,25 @@ public struct DesiredBooksReconciler: Equatable, Sendable, Codable {
         return true
     }
 
-    /// Whether the book is now accounted for: there already, or asked for.
+    /// Where a book a switch wants stands.
+    private enum Wanted {
+        /// On the Watch, or on its way.
+        case inHand
+        /// Asked for in this pass.
+        case asked
+        /// Not something the Watch can fetch yet.
+        case notYet
+    }
+
     private func fetch(
         _ id: String, onWatch: Set<String>, inFlight: Set<String>, offered: Set<String>?,
         into actions: inout [Action],
-    ) -> Bool {
-        if onWatch.contains(id) || inFlight.contains(id) { return true }
+    ) -> Wanted {
+        if onWatch.contains(id) || inFlight.contains(id) { return .inHand }
         // Not a book the Watch can play, or not one it has heard of yet.
-        guard let offered, offered.contains(id) else { return false }
+        guard let offered, offered.contains(id) else { return .notYet }
         actions.append(.download(id))
-        return true
+        return .asked
     }
 
     // MARK: - Kept between launches

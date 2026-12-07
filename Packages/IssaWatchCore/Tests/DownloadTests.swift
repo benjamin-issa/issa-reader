@@ -171,7 +171,9 @@ struct DesiredBooksReconcilerTests {
         /// stop.
         var waiting: Set<String> = []
 
-        /// One pass, with the actions carried out the way the app does.
+        /// One pass, with the actions carried out the way the app does: a
+        /// download begun, or stalled for want of room, and the reconciler
+        /// told so.
         mutating func apply(
             _ desired: DesiredBooks?, epoch: Int = 1, offered: Set<String>? = DesiredBooksReconcilerTests.offered,
         ) -> [Action] {
@@ -183,6 +185,7 @@ struct DesiredBooksReconcilerTests {
                 switch action {
                 case let .download(id):
                     if noRoomFor.contains(id) { stalled.insert(id) } else { inFlight.insert(id) }
+                    if let desired { reconciler.began(id, for: desired) }
                 case let .remove(id):
                     onWatch.remove(id)
                     inFlight.remove(id)
@@ -255,6 +258,55 @@ struct DesiredBooksReconcilerTests {
         #expect(watch.apply(desired) == [])
         // Nor when some other switch moves.
         #expect(watch.apply(DesiredBooks(revision: 2, books: ["dracula", "alice"])) == [.download("alice")])
+    }
+
+    /// watchOS stops a Watch app often, and the books a pass asks for are
+    /// begun one at a time after it: a book is not taken as done until it
+    /// is on its way.
+    @Test("a book asked for and never begun, the Watch having stopped first, is asked for again")
+    func stoppedBeforeBeginning() {
+        var watch = Watch()
+        let desired = DesiredBooks(revision: 1, books: ["dracula", "alice"])
+        // Heard, and the first begun; then the Watch was stopped.
+        let heard = watch.reconciler.reconcile(
+            desired, epoch: 1, onWatch: [], inFlight: [], offered: Self.offered, playing: nil)
+        #expect(heard == [.download("dracula"), .download("alice")])
+        watch.inFlight = ["dracula"]
+        // Launched again, and handed the same context.
+        #expect(watch.apply(desired) == [.download("alice")])
+        #expect(watch.apply(desired) == [])
+        #expect(watch.reconciler.applied == ["dracula", "alice"])
+    }
+
+    @Test("a book is marked as asked for when it is begun, for its switch or as the iPhone's current book")
+    func markedWhenBegun() {
+        var reconciler = DesiredBooksReconciler()
+        let desired = DesiredBooks(revision: 1, books: ["dracula"], keepCurrent: true, current: "alice")
+        func pass() -> [Action] {
+            reconciler.reconcile(desired, epoch: 1, onWatch: [], inFlight: [], offered: Self.offered, playing: nil)
+        }
+        #expect(pass() == [.download("dracula"), .download("alice")])
+        #expect(reconciler.applied.isEmpty)
+        #expect(reconciler.followed.isEmpty)
+        // Not yet begun: asked for again.
+        #expect(pass() == [.download("dracula"), .download("alice")])
+
+        reconciler.began("dracula", for: desired)
+        reconciler.began("alice", for: desired)
+        #expect(reconciler.applied == ["dracula"])
+        #expect(reconciler.followed == ["alice"])
+        // Both arrived and were removed on the Watch before the next pass:
+        // neither is fetched again.
+        #expect(pass() == [])
+    }
+
+    @Test("the iPhone's current book, switched on as well, is asked for once")
+    func currentAndSwitchedOn() {
+        var watch = Watch()
+        let desired = DesiredBooks(revision: 1, books: ["dracula"], keepCurrent: true, current: "dracula")
+        #expect(watch.apply(desired) == [.download("dracula")])
+        #expect(watch.reconciler.applied == ["dracula"])
+        #expect(watch.reconciler.followed.isEmpty)
     }
 
     @Test("a book the Watch cannot play is not asked for, and is tried again once it can")

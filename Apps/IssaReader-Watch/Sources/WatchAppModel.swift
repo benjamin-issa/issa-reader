@@ -115,6 +115,10 @@ final class WatchAppModel {
     /// sign-in epoch it said it under. The set is absent while the iPhone is
     /// signed out, which the reconciler takes as nothing said.
     @ObservationIgnored private var desired: (books: DesiredBooks?, epoch: Int)?
+    /// A pass over the iPhone's switches is under way, and whether another
+    /// was asked for while it was.
+    @ObservationIgnored private var isApplyingDesired = false
+    @ObservationIgnored private var appliesDesiredAgain = false
     @ObservationIgnored private var assembly = WatchContextAssembly()
     @ObservationIgnored private var lastPublished: WatchContext?
     @ObservationIgnored private var stallClock = DownloadStallClock()
@@ -711,12 +715,16 @@ final class WatchAppModel {
     /// Starts a book's download if it fits, making way for it as "Keep at
     /// most" allows; otherwise puts it on the stalled list with the reason,
     /// where the wearer can see it.
-    private func begin(_ bookID: String, origin: StalledDownloads.Origin) async {
+    ///
+    /// - Returns: whether the book is now in hand: on its way, or on the
+    ///   stalled list.
+    @discardableResult
+    private func begin(_ bookID: String, origin: StalledDownloads.Origin) async -> Bool {
         // Signed in, and with the session to show for it: a download begun
         // in the moment before the token is in hand would be refused.
         guard isSignedIn, session != nil || !dependencies.isLive,
               let entry = entry(bookID), entry.availability == .offered
-        else { return }
+        else { return false }
         switch room(for: bookID) {
         case let .refused(needed, free):
             // A book the iPhone asked for stays the iPhone's to want,
@@ -734,6 +742,7 @@ final class WatchAppModel {
             startTicking()
         }
         publishContext()
+        return downloads.inFlight.contains(bookID) || stalled.item(bookID) != nil
     }
 
     func pause(_ bookID: String) {
@@ -896,12 +905,30 @@ final class WatchAppModel {
     }
 
     /// Does what the iPhone's switches ask, as far as it has not been done.
+    ///
+    /// One pass at a time. A book is marked as asked for only once it has
+    /// been begun, across an await, and a second pass let in meanwhile would
+    /// read the switches against a reconciler that does not yet know of it:
+    /// a switch turned off in that moment would be missed. A pass asked for
+    /// meanwhile runs after this one, with whatever is newest then.
     private func applyDesired() async {
+        guard !isApplyingDesired else {
+            appliesDesiredAgain = true
+            return
+        }
+        isApplyingDesired = true
+        defer { isApplyingDesired = false }
+        repeat {
+            appliesDesiredAgain = false
+            await applyDesiredOnce()
+        } while appliesDesiredAgain
+    }
+
+    private func applyDesiredOnce() async {
         guard let desired else { return }
-        // Only what could be begun this minute is offered to the reconciler.
-        // A book it is told can be fetched is marked as asked for, once; one
-        // asked for before the session is in hand would be asked for in vain
-        // and never again.
+        // Only what could be begun this minute is offered to the reconciler:
+        // a book asked for before the session is in hand would be asked for
+        // in vain.
         let canFetch = isSignedIn && libraryState == .loaded && (session != nil || !dependencies.isLive)
         let offered: Set<String>? = canFetch
             ? Set(library.lazy.filter { $0.availability == .offered }.map(\.id)) : nil
@@ -913,7 +940,12 @@ final class WatchAppModel {
         for action in actions {
             switch action {
             case let .download(bookID):
-                await begin(bookID, origin: .phone)
+                // Marked as asked for once it is in hand, and kept so then: a
+                // Watch stopped before this asks for it again at its next pass.
+                if await begin(bookID, origin: .phone), let books = desired.books {
+                    reconciler.began(bookID, for: books)
+                    saveReconciler()
+                }
             case let .remove(bookID):
                 downloads.cancel(bookID)
                 unstall(bookID)
