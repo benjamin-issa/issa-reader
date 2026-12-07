@@ -53,7 +53,8 @@ Every Apple-account-specific value is in **`Signing.xcconfig`**: the team, the
 bundle identifier, and the names of the App Store profiles that Release pins
 to. `project.yml` refers to them as `$(ISSA_TEAM_ID)`, `$(ISSA_BUNDLE_ID)` and
 `$(ISSA_…_PROFILE)`, one for each thing that is signed (the three apps, the
-iPhone widgets, and the asset downloader extension on iPhone and Mac), and
+iPhone widgets, the asset downloader extension on iPhone and Mac, and the
+Apple Watch app and its widgets), and
 `scripts/release.sh` reads the same file to fill in the export plists, which
 carry no identity of their own.
 
@@ -72,7 +73,8 @@ it is written. It is a literal string on both sides of a container lookup, so
 these are changed together or not at all:
 
 - the `.entitlements` files of the iPhone app, the widgets, the Mac app
-  (Release and Eval) and the asset downloader extension (iPhone and Mac);
+  (Release and Eval), the asset downloader extension (iPhone and Mac), and the
+  Apple Watch app and its widgets;
 - `CurrentBookSnapshot.appGroup`;
 - `BAAppGroupID` in the iPhone and Mac apps' `Info.plist`.
 
@@ -87,6 +89,7 @@ which is all a simulator needs.
 | Platform | Release signs | Profiles |
 | --- | --- | --- |
 | iOS | the app, the widgets, the asset downloader | `$(ISSA_IOS_PROFILE)`, `$(ISSA_IOS_WIDGETS_PROFILE)`, `$(ISSA_IOS_ASSETS_PROFILE)` |
+| watchOS (inside the iOS app) | the Watch app, its widgets | `$(ISSA_WATCH_PROFILE)`, `$(ISSA_WATCH_WIDGETS_PROFILE)` |
 | tvOS | the app | `$(ISSA_TVOS_PROFILE)` |
 | macOS | the app, the asset downloader | `$(ISSA_MACOS_PROFILE)`, `$(ISSA_MACOS_ASSETS_PROFILE)` |
 
@@ -105,6 +108,17 @@ Automatic signing is not used for a release because of what it needs:
 
 An extension has to be signed with the certificate its app is, so an app and
 its extensions change style together.
+
+The Apple Watch app has no upload of its own. It is embedded in the iPhone
+app's `Watch/` folder and reaches the store inside it, with the iPhone app's
+version and build number (`project.watch.yml` states neither). It has two App
+IDs of its own, the iPhone app's identifier with `.watchkitapp` and
+`.watchkitapp.widgets` appended, and one profile for each, both of the
+`IOS_APP_STORE` type. Both App IDs need the App Group, by the tick box under
+"The things no API can do". `scripts/release.sh` hands both profiles to the
+iOS export and reads the Watch app and its extension for the test fixture's
+marker, as it does the iPhone's. Each of the two bundles has its own
+`PrivacyInfo.xcprivacy`.
 
 macOS needs one thing the other two do not: **a Mac Installer Distribution
 certificate**, because a Mac App Store upload is a signed `.pkg` and the `.app`
@@ -316,6 +330,57 @@ own tests against a loopback stub; they never reach App Store Connect:
 ```bash
 python3 scripts/tests/test_asc_api.py
 ```
+
+## Before a release: the Apple Watch
+
+```bash
+scripts/watch-ui-check.sh                  # 42 mm, 46 mm and the 49 mm Ultra
+scripts/watch-ui-check.sh --only WatchPlayerTests 46mm
+scripts/watch-ui-check.sh --purge          # after a hard kill
+```
+
+It builds the Watch app and `IssaWatchUITests` once, then for each size creates
+a Watch simulator, runs every test, keeps the screenshots and deletes the
+simulator. Every screen is opened from a fixture scene
+(`-IssaUITestFixture -IssaUITestScene <name>`, and `-IssaUITestOpenURL <link>`
+for a complication's tap); the books behind them are a real read-along bundled
+with Debug builds only, so a book opens in the real player. The record is
+`.build/watch-ui-check/summary.txt`. A whole run rewrites the three contact
+sheets in `docs/screenshots/watch/_sheets/`, which are read by eye: the 42 mm
+sheet is where a word is cut short. The sheets need a `python3` with Pillow.
+
+`IssaWatchCoreTests` runs with the other package suites, on the Mac.
+
+The simulators here are not paired with an iPhone, and a simulator has no
+Crown, speaker or Bluetooth. Before a build with Watch changes goes to the
+store, these are tried on a real Watch beside a real iPhone, and what was
+seen is recorded:
+
+- **Sign-in.** The Watch signs in from the iPhone with nothing typed; signing
+  out on the iPhone signs the Watch out; "Sign out of this Watch" leaves the
+  iPhone signed in; the code screen signs in a Watch whose iPhone is signed
+  out.
+- **Books.** A switch on the iPhone's "Keep on Apple Watch" starts a download
+  on the Watch; off removes it; off and on again in quick succession leaves
+  the book on the Watch. A whole book downloads on the charger with the app
+  closed. A book too large for the Watch ends in "Not enough room" there, and
+  in "Couldn't download" on the iPhone.
+- **Listening.** The speaker and headphones; headphones taken off in the
+  middle of a chapter; a phone call; the Crown's volume; double tap; the Now
+  Playing controls; a book played to its end with the screen off.
+- **Places.** A place saved on the Watch offline reaches the server later and
+  the iPhone opens there; "Picked up from iPhone" on the Watch; "Play on
+  iPhone" with the iPhone app open, closed and not running; a bookmark made on
+  the Watch appears on the iPhone.
+- **Glances.** Each complication on a face, the Smart Stack card, a tap on
+  each (it opens the player paused), and Always On.
+- **The Action button.** Only workout and dive apps can claim it, so the
+  wearer assigns the app's shortcut ("Play or Pause") to it once, in the
+  Watch's Settings › Action Button. Try it with the app not running.
+- **An older Watch.** A 32-bit Watch (`arm64_32`) runs the same build.
+
+The App Store asks for Apple Watch screenshots once an app has a Watch app.
+They are needed for an App Review submission, not for TestFlight.
 
 ## Before a release: the layout sweep
 
