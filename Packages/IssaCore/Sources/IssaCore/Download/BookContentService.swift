@@ -297,7 +297,8 @@ public struct BookContentService: Sendable {
         Self.preferredReadingFormat(
             for: book,
             readaloudOnDevice: isDownloaded(book, format: .readaloud),
-            ebookOnDevice: Self.opensDownloadedEbookFirst && isDownloaded(book, format: .ebook))
+            ebookOnDevice: Self.opensDownloadedEbookFirst && isDownloaded(book, format: .ebook),
+            placeIsAudioScaled: book.position?.locator.isAudioScaled ?? false)
     }
 
     /// The same, for a caller with its own view of the disk: `AppModel` counts
@@ -309,16 +310,30 @@ public struct BookContentService: Sendable {
     /// ebook downloaded waited out several hundred megabytes of an edition
     /// they had not asked for, or offline could not open the book at all.
     ///
+    /// Except for a place on the audio's clock, where the server's word is
+    /// the read-along: see `placeIsAudioScaled`.
+    ///
     /// - Parameter ebookOnDevice: false where the rule does not apply
     ///   (`opensDownloadedEbookFirst`), which leaves the rule as it was.
+    /// - Parameter placeIsAudioScaled: whether the book's stored place, the
+    ///   one the reader lands on, is on the audio's clock
+    ///   (`ReadiumLocator.isAudioScaled`), as the car, the Watch and the
+    ///   audiobook write it. Only a read-along's overlay puts such a place on
+    ///   a sentence. The ebook has none, so it opened at a guess from the
+    ///   whole-book fraction, and the first page turn saved the guess over
+    ///   the real place.
     public static func preferredReadingFormat(
-        for book: Book, readaloudOnDevice: Bool, ebookOnDevice: Bool,
+        for book: Book, readaloudOnDevice: Bool, ebookOnDevice: Bool, placeIsAudioScaled: Bool,
     ) -> Format? {
         if book.readaloud != nil, readaloudOnDevice { return .readaloud }
+        let servers = preferredReadingFormat(for: book)
+        // Fetched, as it was before an ebook here came first, so the place
+        // lands where it was left.
+        if placeIsAudioScaled, servers == .readaloud { return servers }
         // The file here reads whatever the server has since done with its
         // own copy, as the read-along's does.
         if book.ebook != nil, ebookOnDevice { return .ebook }
-        return preferredReadingFormat(for: book)
+        return servers
     }
 
     /// Every book with at least one file on disk, from a single directory read.

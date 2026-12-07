@@ -14,16 +14,26 @@ struct BookFormatTests {
     /// Built by decoding, like everything else here: `Book` has no public
     /// initialiser, and inventing one for tests would be a second definition of
     /// what a book is.
+    ///
+    /// - Parameter place: the media type of the stored place's locator, which
+    ///   says which clock its fraction is on; nil for a book with no place.
     private func book(
         ebook: (missing: Bool?, Void)? = nil,
         readaloud: (filepath: String?, aligned: Bool, missing: Bool?)? = nil,
         audiobook: (filepath: String?, missing: Bool?)? = nil,
+        place: String? = nil,
     ) -> Book {
         var json: [String: Any] = [
             "uuid": "u", "title": "A Book",
             "authors": [], "narrators": [], "creators": [], "series": [],
             "collections": [], "identifiers": [], "tags": [],
         ]
+        if let place {
+            json["position"] = [
+                "locator": ["href": "chapter-07", "type": place, "locations": ["totalProgression": 0.6]],
+                "timestamp": 0,
+            ]
+        }
         if let ebook {
             var edition: [String: Any] = ["uuid": "e", "identifiers": []]
             if let missing = ebook.missing { edition["missing"] = missing }
@@ -146,7 +156,7 @@ struct BookFormatTests {
             ebook: (missing: nil, ()),
             readaloud: (filepath: "r.epub", aligned: true, missing: nil))
         #expect(BookContentService.preferredReadingFormat(
-            for: subject, readaloudOnDevice: false, ebookOnDevice: true) == .ebook)
+            for: subject, readaloudOnDevice: false, ebookOnDevice: true, placeIsAudioScaled: false) == .ebook)
     }
 
     @Test("a read-along on the device is opened ahead of an ebook that is here too")
@@ -155,13 +165,13 @@ struct BookFormatTests {
             ebook: (missing: nil, ()),
             readaloud: (filepath: "r.epub", aligned: true, missing: nil))
         #expect(BookContentService.preferredReadingFormat(
-            for: subject, readaloudOnDevice: true, ebookOnDevice: true) == .readaloud)
+            for: subject, readaloudOnDevice: true, ebookOnDevice: true, placeIsAudioScaled: false) == .readaloud)
         // Whatever the server is doing to its own copy meanwhile.
         let redone = book(
             ebook: (missing: nil, ()),
             readaloud: (filepath: "r.epub", aligned: false, missing: nil))
         #expect(BookContentService.preferredReadingFormat(
-            for: redone, readaloudOnDevice: true, ebookOnDevice: true) == .readaloud)
+            for: redone, readaloudOnDevice: true, ebookOnDevice: true, placeIsAudioScaled: false) == .readaloud)
     }
 
     @Test("with neither edition on the device the rule is the server's, as it was")
@@ -176,11 +186,11 @@ struct BookFormatTests {
         let audiobookOnly = book(audiobook: (filepath: "a.m4b", missing: nil))
         for subject in [aligned, unaligned, readaloudOnly, audiobookOnly] {
             #expect(BookContentService.preferredReadingFormat(
-                for: subject, readaloudOnDevice: false, ebookOnDevice: false)
+                for: subject, readaloudOnDevice: false, ebookOnDevice: false, placeIsAudioScaled: false)
                 == BookContentService.preferredReadingFormat(for: subject))
         }
         #expect(BookContentService.preferredReadingFormat(
-            for: aligned, readaloudOnDevice: false, ebookOnDevice: false) == .readaloud)
+            for: aligned, readaloudOnDevice: false, ebookOnDevice: false, placeIsAudioScaled: false) == .readaloud)
     }
 
     /// The file here reads whatever the server has since done with its copy,
@@ -191,7 +201,7 @@ struct BookFormatTests {
             ebook: (missing: true, ()),
             readaloud: (filepath: "r.epub", aligned: true, missing: nil))
         #expect(BookContentService.preferredReadingFormat(
-            for: subject, readaloudOnDevice: false, ebookOnDevice: true) == .ebook)
+            for: subject, readaloudOnDevice: false, ebookOnDevice: true, placeIsAudioScaled: false) == .ebook)
     }
 
     /// The flags are about files, and a file under a name the book has no
@@ -200,10 +210,10 @@ struct BookFormatTests {
     func aFileWithNoEditionBehindItIsNotOpened() {
         let readaloudOnly = book(readaloud: (filepath: "r.epub", aligned: true, missing: nil))
         #expect(BookContentService.preferredReadingFormat(
-            for: readaloudOnly, readaloudOnDevice: false, ebookOnDevice: true) == .readaloud)
+            for: readaloudOnly, readaloudOnDevice: false, ebookOnDevice: true, placeIsAudioScaled: false) == .readaloud)
         let ebookOnly = book(ebook: (missing: nil, ()))
         #expect(BookContentService.preferredReadingFormat(
-            for: ebookOnly, readaloudOnDevice: true, ebookOnDevice: false) == .ebook)
+            for: ebookOnly, readaloudOnDevice: true, ebookOnDevice: false, placeIsAudioScaled: false) == .ebook)
     }
 
     @Test("the service asks its own directory about both editions")
@@ -227,6 +237,79 @@ struct BookFormatTests {
 
         try Data([0]).write(to: content.localURL(for: subject, format: .readaloud))
         #expect(content.preferredReadingFormat(for: subject) == .readaloud, "the read-along is here too")
+    }
+
+    // MARK: - A place on the audio's clock
+
+    /// The car and the Watch leave a place on the audio's clock, which only a
+    /// read-along's overlay puts on a sentence. Opened as the ebook here, it
+    /// landed at a guess from the whole-book fraction, and the first page
+    /// turn saved the guess over the real place.
+    @Test("a place left by listening fetches the aligned read-along rather than open the ebook here")
+    func anAudioPlaceFetchesTheReadalong() {
+        let subject = book(
+            ebook: (missing: nil, ()),
+            readaloud: (filepath: "r.epub", aligned: true, missing: nil))
+        #expect(BookContentService.preferredReadingFormat(
+            for: subject, readaloudOnDevice: false, ebookOnDevice: true, placeIsAudioScaled: true) == .readaloud)
+        // A read-along already here was opened whatever the place.
+        #expect(BookContentService.preferredReadingFormat(
+            for: subject, readaloudOnDevice: true, ebookOnDevice: true, placeIsAudioScaled: true) == .readaloud)
+    }
+
+    /// The rule only gives back the server's answer, as it was before an
+    /// ebook here came first; where that answer is not the read-along, the
+    /// ebook here is still the book.
+    @Test("a place left by listening opens the ebook here when the server has no aligned read-along to send")
+    func anAudioPlaceWithNoReadalongOpensTheEbook() {
+        let ebookOnly = book(ebook: (missing: nil, ()))
+        #expect(BookContentService.preferredReadingFormat(
+            for: ebookOnly, readaloudOnDevice: false, ebookOnDevice: true, placeIsAudioScaled: true) == .ebook)
+        let beingAligned = book(
+            ebook: (missing: nil, ()),
+            readaloud: (filepath: "r.epub", aligned: false, missing: nil))
+        #expect(BookContentService.preferredReadingFormat(
+            for: beingAligned, readaloudOnDevice: false, ebookOnDevice: true, placeIsAudioScaled: true) == .ebook)
+        let lost = book(
+            ebook: (missing: nil, ()),
+            readaloud: (filepath: "r.epub", aligned: true, missing: true))
+        #expect(BookContentService.preferredReadingFormat(
+            for: lost, readaloudOnDevice: false, ebookOnDevice: true, placeIsAudioScaled: true) == .ebook)
+    }
+
+    @Test("a place on the page opens the ebook here, as it does now")
+    func aTextPlaceOpensTheEbook() {
+        let subject = book(
+            ebook: (missing: nil, ()),
+            readaloud: (filepath: "r.epub", aligned: true, missing: nil))
+        #expect(BookContentService.preferredReadingFormat(
+            for: subject, readaloudOnDevice: false, ebookOnDevice: true, placeIsAudioScaled: false) == .ebook)
+    }
+
+    /// The service reads the place from the book it is asked about, which is
+    /// the place the reader's landing reads.
+    @Test("the service asks the book's own place which clock it is on")
+    func theServiceReadsTheBooksPlace() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appending(path: "issa-format-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let client = APIClient(
+            baseURL: URL(string: "https://library.example")!, tokens: FormatTokens(),
+            session: URLSession(configuration: .ephemeral))
+        let content = BookContentService(client: client, cacheDirectory: directory)
+        let listened = book(
+            ebook: (missing: nil, ()),
+            readaloud: (filepath: "r.epub", aligned: true, missing: nil),
+            place: "audio/mpeg")
+        let read = book(
+            ebook: (missing: nil, ()),
+            readaloud: (filepath: "r.epub", aligned: true, missing: nil),
+            place: "application/xhtml+xml")
+        try Data([0]).write(to: content.localURL(for: listened, format: .ebook))
+
+        #expect(content.preferredReadingFormat(for: listened) == .readaloud)
+        #expect(content.preferredReadingFormat(for: read) == .ebook)
     }
 
     @Test("a read-along is worth fetching only with a file, not lost, and aligned")

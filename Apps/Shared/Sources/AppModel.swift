@@ -3677,11 +3677,26 @@ public final class AppModel {
     /// being removed is not a reason to pass over the read-along the server
     /// would otherwise be asked for.
     public func readingFormat(for book: Book) -> BookContentService.Format? {
+        Self.readingFormat(
+            for: book,
+            onDevice: Set([BookContentService.Format.readaloud, .ebook].filter { isDownloaded(book, format: $0) }))
+    }
+
+    /// The same, from a caller's own record of the editions on the device,
+    /// taken through `isDownloaded`: the book screen keeps one, so that
+    /// saying what Read opens is not a disk read on every redraw.
+    ///
+    /// With the book's stored place, the one the reader lands on: a place on
+    /// the audio's clock is put on a sentence only by a read-along
+    /// (`BookContentService.preferredReadingFormat`).
+    static func readingFormat(
+        for book: Book, onDevice: Set<BookContentService.Format>,
+    ) -> BookContentService.Format? {
         BookContentService.preferredReadingFormat(
             for: book,
-            readaloudOnDevice: isDownloaded(book, format: .readaloud),
-            ebookOnDevice: BookContentService.opensDownloadedEbookFirst
-                && isDownloaded(book, format: .ebook))
+            readaloudOnDevice: onDevice.contains(.readaloud),
+            ebookOnDevice: BookContentService.opensDownloadedEbookFirst && onDevice.contains(.ebook),
+            placeIsAudioScaled: book.position?.locator.isAudioScaled ?? false)
     }
 
     public func startListening(

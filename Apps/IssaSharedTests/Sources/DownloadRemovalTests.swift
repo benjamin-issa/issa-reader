@@ -161,6 +161,39 @@ extension WidgetStorage {
             #expect(app.readingFormat(for: book) == .ebook)
         }
 
+        /// A place left on the audio's clock, by the car or the Watch, is put
+        /// on a sentence only by a read-along's overlay. Opened as the ebook
+        /// here it landed at a guess, and the first page turn saved the guess.
+        /// And the book screen says what Read opens, from the record it keeps
+        /// of the disk: it promised narration over the ebook here.
+        @Test("a place left by listening sends Read to the read-along, and the book screen says what Read opens")
+        func anAudioPlaceAndTheCaptionFollowRead() throws {
+            let app = AppModel(keychain: InMemoryTokens(), notificationCentre: NotificationCenter())
+            let uuid = Self.freshUUID()
+            var read = SharedFixtures.book("Dracula", uuid: uuid, progress: 0.4, readaloud: true)
+            read.readaloud?.status = "ALIGNED"
+            var listened = SharedFixtures.book(
+                "Dracula", uuid: uuid, progress: 0.4,
+                positionHref: "Audio/track-03.mp4", positionType: "audio/mp4", readaloud: true)
+            listened.readaloud?.status = "ALIGNED"
+            let ebook = try Self.plant(uuid, format: .ebook)
+            defer { try? FileManager.default.removeItem(at: ebook) }
+            let onDevice = Set(BookContentService.Format.allCases.filter { app.isDownloaded(read, format: $0) })
+            #expect(onDevice == [.ebook])
+
+            #expect(app.readingFormat(for: read) == .ebook)
+            let readAction = try #require(BookPrimaryAction.reading(
+                book: read, opening: AppModel.readingFormat(for: read, onDevice: onDevice)))
+            #expect(readAction.format == .ebook)
+            #expect(!readAction.includesNarration(of: read), "the screen promised narration over the ebook")
+
+            #expect(app.readingFormat(for: listened) == .readaloud)
+            let listenedAction = try #require(BookPrimaryAction.reading(
+                book: listened, opening: AppModel.readingFormat(for: listened, onDevice: onDevice)))
+            #expect(listenedAction.format == .readaloud)
+            #expect(listenedAction.includesNarration(of: listened))
+        }
+
         // MARK: - One edition, not the book
 
         /// The book screen removes a single edition, and the model refreshes a set

@@ -424,11 +424,9 @@ public struct BookDetailView: View {
             // On an aligned book Read opens the read-along edition, so the
             // reader gets synced narration without choosing a separate file
             // (item 03). Said here so "Read" never has to be guessed at — but
-            // only when the read-along is actually ALIGNED: the server hands
-            // back a `.readaloud` primary the moment alignment is *requested*,
-            // and promising "tap any line to hear it" on a still-processing book
-            // is a lie the reader discovers by tapping.
-            if primaryAction?.format == .readaloud, book.readaloud?.isAligned == true {
+            // only when the read-along is actually ALIGNED, and only when it is
+            // what Read opens: see `BookPrimaryAction.includesNarration(of:)`.
+            if primaryAction?.includesNarration(of: book) == true {
                 Label {
                     Text("Narration included — tap any line to hear it")
                 } icon: {
@@ -453,8 +451,14 @@ public struct BookDetailView: View {
     /// still leads with Read, and the file is fetched inside the reader on open
     /// (`ReaderScreen`'s own `downloadingView`, real bytes + Cancel). Explicit
     /// prefetching lives in Manage downloads below.
+    ///
+    /// With the edition Read opens on this device, as the reader decides it:
+    /// an ebook here is opened ahead of a read-along the server would send,
+    /// and the caption under the button must not promise that read-along's
+    /// narration. From `downloaded`, which is taken through the same
+    /// `isDownloaded` the reader's rule is.
     private var primaryAction: BookPrimaryAction? {
-        BookPrimaryAction.reading(book: book)
+        BookPrimaryAction.reading(book: book, opening: AppModel.readingFormat(for: book, onDevice: downloaded))
     }
 
     /// Which editions are on disk.
