@@ -106,8 +106,11 @@ public struct LocalBooksScreen: View {
             }
             #if os(macOS)
             .sheet(isPresented: $addingCatalog) {
+                // With its two bars the sheet stands about 65 points taller
+                // than this, and at 640 it hung below the window it is
+                // attached to. The form scrolls when a sign-in lengthens it.
                 NavigationStack { AddCatalogScreen() }
-                    .frame(width: 480, height: 640)
+                    .frame(width: 480, height: 500)
             }
             #else
             .navigationDestination(isPresented: $addingCatalog) { AddCatalogScreen() }
