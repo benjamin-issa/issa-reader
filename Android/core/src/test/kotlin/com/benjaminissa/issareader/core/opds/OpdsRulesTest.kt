@@ -9,6 +9,7 @@ import okhttp3.Request
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -482,8 +483,9 @@ class OpdsCredentialPolicyTest {
  * client, against the vectors its RFCs print.
  */
 class OpdsDigestTest {
+    // Built as a server's header arrives, which may hold what OkHttp would refuse to send.
     private fun challenge(header: String): OpdsDigest? =
-        OpdsDigest.strongest(okhttp3.Headers.headersOf("WWW-Authenticate", header).let { headers ->
+        OpdsDigest.strongest(okhttp3.Headers.Builder().addUnsafeNonAscii("WWW-Authenticate", header).build().let { headers ->
             okhttp3.Response.Builder()
                 .request(Request.Builder().url("http://www.example.org/dir/index.html").build())
                 .protocol(okhttp3.Protocol.HTTP_1_1).code(401).message("").headers(headers).build().challenges()
@@ -507,7 +509,7 @@ class OpdsDigestTest {
                 "Digest realm=\"http-auth@example.org\", qop=\"auth, auth-int\", algorithm=$algorithm, " +
                     "nonce=\"$nonce\", opaque=\"$opaque\"",
             )!!
-            val header = asked.authorization("Mufasa", "Circle of Life", "GET", "/dir/index.html", cnonce)
+            val header = checkNotNull(asked.authorization("Mufasa", "Circle of Life", "GET", "/dir/index.html", cnonce))
             assertEquals(algorithm, response, field(header, "response"))
             assertEquals("Mufasa", field(header, "username"))
             assertEquals("http-auth@example.org", field(header, "realm"))
@@ -529,7 +531,7 @@ class OpdsDigestTest {
             "Digest realm=\"testrealm@host.com\", qop=\"auth,auth-int\", " +
                 "nonce=\"dcd98b7102dd2f0e8b11d0f600bfb0c093\", opaque=\"5ccc069c403ebaf9f0171e9517f40e41\"",
         )!!
-        val header = asked.authorization("Mufasa", "Circle Of Life", "GET", "/dir/index.html", "0a4f113b")
+        val header = checkNotNull(asked.authorization("Mufasa", "Circle Of Life", "GET", "/dir/index.html", "0a4f113b"))
         assertEquals("6629fae49393a05397450978507c4ef1", field(header, "response"))
         assertEquals("MD5", field(header, "algorithm"))
     }
@@ -545,7 +547,7 @@ class OpdsDigestTest {
             "Digest realm=\"testrealm@host.com\", nonce=\"dcd98b7102dd2f0e8b11d0f600bfb0c093\", " +
                 "opaque=\"5ccc069c403ebaf9f0171e9517f40e41\"",
         )!!
-        val header = asked.authorization("Mufasa", "CircleOfLife", "GET", "/dir/index.html", "0a4f113b")
+        val header = checkNotNull(asked.authorization("Mufasa", "CircleOfLife", "GET", "/dir/index.html", "0a4f113b"))
         assertEquals("1949323746fe6a43ef61f9606e7febea", field(header, "response"))
         assertNull(field(header, "qop"))
         assertNull(field(header, "nc"))
@@ -573,7 +575,7 @@ class OpdsDigestTest {
     @Test
     fun `a session hash folds the nonces in, and a hashed username is sent hashed`() {
         val asked = challenge("Digest realm=\"r\", nonce=\"n\", qop=\"auth\", algorithm=SHA-256-sess, userhash=true")!!
-        val header = asked.authorization("reader", "maple-street", "GET", "/opds", "c")
+        val header = checkNotNull(asked.authorization("reader", "maple-street", "GET", "/opds", "c"))
         fun sha(text: String) = java.security.MessageDigest.getInstance("SHA-256")
             .digest(text.encodeToByteArray()).joinToString("") { "%02x".format(it) }
         val ha1 = sha(sha("reader:r:maple-street") + ":n:c")
@@ -586,7 +588,59 @@ class OpdsDigestTest {
     @Test
     fun `a quote in a name does not end the field it is in`() {
         val asked = challenge("Digest realm=\"r\", nonce=\"n\", qop=\"auth\"")!!
-        val header = asked.authorization("rea\"der", "p", "GET", "/opds", "c")
+        val header = checkNotNull(asked.authorization("rea\"der", "p", "GET", "/opds", "c"))
         assertTrue(header, header.contains("username=\"rea\\\"der\""))
+    }
+
+    private fun sha(text: String) = java.security.MessageDigest.getInstance("SHA-256")
+        .digest(text.encodeToByteArray()).joinToString("") { "%02x".format(it) }
+
+    /**
+     * RFC 7616 §3.4 and §4: a username a quoted string cannot carry is sent
+     * as `username*`, in RFC 5987's form, or hashed where the server asked
+     * for that, to a server that has said it takes UTF-8. Either way the
+     * header is one OkHttp sends.
+     */
+    @Test
+    fun `a username outside ASCII is sent in the extended form, or hashed, to a server that takes UTF-8`() {
+        val asked = challenge("Digest realm=\"r\", nonce=\"n\", qop=\"auth\", algorithm=SHA-256, charset=UTF-8")!!
+        val header = checkNotNull(asked.authorization("Jäsøn Doe", "maple-street", "GET", "/opds", "c"))
+        // RFC 7616 §3.9.2's own name, as it writes it.
+        assertTrue(header, header.contains("username*=UTF-8''J%C3%A4s%C3%B8n%20Doe"))
+        assertNull("a username and a username* together", field(header, "username"))
+        val ha1 = sha("Jäsøn Doe:r:maple-street")
+        assertEquals(sha("$ha1:n:00000001:c:auth:" + sha("GET:/opds")), field(header, "response"))
+        okhttp3.Headers.headersOf("Authorization", header)
+
+        val hashing = challenge("Digest realm=\"r\", nonce=\"n\", qop=\"auth\", algorithm=SHA-256, charset=UTF-8, userhash=true")!!
+        val hashed = checkNotNull(hashing.authorization("josé", "maple-street", "GET", "/opds", "c"))
+        assertEquals(sha("josé:r"), field(hashed, "username"))
+        assertFalse(hashed, hashed.contains("username*"))
+        okhttp3.Headers.headersOf("Authorization", hashed)
+    }
+
+    /**
+     * What a header cannot carry is not answered: a username outside ASCII
+     * to a server that has not said it takes UTF-8, and a realm, nonce or
+     * opaque the server wrote outside printable ASCII, which would be sent
+     * back as it came.
+     */
+    @Test
+    fun `what a header cannot carry is not answered`() {
+        val plain = challenge("Digest realm=\"r\", nonce=\"n\", qop=\"auth\"")!!
+        assertNull(plain.authorization("josé", "p", "GET", "/opds", "c"))
+        assertNull(plain.authorization("rea\nder", "p", "GET", "/opds", "c"))
+        // A password is only ever hashed, so it may be anything.
+        assertNotNull(plain.authorization("reader", "contraseña", "GET", "/opds", "c"))
+
+        for (challenge in listOf(
+            "Digest realm=\"Bibliothèque\", nonce=\"n\", qop=\"auth\", charset=UTF-8",
+            "Digest realm=\"r\", nonce=\"nç\", qop=\"auth\", charset=UTF-8",
+            "Digest realm=\"r\", nonce=\"n\", qop=\"auth\", opaque=\"o\u0001p\", charset=UTF-8",
+            "Digest realm=\"r\tr\", nonce=\"n\", qop=\"auth\", charset=UTF-8",
+        )) {
+            val asked = checkNotNull(challenge(challenge)) { challenge }
+            assertNull(challenge, asked.authorization("reader", "p", "GET", "/opds", "c"))
+        }
     }
 }

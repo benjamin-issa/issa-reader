@@ -1,7 +1,7 @@
 package com.benjaminissa.issareader.core.opds
 
 import com.benjaminissa.issareader.core.auth.TokenPersisting
-import okhttp3.Headers.Companion.toHeaders
+import okhttp3.Headers
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
@@ -183,13 +183,17 @@ class StubNetwork(private val handler: (Request) -> Reply) {
         }
     }
 
+    /**
+     * Headers as a server may send them: OkHttp refuses to send a value
+     * outside ASCII, and reads one that arrives all the same.
+     */
     private fun response(chain: Interceptor.Chain, status: Int, headers: Map<String, String>, body: ByteArray): Response =
         Response.Builder()
             .request(chain.request())
             .protocol(Protocol.HTTP_1_1)
             .code(status)
             .message("")
-            .headers(headers.toHeaders())
+            .headers(Headers.Builder().apply { for ((name, value) in headers) addUnsafeNonAscii(name, value) }.build())
             .body(body.toResponseBody(headers["Content-Type"]?.toMediaTypeOrNull()))
             .build()
 

@@ -413,7 +413,12 @@ class OpdsClient(
                 refused = 0
                 continue
             }
-            val answered = answer(response, request, signIn, refused)
+            val answered = try {
+                answer(response, request, signIn, refused)
+            } catch (refusal: OpdsError) {
+                response.close()
+                throw refusal
+            }
             if (answered != null) {
                 response.close()
                 request = answered
@@ -437,6 +442,9 @@ class OpdsClient(
      *
      * Digest before Basic when a server offers both, as the stronger of the
      * two: its answer does not carry the password.
+     *
+     * @throws OpdsError.UnsupportedSignIn for a Digest answer no header can
+     *   carry ([OpdsDigest.authorization]).
      */
     private fun answer(response: Response, request: Request, signIn: OpdsSignIn?, refused: Int): Request? {
         if (response.code != 401 && response.code != 407) return null
@@ -455,8 +463,15 @@ class OpdsClient(
         val credential = OpdsCredentialPolicy.answer(asked, signIn) as? OpdsCredentialPolicy.Answer.Credential
             ?: return null
         val target = url.encodedPath + (url.encodedQuery?.let { "?$it" } ?: "")
-        val header = digest?.authorization(credential.username, credential.password, request.method, target)
-            ?: OpdsCredentialPolicy.basic(credential.username, credential.password)
+        val header = if (digest != null) {
+            // An answer no header can carry, never Basic in its place: the
+            // server asked for the password not to be sent.
+            digest.authorization(credential.username, credential.password, request.method, target)
+                ?: throw OpdsError.UnsupportedSignIn()
+        } else {
+            // Base64 of the UTF-8, which any header carries.
+            OpdsCredentialPolicy.basic(credential.username, credential.password)
+        }
         return request.newBuilder().header("Authorization", header).build()
     }
 

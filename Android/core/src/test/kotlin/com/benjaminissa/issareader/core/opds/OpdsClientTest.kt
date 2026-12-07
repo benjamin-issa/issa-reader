@@ -232,6 +232,76 @@ class OpdsClientTest {
         assertTrue(network.answers.single().startsWith("Digest "))
     }
 
+    /** A server that challenges with [challenge] every time, and gives [granted] to the answer [accepts] says is right. */
+    private fun challenging(challenge: String, accepts: (String) -> Boolean = { false }) = StubNetwork { request ->
+        val answer = request.header("Authorization")
+        if (answer != null && accepts(answer)) {
+            Reply.feed(maple)
+        } else {
+            Reply.Respond(status = 401, headers = mapOf("WWW-Authenticate" to challenge))
+        }
+    }
+
+    /**
+     * OkHttp throws for a header value outside printable ASCII, so a
+     * Digest answer that would carry one is refused in words, and nothing
+     * is sent: a realm, a nonce or an opaque the server wrote that way, or
+     * a username outside ASCII to a server that has not said it takes UTF-8.
+     */
+    @Test
+    fun `a Digest sign-in a header cannot carry is refused as unsupported, not thrown`() = runBlocking {
+        val challenges = listOf(
+            "Digest realm=\"Bibliothèque\", nonce=\"abc\", qop=\"auth\"",
+            "Digest realm=\"Stub\", nonce=\"abç\", qop=\"auth\"",
+            "Digest realm=\"Stub\", nonce=\"abc\", qop=\"auth\", opaque=\"o\u0001p\"",
+        )
+        for (challenge in challenges) {
+            val network = challenging(challenge)
+            assertEquals(
+                challenge, OpdsError.UnsupportedSignIn(), assertThrowing<OpdsError>(challenge) { network.client().feed(network.url(), signIn(network)) },
+            )
+            assertTrue(challenge, network.authorizations.isEmpty())
+        }
+
+        val network = challenging("Digest realm=\"Stub\", nonce=\"abc\", qop=\"auth\"")
+        val accented = OpdsSignIn(confirmedFor = OpdsOrigin.of(network.url())!!, username = "josé", password = "maple-street")
+        assertEquals(OpdsError.UnsupportedSignIn(), assertThrowing<OpdsError> { network.client().feed(network.url(), accented) })
+        assertTrue(network.authorizations.isEmpty())
+    }
+
+    /** RFC 7616 §3.4: a username a quoted string cannot carry goes as `username*`, to a server that takes UTF-8. */
+    @Test
+    fun `a username outside ASCII signs in to a Digest catalog that takes UTF-8`() = runBlocking {
+        val network = challenging("Digest realm=\"Stub\", nonce=\"abc\", qop=\"auth\", algorithm=SHA-256, charset=UTF-8") {
+            it.contains("username*=UTF-8''jos%C3%A9")
+        }
+        val accented = OpdsSignIn(confirmedFor = OpdsOrigin.of(network.url())!!, username = "josé", password = "maple-street")
+        assertEquals("Maple Street Library", network.client().feed(network.url(), accented).title)
+        val sent = network.authorizations.single()
+        assertFalse(sent, sent.contains("username=\""))
+    }
+
+    /** Basic sends the username and password as Base64 of their UTF-8, which any header carries. */
+    @Test
+    fun `a username and password outside ASCII sign in by Basic, answered or sent unasked`() = runBlocking {
+        val network = StubNetwork {
+            Reply.Challenge(StubNetwork.BASIC) { username, password ->
+                if (username == "josé" && password == "contraseña") Reply.feed(maple) else Reply.Respond(status = 403)
+            }
+        }
+        val accented = OpdsSignIn(confirmedFor = OpdsOrigin.of(network.url())!!, username = "josé", password = "contraseña")
+        assertEquals("Maple Street Library", network.client().feed(network.url(), accented).title)
+        assertEquals(listOf("josé:contraseña"), network.credentials)
+
+        val header = OpdsCredentialPolicy.basic("josé", "contraseña")
+        val unasked = challenging("Basic realm=\"Stub\"") { it == header }
+        val sentUnasked = OpdsSignIn(
+            confirmedFor = OpdsOrigin.of(unasked.url())!!, username = "josé", password = "contraseña", scheme = SignInScheme.BASIC_HEADER,
+        )
+        assertEquals("Maple Street Library", unasked.client().feed(unasked.url(), sentUnasked).title)
+        assertEquals(listOf(header), unasked.authorizations)
+    }
+
     // The same-origin rule
 
     /**
