@@ -409,31 +409,4 @@ struct WatchPhoneLinkingTests {
         link.queue(.handoffReady(handoff))
         #expect(link.queued == [.handoffReady(handoff)])
     }
-
-    // MARK: - Links into the app
-
-    static let book = "96bc0e87-0000-4000-8000-000000000002"
-
-    @Test("a link to a book opens it playing, and one marked paused opens it paused")
-    func deepLinks() throws {
-        let plain = try #require(URL(string: "issareader://book/\(Self.book)"))
-        #expect(WatchDeepLink(url: plain) == WatchDeepLink(bookID: Self.book, autoplay: true))
-        let paused = try #require(URL(string: "issareader://book/\(Self.book)?paused=1"))
-        #expect(WatchDeepLink(url: paused) == WatchDeepLink(bookID: Self.book, autoplay: false))
-        // What the Watch's widgets write reads back.
-        #expect(WatchDeepLink(bookID: Self.book, autoplay: false).url == paused)
-        #expect(WatchDeepLink(bookID: Self.book, autoplay: true).url == plain)
-    }
-
-    @Test("anything else is not a link to a book", arguments: [
-        "https://library.example.com/book/96bc0e87-0000-4000-8000-000000000002",
-        "issareader://settings",
-        "issareader://book/",
-        "issareader://book/not-a-book",
-        "issareader://book/96bc0e87-0000-4000-8000-000000000002/extra",
-        "issareader://book/..",
-    ])
-    func notDeepLinks(_ text: String) throws {
-        #expect(WatchDeepLink(url: try #require(URL(string: text))) == nil)
-    }
 }

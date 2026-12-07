@@ -13,7 +13,7 @@ struct HomeView: View {
         let content = WatchHomeContent(shelf: model.shelf.shelf)
         ScrollView {
             VStack(alignment: .leading, spacing: 8) {
-                if !model.conditions.isOnline || model.hasUnsyncedListening {
+                if model.isOffline {
                     OfflineCard()
                 }
                 if let hero = content.hero {
@@ -112,7 +112,8 @@ private struct HeroView: View {
     }
 }
 
-/// "Offline": the Watch has no network, and the wearer's listening is safe.
+/// "Offline": the Watch has no network, or listening it saved has not
+/// reached the library yet. Either way the wearer's listening is safe.
 private struct OfflineCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {

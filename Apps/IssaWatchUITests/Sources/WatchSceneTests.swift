@@ -31,11 +31,56 @@ class WatchSceneTestCase: XCTestCase {
         static let littleWomen = "020cd17b-0000-4000-8000-000000000006"
     }
 
-    func launch(_ scene: String) -> XCUIApplication {
+    func launch(_ scene: String, _ extra: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = ["-IssaUITestFixture", "-IssaWatchScene", scene]
+        app.launchArguments = ["-IssaUITestFixture", "-IssaUITestScene", scene] + extra
         app.launch()
         return app
+    }
+
+    /// The link a complication or the Smart Stack card opens the app with,
+    /// handed to it the way a tap on one is.
+    func launch(_ scene: String, opening link: String) -> XCUIApplication {
+        launch(scene, ["-IssaUITestOpenURL", link])
+    }
+
+    /// The fixture's books are all one read-along, under a second long, so a
+    /// book that is started has ended before a test can look: what shows
+    /// that it played is the Finished screen, which names it. Waits for
+    /// that, for this book and no other, and presses OK.
+    func expectPlayedThrough(
+        _ title: String, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line,
+    ) {
+        expectText("You finished \(title)", in: app, timeout: 60, file: file, line: line)
+        require("watch.finished.ok", in: app, "OK", file: file, line: line).tap()
+    }
+
+    /// The player is on show, inside the app's own navigation, on this book.
+    ///
+    /// The book's title is the first thing the page gives up for room, on
+    /// the smallest Watch, so it is checked where it is drawn and not
+    /// required: which book played is proved by the Finished screen, which
+    /// names it at every size.
+    func expectPlayer(
+        on title: String, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line,
+    ) {
+        let play = element("player.playPause", in: app)
+        let first = element("player.playFirst", in: app)
+        let deadline = Date().addingTimeInterval(30)
+        while !play.exists, !first.exists, Date() < deadline { Thread.sleep(forTimeInterval: 0.2) }
+        XCTAssertTrue(play.exists || first.exists, "the player is not on show", file: file, line: line)
+        let titled = app.staticTexts["Now Playing"].exists || app.navigationBars["Now Playing"].exists
+        XCTAssertTrue(titled, "the title bar does not say Now Playing", file: file, line: line)
+        let book = element("player.bookTitle", in: app)
+        if book.exists {
+            XCTAssertEqual(book.label, title, "the player is on another book", file: file, line: line)
+        }
+    }
+
+    /// Whether any book has been said to have finished.
+    func hasFinishedABook(_ app: XCUIApplication) -> Bool {
+        app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "You finished"))
+            .firstMatch.exists
     }
 
     /// Any element with this identifier, whatever kind the system made it.
@@ -341,24 +386,92 @@ final class WatchHomeSceneTests: WatchSceneTestCase {
         shoot("home-end")
     }
 
-    func testResumeOpensThePlayer() {
+    /// Resume opens the real player on the hero's book and starts it. The
+    /// book plays through the real engine to its end, the shelf is told, and
+    /// the Finished screen comes up over the player: the whole way from a
+    /// press on the home screen to a finished book, with nothing standing in
+    /// but the sound's destination.
+    func testResumePlaysTheBookInThePlayer() {
         let app = launch("home")
         require("watch.home.resume", in: app, "Resume").tap()
-        expectText("The player opens here, playing.", in: app)
-        expectText("The Time Machine", in: app)
+        expectText("You finished The Time Machine", in: app, timeout: 60)
+        expectText("It will be removed tomorrow to free 640 MB.", in: app)
+        shoot("player-finished")
+        require("watch.finished.ok", in: app, "OK").tap()
+
+        // Under it, the player, in the app's own navigation: its title in
+        // the bar, and a way back.
+        expectPlayer(on: "The Time Machine", in: app)
+        XCTAssertEqual(require("player.playPause", in: app, "Play").label, "Play")
+        expectNothingClipped(in: app)
+        shoot("player-in-app")
+        goBack(app)
+        require("watch.home.resume", in: app, "the home screen, back from the player")
+        XCTAssertFalse(element("player.bookTitle", in: app).exists, "the player is still up")
     }
 
-    /// By identity, on a row that is not the first: the book opened is the
-    /// one tapped.
+    /// By identity, on rows that are not the first: the book opened is the
+    /// one tapped. The middle row and the last.
     func testARowOpensItsOwnBook() {
-        let app = launch("home")
+        for (book, title) in [
+            (Book.alice, "Alice's Adventures in Wonderland"), (Book.peterAndWendy, "Peter and Wendy"),
+        ] {
+            let app = launch("home")
+            require("watch.home.resume", in: app, "the home screen")
+            scrollDown(app)
+            let row = require("watch.home.book.\(book)", in: app, "the row for \(title)")
+            bringIntoView(row, in: app)
+            row.tap()
+            expectPlayedThrough(title, in: app)
+            expectPlayer(on: title, in: app)
+            app.terminate()
+        }
+    }
+
+    // MARK: - A link from a complication
+
+    /// A tap on a complication or the Smart Stack card opens the player at
+    /// the book and does not start it. On a book that is not the first, so
+    /// the book it names is the book it opens.
+    func testALinkOpensThePlayerPaused() {
+        let app = launch("home", opening: "issareader://book/\(Book.dracula)?paused=1")
+        let play = require("player.playFirst", in: app, "the one large Play button")
+        XCTAssertEqual(play.label, "Play")
+        expectPlayer(on: "Dracula", in: app)
+        expectNothingClipped(in: app)
+        shoot("player-from-link")
+        // Left alone, nothing sounds: a book that had started would have
+        // ended by now.
+        Thread.sleep(forTimeInterval: 4)
+        XCTAssertFalse(hasFinishedABook(app), "a link started the book")
+        XCTAssertTrue(play.exists, "the Play button went without being pressed")
+
+        // A press on the Watch's own screen is what starts it.
+        play.tap()
+        expectPlayedThrough("Dracula", in: app)
+        expectPlayer(on: "Dracula", in: app)
+    }
+
+    /// The iPhone's own book link says nothing about pausing. From outside
+    /// the app that still does not start sound.
+    func testALinkWithNoWordAboutPausingOpensPausedToo() {
+        let app = launch("home", opening: "issareader://book/\(Book.alice)")
+        let play = require("player.playFirst", in: app, "the one large Play button")
+        expectPlayer(on: "Alice's Adventures in Wonderland", in: app)
+        Thread.sleep(forTimeInterval: 4)
+        XCTAssertFalse(hasFinishedABook(app), "a link started the book")
+        // And the book it opened is the one it named.
+        play.tap()
+        expectPlayedThrough("Alice's Adventures in Wonderland", in: app)
+    }
+
+    func testALinkToABookThatIsNotOnTheWatchOpensNothing() {
+        let app = launch("home", opening: "issareader://book/\(Book.littleWomen)?paused=1")
         require("watch.home.resume", in: app, "the home screen")
-        scrollDown(app)
-        let row = require("watch.home.book.\(Book.alice)", in: app, "Alice's row")
-        bringIntoView(row, in: app)
-        row.tap()
-        expectText("The player opens here, playing.", in: app)
-        expectText("Alice's Adventures in Wonderland", in: app)
+        Thread.sleep(forTimeInterval: 2)
+        XCTAssertFalse(element("player.playFirst", in: app).exists, "a player opened on a book that is not here")
+        XCTAssertFalse(element("player.bookTitle", in: app).exists, "a player opened on a book that is not here")
+        XCTAssertTrue(element("watch.home.resume", in: app).exists, "the link left the home screen")
     }
 
     func testHomeBeforeABookIsStarted() {
@@ -395,10 +508,23 @@ final class WatchHomeSceneTests: WatchSceneTestCase {
         require("watch.home.resume", in: app, "the home screen")
     }
 
-    func testPlayerPlaceholder() {
-        let app = launch("player")
-        expectText("The player opens here, playing.", in: app)
-        shoot("player-placeholder")
+    /// The player inside the app, stopped at the one thing it asks before
+    /// sounding from the wrist: its own title in the app's bar, its two
+    /// buttons, and the app's way back.
+    func testThePlayerAsksAboutTheSpeakerInsideTheApp() {
+        let app = launch("player", ["-IssaUITestSound", "speaker"])
+        XCTAssertEqual(
+            require("sound.heading", in: app, "the speaker question").label, "Play on the Watch speaker?")
+        expectNothingClipped(in: app)
+        shoot("player-speaker-question")
+        // Nothing has sounded, and nothing does while it is unanswered.
+        Thread.sleep(forTimeInterval: 3)
+        XCTAssertFalse(hasFinishedABook(app), "the book played out loud without an answer")
+        // Leaving answers it: no.
+        goBack(app)
+        require("watch.home.resume", in: app, "the home screen, back from the player")
+        Thread.sleep(forTimeInterval: 2)
+        XCTAssertFalse(hasFinishedABook(app), "the book played after the question was left")
     }
 }
 
@@ -510,8 +636,9 @@ final class WatchLibrarySceneTests: WatchSceneTestCase {
         let listen = require("watch.download.listen", in: app, "Listen")
         XCTAssertEqual(listen.label, "Listen")
         listen.tap()
-        expectText("The player opens here, playing.", in: app)
-        expectText("Little Women", in: app)
+        // The book just downloaded, in the real player.
+        expectPlayedThrough("Little Women", in: app)
+        expectPlayer(on: "Little Women", in: app)
     }
 
     func testNotEnoughRoom() {

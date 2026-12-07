@@ -14,7 +14,9 @@ import WidgetKit
 /// same player with no screen on at all.
 ///
 /// The rest of the app hands it the four things a player needs (the shelf,
-/// the link to the iPhone, the settings, the library) once, at launch.
+/// the link to the iPhone, the settings, the library) once, at launch, and
+/// tells it when the network comes and goes: there is one watch kept on
+/// that, and it is the app's.
 @MainActor
 @Observable
 final class WatchPlayerCenter {
@@ -26,38 +28,59 @@ final class WatchPlayerCenter {
     /// card's condition.
     let syncStatus = WatchSyncStatus()
 
+    /// What stands in for the Watch's own audio, its record of places and
+    /// its complications where there are none to use: a UI test's fixture,
+    /// on a simulator.
+    struct StandIns {
+        var sound: any WatchSoundEnvironment
+        var places: WatchPlaceStore
+        var glances: Glances
+    }
+
+    /// Where the complications' record is kept, and how they are asked to
+    /// draw it again.
+    struct Glances {
+        var writer: WatchSnapshotWriter
+        var reload: @MainActor () -> Void
+
+        /// The app's group, which the widget extension reads, and WidgetKit.
+        static var live: Glances {
+            Glances(writer: WatchSnapshotWriter()) {
+                WidgetCenter.shared.reloadTimelines(ofKind: CurrentBookSnapshotStore.widgetKind)
+            }
+        }
+    }
+
     @ObservationIgnored private var ports: WatchPlayerPorts?
     @ObservationIgnored private let clock = WatchListeningClock()
-    @ObservationIgnored private let places = WatchPlaceStore()
-    @ObservationIgnored private lazy var sound = WatchLiveSound()
-    @ObservationIgnored private var reachability: Reachability?
+    @ObservationIgnored private var places = WatchPlaceStore()
+    @ObservationIgnored private var standInSound: (any WatchSoundEnvironment)?
+    @ObservationIgnored private lazy var liveSound = WatchLiveSound()
+    @ObservationIgnored private var glances = Glances.live
+
+    private var sound: any WatchSoundEnvironment { standInSound ?? liveSound }
 
     /// Hands the player what it needs from the rest of the app. Once, when
     /// the app starts: the Action button can ask for a book to be played
     /// before any screen has been drawn.
-    func configure(ports: WatchPlayerPorts) {
+    ///
+    /// - Parameter standIns: for a fixture. Nil in the app.
+    func configure(ports: WatchPlayerPorts, standIns: StandIns? = nil) {
         self.ports = ports
-        guard reachability == nil else { return }
-        let reachability = Reachability()
-        self.reachability = reachability
-        syncStatus.pathChanged(isDown: !reachability.isOnline)
-        reachability.onBecameOnline = { [weak self] in
-            Task { [weak self] in await self?.catchUp() }
-        }
-        observePath(of: reachability)
+        guard let standIns else { return }
+        standInSound = standIns.sound
+        places = standIns.places
+        glances = standIns.glances
     }
 
-    /// Follows the network path for the Offline card. `Reachability` reports
-    /// only the way back online, so the way down is watched for.
-    private func observePath(of reachability: Reachability) {
-        withObservationTracking {
-            syncStatus.pathChanged(isDown: !reachability.isOnline)
-        } onChange: { [weak self, weak reachability] in
-            Task { @MainActor [weak self, weak reachability] in
-                guard let self, let reachability else { return }
-                self.observePath(of: reachability)
-            }
-        }
+    /// The network came or went, as the app's one watch of it says.
+    ///
+    /// The Offline card's first condition, and the moment to send what was
+    /// saved while there was nobody to send it to.
+    func pathChanged(isOnline: Bool) {
+        let wasDown = syncStatus.condition.pathIsDown
+        syncStatus.pathChanged(isDown: !isOnline)
+        if isOnline, wasDown { Task { await catchUp() } }
     }
 
     /// The player for a book: the one already open on it, or a new one, the
@@ -69,7 +92,9 @@ final class WatchPlayerCenter {
         let closing = player.map { previous in Task { await previous.close() } }
         let session = WatchListeningSession(bookID: bookID, dependencies: .init(
             ports: ports, sound: sound, places: places, clock: clock, status: syncStatus))
-        let model = WatchPlayerModel(bookID: bookID, session: session, ports: ports, after: closing)
+        let model = WatchPlayerModel(
+            bookID: bookID, session: session, ports: ports, after: closing,
+            snapshots: glances.writer, reloadGlances: glances.reload)
         player = model
         return model
     }
@@ -85,6 +110,16 @@ final class WatchPlayerCenter {
         guard let player, bookID == nil || player.bookID == bookID else { return }
         self.player = nil
         await player.close()
+    }
+
+    /// Lets go of every place the Watch has kept, and of the book that is
+    /// open: another reader has signed in, and where the last one left each
+    /// book is not theirs to start from or to have written into their
+    /// library.
+    func forgetListening() async {
+        await close()
+        await places.removeAll()
+        clearGlances()
     }
 
     /// The Action button's shortcut: plays or pauses, or adds a bookmark,
@@ -147,19 +182,19 @@ final class WatchPlayerCenter {
         let place = await places.place(for: bookID)
         let total = place?.totalDuration ?? details.totalDuration ?? 0
         let time = place?.bookTime ?? 0
-        let changed = WatchSnapshotWriter().write(
+        let changed = glances.writer.write(
             .init(
                 bookID: bookID, title: details.title, author: details.author,
                 chapter: place?.chapterTitle, progress: total > 0 ? time / total : 0,
                 remaining: total > 0 ? max(total - time, 0) : nil),
             cover: details.cover)
-        if changed { WidgetCenter.shared.reloadTimelines(ofKind: CurrentBookSnapshotStore.widgetKind) }
+        if changed { glances.reload() }
     }
 
     /// Takes the complications' record away: no book on the Watch is in
     /// progress.
     func clearGlances() {
-        WatchSnapshotWriter().clear()
-        WidgetCenter.shared.reloadTimelines(ofKind: CurrentBookSnapshotStore.widgetKind)
+        glances.writer.clear()
+        glances.reload()
     }
 }

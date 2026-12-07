@@ -55,6 +55,11 @@ final class WatchAppModel {
     /// The iPhone. The player's port for a handoff and a bookmark.
     let link: any WatchPhoneLinking
     let downloads: any WatchDownloading
+    /// The one player, which outlives its screen. Handed its ports at launch.
+    let player = WatchPlayerCenter.shared
+    /// What the player needs of the rest of the app: this model's shelf,
+    /// link, settings and library, each behind the port the player names.
+    let playerPorts: WatchPlayerPorts
 
     // MARK: - State the screens draw
 
@@ -73,9 +78,12 @@ final class WatchAppModel {
     /// Now, as of the last tick: what "no bytes for twenty seconds" is
     /// measured against, and what makes a waiting screen notice.
     var clock: Date
-    /// Set by the player while listening it could not send is waiting: with
-    /// no network, the Offline card says it is safe.
-    var hasUnsyncedListening = false
+
+    /// Whether to show the Offline card: the Watch has no network, or
+    /// listening it saved has been tried against the library and is still
+    /// waiting. One answer, the player's, which is told of the network by
+    /// this model and knows what its own last attempt to send left behind.
+    var isOffline: Bool { player.syncStatus.isOffline }
 
     enum LibraryState: Equatable {
         case idle
@@ -110,8 +118,18 @@ final class WatchAppModel {
     @ObservationIgnored private var assembly = WatchContextAssembly()
     @ObservationIgnored private var lastPublished: WatchContext?
     @ObservationIgnored private var stallClock = DownloadStallClock()
-    /// Books the iPhone asked to have removed while they were playing.
+    /// Books the iPhone asked to have removed while they were in the
+    /// player. Kept between launches: the player is gone at the next one,
+    /// and what was waiting on it is done then.
     @ObservationIgnored private var removalsWaiting: Set<String> = []
+    /// The timestamps of the positions the iPhone last said it wrote: what
+    /// the player tells "Picked up from iPhone" by.
+    @ObservationIgnored private(set) var phoneWrites = PositionWrites()
+    @ObservationIgnored private let linkPort = WatchPlayerLinkPort()
+    @ObservationIgnored private let syncPort = WatchPlayerSyncPort()
+    /// Whether the complications have a book on record, as far as this
+    /// launch knows. Nil until it has looked.
+    @ObservationIgnored private var showsGlance: Bool?
     @ObservationIgnored private var isAsking = false
     /// The session most recently begun. One begun earlier that answers
     /// later, a restore overtaken by a fresh grant, is not the one to use.
@@ -121,6 +139,13 @@ final class WatchAppModel {
 
     private static let noticeReadKey = "issa.watch.noticeRead"
     private static let reconcilerKey = "issa.watch.desired"
+    private static let removalsWaitingKey = "issa.watch.removalsWaiting"
+    /// Followed by the library's address: the account last signed in there.
+    private static let lastAccountKeyPrefix = "issa.watch.lastAccount."
+    /// How long a sign-out waits for listening that has not reached the
+    /// library to be sent, before it goes on regardless. The iPhone's own
+    /// sign-out waits as long.
+    private static let signOutDrainWait: Duration = .seconds(5)
     /// What the app's background refresh is asked for under.
     static let cleanupRefreshIdentifier = "issa.watch.cleanup"
 
@@ -146,12 +171,19 @@ final class WatchAppModel {
         stalled = Self.read(StalledDownloads.self, from: Self.stalledFile(in: dependencies.root)) ?? StalledDownloads()
         reconciler = dependencies.defaults.data(forKey: Self.reconcilerKey)
             .flatMap { try? JSONDecoder().decode(DesiredBooksReconciler.self, from: $0) } ?? DesiredBooksReconciler()
+        removalsWaiting = Set(dependencies.defaults.stringArray(forKey: Self.removalsWaitingKey) ?? [])
 
         // Built now, signed in or not: a transfer that finished while the
         // app was not running is handed back to a session that exists.
         let server = account.flatMap { URL(string: $0.server) } ?? URL(fileURLWithPath: "/")
         downloads = dependencies.downloads ?? WatchDownloadManagers(
             server: server, tokens: gate, booksDirectory: shelf.booksDirectory)
+
+        playerPorts = WatchPlayerPorts(
+            shelf: WatchShelfPlayerPort(store: shelf, cover: { [covers] bookID in await covers.data(for: bookID) }),
+            link: linkPort, settings: WatchSettingsPlayerPort(store: settings), sync: syncPort)
+        linkPort.model = self
+        syncPort.model = self
     }
 
     // MARK: - Starting
@@ -162,7 +194,7 @@ final class WatchAppModel {
         hasStarted = true
 
         shelf.onFinished = { [weak self] bookID in self?.finishedBookID = bookID }
-        shelf.onChange = { [weak self] in self?.publishContext() }
+        shelf.onChange = { [weak self] in self?.shelfChanged() }
         settings.onChange = { [weak self] in self?.settingsChanged() }
         downloads.onFinished = { [weak self] bookID in self?.downloadFinished(bookID) }
 
@@ -174,12 +206,28 @@ final class WatchAppModel {
             live.activate()
         }
         if dependencies.isLive { conditions.start() }
+        followNetwork()
+        followPlayer()
 
         await openSession()
         perform(handshake.handle(.launched))
         runCleanup()
         publishContext()
+        syncGlances()
+        // What the Watch saved while it had nobody to send it to.
+        await player.catchUp()
         dependencies.afterStart?(self)
+    }
+
+    /// Tells the player when the network comes and goes. One watch is kept
+    /// on it, `conditions`, and the Offline card and the sending of saved
+    /// listening both follow that one.
+    private func followNetwork() {
+        withObservationTracking {
+            player.pathChanged(isOnline: conditions.isOnline)
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in self?.followNetwork() }
+        }
     }
 
     /// The app came to the front.
@@ -191,6 +239,7 @@ final class WatchAppModel {
         askIfUnsigned()
         Task {
             await retryAfterRoomIsMade()
+            await player.catchUp()
             if dependencies.isLive, session != nil { await refreshLibrary() }
         }
     }
@@ -199,6 +248,13 @@ final class WatchAppModel {
     func becameInactive() {
         ticker?.cancel()
         ticker = nil
+    }
+
+    /// The wrist went down, or the app left the screen: the book's place is
+    /// saved now, whichever screen was up. A quiet Watch app may not be
+    /// given another moment.
+    func leftTheScreen() {
+        Task { await player.appDidLeaveForeground() }
     }
 
     /// While the app is in front, once a second: notes how far each download
@@ -247,6 +303,32 @@ final class WatchAppModel {
         if after == .sessionEnded || after == .signedOut { setNoticeRead(false) }
         if after == .signedOut { Task { await forgetLibrary() } }
         publishContext()
+    }
+
+    /// Signs the Watch out because someone asked it to: the wearer, here, or
+    /// the iPhone's "Sign out of Watch".
+    ///
+    /// As the iPhone's own sign-out goes. First the open book's place is
+    /// saved, and whatever listening has not reached the library is sent,
+    /// for a few seconds: the token still works, and the account's queue is
+    /// emptied when it goes. Then the sign-out, whether or not that got
+    /// through. With no network, or nothing waiting to be sent, there is
+    /// nothing to wait for, and the sign-out is at once.
+    ///
+    /// The book is not stopped. The Watch's books stay through a sign-out
+    /// and play without one, and a book in the wearer's ears is no
+    /// exception: from here its place is kept on the Watch alone.
+    private func signOut(_ event: CredentialHandshake.Event) {
+        Task {
+            let hasBookOpen = player.player != nil
+            await player.appDidLeaveForeground()
+            let waiting = hasBookOpen || player.syncStatus.condition.unsentAfterTrying > 0
+            if waiting, session != nil, conditions.isOnline {
+                let player = player
+                await BoundedWait.run(for: Self.signOutDrainWait) { await player.catchUp() }
+            }
+            handle(event)
+        }
     }
 
     private func perform(_ effects: [CredentialHandshake.Effect]) {
@@ -326,6 +408,9 @@ final class WatchAppModel {
         case let .signedIn(user):
             await use(session)
             handle(.serverAcceptedToken(user: user.name ?? user.username))
+            await accountResolved(user, on: session.serverURL)
+            // The sign-in is back: listening saved without one goes now.
+            await player.catchUp()
             await refreshLibrary()
         case .failed:
             // The library could not be reached. The token is kept and so is
@@ -336,6 +421,38 @@ final class WatchAppModel {
         case .signingIn:
             break
         }
+    }
+
+    /// The library has said whose the sign-in is.
+    ///
+    /// The Watch keeps its books through a sign-out, and where each was
+    /// left, so that a book plays with no account at all. Both are filed by
+    /// the book alone. If the account that signs in next on the same library
+    /// is another one, those places are the last reader's: opened, a book
+    /// would start where that reader left it, and the first save would write
+    /// their place into this reader's library. The iPhone lets go of its own
+    /// audio places at a sign-out for this reason; the Watch cannot until it
+    /// knows who is next, so it does it here. The books stay.
+    private func accountResolved(_ user: User, on server: URL) async {
+        let key = Self.lastAccountKeyPrefix + server.absoluteString
+        let previous = defaults.string(forKey: key)
+        defaults.set(user.id, forKey: key)
+        guard WatchListeningOwner.isAnotherReader(previous: previous, now: user.id) else { return }
+        // The server and the two ids, never the token.
+        IssaLog.warning("watch token resolves to a different account; forgetting places", [
+            "server": server.absoluteString,
+        ])
+        await player.forgetListening()
+        shelf.forgetPlaces()
+        assembly.lastListen = nil
+        assembly.writes = PositionWrites()
+        // And the last reader's copy of the catalogue, with the writes
+        // still queued in it: they are not sent under this one's token.
+        library = []
+        books = [:]
+        libraryState = .idle
+        try? await store?.clearAccountData()
+        publishContext()
     }
 
     private func use(_ session: Session) async {
@@ -393,13 +510,22 @@ final class WatchAppModel {
     }
 
     /// Signed out: the list of a library the Watch can no longer see goes,
-    /// with the covers of every book that is not on the Watch.
+    /// with the covers of every book that is not on the Watch, and with
+    /// everything else in the Watch's copy that was the account's.
+    ///
+    /// That is what the iPhone's sign-out does with its own
+    /// (`LibraryStore.clearAccountData`): the catalogue, the writes still
+    /// queued, and the audio anchors, which are filed by the book alone and
+    /// would otherwise be the next account's starting place. A queued write
+    /// that could not be sent is let go with them, and is not kept for
+    /// whoever signs in next. The books on the Watch stay, and each keeps
+    /// its place on the Watch itself, in the player's own files.
     private func forgetLibrary() async {
         library = []
         books = [:]
         libraryState = .idle
         covers.prune(keeping: Set(shelf.shelf.onWatch.map(\.id)))
-        try? await store?.replaceCatalogue([])
+        try? await store?.clearAccountData()
         store = nil
         storeServer = nil
     }
@@ -414,7 +540,7 @@ final class WatchAppModel {
 
     func tryAgain() { handle(.tryAgain) }
 
-    func signOutHere() { handle(.signOutHere) }
+    func signOutHere() { signOut(.signOutHere) }
 
     /// The code screen was approved.
     func codeGranted(server: URL, token: String) {
@@ -676,14 +802,26 @@ final class WatchAppModel {
     var freeBytes: Int64? { dependencies.freeBytes() }
 
     /// The wearer removes a book: its files go, its place stays.
+    ///
+    /// Out of the player first, if it is the book in it: stopped, and its
+    /// place saved, before its files go from under it.
     func remove(_ bookID: String) {
-        removeFiles(of: bookID)
-        Task { await retryAfterRoomIsMade() }
+        Task {
+            await player.close(bookID: bookID)
+            removeFiles(of: bookID)
+            await retryAfterRoomIsMade()
+        }
     }
 
     private func removeFiles(of bookID: String) {
         shelf.remove(bookID)
         if finishedBookID == bookID { finishedBookID = nil }
+        // The player's screen for a book that is gone has nothing to show.
+        path.removeAll { $0.isPlayer(of: bookID) }
+        // Nothing clears the book in the player, so this finds nothing to
+        // do; it is here so that no way of removing a book can leave a
+        // player holding one that has gone.
+        Task { await player.close(bookID: bookID) }
         publishContext()
     }
 
@@ -711,7 +849,7 @@ final class WatchAppModel {
 
         var waited = false
         for bookID in removalsWaiting where bookID != shelf.playingBookID {
-            removalsWaiting.remove(bookID)
+            setRemovalWaiting(bookID, false)
             removeFiles(of: bookID)
             waited = true
         }
@@ -739,6 +877,7 @@ final class WatchAppModel {
             publishContext(force: true)
         }
         desired = (context.desired, context.auth.epoch)
+        phoneWrites = context.writes
         Task { await applyDesired() }
     }
 
@@ -756,9 +895,7 @@ final class WatchAppModel {
             desired.books, epoch: desired.epoch, onWatch: Set(shelf.shelf.onWatch.map(\.id)),
             // A stalled book is wanted and accounted for: asked for once.
             inFlight: downloads.inFlight.union(stalled.ids), offered: offered, playing: shelf.playingBookID)
-        if let data = try? JSONEncoder().encode(reconciler) {
-            defaults.set(data, forKey: Self.reconcilerKey)
-        }
+        saveReconciler()
         for action in actions {
             switch action {
             case let .download(bookID):
@@ -769,10 +906,21 @@ final class WatchAppModel {
                 if shelf.shelf.entry(bookID)?.isOnWatch == true { remove(bookID) }
             case let .keep(bookID):
                 // Switched back on while its removal waited on the player.
-                removalsWaiting.remove(bookID)
+                setRemovalWaiting(bookID, false)
             }
         }
         if !actions.isEmpty { publishContext() }
+    }
+
+    private func saveReconciler() {
+        if let data = try? JSONEncoder().encode(reconciler) {
+            defaults.set(data, forKey: Self.reconcilerKey)
+        }
+    }
+
+    private func setRemovalWaiting(_ bookID: String, _ waiting: Bool) {
+        if waiting { removalsWaiting.insert(bookID) } else { removalsWaiting.remove(bookID) }
+        defaults.set(removalsWaiting.sorted(), forKey: Self.removalsWaitingKey)
     }
 
     private func perform(_ command: PhoneTransfer) {
@@ -781,21 +929,56 @@ final class WatchAppModel {
             // A "Remove" sent before the book was switched back on is the
             // older word, and the reconciler knows it by its number.
             let obeyed = reconciler.removalCommanded(bookID, at: revision, latest: desired?.books)
-            if let data = try? JSONEncoder().encode(reconciler) {
-                defaults.set(data, forKey: Self.reconcilerKey)
-            }
+            saveReconciler()
             guard obeyed else { return }
             downloads.cancel(bookID)
             unstall(bookID)
-            // Not out from under the wearer's ears: it goes when it stops.
+            // Not out from under the wearer's ears: it goes when the player
+            // lets go of it.
             if bookID == shelf.playingBookID {
-                removalsWaiting.insert(bookID)
+                setRemovalWaiting(bookID, true)
             } else if shelf.shelf.entry(bookID)?.isOnWatch == true {
                 remove(bookID)
             }
             publishContext()
         case .signOut:
-            handle(.phoneAskedToSignOut)
+            signOut(.phoneAskedToSignOut)
+        }
+    }
+
+    /// Something on the shelf changed: the iPhone is told, a removal that
+    /// was waiting on the player is looked at again, and the complications
+    /// are kept on the book to carry on with.
+    private func shelfChanged() {
+        publishContext()
+        syncGlances()
+    }
+
+    /// The player let go of a book, or took one up. A removal the iPhone
+    /// asked for while the book was in the player goes ahead now.
+    private func followPlayer() {
+        withObservationTracking {
+            _ = shelf.playingBookID
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if !self.removalsWaiting.isEmpty { self.runCleanup() }
+                self.followPlayer()
+            }
+        }
+    }
+
+    /// Keeps the complications and the Smart Stack card on the book to
+    /// carry on with while no player is open to write them: after a
+    /// download, a removal, or a launch. A book that is open writes its own.
+    private func syncGlances() {
+        let next = shelf.shelf.onWatch.first { $0.finishedAt == nil }
+        if let next {
+            showsGlance = true
+            Task { await player.showOnGlances(bookID: next.id) }
+        } else if showsGlance != false {
+            showsGlance = false
+            if player.player == nil { player.clearGlances() }
         }
     }
 
@@ -805,12 +988,20 @@ final class WatchAppModel {
         publishContext()
     }
 
-    /// The player's port: where the wearer last listened, and which
-    /// positions the Watch wrote, for the Watch's context.
-    func setListening(lastListen: LastListen?, writes: PositionWrites) {
-        assembly.lastListen = lastListen
-        assembly.writes = writes
+    /// The player's word on where the wearer last listened: into the
+    /// Watch's context, with its timestamp among the positions this Watch
+    /// wrote.
+    func noteListening(_ listen: LastListen) {
+        assembly.lastListen = listen
+        assembly.writes.timestamps[listen.bookID] = listen.timestamp
         publishContext()
+    }
+
+    /// The signed-in library, as the player writes to it: nil when signed
+    /// out, and then a place is kept on the Watch alone.
+    var librarySync: WatchLibrarySync? {
+        guard let session, let store else { return nil }
+        return WatchLibrarySync(store: store, client: session.client, generation: session.capabilities.generation)
     }
 
     /// What is on the Watch, for the iPhone.
@@ -854,10 +1045,16 @@ final class WatchAppModel {
         path = [.player(bookID: bookID, autoplay: autoplay)]
     }
 
-    /// A link into the app, from a complication or the Smart Stack.
+    /// A link into the app, from a complication or the Smart Stack card.
+    ///
+    /// The one link there is (`WatchPlayerLink`), read by the one reader of
+    /// it. It opens the player at the book's place and does not start it: a
+    /// tap from outside the app never starts sound. Resume and Listen,
+    /// which do, are presses on the Watch's own screen and push the player
+    /// themselves.
     func open(_ url: URL) {
-        guard let link = WatchDeepLink(url: url) else { return }
-        openPlayer(bookID: link.bookID, autoplay: link.autoplay)
+        guard let route = WatchPlayerLink.route(for: url) else { return }
+        openPlayer(bookID: route.bookID, autoplay: !route.startsPaused)
     }
 
     // MARK: - Woken in the background

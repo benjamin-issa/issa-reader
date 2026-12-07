@@ -219,6 +219,17 @@ struct SnapshotWriterTests {
                 == .init(bookID: "8f0f6e0a-41c7-4d7c-9d55-0a3c5f6f1b11", startsPaused: true))
     }
 
+    /// Every complication and the Smart Stack card take their link from the
+    /// one place, and the app reads it with the one reader.
+    @Test("what a complication opens is that link, and the app reads it as the book, not started")
+    func theGlancesLink() throws {
+        let bookID = "96bc0e87-0000-4000-8000-000000000002"
+        let content = WatchGlanceContent(bookID: bookID, title: "Dracula", progress: 0.4, remaining: 3600, hasCover: false)
+        let url = try #require(content.url)
+        #expect(url == WatchPlayerLink.url(bookID: bookID))
+        #expect(WatchPlayerLink.route(for: url) == .init(bookID: bookID, startsPaused: true))
+    }
+
     @Test("a link from outside never starts sound unless it says so in as many words")
     func aLinkOpensPaused() throws {
         // The iPhone's own book link, with no word about pausing.

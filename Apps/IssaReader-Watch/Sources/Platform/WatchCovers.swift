@@ -30,6 +30,17 @@ final class WatchCovers {
 
     func image(for bookID: String) -> UIImage? { images[bookID] }
 
+    /// The cover as it was kept, for the player: its own screen, the
+    /// system's Now Playing and the complications. Nil for a book whose
+    /// cover was never fetched.
+    func data(for bookID: String) -> Data? {
+        try? Data(contentsOf: file(for: bookID))
+    }
+
+    private func file(for bookID: String) -> URL {
+        directory.appending(path: "\(bookID.safePathComponent).img")
+    }
+
     /// Finds a book's cover: in memory, on disk, or from the library.
     ///
     /// - Parameter fetch: asks the library for the cover's bytes. Nil when
@@ -38,7 +49,7 @@ final class WatchCovers {
         guard images[bookID] == nil, !missing.contains(bookID), loading.insert(bookID).inserted else { return }
         defer { loading.remove(bookID) }
 
-        let file = directory.appending(path: "\(bookID.safePathComponent).img")
+        let file = file(for: bookID)
         if let data = try? Data(contentsOf: file), let image = UIImage(data: data) {
             images[bookID] = image
             return
@@ -60,7 +71,7 @@ final class WatchCovers {
     /// A book has left the Watch and the library: its cover goes with it.
     func forget(_ bookID: String) {
         images[bookID] = nil
-        try? FileManager.default.removeItem(at: directory.appending(path: "\(bookID.safePathComponent).img"))
+        try? FileManager.default.removeItem(at: file(for: bookID))
     }
 
     /// Signed out: the covers of books that are not on the Watch belong to a

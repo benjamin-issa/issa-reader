@@ -26,9 +26,16 @@ enum WatchRoute: Hashable {
     /// The code to enter on another device, or the one field for a library's
     /// address when the Watch has never been told one.
     case code
-    /// The player, which belongs to another part of the app.
+    /// The player.
     ///
-    /// - Parameter autoplay: false for a link that says to open paused, so a
-    ///   stray tap on a complication never starts sound.
+    /// - Parameter autoplay: true from Resume and Listen. False from a link:
+    ///   a tap on a complication or the Smart Stack card opens the book at
+    ///   its place and never starts sound.
     case player(bookID: String, autoplay: Bool)
+
+    /// Whether this is the player's screen for a book.
+    func isPlayer(of bookID: String) -> Bool {
+        if case .player(bookID, _) = self { return true }
+        return false
+    }
 }

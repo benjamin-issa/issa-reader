@@ -30,8 +30,11 @@ struct WatchRootView: View {
         .onChange(of: scenePhase, initial: true) { _, phase in
             if phase == .active {
                 model.becameActive()
-            } else if phase == .background {
-                model.becameInactive()
+            } else {
+                // The wrist went down or the app left the screen. Said for
+                // every screen: a book goes on playing behind any of them.
+                model.leftTheScreen()
+                if phase == .background { model.becameInactive() }
             }
         }
         .task { await model.start() }
@@ -67,7 +70,8 @@ struct WatchRootView: View {
         case .keepAtMost: KeepAtMostView()
         case .signIn: SignInRoute()
         case .code: CodeSignInView()
-        case let .player(bookID, autoplay): PlayerPlaceholder(bookID: bookID, autoplay: autoplay)
+        case let .player(bookID, autoplay):
+            WatchPlayerScreen(bookID: bookID, autoplay: autoplay, ports: model.playerPorts)
         }
     }
 

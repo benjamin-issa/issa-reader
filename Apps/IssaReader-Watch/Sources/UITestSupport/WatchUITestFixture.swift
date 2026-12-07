@@ -20,16 +20,24 @@ import SwiftUI
 /// among them, and fails the release if it finds it.
 ///
 /// With the argument alone the app opens signed in with no books. A second
-/// argument, `-IssaWatchScene <name>`, names one of `Scene`'s cases: a Watch
-/// in that state, with no server and no iPhone behind it. Every screen the
-/// app has can be reached from one of them.
+/// argument, `-IssaUITestScene <name>`, names a scene, and every screen the
+/// app has can be reached from one of them. There are two kinds, asked for
+/// the same way. One of `Scene`'s cases is a Watch in that state, with no
+/// server and no iPhone behind it, drawn by the app itself: its books are
+/// real read-alongs, so a book opened from one of them opens in the real
+/// player. A name beginning `player.` is one of the player's own screens,
+/// drawn alone over the app (`WatchPlayerFixtureScenes`).
+///
+/// `-IssaUITestOpenURL <link>` hands the app a link once it is up, by the
+/// way a tap on a complication does.
 enum WatchUITestFixture {
     static let argument = "-IssaUITestFixture"
     /// Names the scene: `-IssaUITestScene home`, `-IssaUITestScene
     /// player.more`.
     static let sceneArgument = "-IssaUITestScene"
-    /// The name the app's own scenes were first asked for under.
-    static let formerSceneArgument = "-IssaWatchScene"
+    /// A link to open once the app is up: `-IssaUITestOpenURL
+    /// issareader://book/<id>?paused=1`.
+    static let openURLArgument = "-IssaUITestOpenURL"
 
     /// Whether this launch asked for the fixture.
     static var isRequested: Bool {
@@ -113,14 +121,14 @@ enum WatchUITestFixture {
         case actionButton
         case cleanup
         case keepAtMost
-        /// The player's placeholder.
+        /// The player, opened on The Time Machine as Resume opens it.
         case player
     }
 
-    /// The scene this launch asked for: `empty` when none was named.
+    /// The scene this launch asked for: `empty` when none was named, and
+    /// under any of the player's own, which are drawn over it.
     static var scene: Scene {
-        let name = value(after: sceneArgument) ?? value(after: formerSceneArgument)
-        return name.flatMap(Scene.init(rawValue:)) ?? .empty
+        value(after: sceneArgument).flatMap(Scene.init(rawValue:)) ?? .empty
     }
 
     /// Whether the code screen should open its QR code at once.
@@ -229,8 +237,7 @@ enum WatchUITestFixture {
 
         // A folder and a set of defaults of this launch's own, so no run
         // leaves anything for the next.
-        let root = FileManager.default.temporaryDirectory
-            .appending(path: "issa-watch-fixture", directoryHint: .isDirectory)
+        let root = Self.root
         try? FileManager.default.removeItem(at: root)
         let suite = "issa.watch.fixture"
         UserDefaults.standard.removePersistentDomain(forName: suite)
@@ -238,12 +245,20 @@ enum WatchUITestFixture {
 
         let shelved = shelf(for: scene)
         try? WatchShelfStore.seed(WatchShelf(entries: shelved), in: root)
-        // A file where each archive would be, so a book on the shelf is a
-        // book that can be opened, and one that is removed has a file to lose.
+        // A read-along where each archive would be, so a book on the shelf
+        // is a book the real player opens and plays, and one that is removed
+        // has a file to lose. The same small one for all of them, bundled
+        // with Debug builds: the shelf says which book it is, and how large.
         let books = root.appending(path: "Books", directoryHint: .isDirectory)
         try? FileManager.default.createDirectory(at: books, withIntermediateDirectories: true)
+        let readalong = Bundle.main.url(forResource: "readalong-v3", withExtension: "epub")
         for entry in shelved where entry.isOnWatch {
-            try? Data("fixture".utf8).write(to: WatchShelfStore.archiveURL(for: entry.id, in: books))
+            let archive = WatchShelfStore.archiveURL(for: entry.id, in: books)
+            if let readalong {
+                try? FileManager.default.copyItem(at: readalong, to: archive)
+            } else {
+                try? Data("fixture".utf8).write(to: archive)
+            }
         }
 
         // The sign-in.
@@ -279,6 +294,9 @@ enum WatchUITestFixture {
             // A session can only end after there was one: the server refuses
             // the token, and there is no iPhone to ask for another.
             dependencies.afterStart = { $0.handle(.serverRefusedToken) }
+        } else if let link = value(after: openURLArgument).flatMap(URL.init(string:)) {
+            // Through the door `.onOpenURL` uses, and no other.
+            dependencies.afterStart = { $0.open(link) }
         }
         let model = WatchAppModel(dependencies)
 
@@ -287,6 +305,27 @@ enum WatchUITestFixture {
         model.libraryState = .loaded
         open(scene, in: model, downloads: downloads, free: free)
         return model
+    }
+
+    /// Where a fixture's launch keeps what it writes.
+    private static var root: URL {
+        FileManager.default.temporaryDirectory.appending(path: "issa-watch-fixture", directoryHint: .isDirectory)
+    }
+
+    /// What stands in, on a simulator, for the things the player takes from
+    /// the Watch itself: where the sound goes, which a simulator cannot be
+    /// asked and the launch says (`-IssaUITestSound headphones|speaker`,
+    /// headphones by default); the places it keeps, in this launch's own
+    /// folder; and the complications' record, in memory.
+    @MainActor
+    static func playerStandIns() -> WatchPlayerCenter.StandIns {
+        let route: SoundRoute = value(after: "-IssaUITestSound") == "speaker"
+            ? .speaker : .headphones(name: "AirPods Pro")
+        let memory = PlayerFixtureSnapshotMemory()
+        return WatchPlayerCenter.StandIns(
+            sound: PlayerFixtureSound(route: route),
+            places: WatchPlaceStore(directory: root.appending(path: "WatchPlaces", directoryHint: .isDirectory)),
+            glances: .init(writer: WatchSnapshotWriter(storage: memory.storage), reload: {}))
     }
 
     /// The downloads a scene has in hand, and the screen it opens on.

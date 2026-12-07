@@ -33,10 +33,10 @@ final class WatchPhoneLink: NSObject, WatchPhoneLinking {
     private var pendingContext: WatchContext?
     private var isActivated = false
 
-    /// How long an interactive message may go unanswered. The iPhone's app
-    /// is launched for it if it is not running, which takes a moment; past
-    /// this the Watch stops waiting and says the iPhone could not be reached.
-    private static let replyTimeout: Duration = .seconds(20)
+    // How long an interactive message may go unanswered is the message's
+    // own (`WatchLinkWait`): the iPhone's app is launched for it if it is
+    // not running, and what it must do before it can answer differs. Past
+    // that the Watch stops waiting and says the iPhone could not be reached.
     /// How long to wait for the session to come up and find the iPhone
     /// before saying it cannot be reached. The first question is asked the
     /// moment the app starts, which is before either has happened.
@@ -67,8 +67,9 @@ final class WatchPhoneLink: NSObject, WatchPhoneLinking {
         // The reply and the error arrive on WatchConnectivity's own queue,
         // and whichever comes first is the answer; the timeout is a third
         // voice, for an iPhone that takes the message and says nothing.
+        let wait = WatchLinkWait.reply(to: request)
         let timeout = Task {
-            try? await Task.sleep(for: Self.replyTimeout)
+            try? await Task.sleep(for: .seconds(wait))
             answer.settle(.failure(WatchLinkFailure.timedOut))
         }
         defer { timeout.cancel() }

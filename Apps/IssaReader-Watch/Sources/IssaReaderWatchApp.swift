@@ -10,10 +10,20 @@ struct IssaReaderWatchApp: App {
         #if ISSA_UITEST_FIXTURE
         if let fixture = WatchUITestFixture.model() {
             _model = State(initialValue: fixture)
+            WatchPlayerCenter.shared.configure(
+                ports: fixture.playerPorts, standIns: WatchUITestFixture.playerStandIns())
+            Task { await fixture.start() }
             return
         }
         #endif
-        _model = State(initialValue: WatchAppModel(.live))
+        let model = WatchAppModel(.live)
+        _model = State(initialValue: model)
+        // Here, and not when the first screen appears. The Action button's
+        // shortcut launches the app with no screen at all, and has to find a
+        // player that knows its shelf and an app that has opened its link
+        // and its library.
+        WatchPlayerCenter.shared.configure(ports: model.playerPorts)
+        Task { await model.start() }
     }
 
     var body: some Scene {
