@@ -750,6 +750,9 @@ internal class AskChoice(initial: AskAnswerer = AskAnswerer.DEVICE) {
  * one chosen, and the band that says what that means.
  *
  * @param title a place as the menu lists it, with its model.
+ * @param band what the chosen place is sent for a question about this book
+ *   ([AskDisclosure.caption]); the sheet adds the earlier books to it where
+ *   it offers the series.
  * @param notice why Gemini Nano, chosen, cannot answer yet: said in place of
  *   the band, and the question is not sent.
  */
@@ -1303,7 +1306,10 @@ private fun NewQuestion(
 ) {
     val focusManager = LocalFocusManager.current
     Stack {
-        if (answererChoice != null) AnswererPicker(answererChoice)
+        // The band speaks for the book that is open: it names the earlier
+        // books only where this sheet is offering to send them, on the same
+        // condition as the button that would.
+        if (answererChoice != null) AnswererPicker(answererChoice, offersSeries = series?.buttonTitle != null)
 
         // What the series button takes with the question, said before it is
         // pressed. In the ink a sentence about what is sent is read in.
@@ -1378,9 +1384,13 @@ private fun NewQuestion(
  * sent. A menu, because the places do not fit a phone's width side by side
  * at the larger text sizes; and never a menu of one: with one place only the
  * band is shown.
+ *
+ * @param offersSeries whether the sheet is offering to ask this question
+ *   across the series, and so whether the band names the earlier books
+ *   ([AskDisclosure.offeringSeries]).
  */
 @Composable
-private fun AnswererPicker(choice: AskAnswererChoice) {
+private fun AnswererPicker(choice: AskAnswererChoice, offersSeries: Boolean) {
     Column(verticalArrangement = Arrangement.spacedBy(Metrics.spacing12)) {
         if (choice.choices.size > 1) {
             var open by remember { mutableStateOf(false) }
@@ -1462,7 +1472,7 @@ private fun AnswererPicker(choice: AskAnswererChoice) {
         if (notice != null) {
             Text(notice, style = Typography.footnote, color = Palette.inkSecondary, modifier = Modifier.testTag("ask.answerer.caption"))
         } else {
-            AskDisclosureBand(choice.band, Modifier.testTag("ask.answerer.caption"))
+            AskDisclosureBand(choice.band.offeringSeries(offersSeries), Modifier.testTag("ask.answerer.caption"))
         }
     }
 }

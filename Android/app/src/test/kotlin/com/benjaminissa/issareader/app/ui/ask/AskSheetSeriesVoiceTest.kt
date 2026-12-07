@@ -37,6 +37,7 @@ import com.benjaminissa.issareader.ask.AskThread
 import com.benjaminissa.issareader.ask.AskVoiceAlternative
 import com.benjaminissa.issareader.ask.BookSource
 import com.benjaminissa.issareader.ask.Passage
+import com.benjaminissa.issareader.ask.ProviderKind
 import com.benjaminissa.issareader.ask.ReadingBoundary
 import com.benjaminissa.issareader.ask.ScriptedAnswerModel
 import com.benjaminissa.issareader.testing.Fixtures
@@ -201,6 +202,48 @@ class AskSheetSeriesVoiceTest {
         compose.onNodeWithText("Who is the White Rabbit?").performClick()
         compose.waitForIdle()
         assertEquals(listOf("send:Who is the White Rabbit?"), did)
+    }
+
+    /**
+     * The band under "Answer with" speaks for the book that is open: it names
+     * the earlier books where the series' button is drawn, and only there —
+     * the button and the label cannot disagree about what a question may send.
+     */
+    @Test
+    fun `the band names the earlier books where the series' button is, and nowhere else`() {
+        fun labelled() = compose.onAllNodes(androidx.compose.ui.test.hasText(AskAICopy.LABEL_EARLIER_BOOKS), useUnmergedTree = true).fetchSemanticsNodes().size
+        val heading = AskAICopy.captionKey(ProviderKind.OPENAI)
+
+        show(series = series)
+        assertTrue(exists("ask.sendSeries"))
+        assertEquals(1, labelled())
+        assertEquals("$heading: Your question, The book so far, Earlier books, if you ask across the series", spoken("ask.answerer.caption"))
+
+        // No earlier book on the phone: one Send, and the two things it sends.
+        show(series = AskSeriesView(buttonTitle = null, caption = null))
+        assertFalse(exists("ask.sendSeries"))
+        assertEquals(0, labelled())
+        assertEquals("$heading: Your question, The book so far", spoken("ask.answerer.caption"))
+
+        // Only the card that offers to download them: still nothing to send.
+        show(
+            series = AskSeriesView(
+                card = AskSeriesCardView(
+                    AskSeriesDownloadPhase.Offer(
+                        title = AskAICopy.SERIES_DOWNLOAD_ALL_TITLE,
+                        detail = "Books 1–2 · 4.1 MB",
+                        a11yLabel = AskAICopy.seriesDownloadAll("Books 1–2"),
+                    ),
+                ),
+            ),
+        )
+        assertTrue(exists("ask.seriesDownloadCard"))
+        assertEquals(0, labelled())
+
+        // And with no series at all.
+        show()
+        assertEquals(0, labelled())
+        assertEquals("$heading: Your question, The book so far", spoken("ask.answerer.caption"))
     }
 
     @Test

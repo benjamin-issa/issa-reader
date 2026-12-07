@@ -39,6 +39,13 @@ object AskAICopy {
     const val LABEL_QUESTION = "Your question"
     const val LABEL_BOOK = "The book so far"
 
+    /**
+     * The third thing a place can be sent (1.11.0), and the only one that
+     * depends on how the question is asked: the label says so itself, since
+     * the cards in Settings show it whatever book is open.
+     */
+    const val LABEL_EARLIER_BOOKS = "Earlier books, if you ask across the series"
+
     /** "Governed by OpenAI’s privacy policy.", the policy linked. */
     fun governedOne(kind: ProviderKind): LinkedSentence = LinkedSentence(
         listOf(
@@ -335,7 +342,7 @@ object AskAICopy {
     fun disclosures(noun: String = AskDevice.noun): List<String> {
         val providers = ProviderKind.entries
         return listOf(
-            bandDevice(noun), BAND_ACCOUNTS, BAND_CHATGPT, LABEL_QUESTION, LABEL_BOOK,
+            bandDevice(noun), BAND_ACCOUNTS, BAND_CHATGPT, LABEL_QUESTION, LABEL_BOOK, LABEL_EARLIER_BOOKS,
             governedAccounts.text, governedGoogle.text, SPOILERS,
             settingsSubNone(noun), MASTER_OFF_NOTE, DEFAULT_NOTE, defaultNoteNone(noun),
             FACT_FREE, FACT_OFFLINE, deviceUnavailableBand(noun), DEVICE_UNAVAILABLE_FACT,
