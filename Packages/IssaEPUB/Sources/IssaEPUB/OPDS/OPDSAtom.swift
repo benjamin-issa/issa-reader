@@ -20,7 +20,7 @@ public enum OPDSAtom {
     /// - Parameter url: the address the feed was served from.
     /// - Throws: `OPDSError.notACatalog` for anything that is not an Atom feed.
     public static func feed(from data: Data, url: URL) throws -> OPDSFeed {
-        guard let root = try? EPUBXML.parse(data), root.name == "feed" else { throw OPDSError.notACatalog }
+        guard let root = try? parse(data), root.name == "feed" else { throw OPDSError.notACatalog }
         let base = rebased(url, by: root)
         let links = root.children("link").prefix(maximumLinks).map { Link($0, base: base) }
 
@@ -39,6 +39,28 @@ public enum OPDSAtom {
             search: search(in: links, base: base),
             start: links.first { $0.rel == "start" }?.url,
             up: links.first { $0.rel == "up" }?.url)
+    }
+
+    /// A catalog's XML, read as forgivingly as its contents are.
+    ///
+    /// Servers that build their pages from templates print blank lines or a
+    /// byte-order mark ahead of the declaration, which `XMLParser` refuses as
+    /// a declaration not at the start; and they write HTML's named entities
+    /// bare, `&nbsp;` and `&eacute;`, which XML does not define. Either fails
+    /// the whole page, so both are put right before it is parsed.
+    static func parse(_ data: Data) throws -> EPUBXMLNode {
+        let mark: [UInt8] = [0xEF, 0xBB, 0xBF]
+        var start = data.startIndex
+        while start < data.endIndex {
+            if data[start...].starts(with: mark) {
+                start += mark.count
+            } else if [0x20, 0x09, 0x0A, 0x0D].contains(data[start]) {
+                start += 1
+            } else {
+                break
+            }
+        }
+        return try EPUBXML.parse(Data(data[start...]), substitutingHTMLEntities: true)
     }
 
     // MARK: - Links
@@ -216,7 +238,7 @@ public enum OpenSearchDescription {
     /// feed, suggestions as you type. Only one that answers with a catalog
     /// page is any use here, preferring the one that says so outright.
     public static func template(from data: Data) -> String? {
-        guard let root = try? EPUBXML.parse(data), root.name.lowercased() == "opensearchdescription"
+        guard let root = try? OPDSAtom.parse(data), root.name.lowercased() == "opensearchdescription"
         else { return nil }
         let offered = root.children.filter { $0.name.lowercased() == "url" }.prefix(32).compactMap {
             node -> (template: String, rank: Int)? in

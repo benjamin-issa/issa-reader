@@ -280,6 +280,43 @@ struct OPDSAtomTests {
         #expect((entry.summary ?? "").count <= OPDSText.summaryLimit + 1)
     }
 
+    // MARK: - What a server writes around the feed
+
+    @Test("blank lines or a byte-order mark before the declaration are not a reason to refuse a feed")
+    func leadingWhitespace() throws {
+        let titles = ["Alice's Adventures in Wonderland", "The Time Machine"]
+        #expect(try OPDSFixture.atom("leading-whitespace.xml").entries.map(\.title) == titles)
+
+        // The same blank lines behind a byte-order mark, and in front of one,
+        // through the reader the apps hand to the client.
+        let body = try OPDSFixture.data("leading-whitespace.xml")
+        let mark = Data([0xEF, 0xBB, 0xBF])
+        for variant in [mark + body, Data("\r\n".utf8) + mark + body] {
+            let feed = try OPDSDocuments().feed(
+                from: variant, contentType: "text/xml", url: OPDSFixture.base.appending(path: "leading-whitespace.xml"))
+            #expect(feed.entries.map(\.title) == titles)
+        }
+    }
+
+    @Test("HTML's named entities written bare in a feed are read as the characters they name")
+    func htmlEntities() throws {
+        let feed = try OPDSFixture.atom("html-entities.xml")
+        #expect(feed.entries.map(\.title) == ["Alice's Adventures in Wonderland", "The Time Machine"])
+        #expect(feed.entries.first?.summary == "Read aloud at the Café Royal.")
+    }
+
+    @Test("an OpenSearch description is read past blank lines, a byte-order mark and HTML entities")
+    func openSearchForgiven() {
+        let xml = "\n\u{FEFF}" + """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <OpenSearchDescription xmlns="http://a9.com/-/spec/opensearch/1.1/">
+              <ShortName>Caf&eacute;&nbsp;Books</ShortName>
+              <Url type="application/atom+xml;profile=opds-catalog" template="https://books.example.org/s/{searchTerms}"/>
+            </OpenSearchDescription>
+            """
+        #expect(OpenSearchDescription.template(from: Data(xml.utf8)) == "https://books.example.org/s/{searchTerms}")
+    }
+
     // MARK: - What is not a feed
 
     @Test("a web page, an empty body and another XML document are not a catalog")
