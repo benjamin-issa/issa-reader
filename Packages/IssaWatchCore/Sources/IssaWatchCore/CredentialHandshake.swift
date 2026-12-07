@@ -32,6 +32,43 @@ public struct WatchAccount: Equatable, Sendable, Codable {
         self.origin = origin
         self.epoch = epoch
     }
+
+    /// A library's address in the one form the Watch files things under.
+    ///
+    /// On the Watch the address is a key three times over: the account the
+    /// token is under in the keychain, the name of its copy of the
+    /// catalogue, and what one sign-in is told from another by. A key has to
+    /// be the same string every time, and nothing promises that of what
+    /// arrives. The iPhone sends its session's address as a URL prints it,
+    /// the same for as long as that session lasts; signed out and in again
+    /// with the address typed another way, a capital in the host or a slash
+    /// on the end, it is the same library under another string. And
+    /// `Session` files a token under the address as a URL prints it, which
+    /// is not always the string the URL was made from.
+    ///
+    /// So every address that names an account is put into this form as it
+    /// arrives: the scheme and host in lower case, the scheme's own port
+    /// left out, no slash on the end, and nothing but what
+    /// `ServerAddress.normalize` keeps. Read back as a URL and printed, it
+    /// is the same string, so the Watch and `Session` file under one name.
+    ///
+    /// An address that is not one comes back as it was, trimmed: the
+    /// sign-in then fails as it would have, on an address nothing answers.
+    public static func canonicalServer(_ address: String) -> String {
+        let trimmed = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        // An address with no scheme is not an account's: `normalize` would
+        // guess one, and a guess is not a key.
+        guard trimmed.contains("://"), let url = ServerAddress.normalize(trimmed),
+              var parts = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        else { return trimmed }
+        let scheme = parts.scheme?.lowercased()
+        parts.scheme = scheme
+        parts.encodedHost = parts.encodedHost?.lowercased()
+        if (scheme == "https" && parts.port == 443) || (scheme == "http" && parts.port == 80) {
+            parts.port = nil
+        }
+        return parts.url?.absoluteString ?? url.absoluteString
+    }
 }
 
 /// The Watch's sign-in, as a machine with no side effects of its own.
@@ -276,6 +313,9 @@ public struct CredentialHandshake: Equatable, Sendable {
             // Watch out is not a reason to sign it back in.
             guard !waitsForTap else { return [] }
             askingAfterRefusal = false
+            // The address is a key from here on (`canonicalServer`).
+            let grant = AuthGrant(
+                server: WatchAccount.canonicalServer(grant.server), token: grant.token, user: grant.user)
             var effects: [Effect] = []
             // A token for another library is not replaced by this one in the
             // keychain: it is filed under its own address, and would stay.
@@ -377,6 +417,7 @@ public struct CredentialHandshake: Equatable, Sendable {
     }
 
     private mutating func codeGranted(server: String, token: String) -> [Effect] {
+        let server = WatchAccount.canonicalServer(server)
         var effects: [Effect] = []
         if let old = account, old.server != server {
             effects.append(old.origin == .phone ? .forget(server: old.server) : .revoke(server: old.server))

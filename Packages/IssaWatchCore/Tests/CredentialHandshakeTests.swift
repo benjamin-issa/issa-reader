@@ -397,6 +397,76 @@ struct CredentialHandshakeTests {
         #expect(sequences == events.count * events.count * events.count)
     }
 
+    // MARK: - The address as a key
+
+    // Typed out, so the compiler is not asked to work a table of tuples out.
+    static let addresses: [(given: String, filed: String)] = [
+        ("https://library.example.com", "https://library.example.com"),
+        ("https://library.example.com/", "https://library.example.com"),
+        ("HTTPS://Library.Example.COM", "https://library.example.com"),
+        ("https://library.example.com:443/", "https://library.example.com"),
+        ("http://library.example.com:80", "http://library.example.com"),
+        ("https://library.example.com:8443", "https://library.example.com:8443"),
+        ("http://192.168.1.20:8001/", "http://192.168.1.20:8001"),
+        // A library under a path keeps it, as it was typed: a path is not
+        // the same path in another case.
+        ("https://Home.Example.com/Books/", "https://home.example.com/Books"),
+        ("  https://library.example.com/api/v2  ", "https://library.example.com"),
+        ("https://reader:secret@library.example.com", "https://library.example.com"),
+    ]
+
+    @Test("an account's address is put into one form, and stays in it")
+    func oneFormOfAddress() throws {
+        for (given, filed) in Self.addresses {
+            #expect(WatchAccount.canonicalServer(given) == filed, "\(given)")
+            // In that form already, it is left alone.
+            #expect(WatchAccount.canonicalServer(filed) == filed, "\(filed)")
+            // And it is what a URL made from it prints, which is the name
+            // `Session` files the token under.
+            #expect(try #require(URL(string: filed)).absoluteString == filed, "\(filed)")
+        }
+    }
+
+    @Test("what is not an address with a scheme is left as it was, trimmed")
+    func notAnAddress() {
+        #expect(WatchAccount.canonicalServer(" library.example.com ") == "library.example.com")
+        #expect(WatchAccount.canonicalServer("") == "")
+        #expect(WatchAccount.canonicalServer("https://") == "https://")
+    }
+
+    /// The iPhone signed out and in again, and its address came back with a
+    /// slash and a capital. It is the same library, and the same account in
+    /// the Watch's keychain.
+    @Test("the same library under another spelling is the same account, and nothing is forgotten for it")
+    func sameLibraryAnotherSpelling() {
+        var handshake = Self.following(epoch: 3)
+        _ = handshake.handle(.phoneSaid(AuthStatus(epoch: 4, state: .signedIn, server: "https://Library.Example.com/")))
+        let again = AuthGrant(server: "https://Library.Example.com/", token: "another-token", user: "reader")
+        let effects = handshake.handle(.phoneAnswered(.grant(again)))
+        #expect(effects == [.adopt(AuthGrant(server: Self.server, token: "another-token", user: "reader"), origin: .phone)])
+        #expect(handshake.account?.server == Self.server)
+        #expect(handshake.account?.epoch == 4)
+    }
+
+    @Test("a first grant, and a code, are filed under the address in its one form")
+    func filedInOneForm() {
+        var handshake = CredentialHandshake()
+        _ = handshake.handle(.launched)
+        let spelled = AuthGrant(server: "HTTPS://Library.Example.com:443/", token: "sample-token-7f3a9c")
+        #expect(handshake.handle(.phoneAnswered(.grant(spelled)))
+            == [.adopt(AuthGrant(server: Self.server, token: "sample-token-7f3a9c"), origin: .phone)])
+        #expect(handshake.account?.server == Self.server)
+        // Signing out forgets the token under the same name it was kept by.
+        #expect(handshake.handle(.signOutHere) == [.forget(server: Self.server)])
+
+        var coded = CredentialHandshake()
+        _ = coded.handle(.launched)
+        _ = coded.handle(.phoneUnreachable)
+        #expect(coded.handle(.codeGranted(server: "https://library.example.com/", token: "code-token"))
+            == [.adopt(AuthGrant(server: Self.server, token: "code-token"), origin: .code)])
+        #expect(coded.handle(.signOutHere) == [.revoke(server: Self.server)])
+    }
+
     // MARK: - Kept between launches
 
     @Test("the account is kept in the defaults, and the token is not")
