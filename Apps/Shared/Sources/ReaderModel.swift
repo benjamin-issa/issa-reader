@@ -785,6 +785,9 @@ public final class ReaderModel {
         switch source {
         case let .server(session):
             guard let preferred = readingFormat(in: session) else {
+                // Listen was for this attempt, on every way out of it that
+                // is not the book opening: see the `catch` at the end.
+                listensWhenOpened = false
                 phase = .failed("This book has no readable edition on the server.")
                 return
             }
@@ -793,6 +796,7 @@ public final class ReaderModel {
         case let .local(files):
             guard FileManager.default.fileExists(atPath: files.epub.path) else {
                 IssaLog.warning("local book file missing", ["book": book.uuid])
+                listensWhenOpened = false
                 phase = .failed(Self.localFileMissing)
                 return
             }
@@ -963,6 +967,7 @@ public final class ReaderModel {
             }
 
             guard loaded else {
+                listensWhenOpened = false
                 // The other way out of `loadChapter` is its bounds guard — an
                 // empty spine, every itemref naming a missing manifest id —
                 // which sets nothing, and used to leave the reader on the
@@ -1049,6 +1054,11 @@ public final class ReaderModel {
             // before when there is one, and following the voice then turns
             // back to where that sentence began, which is not the place the
             // reader asked to hear.
+            //
+            // Only while the reader is still open: closing it while this ran,
+            // with Back during a long extraction, withdraws Listen
+            // (`setReaderVisible`). The voice used to start regardless, with
+            // the library on screen.
             switchLanding = nil
             if listensWhenOpened {
                 listensWhenOpened = false
@@ -1058,6 +1068,10 @@ public final class ReaderModel {
             // The view task was replaced, not the reader's intent. The transfer
             // is still running in the background session and the next pass
             // picks the wait back up, so leave the phase exactly as it is.
+            //
+            // Listen too (`listensWhenOpened`): the open that replaced this
+            // one answers it. Nothing replaces an open whose reader has
+            // closed, and closing has already withdrawn it.
             return
         } catch {
             let edition: String = if case let .server(_, format) = opening {
@@ -2608,10 +2622,15 @@ public final class ReaderModel {
     /// Leaving also notes the sentence the voice is on, so that coming back
     /// can tell a voice that carried on from one that stayed paused — see
     /// `syncToNarration`.
+    ///
+    /// And leaving withdraws a Listen whose open has not yet arrived. That
+    /// open runs on past the screen, and ended by starting the voice with the
+    /// library in front of the reader.
     public func setReaderVisible(_ visible: Bool) {
         isReaderVisible = visible
         if !visible { dropNeighbours() }
         if !visible { entryWhenHidden = readalong?.activeEntry }
+        if !visible { listensWhenOpened = false }
         readalong?.player.setHighFrequencyUpdates(visible)
         onVisibilityChanged?(visible)
     }

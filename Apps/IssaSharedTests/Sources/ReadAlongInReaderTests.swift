@@ -288,6 +288,63 @@ extension WidgetStorage {
                     "wanted \(lineOnScreen), on \(reader.currentPageText)")
         }
 
+        // MARK: - Listen, and only for a reader still there
+
+        /// Back while a large read-along's narration was being extracted: the
+        /// open ran on past the screen, and the voice started with the
+        /// library in front of the reader.
+        @Test("a reader closed while its switch is opening is not started talking")
+        func aClosedReaderIsNotStartedTalking() async throws {
+            let stage = try await Stage()
+            defer { stage.tearDown() }
+            let reader = stage.reader()
+            await reader.open(pageSize: Self.pageSize)
+            try #require(reader.phase == .ready)
+            try stage.readaloud.write(to: stage.readaloudURL)
+            stage.app.refreshDownloadedSet()
+            try #require(reader.readAlongOffer == .ready)
+
+            reader.whilePreparingNarration = { reader.setReaderVisible(false) }
+            await reader.switchToReadAlong()
+            defer { reader.readalong?.player.pause() }
+
+            #expect(reader.openedFormat == .readaloud, "the switch itself still arrives")
+            #expect(reader.hasNarration)
+            #expect(reader.readalong?.activeEntry == nil, "the voice started for a reader who had left")
+            #expect(reader.readalong?.player.isPlaying == false)
+        }
+
+        /// Listen was for the attempt it was pressed for. A switch that failed
+        /// on one of its early ways out kept it, and the Try Again that then
+        /// succeeded opened the book and started talking unasked.
+        @Test("a switch that fails, then a Try Again that succeeds, opens the read-along without its voice")
+        func aTryAgainAfterAFailedSwitchIsSilent() async throws {
+            let stage = try await Stage()
+            defer { stage.tearDown() }
+            let reader = stage.reader()
+            await reader.open(pageSize: Self.pageSize)
+            try #require(reader.phase == .ready)
+            // A read-along with no chapter in it: it opens, and has nowhere
+            // to land.
+            try TestEPUB.data(chapters: []).write(to: stage.readaloudURL)
+            stage.app.refreshDownloadedSet()
+            try #require(reader.readAlongOffer == .ready)
+
+            await reader.switchToReadAlong()
+            guard case .failed = reader.phase else {
+                Issue.record("the switch should have failed, got \(reader.phase)")
+                return
+            }
+
+            try stage.readaloud.write(to: stage.readaloudURL, options: .atomic)
+            await reader.retryOpen(pageSize: Self.pageSize)
+            defer { reader.readalong?.player.pause() }
+            #expect(reader.phase == .ready, "Try Again should open the read-along, got \(reader.phase)")
+            #expect(reader.openedFormat == .readaloud)
+            #expect(reader.hasNarration)
+            #expect(reader.readalong?.activeEntry == nil, "Try Again started a voice nobody asked for")
+        }
+
         // MARK: - No offer
 
         @Test("a book opened as its read-along has nothing to offer")
