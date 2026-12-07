@@ -1,5 +1,6 @@
 import Foundation
 import IssaCore
+import os
 import Testing
 
 @testable import IssaReader_iOS
@@ -306,6 +307,80 @@ struct CatalogLibraryTests {
         library.catalogs.remove(catalog.id)
         await model.reload()
         #expect(model.phase == .failed(.notACatalog))
+    }
+
+    /// SwiftUI cancels a page's first load when its screen goes before the
+    /// page arrives, and a pull to refresh when the scroll view that owns it
+    /// goes. Neither may leave the page on its spinner for good.
+    @Test("a load cut short is asked for again, and a refresh keeps the page it was pulled on")
+    func cancelledLoads() async throws {
+        let answering = OSAllocatedUnfairLock(initialState: false)
+        let stub = CatalogStub { _ in
+            answering.withLock { $0 } ? .feed(Self.page([], next: nil)) : .hang
+        }
+        let (library, base) = try stub.library()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let catalog = try #require(library.catalogs.add(name: "Maple", found: probe(stub)))
+        let model = CatalogFeedModel(catalogs: library.catalogs, catalogID: catalog.id, url: stub.url())
+
+        // The screen goes while its first page is on its way, and comes back.
+        let first = Task { await model.load() }
+        try #require(await LocalImportTests.eventually { stub.requested.count == 1 })
+        first.cancel()
+        await first.value
+        #expect(model.phase == .loading)
+        answering.withLock { $0 = true }
+        await model.load()
+        #expect(stub.requested.count == 2, "the page was not asked for again")
+        #expect(model.phase == .loaded)
+        #expect(model.entries.isEmpty)
+
+        // Pulled to refresh: the empty page stays, its scroll view with it.
+        answering.withLock { $0 = false }
+        let refresh = Task { await model.reload() }
+        try #require(await LocalImportTests.eventually { stub.requested.count == 3 })
+        #expect(model.phase == .loaded, "the refresh put the spinner in place of the view that owns it")
+        refresh.cancel()
+        await refresh.value
+        #expect(model.phase == .loaded)
+    }
+
+    /// A refresh while the next page is on its way: that page follows the
+    /// list from before the refresh, and the refreshed list goes on from its
+    /// own second page.
+    @Test("a page that arrives after a refresh is not added to the refreshed list")
+    func refreshWhileLoadingMore() async throws {
+        let gate = CatalogStubGate()
+        defer { gate.open() }
+        let stub = CatalogStub { request in
+            switch request.url?.query() {
+            case nil: .feed(Self.page(["a", "b"], next: "?page=2"))
+            case "page=2": .feed(Self.page(["c", "d"], next: "?page=3"))
+            case "page=3": .held(gate, .feed(Self.page(["e", "f"], next: "?page=4")))
+            default: .feed(Self.page(["g"], next: nil))
+            }
+        }
+        let (library, base) = try stub.library()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let catalog = try #require(library.catalogs.add(name: "Maple", found: probe(stub)))
+        let model = CatalogFeedModel(catalogs: library.catalogs, catalogID: catalog.id, url: stub.url())
+        await model.load()
+        await model.loadMore()
+        #expect(model.entries.map(\.id) == ["a", "b", "c", "d"])
+
+        let late = Task { await model.loadMore() }
+        try #require(await LocalImportTests.eventually { stub.requested.count == 3 })
+        await model.reload()
+        #expect(model.entries.map(\.id) == ["a", "b"])
+
+        gate.open()
+        await late.value
+        #expect(model.entries.map(\.id) == ["a", "b"], "a page of the list before the refresh was added to the new one")
+        #expect(model.hasMore)
+        #expect(!model.moreFailed)
+
+        await model.loadMore()
+        #expect(model.entries.map(\.id) == ["a", "b", "c", "d"], "the refreshed list lost its second page")
     }
 
     // MARK: - Downloading

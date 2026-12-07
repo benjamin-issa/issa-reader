@@ -21,6 +21,9 @@ final class CatalogStub: Sendable {
         case hang
         /// Asks for a password; the right one gets `granted`, anything else a 401.
         case guarded(username: String, password: String, granted: Data, type: String = "application/atom+xml")
+        /// `reply`, once the test opens the gate: a page that arrives when
+        /// the test says, and not before.
+        indirect case held(CatalogStubGate, Reply)
 
         static func feed(_ xml: String) -> Reply { .respond(body: Data(xml.utf8)) }
     }
@@ -93,6 +96,20 @@ final class CatalogStub: Sendable {
           </entry>
         </feed>
         """
+    }
+}
+
+/// Holds a stub's answer back until the test lets it go.
+final class CatalogStubGate: @unchecked Sendable {
+    private let semaphore = DispatchSemaphore(value: 0)
+
+    /// Lets the answer go. Again is harmless, so a test can open it in a
+    /// `defer` as well, and never leave a loading thread waiting.
+    func open() { semaphore.signal() }
+
+    fileprivate func wait() {
+        semaphore.wait()
+        semaphore.signal()
     }
 }
 
@@ -169,6 +186,12 @@ private final class CatalogStubProtocol: URLProtocol, @unchecked Sendable {
             client?.urlProtocol(self, didFailWithError: URLError(.cannotConnectToHost))
         case .hang:
             break
+        case let .held(gate, reply):
+            let me = WeakBox(object: self)
+            DispatchQueue.global().async {
+                gate.wait()
+                me.object?.perform(reply)
+            }
         case .guarded:
             pending.withLock { $0 = reply }
             let space = URLProtectionSpace(

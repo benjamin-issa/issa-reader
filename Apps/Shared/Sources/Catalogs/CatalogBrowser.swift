@@ -33,6 +33,9 @@ final class CatalogFeedModel {
     @ObservationIgnored private var next: URL?
     @ObservationIgnored private var visited: Set<URL> = []
     @ObservationIgnored private var hasLoaded = false
+    /// Bumped by every reload: a next page asked for before it belongs to a
+    /// list that is no longer on screen.
+    @ObservationIgnored private var generation = 0
 
     init(catalogs: CatalogLibrary, catalogID: String, url: URL) {
         self.catalogs = catalogs
@@ -52,13 +55,18 @@ final class CatalogFeedModel {
     /// The first page again: pull to refresh, Try Again, and a fresh sign-in.
     /// What is on screen stays until the new page has arrived.
     func reload() async {
+        generation += 1
         // The catalog as it is now, not as it was when the screen opened: a
         // sign-in entered a moment ago is on this one.
         guard let catalog = catalogs.catalog(catalogID) else {
             phase = .failed(.notACatalog)
             return
         }
-        if entries.isEmpty { phase = .loading }
+        let before = phase
+        // Not over a page already shown, even an empty one: its scroll view
+        // owns the pull to refresh, and the spinner taking its place would
+        // cancel the refresh it is waiting on.
+        if entries.isEmpty, phase != .loaded { phase = .loading }
         do throws(OPDSError) {
             let feed = try await catalogs.feed(at: url, in: catalog)
             title = feed.title
@@ -70,7 +78,12 @@ final class CatalogFeedModel {
             phase = .loaded
         } catch {
             switch error {
-            case .cancelled: break
+            case .cancelled:
+                // The screen went, or the refresh did: what it showed is
+                // shown again, and a page that never arrived is asked for
+                // again when the screen comes back.
+                phase = before
+                if visited.isEmpty { hasLoaded = false }
             case .signInRequired: phase = .needsSignIn
             default: phase = .failed(error)
             }
@@ -92,8 +105,12 @@ final class CatalogFeedModel {
         isLoadingMore = true
         moreFailed = false
         defer { isLoadingMore = false }
+        let started = generation
         do throws(OPDSError) {
             let feed = try await catalogs.feed(at: page, in: catalog)
+            // Refreshed while this page was on its way: it follows a list
+            // that is gone, and the refresh has queued its own next page.
+            guard generation == started else { return }
             visited.insert(page)
             let before = entries.count
             entries = CatalogPaging.appending(feed.entries, to: entries)
@@ -102,7 +119,7 @@ final class CatalogFeedModel {
             // would otherwise be read for as long as the screen is open.
             next = entries.count > before ? CatalogPaging.next(feed.next, visited: visited) : nil
         } catch {
-            if error != .cancelled { moreFailed = true }
+            if error != .cancelled, generation == started { moreFailed = true }
         }
     }
 }
