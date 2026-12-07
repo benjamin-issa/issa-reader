@@ -1550,12 +1550,14 @@ class AppModel(
      * window is on its way out, and choosing it would send the open down the
      * download path, which takes the removal back. The ebook the same: one
      * being removed is not a reason to pass over the read-along the server
-     * would otherwise be asked for.
+     * would otherwise be asked for. And a book last listened to opens where
+     * its audio place can be found exactly, which the ebook cannot do.
      */
     fun readingFormat(book: Book): BookContentService.Format? = BookContentService.preferredReadingFormat(
         book,
         readaloudOnDevice = isDownloaded(book, BookContentService.Format.READALOUD),
         ebookOnDevice = isDownloaded(book, BookContentService.Format.EBOOK),
+        placeIsAudioScaled = BookContentService.placeIsAudioScaled(book),
     )
 
     /**

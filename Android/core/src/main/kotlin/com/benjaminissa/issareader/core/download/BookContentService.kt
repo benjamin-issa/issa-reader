@@ -100,6 +100,7 @@ class BookContentService(private val client: ApiClient, cacheDirectory: File? = 
         book,
         readaloudOnDevice = isDownloaded(book, Format.READALOUD),
         ebookOnDevice = isDownloaded(book, Format.EBOOK),
+        placeIsAudioScaled = placeIsAudioScaled(book),
     )
 
     /**
@@ -269,14 +270,34 @@ class BookContentService(private val client: ApiClient, cacheDirectory: File? = 
          * reader with the ebook downloaded waited out several hundred
          * megabytes of an edition they had not asked for, or offline could
          * not open the book at all.
+         *
+         * Except for a place that is an audio position — the book last
+         * listened to, in the car — when the server's own rule answers the
+         * read-along: then that answer, as before the ebook came first. Only
+         * the read-along's overlay places an audio position exactly; the
+         * ebook has none, so the reader landed on a guess from the whole
+         * book's progression, and the first page turn saved the guess over
+         * the real place.
+         *
+         * @param placeIsAudioScaled whether the place the reader would be
+         *   restored to ([placeIsAudioScaled]) is an audio position.
          */
-        fun preferredReadingFormat(book: Book, readaloudOnDevice: Boolean, ebookOnDevice: Boolean): Format? {
+        fun preferredReadingFormat(book: Book, readaloudOnDevice: Boolean, ebookOnDevice: Boolean, placeIsAudioScaled: Boolean): Format? {
             if (book.readaloud != null && readaloudOnDevice) return Format.READALOUD
+            val serverOnly = preferredReadingFormat(book)
+            if (placeIsAudioScaled && serverOnly == Format.READALOUD) return serverOnly
             // The file here reads whatever the server has since done with its
             // own copy, as the read-along's does.
             if (book.ebook != null && ebookOnDevice) return Format.EBOOK
-            return preferredReadingFormat(book)
+            return serverOnly
         }
+
+        /**
+         * Whether the place a book opens at is an audio position: its stored
+         * locator, the one the reader's landing falls back to, is
+         * audio-scaled ([ReadiumLocator.isAudioScaled]).
+         */
+        fun placeIsAudioScaled(book: Book): Boolean = book.position?.locator?.isAudioScaled == true
 
         /**
          * Every book with at least one file on disk, from a single directory

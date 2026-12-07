@@ -5,6 +5,8 @@ import com.benjaminissa.issareader.core.bookJson
 import com.benjaminissa.issareader.core.decodeBook
 import com.benjaminissa.issareader.core.model.Book
 import com.benjaminissa.issareader.core.model.BookFormat
+import com.benjaminissa.issareader.core.model.ReadiumLocator
+import com.benjaminissa.issareader.core.model.StoredPosition
 import com.benjaminissa.issareader.core.networking.ApiClient
 import com.benjaminissa.issareader.core.networking.TokenProviding
 import com.benjaminissa.issareader.core.temporaryDirectory
@@ -147,7 +149,7 @@ class BookFormatTest {
     fun `an ebook on the device is opened rather than fetching the aligned read-along`() {
         assertEquals(
             BookContentService.Format.EBOOK,
-            BookContentService.preferredReadingFormat(both, readaloudOnDevice = false, ebookOnDevice = true),
+            BookContentService.preferredReadingFormat(both, readaloudOnDevice = false, ebookOnDevice = true, placeIsAudioScaled = false),
         )
     }
 
@@ -155,13 +157,13 @@ class BookFormatTest {
     fun `a read-along on the device is opened ahead of an ebook that is here too`() {
         assertEquals(
             BookContentService.Format.READALOUD,
-            BookContentService.preferredReadingFormat(both, readaloudOnDevice = true, ebookOnDevice = true),
+            BookContentService.preferredReadingFormat(both, readaloudOnDevice = true, ebookOnDevice = true, placeIsAudioScaled = false),
         )
         // Whatever the server is doing to its own copy meanwhile.
         val redone = book(ebook = Edition(), readaloud = Edition(filepath = "r.epub", aligned = false))
         assertEquals(
             BookContentService.Format.READALOUD,
-            BookContentService.preferredReadingFormat(redone, readaloudOnDevice = true, ebookOnDevice = true),
+            BookContentService.preferredReadingFormat(redone, readaloudOnDevice = true, ebookOnDevice = true, placeIsAudioScaled = false),
         )
     }
 
@@ -173,12 +175,12 @@ class BookFormatTest {
         for (subject in listOf(both, unaligned, readaloudOnly, audiobookOnly)) {
             assertEquals(
                 BookContentService.preferredReadingFormat(subject),
-                BookContentService.preferredReadingFormat(subject, readaloudOnDevice = false, ebookOnDevice = false),
+                BookContentService.preferredReadingFormat(subject, readaloudOnDevice = false, ebookOnDevice = false, placeIsAudioScaled = false),
             )
         }
         assertEquals(
             BookContentService.Format.READALOUD,
-            BookContentService.preferredReadingFormat(both, readaloudOnDevice = false, ebookOnDevice = false),
+            BookContentService.preferredReadingFormat(both, readaloudOnDevice = false, ebookOnDevice = false, placeIsAudioScaled = false),
         )
     }
 
@@ -188,7 +190,7 @@ class BookFormatTest {
         val subject = book(ebook = Edition(missing = true), readaloud = Edition(filepath = "r.epub", aligned = true))
         assertEquals(
             BookContentService.Format.EBOOK,
-            BookContentService.preferredReadingFormat(subject, readaloudOnDevice = false, ebookOnDevice = true),
+            BookContentService.preferredReadingFormat(subject, readaloudOnDevice = false, ebookOnDevice = true, placeIsAudioScaled = false),
         )
     }
 
@@ -198,12 +200,84 @@ class BookFormatTest {
         val readaloudOnly = book(readaloud = Edition(filepath = "r.epub", aligned = true))
         assertEquals(
             BookContentService.Format.READALOUD,
-            BookContentService.preferredReadingFormat(readaloudOnly, readaloudOnDevice = false, ebookOnDevice = true),
+            BookContentService.preferredReadingFormat(readaloudOnly, readaloudOnDevice = false, ebookOnDevice = true, placeIsAudioScaled = false),
         )
         val ebookOnly = book(ebook = Edition())
         assertEquals(
             BookContentService.Format.EBOOK,
-            BookContentService.preferredReadingFormat(ebookOnly, readaloudOnDevice = true, ebookOnDevice = false),
+            BookContentService.preferredReadingFormat(ebookOnly, readaloudOnDevice = true, ebookOnDevice = false, placeIsAudioScaled = false),
+        )
+    }
+
+    // A place the reader last listened to
+
+    /** The book with a stored place of [type]: `audio/…` as listening writes it, the chapter's own as reading does. */
+    private fun placed(book: Book, type: String): Book = book.copy(
+        position = StoredPosition(
+            locator = ReadiumLocator(
+                href = if (type.startsWith("audio/")) "audio/00001.mp4" else "OEBPS/c2.xhtml",
+                type = type,
+                locations = ReadiumLocator.Locations(progression = 0.4, totalProgression = 0.35),
+            ),
+            timestamp = 1_790_000_000_000.0,
+        ),
+    )
+
+    /**
+     * Only the read-along's overlay places an audio position exactly. Opened
+     * as the ebook, the reader landed on a guess from the whole book's
+     * progression, and the first page turn saved it over the real place: so
+     * a book last listened to, in the car, goes by the server's rule, which
+     * fetched its read-along before the ebook came first.
+     */
+    @Test
+    fun `an ebook on the device with an audio place opens the aligned read-along the server has`() {
+        val listened = placed(both, "audio/mp4")
+        assertTrue(BookContentService.placeIsAudioScaled(listened))
+        assertEquals(
+            BookContentService.Format.READALOUD,
+            BookContentService.preferredReadingFormat(listened, readaloudOnDevice = false, ebookOnDevice = true, placeIsAudioScaled = true),
+        )
+    }
+
+    @Test
+    fun `an ebook on the device with an audio place and no read-along on the server opens the ebook`() {
+        for (subject in listOf(
+            book(ebook = Edition()),
+            book(ebook = Edition(), readaloud = Edition(filepath = null, aligned = true)),
+            book(ebook = Edition(), readaloud = Edition(filepath = "r.epub", aligned = true, missing = true)),
+        )) {
+            assertEquals(
+                BookContentService.Format.EBOOK,
+                BookContentService.preferredReadingFormat(placed(subject, "audio/mp4"), readaloudOnDevice = false, ebookOnDevice = true, placeIsAudioScaled = true),
+            )
+        }
+        // A read-along still being aligned has no overlay to place it by either,
+        // and the server's rule then answers the ebook.
+        val unaligned = book(ebook = Edition(), readaloud = Edition(filepath = "r.epub", aligned = false))
+        assertEquals(
+            BookContentService.Format.EBOOK,
+            BookContentService.preferredReadingFormat(unaligned, readaloudOnDevice = false, ebookOnDevice = true, placeIsAudioScaled = true),
+        )
+    }
+
+    @Test
+    fun `an ebook on the device with a place in the text opens the ebook`() {
+        val read = placed(both, "application/xhtml+xml")
+        assertFalse(BookContentService.placeIsAudioScaled(read))
+        assertFalse("a book never opened has no place", BookContentService.placeIsAudioScaled(both))
+        assertEquals(
+            BookContentService.Format.EBOOK,
+            BookContentService.preferredReadingFormat(read, readaloudOnDevice = false, ebookOnDevice = true, placeIsAudioScaled = false),
+        )
+    }
+
+    /** The read-along on the device is opened whatever the place: its overlay is right here. */
+    @Test
+    fun `a read-along on the device opens with an audio place too`() {
+        assertEquals(
+            BookContentService.Format.READALOUD,
+            BookContentService.preferredReadingFormat(placed(both, "audio/mp4"), readaloudOnDevice = true, ebookOnDevice = true, placeIsAudioScaled = true),
         )
     }
 
@@ -218,6 +292,10 @@ class BookFormatTest {
 
             content.localUrl(subject, BookContentService.Format.EBOOK).writeBytes(ByteArray(1))
             assertEquals("the ebook is here, so nothing is fetched", BookContentService.Format.EBOOK, content.preferredReadingFormat(subject))
+            assertEquals(
+                "last listened to: the read-along, whose overlay places it",
+                BookContentService.Format.READALOUD, content.preferredReadingFormat(placed(subject, "audio/mp4")),
+            )
 
             content.localUrl(subject, BookContentService.Format.READALOUD).writeBytes(ByteArray(1))
             assertEquals("the read-along is here too", BookContentService.Format.READALOUD, content.preferredReadingFormat(subject))

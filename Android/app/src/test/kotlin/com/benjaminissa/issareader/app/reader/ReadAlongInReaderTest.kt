@@ -29,6 +29,8 @@ import com.benjaminissa.issareader.core.download.DownloadManager
 import com.benjaminissa.issareader.core.download.ReadAlongOffer
 import com.benjaminissa.issareader.core.download.ReadAlongTipPolicy
 import com.benjaminissa.issareader.core.model.Book
+import com.benjaminissa.issareader.core.model.ReadiumLocator
+import com.benjaminissa.issareader.core.model.StoredPosition
 import com.benjaminissa.issareader.playback.AudioExtraction
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
@@ -300,6 +302,41 @@ class ReadAlongInReaderTest : AppSuite() {
             assertEquals(BookContentService.Format.READALOUD, reader.openedFormat)
             assertEquals(1, reader.chapterIndex)
             assertTrue("wanted $lineOnScreen, on ${reader.currentPageText}", lineOnScreen in reader.currentPageText)
+        } finally {
+            reader.readalong?.player?.pause()
+        }
+    }
+
+    /**
+     * A book last listened to — in the car — with only its ebook here. The
+     * ebook has no overlay to place an audio position by, and landed on a
+     * guess that the first page turn saved over the real place. Read fetches
+     * the read-along instead, as it did before the ebook came first; a place
+     * in the text still opens the ebook.
+     */
+    @Test
+    fun `a book last listened to opens as its read-along though its ebook is on the device`() = staged { stage ->
+        val listened = placed(stage.book, "audio/mp4")
+        assertEquals(BookContentService.Format.READALOUD, stage.app.readingFormat(listened))
+        assertEquals(BookContentService.Format.EBOOK, stage.app.readingFormat(placed(stage.book, "application/xhtml+xml")))
+        assertEquals(BookContentService.Format.EBOOK, stage.app.readingFormat(stage.book))
+
+        val reader = ReaderModel(listened, stage.session, testServices(stage.scope))
+        reader.downloadHost = stage.app
+        reader.enqueuePosition = { _, _, _ -> true }
+        reader.publishReading = {}
+        reader.setReaderVisible(true)
+        val opening = stage.scope.launch { reader.open(pageSize) }
+        assertTrue(
+            "the open never asked for the read-along: ${reader.phase}",
+            waitUntil { stage.readaloudTransfers.size == 1 && reader.phase is ReaderModel.Phase.Downloading },
+        )
+        stage.deliver()
+        assertTrue("the read-along never opened: ${reader.phase}", waitUntil(15.seconds) { reader.phase == ReaderModel.Phase.Ready })
+        opening.join()
+        try {
+            assertEquals(BookContentService.Format.READALOUD, reader.openedFormat)
+            assertEquals(stage.readaloudUrl, reader.fileUrl)
         } finally {
             reader.readalong?.player?.pause()
         }
@@ -731,6 +768,18 @@ class ReadAlongInReaderTest : AppSuite() {
             }
             return TestEpub.data(title = "The East Wing", chapters = chapters, audio = if (narrated) SilentAudio.wav(60) else null)
         }
+
+        /** The book with a stored place of [type]: `audio/…` as listening writes it, the chapter's own as reading does. */
+        private fun placed(book: Book, type: String): Book = book.copy(
+            position = StoredPosition(
+                locator = ReadiumLocator(
+                    href = if (type.startsWith("audio/")) "audio/00001.wav" else "OEBPS/c2.xhtml",
+                    type = type,
+                    locations = ReadiumLocator.Locations(progression = 0.4, totalProgression = 0.6),
+                ),
+                timestamp = 1_790_000_000_000.0,
+            ),
+        )
 
         private fun book(uuid: String, ebookBytes: Long, readaloudBytes: Long?): Book {
             val json = mutableMapOf<String, Any?>(
