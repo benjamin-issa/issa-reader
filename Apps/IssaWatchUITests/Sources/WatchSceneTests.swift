@@ -554,7 +554,7 @@ final class WatchLibrarySceneTests: WatchSceneTestCase {
         bringIntoView(row, in: app)
         row.tap()
         expectText("Not enough room", in: app)
-        expectText("Emma needs 3.2 GB. 310 MB is free.", in: app)
+        expectText("Emma needs 3.4 GB. 310 MB is free.", in: app)
         shoot("library-stopped-opened")
         scrollDown(app)
         require("watch.download.notNow", in: app, "Not now").tap()
@@ -644,7 +644,7 @@ final class WatchLibrarySceneTests: WatchSceneTestCase {
     func testNotEnoughRoom() {
         let app = launch("notEnoughRoom")
         expectText("Not enough room", in: app)
-        expectText("Little Women needs 640 MB. 310 MB is free.", in: app)
+        expectText("Little Women needs 840 MB. 310 MB is free.", in: app)
         expectNothingClipped(in: app)
         shoot("not-enough-room")
         scrollDown(app)
@@ -662,7 +662,7 @@ final class WatchLibrarySceneTests: WatchSceneTestCase {
     func testRoomRunningOutPartWayIsNotEnoughRoom() {
         let app = launch("roomRanOut")
         expectText("Not enough room", in: app)
-        expectText("Little Women needs 640 MB. 40 MB is free.", in: app)
+        expectText("Little Women needs 840 MB. 40 MB is free.", in: app)
         XCTAssertFalse(app.staticTexts["Couldn't download"].exists, "a bare failure is shown for want of room")
         shoot("room-ran-out")
         // Left without an answer, the library says why on the book's row.
@@ -717,7 +717,7 @@ final class WatchStorageSceneTests: WatchSceneTestCase {
         expectText("Not enough room", in: app)
         shoot("on-watch-stopped")
         stopped.tap()
-        expectText("Emma needs 3.2 GB. 310 MB is free.", in: app)
+        expectText("Emma needs 3.4 GB. 310 MB is free.", in: app)
     }
 
     /// A middle row: third of four. The book removed is the one swiped, and
