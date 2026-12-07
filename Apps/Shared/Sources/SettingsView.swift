@@ -91,6 +91,13 @@ public struct SettingsView: View {
             }
             .paperRowBackground()
 
+            #if os(iOS)
+            // The Apple Watch's settings, on an iPhone that has a Watch with
+            // Issa Reader on it. The section draws itself or nothing: with no
+            // such Watch, and on every iPad, Settings is as it always was.
+            WatchSettingsSection()
+            #endif
+
             #if !os(tvOS)
             // Between reading and the machinery, because that is what it is: a
             // reading feature, on by default where the device can run it. One

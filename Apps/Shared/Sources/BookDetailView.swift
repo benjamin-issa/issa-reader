@@ -301,6 +301,11 @@ public struct BookDetailView: View {
                         .font(Typography.caption)
                         .foregroundStyle(Palette.inkTertiary)
                 }
+                #if os(iOS)
+                // "Listened on Apple Watch · 12 min ago", where the Watch
+                // wrote this book's place last.
+                WatchListenedLine(book: book)
+                #endif
         }
     }
 
@@ -1005,6 +1010,11 @@ public struct BookDetailView: View {
                     size: readaloud.fileSize, missing: readaloud.missing == true,
                 )
             }
+            #if os(iOS)
+            // "Keep on Apple Watch", for a book with a read-along, on an
+            // iPhone whose Watch has Issa Reader on it. Nothing otherwise.
+            WatchKeepRow(book: book)
+            #endif
         }
         .background(Palette.surface, in: RoundedRectangle(cornerRadius: Metrics.radiusMedium))
     }
