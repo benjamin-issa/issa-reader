@@ -65,20 +65,29 @@ class AppIntentInbox {
  * choosing a server while its own work is still running, and a screen per
  * phase was rebuilt underneath it. The books from Files are that screen's
  * alternative in every one of those phases.
+ *
+ * "Add your books" (1.11.0) is a third thing a signed-out window can show,
+ * and comes before the list: it is what the reader asked for a moment ago,
+ * and the list has nothing on it yet.
  */
 enum class RootScreen {
     LAUNCHING,
     SIGN_IN,
+    ADD_BOOKS,
     LOCAL_BOOKS,
     LIBRARY,
     ;
 
     companion object {
-        fun forPhase(phase: AppModel.Phase, showsListSignedOut: Boolean): RootScreen = when (phase) {
-            AppModel.Phase.LAUNCHING -> LAUNCHING
-            AppModel.Phase.CHOOSE_SERVER, AppModel.Phase.SIGNING_IN, AppModel.Phase.EXPIRED ->
-                if (showsListSignedOut) LOCAL_BOOKS else SIGN_IN
-            AppModel.Phase.READY -> LIBRARY
-        }
+        fun forPhase(phase: AppModel.Phase, showsListSignedOut: Boolean, showsAddBooks: Boolean = false): RootScreen =
+            when (phase) {
+                AppModel.Phase.LAUNCHING -> LAUNCHING
+                AppModel.Phase.CHOOSE_SERVER, AppModel.Phase.SIGNING_IN, AppModel.Phase.EXPIRED -> when {
+                    showsAddBooks -> ADD_BOOKS
+                    showsListSignedOut -> LOCAL_BOOKS
+                    else -> SIGN_IN
+                }
+                AppModel.Phase.READY -> LIBRARY
+            }
     }
 }

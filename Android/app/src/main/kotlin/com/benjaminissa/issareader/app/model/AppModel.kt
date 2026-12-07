@@ -161,6 +161,9 @@ class AppModel(
 
     var phase: Phase by mutableStateOf(Phase.LAUNCHING)
     var serverAddress: String by mutableStateOf(defaults.getString(LAST_SERVER_KEY) ?: "")
+
+    /** Whether anyone has signed in on this install: what the sign-in form's greeting turns on ([SignInHistory]). */
+    val hasSignedInBefore: Boolean get() = SignInHistory.hasSignedInBefore(defaults)
     var session: Session? by mutableStateOf(null)
 
     /**
@@ -953,6 +956,8 @@ class AppModel(
         // Writes must be durable before the library — and so the reader — is reachable.
         ensureMutationQueue()
         recordSignedInAccount()
+        // From here on the sign-in form says "Welcome back."
+        SignInHistory.noteSignedIn(defaults)
         phase = Phase.READY
         refreshLibrary()
     }

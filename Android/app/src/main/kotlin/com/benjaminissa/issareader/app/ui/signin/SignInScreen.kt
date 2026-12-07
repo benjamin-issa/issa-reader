@@ -1,14 +1,11 @@
 package com.benjaminissa.issareader.app.ui.signin
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -18,8 +15,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -33,33 +28,36 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.benjaminissa.issareader.app.catalogs.CatalogCopy
 import com.benjaminissa.issareader.app.model.AppModel
 import com.benjaminissa.issareader.app.model.BrowserSignInModel
 import com.benjaminissa.issareader.app.model.DeviceSignInModel
 import com.benjaminissa.issareader.app.model.SignInForm
+import com.benjaminissa.issareader.app.model.SignInGreeting
+import com.benjaminissa.issareader.app.ui.catalogs.BoardCaption
+import com.benjaminissa.issareader.app.ui.catalogs.BoardField
+import com.benjaminissa.issareader.app.ui.catalogs.BoardFilledButton
+import com.benjaminissa.issareader.app.ui.catalogs.BoardLabel
+import com.benjaminissa.issareader.app.ui.catalogs.BoardLink
+import com.benjaminissa.issareader.app.ui.catalogs.BoardOutlinedButton
+import com.benjaminissa.issareader.app.ui.catalogs.BoardTone
+import com.benjaminissa.issareader.app.ui.catalogs.BoardType
 import com.benjaminissa.issareader.app.ui.shell.LocalAppEnvironment
 import com.benjaminissa.issareader.core.networking.ServerAddress
-import com.benjaminissa.issareader.ui.WrappingText
 import com.benjaminissa.issareader.ui.Metrics
-import com.benjaminissa.issareader.ui.Overline
 import com.benjaminissa.issareader.ui.Palette
-import com.benjaminissa.issareader.ui.PrimaryButton
 import com.benjaminissa.issareader.ui.Symbols
-import com.benjaminissa.issareader.ui.Typography
+import com.benjaminissa.issareader.ui.WrappingText
 import kotlinx.coroutines.launch
 import java.net.URI
 
@@ -75,13 +73,16 @@ import java.net.URI
  * One screen for every signed-out phase, the session-ended notice included, so
  * the screen a tap started in is the one still showing when its work ends.
  *
- * @param onReadFromFiles the books-from-your-files link, shown only where that
- *   flow exists.
+ * @param onWithoutStoryteller "Use Issa Reader without Storyteller": the way
+ *   in for a reader with no server, shown only where that flow exists.
  */
 @Composable
-fun SignInScreen(onReadFromFiles: (() -> Unit)? = null, onStartingSignIn: () -> Unit = {}) {
+fun SignInScreen(onWithoutStoryteller: (() -> Unit)? = null, onStartingSignIn: () -> Unit = {}) {
     val environment = LocalAppEnvironment.current
     val app = environment.app
+    // "Welcome." to an install nobody has signed in on, "Welcome back." to
+    // one somebody has. Read once, as the form appears.
+    val greeting = remember { SignInGreeting.of(app.hasSignedInBefore) }
     var route by remember { mutableStateOf<SignInRoute>(SignInRoute.Address) }
     var address by rememberSaveable { mutableStateOf("") }
     var connecting by remember { mutableStateOf(false) }
@@ -165,11 +166,16 @@ fun SignInScreen(onReadFromFiles: (() -> Unit)? = null, onStartingSignIn: () -> 
     SignInFrame {
         val current = route
         if (app.phase == AppModel.Phase.EXPIRED && current is SignInRoute.Address) {
-            ExpiredNotice(app.serverAddress, onSignInAgain = { startSignIn(SignInDestination.BROWSER) }, onReadFromFiles = onReadFromFiles)
+            ExpiredNotice(
+                app.serverAddress,
+                onSignInAgain = { startSignIn(SignInDestination.BROWSER) },
+                onWithoutStoryteller = onWithoutStoryteller,
+            )
             return@SignInFrame
         }
         when (current) {
             SignInRoute.Address -> ServerForm(
+                greeting = greeting,
                 address = address,
                 onAddressChange = { address = it },
                 loadError = app.loadError,
@@ -179,7 +185,7 @@ fun SignInScreen(onReadFromFiles: (() -> Unit)? = null, onStartingSignIn: () -> 
                 onAcceptOffer = ::acceptOffer,
                 onContinue = { startSignIn(SignInDestination.BROWSER) },
                 onDeviceCode = { startSignIn(SignInDestination.DEVICE_CODE) },
-                onReadFromFiles = onReadFromFiles,
+                onWithoutStoryteller = onWithoutStoryteller,
             )
             is SignInRoute.Browser -> BrowserSignInView(
                 model = current.model,
@@ -255,26 +261,44 @@ private fun SignInFrame(content: @Composable () -> Unit) {
     }
 }
 
-/** Shown when a token has gone stale, rather than dropping the reader back to a blank field. */
+/**
+ * Shown when a token has gone stale, rather than dropping the reader back to
+ * a blank field. In the form's own type and colours: "Sign in again" leads to
+ * the form's routes, and backing out of one lands on the form itself.
+ */
 @Composable
-private fun ExpiredNotice(server: String, onSignInAgain: () -> Unit, onReadFromFiles: (() -> Unit)?) {
+private fun ExpiredNotice(server: String, onSignInAgain: () -> Unit, onWithoutStoryteller: (() -> Unit)?) {
     Column(verticalArrangement = Arrangement.spacedBy(Metrics.spacing24)) {
-        Overline("Signed out", color = Palette.tangerine)
-        WrappingText("Your session has ended.", style = Typography.displayLarge, color = Palette.ink)
-        WrappingText(
-            "Sessions last about a month. Your library and downloads are still here — sign in again to carry on.",
-            style = Typography.body,
-            color = Palette.inkSecondary,
-        )
-        Text(server, style = Typography.body.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace), color = Palette.inkTertiary)
-        PrimaryButton("Sign in again", onSignInAgain, Modifier.testTag("button.signInAgain"))
-        if (onReadFromFiles != null) {
-            QuietLink("Read a book from your files", enabled = true, onClick = onReadFromFiles, modifier = Modifier.testTag("link.readFromFiles"))
+        Column(verticalArrangement = Arrangement.spacedBy(Metrics.spacing8)) {
+            BoardLabel("Signed out", color = Palette.accentText)
+            WrappingText("Your session has ended.", style = BoardType.title, color = Palette.ink, modifier = Modifier.semantics { heading() })
+            WrappingText(
+                "Sessions last about a month. Your library and downloads are still here — sign in again to carry on.",
+                style = BoardType.body,
+                color = Palette.inkSecondary,
+            )
+        }
+        Text(server, style = BoardType.body.copy(fontFamily = FontFamily.Monospace), color = Palette.inkCaption)
+        Column {
+            BoardFilledButton("Sign in again", onSignInAgain, Modifier.testTag("button.signInAgain"))
+            // A small link here, where the form has a button: this reader
+            // already has a server.
+            if (onWithoutStoryteller != null) {
+                BoardLink(
+                    CatalogCopy.WITHOUT_STORYTELLER,
+                    onClick = onWithoutStoryteller,
+                    modifier = Modifier.padding(top = Metrics.spacing8).testTag("link.withoutStoryteller"),
+                )
+            }
         }
     }
 }
 
-/** The address form, with what the server said and the plain-HTTP offer when there is one. Internal for its tests. */
+/**
+ * The address form, as 1.11.0's design draws it: eleven things in one
+ * column, in groups 24 apart, with what the server said and the plain-HTTP
+ * offer when there is one. Internal for its tests.
+ */
 @Composable
 internal fun ServerForm(
     address: String,
@@ -286,152 +310,108 @@ internal fun ServerForm(
     onAcceptOffer: () -> Unit,
     onContinue: () -> Unit,
     onDeviceCode: () -> Unit,
-    onReadFromFiles: (() -> Unit)?,
+    onWithoutStoryteller: (() -> Unit)?,
+    greeting: SignInGreeting = SignInGreeting.RETURNING,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(Metrics.spacing24)) {
         Column(verticalArrangement = Arrangement.spacedBy(Metrics.spacing8)) {
-            Overline("Issa Reader", color = Palette.tangerine)
-            Text("Welcome back.", style = Typography.displayLarge, color = Palette.ink)
-            WrappingText("Connect to your server and pick up exactly where the narrator left off.", style = Typography.body, color = Palette.inkSecondary)
+            BoardLabel("Issa Reader", color = Palette.accentText)
+            Text(greeting.title, style = BoardType.title, color = Palette.ink, modifier = Modifier.semantics { heading() })
+            WrappingText(greeting.lead, style = BoardType.body, color = Palette.inkSecondary)
         }
         Column(verticalArrangement = Arrangement.spacedBy(Metrics.spacing8)) {
-            Overline("Server")
-            ServerField(address, onAddressChange, onGo = { if (address.isNotEmpty() && !connecting) onContinue() })
-            WrappingText(
-                "Your library's web address. On your own network it might look like 192.168.1.10:8001.",
-                style = Typography.footnote,
-                color = Palette.inkTertiary,
+            BoardLabel("Server")
+            // Named "Server", as the Swift field's label is: the prompt is an
+            // example, not a name, and a screen reader is told both.
+            BoardField(
+                value = address,
+                onValueChange = onAddressChange,
+                label = "Server",
+                placeholder = "https://yourlibrary.com",
+                modifier = Modifier.testTag("field.serverAddress"),
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.None,
+                    autoCorrectEnabled = false,
+                    keyboardType = KeyboardType.Uri,
+                    imeAction = ImeAction.Go,
+                ),
+                keyboardActions = KeyboardActions(onGo = { if (address.isNotEmpty() && !connecting) onContinue() }),
             )
+            BoardCaption("Your library's web address. On your own network it might look like 192.168.1.10:8001.")
             // From the field, not from the session: the fact is about the
             // address being typed.
             if (SignInForm.isCleartext(address)) {
-                Text("Not encrypted — this server is on http://.", style = Typography.footnote, color = Palette.alert)
+                BoardCaption("Not encrypted — this server is on http://.", color = Palette.alert)
             }
         }
         // The server's answer, then this attempt's: two slots, because they
         // say different things.
-        if (loadError != null) WrappingText(loadError, style = Typography.footnote, color = Palette.alert)
+        if (loadError != null) BoardCaption(loadError, color = Palette.alert)
         // Only ever offered: the button names the address and says it is not
-        // encrypted, and nothing is sent there until it is pressed.
+        // encrypted, and nothing is sent there until it is pressed. The same
+        // red-edged button a catalog's plain-HTTP sign-in is behind: one look
+        // for "this sends a credential in the clear".
         if (offer != null) {
             Column(verticalArrangement = Arrangement.spacedBy(Metrics.spacing8)) {
-                WrappingText(
-                    SignInForm.offerText(offer),
-                    style = Typography.footnote,
-                    color = Palette.alert,
-                    modifier = Modifier.testTag("text.cleartextOffer"),
-                )
-                QuietLink(
+                BoardCaption(SignInForm.offerText(offer), color = Palette.alert, modifier = Modifier.testTag("text.cleartextOffer"))
+                BoardOutlinedButton(
                     SignInForm.offerButton(offer),
-                    enabled = !connecting,
                     onClick = onAcceptOffer,
+                    enabled = !connecting,
+                    tone = BoardTone.WARNING,
                     modifier = Modifier.testTag("button.useCleartext"),
                 )
             }
         }
-        if (signInNote != null) WrappingText(signInNote, style = Typography.footnote, color = Palette.inkSecondary)
+        if (signInNote != null) BoardCaption(signInNote, color = Palette.inkSecondary)
 
+        // The one way in the design puts forward: the browser is the button
+        // and the device code is a link.
         Column(verticalArrangement = Arrangement.spacedBy(Metrics.spacing8 + 2.dp)) {
-            PrimaryButton(
+            BoardFilledButton(
                 if (connecting) "Connecting…" else "Continue in browser",
                 onClick = onContinue,
                 enabled = address.isNotEmpty() && !connecting,
                 working = connecting,
                 trailingIcon = Symbols.arrowUpRight,
+                dimsWhenDisabled = false,
             )
-            WrappingText(
+            BoardCaption(
                 "Your library's own sign-in page opens, then you land back here.",
-                style = Typography.footnote,
-                color = Palette.inkTertiary,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth(),
             )
+            // A link rather than a second button, and still a full-width
+            // target: demoting it in the hierarchy must not demote it as
+            // something to hit.
+            BoardLink("Use a device code", onClick = onDeviceCode, enabled = address.isNotEmpty() && !connecting)
         }
-        Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.border))
-        // The two quiet links touch: two 44-point targets, one above the
-        // other, neither competing with the button.
-        Column {
-            QuietLink("Use a device code", enabled = address.isNotEmpty() && !connecting, onClick = onDeviceCode)
-            if (onReadFromFiles != null) {
-                QuietLink("Read a book from your files", enabled = true, onClick = onReadFromFiles, modifier = Modifier.testTag("link.readFromFiles"))
-            }
-        }
-    }
-}
-
-/**
- * The address field: Material's outlined field in the palette — the surface
- * fill, the medium radius, the accent when focused — with the example address
- * as its placeholder and no autocorrection.
- */
-@Composable
-private fun ServerField(value: String, onValueChange: (String) -> Unit, onGo: () -> Unit) {
-    // The iPhone's plain field, 44 tall, rather than Material's 56: the
-    // surface in a medium-rounded box with a hairline, 12 in from its edges,
-    // and the example address as its prompt. The hairline turns the accent
-    // while the field has focus, where Material's outlined field would.
-    val interaction = remember { MutableInteractionSource() }
-    val focused by interaction.collectIsFocusedAsState()
-    val shape = RoundedCornerShape(Metrics.radiusMedium)
-    BasicTextField(
-        value = value,
-        onValueChange = onValueChange,
-        // Named "Server", as the Swift field's label is: the prompt is an
-        // example, not a name, and a screen reader is told both.
-        modifier = Modifier.fillMaxWidth().testTag("field.serverAddress").semantics { contentDescription = "Server" },
-        textStyle = Typography.body.copy(color = Palette.ink),
-        singleLine = true,
-        cursorBrush = SolidColor(Palette.tangerine),
-        interactionSource = interaction,
-        keyboardOptions = KeyboardOptions(
-            capitalization = KeyboardCapitalization.None,
-            autoCorrectEnabled = false,
-            keyboardType = KeyboardType.Uri,
-            imeAction = ImeAction.Go,
-        ),
-        keyboardActions = KeyboardActions(onGo = { onGo() }),
-        decorationBox = { field ->
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 44.dp)
-                    .background(Palette.surface, shape)
-                    .border(1.dp, if (focused) Palette.tangerine else Palette.border, shape)
-                    .padding(horizontal = Metrics.spacing12),
-                contentAlignment = Alignment.CenterStart,
+        // A line, the word "or", and a line: what is above is for a reader
+        // with a server, and what is below for one without.
+        if (onWithoutStoryteller != null) {
+            Row(
+                Modifier.clearAndSetSemantics {},
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                if (value.isEmpty()) Text("https://yourlibrary.com", style = Typography.body, color = Palette.inkTertiary, maxLines = 1)
-                field()
+                Box(Modifier.weight(1f).height(1.dp).background(Palette.borderStrong))
+                BoardCaption("or")
+                Box(Modifier.weight(1f).height(1.dp).background(Palette.borderStrong))
             }
-        },
-    )
-}
-
-/**
- * A link rather than a button, still a full-width 44-point target: the quiet
- * underlined line under the separator.
- */
-@Composable
-internal fun QuietLink(title: String, enabled: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    val underline = Palette.borderStrong
-    Box(
-        modifier
-            .fillMaxWidth()
-            .heightIn(min = 44.dp)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            title,
-            style = Typography.subhead.copy(fontWeight = FontWeight.Medium),
-            color = Palette.inkTertiary,
-            modifier = Modifier
-                .alpha(if (enabled || Palette.isEInk) 1f else 0.55f)
-                .drawBehind {
-                    val y = size.height - 1.dp.toPx()
-                    drawLine(underline, Offset(0f, y), Offset(size.width, y), strokeWidth = 1.dp.toPx())
-                },
-        )
+            // A button of the form's own weight since 1.11.0, where it was a
+            // quiet link under the device code's: the form's first question
+            // is "do you have a Storyteller server", and "no" deserves as
+            // plain an answer as "yes". Enabled whatever the address field
+            // says; it has nothing to do with a server.
+            Column(verticalArrangement = Arrangement.spacedBy(Metrics.spacing8)) {
+                BoardOutlinedButton(
+                    CatalogCopy.WITHOUT_STORYTELLER,
+                    onClick = onWithoutStoryteller,
+                    leadingIcon = Symbols.booksVertical,
+                    modifier = Modifier.testTag("button.withoutStoryteller"),
+                )
+                BoardCaption(CatalogCopy.WITHOUT_STORYTELLER_CAPTION, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+            }
+        }
     }
 }
-

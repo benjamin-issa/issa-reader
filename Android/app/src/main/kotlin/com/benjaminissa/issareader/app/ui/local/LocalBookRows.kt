@@ -54,20 +54,29 @@ import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.benjaminissa.issareader.app.catalogs.CatalogCopy
 import com.benjaminissa.issareader.app.local.LocalBookFacts
 import com.benjaminissa.issareader.app.local.LocalBooksCopy
 import com.benjaminissa.issareader.app.local.LocalImport
 import com.benjaminissa.issareader.app.local.LocalImportError
 import com.benjaminissa.issareader.app.local.LocalRowNotice
+import com.benjaminissa.issareader.app.ui.catalogs.BoardChevron
+import com.benjaminissa.issareader.app.ui.catalogs.BoardIconTile
+import com.benjaminissa.issareader.app.ui.catalogs.BoardType
+import com.benjaminissa.issareader.app.ui.catalogs.SpineCover
 import com.benjaminissa.issareader.app.ui.player.BookCoverImage
 import com.benjaminissa.issareader.app.model.CoverCache
 import com.benjaminissa.issareader.core.model.Book
 import com.benjaminissa.issareader.core.model.ByteCountText
 import com.benjaminissa.issareader.core.model.LocalNotice
 import com.benjaminissa.issareader.core.model.ReadingProgress
+import com.benjaminissa.issareader.core.opds.OpdsCatalog
 import com.benjaminissa.issareader.ui.EInk
 import com.benjaminissa.issareader.ui.EInkToast
 import com.benjaminissa.issareader.ui.Metrics
@@ -88,9 +97,10 @@ import com.benjaminissa.issareader.ui.WaitingIndicator
 internal fun isAccessibilityTextSize(): Boolean = LocalDensity.current.fontScale >= 1.6f
 
 /**
- * The row card: the Reading tab's "Also reading" card with the size on the
- * device in its trailing column, and a notice strip at its foot when there is
- * one.
+ * The row card, as 1.11.0's design draws it: at least 78 tall, the cover at
+ * 44 by 62 with a spine down its edge, the title and author, and the size on
+ * the device in the trailing column; then what the list has always added to
+ * that — narration, progress, and a notice strip when there is one.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -107,55 +117,54 @@ internal fun LocalBookRow(
 ) {
     val facts = LocalBookFacts(book, size, isMissing, isPlaying)
     val stacked = isAccessibilityTextSize()
-    val outline by animateColorAsState(if (isHighlighted) Palette.tangerine else Palette.border, label = "highlight")
-    val shape = RoundedCornerShape(Metrics.radiusMedium)
+    val outline by animateColorAsState(if (isHighlighted) Palette.tangerine else Palette.borderStrong, label = "highlight")
+    val shape = RoundedCornerShape(RowRadius)
     Column(
         modifier
             .fillMaxWidth()
             .then(if (isHighlighted && !Palette.isEInk) Modifier.shadow(3.dp, shape, ambientColor = Palette.tangerine, spotColor = Palette.tangerine) else Modifier)
             .background(Palette.surface, shape)
-            .border(if (Palette.isEInk && isHighlighted) EInk.focusRing else 1.dp, outline, shape)
-            .padding(Metrics.spacing12),
+            .border(if (Palette.isEInk) (if (isHighlighted) EInk.focusRing else EInk.outline) else 1.dp, outline, shape)
+            .padding(horizontal = Metrics.spacing12, vertical = Metrics.spacing8),
         verticalArrangement = Arrangement.spacedBy(Metrics.spacing12),
     ) {
         // The row is one element — what a screen reader reads and the live
         // check finds — and each notice strip's action another.
-        Box(Modifier.testTag("localBook.row").then(rowModifier)) {
+        Box(Modifier.heightIn(min = 62.dp).testTag("localBook.row").then(rowModifier), contentAlignment = Alignment.CenterStart) {
             if (stacked) StackedRow(book, facts, isMissing, isPlaying, coverCache) else InlineRow(book, facts, isMissing, isPlaying, coverCache)
         }
         for (notice in facts.notices) {
             HorizontalDivider(thickness = 1.dp, color = Palette.border)
-            NoticeStrip(notice, stacked) { onNoticeAction(notice) }
+            NoticeStrip(notice, book, stacked) { onNoticeAction(notice) }
         }
     }
 }
 
+/** 44 by 62, and half as big again at the largest text sizes. */
 @Composable
-private fun RowCover(book: Book, isMissing: Boolean, width: androidx.compose.ui.unit.Dp, coverCache: CoverCache) {
-    Box(Modifier.width(width)) {
+private fun RowCover(book: Book, isMissing: Boolean, scale: Float, coverCache: CoverCache) {
+    SpineCover(width = 44.dp * scale, height = 62.dp * scale) {
         // Decoded at the size drawn rather than 600 pixels for a thumbnail.
-        BookCoverImage(book = book, session = null, localPixels = if (width > 40.dp) 260 else 180, cache = coverCache)
+        BookCoverImage(
+            book = book, session = null, aspect = 44f / 62f, localPixels = if (scale > 1f) 260 else 180,
+            cache = coverCache, cornerRadius = 0.dp,
+        )
         if (isMissing && !Palette.isEInk) {
-            Box(
-                Modifier
-                    .matchParentSize()
-                    .clip(RoundedCornerShape(Metrics.radiusSmall))
-                    .background(Palette.borderStrong.copy(alpha = 0.7f)),
-            )
+            Box(Modifier.matchParentSize().background(Palette.borderStrong.copy(alpha = 0.7f)))
         }
     }
 }
 
 @Composable
 private fun InlineRow(book: Book, facts: LocalBookFacts, isMissing: Boolean, isPlaying: Boolean, coverCache: CoverCache) {
-    Row(horizontalArrangement = Arrangement.spacedBy(Metrics.spacing12), verticalAlignment = Alignment.Top) {
-        RowCover(book, isMissing, 38.dp, coverCache)
+    Row(horizontalArrangement = Arrangement.spacedBy(Metrics.spacing12), verticalAlignment = Alignment.CenterVertically) {
+        RowCover(book, isMissing, 1f, coverCache)
         Details(book, facts, isMissing, stacked = false, modifier = Modifier.weight(1f))
         Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(Metrics.spacing4)) {
             if (isPlaying) Icon(painterResource(Symbols.chartBarFill), contentDescription = null, tint = Palette.tangerine, modifier = Modifier.size(13.dp))
-            if (!isMissing) facts.percent?.let { Text(it, style = Typography.caption.copy(fontFeatureSettings = "tnum"), color = Palette.inkTertiary) }
+            if (!isMissing) facts.percent?.let { Text(it, style = BoardType.caption.copy(fontFeatureSettings = "tnum"), color = Palette.inkCaption) }
             facts.trailing?.let {
-                Text(it, style = Typography.caption.copy(fontFeatureSettings = "tnum"), color = if (isMissing) Palette.inkTertiary else Palette.inkSecondary)
+                Text(it, style = BoardType.caption.copy(fontFeatureSettings = "tnum"), color = if (isMissing) Palette.inkCaption else Palette.inkSecondary)
             }
         }
     }
@@ -164,12 +173,12 @@ private fun InlineRow(book: Book, facts: LocalBookFacts, isMissing: Boolean, isP
 @Composable
 private fun StackedRow(book: Book, facts: LocalBookFacts, isMissing: Boolean, isPlaying: Boolean, coverCache: CoverCache) {
     Column(verticalArrangement = Arrangement.spacedBy(Metrics.spacing8)) {
-        RowCover(book, isMissing, 57.dp, coverCache)
+        RowCover(book, isMissing, 1.5f, coverCache)
         Details(book, facts, isMissing, stacked = true)
         Text(
             listOfNotNull(facts.percent, facts.trailing, if (isPlaying) "Playing" else null).joinToString(" · "),
-            style = Typography.caption.copy(fontFeatureSettings = "tnum"),
-            color = Palette.inkTertiary,
+            style = BoardType.caption.copy(fontFeatureSettings = "tnum"),
+            color = Palette.inkSecondary,
         )
     }
 }
@@ -179,7 +188,7 @@ private fun Details(book: Book, facts: LocalBookFacts, isMissing: Boolean, stack
     Column(modifier, verticalArrangement = Arrangement.spacedBy(Metrics.spacing4)) {
         Text(
             book.title,
-            style = Typography.bookTitle,
+            style = BoardType.row,
             color = if (isMissing) Palette.inkSecondary else Palette.ink,
             maxLines = if (stacked) Int.MAX_VALUE else 1,
             overflow = TextOverflow.Ellipsis,
@@ -187,16 +196,19 @@ private fun Details(book: Book, facts: LocalBookFacts, isMissing: Boolean, stack
         if (facts.author.isNotEmpty() || (isMissing && facts.percent != null)) {
             Text(
                 listOfNotNull(facts.author.takeIf { it.isNotEmpty() }, if (isMissing) facts.percent?.let { "$it read" } else null).joinToString(" · "),
-                style = Typography.caption,
-                color = Palette.inkTertiary,
+                style = BoardType.caption,
+                color = Palette.inkSecondary,
                 maxLines = if (stacked) Int.MAX_VALUE else 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
         facts.narration?.let { narration ->
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Metrics.spacing4)) {
-                Icon(painterResource(Symbols.waveform), contentDescription = null, tint = Palette.symbolTertiary, modifier = Modifier.size(13.dp))
-                Text(narration, style = Typography.caption, color = Palette.inkTertiary)
+                Icon(
+                    painterResource(Symbols.waveform), contentDescription = null,
+                    tint = if (Palette.isEInk) Palette.ink else Palette.inkCaption, modifier = Modifier.size(14.dp),
+                )
+                Text(narration, style = BoardType.caption, color = Palette.inkCaption)
             }
         }
         val progress = facts.progress
@@ -206,10 +218,46 @@ private fun Details(book: Book, facts: LocalBookFacts, isMissing: Boolean, stack
     }
 }
 
+/**
+ * One catalog in the list's grouped card: a tile, its name, and its address,
+ * which says so when the catalog is spoken to in the clear.
+ */
 @Composable
-private fun NoticeStrip(notice: LocalRowNotice, stacked: Boolean, onAction: () -> Unit) {
+internal fun LocalCatalogRow(catalog: OpdsCatalog, modifier: Modifier = Modifier) {
+    val spoken = listOfNotNull(catalog.name, catalog.displayAddress, if (catalog.isCleartext) "Not encrypted" else null).joinToString(", ")
+    val address = buildAnnotatedString {
+        withStyle(SpanStyle(color = Palette.inkSecondary)) { append(catalog.displayAddress) }
+        if (catalog.isCleartext) {
+            append(" ")
+            withStyle(SpanStyle(color = Palette.alert)) { append(CatalogCopy.NOT_ENCRYPTED_MARK) }
+        }
+    }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            // Opaque: the row slides over its Remove button.
+            .background(Palette.surface)
+            .heightIn(min = 60.dp)
+            .padding(horizontal = Metrics.spacing12, vertical = Metrics.spacing8)
+            .semantics(mergeDescendants = true) { contentDescription = spoken }
+            .testTag("localCatalog.row")
+            .then(modifier),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        BoardIconTile(Symbols.booksVertical, size = 36.dp, radius = 10.dp)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(catalog.name, style = BoardType.row, color = Palette.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(address, style = BoardType.caption, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        BoardChevron()
+    }
+}
+
+@Composable
+private fun NoticeStrip(notice: LocalRowNotice, book: Book, stacked: Boolean, onAction: () -> Unit) {
     val text: @Composable (Modifier) -> Unit = { m ->
-        Text(LocalBookFacts.noticeText(notice), style = Typography.footnote, color = Palette.inkSecondary, modifier = m)
+        Text(LocalBookFacts.noticeText(notice, book), style = BoardType.caption, color = Palette.inkSecondary, modifier = m)
     }
     val action: @Composable () -> Unit = {
         Text(

@@ -7,6 +7,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import com.benjaminissa.issareader.app.model.SignInForm
+import com.benjaminissa.issareader.app.model.SignInGreeting
 import com.benjaminissa.issareader.core.networking.ServerAddress
 import com.benjaminissa.issareader.ui.IssaTheme
 import org.junit.Assert.assertEquals
@@ -52,7 +53,7 @@ class SignInOfferViewTest {
                 onAcceptOffer = onAccept,
                 onContinue = onContinue,
                 onDeviceCode = onDeviceCode,
-                onReadFromFiles = null,
+                onWithoutStoryteller = null,
             )
         }
     }
@@ -96,5 +97,72 @@ class SignInOfferViewTest {
         show(null)
         assertEquals(0, compose.onAllNodesWithTag("button.useCleartext").fetchSemanticsNodes().size)
         assertEquals(0, compose.onAllNodesWithTag("text.cleartextOffer").fetchSemanticsNodes().size)
+    }
+}
+
+/**
+ * The sign-in form as 1.11.0 draws it: who it welcomes, and the way in for a
+ * reader with no server.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36], qualifiers = "w402dp-h1960dp-xxhdpi")
+class SignInFormViewTest {
+    @get:Rule
+    val compose = createComposeRule()
+
+    private fun show(greeting: SignInGreeting, address: String = "", onWithoutStoryteller: (() -> Unit)? = {}) = compose.setContent {
+        IssaTheme(darkTheme = false) {
+            ServerForm(
+                address = address,
+                onAddressChange = {},
+                loadError = null,
+                offer = null,
+                signInNote = null,
+                connecting = false,
+                onAcceptOffer = {},
+                onContinue = {},
+                onDeviceCode = {},
+                onWithoutStoryteller = onWithoutStoryteller,
+                greeting = greeting,
+            )
+        }
+    }
+
+    @Test
+    fun `a first visit is welcomed, and a return is welcomed back`() {
+        show(SignInGreeting.FIRST)
+        compose.onNodeWithText("Welcome.").assertExists()
+        compose.onNodeWithText("Connect to your Storyteller server for your library, sync and read-along.").assertExists()
+        compose.onNodeWithText("ISSA READER").assertExists()
+        compose.onNodeWithText("SERVER").assertExists()
+        compose.onNodeWithText("Your library's own sign-in page opens, then you land back here.").assertExists()
+    }
+
+    @Test
+    fun `a reader who has signed in before is welcomed back`() {
+        show(SignInGreeting.RETURNING)
+        compose.onNodeWithText("Welcome back.").assertExists()
+        compose.onNodeWithText("Connect to your server and pick up exactly where the narrator left off.").assertExists()
+    }
+
+    /** Enabled whatever the address field says: it has nothing to do with a server. */
+    @Test
+    fun `the way in without Storyteller is a button of its own, and needs no address`() {
+        var taken = 0
+        show(SignInGreeting.FIRST, address = "") { taken += 1 }
+        compose.onNodeWithText("Continue in browser").assertIsNotEnabled()
+        compose.onNodeWithText("Use a device code").assertIsNotEnabled()
+        compose.onNodeWithText("Read your own EPUB files, or browse an OPDS catalog.").assertExists()
+
+        compose.onNodeWithTag("button.withoutStoryteller").performClick()
+        assertEquals(1, taken)
+        compose.onNodeWithText("Use Issa Reader without Storyteller").assertExists()
+        assertEquals(0, compose.onAllNodesWithTag("link.readFromFiles").fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun `where there are no books on the device to go to, there is no button`() {
+        show(SignInGreeting.FIRST, onWithoutStoryteller = null)
+        assertEquals(0, compose.onAllNodesWithTag("button.withoutStoryteller").fetchSemanticsNodes().size)
     }
 }

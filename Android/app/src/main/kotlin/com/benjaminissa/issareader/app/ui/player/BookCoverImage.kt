@@ -6,6 +6,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.unit.Dp
 import com.benjaminissa.issareader.app.model.CoverCache
 import com.benjaminissa.issareader.core.Session
 import com.benjaminissa.issareader.core.model.Book
@@ -31,6 +32,7 @@ import kotlinx.coroutines.SupervisorJob
  * @param localPixels the longest side a local cover is decoded to: the size
  *   it is drawn at, so a list of thumbnails does not hold a 600-pixel decode
  *   per row.
+ * @param cornerRadius the cover's own corners; zero inside a spined thumbnail.
  */
 @Composable
 internal fun BookCoverImage(
@@ -41,6 +43,7 @@ internal fun BookCoverImage(
     shape: LibraryService.CoverShape = LibraryService.CoverShape.PORTRAIT,
     localPixels: Int = 600,
     cache: CoverCache = CoverCache.shared,
+    cornerRadius: Dp = Metrics.radiusSmall,
 ) {
     val key = CoverCache.imageKey(book, shape)
     val image: ImageBitmap? by produceState<ImageBitmap?>(null, key, session, localPixels) {
@@ -57,6 +60,7 @@ internal fun BookCoverImage(
         initialSource = book.authors.firstOrNull()?.name ?: book.title,
         modifier = modifier,
         aspect = aspect,
+        cornerRadius = cornerRadius,
     )
 }
 

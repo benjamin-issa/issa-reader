@@ -28,6 +28,7 @@ import com.benjaminissa.issareader.app.ask.SearchModelDownloadWork
 import com.benjaminissa.issareader.app.download.WorkManagerTransferBackend
 import com.benjaminissa.issareader.ask.AskIndexStore
 import com.benjaminissa.issareader.ask.android.LiteRtEmbeddingModel
+import com.benjaminissa.issareader.app.catalogs.CatalogLibrary
 import com.benjaminissa.issareader.app.local.LocalBooksRoute
 import com.benjaminissa.issareader.app.local.LocalBooksWiring
 import com.benjaminissa.issareader.app.local.LocalDevice
@@ -53,6 +54,7 @@ import com.benjaminissa.issareader.app.reader.ReaderServices
 import com.benjaminissa.issareader.app.widget.CurrentBookWidget
 import com.benjaminissa.issareader.core.CurrentBookSnapshotStore
 import com.benjaminissa.issareader.core.StorageRoot
+import com.benjaminissa.issareader.core.opds.CatalogStore
 import com.benjaminissa.issareader.core.networking.TokenProviding
 import com.benjaminissa.issareader.core.diagnostics.IssaLog
 import com.benjaminissa.issareader.core.download.BookContentService
@@ -154,6 +156,20 @@ class AppGraph(
         mediaSupport = mediaSupport,
         contentResolver = context.contentResolver,
         measurer = AndroidDurationMeasurer(),
+        // The reader's OPDS catalogs. The list is a file under `StorageRoot`;
+        // each password is sealed under a Keystore alias of its own, in
+        // no-backup storage beside the server's sign-in token and the AI keys
+        // and apart from both, so no store can open another's files. A
+        // download waits in the cache directory, which the system may clear.
+        catalogs = CatalogLibrary(
+            store = CatalogStore(
+                secrets = KeystoreTokenStorage(
+                    File(context.noBackupFilesDir, CATALOG_PASSWORDS),
+                    KeystoreTokenStorage.AndroidKeystoreKey(CATALOG_KEYSTORE_ALIAS),
+                ),
+            ),
+            scope = mainScope,
+        ),
     )
 
     /**
@@ -508,6 +524,12 @@ class AppGraph(
 
         /** Preferences about this install, which the backup rules exclude. */
         const val INSTALL_PREFERENCES = "issa.install"
+
+        /** The folder in `noBackupFilesDir` an OPDS catalog's sealed password is written to, one file per catalog. */
+        const val CATALOG_PASSWORDS = "CatalogPasswords"
+
+        /** The Keystore alias the catalogs' passwords are sealed under, and nothing else is. */
+        const val CATALOG_KEYSTORE_ALIAS = "issa.catalogs"
 
         /**
          * Says where the app's files live, before anything writes.
