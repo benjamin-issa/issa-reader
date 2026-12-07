@@ -182,6 +182,12 @@ class CatalogFeedModel(
     private var visited: Set<URI> = emptySet()
     private var hasLoaded = false
 
+    /**
+     * Moved on each time [reload] puts a new first page in place. A next
+     * page asked for before then is for the list that went.
+     */
+    private var generation = 0
+
     val hasMore: Boolean get() = next != null
 
     /** The first page, the first time the screen appears. */
@@ -206,12 +212,16 @@ class CatalogFeedModel(
         if (entries.isEmpty()) phase = Phase.Loading
         try {
             val feed = catalogs.feed(url, catalog)
+            // A next page still on its way is for the list this replaces:
+            // added to this one, it would skip this one's second page.
+            generation += 1
             title = feed.title
             search = feed.search
             entries = CatalogPaging.appending(feed.entries, emptyList())
             visited = setOf(url)
             next = CatalogPaging.next(feed.next, visited)
             moreFailed = false
+            isLoadingMore = false
             phase = Phase.Loaded
         } catch (error: OpdsError) {
             phase = if (error is OpdsError.SignInRequired) Phase.NeedsSignIn else Phase.Failed(error)
@@ -230,10 +240,13 @@ class CatalogFeedModel(
         val page = next ?: return
         if (isLoadingMore) return
         val catalog = catalogs.catalog(catalogId) ?: return
+        val started = generation
         isLoadingMore = true
         moreFailed = false
         try {
             val feed = catalogs.feed(page, catalog)
+            // Refreshed while this page was on its way: it is not this list's.
+            if (generation != started) return
             visited = visited + page
             val before = entries.size
             entries = CatalogPaging.appending(feed.entries, entries)
@@ -242,9 +255,10 @@ class CatalogFeedModel(
             // would otherwise be read for as long as the screen is open.
             next = if (entries.size > before) CatalogPaging.next(feed.next, visited) else null
         } catch (_: OpdsError) {
-            moreFailed = true
+            if (generation == started) moreFailed = true
         } finally {
-            isLoadingMore = false
+            // The refreshed list's own next page may be on its way by now.
+            if (generation == started) isLoadingMore = false
         }
     }
 }

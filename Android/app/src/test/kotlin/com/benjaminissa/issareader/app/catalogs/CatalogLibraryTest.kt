@@ -32,6 +32,8 @@ import org.junit.Assert.fail
 import org.junit.Test
 import java.io.File
 import java.net.URI
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.time.Duration.Companion.seconds
 
 /**
@@ -358,6 +360,46 @@ class CatalogLibraryTest : AppSuite() {
             assertEquals("the next page was asked for twice", 2, stub.requested.size)
             assertEquals("last", model.entries.last().id)
             assertFalse(model.hasMore)
+        }
+    }
+
+    /**
+     * Refreshed while the next page is on its way: that page belongs to the
+     * list the refresh replaced. Added to the new one, it would skip the
+     * page after the first.
+     */
+    @Test
+    fun `a page that arrives after a refresh is not added to the refreshed list`() {
+        val slow = CountDownLatch(1)
+        val stub = CatalogStub { request ->
+            when (request.url.encodedQuery) {
+                null -> Reply.feed(page(listOf("a", "b"), next = "?page=2"))
+                "page=2" -> Reply.feed(page(listOf("c"), next = "?page=3"))
+                else -> {
+                    slow.await(30, TimeUnit.SECONDS)
+                    Reply.feed(page(listOf("d"), next = null))
+                }
+            }
+        }
+        withLibrary(stub) { library, _ ->
+            val catalog = checkNotNull(library.catalogs.add(name = "Maple", found = probe(stub)))
+            val model = CatalogFeedModel(library.catalogs, catalog.id, stub.url(), this)
+            model.load()
+            model.loadMore()
+            assertEquals(listOf("a", "b", "c"), model.entries.map { it.id })
+
+            val late = launch { model.loadMore() }
+            assertTrue(waitUntil(5.seconds) { stub.requested.any { it.endsWith("?page=3") } })
+            model.reload()
+            assertEquals(listOf("a", "b"), model.entries.map { it.id })
+            slow.countDown()
+            late.join()
+
+            assertEquals("a page of the old list was added to the new one", listOf("a", "b"), model.entries.map { it.id })
+            assertTrue(model.hasMore)
+            assertFalse(model.moreFailed)
+            model.loadMore()
+            assertEquals("the refreshed list's second page was skipped", listOf("a", "b", "c"), model.entries.map { it.id })
         }
     }
 
