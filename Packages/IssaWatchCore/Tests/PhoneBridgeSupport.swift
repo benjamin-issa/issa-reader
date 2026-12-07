@@ -133,8 +133,11 @@ final class StubHost: PhoneBridgeHost {
 final class MemoryStorage: PhoneBridgeStorage {
     private(set) var kept: [String: Any]?
     private(set) var saves = 0
+    /// Preferences before the iPhone's first unlock after a restart: there,
+    /// and read as nothing.
+    var isUnreadable = false
 
-    func load() -> [String: Any]? { kept }
+    func load() -> [String: Any]? { isUnreadable ? nil : kept }
 
     func save(_ state: [String: Any]) {
         // As a preferences file would hold it.
@@ -164,10 +167,10 @@ struct BridgeRig {
 
     /// A second launch of the app: a new bridge over the same link and the
     /// same preferences.
-    func relaunched() -> PhoneBridge {
+    func relaunched(protectedDataAvailable: Bool = true) -> PhoneBridge {
         let next = PhoneBridge(transport: transport, storage: storage, now: clock.read)
         next.host = host
-        next.start()
+        next.start(protectedDataAvailable: protectedDataAvailable)
         return next
     }
 

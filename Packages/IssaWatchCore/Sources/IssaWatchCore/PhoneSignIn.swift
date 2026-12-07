@@ -47,6 +47,79 @@ public struct PhoneSignIn: Equatable, Sendable {
     }
 }
 
+/// Whether the app's "signed out" is a sign-out, or a phone that cannot know
+/// yet.
+///
+/// Until an iPhone is unlocked for the first time after it starts, its
+/// keychain and its preferences cannot be read, and the app may be launched
+/// then, in the background, for the Watch. That launch finds no library and
+/// no token, and lands where a phone that was never signed in does. Taken at
+/// its word, it moved the epoch and told the Watch, which forgot the iPhone's
+/// token; and the record of what the Watch had been told was saved over,
+/// though the real one was only out of reach.
+///
+/// Locked is not enough to tell. A phone in a pocket, unlocked once since it
+/// started, reads both, and that is most of the times the Watch asks. What
+/// tells the two apart is the bridge's own record, kept from the first time
+/// the sign-in is known: a launch that finds it could read, and one that
+/// finds nothing while protected data is unavailable may not have been able
+/// to.
+///
+/// A sign-in is believed whenever it is said: no launch reaches one without
+/// reading both.
+public struct PhoneSignOutCheck: Equatable, Sendable {
+    public enum Sight: Equatable, Sendable {
+        /// The launch read what it needed, or has shown since that it can.
+        case clear
+        /// Launched while protected data was unavailable, and found nothing
+        /// kept: nothing it holds may have been read. Nothing is kept or said
+        /// meanwhile, since the record that matters may be the one it could
+        /// not read.
+        case blind
+        /// Unlocked since, and the record was there all along: the launch was
+        /// blind. The app does not look again, and goes on saying what it
+        /// concluded then until it is signed in.
+        case stale
+    }
+
+    public private(set) var sight: Sight
+
+    /// - Parameters:
+    ///   - protectedDataAvailable: whether the iPhone's protected data could
+    ///     be read as the app launched.
+    ///   - foundKept: whether the bridge found its record.
+    public init(protectedDataAvailable: Bool, foundKept: Bool) {
+        sight = protectedDataAvailable || foundKept ? .clear : .blind
+    }
+
+    /// Whether the bridge's state may be saved and told the Watch.
+    public var canKeep: Bool { sight != .blind }
+
+    /// The iPhone's protected data can be read now.
+    ///
+    /// - Parameter foundKept: whether the bridge's record is there now.
+    ///   Nothing there means nothing was kept to be read, and the launch
+    ///   could see all there was.
+    public mutating func protectedDataBecameAvailable(foundKept: Bool) {
+        guard sight == .blind else { return }
+        sight = foundKept ? .stale : .clear
+    }
+
+    /// The app's report, as far as it can be believed: a sign-out from a
+    /// launch that could not read is a phone that cannot know yet.
+    public mutating func check(_ signIn: PhoneSignIn) -> PhoneSignIn {
+        switch signIn.state {
+        case .unsettled:
+            return signIn
+        case .signedIn:
+            sight = .clear
+            return signIn
+        case .signedOut:
+            return sight == .clear ? signIn : .unsettled
+        }
+    }
+}
+
 /// The iPhone's record of its sign-in, as the Watch has been told of it.
 ///
 /// The Watch holds the iPhone's token, and has to know when to stop trusting

@@ -272,16 +272,40 @@ extension WidgetStorage {
             #expect(fixture.bridge.state.listening.last?.bookID == LifecycleServer.first)
         }
 
-        @Test("a request that arrives while the app is still launching waits, and then gives up without a grant")
+        /// What the Watch makes of the answer to its request, as its app
+        /// does: the empty reply the transport sends for none cannot be read,
+        /// and is no answer.
+        static func watchReads(_ answer: [String: Any]?) -> CredentialHandshake.Event {
+            guard let reply = try? AuthReply(propertyList: answer ?? [:]) else { return .phoneUnreachable }
+            return .phoneAnswered(reply)
+        }
+
+        /// A Watch signed in with this iPhone's own token.
+        static func followingWatch(_ fixture: Fixture) async throws -> CredentialHandshake {
+            var watch = CredentialHandshake()
+            _ = watch.handle(.launched)
+            _ = watch.handle(.phoneSaid(try #require(fixture.transport.contexts.last).auth))
+            _ = watch.handle(watchReads(await fixture.ask(.authRequest)))
+            try #require(watch.account?.origin == .phone)
+            return watch
+        }
+
+        /// "Not signed in", given by a launch that had not worked out its
+        /// sign-in in time, had a Watch holding this iPhone's token forget it.
+        @Test("a request that arrives while the app is still launching waits, and then gives up with no answer")
         func aLaunchThatNeverSettles() async throws {
             let fixture = try await Self.signedIn()
             defer { fixture.tearDown() }
+            var watch = try await Self.followingWatch(fixture)
+            let account = try #require(watch.account)
+            let told = fixture.transport.contexts.count
+
             fixture.app.phase = .launching
-            let answer = try #require(await fixture.ask(.authRequest))
-            guard case .notSignedIn = try AuthReply(propertyList: answer) else {
-                Issue.record("a launch that had not settled granted the sign-in")
-                return
-            }
+            let answer = await fixture.ask(.authRequest)
+            #expect(answer == nil, "a launch that had not settled answered")
+            #expect(watch.handle(Self.watchReads(answer)) == [])
+            #expect(watch.account == account)
+            #expect(fixture.transport.contexts.count == told)
             // Settled a moment later, it is granted.
             let app = fixture.app
             Task { @MainActor in
@@ -294,6 +318,67 @@ extension WidgetStorage {
                 Issue.record("a launch that settled in time was refused")
                 return
             }
+        }
+
+        /// Preferences before the iPhone's first unlock after a restart:
+        /// there, and read as nothing.
+        @MainActor
+        final class LockedStorage: PhoneBridgeStorage {
+            private(set) var kept: [String: Any]?
+            private(set) var saves = 0
+            var isUnreadable = true
+
+            init(kept: [String: Any]?) { self.kept = kept }
+
+            func load() -> [String: Any]? { isUnreadable ? nil : kept }
+
+            func save(_ state: [String: Any]) {
+                kept = state
+                saves += 1
+            }
+        }
+
+        /// The Watch's message may launch the app before the iPhone has been
+        /// unlocked since it restarted. Nothing kept can be read: `AppModel`
+        /// finds no library and lands on the server form, which the Watch
+        /// was told was a sign-out, and forgot the iPhone's token.
+        @Test("a launch before the first unlock is no sign-out, and unlocked it says what it had kept")
+        func aLaunchBeforeTheFirstUnlock() async throws {
+            let fixture = try await Self.signedIn()
+            defer { fixture.tearDown() }
+            var watch = try await Self.followingWatch(fixture)
+            let account = try #require(watch.account)
+            let auth = try #require(fixture.transport.contexts.last?.auth)
+
+            // What the blind launch concludes, over the record it cannot read.
+            let app = AppModel(keychain: LifecycleTokens(), notificationCentre: NotificationCenter())
+            app.serverAddress = ""
+            app.phase = .chooseServer
+            let transport = InMemoryWatchTransport()
+            let storage = LockedStorage(kept: fixture.storage.kept)
+            let companion = WatchCompanion(
+                app: app, settings: PlaybackSettings(suiteName: fixture.suite), nowPlaying: NowPlayingController(),
+                transport: transport, storage: storage)
+            companion.settleLimit = .milliseconds(300)
+            companion.isProtectedDataAvailable = { false }
+            companion.start()
+            #expect(companion.currentSignIn.state == .signedOut)
+
+            let answer = await companion.bridge.received(message: WatchRequest.authRequest.propertyList)
+            #expect(answer == nil, "a launch that could read nothing answered")
+            #expect(watch.handle(Self.watchReads(answer)) == [])
+            #expect(watch.account == account)
+            #expect(transport.contexts.isEmpty)
+            #expect(storage.saves == 0)
+
+            // Unlocked: the record is read, and said as any launch says it.
+            // The app, which does not look again, is still no sign-out.
+            storage.isUnreadable = false
+            companion.protectedDataBecameAvailable()
+            #expect(transport.contexts.last?.auth == auth)
+            #expect(watch.handle(.phoneSaid(try #require(transport.contexts.last).auth)) == [])
+            #expect(await companion.bridge.received(message: WatchRequest.authRequest.propertyList) == nil)
+            #expect(companion.bridge.state.auth.status == auth)
         }
 
         // MARK: - The Settings row, and the switch on a book's screen

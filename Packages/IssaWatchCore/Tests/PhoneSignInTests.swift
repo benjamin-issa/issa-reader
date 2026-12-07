@@ -249,6 +249,78 @@ struct PhoneAuthLedgerTests {
     }
 }
 
+@Suite("Whether the app's sign-out is one, or a phone that cannot know yet")
+struct PhoneSignOutCheckTests {
+    static let signedIn = PhoneSignIn.signedIn(server: LinkSamples.server, accountID: "a", user: "reader")
+    static let signedOut = PhoneSignIn.signedOut(lastServer: LinkSamples.server)
+
+    @Test("a launch that could read is taken at its word")
+    func clear() {
+        for (available, found) in [(true, true), (true, false), (false, true)] {
+            var check = PhoneSignOutCheck(protectedDataAvailable: available, foundKept: found)
+            #expect(check.sight == .clear)
+            #expect(check.canKeep)
+            #expect(check.check(Self.signedOut) == Self.signedOut)
+            #expect(check.check(Self.signedIn) == Self.signedIn)
+            #expect(check.check(.unsettled) == .unsettled)
+        }
+    }
+
+    /// Before the first unlock after a restart, the app finds no library and
+    /// no token, and says what a phone never signed in would.
+    @Test("launched locked with nothing kept, a sign-out is not known yet, and nothing is kept")
+    func blind() {
+        var check = PhoneSignOutCheck(protectedDataAvailable: false, foundKept: false)
+        #expect(check.sight == .blind)
+        #expect(!check.canKeep)
+        #expect(check.check(Self.signedOut) == .unsettled)
+        #expect(check.check(.unsettled) == .unsettled)
+        #expect(check.sight == .blind)
+    }
+
+    @Test("a sign-in is believed whenever it is said, and a sign-out after it is one")
+    func aSignInIsBelieved() {
+        var check = PhoneSignOutCheck(protectedDataAvailable: false, foundKept: false)
+        #expect(check.check(Self.signedIn) == Self.signedIn)
+        #expect(check.sight == .clear)
+        #expect(check.canKeep)
+        #expect(check.check(Self.signedOut) == Self.signedOut)
+    }
+
+    /// The app does not look again after its blind launch: unlocked, it goes
+    /// on saying what it concluded with nothing to read.
+    @Test("unlocked with the record there all along, the launch was blind, and its sign-out is still not one")
+    func stale() {
+        var check = PhoneSignOutCheck(protectedDataAvailable: false, foundKept: false)
+        check.protectedDataBecameAvailable(foundKept: true)
+        #expect(check.sight == .stale)
+        #expect(check.canKeep)
+        #expect(check.check(Self.signedOut) == .unsettled)
+        // Signed in again, the app has read, and its word stands.
+        #expect(check.check(Self.signedIn) == Self.signedIn)
+        #expect(check.check(Self.signedOut) == Self.signedOut)
+    }
+
+    @Test("unlocked with nothing kept, there was nothing to read, and a sign-out is one")
+    func nothingToRead() {
+        var check = PhoneSignOutCheck(protectedDataAvailable: false, foundKept: false)
+        check.protectedDataBecameAvailable(foundKept: false)
+        #expect(check.sight == .clear)
+        #expect(check.check(Self.signedOut) == Self.signedOut)
+    }
+
+    @Test("every unlock after the first changes nothing")
+    func laterUnlocks() {
+        var clear = PhoneSignOutCheck(protectedDataAvailable: true, foundKept: false)
+        clear.protectedDataBecameAvailable(foundKept: true)
+        #expect(clear.sight == .clear)
+        var stale = PhoneSignOutCheck(protectedDataAvailable: false, foundKept: false)
+        stale.protectedDataBecameAvailable(foundKept: true)
+        stale.protectedDataBecameAvailable(foundKept: false)
+        #expect(stale.sight == .stale)
+    }
+}
+
 @Suite("The books switched on for the Watch")
 struct PhoneDesiredTests {
     @Test("nothing is switched on to begin with")

@@ -31,6 +31,7 @@ public final class PhoneBridge: PhoneLinkReceiver {
     /// new is not sent again.
     @ObservationIgnored private var published: PhoneContext?
     @ObservationIgnored private var isStarted = false
+    @ObservationIgnored private var signOutCheck = PhoneSignOutCheck(protectedDataAvailable: true, foundKept: true)
 
     public init(
         transport: any PhoneLinkTransport, storage: any PhoneBridgeStorage,
@@ -42,13 +43,38 @@ public final class PhoneBridge: PhoneLinkReceiver {
     }
 
     /// Reads what was kept, and opens the link. Once.
-    public func start() {
+    ///
+    /// - Parameter protectedDataAvailable: whether the iPhone's protected
+    ///   data can be read as the app launches (`PhoneSignOutCheck`).
+    public func start(protectedDataAvailable: Bool = true) {
         guard !isStarted else { return }
         isStarted = true
-        state = PhoneBridgeState(propertyList: storage.load())
+        let kept = storage.load()
+        signOutCheck = PhoneSignOutCheck(protectedDataAvailable: protectedDataAvailable, foundKept: kept != nil)
+        state = PhoneBridgeState(propertyList: kept)
         transport.receiver = self
         transport.activate()
         watchPresenceChanged()
+    }
+
+    /// The iPhone's protected data can be read now: it has been unlocked.
+    ///
+    /// A launch that could not read what was kept reads it now, and says it,
+    /// as a launch that could would have. What the app says of its sign-in,
+    /// and of the book it is on, is to be told again after this.
+    public func protectedDataBecameAvailable() {
+        guard isStarted, !signOutCheck.canKeep else { return }
+        let kept = storage.load()
+        signOutCheck.protectedDataBecameAvailable(foundKept: kept != nil)
+        if let kept {
+            state = PhoneBridgeState(propertyList: kept)
+            // What the Watch said meanwhile was taken in over a record that
+            // was not this one.
+            if let context = transport.receivedContext { received(context: context) }
+        } else {
+            storage.save(state.propertyList)
+        }
+        publish()
     }
 
     // MARK: - From the app
@@ -58,9 +84,14 @@ public final class PhoneBridge: PhoneLinkReceiver {
         observe(signIn)
     }
 
-    private func observe(_ signIn: PhoneSignIn) {
+    /// Takes in the app's report, as far as it can be believed, and says
+    /// what was taken in.
+    @discardableResult
+    private func observe(_ reported: PhoneSignIn) -> PhoneSignIn {
+        let signIn = signOutCheck.check(reported)
         let now = now()
         update { $0.observe(signIn, at: now) }
+        return signIn
     }
 
     /// This iPhone had a position accepted.
@@ -161,7 +192,7 @@ public final class PhoneBridge: PhoneLinkReceiver {
         guard let request: WatchRequest = read(message, as: "message") else { return nil }
         switch request {
         case .authRequest:
-            return await answerSignIn().propertyList
+            return await answerSignIn()?.propertyList
         case let .handoffPlay(handoff):
             return await carryOn(handoff, mode: .play).propertyList
         }
@@ -181,18 +212,24 @@ public final class PhoneBridge: PhoneLinkReceiver {
 
     // MARK: - What the Watch asks
 
-    /// "Sign me in": the grant, or word that the iPhone is not signed in.
+    /// "Sign me in": the grant, or word that the iPhone is not signed in, or
+    /// nothing while it cannot tell which.
     ///
     /// The one place the token is read. It goes from the host into the reply
     /// and nowhere else; `state` is brought up to date first, and has no
     /// field it could be put in.
-    private func answerSignIn() async -> AuthReply {
-        guard let host else { return state.auth.reply(token: nil) }
-        let (signIn, token) = await host.settledSignIn()
-        observe(signIn)
-        // A launch that never settled says nothing new about the sign-in,
-        // and a token for a sign-in this record does not describe is not
-        // one to hand over.
+    private func answerSignIn() async -> AuthReply? {
+        guard let host else { return nil }
+        let (reported, token) = await host.settledSignIn()
+        let signIn = observe(reported)
+        // A launch that never settled, or cannot know yet, has no answer to
+        // give: "not signed in" would have a Watch holding this iPhone's
+        // token forget it. With none, the Watch keeps what it has and asks
+        // again when it next finds the iPhone; a sign-in that settles as
+        // other than the context said is published.
+        guard signIn.state != .unsettled else { return nil }
+        // A token for a sign-in this record does not describe is not one to
+        // hand over.
         return state.auth.reply(token: signIn.state == .signedIn ? token : nil)
     }
 
@@ -241,12 +278,16 @@ public final class PhoneBridge: PhoneLinkReceiver {
         change(&next)
         guard next != state else { return }
         state = next
+        // A launch that could not read the record would save over it, and
+        // has nothing true to tell the Watch.
+        guard signOutCheck.canKeep else { return }
         storage.save(next.propertyList)
         publish()
     }
 
     private func publish() {
-        guard presence.isWatchAppFound, let context = state.context, context != published else { return }
+        guard signOutCheck.canKeep, presence.isWatchAppFound, let context = state.context, context != published
+        else { return }
         // Remembered only once it has gone: one the link would not take is
         // offered again at the next change, or when the Watch next appears.
         if transport.publish(context) { published = context }

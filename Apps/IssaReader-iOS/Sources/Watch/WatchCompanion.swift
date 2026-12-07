@@ -3,6 +3,7 @@ import IssaCore
 import IssaPlayback
 import IssaWatchCore
 import Observation
+import UIKit
 
 /// The iPhone app's dealings with its Apple Watch.
 ///
@@ -28,8 +29,10 @@ final class WatchCompanion: PhoneBridgeHost {
     private var isStarted = false
 
     /// How long a request from the Watch waits for a launch to work out
-    /// whether anyone is signed in. The Watch is waiting on the answer, and
-    /// a sign-in that settles later reaches it anyway, in the context.
+    /// whether anyone is signed in. The Watch is waiting on the answer. Past
+    /// this it is given none, and keeps what it has: a sign-in that settles
+    /// as other than the context said reaches it in the context, and a Watch
+    /// with no token asks again when it next finds the iPhone.
     var settleLimit: Duration = .seconds(10)
     /// How long a hand-off waits for the library to say where the Watch
     /// stopped before starting from what this iPhone already knows.
@@ -37,6 +40,10 @@ final class WatchCompanion: PhoneBridgeHost {
     /// The time, for "12 min ago". A seam: the layout sweep's pictures must
     /// not change with the day they were taken on.
     var now: @MainActor () -> Date = { Date() }
+    /// Whether the iPhone's protected data can be read. A seam: a simulator
+    /// is never locked.
+    var isProtectedDataAvailable: @MainActor () -> Bool = { UIApplication.shared.isProtectedDataAvailable }
+    private var unlockObserver: (any NSObjectProtocol)?
 
     init(
         app: AppModel, settings: PlaybackSettings, nowPlaying: NowPlayingController,
@@ -53,12 +60,27 @@ final class WatchCompanion: PhoneBridgeHost {
     func start() {
         guard !isStarted else { return }
         isStarted = true
-        bridge.start()
+        // Before the question, so an unlock between the two is not missed.
+        unlockObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.protectedDataBecameAvailable() }
+        }
+        bridge.start(protectedDataAvailable: isProtectedDataAvailable())
         app.positionWriteObserver = { [weak self] bookUUID, timestamp in
             self?.positionWritten(timestamp, for: bookUUID)
         }
         observeSignIn()
         observeCurrentBook()
+    }
+
+    /// The iPhone was unlocked. A launch made before its first unlock after
+    /// a restart could read nothing it had kept: the bridge reads its record
+    /// now, and hears again what the app says.
+    func protectedDataBecameAvailable() {
+        bridge.protectedDataBecameAvailable()
+        bridge.signInChanged(currentSignIn)
+        bridge.currentBookChanged(currentBookID)
     }
 
     // MARK: - Telling the Watch
@@ -124,9 +146,13 @@ final class WatchCompanion: PhoneBridgeHost {
 
     /// The book "Keep my current book on the Watch" means: the one the
     /// Continue card shows, where the Watch could play it.
+    private var currentBookID: String? {
+        app.readingHome.hero.flatMap { WatchAddBooks.offers($0) ? $0.uuid : nil }
+    }
+
     private func observeCurrentBook() {
         let current = withObservationTracking {
-            app.readingHome.hero.flatMap { WatchAddBooks.offers($0) ? $0.uuid : nil }
+            currentBookID
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in self?.observeCurrentBook() }
         }

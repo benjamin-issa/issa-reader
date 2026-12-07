@@ -186,13 +186,170 @@ struct PhoneBridgeTests {
         #expect(try AuthReply(propertyList: answer) == .notSignedIn(lastServer: LinkSamples.server))
     }
 
-    @Test("a launch that never settles grants nothing")
+    /// What the Watch makes of the answer to its request, as its app does:
+    /// one it cannot read, as the empty reply the transport sends for none,
+    /// is no answer.
+    static func watchReads(_ answer: [String: Any]?) -> CredentialHandshake.Event {
+        guard let reply = try? AuthReply(propertyList: answer ?? [:]) else { return .phoneUnreachable }
+        return .phoneAnswered(reply)
+    }
+
+    /// A Watch signed in with the iPhone's own token, at the epoch its
+    /// context says.
+    static func followingWatch(_ rig: BridgeRig) async throws -> CredentialHandshake {
+        var watch = CredentialHandshake()
+        _ = watch.handle(.launched)
+        _ = watch.handle(.phoneSaid(try #require(rig.transport.lastContext).auth))
+        _ = watch.handle(watchReads(try await rig.transport.watchAsks(.authRequest)))
+        try #require(watch.account?.origin == .phone)
+        return watch
+    }
+
+    /// The Watch's question may be what launched the app, on a network that
+    /// holds the launch past the wait. "Not signed in" then had a Watch
+    /// holding this iPhone's token forget it, and nothing was published when
+    /// the launch settled as it had been, since nothing had changed.
+    @Test("a launch that never settles gives no answer, and a Watch holding the iPhone's token keeps it")
+    func unsettledAnswersNothing() async throws {
+        let rig = BridgeRig()
+        rig.signIn()
+        var watch = try await Self.followingWatch(rig)
+        let account = try #require(watch.account)
+
+        rig.host.signIn = .unsettled
+        let relaunched = rig.relaunched()
+        let told = rig.transport.contexts.count
+        let answer = try await rig.transport.watchAsks(.authRequest)
+        #expect(answer == nil)
+        #expect(rig.host.signInQuestions == 2)
+        #expect(watch.handle(Self.watchReads(answer)) == [])
+        #expect(watch.account == account)
+        #expect(rig.transport.contexts.count == told)
+
+        // Settled as it was: the token the Watch kept is the right one.
+        rig.host.signIn = .signedIn(server: LinkSamples.server, accountID: "account-1", user: LinkSamples.user)
+        relaunched.signInChanged(rig.host.signIn)
+        #expect(rig.transport.contexts.count == told)
+        // Settled otherwise, it is said at once, and the Watch lets go.
+        rig.host.signIn = .signedOut(lastServer: LinkSamples.server)
+        relaunched.signInChanged(rig.host.signIn)
+        let context = try #require(rig.transport.lastContext)
+        #expect(context.auth.state == .signedOut)
+        #expect(watch.handle(.phoneSaid(context.auth)) == [.forget(server: LinkSamples.server)])
+    }
+
+    @Test("a launch that never settles grants nothing, to a Watch with no token either")
     func unsettledGrantsNothing() async throws {
         let rig = BridgeRig()
         rig.host.signIn = .unsettled
         rig.host.token = LinkSamples.token
+        #expect(try await rig.transport.watchAsks(.authRequest) == nil)
+        #expect(rig.transport.contexts.isEmpty)
+        var watch = CredentialHandshake()
+        _ = watch.handle(.launched)
+        #expect(watch.handle(Self.watchReads(nil)) == [])
+        #expect(watch.phase == .signInOnPhone)
+    }
+
+    // MARK: - A launch before the first unlock
+
+    /// An iPhone restarted and not yet unlocked reads nothing it kept, and
+    /// the app, launched then for the Watch, finds no library and no token:
+    /// what a phone never signed in would say.
+    @Test("a launch that cannot read what was kept says nothing, keeps nothing, and answers nothing")
+    func aBlindLaunch() async throws {
+        let rig = BridgeRig()
+        rig.signIn()
+        var watch = try await Self.followingWatch(rig)
+        let account = try #require(watch.account)
+        let kept = NSDictionary(dictionary: try #require(rig.storage.kept))
+        let saves = rig.storage.saves
+        let told = rig.transport.contexts.count
+
+        rig.storage.isUnreadable = true
+        rig.host.signIn = .signedOut(lastServer: nil)
+        let blind = rig.relaunched(protectedDataAvailable: false)
+        blind.signInChanged(rig.host.signIn)
+        try rig.transport.watchSends(LinkSamples.watchContext)
+        let answer = try await rig.transport.watchAsks(.authRequest)
+
+        #expect(answer == nil)
+        #expect(watch.handle(Self.watchReads(answer)) == [])
+        #expect(watch.account == account)
+        #expect(rig.transport.contexts.count == told)
+        #expect(rig.storage.saves == saves)
+        #expect(NSDictionary(dictionary: try #require(rig.storage.kept)) == kept)
+    }
+
+    @Test("unlocked, it reads its record and says it as any launch would, and what it concluded blind is no sign-out")
+    func unlockedAfterABlindLaunch() async throws {
+        let rig = BridgeRig()
+        rig.signIn()
+        rig.bridge.keep("book-dracula", onWatch: true)
+        var watch = try await Self.followingWatch(rig)
+        let before = try #require(rig.transport.lastContext)
+
+        rig.storage.isUnreadable = true
+        rig.host.signIn = .signedOut(lastServer: nil)
+        let blind = rig.relaunched(protectedDataAvailable: false)
+        blind.signInChanged(rig.host.signIn)
+        rig.transport.receivedContext = try crossed(LinkSamples.watchContext.propertyList)
+        try rig.transport.watchSends(LinkSamples.watchContext)
+        let told = rig.transport.contexts.count
+
+        rig.storage.isUnreadable = false
+        blind.protectedDataBecameAvailable()
+        // The app does not look again, and still says what it concluded.
+        blind.signInChanged(rig.host.signIn)
+        #expect(rig.transport.contexts.count > told)
+        let context = try #require(rig.transport.lastContext)
+        #expect(context.auth == before.auth)
+        #expect(context.desired?.books == ["book-dracula"])
+        // What the Watch said meanwhile is taken in again, over the record.
+        #expect(blind.state.status?.books == LinkSamples.watchStatus.books)
+        #expect(watch.handle(.phoneSaid(context.auth)) == [])
+        #expect(try await rig.transport.watchAsks(.authRequest) == nil)
+        #expect(watch.account?.epoch == before.auth.epoch)
+
+        // Signed in again as the same reader, nothing moves; then a sign-out
+        // is one.
+        rig.host.signIn = .signedIn(server: LinkSamples.server, accountID: "account-1", user: LinkSamples.user)
+        blind.signInChanged(rig.host.signIn)
+        #expect(rig.transport.lastContext?.auth == before.auth)
+        rig.host.signIn = .signedOut(lastServer: LinkSamples.server)
+        blind.signInChanged(rig.host.signIn)
+        let signedOut = try #require(rig.transport.lastContext)
+        #expect(signedOut.auth.state == .signedOut)
+        #expect(watch.handle(.phoneSaid(signedOut.auth)) == [.forget(server: LinkSamples.server)])
+    }
+
+    /// A phone in a pocket, unlocked once since it started, reads both, and
+    /// is most of the times the Watch asks.
+    @Test("a locked launch that finds its record is any launch: its sign-out is one")
+    func aLockedLaunchReads() async throws {
+        let rig = BridgeRig()
+        rig.signIn()
+        var watch = try await Self.followingWatch(rig)
+        rig.host.signIn = .signedOut(lastServer: LinkSamples.server)
+        let locked = rig.relaunched(protectedDataAvailable: false)
+        locked.signInChanged(rig.host.signIn)
+        let context = try #require(rig.transport.lastContext)
+        #expect(context.auth.state == .signedOut)
+        #expect(watch.handle(.phoneSaid(context.auth)) == [.forget(server: LinkSamples.server)])
         let answer = try #require(try await rig.transport.watchAsks(.authRequest))
-        #expect(try AuthReply(propertyList: answer) == .notSignedIn(lastServer: nil))
+        #expect(try AuthReply(propertyList: answer) == .notSignedIn(lastServer: LinkSamples.server))
+    }
+
+    @Test("a locked launch with nothing kept that is signed in could read, and grants and keeps")
+    func aLockedLaunchSignedIn() async throws {
+        let rig = BridgeRig(start: false)
+        rig.bridge.start(protectedDataAvailable: false)
+        rig.host.signIn = .signedIn(server: LinkSamples.server, accountID: "account-1", user: LinkSamples.user)
+        rig.host.token = LinkSamples.token
+        let answer = try #require(try await rig.transport.watchAsks(.authRequest))
+        #expect(try AuthReply(propertyList: answer) == .grant(LinkSamples.grant))
+        #expect(rig.storage.saves > 0)
+        #expect(rig.transport.lastContext?.auth.state == .signedIn)
     }
 
     /// The whole point of the handshake. After a grant has been made, the

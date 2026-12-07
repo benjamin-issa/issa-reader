@@ -73,7 +73,8 @@ public protocol PhoneLinkReceiver: AnyObject {
     func received(context: [String: Any])
     func received(transfer: [String: Any]) async
     /// A message from the Watch, and the reply to hand straight back. Nil
-    /// for a message this version cannot read.
+    /// for a message this version cannot read, and for a request for the
+    /// sign-in while the app cannot yet say what it is.
     func received(message: [String: Any]) async -> [String: Any]?
 }
 

@@ -120,8 +120,10 @@ final class WatchSessionTransport: NSObject, PhoneLinkTransport {
         Task {
             let answer = await receiver?.received(message: message)
             // Straight back to the Watch app that asked, in memory. A message
-            // this version cannot read is answered with nothing in it, so the
-            // Watch hears at once and does not wait out a timeout.
+            // this version cannot read, or a request for a sign-in the app
+            // cannot yet tell, is answered with nothing in it, so the Watch
+            // hears at once and does not wait out a timeout. It reads that
+            // as no answer, never as a sign-out.
             reply?(answer ?? [:])
             held.end()
         }
