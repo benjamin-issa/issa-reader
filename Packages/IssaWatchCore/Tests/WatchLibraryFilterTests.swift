@@ -119,7 +119,7 @@ struct WatchLibraryFilterTests {
         let verdict = RoomCheck.check(
             bookBytes: large, heldBytes: 0, freeBytes: large, entries: [], inFlightBytes: large,
             limitBytes: .max, playing: nil)
-        #expect(verdict == .refused(needed: large, free: large))
+        #expect(verdict == .refused(needed: large + RoomCheck.headroom, free: large))
         #expect(WatchText.size(.max) == "9223372036.9 GB")
     }
 

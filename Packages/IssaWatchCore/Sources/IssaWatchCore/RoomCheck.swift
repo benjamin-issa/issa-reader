@@ -8,7 +8,9 @@ import Foundation
 /// since filling a disk exactly is a failure of its own; what a paused
 /// transfer has already fetched is on the disk already, and is not asked for
 /// twice. If that much is not free the download is refused, with both
-/// numbers, and no part of the book is offered.
+/// numbers, and no part of the book is offered. The number given as needed
+/// is the whole of it, the margin too: the wearer is shown it beside what is
+/// free, and a book said to need less than is free reads as a mistake.
 ///
 /// **"Keep at most"** is a preference, and a book the wearer asks for outranks
 /// it: the books opened least recently are removed to make way, as Cleanup
@@ -23,7 +25,8 @@ public enum RoomCheck {
     public enum Verdict: Equatable, Sendable {
         /// Go ahead, after removing these books, in this order.
         case fits(removing: [String])
-        /// "Not enough room": what the book still needs, and what is free.
+        /// "Not enough room": what the book still needs free, the margin
+        /// with it, and what is free.
         case refused(needed: Int64, free: Int64)
     }
 
@@ -55,8 +58,9 @@ public enum RoomCheck {
 
         guard let freeBytes else { return .fits(removing: removing.map(\.id)) }
         let freed = removing.reduce(Int64(0)) { $0 + $1.bytes }
-        guard freeBytes + freed > needed + headroom else {
-            return .refused(needed: needed, free: max(0, freeBytes))
+        // With exactly that free, what is left is the margin: room.
+        guard freeBytes + freed >= needed + headroom else {
+            return .refused(needed: needed + headroom, free: max(0, freeBytes))
         }
         return .fits(removing: removing.map(\.id))
     }

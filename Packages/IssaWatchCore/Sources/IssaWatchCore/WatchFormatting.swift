@@ -127,9 +127,28 @@ public enum WatchText {
         return "\(size(bytes)) · uses Wi-Fi"
     }
 
-    /// "The Salt Road needs 640 MB. 310 MB is free."
+    /// "The Salt Road needs 840 MB. 310 MB is free."
+    ///
+    /// What is needed is counted up and what is free counted down. A book is
+    /// refused only when it needs more than is free, but the two can be
+    /// close enough to round to one number, which would read as room to
+    /// spare.
     public static func notEnoughRoom(title: String, needed: Int64, free: Int64) -> String {
-        "\(title) needs \(size(needed)). \(size(free)) is free."
+        "\(title) needs \(size(needed, countedUp: true)). \(size(free, countedUp: false)) is free."
+    }
+
+    /// A size in the units `size(_:)` uses, counted up or down to the last
+    /// one shown rather than to the nearest. In whole numbers, so that a
+    /// size of exactly 3.4 GB is 3.4 counted either way.
+    private static func size(_ bytes: Int64, countedUp: Bool) -> String {
+        let bytes = max(bytes, 0)
+        func count(_ unit: Int64) -> Int64 {
+            bytes / unit + (countedUp && bytes % unit != 0 ? 1 : 0)
+        }
+        let megabytes = count(1_000_000)
+        guard megabytes >= 1000 else { return "\(megabytes) MB" }
+        let tenths = count(100_000_000)
+        return tenths % 10 == 0 ? "\(tenths / 10) GB" : "\(tenths / 10).\(tenths % 10) GB"
     }
 
     // MARK: - Removal and finishing

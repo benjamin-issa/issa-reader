@@ -173,18 +173,50 @@ struct StoragePolicyTests {
 struct RoomCheckTests {
     static let twoGigabytes: Int64 = 2_000_000_000
 
-    @Test("a book needs its own size and 200 MB beyond it")
+    @Test("a book needs its own size and 200 MB beyond it, and says it needs both")
     func headroom() {
         let book: Int64 = 640 * megabyte
         func check(free: Int64) -> RoomCheck.Verdict {
             RoomCheck.check(bookBytes: book, freeBytes: free, entries: [], limitBytes: Self.twoGigabytes, playing: nil)
         }
         #expect(check(free: 6_200 * megabyte) == .fits(removing: []))
-        #expect(check(free: 841 * megabyte) == .fits(removing: []))
-        // Exactly its size and the margin is not room: the disk would be full.
-        #expect(check(free: 840 * megabyte) == .refused(needed: book, free: 840 * megabyte))
-        #expect(check(free: 310 * megabyte) == .refused(needed: book, free: 310 * megabyte))
+        // Its size and the margin, exactly, is room: the margin is what is
+        // left. A byte less is not.
+        #expect(check(free: 840 * megabyte) == .fits(removing: []))
+        // What a refusal says the book needs is what would have let it in,
+        // so "needs 640 MB" is never said with 840 MB free.
+        #expect(check(free: 840 * megabyte - 1) == .refused(needed: 840 * megabyte, free: 840 * megabyte - 1))
+        #expect(check(free: 700 * megabyte) == .refused(needed: 840 * megabyte, free: 700 * megabyte))
+        #expect(check(free: 310 * megabyte) == .refused(needed: 840 * megabyte, free: 310 * megabyte))
         #expect(RoomCheck.headroom == 200 * megabyte)
+    }
+
+    /// "The Salt Road needs 640 MB. 840 MB is free." was shown for a book
+    /// refused within the margin. Whatever is in the way, a refusal names
+    /// more than is free.
+    @Test("a refusal always says the book needs more than is free")
+    func refusalIsTrue() {
+        let shelf = [book("alice", megabytes: 900, added: 1, opened: 30)]
+        let cases: [(book: Int64, held: Int64, free: Int64, limit: Int64)] = [
+            (640 * megabyte, 0, 700 * megabyte, Self.twoGigabytes),
+            (640 * megabyte, 0, 840 * megabyte - 1, Self.twoGigabytes),
+            (640 * megabyte, 270 * megabyte, 40 * megabyte, Self.twoGigabytes),
+            (3_200 * megabyte, 0, 3_390 * megabyte, 5 * Self.twoGigabytes),
+            // Alice is let go for the limit, and the disk is still short.
+            (3_200 * megabyte, 0, 2_000 * megabyte, Self.twoGigabytes),
+            (0, 0, 150 * megabyte, Self.twoGigabytes),
+        ]
+        for item in cases {
+            let verdict = RoomCheck.check(
+                bookBytes: item.book, heldBytes: item.held, freeBytes: item.free, entries: shelf,
+                limitBytes: item.limit, playing: nil)
+            guard case let .refused(needed, free) = verdict else {
+                Issue.record("\(item) was let in")
+                continue
+            }
+            #expect(free == item.free)
+            #expect(needed > free, "\(item): needs \(needed), \(free) free")
+        }
     }
 
     @Test("what a paused transfer already holds is not asked for twice")
@@ -193,11 +225,12 @@ struct RoomCheckTests {
             bookBytes: 640 * megabyte, heldBytes: 400 * megabyte, freeBytes: 450 * megabyte, entries: [],
             limitBytes: Self.twoGigabytes, playing: nil)
         #expect(verdict == .fits(removing: []))
-        // And the refusal names what is still needed, not the whole book.
+        // And the refusal names what is still needed, not the whole book:
+        // the rest of it, and the margin.
         let refused = RoomCheck.check(
             bookBytes: 640 * megabyte, heldBytes: 400 * megabyte, freeBytes: 300 * megabyte, entries: [],
             limitBytes: Self.twoGigabytes, playing: nil)
-        #expect(refused == .refused(needed: 240 * megabyte, free: 300 * megabyte))
+        #expect(refused == .refused(needed: 440 * megabyte, free: 300 * megabyte))
         // More held than the book is long is still nothing needed.
         let over = RoomCheck.check(
             bookBytes: 640 * megabyte, heldBytes: 900 * megabyte, freeBytes: 201 * megabyte, entries: [],
@@ -243,7 +276,7 @@ struct RoomCheckTests {
         let verdict = RoomCheck.check(
             bookBytes: 3_200 * megabyte, freeBytes: 100 * megabyte, entries: shelf,
             limitBytes: Self.twoGigabytes, playing: nil)
-        #expect(verdict == .refused(needed: 3_200 * megabyte, free: 100 * megabyte))
+        #expect(verdict == .refused(needed: 3_400 * megabyte, free: 100 * megabyte))
     }
 
     @Test("the limit alone never refuses a book the disk has room for")
@@ -262,7 +295,7 @@ struct RoomCheckTests {
         let verdict = RoomCheck.check(
             bookBytes: 640 * megabyte, freeBytes: 700 * megabyte, entries: shelf,
             limitBytes: Self.twoGigabytes, playing: nil)
-        #expect(verdict == .refused(needed: 640 * megabyte, free: 700 * megabyte))
+        #expect(verdict == .refused(needed: 840 * megabyte, free: 700 * megabyte))
     }
 
     @Test("the book that is playing is never removed to make room")
@@ -303,7 +336,7 @@ struct RoomCheckTests {
         #expect(fits == .fits(removing: []))
         let refused = RoomCheck.check(
             bookBytes: 0, freeBytes: 150 * megabyte, entries: [], limitBytes: Self.twoGigabytes, playing: nil)
-        #expect(refused == .refused(needed: 0, free: 150 * megabyte))
+        #expect(refused == .refused(needed: 200 * megabyte, free: 150 * megabyte))
     }
 }
 
@@ -323,12 +356,12 @@ struct StalledDownloadsTests {
             bookBytes: 640 * megabyte, heldBytes: 270 * megabyte, freeBytes: 40 * megabyte, entries: [],
             limitBytes: 2_000_000_000, playing: nil)
         let reason = StalledDownloads.reason(forFailure: "The operation couldn’t be completed.", room: short)
-        #expect(reason == .noRoom(needed: 370 * megabyte, free: 40 * megabyte))
+        #expect(reason == .noRoom(needed: 570 * megabyte, free: 40 * megabyte))
 
         let presentation = DownloadPresentation.make(
             state: .failed("The operation couldn’t be completed."), isOnWatch: false, expectedBytes: 640 * megabyte,
             stall: reason, conditions: .init(isOnWiFi: true, isCharging: true, idle: 0))
-        #expect(presentation == .notEnoughRoom(needed: 370 * megabyte, free: 40 * megabyte))
+        #expect(presentation == .notEnoughRoom(needed: 570 * megabyte, free: 40 * megabyte))
     }
 
     @Test("a failure with room to spare keeps its own reason")

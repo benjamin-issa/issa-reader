@@ -116,6 +116,25 @@ struct WatchFormattingTests {
         #expect(WatchText.finishedBody(bytes: 640_000_000) == "It will be removed tomorrow to free 640 MB.")
     }
 
+    /// A refused book needs more than is free, but the two can be close
+    /// enough to print as one number, which reads as room to spare.
+    @Test("Not enough room counts what is needed up and what is free down, so the two never read as one")
+    func notEnoughRoomNeverReadsAsEnough() {
+        #expect(WatchText.notEnoughRoom(title: "Emma", needed: 3_400_000_000, free: 3_370_000_000)
+            == "Emma needs 3.4 GB. 3.3 GB is free.")
+        #expect(WatchText.notEnoughRoom(title: "Emma", needed: 3_310_000_000, free: 3_290_000_000)
+            == "Emma needs 3.4 GB. 3.2 GB is free.")
+        #expect(WatchText.notEnoughRoom(title: "Dracula", needed: 839_600_000, free: 839_500_000)
+            == "Dracula needs 840 MB. 839 MB is free.")
+        #expect(WatchText.notEnoughRoom(title: "Dracula", needed: 999_500_000, free: 999_400_000)
+            == "Dracula needs 1 GB. 999 MB is free.")
+        // A size in whole units is said as it is.
+        #expect(WatchText.notEnoughRoom(title: "Little Women", needed: 840_000_000, free: 40_000_000)
+            == "Little Women needs 840 MB. 40 MB is free.")
+        #expect(WatchText.notEnoughRoom(title: "Emma", needed: 3_400_000_000, free: 0)
+            == "Emma needs 3.4 GB. 0 MB is free.")
+    }
+
     static let speeds: [(Double, String)] = [
         (0.75, "0.75×"), (1.0, "1.0×"), (1.25, "1.25×"), (1.5, "1.5×"), (2.0, "2.0×"), (3.0, "3.0×"),
     ]
