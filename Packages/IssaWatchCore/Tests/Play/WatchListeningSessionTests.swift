@@ -720,6 +720,39 @@ struct WatchListeningSessionTests {
         await rig.tearDown()
     }
 
+    /// The shelf clears books from the Watch, and never the one in the
+    /// player. It knows which that is by these two words and no others.
+    @Test("the shelf is told when the book is in the player, and once when the player lets go of it")
+    func theShelfHearsOpeningAndClosing() async throws {
+        let rig = await Rig()
+        #expect(await rig.fakes.shelf.closed.isEmpty)
+        await rig.session.open()
+        #expect(await rig.fakes.shelf.opened == [Self.bookID])
+        #expect(await rig.fakes.shelf.closed.isEmpty)
+        await rig.session.close()
+        #expect(await rig.fakes.shelf.closed == [Self.bookID])
+        // Closed again, it has nothing more to say.
+        await rig.session.close()
+        #expect(await rig.fakes.shelf.closed == [Self.bookID])
+        // And each opening after that is let go of in its turn.
+        await rig.reopen()
+        await rig.session.close()
+        #expect(await rig.fakes.shelf.opened == [Self.bookID, Self.bookID])
+        #expect(await rig.fakes.shelf.closed == [Self.bookID, Self.bookID])
+        await rig.tearDown()
+    }
+
+    @Test("a book that is not on the Watch was never in the player, and nothing is said of it leaving")
+    func aBookThatWouldNotOpen() async throws {
+        let rig = await Rig(onShelf: false)
+        await rig.session.open()
+        #expect(rig.session.phase == .unplayable)
+        await rig.session.close()
+        #expect(await rig.fakes.shelf.opened.isEmpty)
+        #expect(await rig.fakes.shelf.closed.isEmpty)
+        await rig.tearDown()
+    }
+
     @Test("closing saves where the book was left")
     func closing() async throws {
         let rig = await Rig()

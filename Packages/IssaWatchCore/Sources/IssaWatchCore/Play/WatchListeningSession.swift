@@ -135,6 +135,9 @@ public final class WatchListeningSession {
     @ObservationIgnored private var window: ChunkWindowStore?
     /// The chunk the window was last brought round.
     @ObservationIgnored private var windowCentre: Int?
+    /// Whether the shelf has been told this book is in the player, and not
+    /// yet that it has left it.
+    @ObservationIgnored private var shelfHoldsBook = false
     /// How many slides of the window have been asked for: each one's number,
     /// by which the store tells the newest from one it has overtaken.
     @ObservationIgnored private var slidesAsked: UInt64 = 0
@@ -236,6 +239,7 @@ public final class WatchListeningSession {
             return
         }
         await ports.shelf.recordOpened(bookID, at: now())
+        shelfHoldsBook = true
 
         let local = await places.place(for: bookID)
         let server = await storedPosition()
@@ -854,6 +858,7 @@ public final class WatchListeningSession {
         writing = nil
         guard let coordinator else {
             phase = .closed
+            await letGoOfShelf()
             return
         }
         coordinator.player.pause()
@@ -874,6 +879,16 @@ public final class WatchListeningSession {
         badge = nil
         prompt = nil
         phase = .closed
+        await letGoOfShelf()
+    }
+
+    /// Tells the shelf the player no longer has the book, if it was told
+    /// that it had. Last, once the place is saved and the engine let go:
+    /// from then the book is one the Watch may clear like any other.
+    private func letGoOfShelf() async {
+        guard shelfHoldsBook else { return }
+        shelfHoldsBook = false
+        await ports.shelf.recordClosed(bookID)
     }
 
     /// Waits until every place saved so far has been tried against the

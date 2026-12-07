@@ -167,6 +167,12 @@ public struct WatchShelf: Equatable, Sendable, Codable {
         change(id) { $0.keepAfterFinish = true }
     }
 
+    /// Another reader has signed in: where the last one left each book is
+    /// not this one's. The books stay, in the order they were in.
+    public mutating func forgetPlaces() {
+        for index in entries.indices { entries[index].place = nil }
+    }
+
     /// The book's files have gone from the Watch. Its place stays.
     public mutating func removed(_ id: String) {
         change(id) { entry in
@@ -280,8 +286,10 @@ public final class WatchShelfStore {
 
     /// The wearer opened the book: it is now the one Resume plays, and the
     /// last to be cleared for room.
-    public func recordOpened(_ bookID: String) {
-        mutate { $0.opened(bookID, at: now()) }
+    ///
+    /// - Parameter date: when, where the caller knows; now otherwise.
+    public func recordOpened(_ bookID: String, at date: Date? = nil) {
+        mutate { $0.opened(bookID, at: date ?? now()) }
     }
 
     /// The wearer's place in the book.
@@ -291,9 +299,12 @@ public final class WatchShelfStore {
 
     /// The book ended. Shows the Finished screen, and starts the day after
     /// which it is cleared.
-    public func markFinished(_ bookID: String) {
+    ///
+    /// - Parameter date: when it ended, where the caller knows; now
+    ///   otherwise.
+    public func markFinished(_ bookID: String, at date: Date? = nil) {
         guard shelf.entry(bookID)?.isOnWatch == true else { return }
-        mutate { $0.finished(bookID, at: now()) }
+        mutate { $0.finished(bookID, at: date ?? now()) }
         onFinished?(bookID)
     }
 
@@ -305,6 +316,11 @@ public final class WatchShelfStore {
     /// "Keep it".
     public func keep(_ bookID: String) {
         mutate { $0.keep(bookID) }
+    }
+
+    /// Another reader has signed in (`WatchListeningOwner`).
+    public func forgetPlaces() {
+        mutate { $0.forgetPlaces() }
     }
 
     /// A download has arrived in the books folder.

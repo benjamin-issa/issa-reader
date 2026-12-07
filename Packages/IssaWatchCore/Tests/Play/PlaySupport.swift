@@ -61,6 +61,7 @@ actor PlayerShelfStub: WatchShelfPort {
     var titles: [String: WatchBookDetails] = [:]
     var current: String?
     private(set) var opened: [String] = []
+    private(set) var closed: [String] = []
     private(set) var places: [String: [WatchShelfPlace]] = [:]
     private(set) var finished: [String] = []
 
@@ -76,6 +77,7 @@ actor PlayerShelfStub: WatchShelfPort {
         opened.append(bookID)
         current = bookID
     }
+    func recordClosed(_ bookID: String) async { closed.append(bookID) }
     func recordPlace(_ place: WatchShelfPlace, for bookID: String) async {
         places[bookID, default: []].append(place)
     }

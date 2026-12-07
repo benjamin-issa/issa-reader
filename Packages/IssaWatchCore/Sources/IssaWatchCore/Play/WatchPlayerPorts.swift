@@ -75,8 +75,13 @@ public protocol WatchShelfPort: Sendable {
     /// The book the Watch was last in, if any.
     func currentBookID() async -> String?
     /// The wearer opened this book in the player: it is the current book now,
-    /// and the last one to be removed for room.
+    /// and the last one to be removed for room. From here until
+    /// `recordClosed` it is the book in the player, and nothing that clears
+    /// books from the Watch may take it.
     func recordOpened(_ bookID: String, at date: Date) async
+    /// The player has let go of the book: it was closed, or another took its
+    /// place. Said once for every `recordOpened`.
+    func recordClosed(_ bookID: String) async
     /// Where the book was left, each time the player saves it.
     func recordPlace(_ place: WatchShelfPlace, for bookID: String) async
     /// The book played to its end.

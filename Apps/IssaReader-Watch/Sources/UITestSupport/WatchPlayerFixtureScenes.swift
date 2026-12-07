@@ -350,6 +350,7 @@ actor PlayerFixtureShelf: WatchShelfPort {
     func details(for bookID: String) async -> WatchBookDetails? { bookID == Self.bookID ? details : nil }
     func currentBookID() async -> String? { Self.bookID }
     func recordOpened(_ bookID: String, at date: Date) async {}
+    func recordClosed(_ bookID: String) async {}
     func recordPlace(_ place: WatchShelfPlace, for bookID: String) async { lastPlace = place }
     func markFinished(_ bookID: String, at date: Date) async { finished = true }
 }

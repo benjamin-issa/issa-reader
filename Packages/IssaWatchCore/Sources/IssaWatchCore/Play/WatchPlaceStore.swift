@@ -107,4 +107,30 @@ public actor WatchPlaceStore {
     public func remove(_ bookID: String) {
         try? FileManager.default.removeItem(at: url(for: bookID))
     }
+
+    /// Forgets every place, and what the iPhone was seen to write: another
+    /// reader has signed in (`WatchListeningOwner`).
+    public func removeAll() {
+        try? FileManager.default.removeItem(at: directory)
+    }
+}
+
+/// Whose the places kept on the Watch are.
+///
+/// A place is filed by its book and by nothing else, and a library hands
+/// every reader the same books. So the places belong to whoever was last
+/// signed in there, and a different account arriving on the same library is
+/// the one moment they have to be let go: until then they are what lets a
+/// book play at its place with nobody signed in.
+public enum WatchListeningOwner {
+    /// - Parameters:
+    ///   - previous: the account last signed in to this library on this
+    ///     Watch, by the library's own identifier for it. Nil when none has
+    ///     been: then what is kept was kept with nobody signed in, and is
+    ///     the first reader's own.
+    ///   - now: the account the library says the sign-in is.
+    public static func isAnotherReader(previous: String?, now: String) -> Bool {
+        guard let previous, !previous.isEmpty else { return false }
+        return previous != now
+    }
 }
