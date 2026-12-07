@@ -168,6 +168,14 @@ object AskAICopy {
     const val CHATGPT_AGREE = "Agree and Sign In"
     const val USE_KEY_INSTEAD = "Use an API Key Instead"
     const val CHATGPT_FOOTER = "You’ll sign in on OpenAI’s website. Nothing about your books is sent until you ask."
+
+    /** What Agree and Sign In agrees to: ChatGPT's sentence, as [keyConsent] is a key's. */
+    fun chatGptConsent(noun: String = AskDevice.noun): String =
+        "When you ask with ChatGPT, your question and the book up to your place are sent to OpenAI. ${consentSeries(noun)}"
+
+    /** The second half of every consent: a question asked across a series. */
+    private fun consentSeries(noun: String): String =
+        "If you ask across a series, passages from the earlier books on this $noun are sent too."
     const val SIGNING_IN = "Signing in with ChatGPT…"
     const val SIGNING_IN_FOOTER = "Finish signing in on OpenAI’s website, then come back here."
     const val MODEL_TITLE = "Choose a model"
@@ -216,8 +224,8 @@ object AskAICopy {
     const val HOW_TO_GET_KEY = "How to get a key"
     const val MODEL_HEADER_KEY = "Models your key can use"
     const val MODEL_FOOTER_KEY = "Larger models answer better and cost more per question."
-    fun keyConsent(kind: ProviderKind): String =
-        "When you ask with this key, your question and the book up to where you are are sent to ${kind.displayName}."
+    fun keyConsent(kind: ProviderKind, noun: String = AskDevice.noun): String =
+        "When you ask with this key, your question and the book up to your place are sent to ${kind.displayName}. ${consentSeries(noun)}"
     const val KEY_AGREE = "Agree and Add Key"
 
     // 20–22 Manage
@@ -349,7 +357,7 @@ object AskAICopy {
             ACCOUNTS_FACT_COST, ACCOUNTS_FACT_FALLBACK, accountsNote(noun),
             pickerChipDevice(noun), PICKER_INTRO, PICKER_OFF_SUB,
             ADD_INTRO, ADD_CHATGPT_SUB, ANTHROPIC_WHY, ADD_FOOTER, REPLACES_CHATGPT, REPLACES_KEY,
-            CHATGPT_INTRO, CHATGPT_FACT_COST, FACT_WHEN, chatGptFactSignIn(noun), CHATGPT_FOOTER, SIGNING_IN_FOOTER,
+            CHATGPT_INTRO, CHATGPT_FACT_COST, FACT_WHEN, chatGptFactSignIn(noun), chatGptConsent(noun), CHATGPT_FOOTER, SIGNING_IN_FOOTER,
             MODEL_FOOTER_PLAN, MODEL_FOOTER_KEY,
             MANAGE_MAKE_DEFAULT_OFF, manageFooterSignIn(noun), manageFooterKey(noun), SIGN_OUT_BODY,
             CAPTION_CHATGPT, NUDGE_BODY,
@@ -368,7 +376,7 @@ object AskAICopy {
             listOf(
                 bandProvider(kind), bandKey(kind), governedOne(kind).text,
                 pickerChipProvider(kind), addKeySub(kind), keyFactCost(kind), keyFooter(kind, noun).text,
-                keyConsent(kind), captionKey(kind), removeKeyTitle(kind, noun), removeKeyBody(kind),
+                keyConsent(kind, noun), captionKey(kind), removeKeyTitle(kind, noun), removeKeyBody(kind),
             )
         }
     }
