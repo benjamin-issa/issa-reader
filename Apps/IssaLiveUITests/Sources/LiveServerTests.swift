@@ -111,7 +111,20 @@ final class LiveServerTests: XCTestCase {
         }
         field.typeText(server)
         capture(app, "typed")
-        app.buttons["Use a device code"].firstMatch.tap()
+        // On an iPad the keyboard can still be arriving once the address is
+        // typed, and the form, centred in the room the keyboard leaves, moves
+        // up as it comes: a tap aimed where the link was a moment ago lands
+        // on nothing, and the run sat on this screen for its four minutes.
+        // So the link is pressed again until the form has given way. While
+        // the app is connecting the link is disabled, and a press does nothing.
+        let link = app.buttons["Use a device code"].firstMatch
+        for _ in 0 ..< 4 {
+            guard link.waitForExistence(timeout: 5) else { break }
+            link.tap()
+            let settled = Date().addingTimeInterval(10)
+            while Date() < settled, field.exists, !isLanded(app) { Thread.sleep(forTimeInterval: 0.5) }
+            if !field.exists || isLanded(app) { break }
+        }
 
         // Four minutes: the script's approver drives a real browser through
         // Storyteller's sign-in and approval pages, and the app then polls at
