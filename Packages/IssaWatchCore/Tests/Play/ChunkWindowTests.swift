@@ -133,6 +133,55 @@ struct ChunkWindowTests {
         #expect(await window.unpacked == 4)
     }
 
+    @Test("a chunk held for a move outlives a slide round somewhere else, and goes once it is let go")
+    func heldForAMove() async throws {
+        let opened = try Self.open("readalong-v3")
+        defer { try? FileManager.default.removeItem(at: opened.directory) }
+        let window = opened.book.window()
+        #expect(await window.hold(5))
+        // The slide round where the book was, finishing after the jump was
+        // asked for: it removes nothing the engine is about to open.
+        #expect(await window.settle(around: 0) == [0, 1, 2, 5])
+        // Held twice, by two moves: one letting go is not both.
+        #expect(await window.hold(5))
+        await window.release(5)
+        #expect(await window.settle(around: 0) == [0, 1, 2, 5])
+        await window.release(5)
+        #expect(await window.settle(around: 0) == [0, 1, 2])
+        #expect(await !window.hold(6), "a chunk the book does not have")
+        await window.release(6)
+    }
+
+    @Test("a slide that was overtaken unpacks nothing and removes nothing")
+    func anOvertakenSlide() async throws {
+        let opened = try Self.open("readalong-v3")
+        defer { try? FileManager.default.removeItem(at: opened.directory) }
+        let window = opened.book.window()
+        #expect(await window.settle(around: 5, turn: 2) == [4, 5])
+        // Asked for first, begun second: a task of its own starts when it
+        // starts.
+        #expect(await window.settle(around: 0, turn: 1) == [4, 5])
+        #expect(await window.unpacked == 2)
+        // The next one asked for is the newest again.
+        #expect(await window.settle(around: 0, turn: 3) == [0, 1, 2])
+    }
+
+    @Test("letting go of a hold says which slide is the newest asked for")
+    func theNewestSlideIsSaidWithTheHold() async throws {
+        let opened = try Self.open("readalong-v3")
+        defer { try? FileManager.default.removeItem(at: opened.directory) }
+        let window = opened.book.window()
+        await window.settle(around: 0, turn: 1)
+        // A jump to the last chunk: held, landed, its own slide asked for as
+        // the second, and the hold let go before that slide has begun.
+        #expect(await window.hold(5, asOf: 1))
+        await window.release(5, asOf: 2)
+        // The first slide, were it still at work, is no longer the one to
+        // tidy: the chunk now playing stays.
+        #expect(await window.settle(around: 0, turn: 1) == [0, 1, 2, 5])
+        #expect(await window.settle(around: 5, turn: 2) == [4, 5])
+    }
+
     @Test("a chunk an earlier listen left behind is kept if it is in the window, and removed if it is not")
     func leftovers() async throws {
         let opened = try Self.open("readalong-v3")

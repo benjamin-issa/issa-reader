@@ -135,6 +135,9 @@ public final class WatchListeningSession {
     @ObservationIgnored private var window: ChunkWindowStore?
     /// The chunk the window was last brought round.
     @ObservationIgnored private var windowCentre: Int?
+    /// How many slides of the window have been asked for: each one's number,
+    /// by which the store tells the newest from one it has overtaken.
+    @ObservationIgnored private var slidesAsked: UInt64 = 0
     @ObservationIgnored private var writing: Task<Void, Never>?
     /// How far through the book the last save was made, or -1 for none.
     @ObservationIgnored private var lastSavedProgress: Double = -1
@@ -354,8 +357,10 @@ public final class WatchListeningSession {
     private func slideWindow(to index: Int) {
         guard let window, windowCentre != index else { return }
         windowCentre = index
+        slidesAsked += 1
+        let turn = slidesAsked
         Task { [weak self] in
-            await window.settle(around: index)
+            await window.settle(around: index, turn: turn)
             await self?.recoverIfTheNextChunkWasLate()
         }
     }
@@ -371,13 +376,28 @@ public final class WatchListeningSession {
         await coordinator.resume()
     }
 
-    /// Has the chunk a place falls in unpacked before the engine is sent
-    /// there.
-    private func prepare(bookTime: TimeInterval) async {
-        guard let coordinator, let window,
-              let index = coordinator.manifest.locate(bookTime: bookTime)?.index
-        else { return }
-        await window.prepare(index)
+    /// Makes a move with the chunk it goes into unpacked first, and held
+    /// there until the move is over.
+    ///
+    /// Held, because having it unpacked is not enough. A slide asked for
+    /// earlier may still be bringing the window round where the book was,
+    /// and it finishes by removing everything outside that window: this
+    /// chunk among them, as the engine opens it, and the book then plays on
+    /// from where it was. The store removes nothing that is held. A move
+    /// that lands in another chunk asks for its own slide as it lands, and
+    /// letting go of the hold tells the store so.
+    @discardableResult
+    private func moving<Outcome>(intoChunk index: Int?, _ move: () async -> Outcome) async -> Outcome {
+        guard let window, let index else { return await move() }
+        await window.hold(index, asOf: slidesAsked)
+        let outcome = await move()
+        await window.release(index, asOf: slidesAsked)
+        return outcome
+    }
+
+    /// The chunk a place in the book falls in.
+    private func chunk(atBookTime bookTime: TimeInterval) -> Int? {
+        coordinator?.manifest.locate(bookTime: bookTime)?.index
     }
 
     // MARK: - Play and pause
@@ -414,8 +434,7 @@ public final class WatchListeningSession {
                 // Play on a book that has ended starts it again, which is a
                 // place the wearer named.
                 isFinished = false
-                await window?.prepare(0)
-                await coordinator.seek(toProgress: 0)
+                await moving(intoChunk: 0) { await coordinator.seek(toProgress: 0) }
             }
             await window?.prepare(coordinator.trackIndex)
             let failures = coordinator.player.startFailureSerial
@@ -579,8 +598,7 @@ public final class WatchListeningSession {
     public func skip(by delta: TimeInterval) async {
         guard let coordinator, phase == .ready else { return }
         let target = max(0, min(coordinator.bookTime + delta, coordinator.totalDuration))
-        await prepare(bookTime: target)
-        await coordinator.skip(by: delta)
+        await moving(intoChunk: chunk(atBookTime: target)) { await coordinator.skip(by: delta) }
     }
 
     /// A place named outright, in seconds into the book: the system's own
@@ -590,8 +608,9 @@ public final class WatchListeningSession {
         let total = coordinator.totalDuration
         guard total > 0 else { return }
         let target = max(0, min(time, total))
-        await prepare(bookTime: target)
-        await coordinator.seek(toProgress: target / total)
+        await moving(intoChunk: chunk(atBookTime: target)) {
+            await coordinator.seek(toProgress: target / total)
+        }
     }
 
     /// A chapter chosen from the list. It plays from the chapter's start if
@@ -599,14 +618,15 @@ public final class WatchListeningSession {
     public func play(chapter index: Int) async {
         guard let coordinator, phase == .ready, coordinator.chapters.indices.contains(index) else { return }
         let chapter = coordinator.chapters[index]
-        await window?.prepare(chapter.trackIndex)
         if coordinator.player.isPlaying {
-            await coordinator.play(chapter: index)
+            await moving(intoChunk: chapter.trackIndex) { await coordinator.play(chapter: index) }
             return
         }
         let total = coordinator.totalDuration
         let start = coordinator.manifest.startTime(ofTrackAt: chapter.trackIndex) + chapter.offset
-        if total > 0 { await coordinator.seek(toProgress: start / total) }
+        await moving(intoChunk: chapter.trackIndex) {
+            if total > 0 { await coordinator.seek(toProgress: start / total) }
+        }
         isFinished = false
         await play()
     }
@@ -619,8 +639,9 @@ public final class WatchListeningSession {
         showPickedUp(nil)
         let total = coordinator.totalDuration
         guard total > 0 else { return }
-        await prepare(bookTime: pickedUp.wayBack)
-        await coordinator.seek(toProgress: pickedUp.wayBack / total)
+        await moving(intoChunk: chunk(atBookTime: pickedUp.wayBack)) {
+            await coordinator.seek(toProgress: pickedUp.wayBack / total)
+        }
         await save(origin: .chosen, stopping: !coordinator.player.isPlaying, always: true)
     }
 
@@ -788,8 +809,10 @@ public final class WatchListeningSession {
             openedAt: total > 0 ? (time / total).asProgression : nil,
             stored: server, hasPlaceOnRecord: true,
             isTrusted: decision.isTrusted, totalDuration: total)
-        await prepare(bookTime: time)
-        guard await coordinator.seek(toBookTime: time) == .landed else { return }
+        let outcome = await moving(intoChunk: chunk(atBookTime: time)) {
+            await coordinator.seek(toBookTime: time)
+        }
+        guard outcome == .landed else { return }
         lastSavedProgress = coordinator.bookProgress
         isFinished = false
         showPickedUp(decision.pickedUp)
