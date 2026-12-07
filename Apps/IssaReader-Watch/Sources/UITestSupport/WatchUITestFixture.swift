@@ -25,11 +25,39 @@ import SwiftUI
 /// app has can be reached from one of them.
 enum WatchUITestFixture {
     static let argument = "-IssaUITestFixture"
-    static let sceneArgument = "-IssaWatchScene"
+    /// Names the scene: `-IssaUITestScene home`, `-IssaUITestScene
+    /// player.more`.
+    static let sceneArgument = "-IssaUITestScene"
+    /// The name the app's own scenes were first asked for under.
+    static let formerSceneArgument = "-IssaWatchScene"
 
     /// Whether this launch asked for the fixture.
     static var isRequested: Bool {
         ProcessInfo.processInfo.arguments.contains(argument)
+    }
+
+    /// The word after an argument, where the launch gave one.
+    static func value(after argument: String) -> String? {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let index = arguments.firstIndex(of: argument), arguments.indices.contains(index + 1)
+        else { return nil }
+        return arguments[index + 1]
+    }
+
+    /// Who can draw a scene by name, over the app. The player keeps its
+    /// scenes in a file of its own and is named here once.
+    @MainActor static let sceneProviders: [@MainActor (String) -> AnyView?] = [
+        WatchPlayerFixtureScenes.scene(named:),
+    ]
+
+    /// The scene this launch asked for, if it asked for one that is drawn
+    /// over the app and not by it.
+    @MainActor static var requestedScene: AnyView? {
+        guard isRequested, let name = value(after: sceneArgument) else { return nil }
+        for provider in sceneProviders {
+            if let scene = provider(name) { return scene }
+        }
+        return nil
     }
 
     /// The states the app can be opened in.
@@ -91,10 +119,8 @@ enum WatchUITestFixture {
 
     /// The scene this launch asked for: `empty` when none was named.
     static var scene: Scene {
-        let arguments = ProcessInfo.processInfo.arguments
-        guard let index = arguments.firstIndex(of: sceneArgument), arguments.indices.contains(index + 1)
-        else { return .empty }
-        return Scene(rawValue: arguments[index + 1]) ?? .empty
+        let name = value(after: sceneArgument) ?? value(after: formerSceneArgument)
+        return name.flatMap(Scene.init(rawValue:)) ?? .empty
     }
 
     /// Whether the code screen should open its QR code at once.
@@ -425,6 +451,20 @@ private struct FixtureGrantServer: DeviceGrantTransport {
     }
 }
 
+/// The scene a launch asked for, over the whole screen, or nothing.
+///
+/// Drawn from the probe's place in the app, which is over its first screen:
+/// a scene of the player's has to be reachable without the app's root.
+struct WatchFixtureSceneHost: View {
+    var body: some View {
+        if let scene = WatchUITestFixture.requestedScene {
+            scene
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(WatchColors.screen.color.ignoresSafeArea())
+        }
+    }
+}
+
 /// Publishes the numbers the Watch's UI tests measure against.
 ///
 /// For the reason the iPhone's `LayoutProbe` gives: a test that asserts a
@@ -437,13 +477,16 @@ struct WatchLayoutProbe: View {
     static let identifier = "probe.layout"
 
     var body: some View {
-        Color.clear
-            .frame(width: 1, height: 1)
-            .accessibilityElement()
-            .accessibilityIdentifier(Self.identifier)
-            .accessibilityLabel("layout probe")
-            .accessibilityValue(Self.reading)
-            .allowsHitTesting(false)
+        ZStack(alignment: .topLeading) {
+            WatchFixtureSceneHost()
+            Color.clear
+                .frame(width: 1, height: 1)
+                .accessibilityElement()
+                .accessibilityIdentifier(Self.identifier)
+                .accessibilityLabel("layout probe")
+                .accessibilityValue(Self.reading)
+                .allowsHitTesting(false)
+        }
     }
 
     /// `edge=13;pill=36`

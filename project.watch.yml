@@ -51,6 +51,10 @@ targets:
       - path: Apps/IssaReader-Watch/Assets.xcassets
       - path: Apps/IssaReader-Watch/PrivacyInfo.xcprivacy
         buildPhase: resources
+      # The read-along the player's fixture plays on a simulator: the
+      # playback package's own, and in Debug builds only (see Release below).
+      - path: Packages/IssaPlayback/Tests/Fixtures/readalong-v3.epub
+        buildPhase: resources
     dependencies:
       - package: IssaReaderKit
         product: IssaCore
@@ -87,7 +91,7 @@ targets:
           # The real gate, as on the iPhone: the compiler is never handed the
           # fixture's files. scripts/release.sh greps the archived Watch
           # binaries for the fixture's launch argument as a backstop.
-          EXCLUDED_SOURCE_FILE_NAMES: "$(inherited) Apps/IssaReader-Watch/Sources/UITestSupport/*"
+          EXCLUDED_SOURCE_FILE_NAMES: "$(inherited) Apps/IssaReader-Watch/Sources/UITestSupport/* readalong-v3.epub"
           # Manual, like every other target's Release, with an App Store
           # profile created through the App Store Connect API: see
           # IssaReader-iOS in project.yml. A Watch app's profile is of the iOS
