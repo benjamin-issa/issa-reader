@@ -214,8 +214,11 @@ final class WatchAppModel {
         runCleanup()
         publishContext()
         syncGlances()
-        // What the Watch saved while it had nobody to send it to.
-        await player.catchUp()
+        // What the Watch saved while it had nobody to send it to. Behind
+        // the launch, not part of it: a background wake for a finished
+        // download waits on this function, and sending can take as long as
+        // an unreachable library takes to fail.
+        Task { await player.catchUp() }
         dependencies.afterStart?(self)
     }
 
