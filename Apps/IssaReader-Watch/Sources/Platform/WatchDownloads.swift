@@ -11,6 +11,10 @@ import IssaWatchCore
 protocol WatchDownloading: AnyObject {
     /// Called when a book's archive has been moved into place.
     var onFinished: ((String) -> Void)? { get set }
+    /// Called once the transfers the system carried on with while the app
+    /// was not running have been taken back on: from then, what is in
+    /// flight is known.
+    var onReattached: (() -> Void)? { get set }
 
     func state(for bookID: String) -> DownloadManager.State?
     /// Who asked for the book's download, where one is in hand or has failed.
@@ -52,6 +56,7 @@ final class WatchDownloadManagers: WatchDownloading {
     static let phoneIdentifier = "com.benjaminissa.issareader.watch.downloads.queued"
 
     var onFinished: ((String) -> Void)?
+    var onReattached: (() -> Void)?
 
     private let wearer: DownloadManager
     private let phone: DownloadManager
@@ -87,9 +92,10 @@ final class WatchDownloadManagers: WatchDownloading {
             manager.wifiOnly = true
             manager.onFinished = { [weak self] job in self?.onFinished?(job.bookUUID) }
         }
-        Task { [wearer, phone] in
+        Task { [weak self, wearer, phone] in
             await wearer.reattach()
             await phone.reattach()
+            self?.onReattached?()
         }
     }
 

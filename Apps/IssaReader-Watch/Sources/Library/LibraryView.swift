@@ -25,7 +25,7 @@ struct LibraryView: View {
         .background(WatchColors.screen.color)
         .navigationTitle("Library")
         .navigationBarTitleDisplayMode(.inline)
-        .task { await model.refreshLibrary() }
+        .task { await model.refreshLibrary(.libraryOpened) }
     }
 
     @ViewBuilder
@@ -46,7 +46,7 @@ struct LibraryView: View {
                 .font(.footnote)
                 .foregroundStyle(WatchColors.secondaryText.color)
                 .fixedSize(horizontal: false, vertical: true)
-            Button("Try again") { Task { await model.refreshLibrary() } }
+            Button("Try again") { Task { await model.refreshLibrary(.tryAgain) } }
                 .buttonStyle(WatchPrimaryButtonStyle())
                 .padding(.top, 6)
         case .loaded:

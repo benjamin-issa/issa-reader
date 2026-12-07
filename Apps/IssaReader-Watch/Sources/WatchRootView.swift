@@ -34,7 +34,7 @@ struct WatchRootView: View {
                 // The wrist went down or the app left the screen. Said for
                 // every screen: a book goes on playing behind any of them.
                 model.leftTheScreen()
-                if phase == .background { model.becameInactive() }
+                model.becameInactive()
             }
         }
         .task { await model.start() }

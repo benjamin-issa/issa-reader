@@ -427,6 +427,7 @@ private final class FixtureKeychain: TokenPersisting, @unchecked Sendable {
 final class FixtureDownloads: WatchDownloading {
     var states: [String: DownloadManager.State] = [:]
     var onFinished: ((String) -> Void)?
+    var onReattached: (() -> Void)?
 
     func state(for bookID: String) -> DownloadManager.State? { states[bookID] }
 

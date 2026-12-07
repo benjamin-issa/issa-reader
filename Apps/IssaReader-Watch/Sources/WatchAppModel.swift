@@ -139,6 +139,14 @@ final class WatchAppModel {
     /// later, a restore overtaken by a fresh grant, is not the one to use.
     @ObservationIgnored private var newestSession: Session?
     @ObservationIgnored private var ticker: Task<Void, Never>?
+    /// The app is in front, its scene active: the one time anything is
+    /// drawn often enough to be worth timing.
+    @ObservationIgnored private var isInFront = false
+    /// The asking of the library for its list that is under way, and the
+    /// session it was asked under.
+    @ObservationIgnored private var refreshing: (session: Session, task: Task<Void, Never>)?
+    /// When the library's list last arrived, under the session in use.
+    @ObservationIgnored private var lastRefreshed: Date?
     @ObservationIgnored private var hasStarted = false
 
     private static let noticeReadKey = "issa.watch.noticeRead"
@@ -201,6 +209,10 @@ final class WatchAppModel {
         shelf.onChange = { [weak self] in self?.shelfChanged() }
         settings.onChange = { [weak self] in self?.settingsChanged() }
         downloads.onFinished = { [weak self] bookID in self?.downloadFinished(bookID) }
+        // A transfer the system carried on with while the app was away is
+        // only known once it has been taken back on, which may be after the
+        // app has come to the front.
+        downloads.onReattached = { [weak self] in self?.startTicking() }
 
         if let live = link as? WatchPhoneLink {
             live.onPhoneContext = { [weak self] context in self?.receive(context) }
@@ -239,20 +251,27 @@ final class WatchAppModel {
 
     /// The app came to the front.
     func becameActive() {
+        isInFront = true
         conditions.readPower()
         clock = dependencies.now()
         runCleanup()
+        // A download that failed while the app was away goes on the stalled
+        // list now: the ticker, which would have noticed, runs only while
+        // something is moving.
+        noteFailures()
         startTicking()
         askIfUnsigned()
         Task {
             await retryAfterRoomIsMade()
             await player.catchUp()
-            if dependencies.isLive, session != nil { await refreshLibrary() }
+            await refreshLibrary(.activation)
         }
     }
 
-    /// The app left the front: nothing is drawn, so nothing needs timing.
+    /// The app left the front, or the wrist went down: nothing is drawn
+    /// often enough to need timing.
     func becameInactive() {
+        isInFront = false
         ticker?.cancel()
         ticker = nil
     }
@@ -264,37 +283,48 @@ final class WatchAppModel {
         Task { await player.appDidLeaveForeground() }
     }
 
-    /// While the app is in front, once a second: notes how far each download
-    /// has got, and notices one that has failed.
+    /// While a download is moving and the app is in front, once a second:
+    /// notes how far each download has got, and notices one that has failed.
+    /// It stops by itself once nothing is moving, and is started again by
+    /// whatever starts a download, or brings the app to the front.
     private func startTicking() {
-        guard ticker == nil else { return }
+        guard isInFront, ticker == nil, hasDownloadMoving else { return }
         ticker = Task { [weak self] in
-            while !Task.isCancelled {
-                self?.tick()
+            while let self, !Task.isCancelled {
+                guard self.tick() else {
+                    self.ticker = nil
+                    return
+                }
                 try? await Task.sleep(for: .seconds(1))
             }
         }
     }
 
-    private func tick() {
+    /// Whether a download is under way or waiting its turn. A paused one is
+    /// the wearer's to resume, and nothing about it changes by the second.
+    private var hasDownloadMoving: Bool {
+        downloads.inFlight.contains { downloads.state(for: $0)?.isActive == true }
+    }
+
+    /// - Returns: whether to tick again: a download is still moving.
+    private func tick() -> Bool {
         let now = dependencies.now()
-        var moved = false
         for bookID in downloads.inFlight {
             if case let .downloading(_, written, _) = downloads.state(for: bookID) {
                 stallClock.observe(bookID, bytes: written, at: now)
             } else {
                 stallClock.observe(bookID, bytes: 0, at: now)
             }
-            moved = true
         }
         noteFailures()
-        // Only while something is in hand: a clock that moved every second
-        // would redraw every screen every second for nothing.
-        if moved {
-            conditions.readPower()
-            clock = now
-            publishContext()
-        }
+        // Every second while a download moves, and once more as the last
+        // stops, so that how it ended is drawn and told. Never for nothing:
+        // a clock that moved every second would redraw every screen every
+        // second.
+        conditions.readPower()
+        clock = now
+        publishContext()
+        return hasDownloadMoving
     }
 
     // MARK: - Sign-in
@@ -393,7 +423,7 @@ final class WatchAppModel {
         let session = Session(serverURL: url, keychain: dependencies.keychain)
         newestSession = session
         await session.adopt(token: grant.token)
-        await settle(session)
+        await settle(session, then: .signIn)
     }
 
     /// At launch: the session for the account that was kept, if one was.
@@ -405,20 +435,33 @@ final class WatchAppModel {
         let session = Session(serverURL: url, keychain: dependencies.keychain)
         newestSession = session
         await session.restore()
-        await settle(session)
+        await settle(session, then: .launch)
+    }
+
+    /// Whether a session that has been asked something is still the one to
+    /// use with its answer: the one most recently begun, for the account the
+    /// sign-in still holds. A sign-out, or another account, that landed
+    /// while it was being asked has the last word.
+    private func isCurrent(_ session: Session) -> Bool {
+        WatchSessionCheck.isCurrent(
+            server: session.serverURL, isNewest: newestSession === session, account: handshake.account)
     }
 
     /// What a session's first answer means.
-    private func settle(_ session: Session) async {
-        guard newestSession === session else { return }
+    ///
+    /// - Parameter reason: why the library's list is then asked for: the
+    ///   app starting, or a sign-in.
+    private func settle(_ session: Session, then reason: WatchLibraryRefresh.Reason) async {
+        guard isCurrent(session) else { return }
         switch session.state {
         case let .signedIn(user):
             await use(session)
+            guard isCurrent(session) else { return }
             handle(.serverAcceptedToken(user: user.name ?? user.username))
             await accountResolved(user, on: session.serverURL)
             // The sign-in is back: listening saved without one goes now.
             await player.catchUp()
-            await refreshLibrary()
+            await refreshLibrary(reason)
         case .failed:
             // The library could not be reached. The token is kept and so is
             // the sign-in: the Watch may simply be away from home.
@@ -463,7 +506,11 @@ final class WatchAppModel {
     }
 
     private func use(_ session: Session) async {
+        guard isCurrent(session) else { return }
         self.session = session
+        // A list fetched under another session says nothing about how fresh
+        // this one's is.
+        lastRefreshed = nil
         await gate.open(onto: session.tokenProvider)
         downloads.use(server: session.serverURL)
         await openStore(for: session.serverURL)
@@ -512,6 +559,12 @@ final class WatchAppModel {
     private func closeSession(for server: String) {
         guard session == nil || session?.serverURL.absoluteString == server else { return }
         session = nil
+        // And one still being begun, a restore or an adopt in flight: its
+        // answer, when it comes, is for a sign-in that has ended.
+        newestSession = nil
+        lastRefreshed = nil
+        refreshing?.task.cancel()
+        refreshing = nil
         downloads.stopAll()
         Task { await gate.open(onto: nil) }
     }
@@ -598,11 +651,38 @@ final class WatchAppModel {
 
     // MARK: - Library
 
-    func refreshLibrary() async {
+    /// Asks the library for its list, as `WatchLibraryRefresh` says to: now,
+    /// by waiting on the asking already under way, or not at all.
+    func refreshLibrary(_ reason: WatchLibraryRefresh.Reason) async {
         guard dependencies.isLive, let session else { return }
+        let underWay = refreshing.flatMap { $0.session === session ? $0.task : nil }
+        switch WatchLibraryRefresh.resolve(
+            reason, isUnderWay: underWay != nil, lastSuccess: lastRefreshed, now: dependencies.now())
+        {
+        case .skip:
+            return
+        case .join:
+            await underWay?.value
+        case .start:
+            // One asked under a session that has since been replaced has
+            // nothing to tell this one.
+            refreshing?.task.cancel()
+            let task = Task { await self.fetchLibrary(under: session) }
+            refreshing = (session, task)
+            await task.value
+            if refreshing?.task == task { refreshing = nil }
+        }
+    }
+
+    /// One asking of the library for its list, under one session.
+    private func fetchLibrary(under session: Session) async {
         if library.isEmpty { libraryState = .loading }
         do {
             let catalogue = try await LibraryService(client: session.client).catalogue()
+            // An answer for a sign-in that has since ended, or been replaced,
+            // is not this Watch's list.
+            guard self.session === session, !Task.isCancelled else { return }
+            lastRefreshed = dependencies.now()
             take(catalogue.books)
             try? await store?.replaceCatalogue(
                 catalogue.books, keeping: catalogue.unreadable, prunes: !catalogue.hasUnnamedRows)
@@ -611,6 +691,9 @@ final class WatchAppModel {
             }
             await applyDesired()
         } catch {
+            // Called off, or overtaken by a sign-out or another sign-in:
+            // nothing was learnt, and nothing failed.
+            guard self.session === session, !Task.isCancelled else { return }
             // A list from last time is still a list; with none, say why.
             libraryState = library.isEmpty ? .failed(AppFacingError.text(for: error)) : .loaded
         }
