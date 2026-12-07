@@ -253,7 +253,7 @@ abstract class SweepScreenshotTest(private val device: Sweep.Device, private val
                                 choices = listOf(AskAnswerer.OPENAI, AskAnswerer.DEVICE),
                                 chosen = AskAnswerer.OPENAI,
                                 default = AskAnswerer.OPENAI,
-                                title = { AskDefaults.choiceTitle(it, if (it == AskAnswerer.OPENAI) "GPT-6.2 Sol" else null) },
+                                title = { AskDefaults.choiceTitle(it, if (it == AskAnswerer.OPENAI) "GPT-6.1 Terra" else null) },
                                 band = AskDisclosure.caption(AskAnswerer.OPENAI, chatGptPlan = true),
                                 onChoose = {},
                             ),
@@ -319,11 +319,11 @@ abstract class SweepScreenshotTest(private val device: Sweep.Device, private val
                                     choices = listOf(AskAnswerer.OPENAI, AskAnswerer.DEVICE),
                                     chosen = AskAnswerer.OPENAI,
                                     default = AskAnswerer.OPENAI,
-                                    title = { AskDefaults.choiceTitle(it, if (it == AskAnswerer.OPENAI) "GPT-6.2 Sol" else null) },
+                                    title = { AskDefaults.choiceTitle(it, if (it == AskAnswerer.OPENAI) "GPT-6.1 Terra" else null) },
                                     band = AskDisclosure.caption(AskAnswerer.OPENAI),
                                     onChoose = {},
                                 ),
-                                providerModel = "GPT-6.2 Sol",
+                                providerModel = "GPT-6.1 Terra",
                             )
                         }
                     }
@@ -360,7 +360,7 @@ abstract class SweepScreenshotTest(private val device: Sweep.Device, private val
                                 choices = listOf(AskAnswerer.OPENAI, AskAnswerer.DEVICE),
                                 chosen = AskAnswerer.OPENAI,
                                 default = AskAnswerer.OPENAI,
-                                title = { AskDefaults.choiceTitle(it, if (it == AskAnswerer.OPENAI) "GPT-6.2 Sol" else null) },
+                                title = { AskDefaults.choiceTitle(it, if (it == AskAnswerer.OPENAI) "GPT-6.1 Terra" else null) },
                                 band = AskDisclosure.caption(AskAnswerer.OPENAI, chatGptPlan = true),
                                 onChoose = {},
                             ),

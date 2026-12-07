@@ -276,7 +276,7 @@ class AskScreenshotTest {
             AskSheetContent(
                 notice = null, isReady = true, job = job, chips = emptyList(), question = "", onQuestionChange = {}, isStillOpening = false,
                 actions = AskSheetActions(sourceTitle = { "Chapter I. Down the Rabbit-Hole" }), height = large, focusesField = false,
-                answererChoice = providerChoice, providerModel = "GPT-6.2 Sol",
+                answererChoice = providerChoice, providerModel = "GPT-6.1 Terra",
             )
         }
     }
@@ -292,7 +292,7 @@ class AskScreenshotTest {
         OverPage {
             AskSheetContent(
                 notice = null, isReady = true, job = job, chips = emptyList(), question = "", onQuestionChange = {}, isStillOpening = false,
-                actions = AskSheetActions(), height = large, focusesField = false, answererChoice = providerChoice, providerModel = "GPT-6.2 Sol",
+                actions = AskSheetActions(), height = large, focusesField = false, answererChoice = providerChoice, providerModel = "GPT-6.1 Terra",
             )
         }
     }
@@ -317,7 +317,7 @@ class AskScreenshotTest {
         choices = listOf(AskAnswerer.OPENAI, AskAnswerer.DEVICE),
         chosen = AskAnswerer.OPENAI,
         default = AskAnswerer.OPENAI,
-        title = { AskDefaults.choiceTitle(it, if (it == AskAnswerer.OPENAI) "GPT-6.2 Sol" else null, noun = "phone") },
+        title = { AskDefaults.choiceTitle(it, if (it == AskAnswerer.OPENAI) "GPT-6.1 Terra" else null, noun = "phone") },
         band = AskDisclosure.caption(AskAnswerer.OPENAI, noun = "phone"),
         onChoose = {},
         noun = "phone",
@@ -348,12 +348,12 @@ class AskScreenshotTest {
                     choices = places,
                     chosen = AskAnswerer.OPENAI,
                     default = AskAnswerer.OPENAI,
-                    title = { AskDefaults.choiceTitle(it, if (it == AskAnswerer.OPENAI) "GPT-6.2 Sol" else null, noun = "phone") },
+                    title = { AskDefaults.choiceTitle(it, if (it == AskAnswerer.OPENAI) "GPT-6.1 Terra" else null, noun = "phone") },
                     band = AskDisclosure.caption(AskAnswerer.OPENAI, chatGptPlan = true, noun = "phone"),
                     onChoose = {},
                     noun = "phone",
                 ),
-                providerModel = "GPT-6.2 Sol",
+                providerModel = "GPT-6.1 Terra",
                 chatGptPlan = true,
             )
         }
@@ -366,7 +366,7 @@ class AskScreenshotTest {
         choices = listOf(AskAnswerer.OPENAI, AskAnswerer.DEVICE),
         chosen = AskAnswerer.OPENAI,
         default = AskAnswerer.OPENAI,
-        title = { AskDefaults.choiceTitle(it, if (it == AskAnswerer.OPENAI) "GPT-6.2 Sol" else null, noun = "phone") },
+        title = { AskDefaults.choiceTitle(it, if (it == AskAnswerer.OPENAI) "GPT-6.1 Terra" else null, noun = "phone") },
         band = AskDisclosure.caption(AskAnswerer.OPENAI, chatGptPlan = true, noun = "phone"),
         onChoose = {},
         noun = "phone",
