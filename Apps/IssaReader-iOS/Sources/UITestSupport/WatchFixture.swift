@@ -1,5 +1,7 @@
 #if ISSA_UITEST_FIXTURE
+import CryptoKit
 import Foundation
+import IssaCore
 import IssaWatchCore
 import Observation
 import SwiftUI
@@ -48,6 +50,7 @@ enum WatchFixture {
         guard ProcessInfo.processInfo.arguments.contains(argument),
               UIDevice.current.userInterfaceIdiom == .phone
         else { return nil }
+        forgetPlacesMovedEarlier()
         let transport = InMemoryWatchTransport()
         transport.receivedContext = context.propertyList
         Self.transport = transport
@@ -55,6 +58,33 @@ enum WatchFixture {
             transport: transport, storage: InMemoryWatchStorage(),
             // Twelve minutes after the Watch last wrote, whatever the day.
             now: { Date(timeIntervalSince1970: positionTimestamp / 1000 + 12 * 60) })
+    }
+
+    /// Starts the library from the stub's own places, as a fresh simulator
+    /// would.
+    ///
+    /// The sweep runs every test on one simulator, and the stub refuses every
+    /// position write, so a place moved by an earlier test stays queued in
+    /// the fixture server's library store and outlives that launch.
+    /// `testStopNarrationFollowsTheMarker` narrates this Watch's book and
+    /// leaves its place further on, stamped with the day the sweep ran.
+    /// Holding a place newer than the Watch's, the iPhone rightly offers no
+    /// card to carry on from the Watch and does not say the Watch wrote the
+    /// place (`WatchContinueOffer.make`, `WatchAttribution.line`). The store
+    /// is only a cache of the stub's library, built again by the restore
+    /// that follows: this runs before it, in `AppServices.start`.
+    ///
+    /// The file is named as `LibraryStore.filename(for:)` names it, under the
+    /// key `AppModel.open` gives it. Should either change, the store stays,
+    /// and the Watch test fails as it did, not quietly.
+    @MainActor
+    private static func forgetPlacesMovedEarlier() {
+        guard let key = AppModel.candidateServerURLs(for: UITestFixture.server).first?.absoluteString else { return }
+        let hash = SHA256.hash(data: Data(key.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
+        let store = LibraryStore.defaultDirectory().appending(path: "library-\(hash).sqlite")
+        for suffix in ["", "-wal", "-shm"] {
+            try? FileManager.default.removeItem(atPath: store.path + suffix)
+        }
     }
 
     /// What the Watch last said: four books in the four states a row has to
