@@ -29,7 +29,11 @@ enum AskAICopy {
     static let bandAccounts = "Sent to the account you ask with"
     static func bandProvider(_ kind: ProviderKind) -> String { "Sent to \(kind.displayName) when you ask with it" }
     static let bandChatGPT = "Sent to OpenAI when you ask with ChatGPT"
-    static func bandKey(_ kind: ProviderKind) -> String { "Sent to \(kind.displayName) when you ask with this key" }
+    static func bandKey(_ kind: ProviderKind) -> String {
+        if kind == .openAICompatible { return "Sent to your AI server when you ask with it" }
+        return "Sent to \(kind.displayName) when you ask with this key"
+    }
+    static func bandServer(_ host: String) -> String { "Sent to \(host) when you ask with it" }
     static let labelQuestion = "Your question"
     static let labelBook = "The book so far"
     /// The third thing a place can be sent (1.11.0), and the only one that
@@ -38,6 +42,7 @@ enum AskAICopy {
     static let labelEarlierBooks = "Earlier books, if you ask across the series"
 
     static let governedBy = "Governed by"
+    static let serverGovernedBy = "Governed by whoever operates this server."
     static let applePolicyName = "Apple’s privacy policy"
     static func policyName(_ kind: ProviderKind) -> String { "\(kind.displayName)’s privacy policy" }
     /// Apple's general privacy policy. What Apple does with what it is sent is
@@ -91,12 +96,13 @@ enum AskAICopy {
         place == .device ? factOneQuestion : factFollowUps
     }
     static let accountsTitle = "Your AI accounts"
-    static let accountsSubtitle = "ChatGPT, OpenAI or Anthropic"
-    static let accountsFactCost = "Uses your ChatGPT plan, or billed to your API key"
+    static let accountsSubtitle = "ChatGPT, OpenAI, Anthropic or your own server"
+    static let accountsFactCost = "Uses your ChatGPT plan, your API key, or your own server"
     static let accountsFactFallback = "If it can’t answer, you’re told. It’s never sent elsewhere."
     static var accountsNote: String { "Keys and sign-ins stay on this \(device). The switch decides which ones Ask offers." }
     static func accountSubtitleChatGPT(_ model: String) -> String { "ChatGPT account · \(model)" }
     static func accountSubtitleKey(_ model: String) -> String { "API key · \(model)" }
+    static func accountSubtitleServer(host: String, model: String) -> String { "\(host) · \(model)" }
     static let accountSignInAgain = "Sign in again"
     static let accountKeyAgain = "Enter key again"
     static let accountAdd = "Add"
@@ -189,6 +195,8 @@ enum AskAICopy {
     static let addOpenAIKeySubtitle = "Billed to your OpenAI account, per question."
     static let addAnthropicKeyTitle = "Anthropic API key"
     static let addAnthropicKeySubtitle = "Billed to your Anthropic account, per question."
+    static let addCustomServerTitle = "OpenAI-compatible server"
+    static let addCustomServerSubtitle = "Ollama, LM Studio, llama.cpp, OpenRouter or your own server."
     static let anthropicWhy = "Claude needs an API key. Anthropic doesn’t let other apps sign in with a Claude plan."
     static let anthropicWhyLink = "Why?"
     static let anthropicWhyURL = URL(string: "https://code.claude.com/docs/en/legal-and-compliance")!
@@ -227,33 +235,92 @@ enum AskAICopy {
 
     // MARK: - 13–18 Keys
 
-    static func keyTitle(_ kind: ProviderKind) -> String { "\(kind.displayName) API key" }
-    static func keyFactCost(_ kind: ProviderKind) -> String { "Billed to your \(kind.displayName) account, per question" }
+    static func keyTitle(_ kind: ProviderKind) -> String {
+        kind == .openAICompatible ? serverTitle : "\(kind.displayName) API key"
+    }
+    static func keyFactCost(_ kind: ProviderKind) -> String {
+        kind == .openAICompatible ? serverFactCost : "Billed to your \(kind.displayName) account, per question"
+    }
     static let keyHeader = "Your key"
     static let keyField = "API key"
-    static func keyPlaceholder(_ kind: ProviderKind) -> String { kind == .openAI ? "sk-proj-…" : "sk-ant-…" }
+    static func keyPlaceholder(_ kind: ProviderKind) -> String {
+        switch kind {
+        case .openAI: "sk-proj-…"
+        case .anthropic: "sk-ant-…"
+        case .openAICompatible: "Leave blank if not required"
+        }
+    }
     static let keyPaste = "Paste"
     static let keyCheck = "Check Key"
     static func keyFooter(_ kind: ProviderKind) -> String {
         switch kind {
         case .openAI: "Create a key on the OpenAI platform, under API keys. It stays on this \(device)."
         case .anthropic: "Create a key in the Claude Console, under API keys. It stays on this \(device)."
+        case .openAICompatible: serverFooter
         }
     }
     static let keyGetKey = "Get a key"
-    static func keyGetKeyURL(_ kind: ProviderKind) -> URL {
+    static func keyGetKeyURL(_ kind: ProviderKind) -> URL? {
         switch kind {
         case .openAI: URL(string: "https://platform.openai.com/api-keys")!
         case .anthropic: URL(string: "https://platform.claude.com/docs/en/get-api-key")!
+        case .openAICompatible: nil
         }
     }
     static let anthropicHowToGetKey = "How to get a key"
     static let modelHeaderKey = "Models your key can use"
+    static let modelHeaderServer = "Models on this server"
     static let modelFooterKey = "Larger models answer better and cost more per question."
+    static let modelFooterServer = "Larger models answer better and may take longer on local hardware."
     static func keyConsent(_ kind: ProviderKind) -> String {
-        "When you ask with this key, your question and the book up to your place are sent to \(kind.displayName). \(consentSeries)"
+        if kind == .openAICompatible {
+            return "When you ask with this server, your question and the book up to your place are sent to your AI server. \(consentSeries)"
+        }
+        return "When you ask with this key, your question and the book up to your place are sent to \(kind.displayName). \(consentSeries)"
     }
     static let keyAgree = "Agree and Add Key"
+
+    // MARK: - OpenAI-compatible server
+
+    static let serverTitle = "OpenAI-compatible server"
+    static let serverAddressHeader = "Server"
+    static let serverAddressField = "Server address"
+    static let serverAddressPlaceholder = "http://localhost:11434/v1"
+    static let serverKeyField = "API key (optional)"
+    static let serverCheck = "Connect"
+    static let serverManualProceed = "Enter Model ID Manually"
+    static var serverFooter: String {
+        "Works with Ollama, LM Studio, llama.cpp, OpenRouter and other Chat Completions servers. Any key you add stays on this \(device)."
+    }
+    static let serverInvalidURL = "Enter a valid http:// or https:// server address without embedded credentials."
+    static let serverHTTPWarning = "Plain http:// sends your question and book excerpts unencrypted across the network."
+    static let serverFactCost = "Runs on the server you choose, under its operator’s terms"
+    static func serverConsent(_ host: String) -> String {
+        "When you ask with this server, your question and the book up to your place are sent to \(host). \(consentSeries)"
+    }
+    static let serverAgree = "Agree and Add Server"
+    static let serverManualModelHeader = "Model ID"
+    static let serverManualModelPlaceholder = "e.g. qwen3:32b"
+    static let serverKeyKeepPlaceholder = "Leave blank to keep saved key"
+    static let serverClearSavedKey = "Remove saved key"
+    static let manageServerAddress = "Server"
+    static let manageServerKeyNone = "None"
+    static let manageThinking = "Thinking"
+    static func thinkingLabel(_ level: OpenAICompatibleThinking) -> String {
+        switch level {
+        case .serverDefault: "Server default"
+        case .low: "Low"
+        case .medium: "Medium"
+        case .high: "High"
+        case .xhigh: "Extra high"
+        }
+    }
+    static let manageEditServer = "Edit Server"
+    static let manageRemoveServer = "Remove Server"
+    static var manageFooterServer: String { "Your server settings stay on this \(device). Keys aren’t synced or backed up." }
+    static var removeServerBody: String {
+        "Remove your AI server from this \(device)? Questions can't be sent there until you add it again."
+    }
 
     // MARK: - 20–22 Manage
 
@@ -278,7 +345,8 @@ enum AskAICopy {
     static let signOutConfirm = "Sign Out"
     /// Today's removal sentence, kept as it was.
     static func removeKeyBody(_ kind: ProviderKind) -> String {
-        "Remove the \(kind.displayName) key from this \(device)? Questions can't be sent to \(kind.displayName) until you add one again."
+        if kind == .openAICompatible { return removeServerBody }
+        return "Remove the \(kind.displayName) key from this \(device)? Questions can't be sent to \(kind.displayName) until you add one again."
     }
 
     // MARK: - 23–25 Search model
@@ -336,7 +404,12 @@ enum AskAICopy {
     }
     static var sheetAskOnDeviceInstead: String { "Ask on this \(device) instead" }
     static let sheetCaptionChatGPT = "Sent to OpenAI, using your ChatGPT plan"
-    static func sheetCaptionKey(_ kind: ProviderKind) -> String { "Sent to \(kind.displayName), using your key" }
+    static func sheetCaptionKey(_ kind: ProviderKind) -> String {
+        if kind == .openAICompatible { return "Sent to your AI server" }
+        return "Sent to \(kind.displayName), using your key"
+    }
+    static func sheetCaptionServer(_ host: String) -> String { "Sent to \(host)" }
+    static func chipServer(_ host: String) -> String { "Sent to \(host)" }
     static let nudgeTitle = "Want stronger answers?"
     static let nudgeBody = "Use your ChatGPT or Claude account."
     static let nudgeSetUp = "Set Up"

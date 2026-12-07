@@ -484,8 +484,8 @@ struct AskAISettingsPage: View {
     ) -> [AskAccountSlot] {
         AskAccountMethod.allCases.map { method in
             let kind = method.kind
-            if connected[kind] == method.authMethod { return .connected(method) }
-            if lost[kind] == method.authMethod { return .lost(method) }
+            if let auth = connected[kind], method.matches(auth) { return .connected(method) }
+            if let auth = lost[kind], method.matches(auth) { return .lost(method) }
             let other = connected[kind] ?? lost[kind]
             let subtitle = switch (method, other) {
             case (.chatGPT, .apiKey?): AskAICopy.addReplacesKey
@@ -521,16 +521,39 @@ struct AskAISettingsPage: View {
     }
 }
 
-/// One of the three ways to connect an account, as the accounts card lists
+/// One of the four ways to connect an account, as the accounts card lists
 /// them: each is its own row, and its Add opens its own page.
 enum AskAccountMethod: CaseIterable, Hashable {
     case chatGPT
     case openAIKey
     case anthropicKey
+    case openAICompatible
 
-    var kind: ProviderKind { self == .anthropicKey ? .anthropic : .openAI }
+    var kind: ProviderKind {
+        switch self {
+        case .chatGPT, .openAIKey: .openAI
+        case .anthropicKey: .anthropic
+        case .openAICompatible: .openAICompatible
+        }
+    }
 
-    var authMethod: AIKeys.AuthMethod { self == .chatGPT ? .chatGPTOAuth : .apiKey }
+    var authMethod: AIKeys.AuthMethod {
+        switch self {
+        case .chatGPT: .chatGPTOAuth
+        case .openAIKey, .anthropicKey: .apiKey
+        case .openAICompatible: .noKey
+        }
+    }
+
+    /// Whether a registration's auth method belongs to this row. An
+    /// OpenAI-compatible server can be connected either with or without a key.
+    func matches(_ auth: AIKeys.AuthMethod) -> Bool {
+        switch self {
+        case .chatGPT: auth == .chatGPTOAuth
+        case .openAIKey, .anthropicKey: auth == .apiKey
+        case .openAICompatible: auth == .noKey || auth == .apiKey
+        }
+    }
 
     /// Where its Add opens the add sheet: straight to this way's own page.
     var start: AskAddAccountStart {
@@ -538,6 +561,7 @@ enum AskAccountMethod: CaseIterable, Hashable {
         case .chatGPT: .chatGPT
         case .openAIKey: .key(.openAI)
         case .anthropicKey: .key(.anthropic)
+        case .openAICompatible: .customServer
         }
     }
 
@@ -546,6 +570,7 @@ enum AskAccountMethod: CaseIterable, Hashable {
         case .chatGPT: AskAICopy.addChatGPTTitle
         case .openAIKey: AskAICopy.addOpenAIKeyTitle
         case .anthropicKey: AskAICopy.addAnthropicKeyTitle
+        case .openAICompatible: AskAICopy.addCustomServerTitle
         }
     }
 
@@ -554,6 +579,7 @@ enum AskAccountMethod: CaseIterable, Hashable {
         case .chatGPT: AskAICopy.addChatGPTSubtitle
         case .openAIKey: AskAICopy.addOpenAIKeySubtitle
         case .anthropicKey: AskAICopy.addAnthropicKeySubtitle
+        case .openAICompatible: AskAICopy.addCustomServerSubtitle
         }
     }
 
@@ -562,6 +588,7 @@ enum AskAccountMethod: CaseIterable, Hashable {
         case .chatGPT: "chatGPT"
         case .openAIKey: "openAIKey"
         case .anthropicKey: "anthropicKey"
+        case .openAICompatible: "openAICompatible"
         }
     }
 }
@@ -641,7 +668,9 @@ struct AskAccountRow: View {
                 // Not the default badge: an Add row is not the account,
                 // even beside the other way into the same provider.
                 identity(
-                    title: method.title, isDefault: false, symbol: "key", tone: Palette.Band.neutral,
+                    title: method.title, isDefault: false,
+                    symbol: method == .openAICompatible ? "server.rack" : "key",
+                    tone: Palette.Band.neutral,
                     subtitle: subtitle, chevron: false,
                 )
                 Button {
@@ -670,15 +699,24 @@ struct AskAccountRow: View {
             get: { !settings.askProvidersOff.contains(kind.rawValue) },
             set: { AskDefaults.setProvider(kind, on: $0, settings: settings) },
         )
-        let subtitle = registration.authMethod == .chatGPTOAuth
-            ? AskAICopy.accountSubtitleChatGPT(registration.model.displayName)
-            : AskAICopy.accountSubtitleKey(registration.model.displayName)
+        let subtitle: String = if kind == .openAICompatible {
+            AskAICopy.accountSubtitleServer(
+                host: ProviderKind.serverDisplayHost(registration.baseURL),
+                model: registration.model.displayName,
+            )
+        } else if registration.authMethod == .chatGPTOAuth {
+            AskAICopy.accountSubtitleChatGPT(registration.model.displayName)
+        } else {
+            AskAICopy.accountSubtitleKey(registration.model.displayName)
+        }
         return HStack(spacing: 12) {
             NavigationLink {
                 AskProviderManagePage(kind: kind).settingsPage()
             } label: {
                 identity(
-                    title: kind.displayName, isDefault: isDefault, symbol: "person", tone: Palette.Band.provider,
+                    title: kind.displayName, isDefault: isDefault,
+                    symbol: kind == .openAICompatible ? "server.rack" : "person",
+                    tone: Palette.Band.provider,
                     subtitle: subtitle, chevron: true,
                 )
             }
@@ -833,6 +871,14 @@ struct AskDefaultPicker: View {
         case .anthropic, .openAI:
             AskChip(
                 symbol: "arrow.up.right", title: AskAICopy.chipProvider(place.provider ?? .anthropic),
+                tone: Palette.Band.provider,
+            )
+        case .openAICompatible:
+            AskChip(
+                symbol: "arrow.up.right",
+                title: AskAICopy.chipServer(
+                    ProviderKind.serverDisplayHost(coordinator.keys.registration(for: .openAICompatible)?.baseURL),
+                ),
                 tone: Palette.Band.provider,
             )
         }

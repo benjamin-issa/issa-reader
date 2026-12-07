@@ -20,23 +20,22 @@ struct AskAccountRowsTests {
         AskAISettingsPage.accountSlots(connected: connected, lost: lost)
     }
 
-    @Test("With nothing connected, the three ways are offered in order, each with what it costs")
+    @Test("With nothing connected, the four ways are offered in order, each with what it costs")
     func nothingConnected() {
         #expect(slots() == [
             .add(.chatGPT, subtitle: AskAICopy.addChatGPTSubtitle),
             .add(.openAIKey, subtitle: AskAICopy.addOpenAIKeySubtitle),
             .add(.anthropicKey, subtitle: AskAICopy.addAnthropicKeySubtitle),
+            .add(.openAICompatible, subtitle: AskAICopy.addCustomServerSubtitle),
         ])
     }
 
-    @Test("Each row's Add opens its own way in, by identity: the first, the middle and the last")
+    @Test("Each row's Add opens its own way in, by identity")
     func eachAddOpensItsOwnPage() {
         let starts = slots().map(\.method.start)
-        #expect(starts == [.chatGPT, .key(.openAI), .key(.anthropic)])
-        // The middle row is OpenAI's key, not the three ways again, and the
-        // last is Anthropic's key, not OpenAI's.
+        #expect(starts == [.chatGPT, .key(.openAI), .key(.anthropic), .customServer])
         #expect(!starts.contains(.options))
-        #expect(starts[1] != starts[2])
+        #expect(Set(starts).count == 4)
     }
 
     @Test("ChatGPT connected: its row is the account, and the OpenAI key says it replaces the sign-in")
@@ -45,6 +44,7 @@ struct AskAccountRowsTests {
             .connected(.chatGPT),
             .add(.openAIKey, subtitle: AskAICopy.addReplacesChatGPT),
             .add(.anthropicKey, subtitle: AskAICopy.addAnthropicKeySubtitle),
+            .add(.openAICompatible, subtitle: AskAICopy.addCustomServerSubtitle),
         ])
     }
 
@@ -54,6 +54,7 @@ struct AskAccountRowsTests {
             .add(.chatGPT, subtitle: AskAICopy.addReplacesKey),
             .connected(.openAIKey),
             .add(.anthropicKey, subtitle: AskAICopy.addAnthropicKeySubtitle),
+            .add(.openAICompatible, subtitle: AskAICopy.addCustomServerSubtitle),
         ])
     }
 
@@ -63,7 +64,14 @@ struct AskAccountRowsTests {
             .add(.chatGPT, subtitle: AskAICopy.addChatGPTSubtitle),
             .add(.openAIKey, subtitle: AskAICopy.addOpenAIKeySubtitle),
             .connected(.anthropicKey),
+            .add(.openAICompatible, subtitle: AskAICopy.addCustomServerSubtitle),
         ])
+    }
+
+    @Test("OpenAI-compatible server shows as connected both with and without an API key")
+    func customServerConnectedBothAuthModes() {
+        #expect(slots(connected: [.openAICompatible: .noKey]).last == .connected(.openAICompatible))
+        #expect(slots(connected: [.openAICompatible: .apiKey]).last == .connected(.openAICompatible))
     }
 
     @Test("Both providers connected")
@@ -72,6 +80,7 @@ struct AskAccountRowsTests {
             .connected(.chatGPT),
             .add(.openAIKey, subtitle: AskAICopy.addReplacesChatGPT),
             .connected(.anthropicKey),
+            .add(.openAICompatible, subtitle: AskAICopy.addCustomServerSubtitle),
         ])
     }
 
@@ -82,6 +91,7 @@ struct AskAccountRowsTests {
             .lost(.chatGPT),
             .add(.openAIKey, subtitle: AskAICopy.addReplacesChatGPT),
             .add(.anthropicKey, subtitle: AskAICopy.addAnthropicKeySubtitle),
+            .add(.openAICompatible, subtitle: AskAICopy.addCustomServerSubtitle),
         ])
         // Entering it again opens ChatGPT's page.
         #expect(rows[0].method.start == .chatGPT)
@@ -94,12 +104,13 @@ struct AskAccountRowsTests {
             .add(.chatGPT, subtitle: AskAICopy.addReplacesKey),
             .lost(.openAIKey),
             .lost(.anthropicKey),
+            .add(.openAICompatible, subtitle: AskAICopy.addCustomServerSubtitle),
         ])
         #expect(rows[1].method.start == .key(.openAI))
         #expect(rows[2].method.start == .key(.anthropic))
     }
 
-    @Test("The add sheet's three ways say what they replace as the card does, a lost key or sign-in included")
+    @Test("The add sheet's ways say what they replace as the card does, a lost key or sign-in included")
     func sheetSubtitles() {
         // Reached from None yet, where nothing reads: a stored key that no
         // longer reads is still what ChatGPT would replace.
@@ -107,6 +118,7 @@ struct AskAccountRowsTests {
         #expect(lostKey.addSubtitle(for: .chatGPT) == AskAICopy.addReplacesKey)
         #expect(lostKey.addSubtitle(for: .openAIKey) == AskAICopy.addOpenAIKeySubtitle)
         #expect(lostKey.addSubtitle(for: .anthropicKey) == AskAICopy.addAnthropicKeySubtitle)
+        #expect(lostKey.addSubtitle(for: .openAICompatible) == AskAICopy.addCustomServerSubtitle)
 
         let lostSignIn = slots(lost: [.openAI: .chatGPTOAuth])
         #expect(lostSignIn.addSubtitle(for: .chatGPT) == AskAICopy.addChatGPTSubtitle)
@@ -118,10 +130,13 @@ struct AskAccountRowsTests {
 
     @Test("Each way belongs to its provider and its kind of sign-in")
     func methods() {
-        #expect(AskAccountMethod.allCases.map(\.kind) == [.openAI, .openAI, .anthropic])
-        #expect(AskAccountMethod.allCases.map(\.authMethod) == [.chatGPTOAuth, .apiKey, .apiKey])
+        #expect(AskAccountMethod.allCases.map(\.kind) == [.openAI, .openAI, .anthropic, .openAICompatible])
+        #expect(AskAccountMethod.allCases.map(\.authMethod) == [.chatGPTOAuth, .apiKey, .apiKey, .noKey])
         #expect(AskAccountMethod.allCases.map(\.title)
-            == [AskAICopy.addChatGPTTitle, AskAICopy.addOpenAIKeyTitle, AskAICopy.addAnthropicKeyTitle])
-        #expect(Set(AskAccountMethod.allCases.map(\.identifier)).count == 3)
+            == [
+                AskAICopy.addChatGPTTitle, AskAICopy.addOpenAIKeyTitle,
+                AskAICopy.addAnthropicKeyTitle, AskAICopy.addCustomServerTitle,
+            ])
+        #expect(Set(AskAccountMethod.allCases.map(\.identifier)).count == 4)
     }
 }

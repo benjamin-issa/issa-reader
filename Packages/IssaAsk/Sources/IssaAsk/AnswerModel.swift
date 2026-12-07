@@ -70,6 +70,16 @@ public protocol AnswerModel: Sendable {
     /// tools it would be offered — or nil where there is no such count. Asked
     /// only of a large prompt, where the estimate's error could matter.
     func exactTokenCount(instructions: String, prompt: String, tools: [any AskTool]) async -> Int?
+
+    /// Whether `contextSize` is an authoritative limit reported by the model
+    /// or provider (as opposed to an unknown window on a custom server that
+    /// omits context size from `/v1/models`).
+    var hasFixedContextLimit: Bool { get }
+
+    /// Whether a Turn-1 `.tooMuchContext` overflow should silently retry with
+    /// fewer passages. False for OpenAI-compatible servers so a server loaded
+    /// with too little context fails safely and clearly instead of degrading.
+    var retriesSmallerOnOverflow: Bool { get }
 }
 
 public extension AnswerModel {
@@ -87,6 +97,10 @@ public extension AnswerModel {
     var tokenScale: Double { 1 }
 
     func exactTokenCount(instructions _: String, prompt _: String, tools _: [any AskTool]) async -> Int? { nil }
+
+    var hasFixedContextLimit: Bool { true }
+
+    var retriesSmallerOnOverflow: Bool { true }
 }
 
 // MARK: -
@@ -192,6 +206,10 @@ public struct AskGenerationOptions: Sendable, Hashable {
     public var temperature: Double
     public var sampling: Sampling
     public var reasoning: Reasoning?
+    /// Optional explicit `reasoning_effort` string for OpenAI-compatible
+    /// servers (`"low"`, `"medium"`, `"high"`, `"xhigh"`). Nil omits the field
+    /// so the server uses its own default.
+    public var reasoningEffort: String?
     /// How much of the start of the prompt, in UTF-16 units, stays the same
     /// from one question to the next at this place in the book — the excerpts
     /// from every chapter the reader has finished. A provider that caches a
@@ -206,6 +224,7 @@ public struct AskGenerationOptions: Sendable, Hashable {
         temperature: Double = 0,
         sampling: Sampling = .greedy,
         reasoning: Reasoning? = nil,
+        reasoningEffort: String? = nil,
         cacheablePrefix: Int? = nil,
         thread: AskThread? = nil,
     ) {
@@ -213,6 +232,7 @@ public struct AskGenerationOptions: Sendable, Hashable {
         self.temperature = temperature
         self.sampling = sampling
         self.reasoning = reasoning
+        self.reasoningEffort = reasoningEffort
         self.cacheablePrefix = cacheablePrefix
         self.thread = thread
     }
@@ -276,7 +296,7 @@ public final class AskThread: Sendable, Hashable {
     public func keep() {
         state.withLock {
             if let proposed = $0.proposed { $0.kept = proposed }
-            $0.keptTokens = $0.proposedTokens
+            if let proposedTokens = $0.proposedTokens { $0.keptTokens = proposedTokens }
             $0.proposed = nil
             $0.proposedTokens = nil
         }
@@ -327,6 +347,9 @@ public enum AskAnswerer: String, Sendable, Hashable, Codable, CaseIterable {
     case anthropic
     /// OpenAI, with the reader's own key, on the same terms.
     case openAI
+    /// Any OpenAI-compatible server the reader configures by URL (Ollama,
+    /// LM Studio, llama-server, OpenRouter, etc.).
+    case openAICompatible
 
     /// The name a reader knows each place by, for the sentences that say who
     /// could not answer. "Private Cloud Compute" is Apple's term and appears
@@ -337,6 +360,7 @@ public enum AskAnswerer: String, Sendable, Hashable, Codable, CaseIterable {
         case .cloud: "Apple's servers"
         case .anthropic: "Anthropic"
         case .openAI: "OpenAI"
+        case .openAICompatible: "Your AI server"
         }
     }
 
@@ -346,6 +370,7 @@ public enum AskAnswerer: String, Sendable, Hashable, Codable, CaseIterable {
         case .device, .cloud: nil
         case .anthropic: .anthropic
         case .openAI: .openAI
+        case .openAICompatible: .openAICompatible
         }
     }
 
@@ -354,6 +379,7 @@ public enum AskAnswerer: String, Sendable, Hashable, Codable, CaseIterable {
         switch provider {
         case .anthropic: self = .anthropic
         case .openAI: self = .openAI
+        case .openAICompatible: self = .openAICompatible
         }
     }
 }
@@ -483,6 +509,9 @@ public enum AskFailure: Error, Sendable, Hashable {
                 ? "Apple's servers don't support this book's language yet."
                 : "\(place) doesn't support this book's language yet."
         case .tooMuchContext:
+            if answerer == .openAICompatible {
+                return "Your AI server ran out of context for that question. Start a new question, or raise its context length (at least 32K)."
+            }
             return "That question needed more of the book than fits. Try asking something narrower."
         case .timedOut:
             return "\(place) took too long to answer. Try again."
@@ -492,7 +521,7 @@ public enum AskFailure: Error, Sendable, Hashable {
                 return "Apple's servers aren't available on this \(deviceNoun) right now."
             case .device:
                 return "This \(deviceNoun) doesn't support Apple Intelligence, so asking isn't available here."
-            case .anthropic, .openAI:
+            case .anthropic, .openAI, .openAICompatible:
                 return "\(place) isn't available right now. Try again later."
             }
         case .indexFailed:
@@ -506,22 +535,37 @@ public enum AskFailure: Error, Sendable, Hashable {
         case .cloudUnreachable:
             return "Couldn't reach Apple's servers. Check your connection and try again."
         case .keyRefused:
+            if answerer == .openAICompatible {
+                return "Your AI server refused the API key. Check it in Settings › Ask AI."
+            }
             return chatGPTPlan
                 ? "Your ChatGPT sign-in has expired or been removed. Sign in again in Settings › Ask AI."
                 : "\(place) refused your key. Check it in Settings › Ask AI."
         case .outOfCredit:
+            if answerer == .openAICompatible {
+                return "Your AI server reported an account or quota limit."
+            }
             return chatGPTPlan
                 ? "Your ChatGPT plan has reached its usage limit. Try again later."
                 : "Your \(place) account is out of credit or has reached its spending limit."
         case .rateLimited:
+            if answerer == .openAICompatible {
+                return "Your AI server is limiting how often you can ask. Try again in a minute."
+            }
             return chatGPTPlan
                 ? "ChatGPT is limiting how often you can ask on your plan. Try again in a minute."
                 : "\(place) is limiting how often your key can ask. Try again in a minute."
         case .modelUnavailable:
+            if answerer == .openAICompatible {
+                return "The model you chose isn't available on your AI server. Choose another in Settings › Ask AI."
+            }
             return chatGPTPlan
                 ? "The \(place) model you chose isn't available on your ChatGPT plan. Choose another in Settings › Ask AI."
                 : "The \(place) model you chose isn't available to your key. Choose another in Settings › Ask AI."
         case .providerUnreachable:
+            if answerer == .openAICompatible {
+                return "Couldn't reach your AI server. Check the address and your connection, then try again."
+            }
             return "Couldn't reach \(place). Check your connection and try again."
         case let .other(message):
             return message

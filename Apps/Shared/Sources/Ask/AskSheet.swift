@@ -548,11 +548,18 @@ struct AskSheet: View {
         }
         // The third label only where this book has earlier ones to send: the
         // same condition as the caption and the button that would send them.
-        return .caption(for: choice, authMethod: choiceAuthMethod, offersSeries: showsSeriesSendButtons)
+        return .caption(for: choice, authMethod: choiceAuthMethod, offersSeries: showsSeriesSendButtons, serverHost: choiceServerHost)
     }
 
     private var choiceAuthMethod: AIKeys.AuthMethod {
         choice.provider.flatMap { coordinator.keys.registration(for: $0)?.authMethod } ?? .apiKey
+    }
+
+    private var choiceServerHost: String? {
+        guard choice == .openAICompatible else { return nil }
+        return coordinator.keys.registration(for: .openAICompatible)?.baseURL.map {
+            ProviderKind.serverDisplayHost($0)
+        }
     }
 
     /// Apple's servers with today's allowance spent: when it comes back.
