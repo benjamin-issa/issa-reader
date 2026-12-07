@@ -295,8 +295,9 @@ the same app and held to the same rule: nothing goes to the developer. It has no
 the next heading.
 
 - A sign-in token for your server, in the Watch's own Keychain, on the Watch
-  only; and, in the app's preferences, your server's address and the name you
-  are signed in under.
+  only; and, in the app's preferences, your server's address, the name you
+  are signed in under, and your account's identifier on that server, which is
+  how the Watch can tell that a different account has signed in.
 - A cached copy of your library's list — titles, authors and covers — so the
   list draws offline. It is emptied when the Watch signs out.
 - The read-along books you download to the Watch.
@@ -304,7 +305,12 @@ the next heading.
   it and finished it. Your place is kept after a book is removed, so you can
   pick it up again.
 - Places not yet sent to your server, which wait on the Watch until it can
-  reach the server.
+  reach the server. If the Watch signs out first, it tries for a few seconds
+  to send them and then deletes any it could not; they are never sent under
+  another account.
+- Which books the iPhone asked it to remove while one of them was playing, so
+  the removal still happens after the app is closed, and a counter that puts
+  the iPhone's requests in order.
 - The Watch's settings: speed, the speaker rule, how finished books are cleared
   and how much room books may take.
 - A small snapshot of the current book — title, author, chapter, progress and a
@@ -328,7 +334,9 @@ it. That link is Apple's, runs only between your two devices, and is governed by
   the link's own storage;
 - the two keep the Watch's settings the same on both;
 - the iPhone tells the Watch which books you chose to keep on it, and when you
-  remove one or sign the Watch out from the iPhone;
+  remove one or sign the Watch out from the iPhone. Each of these carries a
+  counter and nothing else about you, so a message that arrives late is not
+  mistaken for a new one;
 - the Watch tells the iPhone which books are on it, by title, how large each
   is, how far each download has got, and how much room they take together. It
   does not report how much free space the Watch has;
@@ -348,7 +356,10 @@ deleting the app removes it.
 
 **Signing in.** The Watch normally uses your iPhone's sign-in: one token, held
 on both devices. "Sign out of this Watch" makes the Watch forget its copy.
-Signing out on the iPhone signs the Watch out as well. Where there is no
+Signing out on the iPhone signs the Watch out as well. Either way the books
+already on the Watch stay and still play, each with its place. If a different
+account then signs in to the same library, the Watch clears those places
+first, so one reader's place is never written into another's library. Where there is no
 signed-in iPhone to ask, the Watch can sign in on its own: it shows a short code
 and an address, you approve the code on your server's own page in a browser, and
 your server gives the Watch a token of its own; signing that Watch out also asks
