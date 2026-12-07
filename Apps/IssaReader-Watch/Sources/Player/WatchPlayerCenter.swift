@@ -106,18 +106,24 @@ final class WatchPlayerCenter {
 
     /// Stops whatever is open and lets go of it: the book was removed from
     /// the Watch, or the wearer signed out and its files went.
-    func close(bookID: String? = nil) async {
+    ///
+    /// - Parameter savingPlace: false to write nothing of where it stopped.
+    func close(bookID: String? = nil, savingPlace: Bool = true) async {
         guard let player, bookID == nil || player.bookID == bookID else { return }
         self.player = nil
-        await player.close()
+        await player.close(savingPlace: savingPlace)
     }
 
     /// Lets go of every place the Watch has kept, and of the book that is
     /// open: another reader has signed in, and where the last one left each
     /// book is not theirs to start from or to have written into their
     /// library.
+    ///
+    /// The open book is let go of with nothing saved: by now the library a
+    /// save reaches is the new reader's, and a close that kept the place
+    /// wrote the last reader's into it under a fresh stamp.
     func forgetListening() async {
-        await close()
+        await close(savingPlace: false)
         await places.removeAll()
         clearGlances()
     }

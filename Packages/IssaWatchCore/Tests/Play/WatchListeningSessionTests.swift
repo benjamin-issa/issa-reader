@@ -1024,4 +1024,30 @@ struct WatchListeningSessionTests {
         #expect(chunk >= 3, "the place kept is before the chapter that was playing")
         await rig.tearDown()
     }
+
+    /// Another reader has signed in on the library. By then the library a
+    /// save reaches is theirs, and a close that kept the place wrote the
+    /// last reader's into it, under a fresh stamp.
+    @Test("closed without its place, a book writes nothing anywhere: not from the close, and not from a pause still on its way")
+    func closedWithoutItsPlace() async throws {
+        let rig = await Rig()
+        try await rig.signIn(holding: nil)
+        await rig.session.open()
+        await rig.session.skip(by: 60)
+        await rig.session.play()
+        // The pause leaves a save of its own on its way.
+        rig.session.pause()
+
+        await rig.session.close(savingPlace: false)
+        await rig.session.settle()
+        #expect(rig.session.phase == .closed)
+        #expect(await rig.places.place(for: Self.bookID) == nil)
+        #expect(await rig.fakes.shelf.places.isEmpty)
+        #expect(await rig.fakes.link.listens.isEmpty)
+        let library = try #require(await rig.fakes.sync.library())
+        #expect(try await MutationQueue(store: library.store).pending().isEmpty)
+        #expect(try await library.store.book(Self.bookID)?.position == nil)
+        #expect(await rig.fakes.shelf.closed == [Self.bookID], "and the player has let go of it")
+        await rig.tearDown()
+    }
 }

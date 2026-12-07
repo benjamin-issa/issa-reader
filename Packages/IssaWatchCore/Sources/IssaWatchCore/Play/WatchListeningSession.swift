@@ -943,10 +943,17 @@ public final class WatchListeningSession {
 
     /// Stops, saves the place and lets go of the engine. The chunks already
     /// unpacked are left for the next opening.
-    public func close() async {
+    ///
+    /// - Parameter savingPlace: false where the place is no longer this
+    ///   Watch's to keep: another reader has signed in on its library, and
+    ///   where the last one stopped is not to be written into theirs.
+    ///   Nothing is then written anywhere, by the close or by any save still
+    ///   on its way: not on the Watch, not to the library, not to the iPhone.
+    public func close(savingPlace: Bool = true) async {
         // Before anything is waited on: an opening or a press of Play under
         // way finds the book closed at its next step.
         closings += 1
+        if !savingPlace { writer.forget() }
         writing?.cancel()
         writing = nil
         guard let coordinator else {
@@ -957,7 +964,7 @@ public final class WatchListeningSession {
         coordinator.player.pause()
         // Not while it is still opening: where it stands then is where it is
         // being opened at, which is not a place it has been heard to.
-        if phase != .opening, !isFinished { await save(stopping: true) }
+        if savingPlace, phase != .opening, !isFinished { await save(stopping: true) }
         // The pause before this one may have a save of its own still out,
         // holding the place this one was then told is already taken. The
         // book is not closed until that place has been kept.

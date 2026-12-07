@@ -178,6 +178,30 @@ struct WatchPositionWriterTests {
         #expect(try await rig.store.book(Self.bookID)?.position == nil)
     }
 
+    @Test("a writer told to forget writes nothing more: not on the Watch, not in the catalogue, not queued, not sent, not to the iPhone")
+    func aForgottenWriter() async throws {
+        let rig = try await Rig()
+        defer { rig.tearDown() }
+        WriterServer.prime()
+        try await rig.store.upsert(PlayFixtures.book(Self.bookID, status: "Reading"))
+        let writer = rig.writer()
+        Self.begin(writer)
+
+        // Another reader has signed in.
+        writer.forget()
+        // Even a place the wearer named, at a stop.
+        let accepted = await writer.write(Self.sample(0.25), origin: .chosen, stopping: true)
+        await writer.settle()
+
+        #expect(!accepted)
+        #expect(await rig.places.place(for: Self.bookID) == nil)
+        #expect(await rig.fakes.shelf.places.isEmpty)
+        #expect(try await rig.queued().isEmpty)
+        #expect(WriterServer.requests.isEmpty)
+        #expect(await rig.fakes.link.listens.isEmpty)
+        #expect(try await rig.store.book(Self.bookID)?.position == nil)
+    }
+
     @Test("a held clock saves nothing the clock arrives at, and everything once the wearer names a place")
     func aHeldClock() async throws {
         let rig = try await Rig()

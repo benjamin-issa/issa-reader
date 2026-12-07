@@ -327,12 +327,15 @@ final class WatchPlayerModel {
     }
 
     /// Stops the book and lets go of it.
-    func close() async {
+    ///
+    /// - Parameter savingPlace: false to write nothing of where it stopped,
+    ///   anywhere: another reader has signed in.
+    func close(savingPlace: Bool = true) async {
         isClosed = true
         sleepTimer.cancel()
         remote.tearDown()
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
-        await session.close()
+        await session.close(savingPlace: savingPlace)
     }
 
     // MARK: - The system's Now Playing, and the complications

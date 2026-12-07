@@ -106,6 +106,9 @@ public final class WatchPositionWriter {
     private var lastPublished: Double?
     /// The timestamp of the last place this writer saved.
     public private(set) var lastSavedTimestamp: Double?
+    /// Set when the places this writer was given are not its to keep any
+    /// more: another reader has signed in. See `forget`.
+    private var isForgotten = false
 
     /// - Parameters:
     ///   - status: told how each attempt to send went, for the Offline card.
@@ -159,6 +162,16 @@ public final class WatchPositionWriter {
     /// Whether the clock is held: nothing it arrives at is being saved.
     public var isHeld: Bool { positionGuard.awaitingChoice }
 
+    /// Writes nothing more, for good: not on the Watch, not to the library,
+    /// not to the iPhone. A write already under way stops at its next step.
+    ///
+    /// For a book let go of because another reader has signed in: where the
+    /// last one stopped is theirs, and the library a save would now reach
+    /// is the new reader's.
+    public func forget() {
+        isForgotten = true
+    }
+
     /// Saves a place.
     ///
     /// - Parameters:
@@ -170,6 +183,7 @@ public final class WatchPositionWriter {
     ///   nowhere: not on the Watch, not in the queue.
     @discardableResult
     public func write(_ sample: PlaceSample, origin: PositionOrigin, stopping: Bool = false) async -> Bool {
+        guard !isForgotten else { return false }
         switch positionGuard.decide(sample.locator.locations?.totalProgression, origin: origin) {
         case .allow:
             if refusalLogged != nil {
@@ -192,6 +206,9 @@ public final class WatchPositionWriter {
         // On the Watch first. Everything after this can wait on a network;
         // this is what the next opening of the book reads.
         await places.save(place, for: bookID)
+        // Forgotten while it was kept: the places are being cleared behind
+        // this, and none of it goes any further.
+        guard !isForgotten else { return false }
         lastSavedTimestamp = timestamp
         await ports.shelf.recordPlace(
             WatchShelfPlace(
@@ -200,7 +217,9 @@ public final class WatchPositionWriter {
                 date: Date(timeIntervalSince1970: timestamp / 1000)),
             for: bookID)
 
-        if let library = await ports.sync.library() {
+        let library = await ports.sync.library()
+        guard !isForgotten else { return false }
+        if let library {
             place.wasQueued = await Self.send(place, for: bookID, to: library, places: places)
             // Sent behind the caller's back. A server out of reach answers
             // after a minute or not at all, and what called this is a pause,
@@ -215,6 +234,7 @@ public final class WatchPositionWriter {
                 await self?.advanceStatus(after: locator, library: library)
             }
         }
+        guard !isForgotten else { return false }
         await publish(place, stopping: stopping)
         return true
     }
