@@ -372,8 +372,10 @@ class ReaderModel(
 
     /**
      * Whether this book may appear outside the app: the widget's snapshot. A
-     * book from the reader's files never does — PRIVACY-ANDROID.md promises they are
-     * never sent anywhere.
+     * book from the reader's files never does — PRIVACY-ANDROID.md promises it
+     * stays out of the widget. (A question the reader sends to a provider about
+     * one is the one thing that carries its text off the phone, and the policy
+     * says so.)
      */
     val publishesToSystem: Boolean get() = !isLocal
 
