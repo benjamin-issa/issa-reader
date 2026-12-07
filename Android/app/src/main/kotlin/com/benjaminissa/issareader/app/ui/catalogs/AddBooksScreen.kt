@@ -137,7 +137,7 @@ fun AddBooksScreen(onBack: () -> Unit) {
                     BackButton(onBack, Modifier.testTag("button.addBooksBack"))
                 }
                 AddBooksContent(
-                    onCatalog = { pages.push(CatalogPage.AddCatalog) },
+                    onCatalog = { pages.push(CatalogPage.AddCatalog()) },
                     onFiles = { runCatching { choose.launch(LOCAL_BOOK_TYPES) } },
                     modifier = Modifier
                         .widthIn(max = 460.dp)
@@ -161,12 +161,23 @@ internal val LOCAL_BOOK_TYPES = arrayOf("application/epub+zip", "application/oct
 
 /** A page pushed over the list of the reader's own books, or over "Add your books". */
 internal sealed interface CatalogPage {
-    /** What this page's scroll and fields are kept under while another is over it. */
+    /**
+     * What this page's scroll and fields are kept under while another is
+     * over it, and what tells it from another page like it.
+     */
     val key: String
 
-    data object AddCatalog : CatalogPage {
-        override val key: String = "addCatalog"
+    /** The same page as [other], whatever their keys: what a second tap would push again. */
+    fun isSame(other: CatalogPage): Boolean = when (this) {
+        is AddCatalog -> other is AddCatalog
+        is Browser -> other is Browser && this.copy(key = other.key) == other
     }
+
+    /**
+     * "Add a catalog". A key of its own each time it is pushed: a sign-in
+     * that finishes after the reader has left closes this page and no other.
+     */
+    data class AddCatalog(override val key: String = UUID.randomUUID().toString()) : CatalogPage
 
     /**
      * One page of a catalog: its first, a folder's, or a search's results.
@@ -198,7 +209,13 @@ internal class CatalogPages(initial: List<CatalogPage> = emptyList()) {
     private val models = HashMap<String, CatalogFeedModel>()
     private val left = ArrayList<String>()
 
+    /**
+     * Not a page the same as the one on top: a second tap can land on the
+     * page sliding away, and the page would be there twice, Back needed
+     * twice to leave it.
+     */
     fun push(page: CatalogPage) {
+        if (stack.lastOrNull()?.isSame(page) == true) return
         stack = stack + page
     }
 
@@ -208,6 +225,15 @@ internal class CatalogPages(initial: List<CatalogPage> = emptyList()) {
         models.remove(top.key)
         left.add(top.key)
         stack = stack.dropLast(1)
+    }
+
+    /**
+     * Takes [page] away if it is still on top, and nothing otherwise: for
+     * work that finishes after the reader may have left the page, such as a
+     * sign-in, and must not close whatever they went on to.
+     */
+    fun pop(page: CatalogPage) {
+        if (stack.lastOrNull()?.key == page.key) pop()
     }
 
     fun model(page: CatalogPage.Browser, library: LocalLibrary, scope: CoroutineScope): CatalogFeedModel =
@@ -222,7 +248,7 @@ internal class CatalogPages(initial: List<CatalogPage> = emptyList()) {
             save = { pages ->
                 pages.stack.flatMap { page ->
                     when (page) {
-                        CatalogPage.AddCatalog -> listOf("add", "", "", "", page.key)
+                        is CatalogPage.AddCatalog -> listOf("add", "", "", "", page.key)
                         is CatalogPage.Browser -> listOf("browse", page.catalogId, page.url, page.title, page.key)
                     }
                 }
@@ -232,7 +258,7 @@ internal class CatalogPages(initial: List<CatalogPage> = emptyList()) {
                     saved.chunked(5).mapNotNull { fields ->
                         when {
                             fields.size < 5 -> null
-                            fields[0] == "add" -> CatalogPage.AddCatalog
+                            fields[0] == "add" -> CatalogPage.AddCatalog(fields[4])
                             else -> CatalogPage.Browser(fields[1], fields[2], fields[3], fields[4])
                         }
                     },
@@ -270,7 +296,9 @@ internal fun CatalogPagesHost(pages: CatalogPages, library: LocalLibrary, scope:
         kept.SaveableStateProvider(top?.key ?: "root") {
             when (top) {
                 null -> root()
-                CatalogPage.AddCatalog -> AddCatalogScreen(library.catalogs, onBack = pages::pop, onAdded = pages::pop)
+                // Added once the sign-in answers, which may be after the
+                // reader has gone back and on to another page.
+                is CatalogPage.AddCatalog -> AddCatalogScreen(library.catalogs, onBack = pages::pop, onAdded = { pages.pop(top) })
                 is CatalogPage.Browser -> CatalogBrowserScreen(
                     catalogId = top.catalogId,
                     fallbackTitle = top.title,

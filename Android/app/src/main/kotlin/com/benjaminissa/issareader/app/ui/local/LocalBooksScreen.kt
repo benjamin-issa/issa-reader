@@ -162,7 +162,7 @@ fun LocalBooksScreen(standalone: Boolean, onConnectServer: () -> Unit) {
             standalone = standalone,
             onConnectServer = onConnectServer,
             onBack = if (standalone) null else ({ dispatcher?.onBackPressed() }),
-            onAddCatalog = { pages.push(CatalogPage.AddCatalog) },
+            onAddCatalog = { pages.push(CatalogPage.AddCatalog()) },
             onBrowse = { catalog -> pages.push(CatalogPage.Browser(catalog.id, catalog.url.toString(), catalog.name)) },
         )
     }
