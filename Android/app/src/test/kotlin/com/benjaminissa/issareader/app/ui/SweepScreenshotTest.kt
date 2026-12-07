@@ -13,13 +13,16 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
 import com.benjaminissa.issareader.app.NoMotion
 import com.benjaminissa.issareader.app.ask.AskAICopy
 import com.benjaminissa.issareader.app.ask.AskDefaults
@@ -48,6 +51,7 @@ import com.benjaminissa.issareader.app.ui.fixture.AppDriver
 import com.benjaminissa.issareader.app.ui.fixture.CatalogFixture
 import com.benjaminissa.issareader.app.ui.reader.LocalReaderBook
 import com.benjaminissa.issareader.core.InMemoryKeyValueStore
+import com.benjaminissa.issareader.core.opds.OpdsProbe
 import com.benjaminissa.issareader.testing.Fixtures
 import com.benjaminissa.issareader.app.ui.fixture.FixtureServer
 import com.benjaminissa.issareader.app.ui.fixture.PageDrag
@@ -70,6 +74,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import java.io.File
+import java.net.URI
 import kotlin.coroutines.EmptyCoroutineContext
 import org.junit.After
 import org.junit.Rule
@@ -281,6 +286,81 @@ abstract class SweepScreenshotTest(private val device: Sweep.Device, private val
         compose.onAllNodesWithTag("catalog.download")[0].performClick()
         driver.waitForNode(hasTestTag("catalog.onDevice"))
         capture("catalogDownloaded")
+    }
+
+    /** The catalog's books, by the page a row's own controls reach it from. */
+    private fun openAllBooks() {
+        launchSignedOut(catalogs = 2)
+        driver.waitForNode(hasTestTag("localCatalog.row"))
+        compose.onAllNodesWithTag("localCatalog.row")[0].performClick()
+        driver.waitForNode(hasTestTag("catalog.folder"))
+        compose.onAllNodesWithTag("catalog.folder")[0].performClick()
+        driver.waitForNode(hasText("The Time Machine"))
+    }
+
+    /**
+     * A download the catalog does not have after all: the row says why, in
+     * the alert colour, and offers it again. Only a picture can show the
+     * colour.
+     */
+    @Test
+    fun catalogDownloadFailed() {
+        openAllBooks()
+        // The second book that offers a download; the fixture has no file for it.
+        compose.onAllNodesWithTag("catalog.download")[1].performClick()
+        driver.waitForNode(hasTestTag("catalog.retryDownload"))
+        capture("catalogDownloadFailed")
+    }
+
+    /** A search of a catalog: its results are a page of their own, named for the words. */
+    @Test
+    fun catalogSearch() {
+        launchSignedOut(catalogs = 2)
+        driver.waitForNode(hasTestTag("localCatalog.row"))
+        compose.onAllNodesWithTag("localCatalog.row")[0].performClick()
+        driver.waitForNode(hasTestTag("field.catalogSearch"))
+        compose.onNodeWithTag("field.catalogSearch").performTextReplacement("the")
+        compose.onNodeWithTag("field.catalogSearch").performImeAction()
+        driver.waitForNode(hasText("The Time Machine"))
+        capture("catalogSearch")
+    }
+
+    /** A catalog whose address no longer answers as one: the page says so, and offers to try again. */
+    @Test
+    fun catalogFailure() {
+        val library = launchSignedOut(catalogs = 1)
+        checkNotNull(library.catalogs.add("Old Shelf", OpdsProbe(URI("https://notcatalog.issa-fixture.test/opds"), "Old Shelf", signIn = null)))
+        driver.waitFor { compose.onAllNodesWithTag("localCatalog.row").fetchSemanticsNodes().size == 2 }
+        compose.onAllNodesWithTag("localCatalog.row")[1].performClick()
+        driver.waitForNode(hasTestTag("catalog.failure"))
+        capture("catalogFailure")
+    }
+
+    /**
+     * The list with catalogs and no books yet, and what a catalog's row
+     * offers on a long press: its menu, the name to change, and the question
+     * asked before it is removed. The middle row of three, not the first.
+     */
+    @Test
+    fun localBooksCatalogDialogs() {
+        launchSignedOut(catalogs = 3)
+        driver.waitForNode(hasTestTag("localBooks.noBooks"))
+        capture("localBooksNoBooks")
+
+        compose.onAllNodesWithTag("localCatalog.row")[1].performTouchInput { longClick() }
+        driver.waitForNode(hasTestTag("menu.renameCatalog"))
+        captureScreen("catalogRowMenu")
+        tap("menu.renameCatalog")
+        driver.waitForNode(hasTestTag("field.renameCatalog"))
+        captureScreen("catalogRename")
+        compose.onNode(hasText("Cancel")).performClick()
+        driver.settle()
+
+        compose.onAllNodesWithTag("localCatalog.row")[1].performTouchInput { longClick() }
+        driver.waitForNode(hasTestTag("menu.removeCatalog"))
+        tap("menu.removeCatalog")
+        driver.waitForNode(hasTestTag("button.removeCatalog"))
+        captureScreen("catalogRemove")
     }
 
     /** A catalog whose saved sign-in no longer works asks again in place, and over plain HTTP says so. */
