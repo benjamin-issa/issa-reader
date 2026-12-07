@@ -12,7 +12,14 @@ public enum DiskSpace {
     public static func available(
         at url: URL = StorageRoot.url,
     ) -> Int64? {
-        #if os(tvOS) || os(watchOS)
+        #if os(watchOS)
+        // Not `volumeAvailableCapacity`, which is an `Int`: on an older Watch
+        // (arm64_32) that is 32 bits, and cannot hold the 2 GiB or more a
+        // Watch often has free. The file system's own number, read whole.
+        guard let attributes = try? FileManager.default.attributesOfFileSystem(forPath: url.path),
+              let free = attributes[.systemFreeSize] as? NSNumber else { return nil }
+        return free.int64Value
+        #elseif os(tvOS)
         guard let values = try? url.resourceValues(forKeys: [.volumeAvailableCapacityKey]),
               let capacity = values.volumeAvailableCapacity else { return nil }
         return Int64(capacity)
