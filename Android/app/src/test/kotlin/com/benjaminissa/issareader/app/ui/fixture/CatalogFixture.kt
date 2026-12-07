@@ -19,6 +19,8 @@ import java.io.File
 import java.net.ConnectException
 import java.net.URI
 import java.util.Base64
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /**
  * Catalogs for the layout sweep and the screens' tests, without a network:
@@ -36,7 +38,8 @@ import java.util.Base64
  *
  * Anything else is refused, as a host that is not there is. The one book
  * that downloads is the read-along the suites already carry
- * (`readalong.epub`). Covers are 404 on purpose, as the Storyteller fixture's
+ * (`readalong.epub`), unless a test's library asks for another
+ * (`alsoServes`). Covers are 404 on purpose, as the Storyteller fixture's
  * are: every row then draws its placeholder, and two runs produce the same
  * pixels.
  */
@@ -50,7 +53,7 @@ object CatalogFixture {
     const val PASSWORD = "maple-street"
 
     /** A transport whose every request is answered here, never the network. */
-    val http: OkHttpClient = OkHttpClient.Builder().addInterceptor(Interceptor(::answer)).build()
+    val http: OkHttpClient = OkHttpClient.Builder().addInterceptor { chain -> answer(chain) }.build()
 
     /**
      * A local library of a test's own, whose catalogs talk to this fixture.
@@ -61,8 +64,21 @@ object CatalogFixture {
      *   a sign-in: a first, a middle and a last row).
      * @param password what is kept for the catalogs that sign in; a wrong one
      *   makes their first page ask again.
+     * @param alsoServes books on the shelf whose files this library's
+     *   catalogs serve as well, by the shelf's id for them (`alice`): for a
+     *   test that downloads a row other than the first. The sweep's
+     *   libraries serve only the first, so its failed download stays one.
+     * @param signInHeld holds every signed-in request to the home catalog
+     *   until it is counted down: a sign-in still on its way.
      */
-    fun library(base: File, scope: CoroutineScope, planted: Int, password: String = PASSWORD): LocalLibrary {
+    fun library(
+        base: File,
+        scope: CoroutineScope,
+        planted: Int,
+        password: String = PASSWORD,
+        alsoServes: Set<String> = emptySet(),
+        signInHeld: CountDownLatch? = null,
+    ): LocalLibrary {
         val store = CatalogStore(File(base, "Catalogs"), CatalogLibrary.MemorySecrets())
         if (planted >= 1) store.add(OpdsCatalog(name = "Maple Street Library", url = OPEN))
         if (planted >= 2) {
@@ -83,7 +99,12 @@ object CatalogFixture {
                 password = password,
             )
         }
-        val catalogs = CatalogLibrary(store = store, http = http, scratch = File(base, "Downloads"), scope = scope)
+        val transport = if (alsoServes.isEmpty() && signInHeld == null) {
+            http
+        } else {
+            OkHttpClient.Builder().addInterceptor { chain -> answer(chain, alsoServes, signInHeld) }.build()
+        }
+        val catalogs = CatalogLibrary(store = store, http = transport, scratch = File(base, "Downloads"), scope = scope)
         return LocalLibrary(
             root = File(base, "Local"),
             storeDirectory = File(base, "Store"),
@@ -96,16 +117,17 @@ object CatalogFixture {
 
     // Routing
 
-    private fun answer(chain: Interceptor.Chain): Response {
+    private fun answer(chain: Interceptor.Chain, alsoServes: Set<String> = emptySet(), signInHeld: CountDownLatch? = null): Response {
         val url = chain.request().url
         val signedIn = chain.request().header("Authorization") ==
             "Basic " + Base64.getEncoder().encodeToString("$USERNAME:$PASSWORD".encodeToByteArray())
         val isHome = url.host == "192.168.1.10" && url.port == 8080
+        if (signInHeld != null && isHome && signedIn) signInHeld.await(60, TimeUnit.SECONDS)
         return when {
-            url.scheme == "https" && url.host == "catalog.issa-fixture.test" -> page(chain, url, "Maple Street Library")
+            url.scheme == "https" && url.host == "catalog.issa-fixture.test" -> page(chain, url, "Maple Street Library", alsoServes)
             url.scheme == "https" && url.host == "signin.issa-fixture.test" ->
-                if (signedIn) page(chain, url, "Members' Reading Room") else challenge(chain)
-            url.scheme == "http" && isHome -> if (signedIn) page(chain, url, "Home Shelf") else challenge(chain)
+                if (signedIn) page(chain, url, "Members' Reading Room", alsoServes) else challenge(chain)
+            url.scheme == "http" && isHome -> if (signedIn) page(chain, url, "Home Shelf", alsoServes) else challenge(chain)
             url.scheme == "https" && url.host == "notcatalog.issa-fixture.test" ->
                 respond(chain, 200, "text/html", "<html><body>Hello</body></html>".encodeToByteArray())
             else -> throw ConnectException("Connection refused")
@@ -113,6 +135,14 @@ object CatalogFixture {
     }
 
     private const val ATOM = "application/atom+xml;profile=opds-catalog"
+
+    private fun page(chain: Interceptor.Chain, url: HttpUrl, catalog: String, alsoServes: Set<String>): Response {
+        val book = url.encodedPath.removePrefix("/opds/books/").removeSuffix(".epub")
+        if (url.encodedPath == "/opds/books/$book.epub" && book in alsoServes) {
+            return respond(chain, 200, "application/epub+zip", Fixtures.epub("$book.epub").readBytes())
+        }
+        return page(chain, url, catalog)
+    }
 
     private fun page(chain: Interceptor.Chain, url: HttpUrl, catalog: String): Response = when (url.encodedPath) {
         "/opds", "/opds/" -> respond(chain, 200, ATOM, root(catalog).encodeToByteArray())

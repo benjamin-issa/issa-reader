@@ -13,6 +13,7 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import com.benjaminissa.issareader.app.local.LocalBooksRoute
@@ -38,6 +39,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.io.File
+import java.util.concurrent.CountDownLatch
 
 /**
  * An OPDS catalog, end to end, as a reader with no server meets it: the
@@ -63,8 +65,10 @@ class CatalogsFlowTest {
     @After
     fun tearDown() = scope.cancel()
 
-    private fun launch(catalogs: Int): LocalLibrary {
-        val library = CatalogFixture.library(File(temp.root, "device"), scope, planted = catalogs)
+    private fun launch(catalogs: Int, alsoServes: Set<String> = emptySet(), signInHeld: CountDownLatch? = null): LocalLibrary {
+        val library = CatalogFixture.library(
+            File(temp.root, "device"), scope, planted = catalogs, alsoServes = alsoServes, signInHeld = signInHeld,
+        )
         scope.launch { library.load() }
         driver.launch(signedIn = false, local = library, localRoute = LocalBooksRoute(InMemoryKeyValueStore()))
         driver.waitFor { library.isLoaded }
@@ -94,10 +98,20 @@ class CatalogsFlowTest {
     private fun fieldText(tag: String): String? =
         compose.onNodeWithTag(tag).fetchSemanticsNode().config.getOrNull(SemanticsProperties.EditableText)?.text
 
-    /** From the sign-in screen to a downloaded book on the list. */
+    /** What a book row's Download says it downloads. */
+    private fun downloadLabels(): List<String?> =
+        compose.onAllNodesWithTag("catalog.download", useUnmergedTree = true).fetchSemanticsNodes().map {
+            it.config.getOrNull(SemanticsProperties.ContentDescription)?.joinToString()
+        }
+
+    /**
+     * From the sign-in screen to a downloaded book on the list. By identity,
+     * on the second of the books that offer a download, not the first: the
+     * book that lands is the one pressed.
+     */
     @Test
     fun `add a catalog and download a book`() {
-        val library = launch(catalogs = 0)
+        val library = launch(catalogs = 0, alsoServes = setOf("alice"))
         driver.waitForNode(hasTestTag("button.withoutStoryteller"))
         tap("button.withoutStoryteller")
         assertTrue("the first press did not lead to Add your books", showing("screen.addBooks"))
@@ -136,24 +150,79 @@ class CatalogsFlowTest {
         driver.settle()
         // Every kind the format rule sorts is on the page, and only the EPUBs offer a download.
         assertTrue(driver.exists(hasTestTag("catalog.notSupported")))
-        val first = compose.onAllNodesWithTag("catalog.download", useUnmergedTree = true)[0]
-        val label = first.fetchSemanticsNode().config.getOrNull(SemanticsProperties.ContentDescription)?.joinToString()
-        assertTrue("the first download is $label", label?.contains("The Patient Record of the Days") == true)
-        first.performClick()
+        val labels = downloadLabels()
+        assertTrue("the first download is ${labels.getOrNull(0)}", labels.getOrNull(0)?.contains("The Patient Record of the Days") == true)
+        assertTrue("the second download is ${labels.getOrNull(1)}", labels.getOrNull(1)?.contains("Alice's Adventures in Wonderland") == true)
+        compose.onAllNodesWithTag("catalog.download", useUnmergedTree = true)[1].performClick()
         driver.waitForNode(hasTestTag("catalog.onDevice"))
 
         // The book that landed is the one pressed, and it knows where it came from.
         val added = library.books.single()
-        assertEquals("The Patient Record of the Days", added.title)
-        assertEquals("urn:fixture:book:patient-record", added.localCopy?.catalog?.entryId)
+        assertEquals("Alice's Adventures in Wonderland", added.title)
+        assertEquals("urn:fixture:book:alice", added.localCopy?.catalog?.entryId)
         assertEquals("Maple Street Library", added.localCopy?.catalog?.catalogName)
+        // The first is as it was: still to download.
+        assertEquals(1, compose.onAllNodesWithTag("catalog.onDevice", useUnmergedTree = true).fetchSemanticsNodes().size)
+        assertTrue(downloadLabels().first()?.contains("The Patient Record of the Days") == true)
 
-        // Back out to the list: the book is on it, a book like any other.
+        // Back out to the list: the book is on it, a book like any other, and the first is not.
         back()
         back()
         driver.waitForNode(hasTestTag("localBook.row"))
-        assertTrue(driver.exists(hasText("The Patient Record of the Days")))
+        assertTrue(driver.exists(hasText("Alice's Adventures in Wonderland")))
+        assertFalse(driver.exists(hasText("The Patient Record of the Days")))
         assertFalse(showing("screen.catalogBrowser"))
+    }
+
+    /**
+     * A sign-in still on its way when the reader leaves "Add a catalog"
+     * adds the catalog when it answers, and closes nothing: the page the
+     * reader has gone on to stays.
+     */
+    @Test
+    fun `a sign-in that answers after the reader has left closes nothing`() {
+        val held = CountDownLatch(1)
+        val library = launch(catalogs = 1, signInHeld = held)
+        try {
+            driver.waitForNode(hasTestTag("screen.localBooks"))
+            tap("button.addLocalBook")
+            tap("menu.addCatalog")
+            driver.waitForNode(hasTestTag("screen.addCatalog"))
+            type("192.168.1.10:8080/opds", "field.catalogAddress")
+            driver.waitForNode(hasTestTag("button.addCatalog"))
+            type(CatalogFixture.USERNAME, "field.catalogUsername")
+            type(CatalogFixture.PASSWORD, "field.catalogPassword")
+            tap("button.addCatalog")
+
+            // Back before the catalog has answered, and into another catalog.
+            back()
+            driver.waitForNode(hasTestTag("localCatalog.row"))
+            assertFalse(showing("screen.addCatalog"))
+            compose.onAllNodesWithTag("localCatalog.row")[0].performClick()
+            driver.waitForNode(hasTestTag("catalog.folder"))
+            assertEquals(1, library.catalogs.catalogs.size)
+        } finally {
+            held.countDown()
+        }
+        driver.waitFor { library.catalogs.catalogs.size == 2 }
+        driver.settle()
+        assertTrue("the sign-in closed the page the reader was on", showing("screen.catalogBrowser"))
+        assertTrue(showing("catalog.folder"))
+    }
+
+    /** A search that finds nothing says so, in its own words. */
+    @Test
+    fun `a search with no results says so`() {
+        launch(catalogs = 1)
+        driver.waitForNode(hasTestTag("localCatalog.row"))
+        compose.onAllNodesWithTag("localCatalog.row")[0].performClick()
+        driver.waitForNode(hasTestTag("field.catalogSearch"))
+        compose.onNodeWithTag("field.catalogSearch").performTextReplacement("zeppelin")
+        compose.onNodeWithTag("field.catalogSearch").performImeAction()
+        driver.waitForNode(hasText("Results"))
+        driver.settle()
+        assertTrue("an empty search page did not say there were no results", driver.exists(hasText("No results")))
+        assertFalse(driver.exists(hasText("Nothing here yet")))
     }
 
     /**
