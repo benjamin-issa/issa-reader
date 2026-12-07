@@ -326,6 +326,22 @@ class SeriesAskTest {
         }
     }
 
+    /**
+     * "How did book 4 wrap up?": the book before this one by its number, as
+     * a whole number, across any space a question can hold. The pattern is
+     * spelled without `(?U)`, which Android's engine rejects; on a phone it
+     * is run by the app's `SeriesPatternTest`.
+     */
+    @Test
+    fun asksAboutPreviousBookByItsNumber() {
+        for (question in listOf("How did book 4 end?", "How did Book 4 wrap up?", "How did book 4 end?", "Recap book  4")) {
+            assertTrue(question, SeriesRetriever.asksAboutPreviousBook(question, previousNumber = 4))
+        }
+        for (question in listOf("How did book 45 end?", "How did book 3 end?")) {
+            assertFalse(question, SeriesRetriever.asksAboutPreviousBook(question, previousNumber = 4))
+        }
+    }
+
     /** `Passage.isCovered` tells apart the same spine and offsets in two books. */
     @Test
     fun passageCoverageDoesNotCollideAcrossBooks() {

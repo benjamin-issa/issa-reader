@@ -463,8 +463,11 @@ class SeriesRetriever(
          * and with [AskRetriever.genericRecapWords], so a question about
          * something in particular ("ring", "battle") is still a search and
          * not the last chapter.
+         *
+         * Public, and not internal, so the app's device suite can run it on
+         * the regex engine a phone has (`SeriesPatternTest`).
          */
-        internal fun asksAboutPreviousBook(question: String, terms: QueryTerms? = null, previousNumber: Int? = null): Boolean {
+        fun asksAboutPreviousBook(question: String, terms: QueryTerms? = null, previousNumber: Int? = null): Boolean {
             val lower = question.lowercasedSwift()
             var referencesPrevious = lower.contains("previous book") ||
                 lower.contains("last book") ||
@@ -472,8 +475,11 @@ class SeriesRetriever(
                 lower.contains("book before")
             if (!referencesPrevious && previousNumber != null && previousNumber >= 1) {
                 // `\b` and `\s` as `NSRegularExpression` reads them: by
-                // Unicode's own classes.
-                referencesPrevious = Regex("(?U)\\bbook\\s+$previousNumber\\b").containsMatchIn(lower)
+                // Unicode's own classes, spelled out ([Patterns.BOUNDARY],
+                // [Patterns.SPACE]) rather than asked for with `(?U)`. The
+                // JVM reads that flag; Android's ICU engine rejects it, and
+                // every series question that named nobody threw on a phone.
+                referencesPrevious = Regex("${Patterns.BOUNDARY}book${Patterns.SPACE}+$previousNumber${Patterns.BOUNDARY}").containsMatchIn(lower)
             }
             if (!referencesPrevious) return false
             val rawTokens = terms?.terms ?: QueryTerms.tokens(question)
