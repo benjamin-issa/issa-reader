@@ -320,6 +320,86 @@ class OpdsAtomTest {
         for (body in bodies) assertNotACatalog(body) { OpdsAtom.feed(body.encodeToByteArray(), OpdsFixture.base) }
     }
 
+    // What catalogs in the wild write, and is still a feed
+
+    /**
+     * The two inputs `OPDSAtomTests.swift` reads from `leading-whitespace.xml`
+     * and `html-entities.xml`: a small acquisition feed of two books, with
+     * [summary] as the first one's.
+     */
+    private fun twoBooks(summary: String): String = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <feed xmlns="http://www.w3.org/2005/Atom">
+          <id>urn:example:catalog</id>
+          <title>Maple Street Library</title>
+          <entry>
+            <id>urn:example:alice</id>
+            <title>Alice's Adventures in Wonderland</title>
+            <author><name>Lewis Carroll</name></author>
+            <summary>$summary</summary>
+            <link rel="http://opds-spec.org/acquisition/open-access" type="application/epub+zip" href="books/alice.epub"/>
+          </entry>
+          <entry>
+            <id>urn:example:time-machine</id>
+            <title>The Time Machine</title>
+            <author><name>H. G. Wells</name></author>
+            <link rel="http://opds-spec.org/acquisition/open-access" type="application/epub+zip" href="books/time-machine.epub"/>
+          </entry>
+        </feed>
+    """.trimIndent()
+
+    private fun assertTwoBooks(feed: OpdsFeed, message: String) {
+        assertEquals(message, "Maple Street Library", feed.title)
+        assertEquals(message, listOf("Alice's Adventures in Wonderland", "The Time Machine"), feed.entries.map { it.title })
+        assertEquals(message, listOf(listOf("Lewis Carroll"), listOf("H. G. Wells")), feed.entries.map { it.authors })
+        assertEquals(message, "https://catalog.example.org/opds/books/alice.epub", feed.entries[0].download?.url?.toString())
+    }
+
+    /**
+     * XML allows its declaration only at the very start; a catalog that
+     * writes a newline before it, or a byte-order mark and a newline, is
+     * read all the same, by the parser and by the decoder that picks it.
+     */
+    @Test
+    fun `a newline or a byte-order mark before the declaration does not stop a feed being read`() {
+        val url = URI("${OpdsFixture.base}lead.xml")
+        for (lead in listOf("\n", "\r\n  \t", "﻿\n", "\n﻿")) {
+            val data = (lead + twoBooks("A girl falls down a rabbit hole.")).encodeToByteArray()
+            val shown = lead.map { "U+%04X".format(it.code) }.toString()
+            assertTwoBooks(OpdsAtom.feed(data, url), shown)
+            assertTwoBooks(OpdsDocuments().feed(data, null, url), shown)
+            assertTwoBooks(OpdsDocuments().feed(data, "application/atom+xml", url), shown)
+        }
+    }
+
+    /** HTML's names for characters, which XML does not define, in a summary. */
+    @Test
+    fun `an HTML entity in a summary is read as the character it names`() {
+        val url = URI("${OpdsFixture.base}entities.xml")
+        val data = twoBooks("Tea at the Caf&eacute;&nbsp;Royal, &amp; after.").encodeToByteArray()
+        val feed = OpdsAtom.feed(data, url)
+        assertTwoBooks(feed, "entities")
+        val summary = checkNotNull(feed.entries[0].summary)
+        assertTrue(summary, summary.startsWith("Tea at the Café") && summary.endsWith("Royal, & after."))
+        assertTwoBooks(OpdsDocuments().feed(data, null, url), "entities, decoded")
+    }
+
+    /** The same forgiveness for a catalog's search description. */
+    @Test
+    fun `an OpenSearch description with a newline first, or an HTML entity, still gives its template`() {
+        val xml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <OpenSearchDescription xmlns="http://a9.com/-/spec/opensearch/1.1/">
+              <Description>Maple Street&nbsp;Library</Description>
+              <Url type="application/atom+xml;profile=opds-catalog" template="https://books.example.org/s/{searchTerms}"/>
+            </OpenSearchDescription>
+        """.trimIndent()
+        assertEquals(
+            "https://books.example.org/s/{searchTerms}",
+            OpenSearchDescription.template(("﻿\n" + xml).encodeToByteArray()),
+        )
+    }
+
     /** The XML reader's own depth limit, reached through a feed. */
     @Test
     fun `a feed nested deeper than any feed is refused, not walked`() {

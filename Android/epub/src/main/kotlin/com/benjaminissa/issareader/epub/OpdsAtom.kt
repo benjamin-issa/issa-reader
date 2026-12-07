@@ -36,7 +36,7 @@ object OpdsAtom {
      */
     fun feed(data: ByteArray, url: URI): OpdsFeed {
         val root = try {
-            EpubXml.parse(data)
+            parse(data)
         } catch (_: Exception) {
             throw OpdsError.NotACatalog()
         }
@@ -61,6 +61,47 @@ object OpdsAtom {
             up = links.firstOrNull { it.rel == "up" }?.url,
         )
     }
+
+    /**
+     * A catalog's XML, read as catalogs in the wild write it. Some put a
+     * newline, or a byte-order mark and a newline, before the declaration,
+     * which XML allows only at the very start; some write HTML's names for
+     * characters (`&nbsp;`, `&eacute;`) in a summary, which XML does not
+     * define. Neither stops the page being read.
+     *
+     * @throws EpubError.MalformedPackage for anything else that is not
+     *   well-formed.
+     */
+    internal fun parse(data: ByteArray): EpubXmlNode {
+        val lead = leadingBlanks(data)
+        // A mark among them still says the encoding, as it would have first.
+        val body = when {
+            lead == 0 -> data
+            hasByteOrderMark(data, lead) -> UTF8_MARK + data.copyOfRange(lead, data.size)
+            else -> data.copyOfRange(lead, data.size)
+        }
+        return EpubXml.parse(body, substitutingHtmlEntities = true)
+    }
+
+    /** How many bytes of whitespace and UTF-8 byte-order marks a document starts with, in any order. */
+    internal fun leadingBlanks(data: ByteArray): Int {
+        var at = 0
+        while (at < data.size) {
+            at += when {
+                data[at] == 0x20.toByte() || data[at] == 0x09.toByte() || data[at] == 0x0A.toByte() || data[at] == 0x0D.toByte() -> 1
+                isByteOrderMark(data, at) -> UTF8_MARK.size
+                else -> return at
+            }
+        }
+        return at
+    }
+
+    private fun hasByteOrderMark(data: ByteArray, before: Int): Boolean = (0 until before).any { isByteOrderMark(data, it) }
+
+    private fun isByteOrderMark(data: ByteArray, at: Int): Boolean =
+        at + UTF8_MARK.size <= data.size && (UTF8_MARK.indices).all { data[at + it] == UTF8_MARK[it] }
+
+    private val UTF8_MARK = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte())
 
     // Links
 
@@ -240,7 +281,7 @@ object OpenSearchDescription {
      */
     fun template(data: ByteArray): String? {
         val root = try {
-            EpubXml.parse(data)
+            OpdsAtom.parse(data)
         } catch (_: Exception) {
             return null
         }

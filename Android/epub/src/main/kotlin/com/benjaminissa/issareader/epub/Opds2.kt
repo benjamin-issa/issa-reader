@@ -212,10 +212,9 @@ class OpdsDocuments : OpdsDecoding {
          * and either as nothing at all; by the content type otherwise.
          */
         internal fun format(data: ByteArray, contentType: String?): Format? {
-            var start = 0
-            val end = minOf(data.size, 512)
-            if (end >= 3 && data[0] == 0xEF.toByte() && data[1] == 0xBB.toByte() && data[2] == 0xBF.toByte()) start = 3
-            val first = (start until end).firstOrNull { !isAsciiWhitespace(data[it]) }?.let { data[it] }
+            // Past whitespace and byte-order marks in whatever order they
+            // come, as the Atom reader reads past them.
+            val first = OpdsAtom.leadingBlanks(data).takeIf { it < minOf(data.size, 512) }?.let { data[it] }
             when (first) {
                 '<'.code.toByte() -> return Format.ATOM
                 '{'.code.toByte() -> return Format.JSON
@@ -225,8 +224,5 @@ class OpdsDocuments : OpdsDecoding {
             if (type.contains("xml")) return Format.ATOM
             return null
         }
-
-        private fun isAsciiWhitespace(byte: Byte): Boolean =
-            byte == 0x20.toByte() || byte == 0x09.toByte() || byte == 0x0A.toByte() || byte == 0x0D.toByte()
     }
 }
