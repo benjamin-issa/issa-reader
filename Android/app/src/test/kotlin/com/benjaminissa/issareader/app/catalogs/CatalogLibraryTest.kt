@@ -255,6 +255,52 @@ class CatalogLibraryTest : AppSuite() {
         }
     }
 
+    /**
+     * A username and password are for the catalog they were typed for: the
+     * address edited to a catalog elsewhere empties them before that one's
+     * fields are shown, and the same catalog looked up again keeps them.
+     */
+    @Test
+    fun `a sign-in typed for one catalog is not offered to another`() {
+        val first = CatalogStub { guardedFeed() }
+        val second = CatalogStub { guardedFeed() }
+        withLibrary(first) { library, _ ->
+            val model = model(library)
+            model.address = first.url().toString()
+            model.look()
+            model.username = "reader"
+            model.password = "guess"
+            assertNull(model.submit())
+            // Refused, and the same catalog looked up again: still there to correct.
+            model.look()
+            assertEquals("reader", model.username)
+            assertEquals("guess", model.password)
+
+            model.address = second.url().toString()
+            model.look()
+            assertTrue(model.form.needsSignIn)
+            assertEquals("the other catalog's username was kept", "", model.username)
+            assertEquals("the other catalog's password was kept", "", model.password)
+            assertFalse(model.form.canSubmit)
+            assertTrue("a credential reached the other catalog: ${second.credentials}", second.credentials.all { it == "-" })
+        }
+    }
+
+    /** A second press, landing after the first has added the catalog, adds nothing. */
+    @Test
+    fun `pressing the button twice lists the catalog once`() {
+        val stub = CatalogStub { Reply.feed(maple) }
+        withLibrary(stub) { library, _ ->
+            val model = model(library)
+            model.address = stub.url().toString()
+            model.look()
+            val catalog = checkNotNull(model.submit())
+            assertNull(model.submit())
+            assertEquals(listOf(catalog.id), library.catalogs.catalogs.map { it.id })
+            assertEquals(CatalogCopy.ALREADY_LISTED, model.form.problem)
+        }
+    }
+
     @Test
     fun `an address that fails says how, and on plain HTTP is flagged before it is looked up`() {
         val stub = CatalogStub { Reply.Unreachable }

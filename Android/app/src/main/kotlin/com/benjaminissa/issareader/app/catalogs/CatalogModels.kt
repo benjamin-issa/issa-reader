@@ -7,6 +7,7 @@ import com.benjaminissa.issareader.core.opds.OpdsAddress
 import com.benjaminissa.issareader.core.opds.OpdsCatalog
 import com.benjaminissa.issareader.core.opds.OpdsEntry
 import com.benjaminissa.issareader.core.opds.OpdsError
+import com.benjaminissa.issareader.core.opds.OpdsOrigin
 import com.benjaminissa.issareader.core.opds.OpdsSearchLink
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
@@ -35,6 +36,12 @@ class AddCatalogModel(private val catalogs: CatalogLibrary) {
      * leaves alone.
      */
     private var nameIsTheirs = false
+
+    /**
+     * The origin the username and password fields were last shown for: the
+     * catalog what is in them was typed for.
+     */
+    private var signInOrigin: OpdsOrigin? = null
 
     /**
      * How long the reader has to stop typing for before the address is
@@ -83,11 +90,19 @@ class AddCatalogModel(private val catalogs: CatalogLibrary) {
         form = form.copy(finding = AddCatalogForm.Finding.Checking)
         try {
             val probe = catalogs.probe(typed)
+            // A username and password typed for a catalog elsewhere are not
+            // offered to this one: the address was edited after they were
+            // typed, and the button would send them here.
+            val origin = OpdsOrigin.of(probe.url)
+            val keepsSignIn = origin == signInOrigin
+            if (probe.signIn != null) signInOrigin = origin
             form = form.copy(
                 finding = AddCatalogForm.Finding.Found(probe),
                 isListed = catalogs.isListed(probe.url),
                 handedOnTo = AddCatalogForm.handedOn(typed, probe),
                 name = if (nameIsTheirs) form.name else AddCatalogForm.suggestedName(probe),
+                username = if (keepsSignIn) form.username else "",
+                password = if (keepsSignIn) form.password else "",
             )
         } catch (error: OpdsError) {
             form = form.copy(finding = AddCatalogForm.Finding.Failed(error))
@@ -106,6 +121,12 @@ class AddCatalogModel(private val catalogs: CatalogLibrary) {
     suspend fun submit(): OpdsCatalog? {
         val probe = form.probe
         if (!form.canSubmit || probe == null) return null
+        // Pressed again as the page slides away: the first press may have
+        // added it since the address was looked up.
+        if (catalogs.isListed(probe.url)) {
+            form = form.copy(isListed = true)
+            return null
+        }
         form = form.copy(isBusy = true, submitFailure = null)
         try {
             var name = form.name
