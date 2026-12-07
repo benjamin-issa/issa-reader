@@ -516,6 +516,62 @@ struct AskProviderTests {
         #expect(groups.others[2].id == "gpt-4.1-mini")
     }
 
+    /// Readers who are already connected keep the model they chose. Replace
+    /// Key and Sign In Again ticked the preferred model, and the button
+    /// stored whatever was ticked: a reader on Sol was moved to the newest
+    /// Terra without a word.
+    @Test("a key replaced or a sign-in made again starts on the account's own model while it is listed")
+    func aConnectedReaderKeepsTheirModel() throws {
+        let rig = try Rig()
+        defer { rig.cleanUp() }
+        let listed = ["gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6-luna", "gpt-4o", "gpt-4.1-mini"]
+            .map { ProviderModel(id: $0, displayName: $0, contextSize: 200_000) }
+        let keys = rig.coordinator.keys
+        func ticked(_ models: [ProviderModel]) -> String? {
+            ProviderKind.openAI.startingModel(among: models, stored: keys.storedModel(for: .openAI))?.id
+        }
+
+        #expect(ticked(listed) == "gpt-6.1-terra", "a new connection starts on the preferred model")
+
+        rig.register(.openAI, model: "gpt-6.2-sol")
+        #expect(ticked(listed) == "gpt-6.2-sol")
+        #expect(ticked(listed.filter { $0.id != "gpt-6.2-sol" }) == "gpt-6.1-terra",
+                "a model the provider no longer lists cannot be kept")
+
+        // A ChatGPT sign-in made again is the same account, and so is a key
+        // for it: one model per provider, whichever way in.
+        let session = OpenAIOAuthSession(
+            accessToken: "access", refreshToken: "refresh", expiresAt: .distantFuture,
+            clientID: "oaiapp_test", hostID: "urn:uuid:test",
+        )
+        #expect(keys.registerOAuth(
+            .openAI, session: session,
+            model: ProviderModel(id: "gpt-6-luna", displayName: "Luna", contextSize: 200_000)))
+        #expect(ticked(listed) == "gpt-6-luna")
+
+        // A middle row of the folded ones: kept, and the fold opens on it.
+        rig.register(.openAI, model: "gpt-4o")
+        let kept = ProviderKind.openAI.startingModel(among: listed, stored: keys.storedModel(for: .openAI))
+        #expect(kept?.id == "gpt-4o")
+        #expect(ProviderKind.openAI.modelGroups(for: listed, chosen: kept).othersStartOpen)
+
+        // An account whose key the Keychain would not give back is still the
+        // reader's, and Replace Key is how they put it back.
+        rig.keychain.delete(account: ProviderKind.openAI.rawValue)
+        keys.refresh()
+        #expect(keys.registration(for: .openAI) == nil)
+        #expect(ticked(listed) == "gpt-4o")
+
+        // And each provider's account is its own.
+        let claude = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]
+            .map { ProviderModel(id: $0, displayName: $0, contextSize: 200_000) }
+        #expect(ProviderKind.anthropic.startingModel(
+            among: claude, stored: keys.storedModel(for: .anthropic))?.id == "claude-opus-5-5")
+        rig.register(.anthropic, model: "claude-sonnet-5-5")
+        #expect(ProviderKind.anthropic.startingModel(
+            among: claude, stored: keys.storedModel(for: .anthropic))?.id == "claude-sonnet-5-5")
+    }
+
     @Test("the origin pill names the provider and the model, never Apple, for a key's answer")
     func pillLabels() {
         let before = AskOriginLabel.forState(.unanswered(.anthropic), providerModel: "Claude Sonnet 5.5")

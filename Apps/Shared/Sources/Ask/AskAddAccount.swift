@@ -351,7 +351,8 @@ private struct AskChatGPTConnect: View {
                 guard !Task.isCancelled, flow.signInID == id, isShowing else { return }
                 flow.session = session
                 flow.models = models
-                flow.chosen = ProviderKind.openAI.preferredModel(among: models)
+                flow.chosen = ProviderKind.openAI.startingModel(
+                    among: models, stored: coordinator.keys.storedModel(for: .openAI))
                 path.append(.chatGPTModels)
             } catch let failure as OpenAIOAuth.Failure {
                 guard flow.signInID == id else { return }
@@ -507,7 +508,7 @@ private struct AskProviderKeyEntry: View {
                 guard !Task.isCancelled, isShowing else { return }
                 flow.checkedKey = candidate
                 flow.models = models
-                flow.chosen = kind.preferredModel(among: models)
+                flow.chosen = kind.startingModel(among: models, stored: coordinator.keys.storedModel(for: kind))
                 path.append(.keyModels(kind))
             } catch {
                 guard !Task.isCancelled, isShowing else { return }
@@ -517,6 +518,36 @@ private struct AskProviderKeyEntry: View {
                 withAnimation { scroller.scrollTo("problem", anchor: .center) }
             }
         }
+    }
+}
+
+// MARK: - The model ticked
+
+extension ProviderKind {
+    /// The model ticked as "Choose a model" opens, once a key or a sign-in
+    /// has been checked and the provider has listed what it may use.
+    ///
+    /// A reader already connected keeps the model they chose. A key
+    /// replaced, a sign-in made again, or a sign-in traded for a key ticked
+    /// the preferred model, and the button stores whatever is ticked: a
+    /// reader on Sol was moved to the newest Terra, and nothing said so.
+    /// Only a new connection, or an account whose model the provider no
+    /// longer lists, starts on the preferred one.
+    ///
+    /// - Parameter stored: the model stored with this provider's account
+    ///   (`AIKeys.storedModel(for:)`), nil when there is none.
+    func startingModel(among models: [ProviderModel], stored: ProviderModel?) -> ProviderModel? {
+        if let stored, let listed = models.first(where: { $0.id == stored.id }) { return listed }
+        return preferredModel(among: models)
+    }
+}
+
+extension AIKeys {
+    /// The model stored with `kind`'s account, counted as the model page
+    /// counts an account: one whose key the Keychain would not give back
+    /// when last asked is still the reader's, with the model they chose.
+    func storedModel(for kind: ProviderKind) -> ProviderModel? {
+        (registration(for: kind) ?? unreadableRegistration(for: kind))?.model
     }
 }
 
