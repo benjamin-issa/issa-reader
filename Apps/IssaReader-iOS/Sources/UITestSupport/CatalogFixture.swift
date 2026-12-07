@@ -200,13 +200,15 @@ final class CatalogFixtureServer: URLProtocol, @unchecked Sendable {
         let offer: String
     }
 
+    /// The book that downloads is the second that offers to, so a flow test
+    /// can press a row other than the first and see which book arrived.
     private static let shelf = [
-        Book(id: "patient-record", title: "The Patient Record of the Days", author: "A. Fixture",
-             summary: "An invented read-along, short enough to download in a test.",
-             offer: "http://opds-spec.org/acquisition/open-access|application/epub+zip|books/patient-record.epub"),
         Book(id: "alice", title: "Alice's Adventures in Wonderland", author: "Lewis Carroll",
              summary: "Alice follows a white rabbit down a hole and into Wonderland.",
              offer: "http://opds-spec.org/acquisition|application/epub+zip|books/alice.epub"),
+        Book(id: "patient-record", title: "The Patient Record of the Days", author: "A. Fixture",
+             summary: "An invented read-along, short enough to download in a test.",
+             offer: "http://opds-spec.org/acquisition/open-access|application/epub+zip|books/patient-record.epub"),
         Book(id: "dracula", title: "Dracula", author: "Bram Stoker",
              summary: "Jonathan Harker's journal, and what came of his visit to Transylvania.",
              offer: "http://opds-spec.org/acquisition/open-access|application/pdf|books/dracula.pdf"),

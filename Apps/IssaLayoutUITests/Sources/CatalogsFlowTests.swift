@@ -76,20 +76,35 @@ final class CatalogsFlowTests: XCTestCase {
         let folder = element("catalog.folder", in: app)
         XCTAssertTrue(folder.waitForExistence(timeout: 20), "the catalog's first page did not load")
         folder.tap()
-        let download = element("catalog.download", in: app)
-        XCTAssertTrue(download.waitForExistence(timeout: 20), "no book offers a download")
-        XCTAssertTrue(download.label.contains("The Patient Record of the Days"), "the first download is \(download.label)")
-        download.tap()
+        // By identity, on the second book that offers a download, not the
+        // first: a Download that reached the first row whichever was pressed
+        // would pass a test that only ever pressed the first.
+        let downloads = app.descendants(matching: .any).matching(identifier: "catalog.download")
+        let second = downloads.element(boundBy: 1)
+        XCTAssertTrue(second.waitForExistence(timeout: 20), "fewer than two books offer a download")
+        let first = downloads.element(boundBy: 0).label
+        XCTAssertTrue(first.contains("Alice's Adventures in Wonderland"), "the first download is \(first)")
+        XCTAssertTrue(second.label.contains("The Patient Record of the Days"), "the second download is \(second.label)")
+        second.tap()
         XCTAssertTrue(element("catalog.onDevice", in: app).waitForExistence(timeout: 60),
                       "the downloaded book never showed as on this device")
+        XCTAssertTrue(
+            downloads.matching(NSPredicate(format: "label CONTAINS %@", "Alice's Adventures in Wonderland"))
+                .firstMatch.exists,
+            "the first book no longer offers its download: the press reached it")
 
-        // Back out to the list: the book is on it, a book like any other.
+        // Back out to the list: the book pressed is on it, a book like any
+        // other, and the first is not.
         app.goBack()
         app.goBack()
         let row = app.descendants(matching: .any)
             .matching(NSPredicate(format: "label BEGINSWITH %@", "The Patient Record of the Days"))
             .firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 15), "the downloaded book is not on the list")
+        let firstRow = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label BEGINSWITH %@", "Alice's Adventures in Wonderland"))
+            .firstMatch
+        XCTAssertFalse(firstRow.exists, "the first book reached the list, not only the one pressed")
     }
 
     /// By identity, on the middle and the last of three rows: the catalog
