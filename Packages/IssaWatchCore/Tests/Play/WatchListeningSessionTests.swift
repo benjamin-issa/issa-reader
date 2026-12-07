@@ -596,6 +596,48 @@ struct WatchListeningSessionTests {
         await rig.tearDown()
     }
 
+    /// One audio file to a chapter is the usual book, and the round trip
+    /// through a share of the book can miss such a chapter's first second
+    /// by an ulp, into the end of the chunk before, which is not unpacked.
+    @Test("a chapter picked while paused is the place the book goes to, saved as chosen, even where its start is an ulp from the chunk before")
+    func aChapterPickedWhilePaused() async throws {
+        let rig = await Rig()
+        // Lengths at which the last chunk's start, as a share of the book
+        // and back, comes out an ulp short of it.
+        try rig.claimLengths([72.917, 222.554, 173.029, 19.307, 11.049, 59.037])
+        // A place in the library the Watch cannot read: nothing is saved
+        // until the wearer names a place.
+        try await rig.signIn(holding: StoredPosition(
+            locator: ReadiumLocator(
+                href: "OEBPS/ch03.xhtml", type: "application/xhtml+xml",
+                locations: .init(totalProgression: 0.8)),
+            timestamp: rig.time.milliseconds - 60_000))
+        // And the speaker question to answer, so that nothing plays.
+        rig.sound.answer = SoundActivation(activated: true, route: .speaker)
+        await rig.session.open()
+        #expect(rig.session.isHeld)
+        let coordinator = try rig.coordinator
+        let chapter = try #require(coordinator.chapters.last)
+        #expect(chapter.trackIndex == 5)
+        #expect(chapter.offset == 0)
+        let start = coordinator.manifest.startTime(ofTrackAt: 5)
+        let total = coordinator.totalDuration
+        #expect(total * (start / total) < start, "the lengths no longer stage the round trip")
+        #expect(await playerEventually { await rig.session.unpackedChunks() == [0, 1, 2] })
+
+        await rig.session.play(chapter: 3)
+        #expect(coordinator.trackIndex == 5, "the book stayed where it was")
+        #expect(coordinator.chapterIndex == 3)
+        #expect(coordinator.player.currentAudioHref == coordinator.tracks[5].href)
+        #expect(rig.session.prompt == .speakerQuestion)
+        let kept = try #require(await rig.places.place(for: Self.bookID), "the chapter was not saved")
+        #expect(kept.anchor.audioHref == coordinator.tracks[5].href)
+        #expect(kept.anchor.offset == 0)
+        #expect(!rig.session.isHeld, "saved as a place the wearer named")
+        await rig.session.settle()
+        await rig.tearDown()
+    }
+
     @Test("the next opening is at the Watch's own place, in the chunk and at the second it was left")
     func reopeningAtItsPlace() async throws {
         let rig = await Rig()

@@ -642,12 +642,21 @@ public final class WatchListeningSession {
             await moving(intoChunk: chapter.trackIndex) { await coordinator.play(chapter: index) }
             return
         }
-        let total = coordinator.totalDuration
+        // By its time in the book, which `locate` answers exactly where a
+        // chunk starts, and a chapter usually starts a chunk. A fraction of
+        // the book there can come back an ulp short, at the end of the chunk
+        // before, which is not unpacked; and the old place then played.
         let start = coordinator.manifest.startTime(ofTrackAt: chapter.trackIndex) + chapter.offset
-        await moving(intoChunk: chapter.trackIndex) {
-            if total > 0 { await coordinator.seek(toProgress: start / total) }
+        let landing = await moving(intoChunk: chapter.trackIndex) {
+            await coordinator.seek(toBookTime: start)
         }
+        // Somewhere else, or nowhere: the book is not at the chapter, and
+        // playing where it is was not asked for.
+        guard landing == .landed else { return }
         isFinished = false
+        // A place the wearer named, which a move by book time does not tell
+        // the engine, so it is saved as one here.
+        await save(origin: .chosen, stopping: true, always: true)
         await play()
     }
 
