@@ -285,8 +285,16 @@ public final class LocalLibrary: ReaderPersistence {
     public var hasBooks: Bool { !books.isEmpty || !missingFiles.isEmpty || !imports.isEmpty }
 
     /// The book a catalog's entry was downloaded as, if it is still here.
+    ///
+    /// Not one whose file a restored backup left behind (`Local/` is not
+    /// backed up): its entry offers the download again, and the book that
+    /// arrives is matched to that record and put back under it, with its
+    /// place and highlights.
     public func book(fromCatalog catalogID: String, entry entryID: String) -> Book? {
-        books.first { $0.localCopy?.catalog?.catalogID == catalogID && $0.localCopy?.catalog?.entryID == entryID }
+        books.first {
+            $0.localCopy?.catalog?.catalogID == catalogID && $0.localCopy?.catalog?.entryID == entryID
+                && !missingFiles.contains($0.uuid)
+        }
     }
 
     /// What each book takes on this device, by uuid: its copy, its cover, and

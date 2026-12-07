@@ -349,6 +349,51 @@ struct CatalogLibraryTests {
         #expect(relaunched.book(fromCatalog: catalog.id, entry: "urn:test:alice")?.uuid == added.uuid)
     }
 
+    /// A restored device has a downloaded book's record and not its file:
+    /// `Local/` is not backed up. Its entry offers the download again, and
+    /// the book that arrives goes back under that record, place and
+    /// highlights kept, rather than reading "On this iPhone" with no way back.
+    @Test("a downloaded book whose file a restore left behind can be downloaded again, into its record")
+    func downloadAgainAfterRestore() async throws {
+        let alice = try bundled("alice")
+        let stub = CatalogStub { _ in .respond(type: "application/epub+zip", body: alice) }
+        let (library, base) = try stub.library()
+        defer { try? FileManager.default.removeItem(at: base) }
+        await library.load()
+        let catalog = try #require(library.catalogs.add(name: "Maple Street Library", found: probe(stub)))
+        let book = entry("urn:test:alice", "Alice's Adventures in Wonderland", at: stub.url("/books/alice.epub"))
+        library.catalogs.download(book, from: catalog)
+        await library.catalogs.downloadsSettled()
+        let added = try #require(library.books.first)
+        let locator = ReadiumLocator(
+            href: "OEBPS/chapter1.xhtml", type: "application/xhtml+xml",
+            locations: .init(progression: 0.5, totalProgression: 0.75))
+        #expect(await library.writePosition(locator, timestamp: 42, origin: .chosen, for: added.uuid))
+        try await library.store?.save(Annotation(
+            bookUUID: added.uuid, kind: .highlight, locator: locator,
+            excerpt: "Alice was beginning to get very tired of sitting by her sister on the bank"))
+
+        // The backup brought back the store and not the folder.
+        try FileManager.default.removeItem(at: library.files(for: added.uuid).folder)
+        let restored = LocalLibrary(
+            root: library.root, storeDirectory: base.appending(path: "Store"), catalogs: library.catalogs)
+        restored.addedHold = .milliseconds(10)
+        await restored.load()
+        try #require(restored.missingFiles == [added.uuid])
+        #expect(library.catalogs.control(for: book, in: catalog) == .download(size: nil),
+                "a book with no file read as on this device")
+
+        library.catalogs.download(book, from: catalog)
+        await library.catalogs.downloadsSettled()
+        #expect(restored.books.map(\.uuid) == [added.uuid], "the download was added as a new book")
+        #expect(restored.missingFiles.isEmpty)
+        #expect(FileManager.default.fileExists(atPath: restored.files(for: added.uuid).epub.path))
+        #expect(restored.books.first?.position?.locator.locations?.totalProgression == 0.75)
+        #expect(await restored.annotations(for: added.uuid).count == 1)
+        #expect(restored.books.first?.localCopy?.catalog?.entryID == "urn:test:alice")
+        #expect(library.catalogs.control(for: book, in: catalog) == .onDevice(bookUUID: added.uuid))
+    }
+
     /// By identity, on the second and third of three entries: the book that
     /// lands is the one whose control was pressed.
     @Test("downloading one entry of several downloads that entry")
