@@ -1,0 +1,714 @@
+import Foundation
+import IssaCore
+import IssaEPUB
+import IssaPlayback
+import Testing
+
+@testable import IssaWatchCore
+
+private actor SessionTokens: TokenProviding {
+    func currentToken() async -> String? { "watch-test-token" }
+    func invalidate() async {}
+}
+
+/// A server nothing reaches: every request fails the way a Watch out of
+/// range of a home network fails it.
+private final class UnreachableServer: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
+    }
+    override func stopLoading() {}
+}
+
+/// One book listened to on the Watch, from opening it to its last chunk.
+///
+/// Over the playback package's own six-chunk read-along, with real files and
+/// the real engine. What a Mac has no way to stage (which output the Watch
+/// offers, whether it is charging, headphones leaving) comes from a stand-in
+/// that answers as the Watch would; what the audio itself would do when a
+/// chunk runs out is delivered by hand, so that no test waits on a sound
+/// card.
+@Suite("Listening to a book on the Watch")
+@MainActor
+struct WatchListeningSessionTests {
+    static let bookID = "8f0f6e0a-41c7-4d7c-9d55-0a3c5f6f1b11"
+
+    @MainActor
+    final class Rig {
+        let fakes = PlayerStubs()
+        let sound = PlayerSoundStub()
+        let time = PlayerTestTime()
+        let sleeper = PlayerManualSleep()
+        let clock = WatchListeningClock()
+        let places: WatchPlaceStore
+        let scratch: URL
+        let audio: URL
+        private(set) var session: WatchListeningSession!
+
+        init(onShelf: Bool = true) async {
+            scratch = PlayFixtures.scratch("session")
+            audio = scratch.appending(path: "audio", directoryHint: .isDirectory)
+            places = WatchPlaceStore(directory: scratch.appending(path: "places"))
+            if onShelf {
+                await fakes.shelf.add(
+                    WatchListeningSessionTests.bookID,
+                    files: WatchBookFiles(
+                        archive: PlayFixtures.readalong("readalong-v3"), audioDirectory: audio),
+                    details: WatchBookDetails(title: "The Patient Record of the Days", author: "A. Fixture"))
+            }
+            session = makeSession()
+        }
+
+        /// The book as the next launch finds it: closed, and not yet opened.
+        func startAgain() {
+            session = makeSession()
+        }
+
+        /// The Watch's own place, as an earlier listen would have left it: a
+        /// twentieth of a second into the first chunk, two minutes ago.
+        func leaveOwnPlace() async throws -> WatchPlace {
+            let book = try WatchReadaloud.open(
+                archive: PlayFixtures.readalong("readalong-v3"), audioDirectory: audio, title: nil)
+            let href = book.hrefs[0]
+            let place = WatchPlace(
+                anchor: AudioAnchor(audioHref: href, offset: 0.05, writtenAt: time.date.timeIntervalSince1970 - 120),
+                bookTime: 0.05, totalDuration: book.manifest.totalDuration, chapterNumber: 1,
+                locator: AudioLocator.make(
+                    manifest: book.manifest, trackIndex: 0,
+                    bookProgress: 0.05 / book.manifest.totalDuration, chapterTitle: "Chapter One"),
+                timestamp: time.milliseconds - 120_000)
+            await places.save(place, for: WatchListeningSessionTests.bookID)
+            return place
+        }
+
+        /// A session over the same Watch: what the next opening of the book
+        /// is, or a second book in the same sitting.
+        func makeSession() -> WatchListeningSession {
+            let time = time
+            let sleeper = sleeper
+            return WatchListeningSession(bookID: WatchListeningSessionTests.bookID, dependencies: .init(
+                ports: fakes.ports, sound: sound, places: places, clock: clock,
+                now: { time.date }, sleep: { await sleeper.sleep($0) }))
+        }
+
+        func reopen() async {
+            await session.close()
+            session = makeSession()
+            await session.open()
+        }
+
+        var coordinator: AudiobookCoordinator {
+            get throws { try #require(session.coordinator) }
+        }
+
+        /// The chunk now loaded ran out, as the audio reports when it does.
+        func chunkEnds() throws {
+            try coordinator.player.onFinishedFile?()
+        }
+
+        /// A library the Watch is signed in to and cannot reach, holding
+        /// this position for the book.
+        func signIn(holding position: StoredPosition?) async throws {
+            let store = try LibraryStore(serverKey: "https://library.example", directory: scratch)
+            try await store.upsert(PlayFixtures.book(
+                WatchListeningSessionTests.bookID, status: "Reading", position: position))
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.protocolClasses = [UnreachableServer.self]
+            await fakes.sync.signIn(WatchLibrarySync(
+                store: store,
+                client: APIClient(
+                    baseURL: URL(string: "https://library.example")!, tokens: SessionTokens(),
+                    session: URLSession(configuration: configuration)),
+                generation: .v3))
+        }
+
+        func tearDown() async {
+            await session.close()
+            sleeper.wakeAll()
+            try? FileManager.default.removeItem(at: scratch)
+        }
+    }
+
+    // MARK: - Opening
+
+    @Test("a book opens at its beginning, paused, with its first chunks unpacked and nothing else")
+    func opening() async throws {
+        let rig = await Rig()
+        await rig.session.open()
+
+        #expect(rig.session.phase == .ready)
+        #expect(!rig.session.isPlaying)
+        let coordinator = try rig.coordinator
+        #expect(coordinator.tracks.count == 6)
+        #expect(coordinator.chapters.count == 4)
+        #expect(coordinator.trackIndex == 0)
+        #expect(coordinator.bookTime == 0)
+        #expect(coordinator.player.currentAudioHref != nil, "the chunk is open, ready for Play")
+        #expect(rig.sound.activations == 0, "opening a book asks the Watch for nothing")
+        #expect(await rig.fakes.shelf.opened == [Self.bookID])
+        #expect(await playerEventually { await rig.session.unpackedChunks() == [0, 1, 2] })
+        #expect(rig.session.state?.bookTitle == "The Patient Record of the Days")
+        #expect(rig.session.state?.chapterCount == 4)
+        #expect(rig.session.pickedUp == nil)
+        #expect(!rig.session.isHeld)
+        await rig.tearDown()
+    }
+
+    @Test("a book that is not on the Watch, or whose archive is gone, says it will not play")
+    func unplayable() async throws {
+        let absent = await Rig(onShelf: false)
+        await absent.session.open()
+        #expect(absent.session.phase == .unplayable)
+        await absent.tearDown()
+
+        let missing = await Rig(onShelf: false)
+        await missing.fakes.shelf.add(
+            Self.bookID,
+            files: WatchBookFiles(
+                archive: missing.scratch.appending(path: "gone.epub"), audioDirectory: missing.audio),
+            details: WatchBookDetails(title: "Gone"))
+        await missing.session.open()
+        #expect(missing.session.phase == .unplayable)
+        await missing.session.play()
+        #expect(!missing.session.isPlaying)
+        #expect(missing.sound.activations == 0)
+        await missing.tearDown()
+    }
+
+    // MARK: - The window follows
+
+    @Test("as each chunk runs out the next is already there, the window moves on, and the last one ends the book")
+    func theWindowFollowsToTheEnd() async throws {
+        let rig = await Rig()
+        await rig.session.open()
+        let coordinator = try rig.coordinator
+        var ended = 0
+        rig.session.onFinished = { ended += 1 }
+
+        let windows: [Set<Int>] = [[0, 1, 2, 3], [1, 2, 3, 4], [2, 3, 4, 5], [3, 4, 5], [4, 5]]
+        for (step, expected) in windows.enumerated() {
+            let next = step + 1
+            // Unpacked before it is wanted: this is the chunk the engine
+            // opens the moment the one before it ends.
+            #expect(await playerEventually { await rig.session.unpackedChunks().contains(next) })
+            try rig.chunkEnds()
+            #expect(await playerEventually { coordinator.trackIndex == next }, "chunk \(next) did not open")
+            #expect(coordinator.player.currentAudioHref == coordinator.tracks[next].href)
+            #expect(
+                await playerEventually { await rig.session.unpackedChunks() == expected },
+                "after chunk \(next) opened the window was not \(expected.sorted())")
+        }
+        #expect(!rig.session.isFinished)
+
+        // The last chunk runs out.
+        try rig.chunkEnds()
+        #expect(rig.session.isFinished)
+        #expect(await playerEventually { ended == 1 })
+        #expect(await rig.fakes.shelf.finished == [Self.bookID])
+        let place = try #require(await rig.places.place(for: Self.bookID))
+        #expect(place.locator.totalProgression == 1, "heard to the end is the end, whatever the clock made of it")
+        #expect(place.locator.href == coordinator.tracks[5].href)
+        // Only once.
+        try rig.chunkEnds()
+        #expect(await !playerEventually { ended == 2 })
+        await rig.tearDown()
+    }
+
+    // MARK: - Sound
+
+    @Test("with headphones Play plays, and says which headphones")
+    func headphones() async throws {
+        let rig = await Rig()
+        await rig.session.open()
+        await rig.session.play()
+        #expect(rig.session.isPlaying)
+        #expect(rig.session.badge == .headphones(name: "AirPods Pro"))
+        #expect(rig.session.prompt == nil)
+        #expect(rig.sound.activations == 1, "the Watch is asked for the audio before every play")
+        rig.session.pause()
+        #expect(!rig.session.isPlaying)
+
+        await rig.session.togglePlayPause()
+        #expect(rig.session.isPlaying)
+        #expect(rig.sound.activations == 2)
+        await rig.session.togglePlayPause()
+        #expect(!rig.session.isPlaying)
+        #expect(rig.sound.activations == 2, "a pause asks for nothing")
+        await rig.tearDown()
+    }
+
+    @Test("on the speaker it asks first, plays on a yes, shows the bar, and settles into the chip")
+    func theSpeakerQuestion() async throws {
+        let rig = await Rig()
+        rig.sound.answer = SoundActivation(activated: true, route: .speaker)
+        await rig.session.open()
+
+        await rig.session.play()
+        #expect(!rig.session.isPlaying, "nothing sounds until the wearer has answered")
+        #expect(rig.session.prompt == .speakerQuestion)
+        #expect(rig.sound.hasPlayedFromSpeaker, "and the Watch is now known to have a speaker")
+        #expect(rig.session.audioReleases == 0)
+
+        await rig.session.playOnSpeaker()
+        #expect(rig.session.isPlaying)
+        #expect(rig.session.prompt == nil)
+        #expect(rig.session.badge == .speakerBar)
+        rig.session.pause()
+
+        #expect(await playerEventually { rig.sleeper.count(WatchTimings.speakerBarSettles) == 1 })
+        rig.sleeper.wake(WatchTimings.speakerBarSettles)
+        #expect(await playerEventually { rig.session.badge == .speakerChip })
+
+        // Asked once a session: the next play goes straight to the chip.
+        await rig.session.play()
+        #expect(rig.session.isPlaying)
+        #expect(rig.session.badge == .speakerChip)
+        rig.session.pause()
+        await rig.tearDown()
+    }
+
+    @Test("the answer holds for a second book in the same sitting, and not for one half an hour later")
+    func onceASession() async throws {
+        let rig = await Rig()
+        rig.sound.answer = SoundActivation(activated: true, route: .speaker)
+        await rig.session.open()
+        await rig.session.playOnSpeaker()
+        rig.session.pause()
+
+        // Another opening, minutes later.
+        rig.time.advance(by: 10 * 60)
+        await rig.reopen()
+        await rig.session.play()
+        #expect(rig.session.isPlaying)
+        #expect(rig.session.prompt == nil)
+        rig.session.pause()
+
+        rig.time.advance(by: ListeningSessionClock.idleLimit)
+        await rig.reopen()
+        await rig.session.play()
+        #expect(!rig.session.isPlaying)
+        #expect(rig.session.prompt == .speakerQuestion)
+        await rig.tearDown()
+    }
+
+    @Test("told never to use the speaker, it stops, gives the audio back and says where to connect headphones")
+    func neverTheSpeaker() async throws {
+        let rig = await Rig()
+        rig.sound.answer = SoundActivation(activated: true, route: .speaker)
+        await rig.fakes.settings.use(.never)
+        await rig.session.open()
+        await rig.session.play()
+        #expect(!rig.session.isPlaying)
+        #expect(rig.session.prompt == .connectInControlCentre)
+        #expect(rig.session.audioReleases == 1)
+
+        // Headphones connected in Control Centre, then Try again.
+        rig.sound.answer = SoundActivation(activated: true, route: .headphones(name: "AirPods Pro"))
+        await rig.session.tryAgain()
+        #expect(rig.session.isPlaying)
+        #expect(rig.session.prompt == nil)
+        rig.session.pause()
+        await rig.tearDown()
+    }
+
+    @Test("always allowed, it plays on the speaker without asking")
+    func alwaysTheSpeaker() async throws {
+        let rig = await Rig()
+        rig.sound.answer = SoundActivation(activated: true, route: .speaker)
+        await rig.fakes.settings.use(.alwaysAllow)
+        await rig.session.open()
+        await rig.session.play()
+        #expect(rig.session.isPlaying)
+        #expect(rig.session.badge == .speakerBar)
+        rig.session.pause()
+        await rig.tearDown()
+    }
+
+    @Test("refused on the charger it says there is no speaker while charging; off it, to connect headphones")
+    func refused() async throws {
+        let rig = await Rig()
+        rig.sound.answer = .refused
+        rig.sound.isCharging = true
+        await rig.session.open()
+        await rig.session.play()
+        #expect(!rig.session.isPlaying)
+        #expect(rig.session.prompt == .noSpeakerWhileCharging)
+
+        rig.sound.isCharging = false
+        await rig.session.chooseHeadphones()
+        #expect(rig.session.prompt == .connectHeadphones)
+        #expect(rig.sound.activations == 2, "Choose headphones asks the Watch again, which is what shows its list")
+
+        // The wearer picks a pair from the system's list.
+        rig.sound.answer = SoundActivation(activated: true, route: .headphones(name: "Beats"))
+        await rig.session.chooseHeadphones()
+        #expect(rig.session.isPlaying)
+        #expect(rig.session.badge == .headphones(name: "Beats"))
+        rig.session.pause()
+        await rig.tearDown()
+    }
+
+    @Test("Choose headphones from the question stops and says where to connect them; the next play asks again")
+    func headphonesInsteadOfTheSpeaker() async throws {
+        let rig = await Rig()
+        rig.sound.answer = SoundActivation(activated: true, route: .speaker)
+        await rig.session.open()
+        await rig.session.play()
+        #expect(rig.session.prompt == .speakerQuestion)
+
+        await rig.session.chooseHeadphones()
+        #expect(rig.session.prompt == .connectInControlCentre)
+        #expect(!rig.session.isPlaying)
+        #expect(rig.session.audioReleases == 1)
+        #expect(rig.sound.activations == 1, "no call brings up the list while the speaker is there")
+
+        await rig.session.tryAgain()
+        #expect(rig.session.prompt == .speakerQuestion, "still no headphones: the question, not the speaker")
+        await rig.tearDown()
+    }
+
+    @Test("headphones coming out pause the book and say why, and the next play asks about the speaker again")
+    func headphonesComeOut() async throws {
+        let rig = await Rig()
+        await rig.fakes.settings.use(.askEachSession)
+        await rig.session.open()
+        // The speaker was allowed earlier in the sitting.
+        rig.clock.session.allowSpeaker(at: rig.time.date)
+        await rig.session.play()
+        #expect(rig.session.badge == .headphones(name: "AirPods Pro"))
+        let coordinator = try rig.coordinator
+
+        // What the player does when its output goes: it pauses, then says so.
+        coordinator.player.pause(reason: .routeLoss)
+        coordinator.player.onRouteLoss?()
+
+        #expect(!rig.session.isPlaying)
+        #expect(rig.session.disconnection == .init(name: "AirPods Pro"))
+        #expect(rig.session.badge == nil)
+        #expect(rig.session.audioReleases == 1)
+
+        rig.sound.answer = SoundActivation(activated: true, route: .speaker)
+        await rig.session.play()
+        #expect(!rig.session.isPlaying, "never out loud by itself")
+        #expect(rig.session.prompt == .speakerQuestion)
+        #expect(rig.session.disconnection != nil, "the card stays until something plays")
+
+        await rig.session.playOnSpeaker()
+        #expect(rig.session.isPlaying)
+        #expect(rig.session.disconnection == nil)
+        rig.session.pause()
+        await rig.tearDown()
+    }
+
+    @Test("sound that moves to the speaker under a playing book is stopped; sound that moves to headphones is followed")
+    func theRouteMoves() async throws {
+        let rig = await Rig()
+        rig.sound.answer = SoundActivation(activated: true, route: .speaker)
+        await rig.fakes.settings.use(.alwaysAllow)
+        await rig.session.open()
+        await rig.session.play()
+        #expect(rig.session.badge == .speakerBar)
+        // Headphones connect while the speaker plays.
+        rig.sound.route(.headphones(name: "AirPods Pro"))
+        #expect(rig.session.isPlaying)
+        #expect(rig.session.badge == .headphones(name: "AirPods Pro"))
+        // And the system drops back to the speaker without stopping.
+        rig.sound.route(.speaker)
+        #expect(!rig.session.isPlaying)
+        #expect(rig.session.disconnection == .init(name: "AirPods Pro"))
+        await rig.tearDown()
+    }
+
+    @Test("the Sound list shows where the sound is going")
+    func theSoundList() async throws {
+        let rig = await Rig()
+        await rig.session.open()
+        #expect(rig.session.soundRows == [.chooseHeadphones])
+        await rig.session.play()
+        #expect(rig.session.soundRows == [.headphones(name: "AirPods Pro"), .chooseHeadphones])
+        rig.session.pause()
+        await rig.tearDown()
+    }
+
+    // MARK: - The place
+
+    @Test("the place is saved fifteen seconds on if it moved, as a place the wearer chose if they moved it")
+    func savingAsItMoves() async throws {
+        let rig = await Rig()
+        await rig.session.open()
+        let coordinator = try rig.coordinator
+        #expect(await playerEventually { rig.sleeper.count(WatchTimings.placeIsSavedEvery) == 1 })
+
+        // Nothing moved: fifteen seconds pass and nothing is written.
+        rig.sleeper.wake(WatchTimings.placeIsSavedEvery)
+        #expect(await playerEventually { rig.sleeper.count(WatchTimings.placeIsSavedEvery) == 1 })
+        #expect(await rig.places.place(for: Self.bookID) == nil)
+
+        // The wearer skips into a chunk outside the window: the last one,
+        // which by the overlay's lengths begins 347.878 seconds in. A few
+        // hundredths into it, because the fixture's files are far shorter
+        // than its overlay says, and a place past a file's real end is one
+        // the engine's own clock walks back from.
+        await rig.session.skip(by: 347.9)
+        #expect(coordinator.trackIndex == 5)
+        #expect(coordinator.player.currentAudioHref == coordinator.tracks[5].href, "the chunk was there to open")
+        rig.time.advance(by: 15)
+        rig.sleeper.wake(WatchTimings.placeIsSavedEvery)
+        #expect(await playerEventually { await rig.places.place(for: Self.bookID) != nil })
+        let place = try #require(await rig.places.place(for: Self.bookID))
+        #expect(place.anchor.audioHref == coordinator.tracks[5].href)
+        #expect(place.timestamp == rig.time.milliseconds)
+        // The locator the car would write for this place: the same chunk,
+        // on the audio's clock, and the same two fractions.
+        let now = AudioLocator.make(for: coordinator)
+        #expect(place.locator.href == now.href)
+        #expect(place.locator.type == now.type)
+        #expect(place.locator.isAudioScaled)
+        #expect(place.locator.title == now.title)
+        #expect(abs((place.locator.locations?.totalProgression ?? 0) - (now.locations?.totalProgression ?? 1)) < 0.0005)
+        #expect(abs((place.locator.locations?.progression ?? 0) - (now.locations?.progression ?? 1)) < 0.01)
+        #expect(await rig.fakes.shelf.places[Self.bookID]?.count == 1)
+        #expect(await playerEventually { await rig.session.unpackedChunks() == [4, 5] })
+
+        // And not again while it stays put.
+        rig.time.advance(by: 15)
+        #expect(await playerEventually { rig.sleeper.count(WatchTimings.placeIsSavedEvery) == 1 })
+        rig.sleeper.wake(WatchTimings.placeIsSavedEvery)
+        #expect(await playerEventually { rig.sleeper.count(WatchTimings.placeIsSavedEvery) == 1 })
+        #expect(await rig.fakes.shelf.places[Self.bookID]?.count == 1)
+        await rig.tearDown()
+    }
+
+    @Test("the next opening is at the Watch's own place, in the chunk and at the second it was left")
+    func reopeningAtItsPlace() async throws {
+        let rig = await Rig()
+        await rig.session.open()
+        await rig.session.play(chapter: 2)
+        rig.session.pause()
+        let left = try rig.coordinator
+        #expect(left.chapterIndex == 2)
+        let track = left.trackIndex
+        await rig.reopen()
+
+        let coordinator = try rig.coordinator
+        #expect(coordinator.trackIndex == track)
+        #expect(coordinator.chapterIndex == 2)
+        #expect(rig.session.pickedUp == nil)
+        #expect(!rig.session.isHeld)
+        let wanted = ChunkWindow.kept(around: track, count: 6).map(Set.init) ?? []
+        #expect(await playerEventually { await rig.session.unpackedChunks() == wanted })
+        await rig.tearDown()
+    }
+
+    @Test("a newer place in the library is opened at, said to be the iPhone's, and can be gone back from")
+    func pickedUpFromThePhone() async throws {
+        let rig = await Rig()
+        // The Watch last played in chapter one.
+        let own = try await rig.leaveOwnPlace()
+
+        // The iPhone has since read on, into the last chunk, and said so.
+        let later = own.timestamp + 60_000
+        try await rig.signIn(holding: PlayFixtures.audioPosition(
+            href: "OEBPS/Audio/track3.mp3", within: 0.25, of: 0.9, timestamp: later))
+        await rig.fakes.link.phoneWrote(later, for: Self.bookID)
+
+        await rig.session.open()
+        let coordinator = try rig.coordinator
+        #expect(coordinator.trackIndex == 5)
+        #expect(coordinator.tracks[5].href == "OEBPS/Audio/track3.mp3")
+        let pickedUp = try #require(rig.session.pickedUp)
+        #expect(pickedUp.source == .phone)
+        #expect(abs(pickedUp.wayBack - 0.05) < 0.001)
+        #expect(!rig.session.isHeld)
+        #expect(await playerEventually { await rig.session.unpackedChunks() == [4, 5] })
+
+        // "Back to": the Watch's own place, saved at once as the latest.
+        rig.time.advance(by: 5)
+        await rig.session.goBack()
+        #expect(coordinator.trackIndex == 0)
+        #expect(rig.session.pickedUp == nil)
+        let chosen = try #require(await rig.places.place(for: Self.bookID))
+        #expect(chosen.timestamp == rig.time.milliseconds)
+        #expect(chosen.timestamp > later, "newer than the iPhone's, so it wins everywhere")
+        #expect(chosen.anchor.audioHref == own.anchor.audioHref)
+        #expect(abs(chosen.anchor.offset - 0.05) < 0.001)
+        await rig.session.settle()
+        await rig.tearDown()
+    }
+
+    @Test("the bar fades by itself after eight seconds, and a place from another device is not called the iPhone's")
+    func pickedUpFades() async throws {
+        let rig = await Rig()
+        let own = try await rig.leaveOwnPlace()
+        try await rig.signIn(holding: PlayFixtures.audioPosition(
+            href: "OEBPS/Audio/track3.mp3", within: 0.25, of: 0.9, timestamp: own.timestamp + 60_000))
+
+        await rig.session.open()
+        #expect(rig.session.pickedUp?.source == .anotherDevice)
+        #expect(await playerEventually { rig.sleeper.count(WatchTimings.pickedUpFades) == 1 })
+        rig.sleeper.wake(WatchTimings.pickedUpFades)
+        #expect(await playerEventually { rig.session.pickedUp == nil })
+        #expect(try rig.coordinator.trackIndex == 5, "the place stays; only the offer goes")
+        await rig.session.settle()
+        await rig.tearDown()
+    }
+
+    @Test("a place in the library the Watch cannot read holds the clock until the wearer names a place")
+    func heldUntilSteered() async throws {
+        let rig = await Rig()
+        // A reader on another device, in silence: a page with no sentence.
+        try await rig.signIn(holding: StoredPosition(
+            locator: ReadiumLocator(
+                href: "OEBPS/ch03.xhtml", type: "application/xhtml+xml",
+                locations: .init(totalProgression: 0.8)),
+            timestamp: rig.time.milliseconds - 60_000))
+        await rig.session.open()
+        #expect(rig.session.phase == .ready)
+        #expect(rig.session.isHeld)
+        #expect(try rig.coordinator.bookTime == 0)
+
+        // The clock arriving somewhere is not saved over a place it could
+        // not read.
+        #expect(await playerEventually { rig.sleeper.count(WatchTimings.placeIsSavedEvery) == 1 })
+        try rig.chunkEnds()
+        #expect(await playerEventually { (try? rig.coordinator.trackIndex) == 1 })
+        try rig.chunkEnds()
+        #expect(await playerEventually { (try? rig.coordinator.trackIndex) == 2 })
+        rig.time.advance(by: 15)
+        rig.sleeper.wake(WatchTimings.placeIsSavedEvery)
+        #expect(await playerEventually { rig.sleeper.count(WatchTimings.placeIsSavedEvery) == 1 })
+        #expect(await rig.places.place(for: Self.bookID) == nil)
+        #expect(rig.session.isHeld)
+
+        // A skip is the wearer naming a place.
+        await rig.session.skip(by: -60)
+        rig.time.advance(by: 15)
+        rig.sleeper.wake(WatchTimings.placeIsSavedEvery)
+        #expect(await playerEventually { await rig.places.place(for: Self.bookID) != nil })
+        #expect(!rig.session.isHeld)
+        await rig.session.settle()
+        await rig.tearDown()
+    }
+
+    // MARK: - Bookmarks, the iPhone, speed
+
+    @Test("Add bookmark leaves a bookmark at the listening place for the iPhone")
+    func bookmark() async throws {
+        let rig = await Rig()
+        await rig.session.open()
+        await rig.session.play(chapter: 3)
+        rig.session.pause()
+        let receipt = try #require(await rig.session.addBookmark())
+        let coordinator = try rig.coordinator
+        #expect(receipt.chapterNumber == 4)
+        #expect(abs(receipt.bookTime - coordinator.bookTime) < 0.05)
+        let queued = await rig.fakes.link.queued
+        guard case let .bookmarkAdd(mark)? = queued.first, queued.count == 1 else {
+            Issue.record("expected one bookmark, got \(queued)")
+            return
+        }
+        #expect(mark.bookUUID == Self.bookID)
+        #expect(mark.kind == .bookmark)
+        #expect(mark.locator.href == coordinator.tracks[coordinator.trackIndex].href)
+        #expect(mark.locator.sentenceID?.hasPrefix("ch03-") == true, "a sentence of the chapter chosen")
+        await rig.tearDown()
+    }
+
+    @Test("Play on iPhone stops here, saves the place as chosen, and says what the iPhone said")
+    func playOnPhone() async throws {
+        let rig = await Rig()
+        await rig.fakes.link.answer(.playing)
+        await rig.session.open()
+        await rig.session.play(chapter: 1)
+        #expect(rig.session.isPlaying)
+
+        let receipt = try #require(await rig.session.handOffToPhone())
+        #expect(!rig.session.isPlaying)
+        #expect(receipt.outcome == .playing)
+        let saved = try #require(await rig.places.place(for: Self.bookID))
+        let handoff = try #require(await rig.fakes.link.handoffs.first)
+        #expect(handoff.bookID == Self.bookID)
+        #expect(handoff.timestamp == saved.timestamp, "the position it stopped at is the one it names")
+        #expect(handoff.anchor?.audioHref == saved.anchor.audioHref)
+        #expect(handoff.bookTime == receipt.bookTime)
+        #expect(rig.session.audioReleases >= 1, "the headphones are the iPhone's to take")
+        #expect(rig.session.badge == nil)
+        #expect(await rig.fakes.link.listens.last?.timestamp == saved.timestamp)
+        await rig.tearDown()
+    }
+
+    @Test("with the iPhone out of reach the book is left ready there")
+    func phoneOutOfReach() async throws {
+        let rig = await Rig()
+        await rig.fakes.link.answer(nil)
+        await rig.session.open()
+        let receipt = try #require(await rig.session.handOffToPhone())
+        #expect(receipt.outcome == .ready)
+        let queued = await rig.fakes.link.queued
+        guard case .handoffReady? = queued.first else {
+            Issue.record("expected the hand-off to be queued, got \(queued)")
+            return
+        }
+        await rig.tearDown()
+    }
+
+    @Test("the book opens at the Watch's speed, and a speed chosen in the player is kept")
+    func speed() async throws {
+        let rig = await Rig()
+        await rig.fakes.settings.setPlaybackSpeed(1.5)
+        await rig.session.open()
+        #expect(rig.session.speed == 1.5)
+        #expect(try rig.coordinator.player.rate == 1.5)
+
+        await rig.session.setSpeed(2)
+        #expect(try rig.coordinator.player.rate == 2)
+        #expect(await rig.fakes.settings.speeds == [1.5, 2])
+        // Off the ladder's ends is its end.
+        await rig.session.setSpeed(9)
+        #expect(rig.session.speed == PlaybackRate.maximum)
+        await rig.tearDown()
+    }
+
+    @Test("commands from outside the screen go through the same play, and the same moves")
+    func commands() async throws {
+        let rig = await Rig()
+        await rig.session.open()
+        await rig.session.perform(.play)
+        #expect(rig.session.isPlaying)
+        #expect(rig.sound.activations == 1)
+        await rig.session.perform(.pause)
+        #expect(!rig.session.isPlaying)
+        await rig.session.perform(.playPause)
+        #expect(rig.session.isPlaying)
+        #expect(rig.sound.activations == 2)
+        rig.session.pause()
+
+        let coordinator = try rig.coordinator
+        await rig.session.perform(.nextChapter)
+        rig.session.pause()
+        #expect(coordinator.chapterIndex == 1)
+        await rig.session.perform(.previousChapter)
+        rig.session.pause()
+        #expect(coordinator.chapterIndex == 0)
+        await rig.session.perform(.speedUp)
+        #expect(rig.session.speed == 1.25)
+        await rig.tearDown()
+    }
+
+    @Test("closing saves where the book was left")
+    func closing() async throws {
+        let rig = await Rig()
+        await rig.session.open()
+        await rig.session.play(chapter: 2)
+        rig.session.pause()
+        let coordinator = try rig.coordinator
+        let href = coordinator.tracks[coordinator.trackIndex].href
+        await rig.session.close()
+        #expect(rig.session.phase == .closed)
+        #expect(rig.session.coordinator == nil)
+        #expect(await rig.places.place(for: Self.bookID)?.anchor.audioHref == href)
+        await rig.tearDown()
+    }
+}

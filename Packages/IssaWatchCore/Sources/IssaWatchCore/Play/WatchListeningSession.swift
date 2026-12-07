@@ -1,0 +1,848 @@
+import Foundation
+import IssaCore
+import IssaEPUB
+import IssaPlayback
+import Observation
+
+/// The listening session the whole Watch is in, shared by every book opened
+/// in it: the speaker question is asked once a sitting, not once a book.
+@MainActor
+public final class WatchListeningClock {
+    public var session = ListeningSessionClock()
+
+    public init() {}
+}
+
+/// One book being listened to on the Watch, with no screen in it.
+///
+/// It opens a downloaded read-along the way the car does on the iPhone, with
+/// no reader anywhere: a track list over the book's own narration chunks,
+/// played by `AudiobookCoordinator`. Around that engine it does the four
+/// things a Watch needs done and a phone does not. It keeps only a window of
+/// chunks unpacked, and has the right one ready before any move. It asks the
+/// Watch for the audio before every play, and decides from the answer whether
+/// to play, to ask about the speaker, or to say what is missing. It finds
+/// where to open the book, between the Watch's own place and the library's.
+/// And it saves the place as the book plays.
+///
+/// The screens read it and call it; nothing here knows what they look like.
+@MainActor
+@Observable
+public final class WatchListeningSession {
+    public enum Phase: Equatable, Sendable {
+        case closed
+        case opening
+        /// Open at its place, playing or not.
+        case ready
+        /// Not on the Watch, or it would not open or play.
+        case unplayable
+    }
+
+    /// Headphones went away under a playing book.
+    public struct Disconnection: Equatable, Sendable {
+        /// What they were called, where the Watch said.
+        public var name: String?
+
+        public init(name: String?) {
+            self.name = name
+        }
+    }
+
+    /// What a bookmark was made at, for the screen that says so.
+    public struct BookmarkReceipt: Equatable, Sendable {
+        public var bookTime: TimeInterval
+        public var chapterNumber: Int?
+    }
+
+    /// What became of "Play on iPhone".
+    public struct HandoffReceipt: Equatable, Sendable {
+        public var outcome: WatchHandoff.Outcome
+        /// The place handed over, in seconds into the book.
+        public var bookTime: TimeInterval
+    }
+
+    @MainActor
+    public struct Dependencies {
+        public var ports: WatchPlayerPorts
+        public var sound: any WatchSoundEnvironment
+        public var places: WatchPlaceStore
+        public var clock: WatchListeningClock
+        public var status: WatchSyncStatus?
+        public var now: @MainActor () -> Date
+        /// Waits. A test hands in one that returns when it is told to.
+        public var sleep: @Sendable (TimeInterval) async -> Void
+
+        public init(
+            ports: WatchPlayerPorts,
+            sound: any WatchSoundEnvironment,
+            places: WatchPlaceStore = WatchPlaceStore(),
+            clock: WatchListeningClock = WatchListeningClock(),
+            status: WatchSyncStatus? = nil,
+            now: @escaping @MainActor () -> Date = { Date() },
+            sleep: @escaping @Sendable (TimeInterval) async -> Void = {
+                try? await Task.sleep(for: .seconds($0))
+            },
+        ) {
+            self.ports = ports
+            self.sound = sound
+            self.places = places
+            self.clock = clock
+            self.status = status
+            self.now = now
+            self.sleep = sleep
+        }
+    }
+
+    public let bookID: String
+    public private(set) var phase: Phase = .closed
+    public private(set) var details: WatchBookDetails?
+    /// The engine, once the book is open.
+    public private(set) var coordinator: AudiobookCoordinator?
+    /// Where the sound is going, while a book plays.
+    public private(set) var badge: SoundBadge?
+    /// A screen to show in place of playing.
+    public private(set) var prompt: SoundPrompt?
+    /// Set when headphones went away under the book, until the next play.
+    public private(set) var disconnection: Disconnection?
+    /// Set when the book opened at another device's place, for a few seconds.
+    public private(set) var pickedUp: ResumeDecision.PickedUp?
+    /// The book played to its end.
+    public private(set) var isFinished = false
+    /// A press of Play is waiting on the Watch's answer about the audio.
+    public private(set) var isStarting = false
+    /// The speed the book plays at.
+    public private(set) var speed: Double = 1
+
+    /// Called when the chapter being played changes, however it changed.
+    @ObservationIgnored public var onChapterChange: (@MainActor () -> Void)?
+    /// Called when a chapter ran out under the wearer, and only then: what a
+    /// sleep timer set to "end of chapter" waits for.
+    @ObservationIgnored public var onChapterEnded: (@MainActor () -> Void)?
+    /// Called when the book starts or stops sounding.
+    @ObservationIgnored public var onPlayingChange: (@MainActor (Bool) -> Void)?
+    /// Called once the book has played to its end and the shelf has been told.
+    @ObservationIgnored public var onFinished: (@MainActor () -> Void)?
+
+    @ObservationIgnored private let ports: WatchPlayerPorts
+    @ObservationIgnored private let sound: any WatchSoundEnvironment
+    @ObservationIgnored private let places: WatchPlaceStore
+    @ObservationIgnored private let clock: WatchListeningClock
+    @ObservationIgnored private let now: @MainActor () -> Date
+    @ObservationIgnored private let sleep: @Sendable (TimeInterval) async -> Void
+    @ObservationIgnored private let writer: WatchPositionWriter
+
+    @ObservationIgnored private var readaloud: WatchReadaloud?
+    @ObservationIgnored private var window: ChunkWindowStore?
+    /// The chunk the window was last brought round.
+    @ObservationIgnored private var windowCentre: Int?
+    @ObservationIgnored private var writing: Task<Void, Never>?
+    /// How far through the book the last save was made, or -1 for none.
+    @ObservationIgnored private var lastSavedProgress: Double = -1
+    /// The headphones the book was last heard through.
+    @ObservationIgnored private var lastHeadphones: String?
+    /// Counts the bars and notices shown, so a timer started for one does
+    /// not take down the next.
+    @ObservationIgnored private var badgeEpoch = 0
+    @ObservationIgnored private var pickedUpEpoch = 0
+    /// How many times the audio has been given back, for tests: giving it
+    /// back does nothing a Mac can see.
+    @ObservationIgnored private(set) var audioReleases = 0
+
+    public init(bookID: String, dependencies: Dependencies) {
+        self.bookID = bookID
+        ports = dependencies.ports
+        sound = dependencies.sound
+        places = dependencies.places
+        clock = dependencies.clock
+        now = dependencies.now
+        sleep = dependencies.sleep
+        let clockNow = dependencies.now
+        writer = WatchPositionWriter(
+            bookID: bookID, places: dependencies.places, ports: dependencies.ports,
+            status: dependencies.status,
+            now: { (clockNow().timeIntervalSince1970 * 1000).rounded() })
+    }
+
+    // MARK: - What the screens read
+
+    public var isPlaying: Bool { coordinator?.player.isPlaying ?? false }
+
+    /// Where the book is, for the Now Playing page. Nil until it is open.
+    public var state: NowPlayingPresentation.State? {
+        guard let coordinator else { return nil }
+        let span = coordinator.chapterSpan
+        return NowPlayingPresentation.State(
+            bookTitle: details?.title ?? coordinator.manifest.metadata.displayTitle ?? "",
+            chapterIndex: coordinator.chapterIndex,
+            chapterCount: coordinator.chapters.count,
+            chapterTitle: coordinator.chapterTitle,
+            bookTime: coordinator.bookTime,
+            totalDuration: coordinator.totalDuration,
+            chapterStart: span?.start,
+            chapterDuration: span?.duration,
+            isPlaying: coordinator.player.isPlaying)
+    }
+
+    /// Where the sound is going, as far as anything has said.
+    public var route: SoundRoute? {
+        switch badge {
+        case let .headphones(name): .headphones(name: name)
+        case .speakerBar, .speakerChip: .speaker
+        case nil: nil
+        }
+    }
+
+    /// The rows of the Sound list.
+    public var soundRows: [SoundList.Row] {
+        SoundList.rows(route: route, hasPlayedFromSpeaker: sound.hasPlayedFromSpeaker)
+    }
+
+    /// Which chunks are unpacked now. For a test, and for the log.
+    public func unpackedChunks() async -> Set<Int> {
+        await window?.present() ?? []
+    }
+
+    // MARK: - Opening
+
+    /// Opens the book at its place, without playing it.
+    public func open() async {
+        guard phase == .closed || phase == .unplayable else { return }
+        phase = .opening
+        details = await ports.shelf.details(for: bookID)
+        guard let files = await ports.shelf.files(for: bookID) else {
+            IssaLog.warning("watch book is not on the Watch", ["book": bookID])
+            phase = .unplayable
+            return
+        }
+        let title = details?.title
+        // Off the main actor: reading the archive's directory and every
+        // chapter's overlay is tens of thousands of sentences for a long book.
+        let opened = await Task.detached(priority: .userInitiated) { () -> WatchReadaloud? in
+            do {
+                return try WatchReadaloud.open(
+                    archive: files.archive, audioDirectory: files.audioDirectory, title: title)
+            } catch {
+                IssaLog.failure("open a read-along on the Watch", error, [:])
+                return nil
+            }
+        }.value
+        guard var book = opened else {
+            phase = .unplayable
+            return
+        }
+        await ports.shelf.recordOpened(bookID, at: now())
+
+        let local = await places.place(for: bookID)
+        let server = await storedPosition()
+        let phoneWrites = await ports.link.phoneWrites()
+        func decide(over book: WatchReadaloud) -> ResumeDecision {
+            ResumeDecision.resolve(
+                bookID: bookID, local: local, server: server, manifest: book.manifest,
+                timeline: book.timeline, phoneWrites: phoneWrites)
+        }
+
+        // The chunk the book opens in, before anything is asked of the
+        // engine. And measured: with its real length known the clock it
+        // opens on is truer than the overlay alone could make it.
+        let window = book.window()
+        var decision = decide(over: book)
+        let first = book.manifest.locate(bookTime: decision.bookTime ?? 0)?.index ?? 0
+        guard await window.prepare(first) else {
+            phase = .unplayable
+            return
+        }
+        book = book.remeasured(with: await window.measured())
+        decision = decide(over: book)
+        let start = decision.bookTime ?? 0
+        let index = book.manifest.locate(bookTime: start)?.index ?? 0
+        if index != first { await window.prepare(index) }
+
+        let coordinator = AudiobookCoordinator(
+            manifest: book.manifest, source: .files(book.files), chapters: book.chapters)
+        let settings = await ports.settings.settings()
+        speed = PlaybackRate.clamped(settings.playbackSpeed.value)
+        coordinator.player.rate = Float(speed)
+        attach(coordinator)
+        readaloud = book
+        self.window = window
+        self.coordinator = coordinator
+
+        let total = coordinator.totalDuration
+        writer.begin(
+            openedAt: total > 0 ? (start / total).asProgression : nil,
+            stored: server, hasPlaceOnRecord: server != nil || local != nil,
+            isTrusted: decision.isTrusted, totalDuration: total)
+
+        guard await coordinator.seek(toBookTime: start) != .unplayable else {
+            IssaLog.warning("watch book would not open at its place", ["book": bookID])
+            phase = .unplayable
+            return
+        }
+        // Where it opened is where it was already saved, or is another
+        // device's place: neither is this Watch's news to write.
+        lastSavedProgress = coordinator.bookProgress
+        phase = .ready
+        showPickedUp(decision.pickedUp)
+        IssaLog.info("watch book opened", [
+            "book": bookID,
+            "chunks": String(coordinator.tracks.count),
+            "chapters": String(coordinator.chapters.count),
+            "atBookTime": String(format: "%.1f", start),
+            "trusted": String(decision.isTrusted),
+            "pickedUp": String(decision.pickedUp != nil),
+        ])
+        slideWindow(to: coordinator.trackIndex)
+        startSaving()
+    }
+
+    /// The position the library holds for the book: the server's own answer
+    /// where it gives one in time, and otherwise the Watch's copy of it.
+    private func storedPosition() async -> StoredPosition? {
+        guard let library = await ports.sync.library() else { return nil }
+        let cached = (try? await library.store.book(bookID))?.position
+        let fresh = await Self.fetchPosition(bookID: bookID, client: library.client)
+        guard let fresh else { return cached }
+        guard let cached else { return fresh }
+        return fresh.timestamp >= cached.timestamp ? fresh : cached
+    }
+
+    /// Asks the server where the book was left, and gives up after a few
+    /// seconds: a book the wearer has asked to hear must not wait on a
+    /// server at home that the Watch cannot see from the street.
+    private static func fetchPosition(bookID: String, client: APIClient) async -> StoredPosition? {
+        let answer = PositionAnswer()
+        let answered = await BoundedWait.run(for: .seconds(WatchTimings.serverPlaceWait)) {
+            await answer.set(try? await ProgressService(client: client).current(for: bookID))
+        }
+        return answered ? await answer.position : nil
+    }
+
+    private actor PositionAnswer {
+        var position: StoredPosition?
+        func set(_ position: StoredPosition?) { self.position = position }
+    }
+
+    private func attach(_ coordinator: AudiobookCoordinator) {
+        coordinator.onChapterChange = { [weak self] _ in self?.trackOrChapterChanged() }
+        coordinator.onChapterChangeObserved = { [weak self] in self?.onChapterEnded?() }
+        coordinator.player.onRouteLoss = { [weak self] in self?.headphonesWentAway() }
+        coordinator.player.setRateObserver(for: self) { [weak self] rate in
+            self?.rateChanged(rate)
+        }
+        // The engine moves to the next chunk when one runs out, and stops
+        // when the last one does. That last one is the end of the book, and
+        // the one moment nothing else reports.
+        let advance = coordinator.player.onFinishedFile
+        coordinator.player.onFinishedFile = { [weak self, weak coordinator] in
+            let wasLast = coordinator.map { $0.trackIndex >= $0.tracks.count - 1 } ?? false
+            if wasLast { self?.bookEnded() }
+            advance?()
+        }
+        sound.onRouteChange = { [weak self] in self?.routeChanged() }
+    }
+
+    // MARK: - The window of chunks
+
+    private func trackOrChapterChanged() {
+        if let coordinator { slideWindow(to: coordinator.trackIndex) }
+        onChapterChange?()
+    }
+
+    /// Brings the window round the chunk now playing, behind the audio.
+    private func slideWindow(to index: Int) {
+        guard let window, windowCentre != index else { return }
+        windowCentre = index
+        Task { [weak self] in
+            await window.settle(around: index)
+            await self?.recoverIfTheNextChunkWasLate()
+        }
+    }
+
+    /// Carries on if the audio ran into a chunk that was still being
+    /// unpacked. The engine stops there and says the file would not open; by
+    /// now it will, and the wearer did not ask for the silence.
+    private func recoverIfTheNextChunkWasLate() async {
+        guard let coordinator, coordinator.player.itemHasFailed,
+              coordinator.player.lastStopReason == .itemFailed
+        else { return }
+        IssaLog.info("watch chunk arrived late; carrying on", ["book": bookID])
+        await coordinator.resume()
+    }
+
+    /// Has the chunk a place falls in unpacked before the engine is sent
+    /// there.
+    private func prepare(bookTime: TimeInterval) async {
+        guard let coordinator, let window,
+              let index = coordinator.manifest.locate(bookTime: bookTime)?.index
+        else { return }
+        await window.prepare(index)
+    }
+
+    // MARK: - Play and pause
+
+    /// A press of Play, from the screen, the headphones, a double tap or the
+    /// Action button: asks the Watch for the audio, and plays if the answer
+    /// allows it.
+    public func play() async {
+        guard phase == .ready, let coordinator, !isStarting else { return }
+        isStarting = true
+        defer { isStarting = false }
+
+        let activation = await sound.activate()
+        if SoundDirector.provesSpeaker(activation) { sound.hasPlayedFromSpeaker = true }
+        let settings = await ports.settings.settings()
+        let time = now()
+        let decision = SoundDirector.decide(.init(
+            activation: activation,
+            policy: settings.speakerPolicy.value,
+            speakerAllowedThisSession: clock.session.speakerIsAllowed(at: time),
+            speakerAnnouncedThisSession: clock.session.speakerWasAnnounced(at: time),
+            isCharging: sound.isCharging,
+            hasPlayedFromSpeaker: sound.hasPlayedFromSpeaker))
+
+        switch decision {
+        case let .prompt(prompt):
+            if decision.releasesAudio { releaseAudio() }
+            badge = nil
+            self.prompt = prompt
+        case let .play(badge):
+            prompt = nil
+            disconnection = nil
+            if isFinished {
+                // Play on a book that has ended starts it again, which is a
+                // place the wearer named.
+                isFinished = false
+                await window?.prepare(0)
+                await coordinator.seek(toProgress: 0)
+            }
+            await window?.prepare(coordinator.trackIndex)
+            let failures = coordinator.player.startFailureSerial
+            // The coordinator's own resume, which opens a chunk that failed
+            // again where a bare play would be refused.
+            await coordinator.resume()
+            guard coordinator.player.isPlaying else {
+                // Not playing, and not because this press failed: the wearer
+                // paused while the chunk was opening, and that is their last
+                // word.
+                guard coordinator.player.startFailureSerial != failures else { return }
+                IssaLog.warning("watch play produced no sound", [
+                    "why": coordinator.player.failureToReport.rawValue,
+                ])
+                if coordinator.player.startFailure == .audioBusy {
+                    self.prompt = .busy
+                } else {
+                    phase = .unplayable
+                }
+                return
+            }
+            show(badge)
+        }
+    }
+
+    public func pause() {
+        coordinator?.player.pause()
+    }
+
+    public func togglePlayPause() async {
+        if isPlaying { pause() } else { await play() }
+    }
+
+    /// Shows where the sound is going. The bar that says "Watch speaker"
+    /// settles into the chip a few seconds later.
+    private func show(_ badge: SoundBadge) {
+        badgeEpoch += 1
+        self.badge = badge
+        switch badge {
+        case let .headphones(name):
+            lastHeadphones = name
+        case .speakerChip:
+            break
+        case .speakerBar:
+            clock.session.noteSpeakerAnnounced(at: now())
+            let epoch = badgeEpoch
+            Task { [weak self, sleep] in
+                await sleep(WatchTimings.speakerBarSettles)
+                guard let self, self.badgeEpoch == epoch, self.badge == .speakerBar else { return }
+                self.badge = .speakerChip
+            }
+        }
+    }
+
+    /// Shows that the book opened at another device's place, for a few
+    /// seconds.
+    private func showPickedUp(_ pickedUp: ResumeDecision.PickedUp?) {
+        pickedUpEpoch += 1
+        self.pickedUp = pickedUp
+        guard pickedUp != nil else { return }
+        let epoch = pickedUpEpoch
+        Task { [weak self, sleep] in
+            await sleep(WatchTimings.pickedUpFades)
+            guard let self, self.pickedUpEpoch == epoch else { return }
+            self.pickedUp = nil
+        }
+    }
+
+    /// Gives the audio back, so that the Watch is not left holding an output
+    /// it has been told not to use, or one that has gone.
+    private func releaseAudio() {
+        audioReleases += 1
+        coordinator?.player.endSession()
+    }
+
+    private func rateChanged(_ rate: Float) {
+        let playing = rate > 0
+        if playing {
+            clock.session.playbackStarted(at: now())
+        } else {
+            clock.session.playbackStopped(at: now())
+            // Where the wearer stopped, now, and not at the next tick: a
+            // Watch app that has gone quiet may not be given one.
+            if !isFinished { Task { [weak self] in await self?.save(stopping: true) } }
+        }
+        onPlayingChange?(playing)
+    }
+
+    // MARK: - Sound
+
+    /// "Play on speaker".
+    public func playOnSpeaker() async {
+        clock.session.allowSpeaker(at: now())
+        await play()
+    }
+
+    /// "Choose headphones", from wherever it was offered.
+    public func chooseHeadphones() async {
+        switch SoundDirector.headphonesChoice(from: prompt) {
+        case .activateAgain:
+            await play()
+        case .showControlCentre:
+            // The speaker is all there is, and the wearer does not want it.
+            // Nothing a Watch app can call opens the list of outputs, so the
+            // book stops and the screen says where to connect them.
+            pause()
+            clock.session.forgetSpeaker()
+            releaseAudio()
+            badge = nil
+            prompt = .connectInControlCentre
+        }
+    }
+
+    /// "Try again".
+    public func tryAgain() async {
+        await play()
+    }
+
+    /// Leaves a prompt without playing.
+    public func dismissPrompt() {
+        guard prompt != nil else { return }
+        prompt = nil
+        releaseAudio()
+    }
+
+    /// Headphones came out or went out of range. The player has already
+    /// paused; this says why, and makes sure the next play asks again
+    /// before anything sounds from the wrist.
+    private func headphonesWentAway() {
+        disconnection = Disconnection(name: lastHeadphones)
+        badge = nil
+        clock.session.forgetSpeaker()
+        releaseAudio()
+    }
+
+    /// The Watch's outputs changed under the book.
+    private func routeChanged() {
+        guard let coordinator, coordinator.player.isPlaying else { return }
+        switch sound.currentRoute() {
+        case let .headphones(name):
+            // Headphones connected while the speaker was playing, or one
+            // pair gave way to another: the sound follows, and so does the
+            // chip.
+            if badge != .headphones(name: name) { show(.headphones(name: name)) }
+        case .speaker:
+            // On the speaker, having been on headphones, and still playing:
+            // the system moved the sound without stopping it. Never out loud
+            // by itself.
+            if case .headphones = badge {
+                coordinator.player.pause()
+                headphonesWentAway()
+            }
+        case .nowhere:
+            break
+        }
+    }
+
+    // MARK: - Moving
+
+    /// Back fifteen seconds, forward thirty.
+    public func skip(by delta: TimeInterval) async {
+        guard let coordinator, phase == .ready else { return }
+        let target = max(0, min(coordinator.bookTime + delta, coordinator.totalDuration))
+        await prepare(bookTime: target)
+        await coordinator.skip(by: delta)
+    }
+
+    /// A place named outright, in seconds into the book: the system's own
+    /// scrubber.
+    public func seek(toBookTime time: TimeInterval) async {
+        guard let coordinator, phase == .ready, time.isFinite else { return }
+        let total = coordinator.totalDuration
+        guard total > 0 else { return }
+        let target = max(0, min(time, total))
+        await prepare(bookTime: target)
+        await coordinator.seek(toProgress: target / total)
+    }
+
+    /// A chapter chosen from the list. It plays from the chapter's start if
+    /// the Watch will give it the audio, and is at that place either way.
+    public func play(chapter index: Int) async {
+        guard let coordinator, phase == .ready, coordinator.chapters.indices.contains(index) else { return }
+        let chapter = coordinator.chapters[index]
+        await window?.prepare(chapter.trackIndex)
+        if coordinator.player.isPlaying {
+            await coordinator.play(chapter: index)
+            return
+        }
+        let total = coordinator.totalDuration
+        let start = coordinator.manifest.startTime(ofTrackAt: chapter.trackIndex) + chapter.offset
+        if total > 0 { await coordinator.seek(toProgress: start / total) }
+        isFinished = false
+        await play()
+    }
+
+    /// "Back to 4h 12m": the Watch's own place, chosen over the newer one.
+    /// It is saved at once as a place the wearer named, so that it is now
+    /// the latest place, and the latest place wins on every device.
+    public func goBack() async {
+        guard let coordinator, let pickedUp, phase == .ready else { return }
+        showPickedUp(nil)
+        let total = coordinator.totalDuration
+        guard total > 0 else { return }
+        await prepare(bookTime: pickedUp.wayBack)
+        await coordinator.seek(toProgress: pickedUp.wayBack / total)
+        await save(origin: .chosen, stopping: !coordinator.player.isPlaying, always: true)
+    }
+
+    /// Takes the "Picked up from" bar down without going back.
+    public func dismissPickedUp() {
+        showPickedUp(nil)
+    }
+
+    /// The wearer chose a speed.
+    public func setSpeed(_ rate: Double) async {
+        let legal = PlaybackRate.clamped(rate)
+        speed = legal
+        coordinator?.player.choose(rate: Float(legal))
+        await ports.settings.setPlaybackSpeed(legal)
+    }
+
+    /// A command from outside the screen: headphones, the system's Now
+    /// Playing, a shortcut. Every one that starts sound goes through `play`,
+    /// which asks the Watch for the audio first.
+    public func perform(_ action: PlaybackAction, using map: CommandMap = CommandMap()) async {
+        guard let coordinator, phase == .ready else { return }
+        switch action {
+        case .play:
+            await play()
+        case .pause:
+            pause()
+        case .playPause:
+            await togglePlayPause()
+        case .skipForward, .nextSentence, .nextParagraph:
+            await skip(by: map.skipForwardInterval)
+        case .skipBackward, .previousSentence, .previousParagraph:
+            await skip(by: -map.skipBackwardInterval)
+        case .nextChapter:
+            await play(chapter: coordinator.chapterIndex + 1)
+        case .previousChapter:
+            // Back to the start of this chapter when a few seconds in, as
+            // every player does; to the one before it otherwise.
+            let start = coordinator.chapterSpan?.start ?? 0
+            let index = coordinator.bookTime - start > 3
+                ? coordinator.chapterIndex : coordinator.chapterIndex - 1
+            await play(chapter: max(index, 0))
+        case .speedUp:
+            await setSpeed(speed + PlaybackRate.step)
+        case .speedDown:
+            await setSpeed(speed - PlaybackRate.step)
+        case .sleepTimer, .none:
+            break
+        }
+    }
+
+    // MARK: - The place
+
+    /// The place the engine is at, ready to save. Nil until a chunk is open.
+    public func sample() -> PlaceSample? {
+        guard let coordinator, let anchor = coordinator.currentAnchor else { return nil }
+        let number = coordinator.chapters.count > 1 ? coordinator.chapterIndex + 1 : nil
+        return PlaceSample(
+            locator: AudioLocator.make(for: coordinator), anchor: anchor,
+            bookTime: coordinator.bookTime, totalDuration: coordinator.totalDuration,
+            chapterNumber: number,
+            chapterTitle: WatchPlayerText.chapterTitle(coordinator.chapterTitle, number: number ?? 1))
+    }
+
+    /// Saves the place every fifteen seconds while it moves.
+    private func startSaving() {
+        writing?.cancel()
+        writing = Task { [weak self, sleep] in
+            while !Task.isCancelled {
+                await sleep(WatchTimings.placeIsSavedEvery)
+                // A cancel that lands inside the sleep must not run the body:
+                // it spends the wearer's steering, which labels the next
+                // write as a place they chose.
+                guard !Task.isCancelled, let self else { return }
+                await self.save(stopping: false)
+            }
+        }
+    }
+
+    /// Saves the place, if it has moved since it was last saved.
+    ///
+    /// - Parameters:
+    ///   - origin: given when the caller knows the wearer named the place.
+    ///     Otherwise the engine is asked whether they steered since the last
+    ///     save: a skip or a chapter is a place named, and the clock running
+    ///     on is not.
+    ///   - always: save even where it has not moved: a place the wearer has
+    ///     just chosen is news whether or not it is far.
+    @discardableResult
+    private func save(origin: PositionOrigin? = nil, stopping: Bool, always: Bool = false) async -> Bool {
+        guard let coordinator, let sample = sample() else { return false }
+        let progress = coordinator.bookProgress
+        // Only when it moved: a paused book must not be written every
+        // fifteen seconds for ever, each time under a newer stamp that takes
+        // the place back from a device that has read on.
+        guard always || abs(progress - lastSavedProgress) > 0.0005 else { return false }
+        // Before the write is awaited, so that a second save arriving while
+        // it is out finds the place already taken.
+        lastSavedProgress = progress
+        let steered = coordinator.consumeSteering()
+        return await writer.write(
+            sample, origin: origin ?? (steered ? .chosen : .derived), stopping: stopping)
+    }
+
+    /// Saves the place now. For the app going to the background, and for
+    /// the player being closed.
+    public func saveNow() async {
+        await save(stopping: true)
+    }
+
+    /// Whether the clock is held: the book opened somewhere the Watch could
+    /// not vouch for, and nothing is saved until the wearer names a place.
+    public var isHeld: Bool { writer.isHeld }
+
+    /// "Add bookmark".
+    public func addBookmark() async -> BookmarkReceipt? {
+        guard let sample = sample() else { return nil }
+        let annotation = WatchBookmark.annotation(
+            bookID: bookID, sample: sample, timeline: readaloud?.timeline, now: now())
+        await WatchBookmark.add(annotation, ports: ports)
+        return BookmarkReceipt(bookTime: sample.bookTime, chapterNumber: sample.chapterNumber)
+    }
+
+    /// "Play on iPhone": stops here, saves the place, and tells the iPhone.
+    public func handOffToPhone() async -> HandoffReceipt? {
+        guard let coordinator, let sample = sample() else { return nil }
+        coordinator.player.pause()
+        // Saved as a place the wearer named: carrying the book over at this
+        // sentence is exactly that, and it must not be refused for being
+        // behind a place this Watch could not read.
+        await save(origin: .chosen, stopping: true, always: true)
+        let timestamp = writer.lastSavedTimestamp ?? (now().timeIntervalSince1970 * 1000).rounded()
+        let outcome = await WatchHandoff.send(
+            WatchHandoff.payload(bookID: bookID, sample: sample, timestamp: timestamp),
+            over: ports.link)
+        // The headphones are the iPhone's to take now.
+        releaseAudio()
+        badge = nil
+        return HandoffReceipt(outcome: outcome, bookTime: sample.bookTime)
+    }
+
+    /// Looks again at where the book was last heard, for a player coming
+    /// back to the Watch: "Back to Watch" after the iPhone has had the book.
+    /// If another device has moved on, the book moves there, and the bar
+    /// offers the way back.
+    public func reconcile() async {
+        guard let coordinator, let readaloud, phase == .ready, !coordinator.player.isPlaying else { return }
+        // Anything moved here and not yet saved is saved first, so that the
+        // Watch's own place is where the book now stands and only a newer
+        // one from elsewhere can move it.
+        await save(stopping: true)
+        let local = await places.place(for: bookID)
+        let server = await storedPosition()
+        let decision = ResumeDecision.resolve(
+            bookID: bookID, local: local, server: server, manifest: readaloud.manifest,
+            timeline: readaloud.timeline, phoneWrites: await ports.link.phoneWrites())
+        guard let time = decision.bookTime, abs(time - coordinator.bookTime) >= 1 else { return }
+        let total = coordinator.totalDuration
+        writer.begin(
+            openedAt: total > 0 ? (time / total).asProgression : nil,
+            stored: server, hasPlaceOnRecord: true,
+            isTrusted: decision.isTrusted, totalDuration: total)
+        await prepare(bookTime: time)
+        guard await coordinator.seek(toBookTime: time) == .landed else { return }
+        lastSavedProgress = coordinator.bookProgress
+        isFinished = false
+        showPickedUp(decision.pickedUp)
+    }
+
+    // MARK: - Ending
+
+    /// The last chunk ran out.
+    private func bookEnded() {
+        guard !isFinished else { return }
+        isFinished = true
+        badge = nil
+        IssaLog.info("watch book finished", ["book": bookID])
+        Task { [weak self] in
+            guard let self else { return }
+            await self.saveTheEnd()
+            await self.ports.shelf.markFinished(self.bookID, at: self.now())
+            self.onFinished?()
+        }
+    }
+
+    /// Saves the end of the book as the end of the book.
+    ///
+    /// Not as wherever the clock happens to stand: its lengths are partly
+    /// the overlay's estimates, and a book whose last second was heard has
+    /// been heard to the end, which is what files it as read.
+    private func saveTheEnd() async {
+        guard var sample = sample() else { return }
+        sample.locator.locations = .init(progression: 1, totalProgression: 1)
+        sample.bookTime = sample.totalDuration
+        lastSavedProgress = 1
+        await writer.write(sample, origin: .derived, stopping: true)
+    }
+
+    /// Stops, saves the place and lets go of the engine. The chunks already
+    /// unpacked are left for the next opening.
+    public func close() async {
+        writing?.cancel()
+        writing = nil
+        guard let coordinator else {
+            phase = .closed
+            return
+        }
+        coordinator.player.pause()
+        if !isFinished { await save(stopping: true) }
+        coordinator.player.removeRateObservers()
+        coordinator.player.endSession()
+        coordinator.onChapterChange = nil
+        coordinator.onChapterChangeObserved = nil
+        self.coordinator = nil
+        readaloud = nil
+        window = nil
+        windowCentre = nil
+        badge = nil
+        prompt = nil
+        phase = .closed
+    }
+
+    /// Waits until every place saved so far has been tried against the
+    /// server. For tests, and for the app's way out.
+    public func settle() async {
+        await writer.settle()
+    }
+}
