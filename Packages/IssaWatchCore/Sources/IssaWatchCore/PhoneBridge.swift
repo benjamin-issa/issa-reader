@@ -55,7 +55,12 @@ public final class PhoneBridge: PhoneLinkReceiver {
 
     /// The app's sign-in changed, or may have.
     public func signInChanged(_ signIn: PhoneSignIn) {
-        update { $0.observe(signIn) }
+        observe(signIn)
+    }
+
+    private func observe(_ signIn: PhoneSignIn) {
+        let now = now()
+        update { $0.observe(signIn, at: now) }
     }
 
     /// This iPhone had a position accepted.
@@ -92,9 +97,13 @@ public final class PhoneBridge: PhoneLinkReceiver {
     /// "Remove": takes the book off the Watch, and out of the set of books
     /// wanted there. The command is sent however the book came to be on the
     /// Watch, and a Watch that does not have it does nothing.
+    ///
+    /// It carries the revision the switches have reached with the book off,
+    /// so a Watch that hears it after a later revision switched the book
+    /// back on knows which of the two is the newer word.
     public func remove(_ bookID: String) {
         update { $0.remove(bookID) }
-        transport.queue(.remove(bookID: bookID))
+        transport.queue(.remove(bookID: bookID, revision: state.desired.revision))
     }
 
     /// "Sign out of Watch".
@@ -180,7 +189,7 @@ public final class PhoneBridge: PhoneLinkReceiver {
     private func answerSignIn() async -> AuthReply {
         guard let host else { return state.auth.reply(token: nil) }
         let (signIn, token) = await host.settledSignIn()
-        update { $0.observe(signIn) }
+        observe(signIn)
         // A launch that never settled says nothing new about the sign-in,
         // and a token for a sign-in this record does not describe is not
         // one to hand over.
@@ -190,7 +199,7 @@ public final class PhoneBridge: PhoneLinkReceiver {
     private func carryOn(_ handoff: Handoff, mode: PhoneHandoff.Mode) async -> HandoffReply {
         guard let host else { return .ready }
         let (signIn, _) = await host.settledSignIn()
-        update { $0.observe(signIn) }
+        observe(signIn)
         let plan = PhoneHandoff.plan(
             for: handoff, mode: mode, phone: host.handoffState(for: handoff.bookID), now: now())
         if plan.anchor != nil || plan.refreshesPosition {
@@ -210,7 +219,7 @@ public final class PhoneBridge: PhoneLinkReceiver {
     private func save(_ bookmark: Annotation) async {
         guard let host else { return }
         let (signIn, _) = await host.settledSignIn()
-        update { $0.observe(signIn) }
+        observe(signIn)
         // Nothing suspends between the question and the note, so a second
         // delivery waiting behind this one finds the first already kept.
         guard !state.bookmarks.contains(bookmark.id) else { return }

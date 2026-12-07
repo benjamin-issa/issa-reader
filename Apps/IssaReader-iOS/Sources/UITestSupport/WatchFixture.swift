@@ -161,7 +161,7 @@ struct WatchCommandProbe: View {
     /// `<count>:remove:<book>`, `<count>:signOut`, or `none` before any.
     static func value(_ commands: [PhoneTransfer]) -> String {
         switch commands.last {
-        case let .remove(bookID): "\(commands.count):remove:\(bookID)"
+        case let .remove(bookID, _): "\(commands.count):remove:\(bookID)"
         case .signOut: "\(commands.count):signOut"
         case nil: "none"
         }

@@ -117,6 +117,70 @@ struct PhoneAuthLedgerTests {
         #expect(ledger.status == nil)
     }
 
+    // MARK: - An epoch is never said twice
+
+    /// A moment, as whole seconds since the reference date.
+    private static func moment(_ seconds: Int) -> Date {
+        Date(timeIntervalSinceReferenceDate: TimeInterval(seconds))
+    }
+
+    @Test("a new epoch is never below the time, and still moves by one when the clock has not")
+    func theEpochStartsFromTheClock() {
+        let start = 818_192_800
+        var ledger = PhoneAuthLedger()
+        #expect(ledger.observe(Self.signedIn(), at: Self.moment(start)) == .epoch)
+        #expect(ledger.epoch == start)
+        // Out and in again inside the same second: two changes, two epochs.
+        #expect(ledger.observe(.signedOut(lastServer: Self.server), at: Self.moment(start)) == .epoch)
+        #expect(ledger.epoch == start + 1)
+        #expect(ledger.observe(Self.signedIn(), at: Self.moment(start)) == .epoch)
+        #expect(ledger.epoch == start + 2)
+        // The same sign-in said again, an hour on: nothing moved.
+        #expect(ledger.observe(Self.signedIn(), at: Self.moment(start + 3600)) == .none)
+        #expect(ledger.epoch == start + 2)
+        // A clock put back does not take the epoch back with it.
+        #expect(ledger.observe(.signedOut(lastServer: Self.server), at: Self.moment(start - 86_400)) == .epoch)
+        #expect(ledger.epoch == start + 3)
+    }
+
+    /// The record goes with the app when it is deleted. The Watch's memory
+    /// of the epoch it was signed in under does not.
+    @Test("an app installed again never repeats an epoch the last install reached")
+    func aReinstallNeverRepeatsAnEpoch() {
+        let start = 818_192_800
+        var first = PhoneAuthLedger()
+        var said: Set<Int> = []
+        for change in 0 ..< 6 {
+            // A change every ten seconds, which is brisk for signing in.
+            let now = Self.moment(start + change * 10)
+            first.observe(change.isMultiple(of: 2) ? Self.signedIn() : .signedOut(lastServer: Self.server), at: now)
+            said.insert(first.epoch)
+        }
+        #expect(said.count == 6)
+
+        // Deleted, installed again a minute later, and signed in as someone
+        // else: a record that begins from nothing.
+        var second = PhoneAuthLedger()
+        second.observe(Self.signedIn("b", user: "second"), at: Self.moment(start + 110))
+        #expect(!said.contains(second.epoch))
+        #expect(second.epoch > said.max() ?? 0)
+        second.observe(.signedOut(lastServer: Self.server), at: Self.moment(start + 111))
+        #expect(!said.contains(second.epoch))
+    }
+
+    @Test("with no time given, and past what a 32-bit Watch can read, the epoch only counts on")
+    func theEpochWithoutAClock() {
+        var ledger = PhoneAuthLedger()
+        ledger.observe(Self.signedIn())
+        #expect(ledger.epoch == 1)
+        // The year 2070: a number a Watch whose `Int` is 32 bits would
+        // refuse the whole context for.
+        ledger.observe(.signedOut(lastServer: Self.server), at: Self.moment(Int(Int32.max) + 1_000))
+        #expect(ledger.epoch == 2)
+        ledger.observe(Self.signedIn(), at: Date(timeIntervalSinceReferenceDate: -5))
+        #expect(ledger.epoch == 3)
+    }
+
     // MARK: - The answer to the Watch
 
     @Test("signed in, the answer is a grant with the address, the token and the name")
@@ -218,7 +282,6 @@ struct PhoneDesiredTests {
             { $0.keep("a", true) }, { $0.setKeepsCurrent(true) }, { $0.setCurrent("b") },
             { $0.keep("a", false) }, { $0.setCurrent(nil) }, { $0.setKeepsCurrent(false) },
             { $0.adopt(owner: "one") }, { $0.keep("c", true) }, { $0.adopt(owner: "two") },
-            { $0.reassert() },
         ]
         for step in steps {
             step(&desired)
@@ -258,14 +321,6 @@ struct PhoneDesiredTests {
         #expect(desired.books.isEmpty)
         #expect(desired.current == nil)
         #expect(desired.revision == 2)
-    }
-
-    @Test("saying the set again is a new revision of the same set")
-    func reasserting() {
-        var desired = PhoneDesired()
-        desired.keep("book-dracula", true)
-        desired.reassert()
-        #expect(desired.wire == DesiredBooks(revision: 2, books: ["book-dracula"]))
     }
 
     @Test("the set comes back as it was kept")

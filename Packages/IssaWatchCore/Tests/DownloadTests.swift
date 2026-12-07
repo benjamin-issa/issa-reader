@@ -164,11 +164,18 @@ struct DesiredBooksReconcilerTests {
         /// stalled, and counted as in hand so they are not asked for again.
         var stalled: Set<String> = []
         var noRoomFor: Set<String> = []
+        /// The newest set the iPhone has published, as far as the Watch has
+        /// heard.
+        var latest: DesiredBooks?
+        /// Books commanded off while they were playing: they go when they
+        /// stop.
+        var waiting: Set<String> = []
 
         /// One pass, with the actions carried out the way the app does.
         mutating func apply(
             _ desired: DesiredBooks?, epoch: Int = 1, offered: Set<String>? = DesiredBooksReconcilerTests.offered,
         ) -> [Action] {
+            if let desired { latest = desired }
             let actions = reconciler.reconcile(
                 desired, epoch: epoch, onWatch: onWatch, inFlight: inFlight.union(stalled), offered: offered,
                 playing: playing)
@@ -180,6 +187,8 @@ struct DesiredBooksReconcilerTests {
                     onWatch.remove(id)
                     inFlight.remove(id)
                     stalled.remove(id)
+                case let .keep(id):
+                    waiting.remove(id)
                 }
             }
             return actions
@@ -190,13 +199,27 @@ struct DesiredBooksReconcilerTests {
             inFlight = []
         }
 
-        /// The iPhone's `command remove`, as the app carries it out: the
-        /// book comes off the Watch, or stops being fetched, and the
-        /// reconciler is told nothing.
-        mutating func command(remove id: String) {
-            onWatch.remove(id)
+        /// The iPhone's `command remove`, as the app carries it out: unless
+        /// it is out of date, the book comes off the Watch, or stops being
+        /// fetched, or waits for the player to let go of it.
+        ///
+        /// - Parameter revision: the revision the command was sent at, or
+        ///   nil for one that does not say.
+        /// - Returns: whether it was obeyed.
+        @discardableResult
+        mutating func command(remove id: String, at revision: Int?) -> Bool {
+            guard reconciler.removalCommanded(id, at: revision, latest: latest) else { return false }
             inFlight.remove(id)
             stalled.remove(id)
+            if id == playing { waiting.insert(id) } else { onWatch.remove(id) }
+            return true
+        }
+
+        /// The book that was playing stopped: what was waiting on it goes.
+        mutating func stopPlaying() {
+            playing = nil
+            onWatch.subtract(waiting)
+            waiting = []
         }
     }
 
@@ -432,14 +455,15 @@ struct DesiredBooksReconcilerTests {
         commandFirst.finishDownloads()
         var contextFirst = commandFirst
 
-        commandFirst.command(remove: "dracula")
+        // Sent at revision 2, the one that drops the book.
+        commandFirst.command(remove: "dracula", at: 2)
         // The context still lists it: the one that drops it is on its way.
         // It is not fetched back.
         #expect(commandFirst.apply(DesiredBooks(revision: 1, books: ["dracula", "alice"])) == [])
         #expect(commandFirst.apply(DesiredBooks(revision: 2, books: ["alice"])) == [])
 
         #expect(contextFirst.apply(DesiredBooks(revision: 2, books: ["alice"])) == [.remove("dracula")])
-        contextFirst.command(remove: "dracula")
+        contextFirst.command(remove: "dracula", at: 2)
 
         for watch in [commandFirst, contextFirst] {
             #expect(watch.onWatch == ["alice"])
@@ -457,7 +481,7 @@ struct DesiredBooksReconcilerTests {
         var watch = Watch()
         let desired = DesiredBooks(revision: 1, books: ["dracula"])
         #expect(watch.apply(desired) == [.download("dracula")])
-        watch.command(remove: "dracula")
+        watch.command(remove: "dracula", at: 2)
         #expect(watch.inFlight.isEmpty)
         #expect(watch.apply(desired) == [])
         #expect(watch.apply(DesiredBooks(revision: 2, books: [])) == [])
@@ -470,10 +494,207 @@ struct DesiredBooksReconcilerTests {
         _ = watch.apply(DesiredBooks(revision: 1, books: ["alice"]))
         watch.finishDownloads()
         let before = watch
-        watch.command(remove: "a-book-never-here")
+        watch.command(remove: "a-book-never-here", at: 1)
         #expect(watch.onWatch == before.onWatch)
-        #expect(watch.reconciler == before.reconciler)
+        #expect(watch.reconciler.applied == before.reconciler.applied)
         #expect(watch.apply(DesiredBooks(revision: 1, books: ["alice"])) == [])
+        // What is remembered of the command goes with the next revision.
+        #expect(watch.apply(DesiredBooks(revision: 2, books: ["alice"])) == [])
+        #expect(watch.reconciler.commanded.isEmpty)
+    }
+
+    // MARK: - Switched off, and back on before the Remove arrived
+
+    /// The iPhone switched Dracula off at revision 2, which sent a Remove
+    /// numbered 2, and back on at revision 3. The Watch may hear the two
+    /// sets and the command in any order, and may never hear revision 2 at
+    /// all: a context is replaced by the next one before it is delivered.
+    /// Every order ends with the book on the Watch.
+    @Test(
+        "a book switched off and back on ends on the Watch, in whatever order the Watch hears of it",
+        arguments: BackOnOrder.allCases)
+    func switchedOffAndBackOn(_ order: BackOnOrder) {
+        var watch = Watch()
+        _ = watch.apply(DesiredBooks(revision: 1, books: ["dracula", "alice"]))
+        watch.finishDownloads()
+        let off = DesiredBooks(revision: 2, books: ["alice"])
+        let on = DesiredBooks(revision: 3, books: ["alice", "dracula"])
+
+        switch order {
+        case .setThenCommand:
+            // The usual way round for a quick change of mind: only the last
+            // set arrives, and the command after it.
+            #expect(watch.apply(on) == [])
+            #expect(watch.command(remove: "dracula", at: 2) == false, "a Remove older than the switch-on was obeyed")
+        case .commandThenSet:
+            #expect(watch.command(remove: "dracula", at: 2) == true)
+            #expect(watch.onWatch == ["alice"])
+            #expect(watch.apply(on) == [.download("dracula")])
+        case .offCommandOn:
+            #expect(watch.apply(off) == [.remove("dracula")])
+            #expect(watch.command(remove: "dracula", at: 2) == true)
+            #expect(watch.apply(on) == [.download("dracula")])
+        case .offOnCommand:
+            #expect(watch.apply(off) == [.remove("dracula")])
+            #expect(watch.apply(on) == [.download("dracula")])
+            // Still on its way when the old command lands: it is left alone.
+            #expect(watch.command(remove: "dracula", at: 2) == false)
+            #expect(watch.inFlight == ["dracula"])
+        case .commandOffOn:
+            #expect(watch.command(remove: "dracula", at: 2) == true)
+            #expect(watch.apply(off) == [])
+            #expect(watch.apply(on) == [.download("dracula")])
+        }
+
+        watch.finishDownloads()
+        #expect(watch.onWatch == ["dracula", "alice"])
+        #expect(watch.reconciler.applied == ["dracula", "alice"])
+        #expect(watch.reconciler.commanded.isEmpty)
+        // And nothing more is asked, at this revision or a later one.
+        #expect(watch.apply(on) == [])
+        #expect(watch.apply(DesiredBooks(revision: 4, books: ["alice", "dracula"])) == [])
+    }
+
+    enum BackOnOrder: CaseIterable {
+        case setThenCommand, commandThenSet, offCommandOn, offOnCommand, commandOffOn
+    }
+
+    @Test("off, on and off again: each Remove is weighed against the newest set, and the last word stands")
+    func offOnOff() {
+        var watch = Watch()
+        _ = watch.apply(DesiredBooks(revision: 1, books: ["dracula"]))
+        watch.finishDownloads()
+        // Off at 2, on at 3, off at 4, on at 5: only the last set arrives,
+        // then both commands.
+        #expect(watch.apply(DesiredBooks(revision: 5, books: ["dracula"])) == [])
+        #expect(watch.command(remove: "dracula", at: 2) == false)
+        #expect(watch.command(remove: "dracula", at: 4) == false)
+        #expect(watch.onWatch == ["dracula"])
+        // Off for good at 6, the command first.
+        #expect(watch.command(remove: "dracula", at: 6) == true)
+        #expect(watch.onWatch.isEmpty)
+        #expect(watch.apply(DesiredBooks(revision: 5, books: ["dracula"])) == [], "fetched back by the set it overtook")
+        #expect(watch.apply(DesiredBooks(revision: 6, books: [])) == [])
+        #expect(watch.reconciler.applied.isEmpty)
+    }
+
+    @Test("a Remove for a book the wearer fetched, then switched on from the iPhone, is weighed the same way")
+    func removedThenSwitchedOnForTheFirstTime() {
+        // The Watch fetched Kim itself: no switch was ever on for it, so the
+        // iPhone's Remove left the revision where it was, at 1.
+        var setFirst = Watch()
+        setFirst.onWatch = ["kim"]
+        _ = setFirst.apply(DesiredBooks(revision: 1, books: []))
+        var commandFirst = setFirst
+
+        #expect(setFirst.apply(DesiredBooks(revision: 2, books: ["kim"])) == [])
+        #expect(setFirst.command(remove: "kim", at: 1) == false)
+        #expect(setFirst.onWatch == ["kim"])
+
+        #expect(commandFirst.command(remove: "kim", at: 1) == true)
+        #expect(commandFirst.onWatch.isEmpty)
+        #expect(commandFirst.apply(DesiredBooks(revision: 2, books: ["kim"])) == [.download("kim")])
+    }
+
+    @Test("a Remove for the iPhone's current book is obeyed while it is still the current book")
+    func removingTheCurrentBook() {
+        var watch = Watch()
+        let following = DesiredBooks(revision: 1, books: [], keepCurrent: true, current: "emma")
+        #expect(watch.apply(following) == [.download("emma")])
+        watch.finishDownloads()
+        // Another switch has moved since, and Emma is still the book being
+        // read: that is not Emma being switched on again.
+        #expect(watch.apply(DesiredBooks(revision: 2, books: ["alice"], keepCurrent: true, current: "emma"))
+            == [.download("alice")])
+        #expect(watch.command(remove: "emma", at: 1) == true)
+        #expect(!watch.onWatch.contains("emma"))
+        #expect(watch.apply(DesiredBooks(revision: 3, books: ["alice"], keepCurrent: true, current: "emma")) == [])
+    }
+
+    @Test("a removal waiting on the player is called off when the book is switched back on")
+    func removalWaitingOnThePlayer() {
+        var watch = Watch()
+        _ = watch.apply(DesiredBooks(revision: 1, books: ["dracula"]))
+        watch.finishDownloads()
+        watch.playing = "dracula"
+        #expect(watch.command(remove: "dracula", at: 2) == true)
+        #expect(watch.waiting == ["dracula"])
+        #expect(watch.onWatch == ["dracula"], "taken from under the wearer's ears")
+
+        #expect(watch.apply(DesiredBooks(revision: 3, books: ["dracula"])) == [.keep("dracula")])
+        #expect(watch.waiting.isEmpty)
+        watch.stopPlaying()
+        #expect(watch.onWatch == ["dracula"])
+        #expect(watch.reconciler.applied == ["dracula"])
+    }
+
+    @Test("a removal waiting on the player goes ahead when the book stays switched off")
+    func removalWaitingGoesAhead() {
+        var watch = Watch()
+        _ = watch.apply(DesiredBooks(revision: 1, books: ["dracula"]))
+        watch.finishDownloads()
+        watch.playing = "dracula"
+        #expect(watch.command(remove: "dracula", at: 2) == true)
+        #expect(watch.apply(DesiredBooks(revision: 2, books: [])) == [])
+        watch.stopPlaying()
+        #expect(watch.onWatch.isEmpty)
+        #expect(watch.apply(DesiredBooks(revision: 2, books: [])) == [])
+        #expect(watch.reconciler.applied.isEmpty)
+    }
+
+    /// A sender that does not number its commands. The Watch then takes the
+    /// command to be as new as the newest set it has heard: always obeyed,
+    /// and the book fetched again only for a set numbered above that.
+    @Test("a Remove with no revision is obeyed, and a later revision that lists the book fetches it again")
+    func unnumberedCommand() {
+        var watch = Watch()
+        _ = watch.apply(DesiredBooks(revision: 3, books: ["dracula"]))
+        watch.finishDownloads()
+        #expect(watch.command(remove: "dracula", at: nil) == true)
+        #expect(watch.onWatch.isEmpty)
+        // The same set, read again at the next launch: not fetched back.
+        #expect(watch.apply(DesiredBooks(revision: 3, books: ["dracula"])) == [])
+        #expect(watch.apply(DesiredBooks(revision: 4, books: ["dracula"])) == [.download("dracula")])
+
+        // With no set ever heard, the first that lists the book is newer.
+        var fresh = Watch()
+        fresh.onWatch = ["kim"]
+        #expect(fresh.command(remove: "kim", at: nil) == true)
+        #expect(fresh.apply(DesiredBooks(revision: 0, books: ["kim"])) == [.download("kim")])
+    }
+
+    // MARK: - The iPhone app installed again
+
+    /// Deleting the iPhone app takes its count of revisions with it. The new
+    /// install starts from nothing, under an epoch the Watch has not heard.
+    @Test("a new epoch's sets are acted on though they are numbered below the last epoch's")
+    func aReinstalledPhoneIsListenedTo() {
+        var watch = Watch()
+        _ = watch.apply(DesiredBooks(revision: 40, books: ["dracula"]), epoch: 818_192_800)
+        watch.finishDownloads()
+        watch.command(remove: "alice", at: 40)
+
+        #expect(watch.apply(DesiredBooks(revision: 1, books: ["alice"]), epoch: 818_300_000) == [.download("alice")])
+        #expect(watch.reconciler.revision == 1)
+        #expect(watch.reconciler.commanded.isEmpty)
+        // Dracula was the last install's to ask for, and is not this one's
+        // to take away.
+        #expect(watch.onWatch == ["dracula"])
+        watch.finishDownloads()
+        #expect(watch.apply(DesiredBooks(revision: 2, books: []), epoch: 818_300_000) == [.remove("alice")])
+        // Within the epoch, an older set is still an older set.
+        #expect(watch.apply(DesiredBooks(revision: 1, books: ["alice"]), epoch: 818_300_000) == [])
+    }
+
+    @Test("any other epoch is a new one, a lower number as readily as a higher")
+    func aLowerEpochIsStillNew() {
+        var watch = Watch()
+        _ = watch.apply(DesiredBooks(revision: 9, books: ["dracula"]), epoch: 9)
+        watch.finishDownloads()
+        #expect(watch.apply(DesiredBooks(revision: 2, books: ["kim"]), epoch: 5) == [.download("kim")])
+        #expect(watch.reconciler.epoch == 5)
+        #expect(watch.reconciler.applied == ["kim"])
+        #expect(watch.onWatch == ["dracula"])
     }
 
     // MARK: - No room
@@ -514,5 +735,25 @@ struct DesiredBooksReconcilerTests {
         #expect(back.revision == 3)
         #expect(back.applied == ["dracula"])
         #expect(back.followed == ["alice"])
+
+        // A command's memory is kept too: the app may not be running when
+        // the set that overtakes it arrives.
+        watch.finishDownloads()
+        watch.command(remove: "dracula", at: 4)
+        let commanded = try JSONDecoder().decode(
+            DesiredBooksReconciler.self, from: try JSONEncoder().encode(watch.reconciler))
+        #expect(commanded == watch.reconciler)
+        #expect(commanded.commanded == ["dracula": 4])
+    }
+
+    @Test("a record kept before commands were remembered is read for what it has")
+    func keptByAnEarlierBuild() throws {
+        let kept = Data(#"{"revision":3,"epoch":1,"applied":["dracula"],"followed":["alice"]}"#.utf8)
+        let back = try JSONDecoder().decode(DesiredBooksReconciler.self, from: kept)
+        #expect(back.revision == 3)
+        #expect(back.epoch == 1)
+        #expect(back.applied == ["dracula"])
+        #expect(back.followed == ["alice"])
+        #expect(back.commanded.isEmpty)
     }
 }

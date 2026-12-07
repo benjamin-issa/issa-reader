@@ -52,10 +52,19 @@ public struct PhoneSignIn: Equatable, Sendable {
 /// The Watch holds the iPhone's token, and has to know when to stop trusting
 /// the one it has. So the iPhone's application context carries a number, the
 /// epoch, that moves on every sign-in, every sign-out, and every change of
-/// account or of library: a Watch holding a token from an earlier epoch asks
+/// account or of library: a Watch holding a token from another epoch asks
 /// again. The record is kept between launches, because the number must not
 /// move when nothing did (the Watch would ask again on every launch of the
-/// iPhone app) and must never go back.
+/// iPhone app) and must never be one it has been before.
+///
+/// Never, including after the app is deleted and installed again, which
+/// takes this record with it. Counting on from nothing, the new install
+/// would say "epoch 1" to a Watch that remembers epoch 1 as the sign-in it
+/// holds a token for, and the Watch would take a different sign-in, perhaps
+/// another person's, for the one it knows. So a new epoch is never below the
+/// time, in seconds: an install moves its epoch on by one at a change and
+/// the clock moves on by one a second, so the next install begins above
+/// anything the last can have reached.
 ///
 /// There is no token here and no place for one. The record rests in the
 /// app's preferences, outside the keychain.
@@ -105,8 +114,11 @@ public struct PhoneAuthLedger: Equatable, Sendable {
     /// not yet known is taken to be the one already recorded: the iPhone
     /// launched without a connection, and it is the stored token of that
     /// account it is using.
+    ///
+    /// - Parameter now: when it was reported, which a new epoch is never
+    ///   below. Left out, the epoch only counts on.
     @discardableResult
-    public mutating func observe(_ signIn: PhoneSignIn) -> Change {
+    public mutating func observe(_ signIn: PhoneSignIn, at now: Date? = nil) -> Change {
         switch signIn.state {
         case .unsettled:
             return .none
@@ -114,7 +126,7 @@ public struct PhoneAuthLedger: Equatable, Sendable {
             let before = self
             if let known = signIn.server, !known.isEmpty { lastServer = known }
             guard state != .signedOut else { return self == before ? .none : .detail }
-            epoch = Self.next(epoch)
+            epoch = Self.next(epoch, at: now)
             state = .signedOut
             server = nil
             accountID = nil
@@ -129,7 +141,7 @@ public struct PhoneAuthLedger: Equatable, Sendable {
                 user = signIn.user ?? user
                 return self == before ? .none : .detail
             }
-            epoch = Self.next(epoch)
+            epoch = Self.next(epoch, at: now)
             state = .signedIn
             server = address
             accountID = signIn.accountID
@@ -150,8 +162,17 @@ public struct PhoneAuthLedger: Equatable, Sendable {
         return .grant(AuthGrant(server: server, token: token, user: user))
     }
 
-    private static func next(_ epoch: Int) -> Int {
-        epoch == .max ? epoch : epoch + 1
+    /// The epoch after `epoch`: one more, and not below the time.
+    ///
+    /// The time is whole seconds since the reference date, while that is a
+    /// number a Watch whose `Int` is 32 bits can read: such a Watch refuses
+    /// a context whose epoch it cannot hold, and counting on is better than
+    /// that.
+    private static func next(_ epoch: Int, at now: Date?) -> Int {
+        let counted = epoch == .max ? epoch : epoch + 1
+        guard let seconds = now?.timeIntervalSinceReferenceDate, seconds >= 1, seconds < Double(Int32.max)
+        else { return counted }
+        return max(counted, Int(seconds))
     }
 }
 

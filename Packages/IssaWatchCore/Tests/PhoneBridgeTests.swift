@@ -26,7 +26,8 @@ struct PhoneBridgeTests {
         rig.bridge.positionWritten(LinkSamples.timestamp, for: "book-dracula")
 
         let context = try #require(rig.transport.lastContext)
-        #expect(context.auth == AuthStatus(epoch: 1, state: .signedIn, server: LinkSamples.server, user: LinkSamples.user))
+        #expect(context.auth == AuthStatus(
+            epoch: rig.firstEpoch, state: .signedIn, server: LinkSamples.server, user: LinkSamples.user))
         #expect(context.settings == WatchSettings())
         #expect(context.desired == DesiredBooks(revision: 1, books: ["book-dracula"]))
         #expect(context.writes == PositionWrites(["book-dracula": LinkSamples.timestamp]))
@@ -36,23 +37,24 @@ struct PhoneBridgeTests {
     @Test("the epoch moves on every sign-in, sign-out and change of account or library")
     func theEpoch() throws {
         let rig = BridgeRig()
+        let first = rig.firstEpoch
         rig.signIn()
-        #expect(rig.transport.lastContext?.auth.epoch == 1)
+        #expect(rig.transport.lastContext?.auth.epoch == first)
         rig.signIn()
         #expect(rig.transport.contexts.count == 1, "the same sign-in was said twice")
 
         rig.signIn(accountID: "account-2", user: "second")
         #expect(rig.transport.lastContext?.auth == AuthStatus(
-            epoch: 2, state: .signedIn, server: LinkSamples.server, user: "second"))
+            epoch: first + 1, state: .signedIn, server: LinkSamples.server, user: "second"))
 
         rig.signIn(server: "https://other.example.com", accountID: "account-2", user: "second")
-        #expect(rig.transport.lastContext?.auth.epoch == 3)
+        #expect(rig.transport.lastContext?.auth.epoch == first + 2)
 
         rig.signOut()
-        #expect(rig.transport.lastContext?.auth == AuthStatus(epoch: 4, state: .signedOut))
+        #expect(rig.transport.lastContext?.auth == AuthStatus(epoch: first + 3, state: .signedOut))
 
         rig.signIn(server: "https://other.example.com", accountID: "account-2", user: "second")
-        #expect(rig.transport.lastContext?.auth.epoch == 5)
+        #expect(rig.transport.lastContext?.auth.epoch == first + 4)
     }
 
     @Test("signed out, the context says so at once and names no book")
@@ -172,7 +174,7 @@ struct PhoneBridgeTests {
         #expect(grant.token == LinkSamples.token)
         #expect(rig.host.signInQuestions == 1)
         // And the context now says what the grant did.
-        #expect(rig.transport.lastContext?.auth == grant.status(epoch: 1))
+        #expect(rig.transport.lastContext?.auth == grant.status(epoch: rig.firstEpoch))
     }
 
     @Test("signed out, the request is refused, with the library last used")
@@ -338,7 +340,9 @@ struct PhoneBridgeTests {
         rig.bridge.keep("book-alice", onWatch: true)
         rig.bridge.keep("book-dracula", onWatch: false)
         #expect(rig.transport.lastContext?.desired == DesiredBooks(revision: 3, books: ["book-alice"]))
-        #expect(rig.transport.commands == [.remove(bookID: "book-dracula")])
+        // The command says which revision it was sent at: the one with the
+        // book off.
+        #expect(rig.transport.commands == [.remove(bookID: "book-dracula", revision: 3)])
     }
 
     /// CLAUDE.md's rule for a per-row action: tried on a middle row and the
@@ -351,13 +355,20 @@ struct PhoneBridgeTests {
         let rows = WatchSettingsPage(state: rig.bridge.state).books
         #expect(rows.map(\.id) == ["book-time-machine", "book-dracula", "book-alice"])
 
+        // Neither was switched on from here: the Watch fetched them itself.
+        // So removing one moves no switch, and both commands carry the
+        // revision the switches were already at.
+        let revision = try #require(rig.transport.lastContext?.desired?.revision)
         rig.bridge.remove(rows[1].id)
-        #expect(rig.transport.commands == [.remove(bookID: "book-dracula")])
+        #expect(rig.transport.commands == [.remove(bookID: "book-dracula", revision: revision)])
         #expect(WatchSettingsPage(state: rig.bridge.state).books.map(\.id) == ["book-time-machine", "book-alice"])
 
         let last = try #require(WatchSettingsPage(state: rig.bridge.state).books.last)
         rig.bridge.remove(last.id)
-        #expect(rig.transport.commands == [.remove(bookID: "book-dracula"), .remove(bookID: "book-alice")])
+        #expect(rig.transport.commands == [
+            .remove(bookID: "book-dracula", revision: revision), .remove(bookID: "book-alice", revision: revision),
+        ])
+        #expect(rig.transport.lastContext?.desired?.revision == revision)
         #expect(WatchSettingsPage(state: rig.bridge.state).books.map(\.id) == ["book-time-machine"])
     }
 
@@ -378,31 +389,41 @@ struct PhoneBridgeTests {
         #expect(rig.bridge.state.removing.isEmpty)
     }
 
-    /// The switch and the command travel by different channels. Where the
-    /// command arrives second, the Watch has already acted on the revision
-    /// that asked for the book, and would leave it off behind a switch that
-    /// says on.
-    @Test("a book switched back on while its removal was on the way is asked for again once it has gone")
+    /// The switch and the command travel by different channels and arrive in
+    /// either order. What lets the Watch end with the book on it either way
+    /// is in what the iPhone sends: the command numbered with the book off,
+    /// and the set that lists it again numbered above that.
+    @Test("a book switched back on is listed under a revision above the one its Remove carries")
     func switchedBackOn() throws {
         let rig = BridgeRig()
         rig.signIn()
+        rig.bridge.keep("book-time-machine", onWatch: true)
         try rig.transport.watchSends(LinkSamples.watchContext)
         rig.bridge.remove("book-time-machine")
+        guard case let .remove(bookID, sentAt)? = rig.transport.commands.last else {
+            Issue.record("no Remove was sent")
+            return
+        }
+        #expect(bookID == "book-time-machine")
+        let off = try #require(rig.transport.lastContext?.desired)
+        #expect(off.books.isEmpty)
+        #expect(sentAt == off.revision)
+
         rig.bridge.keep("book-time-machine", onWatch: true)
         #expect(rig.bridge.state.booksOnWatch.contains { $0.id == "book-time-machine" }, "wanted again, and hidden")
-        let asked = try #require(rig.transport.lastContext?.desired)
-        #expect(asked.books == ["book-time-machine"])
+        let on = try #require(rig.transport.lastContext?.desired)
+        #expect(on.books == ["book-time-machine"])
+        #expect(on.revision > off.revision)
+        // And nothing more is sent for it: one command, as before.
+        #expect(rig.transport.commands.count == 1)
 
+        // The Watch saying the book has gone, as it does when the command
+        // was the first of the two to arrive, changes nothing here: the set
+        // already says what is wanted.
         var gone = LinkSamples.watchStatus
         gone.books.removeAll { $0.id == "book-time-machine" }
         try rig.transport.watchSends(WatchContext(status: gone))
-        let again = try #require(rig.transport.lastContext?.desired)
-        #expect(again.books == ["book-time-machine"])
-        #expect(again.revision > asked.revision)
-
-        // Said once, not on every later word from the Watch.
-        try rig.transport.watchSends(WatchContext(status: gone))
-        #expect(rig.transport.lastContext?.desired?.revision == again.revision)
+        #expect(rig.transport.lastContext?.desired == on)
     }
 
     @Test("Sign out of Watch sends the command, and the page says signed out at once")
@@ -661,6 +682,28 @@ struct PhoneBridgeTests {
         #expect(rig.transport.lastContext == said)
         next.signInChanged(rig.host.signIn)
         #expect(rig.transport.lastContext == said)
+    }
+
+    /// Deleting the app takes its preferences, and the epoch counted in
+    /// them. The Watch still remembers the epoch it was handed a token in.
+    @Test("an app installed again says an epoch the Watch has not heard before")
+    func aReinstallIsANewEpoch() throws {
+        let rig = BridgeRig()
+        rig.signIn()
+        rig.signOut()
+        rig.signIn()
+        let heard = try #require(rig.transport.lastContext).auth.epoch
+
+        // The same iPhone and the same link, a minute later, with nothing
+        // kept: as the first launch of a new install finds things.
+        rig.clock.advance(60)
+        let installed = PhoneBridge(transport: rig.transport, storage: MemoryStorage(), now: rig.clock.read)
+        installed.host = rig.host
+        installed.start()
+        installed.signInChanged(rig.host.signIn)
+        let said = try #require(rig.transport.lastContext).auth.epoch
+        #expect(said > heard)
+        #expect(said == Int(rig.clock.now.timeIntervalSinceReferenceDate))
     }
 
     @Test("kept state that cannot be read starts again from nothing")

@@ -79,18 +79,6 @@ public struct PhoneDesired: Equatable, Sendable {
         if keepsCurrent { advance() }
     }
 
-    /// Says the same set again under a new revision, so the Watch looks at it
-    /// once more.
-    ///
-    /// For a book switched back on while its "Remove" was still on the way to
-    /// the Watch. The switch and the command travel by different channels and
-    /// may arrive in either order: where the command came second, the Watch
-    /// had already acted on the revision that asked for the book, and without
-    /// another it would stay off the Watch behind a switch that says on.
-    public mutating func reassert() {
-        advance()
-    }
-
     /// Names whose library the switches belong to.
     ///
     /// The same account signing in again finds its switches as it left them.

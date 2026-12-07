@@ -84,16 +84,27 @@ public enum WatchTransfer: WatchLinkTransfer {
 /// Settings page.
 public enum PhoneTransfer: WatchLinkTransfer {
     /// "Remove": take this book off the Watch. Its place is kept.
-    case remove(bookID: String)
+    ///
+    /// - Parameter revision: the revision of the iPhone's switches as this
+    ///   was sent, once the book had been switched off in them
+    ///   (`DesiredBooks.revision`). A command and the context travel by
+    ///   different channels and arrive in either order, and a transfer can
+    ///   wait hours for a Watch that is out of reach. Without the number a
+    ///   Watch cannot tell a "Remove" sent before the switch went back on
+    ///   from one sent after it; with it, a set numbered above this that
+    ///   lists the book was switched on later, and the command is out of
+    ///   date. Nil from a sender that does not say.
+    case remove(bookID: String, revision: Int? = nil)
     /// "Sign out of Watch": forget the sign-in. The Watch's downloads stay.
     case signOut
 
     public var propertyList: [String: Any] {
         var writer = LinkWriter.payload(type: Self.name)
         switch self {
-        case let .remove(bookID):
+        case let .remove(bookID, revision):
             writer.set(Key.operation, Operation.remove)
             writer.set(Key.id, bookID)
+            writer.set(Key.revision, revision)
         case .signOut:
             writer.set(Key.operation, Operation.signOut)
         }
@@ -105,7 +116,10 @@ public enum PhoneTransfer: WatchLinkTransfer {
         let type = try fields.type()
         guard type == Self.name else { throw WatchLinkError.unknownType(type) }
         switch try fields.string(Key.operation) {
-        case Operation.remove: self = .remove(bookID: try fields.string(Key.id))
+        case Operation.remove:
+            // A revision that cannot be read is one not said: the book is
+            // still named, and the command still stands.
+            self = .remove(bookID: try fields.string(Key.id), revision: try? fields.int(Key.revision))
         case Operation.signOut: self = .signOut
         // A command from a later version: refused by name, so the Watch does
         // nothing where it does not know what was asked.
@@ -123,5 +137,6 @@ public enum PhoneTransfer: WatchLinkTransfer {
     private enum Key {
         static let operation = "op"
         static let id = "id"
+        static let revision = "rev"
     }
 }

@@ -767,6 +767,9 @@ final class WatchAppModel {
                 downloads.cancel(bookID)
                 unstall(bookID)
                 if shelf.shelf.entry(bookID)?.isOnWatch == true { remove(bookID) }
+            case let .keep(bookID):
+                // Switched back on while its removal waited on the player.
+                removalsWaiting.remove(bookID)
             }
         }
         if !actions.isEmpty { publishContext() }
@@ -774,7 +777,14 @@ final class WatchAppModel {
 
     private func perform(_ command: PhoneTransfer) {
         switch command {
-        case let .remove(bookID):
+        case let .remove(bookID, revision):
+            // A "Remove" sent before the book was switched back on is the
+            // older word, and the reconciler knows it by its number.
+            let obeyed = reconciler.removalCommanded(bookID, at: revision, latest: desired?.books)
+            if let data = try? JSONEncoder().encode(reconciler) {
+                defaults.set(data, forKey: Self.reconcilerKey)
+            }
+            guard obeyed else { return }
             downloads.cancel(bookID)
             unstall(bookID)
             // Not out from under the wearer's ears: it goes when it stops.

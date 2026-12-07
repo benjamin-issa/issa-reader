@@ -26,37 +26,57 @@ import Foundation
 /// nothing remembered: nothing is removed for it, and what the new set asks
 /// for that is not already on the Watch is fetched.
 ///
-/// **A removal the iPhone asks for by command is not this type's business,**
-/// and deliberately leaves its memory alone. The iPhone sends
-/// `PhoneTransfer.remove` on every switch-off as well as dropping the book
-/// from the set, and the two can arrive in either order. A book the command
-/// took off the Watch is still remembered as acted on, so a context that
-/// still lists it, because the one that drops it has not arrived, does not
-/// fetch it back; and when the set does drop it, there is nothing left to
-/// remove. Either order ends with the book off the Watch and not fetched
-/// again.
+/// The revision is forgotten with the rest, and a new epoch is any epoch
+/// but the one remembered, lower as readily as higher. An iPhone app that
+/// was deleted and installed again counts its revisions from nothing, and
+/// its sets would otherwise be ignored as out of date until it had counted
+/// past the old install's.
+///
+/// **A removal the iPhone asks for by command** (`PhoneTransfer.remove`) is
+/// sent on every switch-off, as well as the book being dropped from the set,
+/// and the two arrive in either order: the command is queued and may be
+/// hours behind. Two things keep that from ending wrongly.
+///
+/// A book the command took off the Watch is still remembered as acted on, so
+/// a set that still lists it, because the one that drops it has not arrived,
+/// does not fetch it back.
+///
+/// And the command says which revision it was sent at, with the book
+/// switched off (`removalCommanded`). A set numbered above that which lists
+/// the book was switched on again afterwards. If such a set has already
+/// arrived, the command is out of date and is not obeyed; if it arrives
+/// later, the book is fetched again, though it was once acted on. So a
+/// switch turned off and back on ends with the book on the Watch whichever
+/// way the two arrive, and one turned off ends with it gone.
 public struct DesiredBooksReconciler: Equatable, Sendable, Codable {
     public enum Action: Equatable, Sendable {
         /// Fetch it when the system next allows: on Wi-Fi, at its leisure.
         case download(String)
         /// Take it off the Watch, or stop fetching it. Its place is kept.
         case remove(String)
+        /// A removal the iPhone commanded, which was waiting for the book to
+        /// stop playing, is called off: the book was switched on again.
+        case keep(String)
     }
 
     /// The last revision acted on.
     public private(set) var revision: Int?
-    /// The iPhone sign-in `applied` and `followed` were built under.
+    /// The iPhone sign-in everything here was built under.
     public private(set) var epoch: Int?
     /// The books whose switch has been acted on, and is still taken to be on.
     public private(set) var applied: Set<String>
     /// The books fetched for being the iPhone's current book.
     public private(set) var followed: Set<String>
+    /// The books the iPhone commanded off the Watch, each with the revision
+    /// its command was sent at, until a set numbered above it has been seen.
+    public private(set) var commanded: [String: Int]
 
     public init() {
         revision = nil
         epoch = nil
         applied = []
         followed = []
+        commanded = [:]
     }
 
     /// - Parameters:
@@ -76,19 +96,33 @@ public struct DesiredBooksReconciler: Equatable, Sendable, Codable {
         playing: String?,
     ) -> [Action] {
         guard let desired else { return [] }
-        if let revision, desired.revision < revision { return [] }
-        revision = desired.revision
         if let known = self.epoch, known != epoch {
-            // Another sign-in on the iPhone. Its set is not a verdict on the
-            // books the last one asked for.
+            // Another sign-in on the iPhone, or another install of its app.
+            // Its set is not a verdict on the books the last one asked for,
+            // and its revisions are not counted from where the last one's
+            // were.
+            revision = nil
             applied = []
             followed = []
+            commanded = [:]
         }
         self.epoch = epoch
+        if let revision, desired.revision < revision { return [] }
+        revision = desired.revision
 
         var actions: [Action] = []
         let switched = Set(desired.books)
         let current = desired.keepCurrent ? desired.current : nil
+
+        // Commanded off, and now overtaken by a set numbered above the
+        // command. One that lists the book switched it on again afterwards.
+        for (id, at) in commanded.sorted(by: { $0.key < $1.key }) where desired.revision > at {
+            commanded[id] = nil
+            guard switched.contains(id) else { continue }
+            applied.remove(id)
+            // Still here only if its going was waiting on the player.
+            if onWatch.contains(id) { actions.append(.keep(id)) }
+        }
 
         // Switched off. Not while it is playing, and not if it is also the
         // book being followed.
@@ -119,6 +153,34 @@ public struct DesiredBooksReconciler: Equatable, Sendable, Codable {
         return actions
     }
 
+    /// The iPhone's "Remove" for a book has arrived (`PhoneTransfer.remove`).
+    ///
+    /// - Parameters:
+    ///   - revision: the revision the command says it was sent at, with the
+    ///     book switched off. Nil from a sender that does not say: then the
+    ///     command is always obeyed, and is taken to be as new as the newest
+    ///     set seen.
+    ///   - latest: the newest set the iPhone has published, as far as the
+    ///     Watch has heard, whether or not it has been acted on yet.
+    /// - Returns: whether to take the book off the Watch. False when a set
+    ///   numbered above the command already lists the book: it was switched
+    ///   on again after the command was sent, and the command is the older
+    ///   word.
+    public mutating func removalCommanded(_ bookID: String, at revision: Int?, latest: DesiredBooks?) -> Bool {
+        if let revision, let latest, latest.revision > revision, latest.books.contains(bookID) {
+            return false
+        }
+        let seen = [self.revision, latest?.revision].compactMap(\.self).max()
+        if let at = revision ?? seen {
+            commanded[bookID] = max(at, commanded[bookID] ?? at)
+        } else {
+            // No set has ever been seen: the first that lists the book is
+            // newer than this command, whatever its number.
+            commanded[bookID] = Int.min
+        }
+        return true
+    }
+
     /// Whether the book is now accounted for: there already, or asked for.
     private func fetch(
         _ id: String, onWatch: Set<String>, inFlight: Set<String>, offered: Set<String>?,
@@ -129,5 +191,24 @@ public struct DesiredBooksReconciler: Equatable, Sendable, Codable {
         guard let offered, offered.contains(id) else { return false }
         actions.append(.download(id))
         return true
+    }
+
+    // MARK: - Kept between launches
+
+    private enum CodingKeys: String, CodingKey {
+        case revision, epoch, applied, followed, commanded
+    }
+
+    /// Reads what an earlier launch kept. Every part is optional, so a
+    /// record written before a part existed is read for what it has and not
+    /// thrown away: without it the Watch would fetch again every book the
+    /// wearer had removed.
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        revision = try container.decodeIfPresent(Int.self, forKey: .revision)
+        epoch = try container.decodeIfPresent(Int.self, forKey: .epoch)
+        applied = try container.decodeIfPresent(Set<String>.self, forKey: .applied) ?? []
+        followed = try container.decodeIfPresent(Set<String>.self, forKey: .followed) ?? []
+        commanded = try container.decodeIfPresent([String: Int].self, forKey: .commanded) ?? [:]
     }
 }

@@ -49,6 +49,9 @@ struct WatchLinkCodecTests {
         let command = PhoneTransfer.remove(bookID: "book-dracula").propertyList
         #expect(command["op"] as? String == "remove")
         #expect(command["id"] as? String == "book-dracula")
+        #expect(command["rev"] == nil, "a revision that was not given is not written")
+        let numbered = PhoneTransfer.remove(bookID: "book-dracula", revision: 7).propertyList
+        #expect(numbered["rev"] as? Int == 7)
         #expect(PhoneTransfer.signOut.propertyList["op"] as? String == "signOut")
     }
 
@@ -102,6 +105,16 @@ struct WatchLinkCodecTests {
         #expect(throws: WatchLinkError.unknownType("library.refresh")) { _ = try AuthReply(propertyList: stranger) }
         let command: [String: Any] = ["v": 1, "t": "command", "op": "erase"]
         #expect(throws: WatchLinkError.unknownType("command erase")) { _ = try PhoneTransfer(propertyList: command) }
+    }
+
+    @Test("a Remove whose revision cannot be read is still a Remove, with no revision")
+    func anUnreadableRevision() throws {
+        for revision in ["seven", 7.5, true, Data()] as [Any] {
+            let command: [String: Any] = ["v": 1, "t": "command", "op": "remove", "id": "book-dracula", "rev": revision]
+            #expect(try PhoneTransfer(propertyList: try crossed(command)) == .remove(bookID: "book-dracula"))
+        }
+        let numbered: [String: Any] = ["v": 1, "t": "command", "op": "remove", "id": "book-dracula", "rev": 7]
+        #expect(try PhoneTransfer(propertyList: try crossed(numbered)) == .remove(bookID: "book-dracula", revision: 7))
     }
 
     @Test("what a payload cannot do without is named when it is missing")

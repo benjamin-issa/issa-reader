@@ -99,6 +99,7 @@ enum LinkSamples {
             ("bookmark-add", WatchTransfer.bookmarkAdd(bookmark)),
             ("handoff-ready", WatchTransfer.handoffReady(handoff)),
             ("command-remove", PhoneTransfer.remove(bookID: "book-dracula")),
+            ("command-remove-at", PhoneTransfer.remove(bookID: "book-dracula", revision: 7)),
             ("command-sign-out", PhoneTransfer.signOut),
         ]
     }

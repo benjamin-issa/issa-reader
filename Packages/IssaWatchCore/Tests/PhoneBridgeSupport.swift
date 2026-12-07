@@ -158,6 +158,10 @@ struct BridgeRig {
         if start { bridge.start() }
     }
 
+    /// The epoch of the first sign-in the rig reports: the clock's time, in
+    /// seconds since the reference date.
+    var firstEpoch: Int { Int(clock.now.timeIntervalSinceReferenceDate) }
+
     /// A second launch of the app: a new bridge over the same link and the
     /// same preferences.
     func relaunched() -> PhoneBridge {

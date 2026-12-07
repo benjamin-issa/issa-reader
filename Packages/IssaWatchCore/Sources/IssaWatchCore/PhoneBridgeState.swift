@@ -28,9 +28,6 @@ public struct PhoneBridgeState: Equatable, Sendable {
     /// gone: the page stops listing one at once and does not wait to hear.
     /// Not kept between launches.
     public private(set) var removing: Set<String> = []
-    /// The books switched back on while their "Remove" was still on its way
-    /// to the Watch (see `PhoneDesired.reassert`).
-    private var returning: Set<String> = []
 
     public init() {}
 
@@ -52,8 +49,10 @@ public struct PhoneBridgeState: Equatable, Sendable {
     // MARK: - The iPhone's own changes
 
     /// Takes in the app's report of its sign-in.
-    public mutating func observe(_ signIn: PhoneSignIn) {
-        let change = auth.observe(signIn)
+    ///
+    /// - Parameter now: when it was reported (see `PhoneAuthLedger`).
+    public mutating func observe(_ signIn: PhoneSignIn, at now: Date? = nil) {
+        let change = auth.observe(signIn, at: now)
         if change == .epoch, auth.state == .signedOut {
             // The account's, and gone with it: the next account's books have
             // the same identifiers on the same library.
@@ -86,16 +85,17 @@ public struct PhoneBridgeState: Equatable, Sendable {
             desired.keep(bookID, true)
         }
         // Wanted again, so listed again, though the "Remove" that came before
-        // may not have reached the Watch yet. `receive(status:)` sees to it
-        // that the book ends up there whichever of the two arrives first.
-        if removing.remove(bookID) != nil { returning.insert(bookID) }
+        // may not have reached the Watch yet. That command carries the
+        // revision it was sent at, and this switch has made a higher one:
+        // the Watch keeps the book, or fetches it back, whichever of the two
+        // it hears first (`DesiredBooksReconciler`).
+        removing.remove(bookID)
     }
 
     /// "Remove", or the switch turned off: out of the set, and off the page.
     /// The command to the Watch is the bridge's to send.
     public mutating func remove(_ bookID: String) {
         desired.keep(bookID, false)
-        returning.remove(bookID)
         if status?.books.contains(where: { $0.id == bookID }) ?? false { removing.insert(bookID) }
     }
 
@@ -141,21 +141,6 @@ public struct PhoneBridgeState: Equatable, Sendable {
         let states = Dictionary(theirs.books.map { ($0.id, $0.state) }, uniquingKeysWith: { first, _ in first })
         // A book that is gone, or is being fetched afresh, has been removed.
         removing = removing.filter { states[$0] == .onWatch }
-        for bookID in returning {
-            switch states[bookID] {
-            case nil:
-                // Removed after it was switched back on. Asked for again, in
-                // case the Watch acted on the switch before the command.
-                returning.remove(bookID)
-                if desired.contains(bookID) { desired.reassert() }
-            case .onWatch?:
-                // The command has not been carried out yet.
-                break
-            default:
-                // On its way back: the Watch heard both.
-                returning.remove(bookID)
-            }
-        }
     }
 
     /// "Keep my current book on the Watch" is a setting, which either device

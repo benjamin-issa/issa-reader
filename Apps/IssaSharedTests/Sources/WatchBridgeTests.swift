@@ -148,8 +148,12 @@ extension WidgetStorage {
         func signInIsGranted() async throws {
             let fixture = try await Self.signedIn()
             defer { fixture.tearDown() }
-            #expect(fixture.transport.contexts.last?.auth
-                == AuthStatus(epoch: 1, state: .signedIn, server: fixture.server.absoluteString))
+            let auth = try #require(fixture.transport.contexts.last?.auth)
+            #expect(auth == AuthStatus(epoch: auth.epoch, state: .signedIn, server: fixture.server.absoluteString))
+            // Begun from the clock and not from one: an app installed again
+            // must not say an epoch the Watch has heard before.
+            let now = Int(Date().timeIntervalSinceReferenceDate)
+            #expect((now - 600 ... now).contains(auth.epoch))
 
             let answer = try #require(await fixture.ask(.authRequest))
             #expect(try AuthReply(propertyList: answer)
@@ -164,12 +168,14 @@ extension WidgetStorage {
             let fixture = try await Self.signedIn()
             defer { fixture.tearDown() }
             _ = await fixture.ask(.authRequest)
+            let signedIn = try #require(fixture.transport.contexts.last?.auth.epoch)
 
             await fixture.app.signOut(keepDownloads: true)
             let told = await waitUntil { fixture.transport.contexts.last?.auth.state == .signedOut }
             try #require(told, "the Watch was never told of the sign-out")
             let auth = try #require(fixture.transport.contexts.last?.auth)
-            #expect(auth == AuthStatus(epoch: 2, state: .signedOut))
+            #expect(auth == AuthStatus(epoch: auth.epoch, state: .signedOut))
+            #expect(auth.epoch > signedIn)
             #expect(fixture.transport.contexts.last?.desired == nil)
 
             let answer = try #require(await fixture.ask(.authRequest))
@@ -183,9 +189,10 @@ extension WidgetStorage {
             defer { fixture.tearDown() }
             fixture.companion.keep(Self.third, onWatch: true)
             #expect(fixture.transport.contexts.last?.desired?.books == [Self.third])
+            let first = try #require(fixture.transport.contexts.last?.auth.epoch)
 
             await fixture.app.adopt(token: "token-B")
-            let told = await waitUntil { (fixture.transport.contexts.last?.auth.epoch ?? 0) >= 2 }
+            let told = await waitUntil { (fixture.transport.contexts.last?.auth.epoch ?? 0) > first }
             try #require(told, "the Watch was never told of the new account")
             let context = try #require(fixture.transport.contexts.last)
             #expect(context.auth.state == .signedIn)
@@ -257,10 +264,11 @@ extension WidgetStorage {
             defer { fixture.tearDown() }
             fixture.bridge.received(context: Self.watchContext.propertyList)
             let told = fixture.transport.contexts.count
+            let epoch = fixture.bridge.state.auth.epoch
             fixture.bridge.signInChanged(during(.signedOut))
             fixture.bridge.signInChanged(fixture.companion.currentSignIn)
             #expect(fixture.transport.contexts.count == told)
-            #expect(fixture.bridge.state.auth.epoch == 1)
+            #expect(fixture.bridge.state.auth.epoch == epoch)
             #expect(fixture.bridge.state.listening.last?.bookID == LifecycleServer.first)
         }
 
@@ -336,7 +344,10 @@ extension WidgetStorage {
             fixture.companion.keep(Self.third, onWatch: false)
             #expect(fixture.transport.contexts.last?.desired
                 == DesiredBooks(revision: 3, books: [LifecycleServer.first]))
-            #expect(fixture.transport.commands == [.remove(bookID: Self.third)])
+            // Numbered with the revision that has the book off, so a Watch
+            // that hears it after the book was switched back on knows it for
+            // the older word.
+            #expect(fixture.transport.commands == [.remove(bookID: Self.third, revision: 3)])
         }
 
         /// CLAUDE.md's rule for a per-row action: tried on a middle row and
@@ -354,13 +365,18 @@ extension WidgetStorage {
             try #require(rows.map(\.title) == ["First", "Second", "Third"])
 
             fixture.bridge.remove(rows[1].id)
-            #expect(fixture.transport.commands == [.remove(bookID: LifecycleServer.second)])
+            let off = try #require(fixture.transport.contexts.last?.desired?.revision)
+            #expect(fixture.transport.commands == [.remove(bookID: LifecycleServer.second, revision: off)])
             #expect(fixture.companion.settingsPage.books.map(\.title) == ["First", "Third"])
             #expect(fixture.transport.contexts.last?.desired?.books == [], "still wanted after Remove")
 
+            // The third was never switched on from here: the Watch fetched it
+            // itself, and removing it moves no switch and no revision.
             let last = try #require(fixture.companion.settingsPage.books.last)
             fixture.bridge.remove(last.id)
-            #expect(fixture.transport.commands == [.remove(bookID: LifecycleServer.second), .remove(bookID: Self.third)])
+            #expect(fixture.transport.commands == [
+                .remove(bookID: LifecycleServer.second, revision: off), .remove(bookID: Self.third, revision: off),
+            ])
             #expect(fixture.companion.settingsPage.books.map(\.title) == ["First"])
         }
 
