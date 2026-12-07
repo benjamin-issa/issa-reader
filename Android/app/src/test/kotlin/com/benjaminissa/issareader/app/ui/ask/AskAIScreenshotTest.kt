@@ -329,8 +329,10 @@ class AskAIScreenshotTest {
                 ProviderKeyEntry(kind, coordinator, onBack = {}, onDone = {})
             }
         }
+        // At twice the text size the key's own page is longer than a small
+        // screen, and with the band's third label the field begins below it.
+        compose.onNodeWithTag("screen.aiKey").performScrollToNode(hasTestTag("aiKey.field"))
         compose.onNodeWithTag("aiKey.field").performTextInput("sk-proj-test-1")
-        // At twice the text size the key's own page is longer than a small screen.
         compose.onNodeWithTag("screen.aiKey").performScrollToNode(hasTestTag("aiKey.check"))
         compose.onNodeWithTag("aiKey.check").performClick()
         listed.complete(models)

@@ -806,8 +806,10 @@ class ProviderKeySetupTest {
                 IssaTheme(darkTheme = false) { ProviderKeyEntry(ProviderKind.OPENAI, coordinator, onBack = {}, onDone = { dones += 1 }) }
             }
         }
+        // At this size the key's own page is longer than the screen, and with
+        // the band's third label the field itself begins below the first one.
+        compose.onNodeWithTag("screen.aiKey").performScrollToNode(hasTestTag("aiKey.field"))
         compose.onNodeWithTag("aiKey.field").performTextInput("sk-test-1")
-        // At this size the key's own page is longer than the screen.
         compose.onNodeWithTag("screen.aiKey").performScrollToNode(hasTestTag("aiKey.check"))
         compose.onNodeWithTag("aiKey.check").performClick()
         listed.complete(longList)
