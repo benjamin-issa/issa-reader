@@ -97,6 +97,30 @@ struct WatchShelfTests {
         #expect(shelf.entries.count == 3)
     }
 
+    /// The wearer went back to a book they had finished: from then it is a
+    /// book being listened to, not one waiting to be cleared, until it ends
+    /// again.
+    @Test("a finished book opened again is out of Cleanup's reach until it is finished again")
+    func openedAgainAfterFinishing() {
+        var shelf = Self.shelf()
+        func cleared(at hours: Double) -> [String] {
+            StoragePolicy.plan(
+                entries: shelf.entries, clearFinished: true, limitBytes: 10_000_000_000, playing: nil,
+                now: hour(hours)
+            ).removals.map(\.bookID)
+        }
+        shelf.finished(BookID.dracula, at: hour(20))
+        // Two days on, the wearer goes back to it, and leaves the player.
+        shelf.opened(BookID.dracula, at: hour(68))
+        #expect(shelf.entry(BookID.dracula)?.finishedAt == nil)
+        #expect(cleared(at: 69).isEmpty)
+        #expect(cleared(at: 500).isEmpty)
+        // Finished again, it goes a day after that, and not before.
+        shelf.finished(BookID.dracula, at: hour(80))
+        #expect(cleared(at: 103).isEmpty)
+        #expect(cleared(at: 104) == [BookID.dracula])
+    }
+
     @Test("finishing marks only a book that is on the Watch")
     func finishing() {
         var shelf = Self.shelf()

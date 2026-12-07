@@ -145,8 +145,15 @@ public struct WatchShelf: Equatable, Sendable, Codable {
     }
 
     /// The wearer opened the book.
+    ///
+    /// A finished book opened again is being listened to again, and is no
+    /// longer waiting to be cleared: it is finished, and cleared a day on,
+    /// when it ends again.
     public mutating func opened(_ id: String, at now: Date) {
-        change(id) { $0.lastOpenedAt = now }
+        change(id) { entry in
+            entry.lastOpenedAt = now
+            entry.finishedAt = nil
+        }
     }
 
     /// The wearer's place in the book moved.
