@@ -2,6 +2,9 @@ package com.benjaminissa.issareader.app.ui.reader
 
 import android.os.Looper
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.hasTestTag
@@ -14,8 +17,10 @@ import androidx.compose.ui.unit.dp
 import com.benjaminissa.issareader.app.ask.AskAICopy
 import com.benjaminissa.issareader.app.ask.AskCoordinator
 import com.benjaminissa.issareader.app.ask.AskHarness
+import com.benjaminissa.issareader.app.ask.AskVoiceCapturing
 import com.benjaminissa.issareader.app.ask.AskVoiceSession
 import com.benjaminissa.issareader.app.ask.CountingPlatform
+import com.benjaminissa.issareader.app.ask.MicrophonePermission
 import com.benjaminissa.issareader.app.ask.RecordingMicrophone
 import com.benjaminissa.issareader.app.ask.ScriptedVoiceCapture
 import com.benjaminissa.issareader.app.model.PlaybackSettings
@@ -60,6 +65,10 @@ class ReaderAskByVoiceTest {
     private val openings = mutableListOf<ReaderOpening>()
     private var coordinator: AskCoordinator? = null
     private var capture: ScriptedVoiceCapture? = null
+    private var driver: RecordingMicrophone? = null
+
+    /** Whether the reader, and the sheet over it, is on screen: off is the activity rebuilt with none. */
+    private var showing by mutableStateOf(true)
 
     @After
     fun tearDown() {
@@ -69,7 +78,11 @@ class ReaderAskByVoiceTest {
         directory.deleteRecursively()
     }
 
-    private fun show(voice: Boolean): Pair<ReaderModel, AskCoordinator> {
+    /**
+     * @param permission the microphone's permission, asked for by the turn
+     *   when it is not granted; by default the scripted capture has it.
+     */
+    private fun show(voice: Boolean, permission: MicrophonePermission? = null): Pair<ReaderModel, AskCoordinator> {
         val defaults = InMemoryKeyValueStore().apply {
             putBoolean(SEEN_COACH_KEY, true)
             putBoolean(SEEN_NARRATION_TIP_KEY, true)
@@ -77,7 +90,17 @@ class ReaderAskByVoiceTest {
         val settings = PlaybackSettings(InMemoryKeyValueStore(), SignOutCentre()).apply { askEnabled = true }
         val session = if (voice) {
             val scripted = ScriptedVoiceCapture(scope).also { capture = it }
-            AskVoiceSession(scripted, MicrophoneSession(RecordingMicrophone(), scope, sessionContext = Dispatchers.Main), scope)
+            val asking: AskVoiceCapturing = if (permission == null) {
+                scripted
+            } else {
+                object : AskVoiceCapturing by scripted {
+                    override val hasRecordPermission: Boolean get() = permission.granted
+
+                    override suspend fun requestPermission(): Boolean = permission.request()
+                }
+            }
+            val microphone = RecordingMicrophone().also { driver = it }
+            AskVoiceSession(asking, MicrophoneSession(microphone, scope, sessionContext = Dispatchers.Main), scope)
         } else {
             null
         }
@@ -96,7 +119,7 @@ class ReaderAskByVoiceTest {
         val model = opening.model(scope, Dispatchers.Main, scale = compose.activity.resources.displayMetrics.density.toDouble())
         compose.setContent {
             IssaTheme(darkTheme = false) {
-                ReaderView(
+                if (showing) ReaderView(
                     model, ReaderEnvironment(settings, testFonts, defaults, appScope = scope, ask = ask),
                     onClose = {},
                     insets = ReaderInsets.Edges(40.dp, 24.dp),
@@ -173,5 +196,51 @@ class ReaderAskByVoiceTest {
         waitFor("the sheet") { compose.onAllNodes(hasTestTag("ask.field")).fetchSemanticsNodes().isNotEmpty() }
         assertNull(ask.voice.pendingLaunchBookUuid)
         assertTrue("no microphone is drawn", compose.onAllNodes(hasTestTag("ask.voice.mic")).fetchSemanticsNodes().isEmpty())
+    }
+
+    /**
+     * The phone turned mid-dictation: the activity is rebuilt, and no sheet
+     * comes back, since the reader holds it in a plain `remember`. Nothing
+     * closed the sheet, so the microphone went on listening and the narration
+     * it held stayed held, with no sheet on screen to end either, and the
+     * next sheet, with a name of its own, could not end them.
+     */
+    @Test
+    fun `a sheet that leaves the screen without closing ends its voice turn`() {
+        val (model, ask) = show(voice = true)
+        val scripted = checkNotNull(capture)
+        val microphone = checkNotNull(driver)
+
+        compose.onNodeWithTag("reader.ask").performTouchInput { longClick() }
+        waitFor("the turn to start") { scripted.starts == 1 && ask.voice.phase.isActive }
+        assertEquals(model.book.uuid, ask.voice.ownerBookUuid)
+        assertEquals(listOf("activate"), microphone.events)
+
+        showing = false
+        waitFor("the turn to end") { ask.voice.phase == AskVoiceSession.Phase.Idle }
+        assertNull("the turn still belongs to a sheet that is gone", ask.voice.ownerBookUuid)
+        waitFor("the recogniser to be stopped") { scripted.cancels == 1 }
+        waitFor("the audio route to be given back") { microphone.events == listOf("activate", "restore:deactivate") }
+    }
+
+    /**
+     * A microphone permission still being asked for when the sheet went was
+     * left waiting, and the next sheet put the system's question up again
+     * unprompted.
+     */
+    @Test
+    fun `a sheet that leaves the screen withdraws the microphone permission it was asking for`() {
+        val permission = MicrophonePermission { false }
+        val (_, ask) = show(voice = true, permission = permission)
+
+        compose.onNodeWithTag("reader.ask").performTouchInput { longClick() }
+        waitFor("the permission to be asked for") { permission.isAsking }
+        assertTrue(ask.voice.phase.isActive)
+
+        showing = false
+        waitFor("the question to be withdrawn") { !permission.isAsking }
+        assertEquals(AskVoiceSession.Phase.Idle, ask.voice.phase)
+        assertNull(ask.voice.ownerBookUuid)
+        assertEquals("nothing was listened to", 0, checkNotNull(capture).starts)
     }
 }

@@ -209,6 +209,22 @@ fun AskSheet(
         scope.launch { sheetState.hide() }.invokeOnCompletion { close() }
     }
 
+    // Gone from the screen without its own close: the activity rebuilt as
+    // the phone turns, which brings no sheet back (the reader holds it in a
+    // plain `remember`), or the reader taken down under it. The voice turn
+    // ends as a close ends it — the microphone let go, the narration it held
+    // given back, a permission still being asked for withdrawn — because no
+    // later sheet can end it: each has a name of its own, and a turn answers
+    // only to the sheet that started it.
+    DisposableEffect(uuid) {
+        onDispose {
+            if (!closed) {
+                closed = true
+                coordinator.sheetDismissed(uuid, sheetId)
+            }
+        }
+    }
+
     // The permission to notify, put the first time a question is asked: the
     // coordinator decides when, and only a screen can ask.
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
