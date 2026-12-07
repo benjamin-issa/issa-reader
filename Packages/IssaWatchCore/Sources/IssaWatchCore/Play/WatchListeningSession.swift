@@ -156,6 +156,11 @@ public final class WatchListeningSession {
     /// The save a stop began, while it is out.
     @ObservationIgnored private var stopSave: Task<Void, Never>?
 
+    /// How far a stopped book has to have moved since its last save, in
+    /// seconds of the book, to be saved again: more than one tick of the
+    /// engine's clock, which can still arrive after the stop.
+    private static let stoppedPlaceMoves: TimeInterval = 2
+
     public init(bookID: String, dependencies: Dependencies) {
         self.bookID = bookID
         ports = dependencies.ports
@@ -749,10 +754,17 @@ public final class WatchListeningSession {
     private func save(origin: PositionOrigin? = nil, stopping: Bool, always: Bool = false) async -> Bool {
         guard let coordinator, let sample = sample() else { return false }
         let progress = coordinator.bookProgress
+        let distance = abs(progress - lastSavedProgress)
         // Only when it moved: a paused book must not be written every
         // fifteen seconds for ever, each time under a newer stamp that takes
-        // the place back from a device that has read on.
-        guard always || abs(progress - lastSavedProgress) > 0.0005 else { return false }
+        // the place back from a device that has read on. A stop is measured
+        // in seconds, not as a share of the book: on a twenty-hour book the
+        // share is thirty-six seconds of listening, and a pause, a move to
+        // the background or a close inside them saved nothing.
+        let hasMoved = stopping
+            ? distance * coordinator.totalDuration > Self.stoppedPlaceMoves
+            : distance > 0.0005
+        guard always || hasMoved else { return false }
         // Before the write is awaited, so that a second save arriving while
         // it is out finds the place already taken.
         lastSavedProgress = progress

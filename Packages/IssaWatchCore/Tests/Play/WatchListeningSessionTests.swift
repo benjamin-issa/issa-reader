@@ -123,6 +123,18 @@ struct WatchListeningSessionTests {
             })
         }
 
+        /// The lengths of the book's six chunks, as an earlier listen would
+        /// have measured them: what the clock of the next opening runs on.
+        /// The files themselves stay the fixture's, an eighth of a second.
+        func claimLengths(_ seconds: [TimeInterval]) throws {
+            let book = try WatchReadaloud.open(
+                archive: PlayFixtures.readalong("readalong-v3"), audioDirectory: audio, title: nil)
+            try #require(book.hrefs.count == seconds.count)
+            try FileManager.default.createDirectory(at: audio, withIntermediateDirectories: true)
+            try ChunkDurations.save(
+                Dictionary(uniqueKeysWithValues: zip(book.hrefs, seconds)), toDirectory: audio)
+        }
+
         /// How many places the shelf has been told of.
         func placesKept() async -> Int {
             await fakes.shelf.places[WatchListeningSessionTests.bookID]?.count ?? 0
@@ -538,6 +550,49 @@ struct WatchListeningSessionTests {
         rig.sleeper.wake(WatchTimings.placeIsSavedEvery)
         #expect(await playerEventually { rig.sleeper.count(WatchTimings.placeIsSavedEvery) == 1 })
         #expect(await rig.fakes.shelf.places[Self.bookID]?.count == 1)
+        await rig.tearDown()
+    }
+
+    /// The clock's own saves wait for a share of the book, which on a long
+    /// one is more than half a minute. A stop used to wait for it too, and
+    /// the next opening was that far behind.
+    @Test("on a long book a move to the background, a pause and a close each save the place, and a stop that went nowhere saves nothing")
+    func stopsSaveALongBook() async throws {
+        let rig = await Rig()
+        // Twenty hours, in which half a minute is less than the share the
+        // clock waits for: three short chunks, then three long ones.
+        try rig.claimLengths([30, 30, 30, 24_000, 24_000, 24_000])
+        await rig.session.open()
+        let coordinator = try rig.coordinator
+        #expect(coordinator.totalDuration == 72_090)
+
+        // Half a minute on, into the second chunk (a few hundredths in: the
+        // file under it is an eighth of a second long), and to the
+        // background.
+        await rig.session.skip(by: 30.05)
+        #expect(coordinator.trackIndex == 1)
+        await rig.session.saveNow()
+        let background = try #require(await rig.places.place(for: Self.bookID), "the background saved nothing")
+        #expect(background.anchor.audioHref == coordinator.tracks[1].href)
+        #expect(await rig.placesKept() == 1)
+
+        // To the background again, having gone nowhere.
+        await rig.session.saveNow()
+        #expect(await rig.placesKept() == 1)
+
+        // Half a minute more, and a pause.
+        await rig.session.skip(by: 30)
+        #expect(coordinator.trackIndex == 2)
+        rig.session.pause()
+        #expect(await playerEventually { await rig.placesKept() == 2 }, "the pause saved nothing")
+        #expect(await rig.places.place(for: Self.bookID)?.anchor.audioHref == coordinator.tracks[2].href)
+
+        // And another, and the book closed.
+        await rig.session.skip(by: 30)
+        let last = coordinator.tracks[3].href
+        await rig.session.close()
+        #expect(await rig.placesKept() == 3, "the close saved nothing")
+        #expect(await rig.places.place(for: Self.bookID)?.anchor.audioHref == last)
         await rig.tearDown()
     }
 
