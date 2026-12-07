@@ -77,18 +77,3 @@ public final class WatchSettingsStore {
         onChange?()
     }
 }
-
-/// The sizes "Keep at most" offers on the Watch.
-public enum WatchKeepAtMost {
-    /// In bytes, counted in thousands as sizes are shown. The default is
-    /// among them.
-    public static let choices: [Int64] = [
-        1_000_000_000, WatchSettings.defaultKeepAtMostBytes, 4_000_000_000, 8_000_000_000, 16_000_000_000,
-    ]
-
-    /// The choices, with the current value added in its place when it is
-    /// none of them: the iPhone may offer sizes the Watch does not.
-    public static func choices(including current: Int64) -> [Int64] {
-        choices.contains(current) ? choices : (choices + [current]).sorted()
-    }
-}

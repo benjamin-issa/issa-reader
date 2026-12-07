@@ -161,6 +161,8 @@ struct WatchFormattingTests {
         let odd = WatchKeepAtMost.choices(including: 3_000_000_000)
         #expect(odd.contains(3_000_000_000))
         #expect(odd == odd.sorted())
-        #expect(WatchKeepAtMost.choices.map(WatchText.size) == ["1 GB", "2 GB", "4 GB", "8 GB", "16 GB"])
+        #expect(WatchKeepAtMost.choices.map(WatchText.size) == ["1 GB", "2 GB", "4 GB", "8 GB", "16 GB", "32 GB"])
+        // The Watch's own words for a size and the iPhone's page agree on every row.
+        #expect(WatchKeepAtMost.choices.map(WatchText.size) == WatchKeepAtMost.choices.map { WatchKeepAtMost.title($0) })
     }
 }

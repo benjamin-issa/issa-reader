@@ -168,19 +168,6 @@ public enum PhoneKeepCheck: Equatable, Sendable {
     public var isAllowed: Bool { self != .largerThanLimit }
 }
 
-/// The sizes "Keep at most" offers, counted as sizes are shown, in thousands.
-public enum WatchKeepAtMost {
-    public static let choices: [Int64] = [1, 2, 4, 8, 16, 32].map { $0 * 1_000_000_000 }
-
-    /// The choices, with the one in force among them even where it is none
-    /// of these: a Watch on a later version may have set another.
-    public static func choices(including current: Int64) -> [Int64] {
-        (choices + [current]).reduce(into: [Int64]()) { if !$0.contains($1) { $0.append($1) } }.sorted()
-    }
-
-    public static func title(_ bytes: Int64) -> String { ByteCountText.text(max(bytes, 0)) }
-}
-
 /// The iPhone's Watch Settings page, and the row in Settings that leads to it.
 public struct WatchSettingsPage: Equatable, Sendable {
     /// One book on the Watch, or on its way there.
