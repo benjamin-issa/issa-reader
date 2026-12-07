@@ -174,6 +174,11 @@ public enum WatchPlayerMetrics {
     /// keep their size.
     public static let coverSides: [Double] = [71, 58, 47, 36]
     public static let coverCorner: Double = 9
+    /// Between the cover and the words beside it.
+    public static let coverGap: Double = 7
+    /// The least width those words are left: room for "CHAPTER 112" on one
+    /// line.
+    public static let wordsWidth: Double = 88
     public static let progressBarHeight: Double = 5
     public static let playButton: Double = 47
     public static let playGlyph: Double = 23

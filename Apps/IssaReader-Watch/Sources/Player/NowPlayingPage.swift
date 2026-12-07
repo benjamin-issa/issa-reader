@@ -51,37 +51,40 @@ struct NowPlayingPage: View {
     @Environment(\.isLuminanceReduced) private var isDimmed
 
     var body: some View {
-        let sides = WatchPlayerMetrics.coverSides
-        return VStack(alignment: .leading, spacing: WatchPlayerMetrics.rowGap) {
-            // Everything above the controls, in the first form that fits,
-            // richest first. The cover gives way before any words do. Then
-            // the words, the ones that say least first: the line about the
-            // book, which the bar's own clocks half answer; the book's
-            // title, which the cover beside it says already; the clocks;
-            // and only then, with nothing else left to give, the cover.
-            ViewThatFits(in: .vertical) {
-                upper(cover: sides[0], clocks: true, bookLine: true)
-                upper(cover: sides[1], clocks: true, bookLine: true)
-                upper(cover: sides[2], clocks: true, bookLine: true)
-                upper(cover: sides[3], clocks: true, bookLine: true)
-                upper(cover: sides[1], clocks: true, bookLine: false)
-                upper(cover: sides[2], clocks: true, bookLine: false)
-                upper(cover: sides[3], clocks: true, bookLine: false)
-                upper(cover: sides[2], clocks: true, bookLine: false, bookTitle: false)
-                upper(cover: sides[3], clocks: true, bookLine: false, bookTitle: false)
-                upper(cover: sides[2], clocks: false, bookLine: false)
-                upper(cover: sides[3], clocks: false, bookLine: false)
-                upper(cover: 0, clocks: false, bookLine: false)
-                upper(cover: sides[2], clocks: false, bookLine: false, bookTitle: false)
-                upper(cover: sides[3], clocks: false, bookLine: false, bookTitle: false)
-                upper(cover: 0, clocks: false, bookLine: false, bookTitle: false)
+        VStack(alignment: .leading, spacing: WatchPlayerMetrics.rowGap) {
+            // Above the controls, all the room there is and no more. The
+            // controls sit low, where a thumb is; and a page taller than
+            // its screen is centred on it by the system, with its top under
+            // the title.
+            GeometryReader { room in
+                let sides = WatchPlayerMetrics.coverSides.map { fitted($0, in: room.size.width) }
+                // Everything above the controls, in the first form that
+                // fits, richest first. The cover gives way before any words
+                // do. Then the words, the ones that say least first: the
+                // line about the book, which the bar's own clocks half
+                // answer; the book's title, which the cover beside it says
+                // already; the clocks; and only then, with nothing else
+                // left to give, the cover.
+                ViewThatFits(in: .vertical) {
+                    upper(cover: sides[0], clocks: true, bookLine: true)
+                    upper(cover: sides[1], clocks: true, bookLine: true)
+                    upper(cover: sides[2], clocks: true, bookLine: true)
+                    upper(cover: sides[3], clocks: true, bookLine: true)
+                    upper(cover: sides[1], clocks: true, bookLine: false)
+                    upper(cover: sides[2], clocks: true, bookLine: false)
+                    upper(cover: sides[3], clocks: true, bookLine: false)
+                    upper(cover: sides[2], clocks: true, bookLine: false, bookTitle: false)
+                    upper(cover: sides[3], clocks: true, bookLine: false, bookTitle: false)
+                    upper(cover: sides[2], clocks: false, bookLine: false)
+                    upper(cover: sides[3], clocks: false, bookLine: false)
+                    upper(cover: 0, clocks: false, bookLine: false)
+                    upper(cover: sides[2], clocks: false, bookLine: false, bookTitle: false)
+                    upper(cover: sides[3], clocks: false, bookLine: false, bookTitle: false)
+                    upper(cover: 0, clocks: false, bookLine: false, bookTitle: false)
+                }
+                .frame(width: room.size.width, height: room.size.height, alignment: .top)
+                .clipped()
             }
-            // What is left over goes here, under the words: the controls
-            // sit low, where a thumb is. Never taller than the room there
-            // is, whatever is in it: a page taller than its screen is
-            // centred on it by the system, and its top goes under the title.
-            .frame(maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .top)
-            .clipped()
             controls
             if showsSpeakerBar { speakerBar }
         }
@@ -109,10 +112,24 @@ struct NowPlayingPage: View {
 
     private var showsSpeakerBar: Bool { badge == .speakerBar }
 
+    /// The width the words beside the cover are owed: "CHAPTER" and its
+    /// number on one line, at whatever size the wearer reads text.
+    @ScaledMetric(relativeTo: .footnote) private var wordsWidth = WatchPlayerMetrics.wordsWidth
+
+    /// The largest cover, no bigger than the one asked for, that leaves the
+    /// words their width: a rung is chosen for its height, and a cover that
+    /// fits the height of a narrow screen can still squeeze the chapter's
+    /// number off the end of its line.
+    private func fitted(_ side: Double, in width: Double) -> Double {
+        WatchPlayerMetrics.coverSides.first {
+            $0 <= side && width - $0 - WatchPlayerMetrics.coverGap >= wordsWidth
+        } ?? 0
+    }
+
     private func upper(cover side: Double, clocks: Bool, bookLine: Bool, bookTitle: Bool = true) -> some View {
         VStack(alignment: .leading, spacing: WatchPlayerMetrics.rowGap) {
             notice
-            HStack(alignment: .top, spacing: 7) {
+            HStack(alignment: .top, spacing: WatchPlayerMetrics.coverGap) {
                 if side > 0 {
                     if isDimmed {
                         // No cover on a lowered wrist. Its place is kept:
