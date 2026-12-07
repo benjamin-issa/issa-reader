@@ -134,12 +134,12 @@ public final class PhoneBridge: PhoneLinkReceiver {
     }
 
     public func received(context: [String: Any]) {
-        guard let context = try? WatchContext(propertyList: context) else { return }
+        guard let context: WatchContext = read(context, as: "context") else { return }
         update { $0.receive(context) }
     }
 
     public func received(transfer: [String: Any]) async {
-        guard let transfer = try? WatchTransfer(propertyList: transfer) else { return }
+        guard let transfer: WatchTransfer = read(transfer, as: "transfer") else { return }
         switch transfer {
         case let .bookmarkAdd(bookmark):
             await save(bookmark)
@@ -149,12 +149,24 @@ public final class PhoneBridge: PhoneLinkReceiver {
     }
 
     public func received(message: [String: Any]) async -> [String: Any]? {
-        guard let request = try? WatchRequest(propertyList: message) else { return nil }
+        guard let request: WatchRequest = read(message, as: "message") else { return nil }
         switch request {
         case .authRequest:
             return await answerSignIn().propertyList
         case let .handoffPlay(handoff):
             return await carryOn(handoff, mode: .play).propertyList
+        }
+    }
+
+    /// Reads what the Watch sent, or says in the log why it could not be
+    /// read: a Watch app on a later version, or one that is simply wrong.
+    /// Never what it held.
+    private func read<Payload: WatchLinkPayload>(_ propertyList: [String: Any], as kind: String) -> Payload? {
+        do {
+            return try Payload(propertyList: propertyList)
+        } catch {
+            IssaLog.warning("could not read what the Watch sent", ["kind": kind, "why": String(describing: error)])
+            return nil
         }
     }
 
@@ -201,8 +213,13 @@ public final class PhoneBridge: PhoneLinkReceiver {
         update { $0.observe(signIn) }
         // Nothing suspends between the question and the note, so a second
         // delivery waiting behind this one finds the first already kept.
-        guard state.auth.state == .signedIn, !state.bookmarks.contains(bookmark.id) else { return }
-        guard host.save(bookmark: bookmark) else { return }
+        guard !state.bookmarks.contains(bookmark.id) else { return }
+        guard state.auth.state == .signedIn, host.save(bookmark: bookmark) else {
+            // Whose it is cannot be told once the iPhone has signed out, and
+            // it is not kept for whoever signs in next. The Watch has it.
+            IssaLog.warning("bookmark from the Watch not saved: nowhere to keep it", ["book": bookmark.bookUUID])
+            return
+        }
         update { $0.note(bookmark: bookmark.id) }
     }
 
