@@ -455,6 +455,12 @@ final class WatchAppModel {
         guard isCurrent(session) else { return }
         switch session.state {
         case let .signedIn(user):
+            // Before this session is the one places are saved under. A book
+            // open in the player saves by its clock and at a pause, and one
+            // of those landing while `use` is at work would write the last
+            // reader's place into this reader's library. `accountResolved`
+            // does the rest once the session is in use.
+            if isAnotherReader(user, on: session.serverURL) { await player.forgetListening() }
             await use(session)
             guard isCurrent(session) else { return }
             handle(.serverAcceptedToken(user: user.name ?? user.username))
@@ -473,6 +479,13 @@ final class WatchAppModel {
         }
     }
 
+    /// Whether the account a library has just named is not the one this
+    /// Watch last signed in to it as. Asked before the name is recorded.
+    private func isAnotherReader(_ user: User, on server: URL) -> Bool {
+        WatchListeningOwner.isAnotherReader(
+            previous: defaults.string(forKey: Self.lastAccountKeyPrefix + server.absoluteString), now: user.id)
+    }
+
     /// The library has said whose the sign-in is.
     ///
     /// The Watch keeps its books through a sign-out, and where each was
@@ -484,10 +497,9 @@ final class WatchAppModel {
     /// audio places at a sign-out for this reason; the Watch cannot until it
     /// knows who is next, so it does it here. The books stay.
     private func accountResolved(_ user: User, on server: URL) async {
-        let key = Self.lastAccountKeyPrefix + server.absoluteString
-        let previous = defaults.string(forKey: key)
-        defaults.set(user.id, forKey: key)
-        guard WatchListeningOwner.isAnotherReader(previous: previous, now: user.id) else { return }
+        let another = isAnotherReader(user, on: server)
+        defaults.set(user.id, forKey: Self.lastAccountKeyPrefix + server.absoluteString)
+        guard another else { return }
         // The server and the two ids, never the token.
         IssaLog.warning("watch token resolves to a different account; forgetting places", [
             "server": server.absoluteString,
