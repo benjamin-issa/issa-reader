@@ -365,6 +365,13 @@ class ProviderKeySetupTest {
         says(AskAICopy.governedOne(ProviderKind.OPENAI).text)
         says(AskAICopy.CHATGPT_FOOTER)
         compose.onNodeWithTag("aiKey.signInWithChatGPT").assertHasClickAction()
+        // The consent is the sentence the button agrees to, so it is read
+        // before the button is reached: above it, and naming a series.
+        compose.onNodeWithTag("aiKey.chatGPT.consent").assertTextEquals(AskAICopy.chatGptConsent())
+        assertTrue("the consent names the earlier books of a series", AskAICopy.chatGptConsent().contains("across a series"))
+        val consent = compose.onNodeWithTag("aiKey.chatGPT.consent").getUnclippedBoundsInRoot()
+        val agree = compose.onNodeWithTag("aiKey.signInWithChatGPT").getUnclippedBoundsInRoot()
+        assertTrue("the consent sits above Agree and Sign In", consent.bottom <= agree.top)
         assertEquals("nothing opened before Agree", 0, browserOpened)
         assertFalse("no problem before anything was tried", exists("aiKey.signIn.problem"))
 

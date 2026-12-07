@@ -173,6 +173,15 @@ internal fun ChatGPTConnect(coordinator: AskCoordinator, onBack: () -> Unit, onU
                     Modifier.fillMaxWidth().padding(horizontal = Metrics.screenMargin).padding(top = Metrics.spacing24),
                     verticalArrangement = Arrangement.spacedBy(Metrics.spacing12),
                 ) {
+                    // What the button agrees to, directly above it, as a
+                    // key's sentence is above Connect: a series question's
+                    // earlier books are named before the browser opens.
+                    Text(
+                        AskAICopy.chatGptConsent(),
+                        style = SystemText.subheadline,
+                        color = Palette.inkSecondary,
+                        modifier = Modifier.padding(horizontal = Metrics.spacing8).testTag("aiKey.chatGPT.consent"),
+                    )
                     AskPill(
                         AskAICopy.CHATGPT_AGREE,
                         onClick = {
