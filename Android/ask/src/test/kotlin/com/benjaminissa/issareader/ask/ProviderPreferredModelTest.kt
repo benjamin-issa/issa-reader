@@ -149,4 +149,37 @@ class ProviderPreferredModelTest {
         // Another provider's rule does not leak in.
         assertEquals("claude-haiku-5-5", preferred(listOf("claude-haiku-5-5", "gpt-6.1-terra"), kind = ProviderKind.ANTHROPIC))
     }
+
+    // A reader already connected
+
+    /**
+     * The owner's rule for 1.11.0: readers who are already connected keep the
+     * model they chose. Replacing a key, signing in again, or a key in place
+     * of a sign-in ticked the newest default, and the page's button stored it.
+     */
+    @Test
+    fun `an account already connected keeps its model while the new list has it`() {
+        val listed = listOf(model("gpt-6.2-sol"), model("gpt-6.2-astra"), model("gpt-6.1-terra"), model("gpt-6-luna"))
+        val stored = ProviderModel(id = "gpt-6.2-sol", displayName = "Sol, as stored", contextSize = 400_000)
+        val ticked = ProviderKind.OPENAI.modelToTick(listed, stored)
+        assertEquals("gpt-6.2-sol", ticked?.id)
+        // The list's own entry, as it now describes the model, not the stored copy.
+        assertEquals(1_000_000, ticked?.contextSize)
+        // Wherever the stored one is listed, last included.
+        assertEquals("gpt-6-luna", ProviderKind.OPENAI.modelToTick(listed, model("gpt-6-luna"))?.id)
+        assertEquals(
+            "claude-haiku-5-5",
+            ProviderKind.ANTHROPIC.modelToTick(listOf(model("claude-opus-5-5"), model("claude-haiku-5-5")), model("claude-haiku-5-5"))?.id,
+        )
+    }
+
+    /** A new connection, and a stored model the account no longer lists, start where a new connection does. */
+    @Test
+    fun `with no account, or a stored model gone from the list, the preferred model is ticked`() {
+        val listed = listOf(model("gpt-6.2-sol"), model("gpt-6.1-terra"))
+        assertEquals("gpt-6.1-terra", ProviderKind.OPENAI.modelToTick(listed, stored = null)?.id)
+        assertEquals("gpt-6.1-terra", ProviderKind.OPENAI.modelToTick(listed, model("gpt-5-retired"))?.id)
+        assertEquals("claude-opus-5-5", ProviderKind.ANTHROPIC.modelToTick(listOf(model("claude-haiku-5-5"), model("claude-opus-5-5")), null)?.id)
+        assertNull(ProviderKind.OPENAI.modelToTick(emptyList(), model("gpt-6.2-sol")))
+    }
 }

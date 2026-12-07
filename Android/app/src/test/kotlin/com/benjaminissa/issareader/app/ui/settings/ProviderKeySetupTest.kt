@@ -311,6 +311,43 @@ class ProviderKeySetupTest {
         assertNull(settings.askDefaultAnswerer)
     }
 
+    /**
+     * Readers who are already connected keep the model they chose. Replace
+     * Key ticked the newest default, and "Agree and Add Key" stored it over
+     * the reader's own choice without a word.
+     */
+    @Test
+    fun `a replacement key keeps the model the reader chose`() {
+        assertTrue(coordinator.registerKey(ProviderKind.OPENAI, "sk-test-1", sol))
+        showKey(ProviderKind.OPENAI)
+        compose.onNodeWithTag("aiKey.field").performTextInput("sk-test-2")
+        compose.onNodeWithTag("aiKey.check").performClick()
+        listed.complete(listOf(luna, sol, terra))
+        compose.waitUntil(5_000) { exists("aiKey.agree") }
+
+        compose.onNodeWithTag("aiKey.model.gpt-6.2-sol").assertIsSelected()
+        compose.onNodeWithTag("aiKey.model.gpt-6.1-terra").assertIsNotSelected()
+        compose.onNodeWithTag("aiKey.agree").performClick()
+        compose.waitForIdle()
+        assertEquals("sk-test-2", tokens.read("openai"))
+        assertEquals(sol, coordinator.keys.registration(ProviderKind.OPENAI)?.model)
+    }
+
+    /** A sign-in in place of OpenAI's key starts on the key's model, which is not the plan's default. */
+    @Test
+    fun `a sign-in in place of a key keeps the model the reader chose`() {
+        assertTrue(coordinator.registerKey(ProviderKind.OPENAI, "sk-test-1", luna))
+        signInToTheList()
+
+        compose.onNodeWithTag("aiKey.model.gpt-6-luna").assertIsSelected()
+        compose.onNodeWithTag("aiKey.model.gpt-6.1-terra").assertIsNotSelected()
+        compose.onNodeWithTag("aiKey.agree").performClick()
+        compose.waitForIdle()
+        val registration = coordinator.keys.registration(ProviderKind.OPENAI)!!
+        assertTrue(registration.isChatGptSignIn)
+        assertEquals(luna, registration.model)
+    }
+
     @Test
     fun `a key the provider refuses is said under the field, in the alert colour, and nothing is saved`() {
         showKey(ProviderKind.ANTHROPIC)

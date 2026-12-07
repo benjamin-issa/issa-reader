@@ -136,7 +136,8 @@ internal fun ProviderKeyEntry(kind: ProviderKind, coordinator: AskCoordinator, o
             try {
                 val models = coordinator.models(kind, candidate)
                 checked = candidate
-                chosen = kind.preferredModel(models)
+                // A reader already connected keeps the model they chose.
+                chosen = coordinator.modelToTick(kind, models)
                 othersOpen = kind.modelGroups(models, chosen).othersStartOpen
                 step = KeyStep.Choose(models)
             } catch (cancelled: CancellationException) {

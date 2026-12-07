@@ -74,7 +74,7 @@ enum class ProviderKind(val rawValue: String) {
      * two disagreeing is a row at the top that is not the one ticked.
      *
      * Only for a connection being made. A reader already connected keeps the
-     * model stored with their account.
+     * model stored with their account ([modelToTick]).
      *
      * @return null only when [among] is empty.
      */
@@ -82,6 +82,25 @@ enum class ProviderKind(val rawValue: String) {
         ANTHROPIC -> among.firstOrNull { it.id == "claude-opus-5-5" } ?: among.firstOrNull()
         OPENAI -> newestTerra(among) ?: among.firstOrNull { it.id == "gpt-6.2-sol" } ?: among.firstOrNull()
     }
+
+    /**
+     * The model ticked as the page that connects an account opens, out of
+     * the list just fetched.
+     *
+     * Readers who are already connected keep the model they chose: a key
+     * replaced or entered again, a ChatGPT sign-in made again, or a key in
+     * place of one, starts on the model stored with the account, as long as
+     * the new list has it. Ticking [preferredModel] there moved a reader onto
+     * the newest default without a word, because the page's button stores
+     * whatever is ticked.
+     *
+     * @param stored the model stored with this provider's account, readable
+     *   or not; null when there is no account to keep.
+     * @return the list's own entry for the stored model, or [preferredModel]
+     *   for a new connection and for a stored model no longer listed.
+     */
+    fun modelToTick(among: List<ProviderModel>, stored: ProviderModel?): ProviderModel? =
+        stored?.let { kept -> among.firstOrNull { it.id == kept.id } } ?: preferredModel(among)
 
     /**
      * Models the provider study measured with the app's prompts, marked

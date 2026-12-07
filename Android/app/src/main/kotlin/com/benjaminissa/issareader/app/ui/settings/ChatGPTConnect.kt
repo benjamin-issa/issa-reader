@@ -87,7 +87,8 @@ internal fun ChatGPTConnect(coordinator: AskCoordinator, onBack: () -> Unit, onU
 
     val ready = pending as? PendingSignIn.Ready
     if (ready != null) {
-        var chosen by remember(ready) { mutableStateOf(ProviderKind.OPENAI.preferredModel(ready.models)) }
+        // A reader already connected to OpenAI keeps the model they chose.
+        var chosen by remember(ready) { mutableStateOf(coordinator.modelToTick(ProviderKind.OPENAI, ready.models)) }
         // Whether "Other models" is unfolded: decided as the list arrives,
         // and the reader's from then on.
         var othersOpen by remember(ready) { mutableStateOf(ProviderKind.OPENAI.modelGroups(ready.models, chosen).othersStartOpen) }

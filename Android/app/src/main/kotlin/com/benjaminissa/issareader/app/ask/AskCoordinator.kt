@@ -1711,6 +1711,15 @@ class AskCoordinator(
      */
     fun isReplacement(kind: ProviderKind): Boolean = keys.registration(kind) != null || kind in keys.unreadable
 
+    /**
+     * The model ticked as [kind]'s model page opens over [models], the list
+     * the new key or sign-in fetched: the one stored with the reader's
+     * account while the list has it, the preferred one otherwise
+     * ([ProviderKind.modelToTick]).
+     */
+    fun modelToTick(kind: ProviderKind, models: List<ProviderModel>): ProviderModel? =
+        kind.modelToTick(models, keys.storedModel(kind))
+
     /** Whether the reader's stored default names [kind], on or not. */
     fun isStoredDefault(kind: ProviderKind): Boolean = settings.askDefaultAnswerer == kind.rawValue
 
