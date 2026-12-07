@@ -17,6 +17,24 @@ import Foundation
 /// "Keep my current book on the Watch" only ever adds. When the iPhone moves
 /// on to another book the one before it is left where it is, for the wearer
 /// or for Cleanup: it may be the book in their ears.
+///
+/// **What has been acted on belongs to one sign-in on the iPhone.** When
+/// another account signs in there, its set arrives empty, or as that
+/// account's own, under a new epoch. Read against the last account's memory
+/// that would be a list of removals, and the Watch keeps its books through
+/// a sign-out and a change of account alike. So a new epoch begins with
+/// nothing remembered: nothing is removed for it, and what the new set asks
+/// for that is not already on the Watch is fetched.
+///
+/// **A removal the iPhone asks for by command is not this type's business,**
+/// and deliberately leaves its memory alone. The iPhone sends
+/// `PhoneTransfer.remove` on every switch-off as well as dropping the book
+/// from the set, and the two can arrive in either order. A book the command
+/// took off the Watch is still remembered as acted on, so a context that
+/// still lists it, because the one that drops it has not arrived, does not
+/// fetch it back; and when the set does drop it, there is nothing left to
+/// remove. Either order ends with the book off the Watch and not fetched
+/// again.
 public struct DesiredBooksReconciler: Equatable, Sendable, Codable {
     public enum Action: Equatable, Sendable {
         /// Fetch it when the system next allows: on Wi-Fi, at its leisure.
@@ -27,6 +45,8 @@ public struct DesiredBooksReconciler: Equatable, Sendable, Codable {
 
     /// The last revision acted on.
     public private(set) var revision: Int?
+    /// The iPhone sign-in `applied` and `followed` were built under.
+    public private(set) var epoch: Int?
     /// The books whose switch has been acted on, and is still taken to be on.
     public private(set) var applied: Set<String>
     /// The books fetched for being the iPhone's current book.
@@ -34,12 +54,16 @@ public struct DesiredBooksReconciler: Equatable, Sendable, Codable {
 
     public init() {
         revision = nil
+        epoch = nil
         applied = []
         followed = []
     }
 
     /// - Parameters:
-    ///   - desired: what the iPhone's context says.
+    ///   - desired: what the iPhone's context says, or nil when it says
+    ///     nothing: the iPhone is signed out. That is not an empty set, and
+    ///     nothing is done about it: a sign-out keeps the Watch's books.
+    ///   - epoch: the iPhone's sign-in epoch, from the same context.
     ///   - onWatch: the books whose archives are on the Watch.
     ///   - inFlight: the books being downloaded.
     ///   - offered: the books the Watch's library offers, or nil while the
@@ -48,11 +72,19 @@ public struct DesiredBooksReconciler: Equatable, Sendable, Codable {
     ///   - playing: the book that is playing, which is never removed. Its
     ///     removal waits for a later pass.
     public mutating func reconcile(
-        _ desired: DesiredBooks, onWatch: Set<String>, inFlight: Set<String>, offered: Set<String>?,
+        _ desired: DesiredBooks?, epoch: Int, onWatch: Set<String>, inFlight: Set<String>, offered: Set<String>?,
         playing: String?,
     ) -> [Action] {
+        guard let desired else { return [] }
         if let revision, desired.revision < revision { return [] }
         revision = desired.revision
+        if let known = self.epoch, known != epoch {
+            // Another sign-in on the iPhone. Its set is not a verdict on the
+            // books the last one asked for.
+            applied = []
+            followed = []
+        }
+        self.epoch = epoch
 
         var actions: [Action] = []
         let switched = Set(desired.books)

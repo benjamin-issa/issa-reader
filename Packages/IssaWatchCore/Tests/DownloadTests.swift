@@ -166,9 +166,12 @@ struct DesiredBooksReconcilerTests {
         var noRoomFor: Set<String> = []
 
         /// One pass, with the actions carried out the way the app does.
-        mutating func apply(_ desired: DesiredBooks, offered: Set<String>? = DesiredBooksReconcilerTests.offered) -> [Action] {
+        mutating func apply(
+            _ desired: DesiredBooks?, epoch: Int = 1, offered: Set<String>? = DesiredBooksReconcilerTests.offered,
+        ) -> [Action] {
             let actions = reconciler.reconcile(
-                desired, onWatch: onWatch, inFlight: inFlight.union(stalled), offered: offered, playing: playing)
+                desired, epoch: epoch, onWatch: onWatch, inFlight: inFlight.union(stalled), offered: offered,
+                playing: playing)
             for action in actions {
                 switch action {
                 case let .download(id):
@@ -185,6 +188,15 @@ struct DesiredBooksReconcilerTests {
         mutating func finishDownloads() {
             onWatch.formUnion(inFlight)
             inFlight = []
+        }
+
+        /// The iPhone's `command remove`, as the app carries it out: the
+        /// book comes off the Watch, or stops being fetched, and the
+        /// reconciler is told nothing.
+        mutating func command(remove id: String) {
+            onWatch.remove(id)
+            inFlight.remove(id)
+            stalled.remove(id)
         }
     }
 
@@ -348,6 +360,120 @@ struct DesiredBooksReconcilerTests {
         #expect(watch.onWatch == ["dracula"])
         // The next real change is acted on from where things stood.
         #expect(watch.apply(DesiredBooks(revision: 6, books: ["alice"])) == [.remove("dracula"), .download("alice")])
+    }
+
+    @Test("a revision that rises over a set that has not changed asks for nothing")
+    func revisionRisesUnchanged() {
+        var watch = Watch()
+        _ = watch.apply(DesiredBooks(revision: 1, books: ["dracula", "alice"]))
+        watch.finishDownloads()
+        #expect(watch.apply(DesiredBooks(revision: 2, books: ["dracula", "alice"])) == [])
+        #expect(watch.apply(DesiredBooks(revision: 7, books: ["alice", "dracula"])) == [])
+        #expect(watch.onWatch == ["dracula", "alice"])
+    }
+
+    // MARK: - The iPhone signed out, or signed in as someone else
+
+    @Test("a context with no set at all, the iPhone being signed out, removes nothing")
+    func absentIsNotEmpty() {
+        var watch = Watch()
+        _ = watch.apply(DesiredBooks(revision: 3, books: ["dracula", "alice"]))
+        watch.finishDownloads()
+        let before = watch.reconciler
+        #expect(watch.apply(nil, epoch: 2) == [])
+        #expect(watch.apply(nil, epoch: 2) == [])
+        #expect(watch.onWatch == ["dracula", "alice"])
+        // And nothing is forgotten for it: the same account signing back in
+        // with the same switches is asked for nothing.
+        #expect(watch.reconciler == before)
+    }
+
+    /// The set of the account that signs in next arrives empty, under a new
+    /// epoch and a higher revision. It is not a list of removals.
+    @Test("another account's empty set does not remove the last account's books")
+    func anotherAccount() {
+        var watch = Watch()
+        _ = watch.apply(DesiredBooks(revision: 3, books: ["dracula", "alice"], keepCurrent: true, current: "emma"))
+        watch.finishDownloads()
+        #expect(watch.onWatch == ["dracula", "alice", "emma"])
+
+        #expect(watch.apply(DesiredBooks(revision: 4, books: []), epoch: 2) == [])
+        #expect(watch.apply(DesiredBooks(revision: 4, books: []), epoch: 2) == [])
+        #expect(watch.onWatch == ["dracula", "alice", "emma"])
+        #expect(watch.reconciler.applied.isEmpty)
+        #expect(watch.reconciler.followed.isEmpty)
+
+        // The new account's own switches work from there: on fetches, off
+        // removes what was switched on under it, and nothing else.
+        #expect(watch.apply(DesiredBooks(revision: 5, books: ["kim"]), epoch: 2) == [.download("kim")])
+        watch.finishDownloads()
+        #expect(watch.apply(DesiredBooks(revision: 6, books: []), epoch: 2) == [.remove("kim")])
+        #expect(watch.onWatch == ["dracula", "alice", "emma"])
+    }
+
+    @Test("the same account signing in again is not asked for books it already has")
+    func sameSetUnderANewEpoch() {
+        var watch = Watch()
+        _ = watch.apply(DesiredBooks(revision: 3, books: ["dracula", "alice"]))
+        watch.finishDownloads()
+        #expect(watch.apply(DesiredBooks(revision: 4, books: ["dracula", "alice"]), epoch: 2) == [])
+        // And its switches still switch off.
+        #expect(watch.apply(DesiredBooks(revision: 5, books: ["alice"]), epoch: 2) == [.remove("dracula")])
+    }
+
+    // MARK: - The iPhone's Remove, by command
+
+    /// The iPhone sends `command remove` on every switch-off as well as
+    /// dropping the book from the set, and the two arrive in either order.
+    @Test("a switch-off ends the same whichever of the command and the context arrives first")
+    func commandAndContextInEitherOrder() {
+        var commandFirst = Watch()
+        _ = commandFirst.apply(DesiredBooks(revision: 1, books: ["dracula", "alice"]))
+        commandFirst.finishDownloads()
+        var contextFirst = commandFirst
+
+        commandFirst.command(remove: "dracula")
+        // The context still lists it: the one that drops it is on its way.
+        // It is not fetched back.
+        #expect(commandFirst.apply(DesiredBooks(revision: 1, books: ["dracula", "alice"])) == [])
+        #expect(commandFirst.apply(DesiredBooks(revision: 2, books: ["alice"])) == [])
+
+        #expect(contextFirst.apply(DesiredBooks(revision: 2, books: ["alice"])) == [.remove("dracula")])
+        contextFirst.command(remove: "dracula")
+
+        for watch in [commandFirst, contextFirst] {
+            #expect(watch.onWatch == ["alice"])
+            #expect(watch.inFlight.isEmpty)
+            #expect(watch.reconciler.applied == ["alice"])
+        }
+        #expect(commandFirst.reconciler == contextFirst.reconciler)
+        // And later passes ask for nothing in either.
+        #expect(commandFirst.apply(DesiredBooks(revision: 2, books: ["alice"])) == [])
+        #expect(contextFirst.apply(DesiredBooks(revision: 2, books: ["alice"])) == [])
+    }
+
+    @Test("a command to remove a book that is still on its way stops it, and it is not asked for again")
+    func commandWhileFetching() {
+        var watch = Watch()
+        let desired = DesiredBooks(revision: 1, books: ["dracula"])
+        #expect(watch.apply(desired) == [.download("dracula")])
+        watch.command(remove: "dracula")
+        #expect(watch.inFlight.isEmpty)
+        #expect(watch.apply(desired) == [])
+        #expect(watch.apply(DesiredBooks(revision: 2, books: [])) == [])
+        #expect(watch.reconciler.applied.isEmpty)
+    }
+
+    @Test("a command naming a book the Watch does not have changes nothing")
+    func commandForAnUnknownBook() {
+        var watch = Watch()
+        _ = watch.apply(DesiredBooks(revision: 1, books: ["alice"]))
+        watch.finishDownloads()
+        let before = watch
+        watch.command(remove: "a-book-never-here")
+        #expect(watch.onWatch == before.onWatch)
+        #expect(watch.reconciler == before.reconciler)
+        #expect(watch.apply(DesiredBooks(revision: 1, books: ["alice"])) == [])
     }
 
     // MARK: - No room

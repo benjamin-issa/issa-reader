@@ -46,7 +46,8 @@ struct CredentialHandshakeTests {
         let account = WatchAccount(server: Self.server, user: "reader", origin: .phone, epoch: 3)
         #expect(handshake.phase == .signedIn(account))
         #expect(handshake.account == account)
-        #expect(handshake.stored == .init(account: account, waitsForTap: false, knownServer: Self.server))
+        #expect(handshake.stored == .init(
+            account: account, waitsForTap: false, knownServer: Self.server, phoneEpoch: 3))
     }
 
     @Test("a Watch that kept its token asks nothing at launch, nor when the same context arrives again")
@@ -114,6 +115,21 @@ struct CredentialHandshakeTests {
         // Try again asks again.
         #expect(handshake.handle(.tryAgain) == [.askPhone])
         #expect(handshake.phase == .asking)
+    }
+
+    /// An iPhone that cannot read the question answers with nothing, at
+    /// once, and one that is cold may not answer in time. Neither is a
+    /// sign-out.
+    @Test("no answer leaves a signed-in Watch signed in, to ask again when the iPhone next speaks")
+    func noAnswerWhileSignedIn() {
+        var handshake = Self.following(epoch: 3)
+        let before = handshake.phase
+        #expect(handshake.handle(.phoneSaid(Self.signedIn(4))) == [.askPhone])
+        #expect(handshake.handle(.phoneUnreachable) == [])
+        #expect(handshake.phase == before)
+        #expect(handshake.account?.epoch == 3)
+        // The epoch is still not the token's: the next context asks again.
+        #expect(handshake.handle(.phoneSaid(Self.signedIn(4))) == [.askPhone])
     }
 
     @Test("when the iPhone then signs in, the Watch follows without a tap")
@@ -235,25 +251,62 @@ struct CredentialHandshakeTests {
         #expect(handshake.stored.account == nil)
     }
 
+    /// The iPhone's context goes on saying "signed in" after the Watch is
+    /// signed out, at every launch. That is not a reason to ask.
     @Test("a Watch signed out on purpose waits for a tap, at this launch and the next")
     func waitsForTap() {
-        var handshake = Self.following()
+        var handshake = Self.following(epoch: 3)
         _ = handshake.handle(.signOutHere)
+        #expect(handshake.waitEpoch == 3)
         #expect(handshake.handle(.phoneSaid(Self.signedIn(3))) == [])
-        #expect(handshake.handle(.phoneSaid(Self.signedIn(9))) == [])
+        #expect(handshake.handle(.phoneSaid(Self.signedIn(3))) == [])
+        #expect(handshake.phase == .signedOut)
 
-        var relaunched = CredentialHandshake(
-            account: handshake.stored.account, waitsForTap: handshake.stored.waitsForTap,
-            knownServer: handshake.stored.knownServer)
+        var relaunched = CredentialHandshake(handshake.stored, hasToken: false)
         #expect(relaunched.phase == .signedOut)
         #expect(relaunched.handle(.launched) == [])
-        #expect(relaunched.handle(.phoneSaid(Self.signedIn(9))) == [])
+        #expect(relaunched.handle(.phoneSaid(Self.signedIn(3))) == [])
+        #expect(relaunched.handle(.phoneUnreachable) == [])
+        #expect(relaunched.phase == .signedOut)
 
         // "Sign in again".
         #expect(relaunched.handle(.tryAgain) == [.askPhone])
         _ = relaunched.handle(.phoneAnswered(.grant(Self.grant)))
         #expect(relaunched.account != nil)
         #expect(!relaunched.waitsForTap)
+        #expect(relaunched.waitEpoch == nil)
+    }
+
+    @Test("a new sign-in on the iPhone ends the wait, at this launch or a later one")
+    func newSignInEndsTheWait() {
+        var handshake = Self.following(epoch: 3)
+        _ = handshake.handle(.signOutHere)
+        var relaunched = CredentialHandshake(handshake.stored, hasToken: false)
+
+        // Signed out of the iPhone and in again, or in as someone else.
+        #expect(handshake.handle(.phoneSaid(Self.signedOut(4))) == [])
+        #expect(!handshake.waitsForTap)
+        #expect(handshake.phase == .signedOut)
+        #expect(handshake.handle(.phoneSaid(Self.signedIn(5))) == [.askPhone])
+
+        #expect(relaunched.handle(.launched) == [])
+        #expect(relaunched.handle(.phoneSaid(Self.signedIn(5))) == [.askPhone])
+        _ = relaunched.handle(.phoneAnswered(.grant(Self.grant)))
+        #expect(relaunched.account?.epoch == 5)
+    }
+
+    /// The iPhone's "Sign out of Watch" can be the first thing a launch
+    /// hears, before any context.
+    @Test("signed out before the iPhone has said which sign-in it is in, the first one heard is the one waited out")
+    func signedOutBeforeAnyContext() {
+        let account = WatchAccount(server: Self.server, user: "reader", origin: .phone, epoch: 7)
+        var handshake = CredentialHandshake(account: account)
+        #expect(handshake.handle(.phoneAskedToSignOut) == [.forget(server: Self.server)])
+        #expect(handshake.waitEpoch == nil)
+        #expect(handshake.handle(.phoneSaid(Self.signedIn(7))) == [])
+        #expect(handshake.waitEpoch == 7)
+        #expect(handshake.handle(.phoneSaid(Self.signedIn(7))) == [])
+        #expect(handshake.handle(.phoneSaid(Self.signedIn(8))) == [.askPhone])
     }
 
     @Test("an answer to a question asked before the wearer signed out does not sign the Watch back in")
@@ -266,13 +319,17 @@ struct CredentialHandshakeTests {
         #expect(handshake.account == nil)
     }
 
-    @Test("the iPhone's Sign out of Watch does what the Watch's own does")
+    @Test("the iPhone's Sign out of Watch does what the Watch's own does, and is not undone by its unchanged context")
     func phoneAsksToSignOut() {
-        var handshake = Self.following()
+        var handshake = Self.following(epoch: 3)
         let effects = handshake.handle(.phoneAskedToSignOut)
         #expect(effects == [.forget(server: Self.server)])
         #expect(handshake.phase == .signedOut)
         #expect(handshake.waitsForTap)
+        // The iPhone is still signed in, and still says so.
+        #expect(handshake.handle(.phoneSaid(Self.signedIn(3))) == [])
+        #expect(handshake.handle(.launched) == [])
+        #expect(handshake.account == nil)
     }
 
     // MARK: - A code

@@ -109,15 +109,24 @@ public struct CredentialHandshake: Equatable, Sendable {
     public private(set) var phase: Phase
     /// The account a token is held for. Kept between launches by the caller.
     public private(set) var account: WatchAccount?
-    /// The wearer signed this Watch out on purpose, so it waits for a tap
-    /// before it follows the iPhone again. Kept between launches.
+    /// The Watch was signed out on purpose, here or from the iPhone's Watch
+    /// Settings, so it waits for a tap before it follows the iPhone again:
+    /// the iPhone's context goes on saying "signed in", and asking on the
+    /// strength of that would sign the Watch straight back in. A new sign-in
+    /// on the iPhone, a new epoch, ends the wait. Kept between launches.
     public private(set) var waitsForTap: Bool
     /// The last library address anything named: for the code screen, when
     /// there is no account. Kept between launches.
     public private(set) var knownServer: String?
 
-    /// The epoch the iPhone last said it was in.
-    private var phoneEpoch: Int?
+    /// The epoch the iPhone last said it was in. Kept between launches: a
+    /// sign-out that arrives before this launch has heard from the iPhone
+    /// still has to know which sign-in it is waiting out.
+    public private(set) var phoneEpoch: Int?
+    /// The epoch the Watch was signed out under, which it does not follow.
+    /// Nil while not waiting, and while waiting with no epoch yet heard, in
+    /// which case the first one heard is taken to be it.
+    public private(set) var waitEpoch: Int?
     /// The token was refused and the iPhone has been asked for another, once.
     private var askedAfterRefusal = false
     /// The request now in flight is that one.
@@ -129,10 +138,15 @@ public struct CredentialHandshake: Equatable, Sendable {
     /// - Parameters:
     ///   - account: the account stored at the last launch, when its token is
     ///     still in the keychain; nil otherwise.
-    public init(account: WatchAccount? = nil, waitsForTap: Bool = false, knownServer: String? = nil) {
+    public init(
+        account: WatchAccount? = nil, waitsForTap: Bool = false, knownServer: String? = nil,
+        phoneEpoch: Int? = nil, waitEpoch: Int? = nil,
+    ) {
         self.account = account
         self.waitsForTap = waitsForTap
         self.knownServer = knownServer ?? account?.server
+        self.phoneEpoch = phoneEpoch
+        self.waitEpoch = waitsForTap ? waitEpoch : nil
         if let account {
             phase = .signedIn(account)
         } else {
@@ -145,16 +159,36 @@ public struct CredentialHandshake: Equatable, Sendable {
         public var account: WatchAccount?
         public var waitsForTap: Bool
         public var knownServer: String?
+        public var phoneEpoch: Int?
+        public var waitEpoch: Int?
 
-        public init(account: WatchAccount? = nil, waitsForTap: Bool = false, knownServer: String? = nil) {
+        public init(
+            account: WatchAccount? = nil, waitsForTap: Bool = false, knownServer: String? = nil,
+            phoneEpoch: Int? = nil, waitEpoch: Int? = nil,
+        ) {
             self.account = account
             self.waitsForTap = waitsForTap
             self.knownServer = knownServer
+            self.phoneEpoch = phoneEpoch
+            self.waitEpoch = waitEpoch
         }
     }
 
     public var stored: Stored {
-        Stored(account: account, waitsForTap: waitsForTap, knownServer: knownServer)
+        Stored(
+            account: account, waitsForTap: waitsForTap, knownServer: knownServer, phoneEpoch: phoneEpoch,
+            waitEpoch: waitEpoch)
+    }
+
+    /// The machine as it was left at the last launch.
+    ///
+    /// - Parameter hasToken: whether the keychain still holds the stored
+    ///   account's token. An account without one is no sign-in.
+    public init(_ stored: Stored, hasToken: Bool) {
+        self.init(
+            account: hasToken ? stored.account : nil, waitsForTap: stored.waitsForTap,
+            knownServer: stored.knownServer ?? stored.account?.server, phoneEpoch: stored.phoneEpoch,
+            waitEpoch: stored.waitEpoch)
     }
 
     // MARK: - Events
@@ -187,6 +221,20 @@ public struct CredentialHandshake: Equatable, Sendable {
         phoneEpoch = status.epoch
         if let server = status.server { knownServer = server }
         if moved { askedAfterRefusal = false }
+        if waitsForTap {
+            if let waitEpoch {
+                // A new sign-in on the iPhone is not the one the Watch was
+                // signed out of.
+                if waitEpoch != status.epoch {
+                    waitsForTap = false
+                    self.waitEpoch = nil
+                }
+            } else {
+                // Signed out before the iPhone had said which sign-in it was
+                // in: this is the one.
+                waitEpoch = status.epoch
+            }
+        }
 
         switch status.state {
         case .signedOut:
@@ -307,6 +355,7 @@ public struct CredentialHandshake: Equatable, Sendable {
 
     private mutating func signOut() -> [Effect] {
         waitsForTap = true
+        waitEpoch = phoneEpoch
         askingAfterRefusal = false
         phase = .signedOut
         guard let account else { return [] }
@@ -319,6 +368,7 @@ public struct CredentialHandshake: Equatable, Sendable {
 
     private mutating func tryAgain() -> [Effect] {
         waitsForTap = false
+        waitEpoch = nil
         refusedEpoch = nil
         askedAfterRefusal = false
         guard account == nil else { return [] }
@@ -335,6 +385,7 @@ public struct CredentialHandshake: Equatable, Sendable {
         self.account = account
         knownServer = server
         waitsForTap = false
+        waitEpoch = nil
         askedAfterRefusal = false
         askingAfterRefusal = false
         refusedEpoch = nil

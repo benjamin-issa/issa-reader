@@ -386,6 +386,15 @@ struct WatchPhoneLinkingTests {
         }
     }
 
+    /// What an iPhone that could not read the question sends back, at once.
+    @Test("an empty answer is no answer: neither a sign-in nor the news that there is none")
+    func emptyReply() async {
+        let link = Answering(answer: [:])
+        await #expect(throws: WatchLinkError.self) {
+            _ = try await link.send(.authRequest, expecting: AuthReply.self)
+        }
+    }
+
     @Test("a Watch with no link reaches nobody, and keeps what it would have said")
     func unlinked() async {
         let link = UnlinkedPhone()

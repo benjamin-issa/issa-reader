@@ -103,8 +103,10 @@ final class WatchAppModel {
     // that reads a download's state is redrawn by `clock`, when it ticks.
     @ObservationIgnored private var books: [String: Book] = [:]
     @ObservationIgnored private var reconciler: DesiredBooksReconciler
-    /// What the iPhone last said it wants on the Watch.
-    @ObservationIgnored private var desired: DesiredBooks?
+    /// What the iPhone's last context said it wants on the Watch, and the
+    /// sign-in epoch it said it under. The set is absent while the iPhone is
+    /// signed out, which the reconciler takes as nothing said.
+    @ObservationIgnored private var desired: (books: DesiredBooks?, epoch: Int)?
     @ObservationIgnored private var assembly = WatchContextAssembly()
     @ObservationIgnored private var lastPublished: WatchContext?
     @ObservationIgnored private var stallClock = DownloadStallClock()
@@ -139,8 +141,7 @@ final class WatchAppModel {
         let account = kept.account.flatMap { account in
             dependencies.keychain.read(account: account.server) != nil ? account : nil
         }
-        handshake = CredentialHandshake(
-            account: account, waitsForTap: kept.waitsForTap, knownServer: kept.knownServer)
+        handshake = CredentialHandshake(kept, hasToken: account != nil)
 
         stalled = Self.read(StalledDownloads.self, from: Self.stalledFile(in: dependencies.root)) ?? StalledDownloads()
         reconciler = dependencies.defaults.data(forKey: Self.reconcilerKey)
@@ -737,10 +738,8 @@ final class WatchAppModel {
             // The Watch holds a change the iPhone has not seen.
             publishContext(force: true)
         }
-        if let desired = context.desired {
-            self.desired = desired
-            Task { await applyDesired() }
-        }
+        desired = (context.desired, context.auth.epoch)
+        Task { await applyDesired() }
     }
 
     /// Does what the iPhone's switches ask, as far as it has not been done.
@@ -754,7 +753,7 @@ final class WatchAppModel {
         let offered: Set<String>? = canFetch
             ? Set(library.lazy.filter { $0.availability == .offered }.map(\.id)) : nil
         let actions = reconciler.reconcile(
-            desired, onWatch: Set(shelf.shelf.onWatch.map(\.id)),
+            desired.books, epoch: desired.epoch, onWatch: Set(shelf.shelf.onWatch.map(\.id)),
             // A stalled book is wanted and accounted for: asked for once.
             inFlight: downloads.inFlight.union(stalled.ids), offered: offered, playing: shelf.playingBookID)
         if let data = try? JSONEncoder().encode(reconciler) {
