@@ -55,6 +55,23 @@ data class IssaColors(
     val bandWarningInk: Color = ink,
     /** Drawing for an E Ink panel: state is shape and position, never colour. */
     val isEInk: Boolean = false,
+    // The sign-in screen's own tokens (1.11.0), and those of the screens it
+    // leads to: adding books, catalogs.
+    /** The fill behind a primary button's white label: 6:1 in both modes. */
+    val tangerineButton: Color = tangerinePressed,
+    /**
+     * Captions, helper lines and small-caps labels: 4.6:1 on the paper, where
+     * [inkTertiary] is 3.2:1 and was never meant for a sentence.
+     */
+    val inkCaption: Color = inkTertiary,
+    /**
+     * The border of an outlined button: strong enough to read as a control
+     * beside the filled one, which the card border is not.
+     */
+    val outline: Color = borderStrong,
+    /** The badge that says a catalog was found: its fill, and the tick on it. */
+    val foundBadge: Color = surfaceRaised,
+    val foundMark: Color = ink,
 ) {
     companion object {
         val Light = IssaColors(
@@ -66,6 +83,8 @@ data class IssaColors(
             accentText = hex(0x9A4E14), accentTint = hex(0xF8E1CC), accentDeep = hex(0x7A3B0B), neutralTint = hex(0xEDE6DA),
             bandDevice = hex(0xEAF0E0), bandDeviceInk = hex(0x3D4824), bandProvider = hex(0xFBEEE2),
             bandWarning = hex(0xF6E7E1), bandWarningInk = hex(0x7A2F2A),
+            tangerineButton = hex(0x9A4E14), inkCaption = hex(0x6E6657), outline = hex(0x8F8268),
+            foundBadge = hex(0xDDE3C8), foundMark = hex(0x3E4A22),
         )
         val Dark = IssaColors(
             paper = hex(0x17150F), surface = hex(0x1C1915), surfaceRaised = hex(0x26302F),
@@ -76,6 +95,8 @@ data class IssaColors(
             accentText = hex(0xF0AC74), accentTint = hex(0x4A3020), accentDeep = hex(0xF5C49A), neutralTint = hex(0x2E2A24),
             bandDevice = hex(0x232B1C), bandDeviceInk = hex(0xC5D6A0), bandProvider = hex(0x33241A),
             bandWarning = hex(0x3A221F), bandWarningInk = hex(0xF0A39A),
+            tangerineButton = hex(0x9A4E14), inkCaption = hex(0xA89F8E), outline = hex(0x8A806E),
+            foundBadge = hex(0x2A3522), foundMark = hex(0xC2D3A0),
         )
 
         /**
@@ -93,6 +114,10 @@ data class IssaColors(
             accentText = hex(0x000000), accentTint = hex(0xFFFFFF), accentDeep = hex(0x000000), neutralTint = hex(0xFFFFFF),
             bandDevice = hex(0xFFFFFF), bandDeviceInk = hex(0x000000), bandProvider = hex(0xFFFFFF),
             bandWarning = hex(0xFFFFFF), bandWarningInk = hex(0x000000),
+            // A filled button is black, an outline is the one line a panel
+            // draws, and a caption the one grey text may be.
+            tangerineButton = hex(0x000000), inkCaption = hex(0x595959), outline = hex(0x000000),
+            foundBadge = hex(0xFFFFFF), foundMark = hex(0x000000),
         )
     }
 }
@@ -128,6 +153,11 @@ object Palette {
     val bandProviderInk: Color @Composable @ReadOnlyComposable get() = LocalIssaColors.current.accentDeep
     val bandWarning: Color @Composable @ReadOnlyComposable get() = LocalIssaColors.current.bandWarning
     val bandWarningInk: Color @Composable @ReadOnlyComposable get() = LocalIssaColors.current.bandWarningInk
+    val tangerineButton: Color @Composable @ReadOnlyComposable get() = LocalIssaColors.current.tangerineButton
+    val inkCaption: Color @Composable @ReadOnlyComposable get() = LocalIssaColors.current.inkCaption
+    val outline: Color @Composable @ReadOnlyComposable get() = LocalIssaColors.current.outline
+    val foundBadge: Color @Composable @ReadOnlyComposable get() = LocalIssaColors.current.foundBadge
+    val foundMark: Color @Composable @ReadOnlyComposable get() = LocalIssaColors.current.foundMark
     val isDark: Boolean @Composable @ReadOnlyComposable get() = LocalIssaColors.current.isDark
     val isEInk: Boolean @Composable @ReadOnlyComposable get() = LocalIssaColors.current.isEInk
 

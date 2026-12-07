@@ -19,6 +19,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.text.BreakIterator
@@ -32,6 +33,9 @@ import java.util.Locale
  * square jacket in a portrait slot never bleeds into its neighbour; corners
  * at the small radius with a hairline of ink, as on the iPhone. The loading
  * lives with the cover cache in the app; this draws what it is given.
+ *
+ * @param cornerRadius the cover's own corners. Zero for a caller that clips
+ *   it to a shape of its own, as a list's spined thumbnail does.
  */
 @Composable
 fun CoverArt(
@@ -41,8 +45,9 @@ fun CoverArt(
     modifier: Modifier = Modifier,
     aspect: Float = Metrics.COVER_ASPECT,
     contentDescription: String? = null,
+    cornerRadius: Dp = Metrics.radiusSmall,
 ) {
-    val shape = RoundedCornerShape(Metrics.radiusSmall)
+    val shape = RoundedCornerShape(cornerRadius)
     Box(
         modifier
             .aspectRatio(aspect)

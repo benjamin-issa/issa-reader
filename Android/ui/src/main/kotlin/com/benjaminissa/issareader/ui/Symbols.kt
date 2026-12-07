@@ -76,14 +76,20 @@ object Symbols {
     @DrawableRes val docTextMagnifyingglass: Int = R.drawable.ms_find_in_page
     /** `ellipsis.circle` */
     @DrawableRes val ellipsisCircle: Int = R.drawable.ms_pending
+    /** `exclamationmark.circle` */
+    @DrawableRes val exclamationmarkCircle: Int = R.drawable.ms_error
     /** `exclamationmark.circle.fill` */
     @DrawableRes val exclamationmarkCircleFill: Int = R.drawable.ms_error_fill
     /** `exclamationmark.triangle` */
     @DrawableRes val exclamationmarkTriangle: Int = R.drawable.ms_warning
+    /** `folder` */
+    @DrawableRes val folder: Int = R.drawable.ms_folder
     /** `gearshape` */
     @DrawableRes val gearshape: Int = R.drawable.ms_settings
     /** `gearshape.fill` */
     @DrawableRes val gearshapeFill: Int = R.drawable.ms_settings_fill
+    /** `globe` */
+    @DrawableRes val globe: Int = R.drawable.ms_language
     /** `gobackward` */
     @DrawableRes val gobackward: Int = R.drawable.ms_replay
     /** `hand.point.up.left` */
@@ -126,6 +132,8 @@ object Symbols {
     @DrawableRes val pauseCircleFill: Int = R.drawable.ms_pause_circle_fill
     /** `pause.fill` */
     @DrawableRes val pauseFill: Int = R.drawable.ms_pause_fill
+    /** `pencil` */
+    @DrawableRes val pencil: Int = R.drawable.ms_edit
     /** `person` */
     @DrawableRes val person: Int = R.drawable.ms_person
     /** `play.circle` */

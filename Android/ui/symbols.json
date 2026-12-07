@@ -339,5 +339,21 @@
   "stop.fill": [
     "stop",
     true
+  ],
+  "globe": [
+    "language",
+    false
+  ],
+  "folder": [
+    "folder",
+    false
+  ],
+  "pencil": [
+    "edit",
+    false
+  ],
+  "exclamationmark.circle": [
+    "error",
+    false
   ]
 }
