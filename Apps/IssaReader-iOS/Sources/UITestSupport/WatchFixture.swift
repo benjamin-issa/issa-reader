@@ -3,6 +3,7 @@ import Foundation
 import IssaWatchCore
 import Observation
 import SwiftUI
+import UIKit
 
 /// A paired Apple Watch with Issa Reader on it, for the layout sweep.
 ///
@@ -40,9 +41,13 @@ enum WatchFixture {
     /// The stand-in this launch is using, for `WatchCommandProbe`.
     @MainActor private(set) static var transport: InMemoryWatchTransport?
 
+    /// Only on an iPhone. An iPad pairs with no Watch, and a stand-in that
+    /// said otherwise would have the sweep photograph screens no iPad shows.
     @MainActor
     static func installIfRequested() -> Installed? {
-        guard ProcessInfo.processInfo.arguments.contains(argument) else { return nil }
+        guard ProcessInfo.processInfo.arguments.contains(argument),
+              UIDevice.current.userInterfaceIdiom == .phone
+        else { return nil }
         let transport = InMemoryWatchTransport()
         transport.receivedContext = context.propertyList
         Self.transport = transport
