@@ -19,6 +19,10 @@ final class AddCatalogModel {
     /// Whether the reader has typed a name of their own, which a look-up then
     /// leaves alone.
     @ObservationIgnored private var nameIsTheirs = false
+    /// The origin the username and password fields were last shown for:
+    /// what the reader typed in them was typed for that catalog, and for no
+    /// other the address is edited to.
+    @ObservationIgnored private var signInOrigin: OPDSOrigin?
 
     @ObservationIgnored private let catalogs: CatalogLibrary
     /// How long the reader has to stop typing for before the address is
@@ -77,6 +81,15 @@ final class AddCatalogModel {
         do throws(OPDSError) {
             let probe = try await catalogs.probe(typed)
             guard !Task.isCancelled else { return }
+            // Emptied before the fields are shown again: a password typed for
+            // one catalog must not be sent to another the address now names.
+            // The same catalog, looked up again, keeps them.
+            let origin = OPDSOrigin(probe.url)
+            if origin != signInOrigin {
+                form.username = ""
+                form.password = ""
+            }
+            if probe.signIn != nil { signInOrigin = origin }
             form.finding = .found(probe)
             form.isListed = catalogs.isListed(probe.url)
             form.handedOnTo = AddCatalogForm.handedOn(typed: typed, found: probe)
@@ -96,6 +109,9 @@ final class AddCatalogModel {
     /// - Returns: the catalog added, or nil with `form.problem` saying why not.
     func submit() async -> OPDSCatalog? {
         guard form.canSubmit, let probe = form.probe else { return nil }
+        // Asked again now, not only when the address was looked up: a second
+        // press while the screen is leaving would list the catalog twice.
+        guard !catalogs.isListed(probe.url) else { return nil }
         form.isBusy = true
         defer { form.isBusy = false }
         form.submitFailure = nil

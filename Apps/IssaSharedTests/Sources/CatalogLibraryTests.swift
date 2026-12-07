@@ -212,6 +212,60 @@ struct CatalogLibraryTests {
         await edited.value
     }
 
+    /// A sign-in typed for one catalog goes to that catalog or nowhere: not
+    /// to another the address is edited to, which asks for one too. The
+    /// same catalog looked up again, after a refused password, keeps it.
+    @Test("a username and password stay with the catalog they were typed for")
+    func credentialsStayWithTheirCatalog() async throws {
+        let first = CatalogStub { _ in
+            .guarded(username: "reader", password: "maple-street", granted: Data(Self.maple.utf8))
+        }
+        let second = CatalogStub { _ in
+            .guarded(username: "reader", password: "elm-street", granted: Data(Self.maple.utf8))
+        }
+        let (library, base) = try first.library()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let model = AddCatalogModel(catalogs: library.catalogs)
+        model.pause = .zero
+
+        model.address = first.url().absoluteString
+        await model.look()
+        model.username = "reader"
+        model.password = "guess"
+        #expect(await model.submit() == nil)
+
+        model.address = first.url("/opds/").absoluteString
+        await model.look()
+        #expect(model.form.needsSignIn)
+        #expect(model.username == "reader", "the same catalog lost what was typed for it")
+        #expect(model.password == "guess")
+
+        model.address = second.url().absoluteString
+        await model.look()
+        #expect(model.form.needsSignIn)
+        #expect(model.username.isEmpty, "a username typed for one catalog was offered to another")
+        #expect(model.password.isEmpty, "a password typed for one catalog was offered to another")
+        #expect(!model.form.canSubmit)
+        #expect(second.credentials.allSatisfy { $0 == "-" }, "\(second.credentials)")
+    }
+
+    /// The second press lands while the screen is leaving, on a form that
+    /// still says what the look-up found.
+    @Test("pressing Add Catalog twice lists the catalog once")
+    func addedOnce() async throws {
+        let stub = CatalogStub { _ in .feed(Self.maple) }
+        let (library, base) = try stub.library()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let model = AddCatalogModel(catalogs: library.catalogs)
+        model.pause = .zero
+        model.address = stub.url().absoluteString
+        await model.look()
+
+        let catalog = try #require(await model.submit())
+        #expect(await model.submit() == nil)
+        #expect(library.catalogs.catalogs.map(\.id) == [catalog.id])
+    }
+
     @Test("an address that fails says how, on plain HTTP is flagged before it is looked up")
     func failuresAndCleartext() async throws {
         let stub = CatalogStub { _ in .unreachable }
