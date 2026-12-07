@@ -388,6 +388,26 @@ for platform in "${REQUESTED[@]}"; do
             FAILED=1
             continue
         fi
+
+        # The Watch app has no upload of its own: it ships only as a folder
+        # inside the iPhone app. The loop above reads it by glob, and a glob
+        # that matches nothing says nothing, so an archive that lost the
+        # Watch app (a merge dropping `project.watch.yml`'s include, or its
+        # embed) would pass every check here and upload an iPhone app with no
+        # Watch app in it.
+        if [ "$platform" = ios ]; then
+            shopt -s nullglob
+            watch_apps=("$archive"/Products/Applications/*.app/Watch/*.app)
+            watch_extensions=("$archive"/Products/Applications/*.app/Watch/*.app/PlugIns/*.appex)
+            shopt -u nullglob
+            if [ "${#watch_apps[@]}" -ne 1 ] || [ "${#watch_extensions[@]}" -lt 1 ]; then
+                echo "  ERROR: the iPhone app carries ${#watch_apps[@]} Watch app(s) and ${#watch_extensions[@]} Watch extension(s); expected 1 and at least 1"
+                RESULTS+=("$platform: the Apple Watch app is not inside the iPhone app")
+                FAILED=1
+                continue
+            fi
+            echo "  Watch app: present, with ${#watch_extensions[@]} extension$([ "${#watch_extensions[@]}" = 1 ] || echo s)"
+        fi
         echo "  fixture guard: $scanned binar$([ "$scanned" = 1 ] && echo y || echo ies) clean"
 
         # Apple-hosted asset packs deliver Ask's search model on iPhone, iPad
