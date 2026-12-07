@@ -186,6 +186,9 @@ final class LayoutSweepTests: XCTestCase {
         XCTAssertTrue(app.signInScreen.waitForExistence(timeout: 30))
         let button = app.buttons["button.useCleartextServer"].firstMatch
         XCTAssertTrue(button.waitForExistence(timeout: 30), "no offer on the sign-in form")
+        // At the largest text the form is taller than the screen and the
+        // offer is its last part: scrolled to, as a reader would (7 Dec 2026).
+        reveal(button, in: app)
         XCTAssertTrue(button.isHittable, "the offer's button cannot be pressed")
         XCTAssertTrue(button.label.contains("not encrypted"), "the offer's button says \(button.label)")
         XCTAssertTrue(app.staticTexts["Welcome back."].exists, "a device with a saved sign-in is not welcomed back")
@@ -293,6 +296,17 @@ final class LayoutSweepTests: XCTestCase {
     private func typeCatalogAddress(_ address: String, in app: XCUIApplication) {
         let field = app.textFields["field.catalogAddress"].firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 15), "no address field on the catalog form")
+        // Back on screen first. Where the form is taller than the screen, the
+        // fields below have scrolled the address under the title bar or past
+        // it, and a tap by coordinate does not scroll: it landed on the bar,
+        // and nothing was typed (iPhone SE and the extra-large-text phone,
+        // 7 Dec 2026). Slow drags with a hold, so no momentum moves the field
+        // again between the tap's aim and the tap.
+        let upper = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4))
+        let lower = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6))
+        for _ in 0..<8 where !field.isHittable {
+            upper.press(forDuration: 0.1, thenDragTo: lower, withVelocity: .slow, thenHoldForDuration: 0.3)
+        }
         // At its trailing edge, so the cursor is after the last character
         // and the deletes below take all of them: a tap on the text itself
         // puts the cursor where it lands.
@@ -414,8 +428,19 @@ final class LayoutSweepTests: XCTestCase {
         XCTAssertTrue(rows.element(boundBy: 1).label.contains("Not encrypted"),
                       "a plain-http catalog's row does not say so: \(rows.element(boundBy: 1).label)")
         XCTAssertFalse(rows.element(boundBy: 0).label.contains("Not encrypted"))
-        XCTAssertTrue(app.descendants(matching: .any)["localBook.row"].firstMatch.waitForExistence(timeout: 20),
-                      "the planted book was not added")
+        // The list builds its rows as they come on screen, and at the largest
+        // text the catalogs fill it: the book's row is looked for below, and
+        // the page brought back for the picture (7 Dec 2026).
+        let planted = app.descendants(matching: .any)["localBook.row"].firstMatch
+        var isAdded = planted.waitForExistence(timeout: 20)
+        var swipes = 0
+        while !isAdded, swipes < 4 {
+            app.swipeUp(velocity: .slow)
+            swipes += 1
+            isAdded = planted.waitForExistence(timeout: 3)
+        }
+        XCTAssertTrue(isAdded, "the planted book was not added")
+        for _ in 0..<swipes { app.swipeDown(velocity: .slow) }
         // Past the "Added" row, so the picture is the list at rest.
         Thread.sleep(forTimeInterval: 3)
         let reference = try LayoutReference.read(from: app)
@@ -1510,13 +1535,16 @@ final class LayoutSweepTests: XCTestCase {
         tapSwitch(anthropic)
         XCTAssertTrue(waitForValue(anthropic, "0"), "Anthropic's switch did not turn it back off")
 
-        for _ in 0..<10 where !app.descendants(matching: .any)["settings.ask.default"].firstMatch.isHittable {
+        let defaultRow = app.descendants(matching: .any)["settings.ask.default"].firstMatch
+        for _ in 0..<10 where !defaultRow.isHittable {
             app.swipeDown(velocity: .fast)
         }
         // A tap while the fast swipes' momentum is still carrying the page
-        // only stops it (the iPhone Duo's outer display, 3 Dec 2026).
-        sleep(2)
-        app.descendants(matching: .any)["settings.ask.default"].firstMatch.tap()
+        // only stops it (the iPhone Duo's outer display, 3 Dec 2026). And the
+        // swipes can stop with the row half off the top of that display, where
+        // `isHittable` still says yes: `settle` waits, then brings it in.
+        settle(defaultRow, in: app)
+        defaultRow.tap()
         XCTAssertTrue(app.descendants(matching: .any)["screen.ask.default"].waitForExistence(timeout: 10))
         capture(app, "askAIDefault")
         // At the largest text size the follow-up line under each place puts
@@ -1563,7 +1591,7 @@ final class LayoutSweepTests: XCTestCase {
         sleep(2)
         let upper = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4))
         let lower = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6))
-        for _ in 0..<8 where !(element.exists && element.isHittable) {
+        for _ in 0..<8 where !isWithinReach(element, in: app) {
             if element.frame.midY < app.frame.midY {
                 upper.press(forDuration: 0.1, thenDragTo: lower, withVelocity: .slow, thenHoldForDuration: 0.3)
             } else {
@@ -1571,6 +1599,20 @@ final class LayoutSweepTests: XCTestCase {
             }
             sleep(1)
         }
+    }
+
+    /// Whether a tap on the middle of `element` reaches it: on screen, and
+    /// not at the screen's very edge.
+    ///
+    /// `isHittable` alone says yes to a row half off the top of iPhone Duo's
+    /// outer display, which has no bar there. The tap on its middle then
+    /// lands three points from the top of the screen, iOS takes it as "scroll
+    /// to the top", and nothing opens: the Default row failed that way twice
+    /// running once the page had grown by a section (7 Dec 2026).
+    private func isWithinReach(_ element: XCUIElement, in app: XCUIApplication) -> Bool {
+        guard element.exists, element.isHittable else { return false }
+        let middle = element.frame.midY
+        return middle > app.frame.minY + 60 && middle < app.frame.maxY - 60
     }
 
     /// The text on screen that begins with `words`: a sentence of the Ask AI
