@@ -11,12 +11,14 @@ import com.benjaminissa.issareader.app.settle
 import com.benjaminissa.issareader.app.testScope
 import com.benjaminissa.issareader.app.waitUntil
 import com.benjaminissa.issareader.core.model.LocalCopy
+import com.benjaminissa.issareader.core.model.ReadiumLocator
 import com.benjaminissa.issareader.core.opds.OpdsAcquisitionLink
 import com.benjaminissa.issareader.core.opds.OpdsCatalog.SignInScheme
 import com.benjaminissa.issareader.core.opds.OpdsEntry
 import com.benjaminissa.issareader.core.opds.OpdsError
 import com.benjaminissa.issareader.core.opds.OpdsOrigin
 import com.benjaminissa.issareader.core.opds.OpdsProbe
+import com.benjaminissa.issareader.core.sync.PositionOrigin
 import com.benjaminissa.issareader.testing.Fixtures
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.cancelAndJoin
@@ -464,6 +466,58 @@ class CatalogLibraryTest : AppSuite() {
                 "Alice's Adventures in Wonderland", library.book(fromCatalog = catalog.id, entry = "urn:test:second")?.title,
             )
             assertNull(library.book(fromCatalog = catalog.id, entry = "urn:test:first"))
+        }
+    }
+
+    /**
+     * A backup restored the record of a downloaded book and not its file:
+     * its entry offers the download again, and the file that arrives goes
+     * back under the same record, with the reader's place.
+     */
+    @Test
+    fun `a downloaded book whose file is missing is downloaded again into the same record`() {
+        val alice = bundled("alice")
+        val stub = CatalogStub { epub(alice) }
+        withLibrary(stub) { library, base ->
+            library.load()
+            val catalog = checkNotNull(library.catalogs.add(name = "Maple Street Library", found = probe(stub)))
+            val book = entry("urn:test:alice", "Alice's Adventures in Wonderland", stub.url("/books/alice.epub"))
+            library.catalogs.download(book, catalog)
+            library.catalogs.downloadsSettled()
+            val added = checkNotNull(library.books.singleOrNull())
+            val locator = ReadiumLocator(
+                href = "chapter-2.xhtml", type = "application/xhtml+xml",
+                locations = ReadiumLocator.Locations(progression = 0.5, totalProgression = 0.75),
+            )
+            assertTrue(library.writePosition(locator, 42.0, PositionOrigin.CHOSEN, added.uuid))
+            library.importsSettled()
+
+            // The backup brought back the store and not the copy.
+            assertTrue(library.files(added.uuid).folder.deleteRecursively())
+            val relaunch = testScope()
+            val restored = LocalLibrary(
+                root = library.root, storeDirectory = File(base, "Store"), scope = relaunch,
+                mediaSupport = TestMedia, contentResolver = null, catalogs = library.catalogs,
+            )
+            try {
+                restored.load()
+                assertEquals(setOf(added.uuid), restored.missingFiles)
+                assertEquals(
+                    "a book with no file reads as on this device", CatalogEntryControl.Download(null), library.catalogs.control(book, catalog),
+                )
+
+                library.catalogs.download(book, catalog)
+                library.catalogs.downloadsSettled()
+                assertEquals("the download became a book of its own", listOf(added.uuid), restored.books.map { it.uuid })
+                assertTrue(restored.missingFiles.isEmpty())
+                assertTrue(restored.files(added.uuid).epub.exists())
+                assertEquals(0.75, restored.books.single().position?.locator?.locations?.totalProgression)
+                assertEquals(added.localCopy?.catalog, restored.books.single().localCopy?.catalog)
+                assertEquals(CatalogEntryControl.OnDevice(added.uuid), library.catalogs.control(book, catalog))
+            } finally {
+                restored.cancelAllImports()
+                relaunch.close()
+            }
         }
     }
 

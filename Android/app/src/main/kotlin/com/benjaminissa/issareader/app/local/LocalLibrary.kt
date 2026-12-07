@@ -287,9 +287,15 @@ class LocalLibrary(
     /** The same, of books alone: one here, one waiting for its file, or one on its way in. */
     val hasBooks: Boolean get() = books.isNotEmpty() || missingFiles.isNotEmpty() || imports.isNotEmpty()
 
-    /** The book a catalog's entry was downloaded as, if it is still here. */
-    fun book(fromCatalog: String, entry: String): Book? =
-        books.firstOrNull { it.localCopy?.catalog?.let { origin -> origin.catalogId == fromCatalog && origin.entryId == entry } == true }
+    /**
+     * The book a catalog's entry was downloaded as, if it is still here with
+     * its file. One a backup restored without its file is the entry's to
+     * download again: the file that arrives goes back under its record.
+     */
+    fun book(fromCatalog: String, entry: String): Book? = books.firstOrNull { book ->
+        book.uuid !in missingFiles &&
+            book.localCopy?.catalog?.let { origin -> origin.catalogId == fromCatalog && origin.entryId == entry } == true
+    }
 
     // Importing
 
