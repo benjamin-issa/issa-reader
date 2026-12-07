@@ -349,6 +349,18 @@ object LocalBookInfo {
     /** "Added from": where the original is, as a value — "Files" on the iPhone. */
     const val ADDED_FROM = "Your files"
 
+    /** "Added from" for this book: the reader's files, or the catalog it was downloaded from. */
+    fun addedFrom(copy: LocalCopy?): String = copy?.catalog?.catalogName ?: ADDED_FROM
+
+    /**
+     * The line under the card. Only a book from the reader's files has an
+     * original anywhere: a downloaded one's copy here is the only one.
+     */
+    fun footnote(copy: LocalCopy?): String {
+        val catalog = copy?.catalog ?: return "A copy kept by Issa Reader. The original in ${LocalBooksCopy.ORIGINALS_PLACE} stays where it is."
+        return "A copy kept by Issa Reader, downloaded from ${catalog.catalogName}."
+    }
+
     /**
      * The description as text. Calibre and most tools write it as escaped
      * HTML, which the XML parser hands back as literal tags and entities, so
@@ -375,8 +387,12 @@ object LocalBookInfo {
         return length.replace("Narrated", "Narrated by ${narrators.joinToString(", ")}")
     }
 
-    /** Why a book whose file did not come back from a backup cannot open, and how to bring it back. */
+    /**
+     * Why a book whose file did not come back from a backup cannot open, and
+     * how to bring it back: for a downloaded one, the list's own words.
+     */
     fun missingReason(book: Book, copy: LocalCopy?): String {
+        copy?.catalog?.let { return LocalBooksCopy.restoredNotice(fromCatalog = it.catalogName) }
         val file = copy?.fileName ?: "the file"
         val place = book.progress?.let { " from ${ReadingProgress.percentText(it)}" } ?: ""
         return "Your place and highlights came back from the backup, but the EPUB didn’t. Choose $file again to keep reading$place."

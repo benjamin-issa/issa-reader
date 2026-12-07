@@ -3,6 +3,7 @@ package com.benjaminissa.issareader.app.catalogs
 import com.benjaminissa.issareader.app.AppSuite
 import com.benjaminissa.issareader.app.SharedFixtures
 import com.benjaminissa.issareader.app.local.LocalBookFacts
+import com.benjaminissa.issareader.app.local.LocalBookInfo
 import com.benjaminissa.issareader.app.local.LocalBooksCopy
 import com.benjaminissa.issareader.app.local.LocalDevice
 import com.benjaminissa.issareader.app.local.LocalLibrary
@@ -409,6 +410,32 @@ class CatalogBookCopyTest : AppSuite() {
         assertEquals(
             "Add it again from your files to keep reading — your place and highlights are kept.",
             LocalBookFacts.noticeText(LocalRowNotice.Missing, book("Dracula", fromCatalog = false)),
+        )
+    }
+
+    /**
+     * Book info for a downloaded book says where it came from, and never
+     * that an original sits in the reader's files: removed on that word, the
+     * only copy would be gone.
+     */
+    @Test
+    fun `book info names the catalog a book was downloaded from`() {
+        val downloaded = book("Dracula", fromCatalog = true)
+        assertEquals("Maple Street Library", LocalBookInfo.addedFrom(downloaded.localCopy))
+        assertEquals("A copy kept by Issa Reader, downloaded from Maple Street Library.", LocalBookInfo.footnote(downloaded.localCopy))
+        assertEquals(
+            "the missing card asks for the file the list's notice does not",
+            LocalBooksCopy.restoredNotice(fromCatalog = "Maple Street Library"),
+            LocalBookInfo.missingReason(downloaded, downloaded.localCopy),
+        )
+
+        // A book from the reader's files reads as it always has.
+        val fromFiles = book("Dracula", fromCatalog = false)
+        assertEquals("Your files", LocalBookInfo.addedFrom(fromFiles.localCopy))
+        assertEquals("A copy kept by Issa Reader. The original in your files stays where it is.", LocalBookInfo.footnote(fromFiles.localCopy))
+        assertEquals(
+            "Your place and highlights came back from the backup, but the EPUB didn’t. Choose Dracula.epub again to keep reading.",
+            LocalBookInfo.missingReason(fromFiles, fromFiles.localCopy),
         )
     }
 
