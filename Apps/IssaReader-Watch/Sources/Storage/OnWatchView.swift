@@ -83,7 +83,7 @@ private struct OnWatchRow: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(book.title)
                     .font(.footnote.weight(.semibold))
-                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
                 Text(WatchText.size(book.bytes))
                     .font(.footnote)
                     .foregroundStyle(WatchColors.secondaryText.color)
@@ -106,7 +106,7 @@ private struct StoppedRow: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(item.title)
                     .font(.footnote.weight(.semibold))
-                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
                 Text(StalledDownloads.rowText(for: item.reason))
                     .font(.footnote)
                     .foregroundStyle(WatchColors.secondaryText.color)

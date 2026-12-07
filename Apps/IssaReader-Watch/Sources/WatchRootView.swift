@@ -19,7 +19,6 @@ struct WatchRootView: View {
                     destination(route)
                 }
         }
-        .tint(WatchColors.accent.color)
         // News about the sign-in, over the books it does not take away.
         .sheet(item: noticeBinding) { shown in
             NoticeSheet(notice: shown.notice)

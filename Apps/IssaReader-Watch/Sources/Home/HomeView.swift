@@ -130,6 +130,14 @@ private struct OfflineCard: View {
 }
 
 /// A book in a row: its cover, its title, and a line under it.
+///
+/// Nothing in it is ever cut short: a title's last word and a line's last
+/// number are the ones that tell two books apart. So both wrap, and the line
+/// is given all the width there is. With nothing at the row's end, the line
+/// sits under the title, beside the cover. With a glyph there, as in the
+/// Library, the line runs under the cover as well, the glyph at its end: on
+/// the smallest Watch that is the difference between "Place saved · 4h 12m
+/// left" on two lines and on four.
 struct BookRowLabel<Accessory: View>: View {
     let bookID: String
     let title: String
@@ -137,26 +145,37 @@ struct BookRowLabel<Accessory: View>: View {
     let coverSize: CGFloat
     @ViewBuilder var accessory: Accessory
 
+    private var hasAccessory: Bool { Accessory.self != EmptyView.self }
+
     var body: some View {
-        HStack(spacing: 8) {
-            WatchCoverView(bookID: bookID, title: title, size: coverSize)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(title)
-                    .font(.footnote.weight(.semibold))
-                    .lineLimit(2)
-                if let detail {
-                    Text(detail)
-                        .font(.footnote)
-                        .foregroundStyle(WatchColors.secondaryText.color)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 8) {
+                WatchCoverView(bookID: bookID, title: title, size: coverSize)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title)
+                        .font(.footnote.weight(.semibold))
+                        .fixedSize(horizontal: false, vertical: true)
+                    if !hasAccessory, let detail { line(detail) }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if hasAccessory {
+                HStack(alignment: .center, spacing: 6) {
+                    if let detail { line(detail) }
+                    Spacer(minLength: 0)
+                    accessory
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            accessory
         }
         .watchCard()
         .contentShape(Rectangle())
+    }
+
+    private func line(_ text: String) -> some View {
+        Text(text)
+            .font(.footnote)
+            .foregroundStyle(WatchColors.secondaryText.color)
+            .fixedSize(horizontal: false, vertical: true)
     }
 }
 

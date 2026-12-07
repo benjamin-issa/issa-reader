@@ -210,27 +210,36 @@ struct QRCodeScreen: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(spacing: 6) {
-                    Text("Scan with your iPhone's camera")
+            // Not a scrolling screen: a code that is half off the screen is
+            // a code no camera reads. The caption takes what it needs and
+            // the code is as large as what is left allows, whole.
+            VStack(spacing: 4) {
+                Text("Scan with your iPhone's camera")
+                    .font(.footnote)
+                    .foregroundStyle(WatchColors.secondaryText.color)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.8)
+                    .accessibilityIdentifier("watch.qr.caption")
+                if let symbol = QRCode.encode(payload) {
+                    QRCodeView(code: symbol)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .accessibilityLabel("QR code for the sign-in page")
+                        .accessibilityIdentifier("watch.qr.code")
+                } else {
+                    Text("This address is too long for a QR code. Enter the code instead.")
                         .font(.footnote)
-                        .foregroundStyle(WatchColors.secondaryText.color)
                         .multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("watch.qr.caption")
-                    if let symbol = QRCode.encode(payload) {
-                        QRCodeView(code: symbol)
-                            .accessibilityLabel("QR code for the sign-in page")
-                            .accessibilityIdentifier("watch.qr.code")
-                    } else {
-                        Text("This address is too long for a QR code. Enter the code instead.")
-                            .font(.footnote)
-                            .multilineTextAlignment(.center)
-                    }
+                        .frame(maxHeight: .infinity)
                 }
-                .frame(maxWidth: .infinity)
-                .padding(.horizontal, WatchMetrics.edgePadding)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(.horizontal, WatchMetrics.edgePadding)
+            .padding(.bottom, 4)
+            // Down to the bottom edge: nothing else is drawn there, and on
+            // the smallest Watch it is a fifth more code. The code is
+            // narrower than the screen, so the screen's corners miss it.
+            .ignoresSafeArea(.container, edges: .bottom)
             .background(WatchColors.screen.color)
             .navigationTitle("Sign in")
             .navigationBarTitleDisplayMode(.inline)

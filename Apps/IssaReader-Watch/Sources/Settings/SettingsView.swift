@@ -69,23 +69,7 @@ struct SettingsView: View {
         Button {
             model.path.append(route)
         } label: {
-            HStack(spacing: 6) {
-                Text(title)
-                    .font(.footnote.weight(.semibold))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                if let value {
-                    Text(value)
-                        .font(.footnote)
-                        .foregroundStyle(WatchColors.secondaryText.color)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.75)
-                }
-                Image(systemName: "chevron.right")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(WatchColors.secondaryText.color)
-                    .accessibilityHidden(true)
-            }
-            .contentShape(Rectangle())
+            SettingRowLabel(title: title, value: value)
         }
         .buttonStyle(.plain)
         .watchListRow()
@@ -97,6 +81,49 @@ struct SettingsView: View {
         case .playPause: "Play / pause"
         case .bookmark: "Bookmark"
         }
+    }
+}
+
+/// A setting's name and what it is set to.
+///
+/// Side by side where both fit on one line, as "Playback speed 1.0×" does.
+/// Where they do not, as "Watch speaker" and "Ask each session" do not on
+/// any Watch, the value goes under the name, whole: neither is ever
+/// shortened to fit beside the other.
+struct SettingRowLabel: View {
+    let title: String
+    let value: String?
+
+    var body: some View {
+        HStack(spacing: 6) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) {
+                    name.fixedSize()
+                    Spacer(minLength: 6)
+                    if let value { text(value).fixedSize() }
+                }
+                VStack(alignment: .leading, spacing: 1) {
+                    name.fixedSize(horizontal: false, vertical: true)
+                    if let value { text(value).fixedSize(horizontal: false, vertical: true) }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            Image(systemName: "chevron.right")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(WatchColors.secondaryText.color)
+                .accessibilityHidden(true)
+        }
+        .contentShape(Rectangle())
+    }
+
+    private var name: some View {
+        Text(title).font(.footnote.weight(.semibold))
+    }
+
+    private func text(_ value: String) -> some View {
+        Text(value)
+            .font(.footnote)
+            .foregroundStyle(WatchColors.secondaryText.color)
     }
 }
 
@@ -242,19 +269,7 @@ struct CleanupView: View {
                 Button {
                     model.path.append(.keepAtMost)
                 } label: {
-                    HStack(spacing: 6) {
-                        Text("Keep at most")
-                            .font(.footnote.weight(.semibold))
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        Text(WatchText.size(settings.keepAtMostBytes.value))
-                            .font(.footnote)
-                            .foregroundStyle(WatchColors.secondaryText.color)
-                        Image(systemName: "chevron.right")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(WatchColors.secondaryText.color)
-                            .accessibilityHidden(true)
-                    }
-                    .contentShape(Rectangle())
+                    SettingRowLabel(title: "Keep at most", value: WatchText.size(settings.keepAtMostBytes.value))
                 }
                 .buttonStyle(.plain)
                 .watchListRow()
