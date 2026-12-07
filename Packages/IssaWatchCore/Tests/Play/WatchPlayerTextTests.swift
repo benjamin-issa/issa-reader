@@ -78,6 +78,27 @@ struct WatchPlayerTextTests {
         #expect(WatchPlayerText.chapters(number: 12, of: 38) == "12 of 38")
     }
 
+    /// Under "CHAPTER 1", a line reading "Chapter One" says nothing.
+    @Test("a title that is only the chapter's number is no title, however the book writes numbers")
+    func numbersAsTitles() {
+        #expect(WatchPlayerText.chapterTitle("Chapter One", number: 1) == nil)
+        #expect(WatchPlayerText.chapterTitle("CHAPTER TWENTY-ONE", number: 21) == nil)
+        #expect(WatchPlayerText.chapterTitle("Chapter Twenty One", number: 21) == nil)
+        #expect(WatchPlayerText.chapterTitle("One Hundred and Four", number: 104) == nil)
+        #expect(WatchPlayerText.chapterTitle("Chapter XII", number: 12) == nil)
+        #expect(WatchPlayerText.chapterTitle("xiv.", number: 14) == nil)
+        #expect(WatchPlayerText.chapterTitle("12", number: 12) == nil)
+        #expect(WatchPlayerText.chapterTitle("Chapter 12:", number: 12) == nil)
+        #expect(WatchPlayerText.chapterTitle("Thirty", number: 30) == nil)
+        // Another chapter's number is news, and so is anything after it.
+        #expect(WatchPlayerText.chapterTitle("Chapter One", number: 2) == "Chapter One")
+        #expect(WatchPlayerText.chapterTitle("Chapter Two", number: 3) == "Chapter Two")
+        #expect(WatchPlayerText.chapterTitle("One Summer", number: 1) == "One Summer")
+        #expect(WatchPlayerText.chapterTitle("Chapter 12: The Ferry", number: 12) == "Chapter 12: The Ferry")
+        #expect(WatchPlayerText.chapterTitle("I", number: 2) == "I")
+        #expect(WatchPlayerText.chapterTitle("Chapter", number: 3) == "Chapter")
+    }
+
     @Test("a speed shows as many decimals as it has, and never fewer than one")
     func speeds() {
         #expect(WatchPlayerText.speed(1) == "1.0×")

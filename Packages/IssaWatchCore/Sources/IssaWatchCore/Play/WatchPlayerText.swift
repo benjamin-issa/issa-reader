@@ -101,16 +101,65 @@ public enum WatchPlayerText {
     /// Nil for a title that is not one (an archive path, which is what a
     /// document the contents does not list is called) and for one that only
     /// repeats the line above it: a book whose twelfth chapter is titled
-    /// "Chapter 12" would otherwise say so twice.
+    /// "Chapter 12", "Chapter Twelve" or "XII" would otherwise say so twice.
     public static func chapterTitle(_ title: String, number: Int) -> String? {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !trimmed.contains("/"),
               !trimmed.hasSuffix(".xhtml"), !trimmed.hasSuffix(".html"), !trimmed.hasSuffix(".xml")
         else { return nil }
-        guard trimmed.caseInsensitiveCompare(chapterName(number: number)) != .orderedSame else {
-            return nil
+        return saysOnlyItsNumber(trimmed, number: max(number, 1)) ? nil : trimmed
+    }
+
+    /// Whether a title is its chapter's number and no more, however the
+    /// book writes numbers: in figures, in words or in Roman numerals, with
+    /// "Chapter" before it or without.
+    private static func saysOnlyItsNumber(_ title: String, number: Int) -> Bool {
+        var said = title.lowercased()
+        if said.hasPrefix("chapter") { said.removeFirst("chapter".count) }
+        said = said.replacingOccurrences(of: "-", with: " ")
+            .trimmingCharacters(in: CharacterSet.whitespaces.union(CharacterSet(charactersIn: ".:")))
+        return said == String(number) || said == words(for: number) || said == roman(number)
+    }
+
+    /// A number in English words, as a chapter heading spells it:
+    /// "twenty one", "one hundred and four". Up to 999; no book has more
+    /// chapters than that, and a longer number is nil.
+    private static func words(for number: Int) -> String? {
+        let units = [
+            "", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven",
+            "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen",
+        ]
+        let tens = ["", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"]
+        guard (1 ... 999).contains(number) else { return nil }
+        let below = number % 100
+        var parts: [String] = []
+        if number >= 100 { parts += [units[number / 100], "hundred"] }
+        if below > 0, number >= 100 { parts.append("and") }
+        if below >= 20 {
+            parts.append(tens[below / 10])
+            if below % 10 > 0 { parts.append(units[below % 10]) }
+        } else if below > 0 {
+            parts.append(units[below])
         }
-        return trimmed
+        return parts.joined(separator: " ")
+    }
+
+    /// A number in Roman numerals, in lower case: "xii".
+    private static func roman(_ number: Int) -> String? {
+        guard (1 ... 999).contains(number) else { return nil }
+        let figures: [(Int, String)] = [
+            (900, "cm"), (500, "d"), (400, "cd"), (100, "c"), (90, "xc"), (50, "l"), (40, "xl"),
+            (10, "x"), (9, "ix"), (5, "v"), (4, "iv"), (1, "i"),
+        ]
+        var left = number
+        var numeral = ""
+        for (value, figure) in figures {
+            while left >= value {
+                numeral += figure
+                left -= value
+            }
+        }
+        return numeral
     }
 
     public static let backFifteen = "Back 15 seconds"
