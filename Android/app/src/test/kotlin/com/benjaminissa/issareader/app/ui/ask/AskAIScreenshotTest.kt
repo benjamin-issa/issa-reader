@@ -72,7 +72,7 @@ import java.time.Instant
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(qualifiers = "w402dp-h2200dp-xxhdpi")
+@Config(qualifiers = "w402dp-h2700dp-xxhdpi")
 class AskAIScreenshotTest {
     @get:Rule val compose = createComposeRule()
 
@@ -188,10 +188,10 @@ class AskAIScreenshotTest {
 
     @Test fun firstTime() = page(firstTime, "askai-02-first-time-402")
 
-    @Test @Config(qualifiers = "w360dp-h2400dp-xxhdpi")
+    @Test @Config(qualifiers = "w360dp-h2900dp-xxhdpi")
     fun firstTime360() = page(firstTime, "askai-02-first-time-360")
 
-    @Test @Config(qualifiers = "w440dp-h2200dp-xxhdpi")
+    @Test @Config(qualifiers = "w440dp-h2700dp-xxhdpi")
     fun firstTime440() = page(firstTime, "askai-02-first-time-440")
 
     @Test fun firstTimeEInk() = page(firstTime, "askai-02-first-time-eink-402", eink = true)
@@ -200,10 +200,10 @@ class AskAIScreenshotTest {
 
     @Test fun setUp() = page(setUp, "askai-03-set-up-402")
 
-    @Test @Config(qualifiers = "w360dp-h2400dp-xxhdpi")
+    @Test @Config(qualifiers = "w360dp-h2900dp-xxhdpi")
     fun setUp360() = page(setUp, "askai-03-set-up-360")
 
-    @Test @Config(qualifiers = "w440dp-h2200dp-xxhdpi")
+    @Test @Config(qualifiers = "w440dp-h2700dp-xxhdpi")
     fun setUp440() = page(setUp, "askai-03-set-up-440")
 
     @Test fun setUpEInk() = page(setUp, "askai-03-set-up-eink-402", eink = true)
@@ -215,7 +215,7 @@ class AskAIScreenshotTest {
 
     @Test fun noDeviceAI() = page(noDeviceAI, "askai-05-no-device-ai-402")
 
-    @Test @Config(qualifiers = "w360dp-h2400dp-xxhdpi")
+    @Test @Config(qualifiers = "w360dp-h2900dp-xxhdpi")
     fun noDeviceAI360() = page(noDeviceAI, "askai-05-no-device-ai-360")
 
     @Test fun noDeviceAIEInk() = page(noDeviceAI, "askai-05-no-device-ai-eink-402", eink = true)

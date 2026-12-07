@@ -125,6 +125,13 @@ internal data class AskAIPageState(
     val hasAccounts: Boolean = accounts.any { it.connected },
     /** Whether "Skip intros and previews" is on. */
     val skipParatext: Boolean = false,
+    /**
+     * Whether this phone takes a question by voice at all: only one with a
+     * speech recogniser of its own does (`AskVoiceSession.isAvailable`), and
+     * "What is sent when you ask" says what a spoken question sends only
+     * where one can be asked.
+     */
+    val voiceOffered: Boolean = false,
 ) {
     companion object {
         /** The page as the coordinator stands. */
@@ -163,6 +170,7 @@ internal data class AskAIPageState(
                 searchPreparing = coordinator.isIndexingAnyBook,
                 noun = noun,
                 skipParatext = coordinator.skipParatext,
+                voiceOffered = coordinator.voice.isAvailable,
             )
         }
 
@@ -400,6 +408,17 @@ private fun LazyListScope.askAIContent(state: AskAIPageState, actions: AskAIPage
                 AccountsCard(state.accounts, actions, noun)
             }
         }
+        // The same in one place and in sentences, under the cards and
+        // wherever they are shown: a reader with nothing connected sees what
+        // an account would be sent before adding one.
+        item(key = "askai.sent") {
+            CardSection(AskAICopy.SENT_HEADER, headerTag = "settings.ask.sent.header") {
+                AskWhatIsSentCard(
+                    AskSentFact.shown(deviceAnswers = state.device.available, voiceOffered = state.voiceOffered),
+                    noun,
+                )
+            }
+        }
         // Book extras: what of each book a question reads. With Ask on, as
         // the default is.
         if (state.switchOn) paperSection(
@@ -428,12 +447,21 @@ private fun LazyListScope.askAIContent(state: AskAIPageState, actions: AskAIPage
     }
 }
 
-/** A section of cards: a header as a paper section's, over cards a little apart. */
+/**
+ * A section of cards: a header as a paper section's, over cards a little apart.
+ *
+ * @param headerTag the header's test tag, where a test finds the section by it.
+ */
 @Composable
-internal fun CardSection(header: String?, content: @Composable () -> Unit) {
+internal fun CardSection(header: String?, headerTag: String? = null, content: @Composable () -> Unit) {
     Column(Modifier.fillMaxWidth().padding(horizontal = Metrics.screenMargin)) {
         if (header != null) {
-            SectionHeaderText(header, Modifier.padding(start = 16.dp, end = 16.dp, top = Metrics.spacing24, bottom = Metrics.spacing8))
+            SectionHeaderText(
+                header,
+                Modifier
+                    .padding(start = 16.dp, end = 16.dp, top = Metrics.spacing24, bottom = Metrics.spacing8)
+                    .then(if (headerTag != null) Modifier.testTag(headerTag) else Modifier),
+            )
         } else {
             androidx.compose.foundation.layout.Spacer(Modifier.padding(top = Metrics.spacing24))
         }

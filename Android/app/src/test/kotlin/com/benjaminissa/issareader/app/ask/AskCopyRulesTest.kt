@@ -1,11 +1,16 @@
 package com.benjaminissa.issareader.app.ask
 
+import com.benjaminissa.issareader.app.SharedFixtures
 import com.benjaminissa.issareader.app.ui.ask.AskDisclosure
+import com.benjaminissa.issareader.app.ui.ask.AskSentFact
 import com.benjaminissa.issareader.ask.AskAnswerer
 import com.benjaminissa.issareader.ask.ProviderKind
+import com.benjaminissa.issareader.core.sync.SeriesGroup
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 /**
  * The design's rules for what Ask AI says (its spec, §2.1–2.3), as a test:
@@ -19,22 +24,61 @@ class AskCopyRulesTest {
     /** Whole words that would break a rule wherever they appeared. */
     private val forbidden = setOf("store", "stored", "keep", "kept", "retain", "train", "private", "secure", "title", "author", "chapter")
 
-    /** Every disclosure, for each thing the phone can be called, with every band and caption. */
+    /**
+     * Every disclosure, for each thing the phone can be called, with every
+     * band and caption as TalkBack reads it — the heading and every label
+     * under it — and the caption under the Ask sheet's send buttons.
+     */
     private fun everything(): List<String> = listOf("phone", "tablet").flatMap { noun ->
-        AskAICopy.disclosures(noun) + listOf(
-            AskDisclosure.device(noun).heading,
-            AskDisclosure.accounts.heading,
-            AskDisclosure.chatGpt.heading,
-            AskDisclosure.caption(AskAnswerer.DEVICE, noun = noun).heading,
-            AskDisclosure.caption(AskAnswerer.OPENAI, chatGptPlan = true, noun = noun).heading,
-        ) + ProviderKind.entries.flatMap { kind ->
-            listOf(
-                AskDisclosure.provider(kind).heading,
-                AskDisclosure.key(kind).heading,
-                AskDisclosure.caption(AskAnswerer.of(kind), noun = noun).heading,
-            )
+        AskAICopy.disclosures(noun) + bandsThatSend.map { it.spoken } + AskDisclosure.device(noun).spoken +
+            sheetBands(noun).map { it.spoken } + AskSentFact.entries.map { it.text(noun) }
+    } + seriesCaptions
+
+    /**
+     * Every band a place that sends something is drawn with, outside the Ask
+     * sheet: the accounts' card, the ChatGPT page, the key pages and the
+     * manage pages.
+     */
+    private val bandsThatSend: List<AskDisclosure> =
+        listOf(AskDisclosure.accounts, AskDisclosure.chatGpt) + ProviderKind.entries.flatMap { listOf(AskDisclosure.provider(it), AskDisclosure.key(it)) }
+
+    /** The Ask sheet's band, for every place, either way of paying, with the series offered and not. */
+    private fun sheetBands(noun: String): List<AskDisclosure> = AskAnswerer.entries.flatMap { answerer ->
+        listOf(false, true).flatMap { chatGptPlan ->
+            listOf(false, true).map { offered -> AskDisclosure.caption(answerer, chatGptPlan = chatGptPlan, noun = noun).offeringSeries(offered) }
         }
     }
+
+    /**
+     * `AskSeriesResolution.scopeCaption`, as the sheet can show it: one
+     * earlier book or several, with a book that is not downloaded, and with
+     * one that could not be opened. Its words come from the books' numbers
+     * alone, so the books are stubs.
+     */
+    private val seriesCaptions: List<String>
+        get() {
+            fun entry(number: Int) = SeriesGroup.EarlierBooks.Entry(
+                SharedFixtures.decodeBook(
+                    mapOf(
+                        "uuid" to "book-$number", "title" to "Book",
+                        "authors" to emptyList<Any>(), "narrators" to emptyList<Any>(), "creators" to emptyList<Any>(),
+                        "collections" to emptyList<Any>(), "identifiers" to emptyList<Any>(), "tags" to emptyList<Any>(),
+                        "series" to emptyList<Any>(),
+                    ),
+                ),
+                number,
+                File("/dev/null"),
+            )
+            val one = AskSeriesResolution(currentNumber = 2, usable = listOf(entry(1)), missingNumbers = emptyList())
+            val gaps = AskSeriesResolution(
+                currentNumber = 5, usable = listOf(entry(1), entry(2)), missingNumbers = listOf(3), failedNumbers = listOf(4),
+            )
+            return listOf(
+                one.scopeCaption(omittingMissing = false),
+                gaps.scopeCaption(omittingMissing = false),
+                gaps.scopeCaption(omittingMissing = true),
+            )
+        }
 
     private fun words(sentence: String): List<String> =
         Regex("[\\p{L}]+").findAll(sentence.lowercase()).map { it.value }.toList()
@@ -94,17 +138,212 @@ class AskCopyRulesTest {
     }
 
     /**
-     * "Never sent" is how a promise that something is left out is worded,
-     * and none is made. The deck's one use of the words is the accounts
-     * card's "It’s never sent elsewhere.": what Issa Reader does when a
-     * provider cannot answer — it does not send the question on — which is
-     * the app's own behaviour, not a promise about the book's text.
+     * "Never sent" is how a promise that something is left out is worded.
+     * Two sentences say it, and both promise what Issa Reader itself does.
+     * One is the accounts card's "It’s never sent elsewhere.": where it
+     * sends a question a provider could not answer — nowhere — in the
+     * deck's own words. The other closes "What is sent when you ask", and
+     * names only what no request is built from: text past the reading
+     * boundary, which every read of the index is bounded by; books outside
+     * the series, which a question never opens; and the reader's server and
+     * sign-in, which the Ask engine is never handed. Neither is the promise
+     * the rule is about, that a book's name is left out of its own text.
      */
     @Test
-    fun `never sent is said once, of Issa Reader's own behaviour`() {
+    fun `never sent is said twice, each time of Issa Reader's own behaviour`() {
         val saying = everything().filter { it.lowercase().contains("never sent") }.toSet()
-        assertEquals(setOf(AskAICopy.ACCOUNTS_FACT_FALLBACK), saying)
+        assertEquals(setOf(AskAICopy.ACCOUNTS_FACT_FALLBACK, AskAICopy.SENT_NEVER), saying)
         assertTrue(AskAICopy.ACCOUNTS_FACT_FALLBACK.endsWith("It’s never sent elsewhere."))
+        assertTrue(AskAICopy.SENT_NEVER.startsWith("Never sent: "))
+    }
+
+    // What each band lists
+
+    @Test
+    fun `every place that sends something names all three things it can be sent`() {
+        assertEquals(6, bandsThatSend.size)
+        for (band in bandsThatSend) {
+            assertEquals(band.heading, listOf(AskDisclosure.Sent.QUESTION, AskDisclosure.Sent.BOOK, AskDisclosure.Sent.EARLIER_BOOKS), band.sent)
+            assertEquals(
+                band.heading,
+                listOf("Your question", "The book so far", "Earlier books, if you ask across the series"),
+                band.sent.map { it.title },
+            )
+            assertTrue(band.heading, band.carriesLabels)
+        }
+        for (noun in listOf("phone", "tablet")) {
+            assertEquals("nothing leaves the $noun, so nothing is listed", emptyList<AskDisclosure.Sent>(), AskDisclosure.device(noun).sent)
+            assertFalse(AskDisclosure.device(noun).carriesLabels)
+            assertEquals(emptyList<AskDisclosure.Sent>(), AskDisclosure.warning(AskAICopy.deviceUnavailableBand(noun)).sent)
+        }
+        // Each label has an icon of its own to be told by.
+        assertEquals(3, AskDisclosure.Sent.entries.map { it.symbol }.toSet().size)
+    }
+
+    @Test
+    fun `TalkBack hears the heading and every label as one sentence`() {
+        assertEquals(
+            "Sent to the account you ask with: Your question, The book so far, Earlier books, if you ask across the series",
+            AskDisclosure.accounts.spoken,
+        )
+        assertEquals(
+            "Sent to Anthropic when you ask with this key: Your question, The book so far, Earlier books, if you ask across the series",
+            AskDisclosure.key(ProviderKind.ANTHROPIC).spoken,
+        )
+        for (band in bandsThatSend) {
+            for (label in band.sent) assertTrue(band.heading, band.spoken.contains(label.title))
+        }
+        assertEquals("nothing is listed after it", AskAICopy.bandDevice("phone"), AskDisclosure.device("phone").spoken)
+    }
+
+    /**
+     * The sheet speaks for one book. Where that book has earlier ones on the
+     * phone to send, its band names them; where it has none, it does not
+     * name what this question cannot send.
+     */
+    @Test
+    fun `the Ask sheet's band names earlier books only where it offers to send them`() {
+        val oneBook = listOf(AskDisclosure.Sent.QUESTION, AskDisclosure.Sent.BOOK)
+        for (answerer in listOf(AskAnswerer.OPENAI, AskAnswerer.ANTHROPIC)) {
+            for (chatGptPlan in listOf(false, true)) {
+                val band = AskDisclosure.caption(answerer, chatGptPlan = chatGptPlan, noun = "phone")
+                assertEquals("$answerer, as the sheet opens on a book", oneBook, band.sent)
+                assertEquals("$answerer", oneBook + AskDisclosure.Sent.EARLIER_BOOKS, band.offeringSeries(true).sent)
+                assertEquals("$answerer", oneBook, band.offeringSeries(false).sent)
+                // Offered and then not, as when the reader picks the phone and
+                // comes back: the label goes with the offer.
+                assertEquals("$answerer", oneBook, band.offeringSeries(true).offeringSeries(false).sent)
+                assertEquals(band.heading, band.offeringSeries(true).heading)
+                assertEquals(
+                    "${band.heading}: Your question, The book so far, Earlier books, if you ask across the series",
+                    band.offeringSeries(true).spoken,
+                )
+                assertEquals("${band.heading}: Your question, The book so far", band.offeringSeries(false).spoken)
+            }
+        }
+        for (offered in listOf(false, true)) {
+            val device = AskDisclosure.caption(AskAnswerer.DEVICE, noun = "phone").offeringSeries(offered)
+            assertEquals("the phone is sent nothing, series or not", emptyList<AskDisclosure.Sent>(), device.sent)
+            assertEquals(AskAICopy.bandDevice("phone"), device.spoken)
+        }
+    }
+
+    // What a reader agrees to
+
+    /**
+     * The two halves every consent has: what a question sends and to whom,
+     * and what a question across a series adds. A review of 1.11.0 found the
+     * second half said nowhere but under the Ask sheet's send buttons.
+     */
+    @Test
+    fun `every consent says what a question sends, and what a series question adds`() {
+        for (noun in listOf("phone", "tablet")) {
+            val consents = listOf(AskAICopy.chatGptConsent(noun) to "OpenAI") +
+                ProviderKind.entries.map { AskAICopy.keyConsent(it, noun) to it.displayName }
+            assertEquals(3, consents.size)
+            for ((sentence, company) in consents) {
+                assertTrue(sentence, sentence.contains("your question and the book up to your place are sent to $company."))
+                assertTrue(sentence, sentence.endsWith("If you ask across a series, passages from the earlier books on this $noun are sent too."))
+                assertTrue("\"$sentence\" is not among the sentences the rules are held to", sentence in AskAICopy.disclosures(noun))
+            }
+        }
+        // The iPhone's sentences, but for the machine they name.
+        assertEquals(
+            "When you ask with ChatGPT, your question and the book up to your place are sent to OpenAI. " +
+                "If you ask across a series, passages from the earlier books on this phone are sent too.",
+            AskAICopy.chatGptConsent("phone"),
+        )
+        assertEquals(
+            "When you ask with this key, your question and the book up to your place are sent to Anthropic. " +
+                "If you ask across a series, passages from the earlier books on this tablet are sent too.",
+            AskAICopy.keyConsent(ProviderKind.ANTHROPIC, "tablet"),
+        )
+    }
+
+    // What is sent when you ask
+
+    /**
+     * The section's sentences are the iPhone's, word for word but for the
+     * phone's noun, wherever the phone does what the iPhone does. Two are
+     * Android's own, because the facts are: Gemini Nano answers through ML
+     * Kit, which reports diagnostics of its own to Google, so the phone's row
+     * says what Issa Reader sends; and a spoken question is heard by
+     * Android's recogniser, not by the app, so the voice row says who turns
+     * it into text and what Issa Reader does with the audio. There is no row
+     * for Apple's servers.
+     */
+    @Test
+    fun `what is sent is worded as the iPhone words it, but for the phone's own facts`() {
+        val rows = listOf(
+            AskSentFact.DEVICE to "On this phone: Issa Reader sends nothing. The answer is made here.",
+            AskSentFact.ACCOUNTS to "To your AI account: your question, and the book up to your place.",
+            AskSentFact.SERIES to "Across a series: passages from anywhere in the earlier books on this phone, with their book numbers.",
+            AskSentFact.OWN_FILES to "Books you added from your files are sent the same way when you ask about them.",
+            AskSentFact.FOLLOW_UP to "In a follow-up: the earlier questions and answers of that conversation.",
+            AskSentFact.VOICE to "Spoken questions are turned into text on this phone by Android’s speech recognition. " +
+                "Issa Reader doesn’t save or send the audio.",
+            AskSentFact.OPENAI_CODE to "OpenAI also gets a random caching code with each question, the same for one book while the app is open. " +
+                "It’s made on this phone and says nothing about you or the book.",
+            AskSentFact.NEVER_SENT to "Never sent: anything past your place in the book you’re reading, any book outside its series, " +
+                "or your server’s address and sign-in.",
+        )
+        assertEquals("every row is worded here", AskSentFact.entries, rows.map { it.first })
+        val walked = AskAICopy.disclosures("phone")
+        assertEquals("What is sent when you ask", AskAICopy.SENT_HEADER)
+        assertTrue(AskAICopy.SENT_HEADER in walked)
+        for ((fact, expected) in rows) {
+            assertEquals(expected, fact.text("phone"))
+            assertTrue("\"$expected\" is not among the sentences the rules are held to", expected in walked)
+        }
+        // A tablet's rows name the tablet, and are walked too.
+        assertEquals("On this tablet: Issa Reader sends nothing. The answer is made here.", AskSentFact.DEVICE.text("tablet"))
+        for (fact in AskSentFact.entries) assertTrue(fact.name, fact.text("tablet") in AskAICopy.disclosures("tablet"))
+        assertTrue(rows.none { (_, sentence) -> sentence.contains("Apple") })
+    }
+
+    @Test
+    fun `the section lists the phone only where its card says it answers, and voice only where it is offered`() {
+        val everything = AskSentFact.shown(deviceAnswers = true, voiceOffered = true)
+        assertEquals(AskSentFact.entries, everything)
+        assertEquals(AskSentFact.DEVICE, everything.first())
+        assertEquals(AskSentFact.NEVER_SENT, everything.last())
+
+        // A phone that cannot run Gemini Nano still draws its card, to say
+        // so: the row that says the answer is made here goes.
+        val noDeviceModel = AskSentFact.shown(deviceAnswers = false, voiceOffered = true)
+        assertEquals(AskSentFact.entries - AskSentFact.DEVICE, noDeviceModel)
+        assertEquals(AskSentFact.ACCOUNTS, noDeviceModel.first())
+
+        // A phone with no speech recogniser of its own draws no microphone,
+        // and the section does not say what a spoken question sends.
+        val noVoice = AskSentFact.shown(deviceAnswers = true, voiceOffered = false)
+        assertEquals(AskSentFact.entries - AskSentFact.VOICE, noVoice)
+
+        // Whatever the phone, the rest is listed, in the same order: a
+        // reader with nothing connected sees what an account would be sent.
+        val always = listOf(
+            AskSentFact.ACCOUNTS, AskSentFact.SERIES, AskSentFact.OWN_FILES, AskSentFact.FOLLOW_UP, AskSentFact.OPENAI_CODE,
+            AskSentFact.NEVER_SENT,
+        )
+        for (deviceAnswers in listOf(false, true)) {
+            for (voiceOffered in listOf(false, true)) {
+                val rows = AskSentFact.shown(deviceAnswers = deviceAnswers, voiceOffered = voiceOffered)
+                assertEquals("device $deviceAnswers, voice $voiceOffered", always, rows.filter { it in always })
+                assertEquals(deviceAnswers, AskSentFact.DEVICE in rows)
+                assertEquals(voiceOffered, AskSentFact.VOICE in rows)
+            }
+        }
+    }
+
+    @Test
+    fun `every row has its own sentence, tag and icon`() {
+        for (noun in listOf("phone", "tablet")) {
+            val sentences = AskSentFact.entries.map { it.text(noun) }
+            assertEquals(sentences.size, sentences.toSet().size)
+            assertTrue(sentences.none { it.isEmpty() })
+        }
+        assertEquals(AskSentFact.entries.size, AskSentFact.entries.map { it.tag }.toSet().size)
+        assertEquals(AskSentFact.entries.size, AskSentFact.entries.map { it.symbol }.toSet().size)
     }
 
     @Test

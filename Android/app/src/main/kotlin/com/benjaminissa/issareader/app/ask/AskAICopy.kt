@@ -128,6 +128,79 @@ object AskAICopy {
     const val ACCOUNT_KEY_AGAIN = "Enter key again"
     const val ACCOUNT_ADD = "Add"
     fun accountSwitch(kind: ProviderKind): String = "Use ${kind.displayName} in Ask AI"
+
+    // What is sent when you ask
+    //
+    // One row each, under the cards (`AskSentFact`), in the iPhone's words
+    // wherever the phone does what the iPhone does. Every row says what
+    // `AskEngine` and the two wires put in a request, and no more: a row the
+    // code stops backing comes out, it is not softened. There is no row for
+    // Apple's servers, which Android has none of.
+
+    const val SENT_HEADER = "What is sent when you ask"
+
+    /**
+     * Android's own. The iPhone's says "nothing", of a model that is Apple's
+     * and part of the system. Gemini Nano answers here too, but through ML
+     * Kit, which reports diagnostics about its own use to Google
+     * (`PRIVACY-ANDROID.md`), so the row says what the band above it says:
+     * what Issa Reader sends.
+     */
+    fun sentDevice(noun: String = AskDevice.noun): String = "On this $noun: Issa Reader sends nothing. The answer is made here."
+
+    /**
+     * "The book", not passages of it: a reader's own account is sent
+     * everything read so far, as far as the model's window takes it
+     * (`AskProfile.provider(model, kind)`).
+     */
+    const val SENT_ACCOUNTS = "To your AI account: your question, and the book up to your place."
+
+    /**
+     * "Anywhere in": an earlier book is taken as read to its end
+     * (`AskScope.Volume.earlier`), so the reader's place bounds the open book
+     * and no other. "On this phone", not "downloaded": an earlier book added
+     * from the reader's files counts as much as one downloaded from their
+     * server.
+     */
+    fun sentSeries(noun: String = AskDevice.noun): String =
+        "Across a series: passages from anywhere in the earlier books on this $noun, with their book numbers."
+
+    /**
+     * Nothing in Ask asks where a book came from: one the reader added from
+     * their files is indexed, searched and sent as one from their server is.
+     */
+    const val SENT_OWN_FILES = "Books you added from your files are sent the same way when you ask about them."
+    const val SENT_FOLLOW_UP = "In a follow-up: the earlier questions and answers of that conversation."
+
+    /**
+     * Android's own. The iPhone hears the microphone itself, and says the
+     * audio isn't saved or sent. Here the system's recogniser on the phone
+     * listens (`OnDeviceSpeech`) and hands back words: Issa Reader opens no
+     * microphone and takes none of the audio, so the row says who turns it
+     * into text and what Issa Reader does, and promises nothing for Android.
+     * "Save", not "keep": that word is held back for what another company
+     * does with what it is sent (`AskCopyRulesTest`).
+     */
+    fun sentVoice(noun: String = AskDevice.noun): String =
+        "Spoken questions are turned into text on this $noun by Android’s speech recognition. Issa Reader doesn’t save or send the audio."
+
+    /**
+     * The identifier `AskCoordinator.bookCacheKey` makes and `OpenAiWire`
+     * sends, with a key and with a ChatGPT plan alike. Anthropic is sent
+     * none.
+     */
+    fun sentOpenAiCode(noun: String = AskDevice.noun): String =
+        "OpenAI also gets a random caching code with each question, the same for one book while the app is open. " +
+            "It’s made on this $noun and says nothing about you or the book."
+
+    /**
+     * Only what no request is ever built from: the reading boundary is a
+     * clause of every read of the index, a series question opens the earlier
+     * books of that series and no others, and neither wire is handed the
+     * server or the session.
+     */
+    const val SENT_NEVER =
+        "Never sent: anything past your place in the book you’re reading, any book outside its series, or your server’s address and sign-in."
     const val BETTER_HEADER = "Better answers"
     const val SKIP_PARATEXT_HEADER = "Book extras"
     const val SKIP_PARATEXT_TITLE = "Skip intros and previews"
@@ -372,6 +445,9 @@ object AskAICopy {
             VOICE_PREPARING, VOICE_LISTENING, VOICE_DOWNLOADING, VOICE_DIDNT_CATCH_THAT, voiceMicDenied(noun),
             VOICE_UNSUPPORTED, VOICE_DOWNLOAD_FAILED, VOICE_AUDIO_UNAVAILABLE, VOICE_ACTION_LABEL,
             VOICE_STOP_LABEL, VOICE_CANCEL_LABEL, VOICE_OPEN_SETTINGS, voiceOnDeviceNote(noun), voiceDidYouMean("Alice"),
+            // Every row of "What is sent when you ask", whatever the phone shows.
+            SENT_HEADER, sentDevice(noun), SENT_ACCOUNTS, sentSeries(noun), SENT_OWN_FILES, SENT_FOLLOW_UP, sentVoice(noun),
+            sentOpenAiCode(noun), SENT_NEVER,
         ) + providers.flatMap { kind ->
             listOf(
                 bandProvider(kind), bandKey(kind), governedOne(kind).text,

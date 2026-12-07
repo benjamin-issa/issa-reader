@@ -108,12 +108,21 @@ internal fun DefaultBadge(modifier: Modifier = Modifier) {
     )
 }
 
-/** A fact about a place: its icon, and one short sentence. */
+/**
+ * A fact about a place: its icon, and one short sentence.
+ *
+ * @param textTag the sentence's own test tag, where a test finds it by one.
+ */
 @Composable
-internal fun FactRow(icon: Int, text: String, modifier: Modifier = Modifier) {
+internal fun FactRow(icon: Int, text: String, modifier: Modifier = Modifier, textTag: String? = null) {
     Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Top) {
         Icon(painterResource(icon), contentDescription = null, tint = Palette.inkSecondary, modifier = Modifier.padding(top = 1.dp).size(18.dp))
-        Text(text, style = SystemText.subheadline, color = Palette.ink, modifier = Modifier.weight(1f))
+        Text(
+            text,
+            style = SystemText.subheadline,
+            color = Palette.ink,
+            modifier = Modifier.weight(1f).then(if (textTag != null) Modifier.testTag(textTag) else Modifier),
+        )
     }
 }
 
