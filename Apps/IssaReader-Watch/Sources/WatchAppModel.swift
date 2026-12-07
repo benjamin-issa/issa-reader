@@ -818,6 +818,11 @@ final class WatchAppModel {
 
     private func removeFiles(of bookID: String) {
         shelf.remove(bookID)
+        // And the download that brought it, as the iPhone's own removal
+        // clears its job: a finished transfer still held by either manager
+        // draws the book as on the Watch, and stands in the way of the
+        // iPhone asking for it again.
+        downloads.cancel(bookID)
         if finishedBookID == bookID { finishedBookID = nil }
         // The player's screen for a book that is gone has nothing to show.
         path.removeAll { $0.isPlayer(of: bookID) }
