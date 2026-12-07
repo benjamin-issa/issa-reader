@@ -536,6 +536,11 @@ extension WidgetStorage {
             #expect(found.offer.title(for: found.book.title) == "Continue First")
             #expect(found.offer.detail == "From your Apple Watch · 5h 02m")
 
+            // Drawn with its "12 min ago" held together, and the same words.
+            let drawn = WatchListenedLine.unbroken("Listened on Apple Watch · 12 min ago")
+            #expect(drawn == "Listened on Apple Watch · 12\u{00A0}min\u{00A0}ago")
+            #expect(WatchListenedLine.unbroken("no separator") == "no separator")
+
             // With no Watch, neither is shown.
             fixture.transport.watchBecomes(.none)
             #expect(fixture.companion.listenedLine(for: first) == nil)

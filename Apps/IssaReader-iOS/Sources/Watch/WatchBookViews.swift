@@ -48,11 +48,21 @@ struct WatchListenedLine: View {
 
     var body: some View {
         if let line = AppServices.shared.watch?.listenedLine(for: book) {
-            Text(line)
+            Text(Self.unbroken(line))
                 .font(Typography.caption)
                 .foregroundStyle(Palette.inkTertiary)
+                .accessibilityLabel(line)
                 .accessibilityIdentifier("book.listenedOnWatch")
         }
+    }
+
+    /// The line with its "12 min ago" held together. Beside a cover on a
+    /// phone the line is a few points too long for its column, and broke
+    /// after the number, leaving "min ago" on a line of its own.
+    static func unbroken(_ line: String) -> String {
+        guard let dot = line.range(of: " · ", options: .backwards) else { return line }
+        return String(line[..<dot.upperBound])
+            + line[dot.upperBound...].replacingOccurrences(of: " ", with: "\u{00A0}")
     }
 }
 
