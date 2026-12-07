@@ -377,9 +377,23 @@ final class LayoutSweepTests: XCTestCase {
         XCTAssertTrue(app.staticTexts[
             "Your password would cross this network as plain text. Nothing is sent until you press the button."
         ].exists, "the plain-text warning is not under the button")
-        // What was typed for the last address is still in the fields, so the
-        // button is at full strength; nothing has been sent with it.
+        // Another catalog: what was typed for the last one is not offered to
+        // it. Both fields are empty, and the button cannot be pressed.
+        let typedName = (username.value as? String) ?? ""
+        XCTAssertTrue(typedName.isEmpty || typedName == "Username",
+                      "the username typed for another catalog is still in the field: \(typedName)")
+        let typedPassword = (password.value as? String) ?? ""
+        XCTAssertFalse(typedPassword.contains("•"),
+                       "the password typed for another catalog is still in the field")
+        XCTAssertFalse(submit.isEnabled, "the sign-in button can be pressed with nothing typed for this catalog")
+        // Typed again for this one, as the design draws it: the button at
+        // full strength, still naming the address; nothing has been sent.
+        username.tap()
+        username.typeText("reader\n")
+        password.tap()
+        password.typeText("maple-street\n")
         XCTAssertTrue(submit.isEnabled)
+        XCTAssertEqual(submit.label, "Sign in over http://192.168.1.10:8080 (not encrypted)")
         root = try app.snapshot()
         assertHorizontallyContained(root, reference, screen: "addCatalogSignInHTTP")
         assertScrollContentFits(root, reference)
