@@ -209,6 +209,101 @@ struct WatchListeningSessionTests {
         await missing.tearDown()
     }
 
+    /// A screen left while its book opened cancelled the opening, and the
+    /// book then said "This book won't play" until another replaced it.
+    @Test("an opening whose caller gave up part-way leaves the book closed, not unplayable, and it opens when asked for again")
+    func aCancelledOpening() async throws {
+        let rig = await Rig()
+        let session: WatchListeningSession = rig.session
+        let opening = Task { await session.open() }
+        opening.cancel()
+        await opening.value
+        #expect(rig.session.phase == .closed)
+        #expect(rig.session.coordinator == nil)
+        #expect(await rig.fakes.shelf.opened == [Self.bookID])
+        #expect(await rig.fakes.shelf.closed == [Self.bookID], "the player let go of what it never opened")
+
+        #expect(rig.session.phase.opensWhenAskedFor)
+        await rig.session.open()
+        #expect(rig.session.phase == .ready)
+        await rig.session.play()
+        #expect(rig.session.isPlaying)
+        rig.session.pause()
+        await rig.tearDown()
+    }
+
+    @Test("a player asked for its book again opens it only where it never opened, or would not open or play")
+    func whatAskingAgainOpens() {
+        #expect(WatchListeningSession.Phase.closed.opensWhenAskedFor)
+        #expect(WatchListeningSession.Phase.unplayable.opensWhenAskedFor)
+        #expect(!WatchListeningSession.Phase.opening.opensWhenAskedFor)
+        #expect(!WatchListeningSession.Phase.ready.opensWhenAskedFor)
+    }
+
+    @Test("a book closed before the shelf heard it was opening stays closed: never ready, never in the player, never played")
+    func closedEarlyInItsOpening() async throws {
+        let rig = await Rig()
+        await rig.fakes.shelf.holdFiles()
+        let session: WatchListeningSession = rig.session
+        let opening = Task { await session.open() }
+        #expect(await playerEventually { await rig.fakes.shelf.filesAsked == 1 })
+        #expect(rig.session.phase == .opening)
+
+        await rig.session.close()
+        await rig.fakes.shelf.releaseFiles()
+        await opening.value
+        #expect(rig.session.phase == .closed)
+        #expect(rig.session.coordinator == nil)
+        #expect(await rig.fakes.shelf.opened.isEmpty, "a closed book was recorded as the one in the player")
+        await rig.session.play()
+        #expect(rig.sound.activations == 0)
+        await rig.tearDown()
+    }
+
+    @Test("a book closed after the shelf heard it was opening stays closed, and the shelf hears once that it left")
+    func closedLateInItsOpening() async throws {
+        let rig = await Rig()
+        // The library is asked where the book was left after the shelf has
+        // been told the book is in the player.
+        await rig.fakes.sync.hold()
+        let session: WatchListeningSession = rig.session
+        let opening = Task { await session.open() }
+        #expect(await playerEventually { await rig.fakes.sync.asked == 1 })
+        #expect(await rig.fakes.shelf.opened == [Self.bookID])
+
+        await rig.session.close()
+        #expect(await rig.fakes.shelf.closed == [Self.bookID])
+        await rig.fakes.sync.release()
+        await opening.value
+        #expect(rig.session.phase == .closed, "the book closed while it opened came back")
+        #expect(rig.session.coordinator == nil)
+        #expect(await rig.fakes.shelf.opened == [Self.bookID])
+        #expect(await rig.fakes.shelf.closed == [Self.bookID])
+        await rig.session.play()
+        #expect(rig.sound.activations == 0)
+        await rig.tearDown()
+    }
+
+    @Test("a press of Play the book is closed under, while the Watch decides about the audio, plays nothing and shows nothing")
+    func closedWhilePlayWaits() async throws {
+        let rig = await Rig()
+        await rig.session.open()
+        let coordinator = try rig.coordinator
+        rig.sound.holdAnswer()
+        let session: WatchListeningSession = rig.session
+        let pressing = Task { await session.play() }
+        #expect(await playerEventually { rig.sound.activations == 1 })
+
+        await rig.session.close()
+        rig.sound.releaseAnswer()
+        await pressing.value
+        #expect(!coordinator.player.isPlaying, "the closed book sounded")
+        #expect(rig.session.phase == .closed)
+        #expect(rig.session.badge == nil)
+        #expect(rig.session.prompt == nil)
+        await rig.tearDown()
+    }
+
     // MARK: - The window follows
 
     @Test("as each chunk runs out the next is already there, the window moves on, and the last one ends the book")

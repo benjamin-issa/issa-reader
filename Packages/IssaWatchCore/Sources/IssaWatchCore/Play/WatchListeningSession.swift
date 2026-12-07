@@ -155,6 +155,12 @@ public final class WatchListeningSession {
     @ObservationIgnored private(set) var audioReleases = 0
     /// The save a stop began, while it is out.
     @ObservationIgnored private var stopSave: Task<Void, Never>?
+    /// How many times the book has been closed. An opening or a press of
+    /// Play notes it as it begins and looks again after every wait: one
+    /// that finds it changed was overtaken by a close, and goes no further.
+    /// Without it a book closed while it opened came back, ready, in the
+    /// player, and with autoplay sounding under the next book.
+    @ObservationIgnored private var closings = 0
 
     /// How far a stopped book has to have moved since its last save, in
     /// seconds of the book, to be saved again: more than one tick of the
@@ -218,11 +224,19 @@ public final class WatchListeningSession {
     // MARK: - Opening
 
     /// Opens the book at its place, without playing it.
+    ///
+    /// A close while it is under way is the last word: from its next step
+    /// the opening goes no further, and the book stays closed.
     public func open() async {
         guard phase == .closed || phase == .unplayable else { return }
         phase = .opening
-        details = await ports.shelf.details(for: bookID)
-        guard let files = await ports.shelf.files(for: bookID) else {
+        let turn = closings
+        let details = await ports.shelf.details(for: bookID)
+        guard turn == closings else { return }
+        self.details = details
+        let files = await ports.shelf.files(for: bookID)
+        guard turn == closings else { return }
+        guard let files else {
             IssaLog.warning("watch book is not on the Watch", ["book": bookID])
             phase = .unplayable
             return
@@ -239,16 +253,25 @@ public final class WatchListeningSession {
                 return nil
             }
         }.value
+        guard turn == closings else { return }
         guard var book = opened else {
             phase = .unplayable
             return
         }
         await ports.shelf.recordOpened(bookID, at: now())
+        // Closed while the shelf was being told, and so before there was
+        // anything for the close to let go of: told now that the player has
+        // let go, which is said once for every opening.
+        guard turn == closings else {
+            await ports.shelf.recordClosed(bookID)
+            return
+        }
         shelfHoldsBook = true
 
         let local = await places.place(for: bookID)
         let server = await storedPosition()
         let phoneWrites = await places.rememberPhoneWrites(await ports.link.phoneWrites())
+        guard turn == closings else { return }
         func decide(over book: WatchReadaloud) -> ResumeDecision {
             ResumeDecision.resolve(
                 bookID: bookID, local: local, server: server, manifest: book.manifest,
@@ -261,19 +284,29 @@ public final class WatchListeningSession {
         let window = book.window()
         var decision = decide(over: book)
         let first = book.manifest.locate(bookTime: decision.bookTime ?? 0)?.index ?? 0
-        guard await window.prepare(first) else {
-            phase = .unplayable
+        let unpacked = await window.prepare(first)
+        guard turn == closings else { return }
+        guard unpacked else {
+            if Task.isCancelled { await giveUpOpening() } else { phase = .unplayable }
             return
         }
-        book = book.remeasured(with: await window.measured())
+        let measured = await window.measured()
+        guard turn == closings else { return }
+        book = book.remeasured(with: measured)
         decision = decide(over: book)
         let start = decision.bookTime ?? 0
         let index = book.manifest.locate(bookTime: start)?.index ?? 0
         if index != first { await window.prepare(index) }
+        guard turn == closings else { return }
+        guard !Task.isCancelled else {
+            await giveUpOpening()
+            return
+        }
 
         let coordinator = AudiobookCoordinator(
             manifest: book.manifest, source: .files(book.files), chapters: book.chapters)
         let settings = await ports.settings.settings()
+        guard turn == closings else { return }
         speed = PlaybackRate.clamped(settings.playbackSpeed.value)
         coordinator.player.rate = Float(speed)
         attach(coordinator)
@@ -287,7 +320,10 @@ public final class WatchListeningSession {
             stored: server, hasPlaceOnRecord: server != nil || local != nil,
             isTrusted: decision.isTrusted, totalDuration: total)
 
-        guard await coordinator.seek(toBookTime: start) != .unplayable else {
+        let landing = await coordinator.seek(toBookTime: start)
+        // Closed while the chunk opened: the close has let go of the engine.
+        guard turn == closings else { return }
+        guard landing != .unplayable else {
             IssaLog.warning("watch book would not open at its place", ["book": bookID])
             phase = .unplayable
             return
@@ -307,6 +343,14 @@ public final class WatchListeningSession {
         ])
         slideWindow(to: coordinator.trackIndex)
         startSaving()
+    }
+
+    /// An opening whose caller gave up part-way: a cancelled task unpacks
+    /// nothing more. That is not a book that will not play, and it is left
+    /// closed, to be opened when it is next asked for.
+    private func giveUpOpening() async {
+        phase = .closed
+        await letGoOfShelf()
     }
 
     /// The position the library holds for the book: the server's own answer
@@ -418,10 +462,15 @@ public final class WatchListeningSession {
         guard phase == .ready, let coordinator, !isStarting else { return }
         isStarting = true
         defer { isStarting = false }
+        // A close while this waits, on the Watch or on a chunk, is the last
+        // word: nothing after it plays, or puts anything on the screen.
+        let turn = closings
 
         let activation = await sound.activate()
         if SoundDirector.provesSpeaker(activation) { sound.hasPlayedFromSpeaker = true }
+        guard turn == closings else { return }
         let settings = await ports.settings.settings()
+        guard turn == closings else { return }
         let time = now()
         let decision = SoundDirector.decide(.init(
             activation: activation,
@@ -445,12 +494,16 @@ public final class WatchListeningSession {
                 // move short of the end has taken it out of having ended.
                 isFinished = false
                 await moving(intoChunk: 0) { await coordinator.seek(toProgress: 0) }
+                guard turn == closings else { return }
             }
             await window?.prepare(coordinator.trackIndex)
+            guard turn == closings else { return }
             let failures = coordinator.player.startFailureSerial
             // The coordinator's own resume, which opens a chunk that failed
-            // again where a bare play would be refused.
+            // again where a bare play would be refused. A chunk it has to
+            // open is not played over the close's pause, which it counts.
             await coordinator.resume()
+            guard turn == closings else { return }
             guard coordinator.player.isPlaying else {
                 // Not playing, and not because this press failed: the wearer
                 // paused while the chunk was opening, and that is their last
@@ -527,8 +580,12 @@ public final class WatchListeningSession {
         } else {
             clock.session.playbackStopped(at: now())
             // Where the wearer stopped, now, and not at the next tick: a
-            // Watch app that has gone quiet may not be given one.
-            if !isFinished { stopSave = Task { [weak self] in _ = await self?.save(stopping: true) } }
+            // Watch app that has gone quiet may not be given one. Not for a
+            // book still opening, which no wearer has stopped: the close of
+            // one pauses it, at a place it was only being opened at.
+            if !isFinished, phase != .opening {
+                stopSave = Task { [weak self] in _ = await self?.save(stopping: true) }
+            }
         }
         onPlayingChange?(playing)
     }
@@ -887,6 +944,9 @@ public final class WatchListeningSession {
     /// Stops, saves the place and lets go of the engine. The chunks already
     /// unpacked are left for the next opening.
     public func close() async {
+        // Before anything is waited on: an opening or a press of Play under
+        // way finds the book closed at its next step.
+        closings += 1
         writing?.cancel()
         writing = nil
         guard let coordinator else {
@@ -895,7 +955,9 @@ public final class WatchListeningSession {
             return
         }
         coordinator.player.pause()
-        if !isFinished { await save(stopping: true) }
+        // Not while it is still opening: where it stands then is where it is
+        // being opened at, which is not a place it has been heard to.
+        if phase != .opening, !isFinished { await save(stopping: true) }
         // The pause before this one may have a save of its own still out,
         // holding the place this one was then told is already taken. The
         // book is not closed until that place has been kept.
@@ -928,5 +990,14 @@ public final class WatchListeningSession {
     /// server. For tests, and for the app's way out.
     public func settle() async {
         await writer.settle()
+    }
+}
+
+extension WatchListeningSession.Phase {
+    /// Whether a player asked for its book opens it: one never opened, or
+    /// closed, and one that would not open or play, since asking again is
+    /// how a wearer tries again. One open, or opening, is already there.
+    public var opensWhenAskedFor: Bool {
+        self == .closed || self == .unplayable
     }
 }

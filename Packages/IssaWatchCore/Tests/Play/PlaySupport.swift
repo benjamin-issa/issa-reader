@@ -64,13 +64,31 @@ actor PlayerShelfStub: WatchShelfPort {
     private(set) var closed: [String] = []
     private(set) var places: [String: [WatchShelfPlace]] = [:]
     private(set) var finished: [String] = []
+    /// How many times a book's files have been asked for.
+    private(set) var filesAsked = 0
+    /// Whether the shelf takes its time finding a book's files, and who is
+    /// waiting.
+    private var holdsFiles = false
+    private var waitingForFiles: [CheckedContinuation<Void, Never>] = []
 
     func add(_ bookID: String, files: WatchBookFiles, details: WatchBookDetails) {
         books[bookID] = files
         titles[bookID] = details
     }
 
-    func files(for bookID: String) async -> WatchBookFiles? { books[bookID] }
+    /// The shelf takes its time: no files until `releaseFiles()`.
+    func holdFiles() { holdsFiles = true }
+    func releaseFiles() {
+        holdsFiles = false
+        waitingForFiles.forEach { $0.resume() }
+        waitingForFiles = []
+    }
+
+    func files(for bookID: String) async -> WatchBookFiles? {
+        filesAsked += 1
+        if holdsFiles { await withCheckedContinuation { waitingForFiles.append($0) } }
+        return books[bookID]
+    }
     func details(for bookID: String) async -> WatchBookDetails? { titles[bookID] }
     func currentBookID() async -> String? { current }
     func recordOpened(_ bookID: String, at date: Date) async {
@@ -143,13 +161,31 @@ actor PlayerSettingsStub: WatchSettingsPort {
 
 actor PlayerSyncStub: WatchSyncPort {
     var value: WatchLibrarySync?
+    /// How many times the library has been asked for.
+    private(set) var asked = 0
+    /// Whether the answer takes its time, and who is waiting.
+    private var holds = false
+    private var waiting: [CheckedContinuation<Void, Never>] = []
 
     init(_ value: WatchLibrarySync? = nil) {
         self.value = value
     }
 
     func signIn(_ value: WatchLibrarySync?) { self.value = value }
-    func library() async -> WatchLibrarySync? { value }
+
+    /// No answer until `release()`.
+    func hold() { holds = true }
+    func release() {
+        holds = false
+        waiting.forEach { $0.resume() }
+        waiting = []
+    }
+
+    func library() async -> WatchLibrarySync? {
+        asked += 1
+        if holds { await withCheckedContinuation { waiting.append($0) } }
+        return value
+    }
 }
 
 @MainActor
@@ -160,9 +196,21 @@ final class PlayerSoundStub: WatchSoundEnvironment {
     var hasPlayedFromSpeaker = false
     var onRouteChange: (@MainActor () -> Void)?
     private(set) var activations = 0
+    /// Whether the Watch takes its time answering, and who is waiting.
+    private var holdsAnswer = false
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+
+    /// No answer until `releaseAnswer()`.
+    func holdAnswer() { holdsAnswer = true }
+    func releaseAnswer() {
+        holdsAnswer = false
+        waiting.forEach { $0.resume() }
+        waiting = []
+    }
 
     func activate() async -> SoundActivation {
         activations += 1
+        if holdsAnswer { await withCheckedContinuation { waiting.append($0) } }
         return answer
     }
 

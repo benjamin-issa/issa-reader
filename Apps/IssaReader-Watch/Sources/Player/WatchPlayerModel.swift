@@ -64,7 +64,14 @@ final class WatchPlayerModel {
     @ObservationIgnored private let reloadGlances: @MainActor () -> Void
     @ObservationIgnored private var coverData: Data?
     @ObservationIgnored private var artwork: MPMediaItemArtwork?
-    @ObservationIgnored private var hasStarted = false
+    /// The book's opening, once asked for. The model's own task and not the
+    /// screen's: a screen left while its book opens cancels its own task,
+    /// and an opening cancelled part-way stops short of the book.
+    @ObservationIgnored private var opening: Task<Void, Never>?
+    /// Set when the player is closed. An opening or a start still under way
+    /// finds it at its next step and goes no further: a book closed while it
+    /// opened came back, and played under the next one.
+    @ObservationIgnored private var isClosed = false
     @ObservationIgnored private var noticeEpoch = 0
     /// The book that was open before this one, being closed.
     @ObservationIgnored private let earlier: Task<Void, Never>?
@@ -147,18 +154,41 @@ final class WatchPlayerModel {
     ///   or the Smart Stack card. A tap from outside the app never starts
     ///   sound: the page opens with Play as the biggest thing on it.
     func start(autoplay: Bool) async {
-        if hasStarted {
+        // An opening already under way is waited for: the screen was left
+        // while the book opened, and has come back to it.
+        await opening?.value
+        guard !isClosed else { return }
+        guard session.phase.opensWhenAskedFor else {
             // The same book asked for again: Resume plays it, a tap on a
             // complication only shows it.
             if autoplay, !session.isPlaying { await session.play() }
             return
         }
-        hasStarted = true
+        // Opened for the first time, or again: a book that would not open
+        // or play is tried afresh when it is asked for again.
         arrangement = autoplay ? .controls : .playFirst
+        let opening = Task { [weak self] in
+            guard let self else { return }
+            await open()
+        }
+        self.opening = opening
+        await opening.value
+        guard !isClosed, session.phase == .ready else { return }
+        if autoplay { await session.play() }
+    }
+
+    /// Opens the book, once the one it replaces has closed.
+    private func open() async {
         await earlier?.value
+        guard !isClosed else { return }
         settings = await ports.settings.settings()
+        guard !isClosed else { return }
+        // A book that opened and then would not play still holds its
+        // engine, which is let go of, its place kept, before another opens.
+        if session.phase == .unplayable { await session.close() }
+        guard !isClosed else { return }
         await session.open()
-        guard session.phase == .ready else { return }
+        guard !isClosed, session.phase == .ready else { return }
         if let data = session.details?.cover {
             coverData = data
             if let image = UIImage(data: data) {
@@ -169,7 +199,6 @@ final class WatchPlayerModel {
         remote.activate()
         publishNowPlaying()
         publishGlance()
-        if autoplay { await session.play() }
     }
 
     /// Reads the settings again: they can change on the iPhone, or on the
@@ -299,6 +328,7 @@ final class WatchPlayerModel {
 
     /// Stops the book and lets go of it.
     func close() async {
+        isClosed = true
         sleepTimer.cancel()
         remote.tearDown()
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
