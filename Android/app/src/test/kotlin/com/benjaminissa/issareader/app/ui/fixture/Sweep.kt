@@ -16,6 +16,7 @@ import com.benjaminissa.issareader.app.model.DeviceSignInModel
 import com.benjaminissa.issareader.app.model.FontImport
 import com.benjaminissa.issareader.app.model.NowPlayingController
 import com.benjaminissa.issareader.app.model.PlaybackSettings
+import com.benjaminissa.issareader.app.model.SignInHistory
 import com.benjaminissa.issareader.app.processStorageRoot
 import com.benjaminissa.issareader.app.reader.ReaderServices
 import com.benjaminissa.issareader.app.ui.reader.QuietBackend
@@ -76,6 +77,8 @@ object Sweep {
     /**
      * @param root this test's own files: its cover cache. The books on the
      *   device are the process's (see [useStorage]).
+     * @param signedInBefore whether anyone has signed in on this install,
+     *   which is what the sign-in form's greeting turns on.
      */
     fun environment(
         root: File,
@@ -83,10 +86,12 @@ object Sweep {
         local: LocalLibrary? = null,
         localRoute: LocalBooksRoute? = null,
         localBook: (String) -> com.benjaminissa.issareader.app.ui.reader.LocalReaderBook? = { null },
+        signedInBefore: Boolean = false,
     ): AppEnvironment {
         useStorage()
         val defaults = InMemoryKeyValueStore()
         if (signedIn) defaults.putString("issa.lastServer", FixtureServer.SERVER)
+        if (signedInBefore) SignInHistory.noteSignedIn(defaults)
         val tokens = InMemoryTokens(signedIn)
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
         val app = AppModel(
@@ -113,6 +118,9 @@ object Sweep {
             browserSignIn = { url -> BrowserSignInModel(url, scope, isSupported = { true }) { awaitCancellation() } },
             deviceSignIn = { url -> DeviceSignInModel(url, scope) { HttpDeviceGrantTransport(url, FixtureServer.client) } },
             isBrowserSupported = { true },
+            // The way in without Storyteller is offered wherever there is a
+            // library on the device to go to, as in the app.
+            localBooksAvailable = local != null,
             covers = { covers },
             readerEnvironment = { ReaderEnvironment(settings, fonts, defaults, scope, app, nowPlaying, fontImport = fontImport) },
             fontImport = fontImport,

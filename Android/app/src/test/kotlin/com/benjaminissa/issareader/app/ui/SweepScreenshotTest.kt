@@ -1,5 +1,6 @@
 package com.benjaminissa.issareader.app.ui
 
+import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -12,11 +13,13 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import com.benjaminissa.issareader.app.NoMotion
 import com.benjaminissa.issareader.app.ask.AskAICopy
 import com.benjaminissa.issareader.app.ask.AskDefaults
@@ -39,7 +42,13 @@ import com.benjaminissa.issareader.ask.AskVoiceAlternative
 import com.benjaminissa.issareader.ui.IssaTheme
 import com.benjaminissa.issareader.ui.Palette
 import com.benjaminissa.issareader.app.model.AppModel
+import com.benjaminissa.issareader.app.local.LocalBooksRoute
+import com.benjaminissa.issareader.app.local.LocalLibrary
 import com.benjaminissa.issareader.app.ui.fixture.AppDriver
+import com.benjaminissa.issareader.app.ui.fixture.CatalogFixture
+import com.benjaminissa.issareader.app.ui.reader.LocalReaderBook
+import com.benjaminissa.issareader.core.InMemoryKeyValueStore
+import com.benjaminissa.issareader.testing.Fixtures
 import com.benjaminissa.issareader.app.ui.fixture.FixtureServer
 import com.benjaminissa.issareader.app.ui.fixture.PageDrag
 import com.benjaminissa.issareader.app.ui.fixture.Sweep
@@ -54,8 +63,15 @@ import com.benjaminissa.issareader.ask.AskThread
 import com.benjaminissa.issareader.ask.AskIndexStore
 import com.benjaminissa.issareader.ask.AskEngine
 import com.github.takahirom.roborazzi.captureRoboImage
+import com.github.takahirom.roborazzi.captureScreenRoboImage
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import java.io.File
 import kotlin.coroutines.EmptyCoroutineContext
+import org.junit.After
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -103,10 +119,178 @@ abstract class SweepScreenshotTest(private val device: Sweep.Device, private val
             .writeText("width=${"%.1f".format(java.util.Locale.ROOT, width)}\nmargin=${"%.1f".format(java.util.Locale.ROOT, margin)}\n")
     }
 
+    /**
+     * A window that is already showing a menu or a sheet, which are windows
+     * of their own: the whole screen, where [capture] takes the app's alone.
+     */
+    private fun captureScreen(screen: String) {
+        compose.mainClock.advanceTimeBy(1_000)
+        driver.waitFor { true }
+        captureScreenRoboImage("build/sweep/${device.width}/$screen${if (eink) "-eink" else ""}.png")
+    }
+
+    // Signed out, and without Storyteller (1.11.0)
+
+    private val deviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+
+    @After
+    fun closeDevice() = deviceScope.cancel()
+
+    /**
+     * The app signed out, with a library on this device of the test's own
+     * whose catalogs are [CatalogFixture]'s: the way in without Storyteller
+     * is on the sign-in form wherever there is such a library, as in the app.
+     *
+     * @param catalogs how many are on the list to begin with.
+     * @param book whether the fixture's read-along has been added from the reader's files.
+     */
+    private fun launchSignedOut(
+        catalogs: Int = 0,
+        book: Boolean = false,
+        signedInBefore: Boolean = false,
+        password: String = CatalogFixture.PASSWORD,
+    ): LocalLibrary {
+        val library = CatalogFixture.library(File(temp.root, "device"), deviceScope, planted = catalogs, password = password)
+        deviceScope.launch { library.load() }
+        driver.launch(
+            signedIn = false,
+            eink = eink,
+            local = library,
+            localRoute = LocalBooksRoute(InMemoryKeyValueStore()),
+            localBook = { uuid -> library.book(uuid)?.let { LocalReaderBook(it, library) } },
+            signedInBefore = signedInBefore,
+        )
+        driver.waitFor { library.isLoaded }
+        if (book) {
+            library.importBooks(listOf(Uri.fromFile(Fixtures.epub("readalong.epub"))))
+            driver.waitFor { library.books.size == 1 && library.imports.isEmpty() }
+        }
+        return library
+    }
+
+    private fun tap(tag: String) {
+        compose.onNodeWithTag(tag, useUnmergedTree = true).performClick()
+        driver.settle()
+    }
+
+    /** Types a catalog's address and waits out the pause before it is looked up. */
+    private fun lookUp(address: String) {
+        compose.onNodeWithTag("field.catalogAddress").performTextReplacement(address)
+        compose.mainClock.advanceTimeBy(1_000)
+    }
+
     @Test
     fun signIn() {
-        driver.launch(signedIn = false, eink = eink)
+        launchSignedOut()
         capture("signIn")
+    }
+
+    /** "Welcome back.", to an install somebody has signed in on. */
+    @Test
+    fun signInReturning() {
+        launchSignedOut(signedInBefore = true)
+        capture("signInReturning")
+    }
+
+    /** The session-ended notice, where the way in without Storyteller is a small link. */
+    @Test
+    fun sessionEnded() {
+        launchSignedOut(signedInBefore = true)
+        driver.app.serverAddress = FixtureServer.SERVER
+        driver.app.phase = AppModel.Phase.EXPIRED
+        driver.waitForNode(hasTestTag("link.withoutStoryteller"))
+        capture("sessionEnded")
+    }
+
+    /** "Add your books": the button's first stop, with nothing on the device yet. */
+    @Test
+    fun addBooks() {
+        launchSignedOut()
+        tap("button.withoutStoryteller")
+        driver.waitForNode(hasTestTag("screen.addBooks"))
+        capture("addBooks")
+    }
+
+    /** "Add a catalog", in its three forms: found, asking for a sign-in, and asking for one over plain HTTP. */
+    @Test
+    fun addCatalog() {
+        launchSignedOut()
+        tap("button.withoutStoryteller")
+        tap("addBooks.catalog")
+        driver.waitForNode(hasTestTag("screen.addCatalog"))
+
+        lookUp("catalog.issa-fixture.test/opds")
+        driver.waitForNode(hasText("No sign-in needed."))
+        capture("addCatalogFound")
+
+        lookUp("signin.issa-fixture.test/opds")
+        driver.waitForNode(hasTestTag("field.catalogUsername"))
+        compose.onNodeWithTag("field.catalogUsername").performTextReplacement(CatalogFixture.USERNAME)
+        capture("addCatalogSignIn")
+
+        lookUp("192.168.1.10:8080/opds")
+        driver.waitForNode(hasText("Sign in over http://192.168.1.10:8080 (not encrypted)"))
+        compose.onNodeWithTag("field.catalogUsername").performTextReplacement(CatalogFixture.USERNAME)
+        capture("addCatalogSignInHTTP")
+    }
+
+    /** "On this phone" with its catalogs, one of them in the clear, and its + menu. */
+    @Test
+    fun localBooksCatalogs() {
+        launchSignedOut(catalogs = 2, book = true)
+        driver.waitForNode(hasTestTag("localCatalog.row"))
+        driver.waitForNode(hasTestTag("localBook.row"))
+        capture("localBooksCatalogs")
+        tap("button.addLocalBook")
+        driver.waitForNode(hasTestTag("menu.addCatalog"))
+        captureScreen("localBooksAddMenu")
+    }
+
+    /** A catalog browsed: its folders, a page of books of every kind, and a book's own page. */
+    @Test
+    fun catalogBrowser() {
+        launchSignedOut(catalogs = 2)
+        driver.waitForNode(hasTestTag("localCatalog.row"))
+        compose.onAllNodesWithTag("localCatalog.row")[0].performClick()
+        driver.waitForNode(hasTestTag("catalog.folder"))
+        capture("catalogFolders")
+
+        compose.onAllNodesWithTag("catalog.folder")[0].performClick()
+        // The page is shorter than the screen, so its second page follows it.
+        driver.waitForNode(hasText("The Time Machine"))
+        capture("catalogBooks")
+
+        compose.onAllNodesWithTag("catalog.book")[0].performClick()
+        driver.waitForNode(hasTestTag("screen.catalogEntry"))
+        captureScreen("catalogEntry")
+    }
+
+    /**
+     * A book downloaded from the catalog's page, which then says where it is.
+     * On a launch of its own: a row whose page was opened and closed keeps
+     * the focus, and is drawn with it.
+     */
+    @Test
+    fun catalogDownloaded() {
+        launchSignedOut(catalogs = 2)
+        driver.waitForNode(hasTestTag("localCatalog.row"))
+        compose.onAllNodesWithTag("localCatalog.row")[0].performClick()
+        driver.waitForNode(hasTestTag("catalog.folder"))
+        compose.onAllNodesWithTag("catalog.folder")[0].performClick()
+        driver.waitForNode(hasText("The Time Machine"))
+        compose.onAllNodesWithTag("catalog.download")[0].performClick()
+        driver.waitForNode(hasTestTag("catalog.onDevice"))
+        capture("catalogDownloaded")
+    }
+
+    /** A catalog whose saved sign-in no longer works asks again in place, and over plain HTTP says so. */
+    @Test
+    fun catalogSignInAgain() {
+        launchSignedOut(catalogs = 2, password = "forgotten")
+        driver.waitForNode(hasTestTag("localCatalog.row"))
+        compose.onAllNodesWithTag("localCatalog.row")[1].performClick()
+        driver.waitForNode(hasTestTag("catalog.signInAgain"))
+        capture("catalogSignInAgain")
     }
 
     @Test

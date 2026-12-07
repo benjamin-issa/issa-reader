@@ -55,9 +55,10 @@ class AppDriver(
         local: LocalLibrary? = null,
         localRoute: LocalBooksRoute? = null,
         localBook: (String) -> com.benjaminissa.issareader.app.ui.reader.LocalReaderBook? = { null },
+        signedInBefore: Boolean = false,
     ): AppEnvironment {
         FixtureServer.catalogue = catalogue
-        environment = Sweep.environment(root, signedIn, local, localRoute, localBook)
+        environment = Sweep.environment(root, signedIn, local, localRoute, localBook, signedInBefore)
         environment.settings.einkMode = eink
         compose.setContent {
             IssaTheme(darkTheme = dark, eink = eink) {
