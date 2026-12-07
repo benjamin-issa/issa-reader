@@ -577,6 +577,7 @@ class ReaderModel(
             is Source.Server -> {
                 val content = BookContentService(source.session.client, booksDirectory)
                 val preferred = downloadHost?.readingFormat(book) ?: content.preferredReadingFormat(book) ?: run {
+                    listensWhenOpened = false
                     phase = Phase.Failed("This book has no readable edition on the server.")
                     return
                 }
@@ -586,6 +587,7 @@ class ReaderModel(
             is Source.Local -> {
                 if (!source.files.epub.exists()) {
                     IssaLog.warning("local book file missing", mapOf("book" to book.uuid))
+                    listensWhenOpened = false
                     phase = Phase.Failed(LOCAL_FILE_MISSING)
                     return
                 }
@@ -696,6 +698,9 @@ class ReaderModel(
             }
 
             if (!loaded) {
+                // Listen was for this attempt, as below: a Try Again that
+                // opens the book does not start talking unasked.
+                listensWhenOpened = false
                 // The other way out of `loadChapter` is its bounds guard, which
                 // sets nothing, and left the spinner up for ever.
                 if (phase is Phase.Failed) return
@@ -759,10 +764,15 @@ class ReaderModel(
             // before when there is one, and following the voice then turns
             // back to where that sentence began, which is not the place the
             // reader asked to hear.
+            //
+            // Only to a reader still open. The change of edition runs on the
+            // app's scope and outlives the screen: a reader who went back
+            // while the read-along was opening has the library in front of
+            // them, and the voice is not started there.
             switchLanding = null
             if (listensWhenOpened) {
                 listensWhenOpened = false
-                playFromVisiblePage()
+                if (isReaderVisible) playFromVisiblePage()
             }
         } catch (e: CancellationException) {
             // The opener was replaced, not the reader's intent: the transfer is

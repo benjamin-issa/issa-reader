@@ -308,6 +308,65 @@ class ReadAlongInReaderTest : AppSuite() {
     }
 
     /**
+     * Listen's reopen runs on the app's scope and outlives the screen. A
+     * reader who went back while the read-along was opening had the voice
+     * start over the library.
+     */
+    @Test
+    fun `a reader closed while Listen reopens the read-along is not spoken to`() = staged { stage ->
+        val reader = stage.reader()
+        reader.open(pageSize)
+        assertEquals(ReaderModel.Phase.Ready, reader.phase)
+        stage.readaloudUrl.writeBytes(stage.readaloud)
+        stage.app.refreshDownloadedSet()
+        assertEquals(ReadAlongOffer.Ready, reader.readAlongOffer)
+
+        // Back, while the read-along's narration is being made ready.
+        reader.whilePreparingNarration = { reader.setReaderVisible(false) }
+        reader.switchToReadAlong()
+        try {
+            assertEquals("the read-along should still open", ReaderModel.Phase.Ready, reader.phase)
+            assertEquals(BookContentService.Format.READALOUD, reader.openedFormat)
+            assertTrue("the read-along opened without its narration", reader.hasNarration)
+            assertFalse("the voice started for a reader who had closed the book", reader.isPlaying)
+            assertNull(reader.readalong?.activeEntry)
+        } finally {
+            reader.readalong?.player?.pause()
+        }
+    }
+
+    /**
+     * Listen was for the attempt it was pressed for. A reopen that failed on
+     * its way out — a read-along whose chapters would not open — left it
+     * set, and the Try Again that then opened the book started talking.
+     */
+    @Test
+    fun `a Listen whose reopen fails does not start the voice on Try Again`() = staged { stage ->
+        val reader = stage.reader()
+        reader.open(pageSize)
+        reader.go(toChapter = 1)
+        assertEquals(ReaderModel.Phase.Ready, reader.phase)
+        stage.readaloudUrl.writeBytes(withoutChapters(stage.readaloud))
+        stage.app.refreshDownloadedSet()
+        assertEquals(ReadAlongOffer.Ready, reader.readAlongOffer)
+
+        reader.switchToReadAlong()
+        assertTrue("a read-along with no chapters opened: ${reader.phase}", reader.phase is ReaderModel.Phase.Failed)
+
+        // The file mended, and Try Again.
+        stage.readaloudUrl.writeBytes(stage.readaloud)
+        reader.retryOpen(pageSize)
+        try {
+            assertEquals(ReaderModel.Phase.Ready, reader.phase)
+            assertEquals(BookContentService.Format.READALOUD, reader.openedFormat)
+            assertTrue("the read-along opened without its narration", reader.hasNarration)
+            assertFalse("Try Again started a voice nobody asked for", reader.isPlaying)
+        } finally {
+            reader.readalong?.player?.pause()
+        }
+    }
+
+    /**
      * A book last listened to — in the car — with only its ebook here. The
      * ebook has no overlay to place an audio position by, and landed on a
      * guess that the first page turn saved over the real place. Read fetches
@@ -780,6 +839,19 @@ class ReadAlongInReaderTest : AppSuite() {
                 timestamp = 1_790_000_000_000.0,
             ),
         )
+
+        /**
+         * An edition's file with its chapters' documents renamed out of the
+         * way: it opens, and none of its chapters will. The test editions are
+         * stored rather than compressed ([com.benjaminissa.issareader.app.StoredZip]),
+         * so an entry's name is the same bytes in its header and the directory.
+         */
+        private fun withoutChapters(epub: ByteArray): ByteArray {
+            val bytes = String(epub, Charsets.ISO_8859_1)
+            val renamed = Regex("OEBPS/c(\\d+)\\.xhtml").replace(bytes) { "OEBPS/x${it.groupValues[1]}.xhtml" }
+            check(renamed != bytes) { "the edition has no chapter to take out" }
+            return renamed.toByteArray(Charsets.ISO_8859_1)
+        }
 
         private fun book(uuid: String, ebookBytes: Long, readaloudBytes: Long?): Book {
             val json = mutableMapOf<String, Any?>(
