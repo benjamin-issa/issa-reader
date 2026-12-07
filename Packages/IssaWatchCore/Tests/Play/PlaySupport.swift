@@ -1,0 +1,232 @@
+import Foundation
+import IssaCore
+import IssaEPUB
+import IssaPlayback
+
+@testable import IssaWatchCore
+
+/// What the player's suites share: the read-along fixtures, read where the
+/// playback package keeps them, and stand-ins for the rest of the Watch app.
+enum PlayFixtures {
+    /// The checkout's root: this file is `Packages/IssaWatchCore/Tests/Play/…`.
+    static var root: URL {
+        var url = URL(fileURLWithPath: #filePath)
+        for _ in 0 ..< 5 { url.deleteLastPathComponent() }
+        return url
+    }
+
+    /// A read-along fixture of the playback package: `readalong` is the one
+    /// a Storyteller 2 server aligned (two chunks), `readalong-v3` the one a
+    /// Storyteller 3 server did (six).
+    static func readalong(_ name: String = "readalong-v3") -> URL {
+        root.appending(path: "Packages/IssaPlayback/Tests/Fixtures/\(name).epub")
+    }
+
+    static func scratch(_ label: String) -> URL {
+        URL(fileURLWithPath: NSTemporaryDirectory())
+            .appending(path: "issa-watch-\(label)-\(UUID().uuidString)", directoryHint: .isDirectory)
+    }
+
+    /// A book as the catalogue sends one, with only what these suites read.
+    static func book(
+        _ uuid: String, title: String = "The Time Machine", status: String? = nil,
+        position: StoredPosition? = nil,
+    ) -> Book {
+        var json: [String: Any] = [
+            "uuid": uuid, "title": title,
+            "authors": [], "narrators": [], "creators": [], "collections": [],
+            "identifiers": [], "tags": [], "series": [],
+            "readaloud": ["uuid": "r", "filepath": "r.epub", "identifiers": []],
+        ]
+        if let status { json["status"] = ["uuid": "status-\(status)", "name": status] }
+        var book = try! JSONDecoder().decode(Book.self, from: JSONSerialization.data(withJSONObject: json))
+        book.position = position
+        return book
+    }
+
+    /// A listening position on a chunk's own clock.
+    static func audioPosition(
+        href: String, within: Double, of total: Double, timestamp: Double,
+    ) -> StoredPosition {
+        StoredPosition(
+            locator: ReadiumLocator(
+                href: href, type: "audio/mpeg",
+                locations: .init(progression: within, totalProgression: total)),
+            timestamp: timestamp)
+    }
+}
+
+actor PlayerShelfStub: WatchShelfPort {
+    var books: [String: WatchBookFiles] = [:]
+    var titles: [String: WatchBookDetails] = [:]
+    var current: String?
+    private(set) var opened: [String] = []
+    private(set) var places: [String: [WatchShelfPlace]] = [:]
+    private(set) var finished: [String] = []
+
+    func add(_ bookID: String, files: WatchBookFiles, details: WatchBookDetails) {
+        books[bookID] = files
+        titles[bookID] = details
+    }
+
+    func files(for bookID: String) async -> WatchBookFiles? { books[bookID] }
+    func details(for bookID: String) async -> WatchBookDetails? { titles[bookID] }
+    func currentBookID() async -> String? { current }
+    func recordOpened(_ bookID: String, at date: Date) async {
+        opened.append(bookID)
+        current = bookID
+    }
+    func recordPlace(_ place: WatchShelfPlace, for bookID: String) async {
+        places[bookID, default: []].append(place)
+    }
+    func markFinished(_ bookID: String, at date: Date) async { finished.append(bookID) }
+}
+
+actor PlayerLinkStub: WatchLinkPort {
+    struct Unreachable: Error {}
+
+    /// What the iPhone answers a hand-off with, or nil for one out of reach.
+    var reply: HandoffReply?
+    var phone = PositionWrites()
+    private(set) var handoffs: [Handoff] = []
+    private(set) var queued: [WatchTransfer] = []
+    private(set) var listens: [LastListen] = []
+
+    func answer(_ reply: HandoffReply?) { self.reply = reply }
+    func phoneWrote(_ timestamp: Double, for bookID: String) { phone.timestamps[bookID] = timestamp }
+
+    func handOff(_ handoff: Handoff) async throws -> HandoffReply {
+        handoffs.append(handoff)
+        guard let reply else { throw Unreachable() }
+        return reply
+    }
+    func queue(_ transfer: WatchTransfer) async { queued.append(transfer) }
+    func publish(lastListen: LastListen) async { listens.append(lastListen) }
+    func phoneWrites() async -> PositionWrites { phone }
+}
+
+actor PlayerSettingsStub: WatchSettingsPort {
+    var value = WatchSettings()
+    private(set) var speeds: [Double] = []
+
+    func use(_ policy: WatchSettings.SpeakerPolicy) {
+        value.set(\.speakerPolicy, to: policy, at: Date(), on: .watch)
+    }
+    func settings() async -> WatchSettings { value }
+    func setPlaybackSpeed(_ speed: Double) async {
+        speeds.append(speed)
+        value.set(\.playbackSpeed, to: speed, at: Date(), on: .watch)
+    }
+}
+
+actor PlayerSyncStub: WatchSyncPort {
+    var value: WatchLibrarySync?
+
+    init(_ value: WatchLibrarySync? = nil) {
+        self.value = value
+    }
+
+    func signIn(_ value: WatchLibrarySync?) { self.value = value }
+    func library() async -> WatchLibrarySync? { value }
+}
+
+@MainActor
+final class PlayerSoundStub: WatchSoundEnvironment {
+    /// What the Watch answers the next request for the audio with.
+    var answer = SoundActivation(activated: true, route: .headphones(name: "AirPods Pro"))
+    var isCharging = false
+    var hasPlayedFromSpeaker = false
+    var onRouteChange: (@MainActor () -> Void)?
+    private(set) var activations = 0
+
+    func activate() async -> SoundActivation {
+        activations += 1
+        return answer
+    }
+
+    func currentRoute() -> SoundRoute { answer.route }
+
+    /// The Watch's outputs changed to this.
+    func route(_ route: SoundRoute) {
+        answer.route = route
+        onRouteChange?()
+    }
+}
+
+/// Stand-ins for everything a player is handed, with nobody signed in.
+struct PlayerStubs {
+    let shelf = PlayerShelfStub()
+    let link = PlayerLinkStub()
+    let settings = PlayerSettingsStub()
+    let sync = PlayerSyncStub()
+
+    var ports: WatchPlayerPorts {
+        WatchPlayerPorts(shelf: shelf, link: link, settings: settings, sync: sync)
+    }
+}
+
+/// A clock a test moves by hand.
+@MainActor
+final class PlayerTestTime {
+    var date: Date
+
+    init(_ date: Date = Date(timeIntervalSince1970: 1_800_000_000)) {
+        self.date = date
+    }
+
+    func advance(by seconds: TimeInterval) { date.addTimeInterval(seconds) }
+    var milliseconds: Double { (date.timeIntervalSince1970 * 1000).rounded() }
+}
+
+/// A sleep that ends when a test says so, however long was asked for.
+final class PlayerManualSleep: @unchecked Sendable {
+    private let lock = NSLock()
+    private var waiting: [(seconds: TimeInterval, wake: CheckedContinuation<Void, Never>)] = []
+
+    func sleep(_ seconds: TimeInterval) async {
+        await withCheckedContinuation { continuation in
+            lock.withLock { waiting.append((seconds, continuation)) }
+        }
+    }
+
+    /// Ends every sleep of exactly this length that is under way.
+    ///
+    /// - Returns: how many there were.
+    @discardableResult
+    func wake(_ seconds: TimeInterval) -> Int {
+        let due = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+            let matching = waiting.filter { $0.seconds == seconds }.map(\.wake)
+            waiting.removeAll { $0.seconds == seconds }
+            return matching
+        }
+        due.forEach { $0.resume() }
+        return due.count
+    }
+
+    /// How many sleeps of this length are under way.
+    func count(_ seconds: TimeInterval) -> Int {
+        lock.withLock { waiting.filter { $0.seconds == seconds }.count }
+    }
+
+    /// Ends every sleep, for a test that is done: a continuation left
+    /// waiting is a task that never ends.
+    func wakeAll() {
+        let due = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+            defer { waiting.removeAll() }
+            return waiting.map(\.wake)
+        }
+        due.forEach { $0.resume() }
+    }
+}
+
+/// Lets the tasks a call started run: the main actor is handed round until
+/// `condition` holds, or two seconds have passed.
+@MainActor
+func playerEventually(_ condition: @MainActor () async -> Bool) async -> Bool {
+    let deadline = ContinuousClock.now + .seconds(2)
+    while ContinuousClock.now < deadline {
+        if await condition() { return true }
+        try? await Task.sleep(for: .milliseconds(5))
+    }
+    return await condition()
+}
