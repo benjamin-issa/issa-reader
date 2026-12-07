@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- A feed whose summary uses HTML's named entities bare, as XML itself does
+     not define them: a strict parser refuses the whole document at the first
+     one. A catalog reader has to read them as the characters they name. -->
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <id>urn:uuid:5c1c0f0e-6d0b-4c56-9a0e-000000000008</id>
+  <title>HTML Entities</title>
+  <updated>2026-12-01T09:00:00Z</updated>
+  <link rel="self" href="html-entities.xml" type="application/atom+xml;profile=opds-catalog;kind=acquisition"/>
+  <entry>
+    <id>urn:maple:book:alice</id>
+    <title>Alice's Adventures in Wonderland</title>
+    <author><name>Lewis Carroll</name></author>
+    <updated>2026-11-20T09:00:00Z</updated>
+    <summary>Read aloud at the Caf&eacute;&nbsp;Royal.</summary>
+    <link rel="http://opds-spec.org/acquisition/open-access" href="books/alice.epub" type="application/epub+zip"/>
+  </entry>
+  <entry>
+    <id>urn:maple:book:time-machine</id>
+    <title>The Time Machine</title>
+    <author><name>H. G. Wells</name></author>
+    <updated>2026-11-21T09:00:00Z</updated>
+    <summary>A Victorian inventor travels to the year 802,701.</summary>
+    <link rel="http://opds-spec.org/acquisition/open-access" href="books/time-machine.epub" type="application/epub+zip"/>
+  </entry>
+</feed>
