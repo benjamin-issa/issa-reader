@@ -614,6 +614,10 @@ final class WatchAppModel {
 
     func signOutHere() { signOut(.signOutHere) }
 
+    /// The last time a book asked the Watch for the audio, as the player
+    /// kept it in these same defaults: the Sound check page's.
+    var lastSoundCheck: SoundCheckRecord? { SoundCheckStore(defaults: defaults).last }
+
     /// The code screen was approved.
     func codeGranted(server: URL, token: String) {
         handle(.codeGranted(server: server.absoluteString, token: token))

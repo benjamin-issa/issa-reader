@@ -121,6 +121,10 @@ enum WatchUITestFixture {
         case actionButton
         case cleanup
         case keepAtMost
+        /// The Sound check page, with a try on record.
+        case soundCheck
+        /// The Sound check page on a Watch that has asked for nothing yet.
+        case soundCheckEmpty
         /// The player, opened on The Time Machine as Resume opens it.
         case player
     }
@@ -221,7 +225,8 @@ enum WatchUITestFixture {
         case .readyOffline:
             return [entry(littleWomen, addedHoursAgo: 0)]
         case .signedOutWithBooks, .home, .homeOffline, .onWatch, .onWatchStopped, .finished, .settings,
-             .settingsSignedOut, .playbackSpeed, .speaker, .actionButton, .cleanup, .keepAtMost, .player:
+             .settingsSignedOut, .playbackSpeed, .speaker, .actionButton, .cleanup, .keepAtMost, .soundCheck,
+             .soundCheckEmpty, .player:
             return booksOnWatch
         }
     }
@@ -278,6 +283,7 @@ enum WatchUITestFixture {
         }
         // The news was read on an earlier day: Settings is what is on show.
         if scene == .settingsSignedOut { defaults.set(true, forKey: "issa.watch.noticeRead") }
+        if scene == .soundCheck { SoundCheckStore(defaults: defaults).save(soundCheckRecord) }
 
         let downloads = FixtureDownloads()
         let free: Int64 = switch scene {
@@ -326,6 +332,19 @@ enum WatchUITestFixture {
             sound: PlayerFixtureSound(route: route),
             places: WatchPlaceStore(directory: root.appending(path: "WatchPlaces", directoryHint: .isDirectory)),
             glances: .init(writer: WatchSnapshotWriter(storage: memory.storage), reload: {}))
+    }
+
+    /// The try the Sound check page shows: refused in the spoken-audio mode,
+    /// given in the plain one, and through headphones once the outputs had
+    /// settled. Every line the page can have, at its longest. Made at
+    /// launch, so it is today's.
+    private static var soundCheckRecord: SoundCheckRecord {
+        SoundCheckRecord(
+            date: Date(),
+            activation: SoundActivation(
+                activated: true, outputs: [SoundOutput(portType: "BluetoothA2DPOutput", name: "AirPods Pro")],
+                askedTwice: true, firstError: SoundError(domain: NSOSStatusErrorDomain, code: 561_017_449)),
+            isCharging: false, speakerPolicy: .askEachSession, trigger: .press, routeWait: 0.4)
     }
 
     /// The downloads a scene has in hand, and the screen it opens on.
@@ -393,6 +412,8 @@ enum WatchUITestFixture {
             model.path = [.settings, .cleanup]
         case .keepAtMost:
             model.path = [.settings, .cleanup, .keepAtMost]
+        case .soundCheck, .soundCheckEmpty:
+            model.path = [.settings, .soundCheck]
         case .player:
             model.path = [.player(bookID: timeMachine.id, autoplay: true)]
         }

@@ -68,6 +68,7 @@ struct WatchRootView: View {
                 footnote: "Assign Issa Reader to the Action button in the Watch's Settings.")
         case .cleanup: CleanupView()
         case .keepAtMost: KeepAtMostView()
+        case .soundCheck: SoundCheckView()
         case .signIn: SignInRoute()
         case .code: CodeSignInView()
         case let .player(bookID, autoplay):

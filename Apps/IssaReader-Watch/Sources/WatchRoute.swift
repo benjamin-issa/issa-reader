@@ -20,6 +20,9 @@ enum WatchRoute: Hashable {
     case actionButton
     case cleanup
     case keepAtMost
+    /// "Sound check": the last time a book asked the Watch for the audio,
+    /// and what the Watch said.
+    case soundCheck
     /// "Sign in on iPhone", reached from Get books on a Watch with books on
     /// it and no sign-in.
     case signIn
