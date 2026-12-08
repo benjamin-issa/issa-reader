@@ -25,14 +25,4 @@ public enum WatchDownloadRouting {
         // "Resume" or "Try again", carries it on there.
         return origin == .wearer ? holder : nil
     }
-
-    /// Whether to make again, under its session as it is now, each of the
-    /// iPhone's transfers that has not received a byte
-    /// (`DownloadManager.restartUnbegun`): once a launch, after the system's
-    /// transfers have been taken back on, and once there is a library to ask
-    /// with a token to ask it with. Made any sooner, a transfer would carry
-    /// no token, or no library's address.
-    public static func remakesWaiting(isReattached: Bool, hasLibrary: Bool, hasRemade: Bool) -> Bool {
-        isReattached && hasLibrary && !hasRemade
-    }
 }

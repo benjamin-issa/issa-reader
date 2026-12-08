@@ -25,6 +25,11 @@ protocol WatchDownloading: AnyObject {
     var failed: [String: String] { get }
 
     func start(_ bookID: String, origin: StalledDownloads.Origin) async
+    /// Makes a book's transfer again, from what had arrived, in its session
+    /// as it is now (`DownloadManager.remake`).
+    ///
+    /// - Returns: whether a new transfer was made.
+    func remake(_ bookID: String) async -> Bool
     func pause(_ bookID: String)
     /// Stops a download and forgets it, with whatever part had arrived.
     func cancel(_ bookID: String)
@@ -40,13 +45,17 @@ protocol WatchDownloading: AnyObject {
 /// The two download managers.
 ///
 /// **The wearer's**, for a book asked for on the Watch, and **the
-/// iPhone's**, for a book added from the iPhone. Both start a book at once
-/// and carry on while the Watch is locked, and both are Wi-Fi only, by the
-/// request and not merely by this app's manners. The iPhone's was
-/// discretionary until 1.11.0 (80), which in practice waited for the
-/// charger; it keeps its own identifier so that the transfers it made then
-/// are found again, and those still waiting their turn are made again at
-/// launch, so they leave that queue (`DownloadManager.restartUnbegun`).
+/// iPhone's**, for a book added from the iPhone. Neither session is
+/// discretionary, both carry on while the Watch is locked, and both are
+/// Wi-Fi only, by the request and not merely by this app's manners. The
+/// iPhone's was discretionary until 1.11.0 (80), which in practice waited
+/// for the charger; it keeps its own identifier so that the transfers it
+/// made then are found again.
+///
+/// A transfer made while the app is in the background is discretionary
+/// whatever its session says, and so is one the iPhone's session made while
+/// it was. The app makes either again, from what had arrived, when it is in
+/// front and the transfer has stalled (`DownloadNudge`).
 ///
 /// Each is a background session of its own, with its own identifier and its
 /// own record of which transfers it has let go of, so neither can mistake the
@@ -64,11 +73,6 @@ final class WatchDownloadManagers: WatchDownloading {
     private let wearer: DownloadManager
     private let phone: DownloadManager
     private let tokens: any TokenProviding
-    /// What the once-only remaking of the iPhone's waiting transfers waits
-    /// for (`WatchDownloadRouting.remakesWaiting`).
-    private var isReattached = false
-    private var hasLibrary = false
-    private var hasRemade = false
 
     /// - Parameters:
     ///   - server: the library last signed in to, or any address where there
@@ -100,25 +104,7 @@ final class WatchDownloadManagers: WatchDownloading {
         Task { [weak self, wearer, phone] in
             await wearer.reattach()
             await phone.reattach()
-            self?.isReattached = true
-            self?.remakeWaitingTransfers()
             self?.onReattached?()
-        }
-    }
-
-    /// Once a launch, when both halves are in hand: the iPhone's transfers
-    /// that have not received a byte are made again in its session as it
-    /// is now. Those made while it was discretionary waited for the charger.
-    private func remakeWaitingTransfers() {
-        guard WatchDownloadRouting.remakesWaiting(
-            isReattached: isReattached, hasLibrary: hasLibrary, hasRemade: hasRemade)
-        else { return }
-        hasRemade = true
-        Task { [phone] in
-            let remade = await phone.restartUnbegun()
-            if !remade.isEmpty {
-                IssaLog.info("watch downloads made again out of the waiting queue", ["count": String(remade.count)])
-            }
         }
     }
 
@@ -174,6 +160,13 @@ final class WatchDownloadManagers: WatchDownloading {
         await (chosen == .wearer ? wearer : phone).start(Self.job(bookID))
     }
 
+    func remake(_ bookID: String) async -> Bool {
+        let job = Self.job(bookID)
+        guard let manager = [wearer, phone].first(where: { $0.state(for: job)?.isActive == true })
+        else { return false }
+        return await manager.remake(job)
+    }
+
     func pause(_ bookID: String) {
         manager(holding: bookID)?.pause(Self.job(bookID))
     }
@@ -194,9 +187,6 @@ final class WatchDownloadManagers: WatchDownloading {
         // The token stays the gate's, whoever is signed in.
         wearer.reconfigure(baseURL: server, tokens: tokens)
         phone.reconfigure(baseURL: server, tokens: tokens)
-        // Called once the gate is open onto the session's token.
-        hasLibrary = true
-        remakeWaitingTransfers()
     }
 
     func finishBackgroundEvents(for identifier: String) async {

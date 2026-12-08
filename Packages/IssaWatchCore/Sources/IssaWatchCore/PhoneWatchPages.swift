@@ -46,8 +46,11 @@ public enum PhoneWatchCopy {
     public static let accountNote = "The Watch's downloads stay on it. Signing back in is a tap on the Watch."
 
     public static let addBooksTitle = "Add books"
+    /// What the Watch can promise: at once while its app is open, since a
+    /// download it begins in the background is the system's to schedule.
     public static let addBooksNote =
-        "Add a book and it downloads to your Watch over Wi-Fi. Remove it here, or on the Watch. Each book's own screen has the same button."
+        "Add a book and your Watch downloads it over Wi-Fi. It starts straight away while Issa Reader is open on "
+        + "the Watch; otherwise the Watch fetches it when it can. Remove it here, or on the Watch."
     public static let addBooksEmpty = "No read-along books in your library yet."
     public static let currentlyReading = "Currently reading"
     public static let allBooks = "All books"

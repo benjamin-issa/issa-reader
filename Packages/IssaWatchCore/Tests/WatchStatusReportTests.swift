@@ -68,6 +68,23 @@ struct WatchStatusReportTests {
         #expect(try StatusReply(propertyList: wire).status == off)
     }
 
+    /// A Watch woken in the background builds its status before the network
+    /// has said where it is. The book the wake has just begun was told to the
+    /// iPhone as downloading, and the Watch as on Wi-Fi.
+    @Test("before the Watch knows whether it is on Wi-Fi, a book just begun is waiting, with no word of why")
+    func wiFiNotYetKnown() throws {
+        let unknown = DownloadPresentation.Conditions(isOnWiFi: nil, isCharging: false, idle: nil)
+        let begun = try #require(DownloadPresentation.make(
+            state: .queued, isOnWatch: false, expectedBytes: 3_200_000_000, conditions: unknown))
+        let status = WatchStatusReport.status(
+            signedIn: true, shelf: WatchShelf(), downloads: [Self.download("a", begun)], isOnWiFi: nil)
+        #expect(status.books.map(\.state) == [.waiting])
+        #expect(status.books.map(\.offWiFi) == [nil])
+        let wire = try crossed(StatusReply(status: status).propertyList)
+        let books = try #require((wire["status"] as? [String: Any])?["books"] as? [[String: Any]])
+        #expect(books.allSatisfy { $0["offWiFi"] == nil })
+    }
+
     /// The owner's rule: a wanted book that cannot arrive without the wearer
     /// is reported, as needing attention, and with no word of why.
     @Test("a book there is no room for, or whose download failed, needs attention")

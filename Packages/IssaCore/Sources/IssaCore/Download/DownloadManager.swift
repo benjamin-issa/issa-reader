@@ -262,6 +262,9 @@ public final class DownloadManager: NSObject {
     /// nobody had touched it. `states[job]` being cleared to nil hid it from
     /// the Downloads screen, but the download itself kept going.
     private var cancelledBeforeStart: Set<Job> = []
+    /// Jobs `remake(_:)` is making again, from the moment it stops the old
+    /// transfer until the new one is made.
+    private var remaking: Set<Job> = []
 
     /// - Parameter fenceStore: where the fence is kept between launches. The
     ///   app's own defaults unless a caller — a test — wants it kept in
@@ -426,6 +429,19 @@ public final class DownloadManager: NSObject {
     }
 
     public func pause(_ job: Job) {
+        // `remake(_:)` is already stopping the transfer, for its resume data.
+        // Moving the fence tells it not to start the new one, and to keep
+        // the data for Resume.
+        if remaking.contains(job) {
+            generation.withLock {
+                $0.perJob[job, default: 0] += 1
+                $0.armed = true
+            }
+            keepFence()
+            pausing.remove(job)
+            if let state = states[job], state.isActive { states[job] = .paused(fractionCompleted: state.fraction) }
+            return
+        }
         guard let task = tasks[job] else {
             // A job is `.queued` from the moment it is asked for until its
             // first byte arrives — which for a request that 404s is never. With
@@ -565,36 +581,75 @@ public final class DownloadManager: NSObject {
         adopt(await session.tasks.2)
     }
 
-    /// Makes again, under this session's own configuration, every transfer
-    /// this manager holds that has not received a byte, and leaves the rest
-    /// alone. Called after `reattach()`.
+    /// Makes a job's transfer again, in this session as it is now, from
+    /// what it had received.
     ///
-    /// A background transfer keeps the configuration it was made under for
-    /// as long as it lives, whatever the session it is reattached to now
-    /// says. The Watch's transfers for books chosen on the iPhone were made
-    /// discretionary, which in practice waits for the charger; that session
-    /// no longer is, and a transfer still waiting its turn in the old queue
-    /// would wait there regardless. Made again, it loses nothing. One that
-    /// has bytes is let be: starting it over would throw them away.
+    /// A background transfer made while the app is in the background is
+    /// made at the system's discretion, whatever the session says, and one
+    /// made in a session that was discretionary stays so for as long as it
+    /// lives; in practice either waits for the charger. Made again while the
+    /// app is in front, it does not. The transfer is paused with its resume
+    /// data, as the wearer's Pause does, and that data is what the new one
+    /// starts from, as Resume does: nothing that had arrived is fetched
+    /// again.
     ///
-    /// - Returns: the jobs made again.
-    @discardableResult
-    public func restartUnbegun() async -> [Job] {
-        let unbegun = tasks.filter { Self.hasReceivedNothing($0.value) }.map(\.key)
-            .sorted { Self.encode($0) < Self.encode($1) }
-        for job in unbegun {
-            // The cancel moves the job's fence, so the old transfer's own
-            // cancellation, when it is reported, is nobody's.
-            cancel(job)
-            await start(job)
+    /// The job is this call's while the old transfer lets go. A cancel or a
+    /// stop meanwhile moves the job's fence and wins: nothing is started. A
+    /// pause meanwhile does the same, and the resume data is kept for its
+    /// Resume. A start meanwhile finds the job under way and leaves it here.
+    ///
+    /// - Returns: whether a new transfer was made. False for a job with no
+    ///   transfer, or with one that is not under way.
+    public func remake(_ job: Job) async -> Bool {
+        guard let task = tasks[job], states[job]?.isActive == true, !remaking.contains(job) else { return false }
+        remaking.insert(job)
+        defer { remaking.remove(job) }
+        let stamp = currentStamp(for: job)
+        // Its own cancellation, reported before the fence below moves, is a
+        // pause's and not a failure.
+        pausing.insert(job)
+        let data = await pauseForResumeData(task)
+        guard currentStamp(for: job) == stamp else {
+            // A cancel, a stop or a pause came first, and the old transfer is
+            // gone. A pause keeps what had arrived, for its Resume.
+            if tasks[job] === task { tasks[job] = nil }
+            if let data, case .paused = states[job], tasks[job] == nil, resumeData[job] == nil {
+                resumeData[job] = data
+            }
+            return false
         }
-        return unbegun
+        // It finished, or failed, as it was stopped, and may have been asked
+        // for again since: there is nothing here to make again.
+        guard tasks[job] == nil || tasks[job] === task, let shown = states[job], shown.isActive else {
+            pausing.remove(job)
+            return false
+        }
+        // The old transfer's late callbacks are nobody's from here, as after
+        // a cancel: its cancellation, reported once the new transfer exists,
+        // would otherwise take the new one's handle away.
+        generation.withLock {
+            $0.perJob[job, default: 0] += 1
+            $0.armed = true
+        }
+        keepFence()
+        pausing.remove(job)
+        tasks[job] = nil
+        if let data { resumeData[job] = data }
+        states[job] = nil
+        await start(job)
+        // Carried on from where it was, and drawn so until its first byte
+        // says how far that is, rather than from nothing.
+        if data != nil, tasks[job] != nil, states[job] == .queued { states[job] = shown }
+        return tasks[job] != nil
     }
 
-    /// Whether a transfer is still to receive its first byte: the one kind
-    /// that loses nothing by being made again.
-    nonisolated static func hasReceivedNothing(_ task: URLSessionTask) -> Bool {
-        task.countOfBytesReceived == 0 && (task.state == .running || task.state == .suspended)
+    /// How `remake(_:)` stops a transfer and has what it received. A
+    /// variable so a test can stand in for the system's answer, and hold
+    /// it back.
+    var pauseForResumeData: (URLSessionDownloadTask) async -> Data? = { task in
+        await withCheckedContinuation { continuation in
+            task.cancel { data in continuation.resume(returning: data) }
+        }
     }
 
     // MARK: - Woken for the session's events
@@ -829,7 +884,10 @@ extension DownloadManager: URLSessionDownloadDelegate {
             ? Double(totalBytesWritten) / Double(totalBytesExpectedToWrite)
             : 0
         Task { @MainActor [weak self] in
-            guard let self, !self.isShutDown else { return }
+            // Judged again on arriving: a cancel, a stop, or a pause or
+            // remake of the transfer can land between the report and here,
+            // and a row written then would be for a transfer let go.
+            guard let self, !self.isShutDown, self.liveJob(in: downloadTask) == job else { return }
             self.states[job] = DownloadManager.State.downloading(
                 fractionCompleted: fraction,
                 bytesWritten: totalBytesWritten,
@@ -915,7 +973,10 @@ extension DownloadManager: URLSessionDownloadDelegate {
         let cancelled = (error as NSError).code == NSURLErrorCancelled
 
         Task { @MainActor [weak self] in
-            guard let self, !self.isShutDown else { return }
+            // Judged again on arriving, as progress is. A remake's old
+            // transfer reporting its cancellation once the new one exists
+            // took the new one's handle away, and wrote it off as failed.
+            guard let self, !self.isShutDown, self.liveJob(in: task) == job else { return }
             self.tasks[job] = nil
             if cancelled {
                 // Only a cancellation we asked for is not a failure. Anything
