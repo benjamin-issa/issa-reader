@@ -640,6 +640,26 @@ final class WatchLibrarySceneTests: WatchSceneTestCase {
         shoot("downloading-scrolled")
     }
 
+    /// Nothing arriving for twenty seconds off the charger, which is only
+    /// ever seen with the app open: the screen says the book will finish,
+    /// and to keep the app open, not to open it. The fixture's Watch is not
+    /// charging, and its download never moves.
+    func testDownloadingSlowly() {
+        let app = launch("downloading")
+        // The stall time, and the tick that notices it.
+        expectText("Downloading slowly", in: app, timeout: 45)
+        expectText("It will finish on its own. Keep Issa Reader open to hurry it along.", in: app)
+        XCTAssertEqual(require("watch.download.percent", in: app, "the percentage").label, "42%")
+        XCTAssertFalse(
+            app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "faster with")).firstMatch.exists,
+            "the slow screen still tells the wearer to open the app they have open")
+        expectNothingClipped(in: app)
+        shoot("downloading-slowly")
+        scrollDown(app)
+        XCTAssertEqual(require("watch.download.pause", in: app, "Pause").label, "Pause")
+        shoot("downloading-slowly-scrolled")
+    }
+
     func testWaiting() {
         let app = launch("waiting")
         expectText("Waiting for Wi-Fi", in: app)

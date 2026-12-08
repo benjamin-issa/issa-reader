@@ -548,8 +548,8 @@ struct WatchAddBooksControlTests {
     @Test("the words are the design's")
     func words() {
         #expect(PhoneWatchCopy.addBooksNote
-            == "Add a book and it downloads to your Watch over Wi-Fi. Remove it here, or on the Watch. "
-            + "Each book's own screen has the same button.")
+            == "Add a book and your Watch downloads it over Wi-Fi. It starts straight away while Issa Reader is "
+            + "open on the Watch; otherwise the Watch fetches it when it can. Remove it here, or on the Watch.")
         #expect(!PhoneWatchCopy.addBooksNote.lowercased().contains("charg"))
         #expect(PhoneWatchCopy.addToWatch == "Add to Apple Watch")
         #expect(PhoneWatchCopy.removeFromWatch == "Remove from Apple Watch")

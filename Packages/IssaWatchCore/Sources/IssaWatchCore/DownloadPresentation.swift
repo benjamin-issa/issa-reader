@@ -21,8 +21,7 @@ import IssaCore
 public enum DownloadPresentation: Equatable, Sendable {
     /// The ring, the percentage, "270 of 640 MB", and Pause.
     case downloading(fraction: Double, writtenBytes: Int64, totalBytes: Int64)
-    /// The same, with "Downloading slowly. It's faster with Issa Reader
-    /// open." under it.
+    /// The same, with "Downloading slowly" and `slowText` under it.
     case slow(fraction: Double, writtenBytes: Int64, totalBytes: Int64)
     /// "Waiting for Wi-Fi", and Pause.
     case waiting
@@ -56,8 +55,11 @@ public enum DownloadPresentation: Equatable, Sendable {
     /// to be slow.
     public static let stallAfter: TimeInterval = 20
 
-    /// What the slow download's screen says under the ring.
-    public static let slowText = "Downloading slowly. It's faster with Issa Reader open."
+    /// What the slow download's screen says under the ring: the heading,
+    /// then the line under it. Only ever read with the app open, so the
+    /// advice is to keep it so.
+    public static let slowHeading = "Downloading slowly"
+    public static let slowText = "It will finish on its own. Keep Issa Reader open to hurry it along."
 
     /// - Parameters:
     ///   - state: the download manager's word on the job, or nil when it has

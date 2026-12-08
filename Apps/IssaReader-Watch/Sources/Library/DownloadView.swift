@@ -24,7 +24,7 @@ struct DownloadView: View {
             case let .downloading(fraction, written, total):
                 downloading(fraction: fraction, written: written, total: total)
             case let .slow(fraction, written, total):
-                downloading(fraction: fraction, written: written, total: total, note: DownloadPresentation.slowText)
+                downloading(fraction: fraction, written: written, total: total, isSlow: true)
             case .waiting:
                 waiting
             case let .paused(fraction):
@@ -91,9 +91,9 @@ struct DownloadView: View {
 
     // MARK: - The four states
 
-    /// - Parameter note: said under the progress, where the download is
-    ///   going slowly.
-    private func downloading(fraction: Double, written: Int64, total: Int64, note: String? = nil) -> some View {
+    /// - Parameter isSlow: the download is going slowly, which is said
+    ///   under the progress.
+    private func downloading(fraction: Double, written: Int64, total: Int64, isSlow: Bool = false) -> some View {
         ScrollView {
             VStack(spacing: 4) {
                 ring(fraction)
@@ -107,8 +107,15 @@ struct DownloadView: View {
                         .foregroundStyle(WatchColors.secondaryText.color)
                         .accessibilityIdentifier("watch.download.progress")
                 }
-                if let note {
-                    Text(note)
+                if isSlow {
+                    Text(DownloadPresentation.slowHeading)
+                        .font(.footnote.weight(.semibold))
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityAddTraits(.isHeader)
+                        .accessibilityIdentifier("watch.download.slowHeading")
+                        .padding(.top, 2)
+                    Text(DownloadPresentation.slowText)
                         .font(.footnote)
                         .foregroundStyle(WatchColors.secondaryText.color)
                         .multilineTextAlignment(.center)

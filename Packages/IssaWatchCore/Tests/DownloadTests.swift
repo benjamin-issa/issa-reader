@@ -61,8 +61,6 @@ struct DownloadPresentationTests {
             == .slow(fraction: 0, writtenBytes: 0, totalBytes: Self.size))
         // Off Wi-Fi as well: the one thing it does wait for.
         #expect(Self.make(Self.fetching, Conditions(isOnWiFi: false, isCharging: false, idle: 45)) == .waiting)
-        #expect(DownloadPresentation.slowText == "Downloading slowly. It's faster with Issa Reader open.")
-        #expect(!DownloadPresentation.slowText.lowercased().contains("charg"))
         // On the charger and on Wi-Fi, silence is only a slow server.
         #expect(Self.make(Self.fetching, Conditions(isOnWiFi: true, isCharging: true, idle: 600))
             == .downloading(fraction: 0.42, writtenBytes: 270_000_000, totalBytes: 640_000_000))
@@ -70,6 +68,19 @@ struct DownloadPresentationTests {
         #expect(Self.make(Self.fetching, Conditions(isOnWiFi: true, isCharging: false, idle: nil))
             == .downloading(fraction: 0.42, writtenBytes: 270_000_000, totalBytes: 640_000_000))
         #expect(DownloadPresentation.stallAfter == 20)
+    }
+
+    /// The slow screen is only ever drawn with the app open: the stall clock
+    /// runs on the in-front tick. "It's faster with Issa Reader open" told
+    /// the wearer to do what they were doing.
+    @Test("Slow says it will finish, and to keep the app open, not to open it")
+    func slowWords() {
+        #expect(DownloadPresentation.slowHeading == "Downloading slowly")
+        #expect(DownloadPresentation.slowText == "It will finish on its own. Keep Issa Reader open to hurry it along.")
+        for words in [DownloadPresentation.slowHeading, DownloadPresentation.slowText] {
+            #expect(!words.lowercased().contains("charg"))
+            #expect(!words.contains("faster with Issa Reader open"))
+        }
     }
 
     /// A Watch woken in the background builds its status before the network
