@@ -208,18 +208,34 @@ final class PlayerSoundStub: WatchSoundEnvironment {
         waiting = []
     }
 
+    /// Every try's record, in the order the Sound check page was given them.
+    private(set) var records: [SoundCheckRecord] = []
+
     func activate() async -> SoundActivation {
         activations += 1
         if holdsAnswer { await withCheckedContinuation { waiting.append($0) } }
-        return answer
+        var given = answer
+        if given.outputs.isEmpty { given.outputs = Self.outputs(for: given.route) }
+        return given
     }
 
-    func currentRoute() -> SoundRoute { answer.route }
+    func currentOutputs() -> [SoundOutput] { Self.outputs(for: answer.route) }
+
+    func keep(_ record: SoundCheckRecord) { records.append(record) }
 
     /// The Watch's outputs changed to this.
     func route(_ route: SoundRoute) {
         answer.route = route
         onRouteChange?()
+    }
+
+    /// What a Watch lists for each route, as it names its ports.
+    static func outputs(for route: SoundRoute) -> [SoundOutput] {
+        switch route {
+        case let .headphones(name): [SoundOutput(portType: "BluetoothA2DPOutput", name: name)]
+        case .speaker: [SoundOutput(portType: "Speaker", name: "Speaker")]
+        case .nowhere: []
+        }
     }
 }
 

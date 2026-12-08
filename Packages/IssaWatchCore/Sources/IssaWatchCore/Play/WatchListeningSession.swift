@@ -161,6 +161,14 @@ public final class WatchListeningSession {
     /// Without it a book closed while it opened came back, ready, in the
     /// player, and with autoplay sounding under the next book.
     @ObservationIgnored private var closings = 0
+    /// When the last try for the audio ended, the wearer's or the app's own.
+    @ObservationIgnored private var lastTryEnded: Date?
+    /// A try the app is making by itself, while it is under way.
+    @ObservationIgnored private var tryingByItself: Task<Void, Never>?
+    /// The look at the outputs a try is waiting for, and how to end the
+    /// wait early when they change.
+    @ObservationIgnored private var routeLook: (number: Int, wake: CheckedContinuation<Void, Never>)?
+    @ObservationIgnored private var routeLooksTaken = 0
 
     /// How far a stopped book has to have moved since its last save, in
     /// seconds of the book, to be saved again: more than one tick of the
@@ -459,18 +467,46 @@ public final class WatchListeningSession {
     /// Action button: asks the Watch for the audio, and plays if the answer
     /// allows it.
     public func play() async {
+        await attempt(.press)
+    }
+
+    /// Asks the Watch for the audio, and plays if the answer allows it.
+    ///
+    /// - Parameter trigger: what asked. A try the app makes by itself plays
+    ///   only through headphones, and only while the screen it was made
+    ///   under is still up; any other answer gives the audio back and leaves
+    ///   that screen as it was.
+    private func attempt(_ trigger: SoundDirector.Trigger) async {
         guard phase == .ready, let coordinator, !isStarting else { return }
         isStarting = true
-        defer { isStarting = false }
+        defer {
+            isStarting = false
+            lastTryEnded = now()
+        }
         // A close while this waits, on the Watch or on a chunk, is the last
         // word: nothing after it plays, or puts anything on the screen.
         let turn = closings
+        let shownAtStart = prompt
+        let askedAt = now()
 
-        let activation = await sound.activate()
+        var activation = await sound.activate()
+        var routeWait: TimeInterval?
+        if activation.activated, activation.route == .nowhere, turn == closings {
+            let answeredAt = now()
+            activation = await settle(activation, turn: turn)
+            routeWait = now().timeIntervalSince(answeredAt)
+        }
         if SoundDirector.provesSpeaker(activation) { sound.hasPlayedFromSpeaker = true }
-        guard turn == closings else { return }
         let settings = await ports.settings.settings()
-        guard turn == closings else { return }
+        // Kept whatever becomes of the try: what the Watch said is the news.
+        let record = SoundCheckRecord(
+            date: askedAt, activation: activation, isCharging: sound.isCharging,
+            speakerPolicy: settings.speakerPolicy.value, trigger: trigger, routeWait: routeWait)
+        sound.keep(record)
+        guard turn == closings else {
+            log(record, outcome: "closed")
+            return
+        }
         let time = now()
         let decision = SoundDirector.decide(.init(
             activation: activation,
@@ -479,6 +515,15 @@ public final class WatchListeningSession {
             speakerAnnouncedThisSession: clock.session.speakerWasAnnounced(at: time),
             isCharging: sound.isCharging,
             hasPlayedFromSpeaker: sound.hasPlayedFromSpeaker))
+
+        if trigger.isAutomatic, !SoundDirector.playsByItself(decision) || prompt != shownAtStart {
+            // Quietly: the screen asking for headphones stays as it was, and
+            // the Watch is not left holding an output nobody chose.
+            log(record, outcome: "\(Self.describe(decision)), given back")
+            releaseAudio()
+            return
+        }
+        log(record, outcome: Self.describe(decision))
 
         switch decision {
         case let .prompt(prompt):
@@ -529,6 +574,90 @@ public final class WatchListeningSession {
 
     public func togglePlayPause() async {
         if isPlaying { pause() } else { await play() }
+    }
+
+    /// The Watch gave the audio and listed nowhere to send it.
+    ///
+    /// Its outputs can take a moment to settle after the answer, and read at
+    /// once they were read as nothing: so they are looked at again, every
+    /// fifth of a second, or as soon as they change, ten times over, before
+    /// nowhere is believed. A change that brings nothing still uses up a
+    /// look, so the wait is never longer than two seconds.
+    private func settle(_ activation: SoundActivation, turn: Int) async -> SoundActivation {
+        var settled = activation
+        for _ in 0 ..< WatchTimings.routeLooks {
+            await nextRouteLook()
+            guard turn == closings else { break }
+            settled = settled.reading(sound.currentOutputs())
+            if settled.route != .nowhere { break }
+        }
+        return settled
+    }
+
+    /// Waits a fifth of a second, or until the outputs change if that is
+    /// sooner.
+    private func nextRouteLook() async {
+        routeLooksTaken += 1
+        let number = routeLooksTaken
+        await withCheckedContinuation { continuation in
+            routeLook = (number, continuation)
+            Task { [weak self, sleep] in
+                await sleep(WatchTimings.routeLookEvery)
+                self?.endRouteLook(number)
+            }
+        }
+    }
+
+    private func endRouteLook(_ number: Int) {
+        guard let look = routeLook, look.number == number else { return }
+        routeLook = nil
+        look.wake.resume()
+    }
+
+    /// Writes a try into the app's log, with what was made of it.
+    private func log(_ record: SoundCheckRecord, outcome: String) {
+        var fields = record.logFields
+        fields["book"] = bookID
+        fields["outcome"] = outcome
+        IssaLog.info("watch asked for the audio", fields)
+    }
+
+    /// A decision as the log says it: "play headphones", "connectHeadphones".
+    private static func describe(_ decision: SoundDirector.Decision) -> String {
+        switch decision {
+        case .play(.headphones): "play headphones"
+        case .play: "play speaker"
+        case let .prompt(prompt): "\(prompt)"
+        }
+    }
+
+    /// Tries for the audio once, by itself, where the screen asking for
+    /// headphones listens for this (`SoundDirector.triesByItself`).
+    ///
+    /// One at a time, and none within a second of the last try ending, the
+    /// wearer's or its own: asking for the audio and giving it back can move
+    /// the outputs too, and that must not set off another try, and another.
+    private func tryByItself(after trigger: SoundDirector.Trigger) {
+        guard phase == .ready, !isStarting, tryingByItself == nil,
+              SoundDirector.triesByItself(on: prompt, after: trigger)
+        else { return }
+        if let lastTryEnded, now().timeIntervalSince(lastTryEnded) < WatchTimings.triesApart { return }
+        tryingByItself = Task { [weak self] in
+            await self?.attempt(trigger)
+            self?.tryingByItself = nil
+        }
+    }
+
+    /// The app is on the screen again: back from Control Centre, perhaps,
+    /// where the wearer has just chosen their headphones.
+    public func returnedToApp() {
+        tryByItself(after: .returnToApp)
+    }
+
+    /// Waits for a try the app is making by itself, if it is making one.
+    /// For tests.
+    func triedByItself() async {
+        await tryingByItself?.value
     }
 
     /// Shows where the sound is going. The bar that says "Watch speaker"
@@ -639,7 +768,14 @@ public final class WatchListeningSession {
 
     /// The Watch's outputs changed under the book.
     private func routeChanged() {
-        guard let coordinator, coordinator.player.isPlaying else { return }
+        // A try waiting for its outputs to settle looks again now.
+        if let routeLook { endRouteLook(routeLook.number) }
+        guard let coordinator, coordinator.player.isPlaying else {
+            // Headphones may have connected under a screen that asks for
+            // them.
+            tryByItself(after: .routeChange)
+            return
+        }
         switch sound.currentRoute() {
         case let .headphones(name):
             // Headphones connected while the speaker was playing, or one

@@ -171,8 +171,9 @@ public protocol WatchSoundEnvironment: AnyObject {
     /// Asks the Watch for the audio and reads where the sound would go.
     /// The system may show its own list of outputs before this returns.
     func activate() async -> SoundActivation
-    /// Where the sound is going now, without asking for anything.
-    func currentRoute() -> SoundRoute
+    /// The outputs the sound is going to now, as the Watch names them,
+    /// without asking for anything.
+    func currentOutputs() -> [SoundOutput]
     /// Whether the Watch is on its charger.
     var isCharging: Bool { get }
     /// Whether this Watch has ever been given its speaker for a book.
@@ -180,4 +181,13 @@ public protocol WatchSoundEnvironment: AnyObject {
     /// Called when the Watch's outputs change: headphones connected, or
     /// taken away.
     var onRouteChange: (@MainActor () -> Void)? { get set }
+    /// Keeps the record of the last try, for the Sound check page.
+    func keep(_ record: SoundCheckRecord)
+}
+
+extension WatchSoundEnvironment {
+    /// Where the sound is going now, without asking for anything.
+    public func currentRoute() -> SoundRoute {
+        SoundRoute(outputs: currentOutputs())
+    }
 }

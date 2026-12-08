@@ -35,21 +35,21 @@ final class WatchLiveSound: WatchSoundEnvironment {
     }
 
     func activate() async -> SoundActivation {
-        let activated = await AudioPlayer.activateLongFormSession()
-        return SoundActivation(activated: activated, route: currentRoute())
+        let answer = await AudioPlayer.activateLongFormSession()
+        return SoundActivation(answer, outputs: currentOutputs())
     }
 
-    func currentRoute() -> SoundRoute {
-        let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
-        if let headphones = outputs.first(where: { Self.headphonePorts.contains($0.portType) }) {
-            return .headphones(name: headphones.portName)
+    /// The outputs as the session lists them, and nothing made of them here:
+    /// which of them is headphones is `SoundRoute(outputs:)`'s to say.
+    func currentOutputs() -> [SoundOutput] {
+        AVAudioSession.sharedInstance().currentRoute.outputs.map {
+            SoundOutput(portType: $0.portType.rawValue, name: $0.portName)
         }
-        return outputs.contains { $0.portType == .builtInSpeaker } ? .speaker : .nowhere
     }
 
-    private static let headphonePorts: Set<AVAudioSession.Port> = [
-        .bluetoothA2DP, .bluetoothLE, .bluetoothHFP, .headphones,
-    ]
+    func keep(_ record: SoundCheckRecord) {
+        SoundCheckStore(defaults: defaults).save(record)
+    }
 
     var isCharging: Bool {
         switch WKInterfaceDevice.current().batteryState {
