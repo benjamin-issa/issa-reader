@@ -84,6 +84,14 @@ struct WatchLibraryFilterTests {
         let groups = WatchLibraryFilter.ordered(entries)
         #expect(groups.reading.map(\.id) == ["d", "l", "t", "p"])
         #expect(groups.rest.map(\.id) == ["a", "e"])
+        // Two of one title, read at one moment: by the identifier, whichever
+        // the list gave first.
+        let twins = [
+            WatchLibraryEntry(id: "e2", title: "Emma", isReading: true, readAt: 2_000),
+            WatchLibraryEntry(id: "e1", title: "Emma", isReading: true, readAt: 2_000),
+        ]
+        #expect(WatchLibraryFilter.ordered(twins).reading.map(\.id) == ["e1", "e2"])
+        #expect(WatchLibraryFilter.ordered(twins.reversed()).reading.map(\.id) == ["e1", "e2"])
         // An entry built by hand is no book being read.
         #expect(!WatchLibraryEntry(id: "x", title: "X").isReading)
         #expect(WatchLibraryEntry(id: "x", title: "X").readAt == nil)

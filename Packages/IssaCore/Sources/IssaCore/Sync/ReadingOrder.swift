@@ -37,25 +37,44 @@ public enum ReadingOrder {
     }
 
     public static func groups(_ books: [Book]) -> Groups<Book> {
-        groups(books, isReading: isReading, readAt: { $0.position?.timestamp }, title: \.title)
+        groups(books, isReading: isReading, readAt: { $0.position?.timestamp }, title: \.title, id: \.uuid)
     }
 
     /// - Parameters:
     ///   - isReading: whether an item is a book being read.
     ///   - readAt: the timestamp of the book's position, in milliseconds,
     ///     where it has one.
+    ///   - id: the book's identifier: the last word between two of the same
+    ///     title read at the same moment.
     public static func groups<Item>(
         _ items: [Item], isReading: (Item) -> Bool, readAt: (Item) -> Double?, title: (Item) -> String,
+        id: (Item) -> String,
     ) -> Groups<Item> {
-        // By title first: the recency sort below is stable, so two books read
-        // at the same moment, or never, stay in title order.
-        let byTitle = items.sorted { title($0).localizedStandardCompare(title($1)) == .orderedAscending }
+        // Every tie is settled here, so the order is the same whatever order
+        // the list arrived in, and whether or not the sort keeps equals as
+        // it found them.
+        func byTitle(_ left: Item, _ right: Item) -> Bool {
+            switch title(left).localizedStandardCompare(title(right)) {
+            case .orderedAscending: true
+            case .orderedDescending: false
+            case .orderedSame: id(left) < id(right)
+            }
+        }
+        // Most recently read first; one never opened after every one that was.
+        func byRecency(_ left: Item, _ right: Item) -> Bool {
+            switch (readAt(left), readAt(right)) {
+            case let (l?, r?) where l != r: l > r
+            case (_?, nil): true
+            case (nil, _?): false
+            default: byTitle(left, right)
+            }
+        }
         var reading: [Item] = []
         var rest: [Item] = []
-        for item in byTitle {
+        for item in items {
             if isReading(item) { reading.append(item) } else { rest.append(item) }
         }
-        return Groups(reading: LibraryRails.byRecency(reading, timestamp: readAt), rest: rest)
+        return Groups(reading: reading.sorted(by: byRecency), rest: rest.sorted(by: byTitle))
     }
 }
 

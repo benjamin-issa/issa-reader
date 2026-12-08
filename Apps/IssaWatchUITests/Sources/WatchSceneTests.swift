@@ -575,13 +575,15 @@ final class WatchLibrarySceneTests: WatchSceneTestCase {
         let all = require("watch.library.all", in: app, "the All books caption")
         XCTAssertEqual(all.label, "ALL BOOKS")
         XCTAssertLessThan(all.frame.minY, alice.frame.minY, "the caption is not above the rest")
-        // Scrolled down to reach Alice: Dracula, where it is still drawn, is
-        // above the caption.
-        if dracula.exists, !dracula.frame.isEmpty {
-            XCTAssertLessThan(dracula.frame.minY, all.frame.minY, "a book being read is under All books")
-        }
         expectNothingClipped(in: app)
         shoot("library-all-books")
+
+        // And the rest from A: Emma, the next row down, below Alice.
+        let emma = element("watch.library.book.\(Book.emma)", in: app)
+        bringIntoView(emma, in: app)
+        XCTAssertTrue(emma.exists && !emma.frame.isEmpty, "Emma's row is not in the library")
+        XCTAssertTrue(alice.exists && !alice.frame.isEmpty, "Alice's row went from the library")
+        XCTAssertLessThan(alice.frame.minY, emma.frame.minY, "All books is not A to Z")
     }
 
     /// The "Not enough room" row opens the same screen a refused download
