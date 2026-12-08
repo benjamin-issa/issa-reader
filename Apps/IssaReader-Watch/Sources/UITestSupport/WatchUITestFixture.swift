@@ -103,6 +103,9 @@ enum WatchUITestFixture {
         /// The download sheet, before anything is fetched.
         case downloadSheet
         case downloading
+        /// Downloading, with nothing arriving for longer than the stall
+        /// time: "Downloading slowly". Its clock runs thirty times fast.
+        case downloadingSlowly
         case waiting
         case paused
         case readyOffline
@@ -226,7 +229,7 @@ enum WatchUITestFixture {
     private static func shelf(for scene: Scene) -> [WatchShelf.Entry] {
         switch scene {
         case .empty, .signInOnPhone, .code, .qr, .address, .sessionEnded, .signedOut, .downloadSheet,
-             .downloading, .waiting, .paused, .notEnoughRoom, .roomRanOut, .downloadFailed:
+             .downloading, .downloadingSlowly, .waiting, .paused, .notEnoughRoom, .roomRanOut, .downloadFailed:
             return []
         case .homeNotStarted:
             return [entry(emma, addedHoursAgo: 2)]
@@ -307,9 +310,15 @@ enum WatchUITestFixture {
         default: 6_200_000_000
         }
 
+        // Every scene runs at one moment but the slow download's, whose
+        // clock runs fast enough for the stall time to pass within a second
+        // or two of its first look.
+        let launched = Date()
+        let pace: TimeInterval = scene == .downloadingSlowly ? 30 : 0
         var dependencies = WatchDependencies(
             root: root, defaults: defaults, keychain: keychain, link: UnlinkedPhone(), downloads: downloads,
-            freeBytes: { free }, now: { now }, isLive: false,
+            freeBytes: { free }, now: { now.addingTimeInterval(Date().timeIntervalSince(launched) * pace) },
+            isLive: false,
             codeTransport: { _ in FixtureGrantServer() }, afterStart: nil)
         if scene == .sessionEnded {
             // A session can only end after there was one: the server refuses
@@ -393,7 +402,7 @@ enum WatchUITestFixture {
             model.path = [.library]
         case .downloadSheet, .readyOffline:
             model.path = download
-        case .downloading:
+        case .downloading, .downloadingSlowly:
             downloads.states[littleWomen.id] = fetching
             model.path = download
         case .waiting:
