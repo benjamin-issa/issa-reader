@@ -1173,6 +1173,39 @@ struct DownloadRemakeTests {
         await subject.shutDown()
     }
 
+    /// Removed and added again on the iPhone while the old transfer lets go.
+    /// The new start is the iPhone's word and makes the transfer; the remake
+    /// is over. Taken back by the remake, the new start was stopped by its
+    /// fence, and the book resumed from what the removal had thrown away.
+    @Test("a book removed and asked for again while the old transfer lets go is the new start's")
+    func aCancelAndAStartMeanwhileAreTheNewStarts() async {
+        let subject = manager()
+        let job = DownloadManager.Job(bookUUID: "b", format: .readaloud)
+        await subject.start(job)
+        let gate = ResumeDataGate()
+        subject.pauseForResumeData = { task in
+            task.cancel()
+            return await gate.hold()
+        }
+
+        let remaking = Task { await subject.remake(job) }
+        await gate.waitUntilHeld()
+        subject.cancel(job)
+        let tokens = GatedTokens()
+        subject.reconfigure(baseURL: unreachableServer, tokens: tokens)
+        let again = Task { await subject.start(job) }
+        await tokens.waitUntilEntered()
+        await gate.release(nil)
+        await tokens.release()
+        let remade = await remaking.value
+        await again.value
+
+        #expect(remade == false, "the remake took the job back from the start that followed the removal")
+        #expect(subject.hasTask(for: job))
+        #expect(subject.state(for: job) == .queued)
+        await subject.shutDown()
+    }
+
     /// The wearer's Pause, pressed in the same moment: the book stays paused,
     /// with what had arrived kept for Resume.
     @Test("a pause while the old transfer lets go leaves the job paused, with its resume data")
