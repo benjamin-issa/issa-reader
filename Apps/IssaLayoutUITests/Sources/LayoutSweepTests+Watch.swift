@@ -198,14 +198,18 @@ extension LayoutSweepTests {
         let notAsked = watchElement("watch.control.\(watchLittleWomen)", in: app)
         watchReveal(notAsked, in: app)
         XCTAssertEqual(notAsked.label, "Add to Apple Watch, Little Women")
-        XCTAssertEqual(watchElement("watch.control.\(watchWindInTheWillows)", in: app).label, "Waiting for your Watch")
+        // Each revealed before it is read: a list makes its rows as they come
+        // into view, and at the largest text sizes these are below the fold.
+        let waiting = watchElement("watch.control.\(watchWindInTheWillows)", in: app)
+        watchReveal(waiting, in: app)
+        XCTAssertEqual(waiting.label, "Waiting for your Watch")
         // The book the Watch could not fetch: still wanted, and saying why.
-        XCTAssertTrue(
-            app.descendants(matching: .any)
-                .matching(NSPredicate(
-                    format: "label CONTAINS %@", "Couldn't download. Open Issa Reader on your Watch to see why."))
-                .firstMatch.exists,
-            "the book that could not arrive does not say so")
+        let couldNot = app.descendants(matching: .any)
+            .matching(NSPredicate(
+                format: "label CONTAINS %@", "Couldn't download. Open Issa Reader on your Watch to see why."))
+            .firstMatch
+        watchReveal(couldNot, in: app)
+        XCTAssertTrue(couldNot.exists, "the book that could not arrive does not say so")
         watchReveal(peterRow, in: app, downwards: false)
         let books = try app.snapshot()
         assertHorizontallyContained(books, reference, screen: "watchAddBooks")
@@ -379,13 +383,16 @@ extension LayoutSweepTests {
         waitForWatchValue(probe, value)
     }
 
-    private func waitForWatchLabel(_ element: XCUIElement, _ label: String, timeout: TimeInterval = 5) -> Bool {
+    /// 15 seconds, not 5: on a loaded machine the Duo's simulator took more
+    /// than 5 for the probe to show a command that had been sent correctly
+    /// (1.11.0 (80)'s full sweep), and the failure then printed the right one.
+    private func waitForWatchLabel(_ element: XCUIElement, _ label: String, timeout: TimeInterval = 15) -> Bool {
         let reads = NSPredicate(format: "label == %@", label)
         let expectation = XCTNSPredicateExpectation(predicate: reads, object: element)
         return XCTWaiter().wait(for: [expectation], timeout: timeout) == .completed
     }
 
-    private func waitForWatchValue(_ element: XCUIElement, _ value: String, timeout: TimeInterval = 5) -> Bool {
+    private func waitForWatchValue(_ element: XCUIElement, _ value: String, timeout: TimeInterval = 15) -> Bool {
         let reads = NSPredicate(format: "value == %@", value)
         let expectation = XCTNSPredicateExpectation(predicate: reads, object: element)
         return XCTWaiter().wait(for: [expectation], timeout: timeout) == .completed
