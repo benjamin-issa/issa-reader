@@ -41,17 +41,22 @@ enum WatchFixture {
     /// Prejudice are being read, and these are not. Emma is on its way,
     /// Treasure Island waits for Wi-Fi, The Wind in the Willows is asked for
     /// and not yet heard of, and Little Women is not asked for.
+    /// Middlemarch, in the middle of the list, and Wuthering Heights, last,
+    /// are on the Watch, so the tick's Remove is pressed on rows other than
+    /// the first.
     static let emmaID = "99999999-9999-4999-8999-999999999999"
     static let treasureIslandID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
     static let windInTheWillowsID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
     static let littleWomenID = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+    static let middlemarchID = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+    static let wutheringHeightsID = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
 
     /// Whether this launch asked for the stand-in. Read by `FixtureLibrary`
     /// off the main actor, so the argument alone.
     static var isRequested: Bool { ProcessInfo.processInfo.arguments.contains(argument) }
 
-    /// What every fixture book's position is stamped (`FixtureLibrary`), and
-    /// so the stamp the Watch has to have written for "Listened on Apple
+    /// What the fixture's read-along's position is stamped (`FixtureLibrary`),
+    /// and so the stamp the Watch has to have written for "Listened on Apple
     /// Watch" to show.
     static let positionTimestamp: Double = 1_756_000_000_000
 
@@ -133,10 +138,16 @@ enum WatchFixture {
                         id: treasureIslandID, title: "Treasure Island", bytes: 420_000_000, state: .waiting,
                         fraction: 0, offWiFi: true),
                     WatchBookStatus(
+                        id: middlemarchID, title: "Middlemarch", bytes: 250_000_000, state: .onWatch, fraction: 1),
+                    WatchBookStatus(
+                        id: wutheringHeightsID, title: "Wuthering Heights", bytes: 150_000_000, state: .onWatch,
+                        fraction: 1),
+                    // Last on Watch Settings, for its Remove on the last row.
+                    WatchBookStatus(
                         id: aliceID, title: "Alice’s Adventures in Wonderland", bytes: 210_000_000,
                         state: .downloading, fraction: 0.42),
                 ],
-                usedBytes: 1_500_000_000),
+                usedBytes: 1_900_000_000),
             lastListen: LastListen(
                 bookID: FixtureLibrary.readalongUUID, bookTime: 5 * 3600 + 2 * 60, timestamp: positionTimestamp),
             writes: PositionWrites([FixtureLibrary.readalongUUID: positionTimestamp]))
@@ -153,6 +164,8 @@ extension WatchFixture {
             row(treasureIslandID, "Treasure Island", author: "Robert Louis Stevenson", bytes: 420_000_000),
             row(windInTheWillowsID, "The Wind in the Willows", author: "Kenneth Grahame", bytes: 380_000_000),
             row(littleWomenID, "Little Women", author: "Louisa May Alcott", bytes: 640_000_000),
+            row(middlemarchID, "Middlemarch", author: "George Eliot", bytes: 250_000_000),
+            row(wutheringHeightsID, "Wuthering Heights", author: "Emily Brontë", bytes: 150_000_000),
         ]
     }
 

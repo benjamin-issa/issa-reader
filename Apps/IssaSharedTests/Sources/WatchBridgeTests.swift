@@ -836,14 +836,15 @@ struct WatchFixtureTests {
         #expect(library[WatchFixture.aliceID] == nil)
         #expect(WatchFixture.context.status.books.map(\.id) == [
             FixtureLibrary.readalongUUID, WatchFixture.timeMachineID, WatchFixture.prideID, WatchFixture.emmaID,
-            WatchFixture.treasureIslandID, WatchFixture.aliceID,
+            WatchFixture.treasureIslandID, WatchFixture.middlemarchID, WatchFixture.wutheringHeightsID,
+            WatchFixture.aliceID,
         ])
         // The Add books page's own read-alongs are the library's only beside
         // the stand-in, and are read-alongs the Watch could play.
         let added = try watchRows()
         #expect(added.map(\.uuid) == [
             WatchFixture.emmaID, WatchFixture.treasureIslandID, WatchFixture.windInTheWillowsID,
-            WatchFixture.littleWomenID,
+            WatchFixture.littleWomenID, WatchFixture.middlemarchID, WatchFixture.wutheringHeightsID,
         ])
         #expect(added.allSatisfy { library[$0.uuid] == nil && WatchAddBooks.offers($0) && !ReadingOrder.isReading($0) })
         #expect(!WatchFixture.isRequested, "the tests' own launch asked for the stand-in")
@@ -873,14 +874,14 @@ struct WatchFixtureTests {
         state.receive(context)
         let page = WatchSettingsPage(state: state)
         #expect(page.rowValue == "Signed in")
-        #expect(page.storage == "1.5 GB of books")
-        #expect(page.storageFraction == 0.75)
+        #expect(page.storage == "1.9 GB of books")
+        #expect(page.storageFraction == 0.95)
         #expect(page.books.map(\.detail) == [
             "640 MB", "860 MB", "3.2 GB", "700 MB · Downloading to Watch", "420 MB · Downloading to Watch",
-            "210 MB · Downloading to Watch",
+            "250 MB", "150 MB", "210 MB · Downloading to Watch",
         ])
         #expect(page.books.map(\.warning) == [
-            nil, nil, "Couldn't download. Open Issa Reader on your Watch to see why.", nil, nil, nil,
+            nil, nil, "Couldn't download. Open Issa Reader on your Watch to see why.", nil, nil, nil, nil, nil,
         ])
         #expect(state.desired.books == [WatchFixture.windInTheWillowsID], "the kept set was lost at the sign-in")
 
@@ -891,20 +892,21 @@ struct WatchFixtureTests {
         #expect(addBooks.sections.map(\.title) == ["Currently reading", "All books"])
         #expect(addBooks.sections.map { $0.rows.map(\.title) } == [
             ["Peter and Wendy", "Pride and Prejudice"],
-            ["Emma", "Little Women", "The Wind in the Willows", "Treasure Island"],
+            ["Emma", "Little Women", "Middlemarch", "The Wind in the Willows", "Treasure Island", "Wuthering Heights"],
         ])
         let rows = addBooks.rows
         // The Wind in the Willows was asked for by a launch before this one,
         // and is no longer followed: this Watch says nothing of what it has
         // acted on, and the two minutes went with that launch.
         #expect(rows.map(\.control) == [
-            .onWatch, .attention, .downloading(fraction: 0.68), .add, .waitingForWatch(isFollowed: false), .waiting,
+            .onWatch, .attention, .downloading(fraction: 0.68), .add, .onWatch, .waitingForWatch(isFollowed: false),
+            .waiting, .onWatch,
         ])
         #expect(rows.map(\.status) == [
-            "640 MB · On your Watch", "3.2 GB", "700 MB · Downloading · 68%", "640 MB",
-            "380 MB · Waiting for your Watch", "420 MB · Waiting for Wi-Fi",
+            "640 MB · On your Watch", "3.2 GB", "700 MB · Downloading · 68%", "640 MB", "250 MB · On your Watch",
+            "380 MB · Waiting for your Watch", "420 MB · Waiting for Wi-Fi", "150 MB · On your Watch",
         ])
-        #expect(rows.map(\.isOn) == [true, true, true, false, true, true])
+        #expect(rows.map(\.isOn) == [true, true, true, false, true, true, true, true])
         #expect(rows[1].warning == "Couldn't download. Open Issa Reader on your Watch to see why.")
         #expect(WatchCommandProbe.value([]) == "none")
         #expect(WatchCommandProbe.value([.signOut, .remove(bookID: "b")]) == "2:remove:b")
