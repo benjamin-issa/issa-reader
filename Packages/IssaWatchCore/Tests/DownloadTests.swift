@@ -72,6 +72,19 @@ struct DownloadPresentationTests {
         #expect(DownloadPresentation.stallAfter == 20)
     }
 
+    /// A Watch woken in the background builds its status before the network
+    /// has said where it is. Taken for Wi-Fi, a book the system was holding
+    /// back was told to the iPhone as downloading.
+    @Test("Waiting, not Downloading, while the Watch has not heard whether it is on Wi-Fi")
+    func waitingWhileWiFiIsUnknown() {
+        let unknown = Conditions(isOnWiFi: nil, isCharging: false, idle: nil)
+        #expect(Self.make(.queued, unknown) == .waiting)
+        #expect(Self.make(Self.fetching, unknown) == .waiting)
+        // Paused is the wearer's, whatever the network.
+        #expect(Self.make(.paused(fractionCompleted: 0.42), unknown) == .paused(fraction: 0.42))
+        #expect(Self.make(nil, onWatch: true, unknown) == .readyOffline)
+    }
+
     @Test("Ready offline: the archive is in place, whatever the download manager remembers")
     func readyOffline() {
         #expect(Self.make(nil, onWatch: true) == .readyOffline)

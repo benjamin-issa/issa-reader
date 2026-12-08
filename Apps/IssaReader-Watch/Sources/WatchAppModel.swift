@@ -230,6 +230,7 @@ final class WatchAppModel {
         }
         if dependencies.isLive { conditions.start() }
         followNetwork()
+        followWiFi()
         followPlayer()
 
         await openSession()
@@ -254,6 +255,20 @@ final class WatchAppModel {
             player.pathChanged(isOnline: conditions.isOnline)
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in self?.followNetwork() }
+        }
+    }
+
+    /// Tells the iPhone again when the Watch joins or leaves Wi-Fi, or first
+    /// hears which: a waiting book's status says so, and would otherwise
+    /// say what it was when something else was last sent.
+    private func followWiFi() {
+        withObservationTracking {
+            _ = conditions.isOnWiFi
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.publishContext()
+                self?.followWiFi()
+            }
         }
     }
 

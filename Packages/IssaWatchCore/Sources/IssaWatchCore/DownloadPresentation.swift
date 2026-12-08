@@ -13,10 +13,11 @@ import IssaCore
 /// the callback that would say so is never made for a background session.
 /// So each is shown only where it is sufficient to explain the silence.
 /// "Waiting for Wi-Fi": the Watch is off Wi-Fi, which these downloads
-/// require. "Downloading slowly": nothing has arrived for twenty seconds and
-/// the Watch is not charging, which is when the system gives a transfer the
-/// least of its time. Neither download waits for the charger now, so off it
-/// a book still arrives, only more slowly.
+/// require, or has not yet heard whether it is on it. "Downloading slowly":
+/// nothing has arrived for twenty seconds and the Watch is not charging,
+/// which is when the system gives a transfer the least of its time. Neither
+/// download waits for the charger now, so off it a book still arrives, only
+/// more slowly.
 public enum DownloadPresentation: Equatable, Sendable {
     /// The ring, the percentage, "270 of 640 MB", and Pause.
     case downloading(fraction: Double, writtenBytes: Int64, totalBytes: Int64)
@@ -36,13 +37,15 @@ public enum DownloadPresentation: Equatable, Sendable {
 
     /// What the Watch can see of why a transfer might be held back.
     public struct Conditions: Equatable, Sendable {
-        public var isOnWiFi: Bool
+        /// Nil until the Watch has heard where it stands: a Watch woken in
+        /// the background is asked before the network has said.
+        public var isOnWiFi: Bool?
         public var isCharging: Bool
         /// How long since a byte arrived, or since the download was asked
         /// for if none has. Nil where nobody was watching.
         public var idle: TimeInterval?
 
-        public init(isOnWiFi: Bool, isCharging: Bool, idle: TimeInterval?) {
+        public init(isOnWiFi: Bool?, isCharging: Bool, idle: TimeInterval?) {
             self.isOnWiFi = isOnWiFi
             self.isCharging = isCharging
             self.idle = idle
@@ -97,7 +100,8 @@ public enum DownloadPresentation: Equatable, Sendable {
     private static func active(
         fraction: Double, written: Int64, total: Int64, _ conditions: Conditions,
     ) -> DownloadPresentation {
-        if !conditions.isOnWiFi { return .waiting }
+        // Not known to be on Wi-Fi is not known to be downloading.
+        guard conditions.isOnWiFi == true else { return .waiting }
         let stalled = (conditions.idle ?? 0) >= stallAfter && !conditions.isCharging
         if stalled { return .slow(fraction: fraction, writtenBytes: written, totalBytes: total) }
         return .downloading(fraction: fraction, writtenBytes: written, totalBytes: total)

@@ -16,7 +16,12 @@ final class WatchConditions {
     var isOnline = true
     /// On Wi-Fi itself. A Watch reaching the network through its iPhone, or
     /// over cellular, is online and not on Wi-Fi, and a download waits.
-    var isOnWiFi = true
+    ///
+    /// Nil from `start()` until the network's first word: a Watch woken in
+    /// the background is asked where it stands before then, and a guess of
+    /// Wi-Fi told the iPhone a waiting book was downloading. A fixture never
+    /// starts watching, and keeps what its scene says.
+    var isOnWiFi: Bool? = true
     var isCharging = false
 
     private var monitor: NWPathMonitor?
@@ -25,6 +30,7 @@ final class WatchConditions {
     /// whatever its scene says.
     func start() {
         guard monitor == nil else { return }
+        isOnWiFi = nil
         let monitor = NWPathMonitor()
         monitor.pathUpdateHandler = { [weak self] path in
             let online = path.status == .satisfied
