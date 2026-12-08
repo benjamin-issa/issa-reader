@@ -42,6 +42,24 @@ final class WatchPhoneLink: NSObject, WatchPhoneLinking {
     /// moment the app starts, which is before either has happened.
     private static let reachTimeout: Duration = .seconds(6)
 
+    /// Returns once the session is up and has handed over everything the
+    /// iPhone sent while the app was not running, or once the task waiting
+    /// is cancelled, which is how the system says its time is up.
+    ///
+    /// For a wake for the link (`.backgroundTask(.watchConnectivity)`): the
+    /// system takes its return to mean the app is done, and returning with
+    /// something still to come would leave a book added on the iPhone
+    /// unbegun until the app is next opened.
+    func waitUntilDelivered() async {
+        guard WCSession.isSupported() else { return }
+        while !isActivated || WCSession.default.hasContentPending, !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        // Each delivery reaches the app through a hop to the main actor,
+        // which may not have run by the moment nothing is pending.
+        try? await Task.sleep(for: .milliseconds(200))
+    }
+
     /// Brings the session up. What the iPhone last said is read as soon as
     /// it is.
     func activate() {

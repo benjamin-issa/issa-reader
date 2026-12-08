@@ -148,6 +148,9 @@ final class WatchAppModel {
     /// When the library's list last arrived, under the session in use.
     @ObservationIgnored private var lastRefreshed: Date?
     @ObservationIgnored private var hasStarted = false
+    /// The launch's own `start()` has run to its end: the sign-in settled
+    /// and the library's list in hand, or given up on.
+    @ObservationIgnored private var hasFinishedStarting = false
 
     private static let noticeReadKey = "issa.watch.noticeRead"
     private static let reconcilerKey = "issa.watch.desired"
@@ -235,6 +238,7 @@ final class WatchAppModel {
         // download waits on this function, and sending can take as long as
         // an unreachable library takes to fail.
         Task { await player.catchUp() }
+        hasFinishedStarting = true
         dependencies.afterStart?(self)
     }
 
@@ -1160,14 +1164,22 @@ final class WatchAppModel {
             // and still waiting on the wearer.
             let stopped: DownloadPresentation? = stalled.item(bookID) != nil ? .failed("") : nil
             guard var presentation = presentation(for: bookID) ?? stopped else { continue }
-            if !exact, case let .downloading(fraction, written, total) = presentation {
-                presentation = .downloading(
-                    fraction: (fraction * 20).rounded(.down) / 20, writtenBytes: written, totalBytes: total)
+            if !exact {
+                let step = { (fraction: Double) in (fraction * 20).rounded(.down) / 20 }
+                switch presentation {
+                case let .downloading(fraction, written, total):
+                    presentation = .downloading(fraction: step(fraction), writtenBytes: written, totalBytes: total)
+                case let .slow(fraction, written, total):
+                    presentation = .slow(fraction: step(fraction), writtenBytes: written, totalBytes: total)
+                default:
+                    break
+                }
             }
             listed.append(WatchStatusReport.Download(
                 id: bookID, title: title(of: bookID), bytes: size(of: bookID) ?? 0, presentation: presentation))
         }
-        return WatchStatusReport.status(signedIn: isSignedIn, shelf: shelf.shelf, downloads: listed)
+        return WatchStatusReport.status(
+            signedIn: isSignedIn, shelf: shelf.shelf, downloads: listed, isOnWiFi: conditions.isOnWiFi)
     }
 
     /// Tells the iPhone where the Watch stands, if that has changed.
@@ -1215,6 +1227,31 @@ final class WatchAppModel {
     func backgroundRefresh() async {
         await start()
         runCleanup()
+    }
+
+    /// The system woke the app because the iPhone sent it something: most
+    /// often a book added there.
+    ///
+    /// Returns once what the iPhone sent has been taken in, and the books it
+    /// asks for begun, the same way as a context arriving while the app
+    /// runs. Not once they have downloaded: the background session carries
+    /// them on, and wakes the app again when one lands. Cut short when the
+    /// system's time is up, which cancels the task.
+    func receiveFromPhoneInBackground() async {
+        await start()
+        // A launch for this wake runs `start()` from the app as well, and
+        // only one of the two does the work: the other returns at once.
+        while !hasFinishedStarting, !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        await (link as? WatchPhoneLink)?.waitUntilDelivered()
+        guard !Task.isCancelled else { return }
+        await applyDesired()
+        // A pass already under way when this asked has this one's run after
+        // it, and is waited for, rather than returning beside it.
+        while isApplyingDesired, !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(100))
+        }
     }
 
     // MARK: - Keeping

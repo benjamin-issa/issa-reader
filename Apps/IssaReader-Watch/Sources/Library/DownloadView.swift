@@ -23,6 +23,8 @@ struct DownloadView: View {
                 offer
             case let .downloading(fraction, written, total):
                 downloading(fraction: fraction, written: written, total: total)
+            case let .slow(fraction, written, total):
+                downloading(fraction: fraction, written: written, total: total, note: DownloadPresentation.slowText)
             case .waiting:
                 waiting
             case let .paused(fraction):
@@ -40,8 +42,10 @@ struct DownloadView: View {
     }
 
     static func title(for presentation: DownloadPresentation?) -> String {
-        if case .downloading = presentation { return "Downloading" }
-        return ""
+        switch presentation {
+        case .downloading, .slow: "Downloading"
+        default: ""
+        }
     }
 
     private func leave() {
@@ -87,7 +91,9 @@ struct DownloadView: View {
 
     // MARK: - The four states
 
-    private func downloading(fraction: Double, written: Int64, total: Int64) -> some View {
+    /// - Parameter note: said under the progress, where the download is
+    ///   going slowly.
+    private func downloading(fraction: Double, written: Int64, total: Int64, note: String? = nil) -> some View {
         ScrollView {
             VStack(spacing: 4) {
                 ring(fraction)
@@ -100,6 +106,14 @@ struct DownloadView: View {
                         .font(.footnote)
                         .foregroundStyle(WatchColors.secondaryText.color)
                         .accessibilityIdentifier("watch.download.progress")
+                }
+                if let note {
+                    Text(note)
+                        .font(.footnote)
+                        .foregroundStyle(WatchColors.secondaryText.color)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("watch.download.slow")
                 }
                 Button("Pause") { model.pause(bookID) }
                     .buttonStyle(WatchSecondaryButtonStyle())
@@ -114,10 +128,12 @@ struct DownloadView: View {
 
     private var waiting: some View {
         WatchMessageScreen(
-            heading: "Waiting for Wi-Fi and power",
-            message: "It will finish on its own once the Watch is on Wi-Fi and charging.",
+            heading: "Waiting for Wi-Fi",
+            // A hyphen that does not break: on a 42 mm Watch the line ended
+            // "Wi-" with "Fi." alone under it.
+            message: "It will finish on its own once the Watch is on Wi\u{2011}Fi.",
         ) {
-            Image(systemName: "bolt.fill")
+            Image(systemName: "wifi")
                 .font(.title3)
                 .foregroundStyle(WatchColors.accent.color)
                 .accessibilityHidden(true)

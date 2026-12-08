@@ -360,11 +360,14 @@ seen is recorded:
   out on the iPhone signs the Watch out; "Sign out of this Watch" leaves the
   iPhone signed in; the code screen signs in a Watch whose iPhone is signed
   out.
-- **Books.** A switch on the iPhone's "Keep on Apple Watch" starts a download
-  on the Watch; off removes it; off and on again in quick succession leaves
-  the book on the Watch. A whole book downloads on the charger with the app
-  closed. A book too large for the Watch ends in "Not enough room" there, and
-  in "Couldn't download" on the iPhone.
+- **Books.** "Add to Apple Watch" on the iPhone starts a download on the
+  Watch with the Watch app closed, and the iPhone's ring follows it; Remove
+  takes it off; Remove and Add again in quick succession leaves the book on
+  the Watch. A whole book downloads off the charger, on Wi-Fi, with the app
+  closed; off Wi-Fi the iPhone says "Waiting for Wi-Fi". A book too large for
+  the Watch ends in "Not enough room" there, and in "Couldn't download" on
+  the iPhone. A Watch updated with a book still waiting from the build before
+  begins it at its next launch.
 - **Listening.** The speaker and headphones; headphones taken off in the
   middle of a chapter; a phone call; the Crown's volume; double tap; the Now
   Playing controls; a book played to its end with the screen off.

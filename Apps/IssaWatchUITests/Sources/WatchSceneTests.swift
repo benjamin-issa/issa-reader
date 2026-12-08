@@ -642,8 +642,11 @@ final class WatchLibrarySceneTests: WatchSceneTestCase {
 
     func testWaiting() {
         let app = launch("waiting")
-        expectText("Waiting for Wi-Fi and power", in: app)
-        expectText("It will finish on its own once the Watch is on Wi-Fi and charging.", in: app)
+        expectText("Waiting for Wi-Fi", in: app)
+        expectText("It will finish on its own once the Watch is on Wi\u{2011}Fi.", in: app)
+        XCTAssertFalse(
+            app.staticTexts.containing(NSPredicate(format: "label CONTAINS[c] %@", "charg")).firstMatch.exists,
+            "the waiting screen still speaks of the charger")
         expectNothingClipped(in: app)
         shoot("waiting")
         scrollDown(app)
