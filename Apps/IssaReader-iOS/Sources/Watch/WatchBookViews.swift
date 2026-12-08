@@ -3,41 +3,84 @@ import IssaUI
 import IssaWatchCore
 import SwiftUI
 
-// What the Apple Watch adds to the app's own screens: a switch on a book's
+// What the Apple Watch adds to the app's own screens: a button on a book's
 // screen, a line under a book last listened to on the Watch, and the optional
 // card that offers to carry on from there. Each draws nothing unless an Apple
 // Watch with Issa Reader on it is found, so on an iPhone without one, and on
 // every iPad, the screens they sit in are as they were.
 
-/// "Keep on Apple Watch", on a book's own screen: one row in the editions
-/// card, for a book with a read-along the Watch could play.
+/// The Watch's row on a book's own screen, in the editions card, for a book
+/// with a read-along the Watch could play: "Add to Apple Watch" with ⊕, then
+/// the ring and where the book has got to, then "On Apple Watch" with a tick
+/// and "Remove".
 ///
-/// The same switch as the book's row on the Add books page, saying the same
-/// things under it (`WatchAddBooks.row`).
+/// The same control and the same words as the book's row on the Add books
+/// page (`WatchAddBooks.row`). While the book is on its way the Watch is
+/// asked how it is getting on, as that page asks.
 struct WatchKeepRow: View {
     let book: Book
 
     var body: some View {
         if let watch = AppServices.shared.watch, let row = watch.keepRow(for: book) {
             VStack(alignment: .leading, spacing: Metrics.spacing4) {
-                Toggle(isOn: Binding(get: { row.isOn }, set: { watch.keep(book.uuid, onWatch: $0) })) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(PhoneWatchCopy.keepOnWatch)
-                            .font(Typography.callout)
-                            .foregroundStyle(Palette.ink)
-                        if !row.status.isEmpty {
-                            Text(row.status)
-                                .font(Typography.caption)
-                                .foregroundStyle(Palette.inkSecondary)
+                if row.control == .add {
+                    Button { watch.keep(book.uuid, onWatch: true) } label: {
+                        HStack(spacing: Metrics.spacing12) {
+                            WatchControlGlyph(systemName: "plus.circle")
+                            texts(PhoneWatchCopy.addToWatch, row.size)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(PhoneWatchCopy.addToWatch)
+                    .accessibilityValue(row.size ?? "")
+                    .accessibilityIdentifier("bookDetail.keepOnWatch")
+                } else {
+                    HStack(spacing: Metrics.spacing12) {
+                        WatchBookControl(
+                            watch: watch, row: row, identifier: "bookDetail.watchState", isInteractive: false)
+                            // The words beside it say the same.
+                            .accessibilityHidden(true)
+                        texts(row.control == .onWatch ? PhoneWatchCopy.onAppleWatch : row.line, row.size)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        if row.isOn {
+                            Button(PhoneWatchCopy.remove) { watch.keep(book.uuid, onWatch: false) }
+                                .buttonStyle(.plain)
+                                .font(Typography.callout)
+                                .foregroundStyle(WatchPageColors.destructive)
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
+                                .accessibilityLabel(PhoneWatchCopy.removeFromWatch)
+                                .accessibilityIdentifier("bookDetail.keepOnWatch")
                         }
                     }
                 }
-                .tint(Palette.tangerine)
-                .accessibilityIdentifier("bookDetail.keepOnWatch")
                 WatchKeepNotes(row: row, font: Typography.caption, quiet: Palette.inkTertiary)
             }
             .padding(Metrics.spacing12)
+            .task(id: row.control.isInFlight) {
+                guard row.control.isInFlight else { return }
+                await watch.followStatus()
+            }
         }
+    }
+
+    /// The row's words: what it says first, and the size under it.
+    private func texts(_ title: String?, _ size: String?) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            if let title {
+                Text(title)
+                    .font(Typography.callout)
+                    .foregroundStyle(Palette.ink)
+            }
+            if let size {
+                Text(size)
+                    .font(Typography.caption)
+                    .foregroundStyle(Palette.inkSecondary)
+            }
+        }
+        .accessibilityElement(children: .combine)
     }
 }
 

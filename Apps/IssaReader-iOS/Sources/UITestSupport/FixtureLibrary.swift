@@ -234,6 +234,9 @@ enum FixtureLibrary {
         // And the book whose read-along is still on the server, on a launch
         // that asked for it (`ReadAlongOfferFixture`).
         if let offered = ReadAlongOfferFixture.catalogueRow { objects.append(offered) }
+        // And, beside a stand-in for a paired Watch, the read-alongs its Add
+        // books page needs (`WatchFixture.catalogueRows`).
+        if WatchFixture.isRequested { objects += WatchFixture.catalogueRows }
         return (try? JSONSerialization.data(withJSONObject: objects)) ?? Data("[]".utf8)
     }
 

@@ -112,7 +112,7 @@ public final class PhoneBridge: PhoneLinkReceiver {
         update { $0.changeSettings(at: now(), change) }
     }
 
-    /// "Keep on Apple Watch", switched on or off.
+    /// "Add to Apple Watch", or "Remove".
     ///
     /// - Parameter bytes: the size of the book's read-along, where the
     ///   library gives one: a book larger than "Keep at most" is held as

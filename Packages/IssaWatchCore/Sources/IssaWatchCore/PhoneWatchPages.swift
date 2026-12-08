@@ -3,7 +3,7 @@ import IssaCore
 
 // What the iPhone's Watch pages say, worked out from the bridge's state and
 // the library, with no view in it: the Settings row, the Watch Settings page,
-// the Add books page, and the switch on a book's own screen.
+// the Add books page, and the button on a book's own screen.
 
 /// The words on the iPhone's Watch pages, as the design gives them.
 public enum PhoneWatchCopy {
@@ -46,10 +46,25 @@ public enum PhoneWatchCopy {
     public static let accountNote = "The Watch's downloads stay on it. Signing back in is a tap on the Watch."
 
     public static let addBooksTitle = "Add books"
-    public static let keepOnWatch = "Keep on Apple Watch"
     public static let addBooksNote =
-        "Switch a book on and it goes to the Watch the next time the Watch is charging on Wi-Fi. Switch it off and it comes off the Watch. The same switch is on each book's own screen."
+        "Add a book and it downloads to your Watch over Wi-Fi. Remove it here, or on the Watch. Each book's own screen has the same button."
     public static let addBooksEmpty = "No read-along books in your library yet."
+    public static let currentlyReading = "Currently reading"
+    public static let allBooks = "All books"
+
+    public static let addToWatch = "Add to Apple Watch"
+    public static let removeFromWatch = "Remove from Apple Watch"
+    /// Beside the tick on a book's own screen.
+    public static let onAppleWatch = "On Apple Watch"
+    public static let waitingForWatch = "Waiting for your Watch"
+    public static let waitingForWiFi = "Waiting for Wi-Fi"
+    public static let waitingToDownload = "Waiting to download"
+    public static let paused = "Paused"
+
+    /// "Downloading · 42%".
+    public static func downloading(_ fraction: Double) -> String {
+        "Downloading · \(WatchText.percent(fraction))"
+    }
 
     public static let signedIn = "Signed in"
     public static let signedOut = "Signed out"
@@ -130,8 +145,8 @@ enum WatchStanding: Equatable {
     }
 }
 
-/// Whether a book switched on for the Watch can be kept there, as far as
-/// the iPhone may judge.
+/// Whether a book added to the Watch can be kept there, as far as the
+/// iPhone may judge.
 ///
 /// The iPhone is never told how much room the Watch has. What it does know
 /// is the wearer's own limit, "Keep at most", and what the app's books on
@@ -234,23 +249,76 @@ public struct WatchSettingsPage: Equatable, Sendable {
     }
 }
 
-/// The Add books page: the library's read-along books, each with its switch.
+/// The Add books page: the library's read-along books, the ones being read
+/// first, each with the button that adds it to the Watch or says where it
+/// stands there.
 public struct WatchAddBooks: Equatable, Sendable {
     public struct Row: Identifiable, Equatable, Sendable {
+        /// What stands at the end of the row, and on the book's own screen.
+        public enum Control: Equatable, Sendable {
+            /// Not asked for, and not on the Watch: ⊕, which adds it.
+            case add
+            /// Asked for, and the Watch has not yet said it has heard.
+            case waitingForWatch
+            /// The Watch has it on its list and has not begun.
+            case waiting
+            /// A ring as far as the book has got, with a stop square: a tap
+            /// takes the book off the Watch's list.
+            case downloading(fraction: Double)
+            /// The ring where the Watch's wearer stopped it.
+            case paused(fraction: Double)
+            /// A tick, behind which is "Remove from Apple Watch".
+            case onWatch
+            /// It cannot arrive as things stand; the warning under the row
+            /// says why.
+            case attention
+
+            /// Whether the book is asked for and on its way: while one is on
+            /// screen, the iPhone asks the Watch how it is getting on.
+            public var isInFlight: Bool {
+                switch self {
+                case .waitingForWatch, .waiting, .downloading, .paused: true
+                case .add, .onWatch, .attention: false
+                }
+            }
+        }
+
         public let id: String
         public let title: String
-        /// "640 MB · On your Watch". Empty where neither is known.
-        public let status: String
-        /// Whether "Keep on Apple Watch" is on.
+        /// "640 MB", where the size is known.
+        public let size: String?
+        /// Where the book stands, in the control's words: "Downloading ·
+        /// 42%". Nil for a book not asked for, and for one whose warning
+        /// says it.
+        public let line: String?
+        public let control: Control
+        /// Whether the book is wanted on the Watch, or there: "Remove" is
+        /// offered for it.
         public let isOn: Bool
         /// Said under the row in the warning colour: the book cannot arrive
         /// as things stand, and what would change that.
         public let warning: String?
         /// Said under the row, quietly: what keeping this book will cost.
         public let note: String?
+
+        /// "640 MB · Downloading · 42%": the line under the title on the
+        /// Add books page. Empty where neither is known.
+        public var status: String { [size, line].compactMap(\.self).joined(separator: " · ") }
     }
 
-    public let rows: [Row]
+    /// One of the page's two lists, under its title.
+    public struct Section: Identifiable, Equatable, Sendable {
+        public let title: String
+        public let rows: [Row]
+        public var id: String { title }
+    }
+
+    /// "Currently reading", where any book is, then "All books", the rest
+    /// A to Z (`ReadingOrder`). A list with nothing in it is left out.
+    public let sections: [Section]
+
+    /// Every row, in the page's order.
+    public var rows: [Row] { sections.flatMap(\.rows) }
 
     /// Whether a book can go to the Watch at all: one with a read-along the
     /// library can serve. The Watch plays nothing else.
@@ -265,20 +333,21 @@ public struct WatchAddBooks: Equatable, Sendable {
     }
 
     public init(state: PhoneBridgeState, library: [Book]) {
-        rows = library.filter(Self.offers)
-            .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
-            .map { Self.row(for: $0, state: state) }
+        let groups = ReadingOrder.groups(library.filter(Self.offers)).map { Self.row(for: $0, state: state) }
+        sections = [
+            Section(title: PhoneWatchCopy.currentlyReading, rows: groups.reading),
+            Section(title: PhoneWatchCopy.allBooks, rows: groups.rest),
+        ].filter { !$0.rows.isEmpty }
     }
 
-    /// One book's row: also what the switch on the book's own screen shows.
+    /// One book's row: also what the book's own screen shows.
     public static func row(for book: Book, state: PhoneBridgeState) -> Row {
         let onWatch = state.booksOnWatch.first { $0.id == book.uuid }
         let bytes = onWatch.map(\.bytes).flatMap { $0 > 0 ? $0 : nil } ?? Self.bytes(of: book)
         let size = bytes.map { ByteCountText.text($0) }
-        let standing = onWatch.flatMap { WatchStanding($0.state) }
         let isOn = state.keeps(book.uuid)
 
-        var warning = standing?.warning
+        var warning = onWatch.flatMap { WatchStanding($0.state) }?.warning
         var note: String?
         // For a book that is wanted and not there yet, what the iPhone can
         // tell before the Watch has tried. What the Watch found on trying
@@ -297,9 +366,42 @@ public struct WatchAddBooks: Equatable, Sendable {
                 break
             }
         }
+        let control = Self.control(onWatch: onWatch, isOn: isOn, hasWarning: warning != nil)
         return Row(
-            id: book.uuid, title: book.title,
-            status: [size, standing?.plain].compactMap(\.self).joined(separator: " · "),
-            isOn: isOn, warning: warning, note: note)
+            id: book.uuid, title: book.title, size: size, line: Self.line(control, onWatch: onWatch),
+            control: control, isOn: isOn, warning: warning, note: note)
+    }
+
+    /// - Parameters:
+    ///   - onWatch: what the Watch last said of the book, if it has.
+    ///   - isOn: whether the book is wanted on the Watch, or there.
+    ///   - hasWarning: whether the book cannot arrive as things stand.
+    static func control(onWatch: WatchBookStatus?, isOn: Bool, hasWarning: Bool) -> Row.Control {
+        if hasWarning { return .attention }
+        guard let onWatch else { return isOn ? .waitingForWatch : .add }
+        switch onWatch.state {
+        case .onWatch: return .onWatch
+        case .downloading: return .downloading(fraction: onWatch.fraction)
+        case .waiting: return .waiting
+        case .paused: return .paused(fraction: onWatch.fraction)
+        // A state a later Watch names: the book is on its list, and nothing
+        // more is claimed for it.
+        default: return .waitingForWatch
+        }
+    }
+
+    /// What follows the size: where the book stands, in the control's words.
+    /// Nil for a book not asked for, and for one whose warning says it.
+    static func line(_ control: Row.Control, onWatch: WatchBookStatus?) -> String? {
+        switch control {
+        case .add, .attention: nil
+        case .waitingForWatch: PhoneWatchCopy.waitingForWatch
+        // Off Wi-Fi only where the Watch said so: one that did not say gives
+        // no reason, and none is made up for it.
+        case .waiting: onWatch?.offWiFi == true ? PhoneWatchCopy.waitingForWiFi : PhoneWatchCopy.waitingToDownload
+        case let .downloading(fraction): PhoneWatchCopy.downloading(fraction)
+        case .paused: PhoneWatchCopy.paused
+        case .onWatch: PhoneWatchCopy.onYourWatch
+        }
     }
 }

@@ -406,16 +406,157 @@ extension WidgetStorage {
             }
         }
 
-        @Test("the switch is offered only for a book with a read-along the Watch could play")
+        @Test("the Watch's row is offered only for a book with a read-along the Watch could play")
         func theSwitchNeedsAReadalong() async throws {
             let fixture = try await Self.signedIn()
             defer { fixture.tearDown() }
             let text = try #require(fixture.app.bookByUUID["text-only"])
             #expect(fixture.companion.keepRow(for: text) == nil)
-            #expect(fixture.companion.addBooks.rows.map(\.title) == ["First", "Second", "Third"])
+            // First has a place short of the end, and no status: being read.
+            #expect(fixture.companion.addBooks.sections.map(\.title) == ["Currently reading", "All books"])
+            #expect(fixture.companion.addBooks.sections.map { $0.rows.map(\.title) } == [["First"], ["Second", "Third"]])
+        }
+
+        /// The owner's ask: the book wanted from a long list is the one being
+        /// read, so those come first, the most recently read at the top.
+        @Test("Add books lists the books being read first, most recently read first, then the rest A to Z")
+        func currentlyReadingFirst() async throws {
+            let fixture = try await Self.signedIn()
+            defer { fixture.tearDown() }
+            fixture.app.books = [
+                Self.readalong("Anna Karenina", uuid: "book-anna"),
+                Self.readalong("Zuleika Dobson", uuid: "book-zuleika", position: Self.stamp - 60_000),
+                Self.readalong("Middlemarch", uuid: "book-middlemarch", position: Self.stamp),
+                Self.readalong("Bleak House", uuid: "book-bleak"),
+                SharedFixtures.book("Text only", uuid: "text-only"),
+            ]
+            fixture.app.rebuildDerived()
+            let page = fixture.companion.addBooks
+            #expect(page.sections.map(\.title) == ["Currently reading", "All books"])
+            #expect(page.sections[0].rows.map(\.title) == ["Middlemarch", "Zuleika Dobson"])
+            #expect(page.sections[1].rows.map(\.title) == ["Anna Karenina", "Bleak House"])
         }
 
         // MARK: - Add books, and Remove
+
+        /// CLAUDE.md's rule for a per-row action: each of the page's actions
+        /// is tried on a middle row and on the last, and the book it reached
+        /// is named, by the command sent or the set published. They go by the
+        /// row's own book, as the page's buttons, swipe and menu do.
+        @Test("Add, the ring's stop and Remove each reach their own row's book, in the middle and at the end")
+        func rowActionsReachTheirBook() async throws {
+            let fixture = try await Self.signedIn()
+            defer { fixture.tearDown() }
+            let (fourth, fifth, sixth) = ("book-fourth", "book-fifth", "book-sixth")
+            fixture.app.books = [
+                Self.readalong("First", uuid: LifecycleServer.first, bytes: 640_000_000, position: Self.stamp),
+                Self.readalong("Second", uuid: LifecycleServer.second, bytes: 300_000_000),
+                Self.readalong("Third", uuid: Self.third, bytes: 210_000_000),
+                Self.readalong("Fourth", uuid: fourth, bytes: 100_000_000),
+                Self.readalong("Fifth", uuid: fifth, bytes: 100_000_000),
+                Self.readalong("Sixth", uuid: sixth, bytes: 100_000_000),
+            ]
+            fixture.app.rebuildDerived()
+            fixture.bridge.changeSettings { $0.set(\.keepAtMostBytes, to: 8_000_000_000, at: $1, on: .phone) }
+            var status = Self.watchContext.status
+            status.books[1].bytes = 300_000_000
+            status.books.append(WatchBookStatus(
+                id: fourth, title: "Fourth", bytes: 100_000_000, state: .onWatch, fraction: 1))
+            status.books.append(WatchBookStatus(
+                id: sixth, title: "Sixth", bytes: 100_000_000, state: .downloading, fraction: 0.2))
+            fixture.bridge.received(context: WatchContext(status: status).propertyList)
+
+            func controls() -> [String: WatchAddBooks.Row.Control] {
+                Dictionary(uniqueKeysWithValues: fixture.companion.addBooks.rows.map { ($0.id, $0.control) })
+            }
+            let rows = fixture.companion.addBooks.rows
+            try #require(rows.map(\.title) == ["First", "Fifth", "Fourth", "Second", "Sixth", "Third"])
+            let before = controls()
+            try #require(before == [
+                LifecycleServer.first: .onWatch, fifth: .add, fourth: .onWatch,
+                LifecycleServer.second: .downloading(fraction: 0.4), sixth: .downloading(fraction: 0.2),
+                Self.third: .onWatch,
+            ])
+
+            // Add, on a middle row.
+            fixture.companion.keep(rows[1].id, onWatch: true)
+            #expect(fixture.transport.contexts.last?.desired?.books == [fifth])
+            #expect(controls()[fifth] == .waitingForWatch)
+            #expect(controls().filter { $0.key != fifth } == before.filter { $0.key != fifth }, "Add moved another row")
+
+            // Remove, from the tick's menu, on a middle row.
+            fixture.companion.keep(rows[2].id, onWatch: false)
+            #expect(fixture.transport.commands.last == .remove(bookID: fourth, revision: 1))
+            #expect(controls()[fourth] == .add)
+
+            // The ring's stop, on a middle row.
+            fixture.companion.keep(rows[3].id, onWatch: false)
+            #expect(fixture.transport.commands.last == .remove(bookID: LifecycleServer.second, revision: 1))
+            #expect(controls()[LifecycleServer.second] == .add)
+            #expect(controls()[sixth] == .downloading(fraction: 0.2), "the stop reached another row")
+
+            // Remove, on the last row.
+            fixture.companion.keep(rows[5].id, onWatch: false)
+            #expect(fixture.transport.commands.last == .remove(bookID: Self.third, revision: 1))
+            #expect(controls()[Self.third] == .add)
+
+            // Add, on the last row: wanted again, and the Watch still has it.
+            fixture.companion.keep(rows[5].id, onWatch: true)
+            #expect(fixture.transport.contexts.last?.desired?.books == [fifth, Self.third])
+            #expect(controls()[Self.third] == .onWatch)
+
+            // The ring's stop, on the last row, once the Watch is fetching it.
+            status.books[2].state = .downloading
+            status.books[2].fraction = 0.5
+            fixture.bridge.received(context: WatchContext(status: status).propertyList)
+            try #require(controls()[Self.third] == .downloading(fraction: 0.5))
+            let last = try #require(fixture.companion.addBooks.rows.last)
+            fixture.companion.keep(last.id, onWatch: false)
+            let revision = try #require(fixture.transport.contexts.last?.desired?.revision)
+            #expect(fixture.transport.commands.last == .remove(bookID: Self.third, revision: revision))
+            #expect(fixture.transport.contexts.last?.desired?.books == [fifth])
+            #expect(fixture.transport.commands == [
+                .remove(bookID: fourth, revision: 1), .remove(bookID: LifecycleServer.second, revision: 1),
+                .remove(bookID: Self.third, revision: 1), .remove(bookID: Self.third, revision: revision),
+            ])
+        }
+
+        @Test("while a page with a book on its way is open, the Watch is asked how it is getting on, and not after")
+        func followsTheWatch() async throws {
+            let fixture = try await Self.signedIn()
+            defer { fixture.tearDown() }
+            fixture.companion.statusInterval = .milliseconds(20)
+            // Room for the second book, so that it is not held back for its size.
+            fixture.bridge.changeSettings { $0.set(\.keepAtMostBytes, to: 8_000_000_000, at: $1, on: .phone) }
+            var status = Self.watchContext.status
+            status.books[1].fraction = 0.6
+            fixture.transport.statusAnswer = status
+
+            let following = Task { await fixture.companion.followStatus() }
+            for _ in 0 ..< 300 where fixture.transport.requests.count < 3 {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            following.cancel()
+            await following.value
+            #expect(fixture.transport.requests.count >= 3, "asked once and not again")
+            #expect(fixture.transport.requests.allSatisfy { $0 == .statusRequest })
+            let second = try #require(fixture.app.bookByUUID[LifecycleServer.second])
+            #expect(fixture.companion.keepRow(for: second)?.control == .downloading(fraction: 0.6))
+            #expect(fixture.companion.keepRow(for: second)?.status == "3.2 GB · Downloading · 60%")
+
+            let asked = fixture.transport.requests.count
+            try await Task.sleep(for: .milliseconds(100))
+            #expect(fixture.transport.requests.count == asked, "it went on asking after the page closed")
+
+            // A Watch out of reach is not asked at all.
+            fixture.transport.watchBecomes(
+                WatchPresence(isSupported: true, isPaired: true, isWatchAppInstalled: true, isReachable: false))
+            let away = Task { await fixture.companion.followStatus() }
+            try await Task.sleep(for: .milliseconds(100))
+            away.cancel()
+            await away.value
+            #expect(fixture.transport.requests.count == asked)
+        }
 
         @Test("a switch turned on is a new revision naming that book, and off is a command naming it")
         func switches() async throws {
@@ -683,8 +824,23 @@ struct WatchFixtureTests {
         #expect(WatchAddBooks.offers(pride))
         #expect(library[WatchFixture.timeMachineID] == nil)
         #expect(library[WatchFixture.aliceID] == nil)
-        #expect(WatchFixture.context.status.books.map(\.id)
-            == [FixtureLibrary.readalongUUID, WatchFixture.timeMachineID, WatchFixture.prideID, WatchFixture.aliceID])
+        #expect(WatchFixture.context.status.books.map(\.id) == [
+            FixtureLibrary.readalongUUID, WatchFixture.timeMachineID, WatchFixture.prideID, WatchFixture.emmaID,
+            WatchFixture.treasureIslandID, WatchFixture.aliceID,
+        ])
+        // The Add books page's own read-alongs are the library's only beside
+        // the stand-in, and are read-alongs the Watch could play.
+        let added = try watchRows()
+        #expect(added.map(\.uuid) == [
+            WatchFixture.emmaID, WatchFixture.treasureIslandID, WatchFixture.windInTheWillowsID,
+            WatchFixture.littleWomenID,
+        ])
+        #expect(added.allSatisfy { library[$0.uuid] == nil && WatchAddBooks.offers($0) && !ReadingOrder.isReading($0) })
+        #expect(!WatchFixture.isRequested, "the tests' own launch asked for the stand-in")
+    }
+
+    private func watchRows() throws -> [Book] {
+        try JSONDecoder().decode([Book].self, from: JSONSerialization.data(withJSONObject: WatchFixture.catalogueRows))
     }
 
     /// "Listened on Apple Watch" shows only where the book's own timestamp is
@@ -701,21 +857,42 @@ struct WatchFixtureTests {
     func thePage() throws {
         let context = WatchFixture.context
         #expect(try WatchContext(propertyList: context.propertyList) == context)
-        var state = PhoneBridgeState()
+        // As the launch has it: what was kept, then the sign-in, then the Watch.
+        var state = PhoneBridgeState(propertyList: WatchFixture.kept)
         state.observe(.signedIn(server: UITestFixture.server, accountID: "fixture-user", user: "Sweep"))
         state.receive(context)
         let page = WatchSettingsPage(state: state)
         #expect(page.rowValue == "Signed in")
         #expect(page.storage == "1.5 GB of books")
         #expect(page.storageFraction == 0.75)
-        #expect(page.books.map(\.detail) == ["640 MB", "860 MB", "3.2 GB", "210 MB · Downloading to Watch"])
-        #expect(page.books.map(\.warning) == [
-            nil, nil, "Couldn't download. Open Issa Reader on your Watch to see why.", nil,
+        #expect(page.books.map(\.detail) == [
+            "640 MB", "860 MB", "3.2 GB", "700 MB · Downloading to Watch", "420 MB · Downloading to Watch",
+            "210 MB · Downloading to Watch",
         ])
-        let rows = WatchAddBooks(state: state, library: Array(try library().values)).rows
-        #expect(rows.map(\.title) == ["Peter and Wendy", "Pride and Prejudice"])
-        #expect(rows.map(\.isOn) == [true, true])
-        #expect(rows.last?.warning == "Couldn't download. Open Issa Reader on your Watch to see why.")
+        #expect(page.books.map(\.warning) == [
+            nil, nil, "Couldn't download. Open Issa Reader on your Watch to see why.", nil, nil, nil,
+        ])
+        #expect(state.desired.books == [WatchFixture.windInTheWillowsID], "the kept set was lost at the sign-in")
+
+        // Add books: a row in each state its button is drawn in, under both
+        // titles, as the sweep photographs it.
+        let books = Array(try library().values) + (try watchRows())
+        let addBooks = WatchAddBooks(state: state, library: books)
+        #expect(addBooks.sections.map(\.title) == ["Currently reading", "All books"])
+        #expect(addBooks.sections.map { $0.rows.map(\.title) } == [
+            ["Peter and Wendy", "Pride and Prejudice"],
+            ["Emma", "Little Women", "The Wind in the Willows", "Treasure Island"],
+        ])
+        let rows = addBooks.rows
+        #expect(rows.map(\.control) == [
+            .onWatch, .attention, .downloading(fraction: 0.68), .add, .waitingForWatch, .waiting,
+        ])
+        #expect(rows.map(\.status) == [
+            "640 MB · On your Watch", "3.2 GB", "700 MB · Downloading · 68%", "640 MB",
+            "380 MB · Waiting for your Watch", "420 MB · Waiting for Wi-Fi",
+        ])
+        #expect(rows.map(\.isOn) == [true, true, true, false, true, true])
+        #expect(rows[1].warning == "Couldn't download. Open Issa Reader on your Watch to see why.")
         #expect(WatchCommandProbe.value([]) == "none")
         #expect(WatchCommandProbe.value([.signOut, .remove(bookID: "b")]) == "2:remove:b")
     }

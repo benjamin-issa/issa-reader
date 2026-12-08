@@ -1,12 +1,11 @@
 import Foundation
 
-/// The books switched on for the Watch from the iPhone: what is behind every
-/// "Keep on Apple Watch" switch, and behind "Keep my current book on the
-/// Watch".
+/// The books added to the Watch from the iPhone: what is behind every "Add
+/// to Apple Watch", and behind "Keep my current book on the Watch".
 ///
 /// The iPhone cannot put a book on the Watch. It can only say which books it
 /// wants there, in its application context, and the Watch fetches them from
-/// the library when it is next charging on Wi-Fi. So this is a set and a
+/// the library over Wi-Fi. So this is a set and a
 /// revision number: the Watch acts on a revision once and ignores one older
 /// than the last it acted on, which is why the number only ever rises, and
 /// rises with every change the Watch could see.
