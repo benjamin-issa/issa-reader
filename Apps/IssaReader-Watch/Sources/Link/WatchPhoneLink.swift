@@ -31,7 +31,9 @@ final class WatchPhoneLink: NSObject, WatchPhoneLinking {
     /// The context to send once the session is up, when one was published
     /// before it was.
     private var pendingContext: WatchContext?
-    private var isActivated = false
+    /// The session's answer to being brought up.
+    private var activation = WatchLinkActivation.pending
+    private var isActivated: Bool { activation == .activated }
 
     // How long an interactive message may go unanswered is the message's
     // own (`WatchLinkWait`): the iPhone's app is launched for it if it is
@@ -43,8 +45,10 @@ final class WatchPhoneLink: NSObject, WatchPhoneLinking {
     private static let reachTimeout: Duration = .seconds(6)
 
     /// Returns once the session is up and has handed over everything the
-    /// iPhone sent while the app was not running, or once the task waiting
-    /// is cancelled, which is how the system says its time is up.
+    /// iPhone sent while the app was not running; once it has come up in
+    /// any other state, or not within `WatchLinkWait.delivery`
+    /// (`WatchLinkWait.awaitsDelivery`); or once the task waiting is
+    /// cancelled, which is how the system says its time is up.
     ///
     /// For a wake for the link (`.backgroundTask(.watchConnectivity)`): the
     /// system takes its return to mean the app is done, and returning with
@@ -52,7 +56,11 @@ final class WatchPhoneLink: NSObject, WatchPhoneLinking {
     /// unbegun until the app is next opened.
     func waitUntilDelivered() async {
         guard WCSession.isSupported() else { return }
-        while !isActivated || WCSession.default.hasContentPending, !Task.isCancelled {
+        let began = Date()
+        while !Task.isCancelled, WatchLinkWait.awaitsDelivery(
+            activation, hasContentPending: WCSession.default.hasContentPending,
+            waited: Date().timeIntervalSince(began))
+        {
             try? await Task.sleep(for: .milliseconds(100))
         }
         // Each delivery reaches the app through a hop to the main actor,
@@ -140,7 +148,7 @@ final class WatchPhoneLink: NSObject, WatchPhoneLinking {
     }
 
     private func activated() {
-        isActivated = true
+        activation = .activated
         if let pendingContext {
             self.pendingContext = nil
             publish(pendingContext)
@@ -154,7 +162,11 @@ extension WatchPhoneLink: WCSessionDelegate {
         error: (any Error)?,
     ) {
         if let error { IssaLog.failure("watch link activation", error) }
-        guard activationState == .activated else { return }
+        guard activationState == .activated else {
+            // Nothing will be handed over: a wake waiting for it stops.
+            Task { @MainActor in self.activation = .notActivated }
+            return
+        }
         // What the iPhone said while this app was not running is waiting
         // here, and is the first thing the app needs to hear.
         let waiting = Self.phoneContext(session.receivedApplicationContext)
