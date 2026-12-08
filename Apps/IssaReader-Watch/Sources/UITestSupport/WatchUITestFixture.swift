@@ -180,9 +180,18 @@ enum WatchUITestFixture {
             place: place)
     }
 
+    /// When the books being read were last read, as the library says it:
+    /// The Time Machine an hour ago, Dracula yesterday. The Library lists
+    /// them first, under "Currently reading", and the rest under "All books".
+    private static let readAt: [String: Double] = [
+        timeMachine.id: hoursAgo(1).timeIntervalSince1970 * 1000,
+        dracula.id: hoursAgo(30).timeIntervalSince1970 * 1000,
+    ]
+
     private static func libraryEntry(_ book: FixtureBook) -> WatchLibraryEntry {
         WatchLibraryEntry(
-            id: book.id, title: book.title, author: book.author, duration: book.duration, bytes: book.bytes)
+            id: book.id, title: book.title, author: book.author, duration: book.duration, bytes: book.bytes,
+            isReading: readAt[book.id] != nil, readAt: readAt[book.id])
     }
 
     /// The Time Machine, part-way through chapter 12.

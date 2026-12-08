@@ -726,8 +726,10 @@ final class WatchAppModel {
         shelf.shelf.entry(bookID)?.title ?? entry(bookID)?.title ?? stalled.item(bookID)?.title ?? ""
     }
 
-    var libraryRows: [WatchLibraryRow] {
-        library.map { entry in
+    /// The Library's rows under its two captions: the books being read,
+    /// then the rest (`WatchLibraryFilter.ordered`).
+    var libraryRows: ReadingOrder.Groups<WatchLibraryRow> {
+        WatchLibraryFilter.ordered(library).map { entry in
             WatchLibraryRow(entry: entry, shelf: shelf.shelf.entry(entry.id), download: presentation(for: entry.id))
         }
     }
