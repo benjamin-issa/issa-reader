@@ -96,8 +96,24 @@ final class LayoutInvariantsTests: XCTestCase {
         }
     }
 
-    /// …and one that reaches further than the backdrops UIKit draws, or
-    /// further on one side than the other, is not one of them.
+    /// …on every phone: the Pro Max's list keeps 20 points, and the Duo's
+    /// outer display reaches its unsafe trailing edge as well…
+    func testTheBackdropsOfEveryPhoneAreNotContent() {
+        let proMax = CGRect(x: 0, y: 0, width: 440, height: 956)
+        let wider = Fake.node(type: .collectionView, x: 0, width: 440, children: [
+            Fake.node(type: .other, x: -20, width: 480, children: []),
+        ])
+        assertScrollContentFits(wider, LayoutReference(window: proMax, safe: proMax, screenMargin: 16))
+        let duo = CGRect(x: 0, y: 0, width: 466, height: 678)
+        let duoSafe = CGRect(x: 0, y: 0, width: 466 - 84, height: 678 - 34)
+        let outer = Fake.node(type: .collectionView, x: 0, width: 466, children: [
+            Fake.node(type: .other, x: -20, width: 570, children: []),
+        ])
+        assertScrollContentFits(outer, LayoutReference(window: duo, safe: duoSafe, screenMargin: 16))
+    }
+
+    /// …and one that reaches further than a list's margin on either side is
+    /// not one of them.
     func testAWideOrLopsidedEmptyElementUnderAListFails() {
         let wide = Fake.node(type: .collectionView, x: 0, width: 402, children: [
             Fake.node(type: .other, x: -40, width: 482, children: []),
