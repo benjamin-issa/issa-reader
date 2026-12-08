@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Testing
 
 @testable import IssaCore
@@ -315,6 +316,37 @@ struct DownloadInterruptionTests {
                 "the cancelled transfer moved its file into place anyway")
         #expect(finished.isEmpty, "onFinished would have put the book back on the shelf")
         #expect(subject.state(for: job) == nil, "no row for a transfer the reader stopped")
+        await subject.shutDown()
+    }
+
+    /// The same race a step earlier. A report is judged on the session's
+    /// queue and written on the main actor, and a cancel can land between
+    /// the two: judged live, progress and a failure were then written into
+    /// the row the cancel had just cleared, and the cancelled download came
+    /// back as "The download was interrupted". A remake meets this every
+    /// time: the old transfer's cancellation is reported as the new one is
+    /// made.
+    @Test("a report judged before a cancel and arriving after it writes nothing")
+    func aReportOvertakenByACancelWritesNothing() async {
+        let subject = manager()
+        let job = DownloadManager.Job(bookUUID: "b", format: .readaloud)
+        await subject.start(job)
+        let task = URLSession.shared.downloadTask(with: URL(string: "http://example.test/file")!)
+        task.taskDescription = subject.liveTaskDescription(for: job)
+
+        subject.urlSession(
+            URLSession.shared, downloadTask: task,
+            didWriteData: 512, totalBytesWritten: 512, totalBytesExpectedToWrite: 1_024)
+        subject.urlSession(
+            URLSession.shared, task: task,
+            didCompleteWithError: NSError(
+                domain: NSURLErrorDomain, code: NSURLErrorNetworkConnectionLost,
+                userInfo: [NSURLSessionDownloadTaskResumeData: Data("resume".utf8)]))
+        subject.cancel(job)
+        for _ in 0 ..< 5 { await Task.yield() }
+
+        #expect(subject.state(for: job) == nil, "the cancelled download came back as \(String(describing: subject.state(for: job)))")
+        #expect(!subject.hasResumeData(for: job))
         await subject.shutDown()
     }
 
@@ -843,38 +875,6 @@ struct DownloadFenceTests {
         await subject.shutDown()
     }
 
-    /// The Watch's transfers for books chosen on the iPhone were made in a
-    /// discretionary session, and keep that for life. A launch whose session
-    /// is no longer discretionary makes again the ones still waiting their
-    /// turn, and leaves alone any that has bytes.
-    @Test("a reattached transfer that has received nothing is made again, and one that has bytes is let be")
-    func unbegunTransfersAreMadeAgain() async {
-        let root = temporary()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let subject = manager(books: root.appending(path: "Books", directoryHint: .isDirectory))
-        let waiting = DownloadManager.Job(bookUUID: "waiting", format: .readaloud)
-        let arriving = DownloadManager.Job(bookUUID: "arriving", format: .readaloud)
-
-        let queued = URLSession.shared.downloadTask(with: unreachableServer.appending(path: "waiting"))
-        queued.taskDescription = DownloadManager.encode(waiting)
-        let carried = await DownloadStubProtocol.finishedTask(.epub)
-        carried.taskDescription = DownloadManager.encode(arriving)
-        #expect(DownloadManager.hasReceivedNothing(queued))
-        #expect(!DownloadManager.hasReceivedNothing(carried), "bytes have arrived")
-        subject.adopt([queued, carried])
-
-        #expect(await subject.restartUnbegun() == [waiting])
-        #expect(queued.state == .canceling || queued.state == .completed, "the old transfer goes on waiting")
-        #expect(subject.hasTask(for: waiting), "no new transfer was made")
-        #expect(subject.request(for: waiting)?.url != queued.originalRequest?.url, "the old transfer was kept")
-        #expect(subject.request(for: waiting)?.url?.path().hasSuffix("/waiting/files") == true)
-        #expect(subject.state(for: waiting)?.isActive == true)
-        // The one with bytes is the same transfer it was.
-        #expect(subject.request(for: arriving)?.url == carried.originalRequest?.url)
-        #expect(!DownloadManager.hasReceivedNothing(queued), "a transfer that has stopped is not made again")
-        await subject.shutDown()
-    }
-
     /// The first launch after upgrading from a build that kept no fence. It
     /// has no record of the numbers the last process reached, so it cannot
     /// tell a stale stamp from a live one — and throwing a finished book away
@@ -999,6 +999,284 @@ struct DownloadFenceTests {
 
         #expect(subject.state(for: job)?.isFailure == true,
                 "swallowed as the old pause, the row stays at downloading with nothing behind it")
+        await subject.shutDown()
+    }
+}
+
+/// Stands in for the system's answer to a remake's pause: the test says
+/// when it comes, and with what.
+private actor ResumeDataGate {
+    private var held: CheckedContinuation<Data?, Never>?
+    private var holding: CheckedContinuation<Void, Never>?
+
+    func hold() async -> Data? {
+        await withCheckedContinuation { continuation in
+            held = continuation
+            holding?.resume()
+            holding = nil
+        }
+    }
+
+    /// Returns once `hold()` is waiting.
+    func waitUntilHeld() async {
+        guard held == nil else { return }
+        await withCheckedContinuation { holding = $0 }
+    }
+
+    func release(_ data: Data?) {
+        held?.resume(returning: data)
+        held = nil
+    }
+}
+
+/// A server that sends the first tenth of a 1,000-byte file and then goes
+/// quiet, and answers a request for the rest from where it asks. Each test
+/// asks its own host, whose requests' ranges are kept for it to read.
+final class PartialStubProtocol: URLProtocol, @unchecked Sendable {
+    private static let asked = OSAllocatedUnfairLock(initialState: [String: [String?]]())
+
+    static func ranges(asked host: String) -> [String?] {
+        asked.withLock { $0[host] ?? [] }
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let url = request.url, let host = url.host() else { return }
+        let range = request.value(forHTTPHeaderField: "Range")
+        Self.asked.withLock { $0[host, default: []].append(range) }
+        var headers = [
+            "Content-Type": "application/epub+zip", "Accept-Ranges": "bytes", "ETag": "\"partial\"",
+            "Last-Modified": "Wed, 02 Dec 2026 10:00:00 GMT",
+        ]
+        if range == nil {
+            headers["Content-Length"] = "1000"
+        } else {
+            headers["Content-Length"] = "900"
+            headers["Content-Range"] = "bytes 100-999/1000"
+        }
+        let response = HTTPURLResponse(
+            url: url, statusCode: range == nil ? 200 : 206, httpVersion: "HTTP/1.1", headerFields: headers)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(repeating: 0x2A, count: 100))
+    }
+
+    override func stopLoading() {}
+}
+
+/// `remake(_:)`: a transfer stopped with its resume data and made again from
+/// it, for the Watch, whose transfers made in the background, or in the
+/// iPhone's session while it was discretionary, wait for the charger. It
+/// replaced a launch-time remake that threw away bytes, could lose a book in
+/// its cancel-then-start window, and started again a book removed meanwhile.
+@Suite("Making a transfer again")
+@MainActor
+struct DownloadRemakeTests {
+    private func manager(tokens: any TokenProviding = StubTokens()) -> DownloadManager {
+        DownloadManager(
+            baseURL: unreachableServer,
+            tokens: tokens,
+            identifier: "test.\(UUID().uuidString)",
+            fenceStore: nil,
+            destinationFor: { _ in URL(fileURLWithPath: "/dev/null") },
+        )
+    }
+
+    /// Progress for the transfer under way, as the session would report it.
+    private func arrive(_ written: Int64, of total: Int64, for job: DownloadManager.Job, in subject: DownloadManager) async {
+        let task = URLSession.shared.downloadTask(with: unreachableServer.appending(path: "file"))
+        task.taskDescription = subject.liveTaskDescription(for: job)
+        subject.urlSession(
+            URLSession.shared, downloadTask: task,
+            didWriteData: written, totalBytesWritten: written, totalBytesExpectedToWrite: total)
+        await settle { subject.state(for: job)?.fraction == Double(written) / Double(total) }
+    }
+
+    /// The finding's own case: a transfer with bytes, made again, starts
+    /// from them. Through a real session, with a server that answers a
+    /// range, so what is asserted is what the library is asked for.
+    @Test("a transfer made again carries on from what it had received")
+    func theBytesAreKept() async throws {
+        let host = "partial-\(UUID().uuidString.lowercased()).download.test"
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [PartialStubProtocol.self]
+        let subject = DownloadManager(
+            baseURL: try #require(URL(string: "http://\(host)")),
+            tokens: StubTokens(),
+            identifier: "test.\(UUID().uuidString)",
+            fenceStore: nil,
+            sessionConfiguration: configuration,
+            destinationFor: { _ in URL(fileURLWithPath: "/dev/null") },
+        )
+        let job = DownloadManager.Job(bookUUID: "b", format: .readaloud)
+        await subject.start(job)
+        await settle { subject.state(for: job)?.fraction == 0.1 }
+        let received = DownloadManager.State.downloading(fractionCompleted: 0.1, bytesWritten: 100, totalBytes: 1_000)
+        #expect(subject.state(for: job) == received)
+
+        #expect(await subject.remake(job), "no new transfer was made")
+        #expect(subject.hasTask(for: job))
+        #expect(!subject.hasResumeData(for: job), "the new transfer was not made from the old one's data")
+        #expect(subject.state(for: job) == received, "drawn as starting again from nothing")
+        await settle { PartialStubProtocol.ranges(asked: host).count == 2 }
+        #expect(PartialStubProtocol.ranges(asked: host) == [nil, "bytes=100-"], "the whole file was asked for again")
+        await subject.shutDown()
+    }
+
+    /// The iPhone removes the book while the old transfer lets go. Started
+    /// anyway, it downloaded a book nobody wanted, and in the Watch's case
+    /// one the iPhone had just taken off it.
+    @Test("a cancel while the old transfer lets go wins: nothing is started")
+    func aCancelMeanwhileWins() async {
+        let subject = manager()
+        let job = DownloadManager.Job(bookUUID: "b", format: .readaloud)
+        await subject.start(job)
+        let gate = ResumeDataGate()
+        subject.pauseForResumeData = { task in
+            task.cancel()
+            return await gate.hold()
+        }
+
+        let remaking = Task { await subject.remake(job) }
+        await gate.waitUntilHeld()
+        subject.cancel(job)
+        await gate.release(Data("resume".utf8))
+
+        #expect(await remaking.value == false)
+        #expect(!subject.hasTask(for: job), "a transfer was made for a book removed meanwhile")
+        #expect(subject.state(for: job) == nil)
+        #expect(!subject.hasResumeData(for: job))
+        await subject.shutDown()
+    }
+
+    /// A stop is a sign-out: the same, for every job.
+    @Test("a stop while the old transfer lets go wins as well")
+    func aStopMeanwhileWins() async {
+        let subject = manager()
+        let job = DownloadManager.Job(bookUUID: "b", format: .readaloud)
+        await subject.start(job)
+        let gate = ResumeDataGate()
+        subject.pauseForResumeData = { task in
+            task.cancel()
+            return await gate.hold()
+        }
+
+        let remaking = Task { await subject.remake(job) }
+        await gate.waitUntilHeld()
+        subject.stop()
+        await gate.release(nil)
+
+        #expect(await remaking.value == false)
+        #expect(!subject.hasTask(for: job))
+        #expect(subject.state(for: job) == nil)
+        await subject.shutDown()
+    }
+
+    /// The wearer's Pause, pressed in the same moment: the book stays paused,
+    /// with what had arrived kept for Resume.
+    @Test("a pause while the old transfer lets go leaves the job paused, with its resume data")
+    func aPauseMeanwhileKeepsTheData() async {
+        let subject = manager()
+        let job = DownloadManager.Job(bookUUID: "b", format: .readaloud)
+        await subject.start(job)
+        await arrive(512, of: 1_024, for: job, in: subject)
+        let gate = ResumeDataGate()
+        subject.pauseForResumeData = { task in
+            task.cancel()
+            return await gate.hold()
+        }
+
+        let remaking = Task { await subject.remake(job) }
+        await gate.waitUntilHeld()
+        subject.pause(job)
+        #expect(subject.state(for: job) == .paused(fractionCompleted: 0.5))
+        await gate.release(Data("resume".utf8))
+
+        #expect(await remaking.value == false)
+        #expect(subject.state(for: job) == .paused(fractionCompleted: 0.5), "the pause was undone")
+        #expect(!subject.hasTask(for: job))
+        #expect(subject.hasResumeData(for: job), "Resume would start from nothing")
+        await subject.shutDown()
+    }
+
+    /// Asked again meanwhile, as the Watch's own Download or the iPhone's set
+    /// arriving again would: one transfer, the remake's.
+    @Test("a start while the old transfer lets go is left to the remake")
+    func aStartMeanwhileIsTheRemakes() async {
+        let subject = manager()
+        let job = DownloadManager.Job(bookUUID: "b", format: .readaloud)
+        await subject.start(job)
+        let gate = ResumeDataGate()
+        subject.pauseForResumeData = { task in
+            task.cancel()
+            return await gate.hold()
+        }
+
+        let remaking = Task { await subject.remake(job) }
+        await gate.waitUntilHeld()
+        await subject.start(job)
+        await gate.release(nil)
+
+        #expect(await remaking.value)
+        #expect(subject.hasTask(for: job))
+        #expect(subject.state(for: job) == .queued)
+        await subject.shutDown()
+    }
+
+    /// The old transfer's own cancellation reported after the new transfer
+    /// exists. Let through, it took the new transfer's handle away, and the
+    /// row could no longer be paused.
+    @Test("the old transfer's late cancellation does not touch the new one")
+    func theOldTransferIsFencedOut() async {
+        let subject = manager()
+        let job = DownloadManager.Job(bookUUID: "b", format: .readaloud)
+        await subject.start(job)
+        let old = subject.liveTaskDescription(for: job)
+        subject.pauseForResumeData = { task in
+            task.cancel()
+            return nil
+        }
+
+        #expect(await subject.remake(job))
+        let stale = URLSession.shared.downloadTask(with: unreachableServer.appending(path: "file"))
+        stale.taskDescription = old
+        subject.urlSession(
+            URLSession.shared, task: stale,
+            didCompleteWithError: NSError(domain: NSURLErrorDomain, code: NSURLErrorCancelled))
+        for _ in 0 ..< 5 { await Task.yield() }
+
+        #expect(subject.hasTask(for: job), "the new transfer's handle went with the old one")
+        #expect(subject.state(for: job) == .queued)
+        #expect(subject.liveTaskDescription(for: job) != old)
+        await subject.shutDown()
+    }
+
+    /// Nothing to make again: never asked for, still waiting for its token,
+    /// paused by the wearer, or failed. Each is left exactly as it was.
+    @Test("a job with no transfer under way is not made again")
+    func noTransferNoRemake() async {
+        let tokens = GatedTokens()
+        let subject = manager(tokens: tokens)
+        let never = DownloadManager.Job(bookUUID: "never", format: .readaloud)
+        #expect(await subject.remake(never) == false)
+        #expect(subject.state(for: never) == nil)
+
+        let starting = DownloadManager.Job(bookUUID: "starting", format: .readaloud)
+        let start = Task { await subject.start(starting) }
+        await tokens.waitUntilEntered()
+        #expect(await subject.remake(starting) == false, "made again before it was made")
+        #expect(subject.state(for: starting) == .queued)
+        await tokens.release()
+        await start.value
+        #expect(subject.hasTask(for: starting))
+
+        let paused = DownloadManager.Job(bookUUID: "paused", format: .readaloud)
+        await subject.start(paused)
+        subject.pause(paused)
+        await settle { subject.pauseCallbacksDelivered > 0 }
+        #expect(await subject.remake(paused) == false)
+        #expect(subject.state(for: paused) == .paused(fractionCompleted: 0))
         await subject.shutDown()
     }
 }

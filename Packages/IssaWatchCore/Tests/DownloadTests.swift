@@ -158,6 +158,78 @@ struct DownloadPresentationTests {
     }
 }
 
+/// The in-front nudge: a transfer that has stalled on Wi-Fi is made again,
+/// once a visit, so it leaves the system's discretion.
+@Suite("Which stalled downloads are made again while the app is in front")
+struct DownloadNudgeTests {
+    static let fetching = DownloadManager.State.downloading(
+        fractionCompleted: 0.42, bytesWritten: 270_000_000, totalBytes: 640_000_000)
+
+    /// Three books, the first moving and the middle and last stalled: the
+    /// answer names exactly the stalled ones, not the first.
+    @Test("a transfer under way with nothing for the stall time on Wi-Fi is made again, and one moving is not")
+    func stalledOnly() {
+        var nudge = DownloadNudge()
+        let states: [String: DownloadManager.State] = [
+            "alice": Self.fetching, "dracula": .queued, "emma": Self.fetching,
+        ]
+        let due = nudge.due(states: states, idle: ["alice": 3, "dracula": 20, "emma": 45], isOnWiFi: true)
+        #expect(due == ["dracula", "emma"])
+    }
+
+    @Test("not before the stall time, nor for a book nobody was timing")
+    func theStallTime() {
+        var nudge = DownloadNudge()
+        let states: [String: DownloadManager.State] = ["alice": Self.fetching]
+        let early = nudge.due(states: states, idle: ["alice": 19.9], isOnWiFi: true)
+        let untimed = nudge.due(states: states, idle: [:], isOnWiFi: true)
+        let stalled = nudge.due(states: states, idle: ["alice": 20], isOnWiFi: true)
+        #expect(early.isEmpty)
+        #expect(untimed.isEmpty)
+        #expect(stalled == ["alice"])
+        #expect(DownloadPresentation.stallAfter == 20)
+    }
+
+    @Test("off Wi-Fi, or not yet knowing, nothing is made again: it would wait however it was made")
+    func onlyOnWiFi() {
+        var nudge = DownloadNudge()
+        let states: [String: DownloadManager.State] = ["alice": Self.fetching]
+        let off = nudge.due(states: states, idle: ["alice": 60], isOnWiFi: false)
+        let unknown = nudge.due(states: states, idle: ["alice": 60], isOnWiFi: nil)
+        let on = nudge.due(states: states, idle: ["alice": 60], isOnWiFi: true)
+        #expect(off.isEmpty)
+        #expect(unknown.isEmpty)
+        #expect(on == ["alice"])
+    }
+
+    @Test("a paused, failed or finished download is not made again")
+    func onlyUnderWay() {
+        var nudge = DownloadNudge()
+        let states: [String: DownloadManager.State] = [
+            "alice": .paused(fractionCompleted: 0.42), "dracula": .failed("The server returned 500."),
+            "emma": .finished,
+        ]
+        let due = nudge.due(states: states, idle: ["alice": 60, "dracula": 60, "emma": 60], isOnWiFi: true)
+        #expect(due.isEmpty)
+    }
+
+    @Test("once a visit: still stalled, it is not made again until the app has left the screen and come back")
+    func onceAVisit() {
+        var nudge = DownloadNudge()
+        let states: [String: DownloadManager.State] = ["alice": .queued, "dracula": Self.fetching]
+        let first = nudge.due(states: states, idle: ["alice": 20], isOnWiFi: true)
+        let again = nudge.due(states: states, idle: ["alice": 80], isOnWiFi: true)
+        // Another book stalling later in the same visit has its own once.
+        let another = nudge.due(states: states, idle: ["alice": 80, "dracula": 20], isOnWiFi: true)
+        nudge.visitEnded()
+        let nextVisit = nudge.due(states: states, idle: ["alice": 20, "dracula": 5], isOnWiFi: true)
+        #expect(first == ["alice"])
+        #expect(again.isEmpty)
+        #expect(another == ["dracula"])
+        #expect(nextVisit == ["alice"])
+    }
+}
+
 @Suite("Which of the Watch's two downloads fetches a book")
 struct WatchDownloadRoutingTests {
     @Test("a book neither manager has goes to the asker's own")
@@ -182,17 +254,6 @@ struct WatchDownloadRoutingTests {
     @Test("the iPhone asking for a book the wearer is fetching changes nothing")
     func phoneLeavesTheWearers() {
         #expect(WatchDownloadRouting.manager(askedBy: .phone, heldBy: .wearer) == nil)
-    }
-
-    @Test("the iPhone's waiting transfers are made again once a launch, once taken back on and with a library to ask")
-    func remakesWaiting() {
-        #expect(WatchDownloadRouting.remakesWaiting(isReattached: true, hasLibrary: true, hasRemade: false))
-        for (reattached, library, remade) in [
-            (false, true, false), (true, false, false), (false, false, false), (true, true, true),
-        ] {
-            #expect(!WatchDownloadRouting.remakesWaiting(
-                isReattached: reattached, hasLibrary: library, hasRemade: remade))
-        }
     }
 }
 

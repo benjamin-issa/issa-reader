@@ -125,6 +125,7 @@ final class WatchAppModel {
     @ObservationIgnored private var assembly = WatchContextAssembly()
     @ObservationIgnored private var lastPublished: WatchContext?
     @ObservationIgnored private var stallClock = DownloadStallClock()
+    @ObservationIgnored private var nudge = DownloadNudge()
     /// Books the iPhone asked to have removed while they were in the
     /// player. Kept between launches: the player is gone at the next one,
     /// and what was waiting on it is done then.
@@ -281,6 +282,7 @@ final class WatchAppModel {
         isInFront = false
         ticker?.cancel()
         ticker = nil
+        nudge.visitEnded()
     }
 
     /// The wrist went down, or the app left the screen: the book's place is
@@ -307,6 +309,25 @@ final class WatchAppModel {
         }
     }
 
+    /// Makes again, once a visit, each download that has had nothing for the
+    /// stall time on Wi-Fi (`DownloadNudge`). Made while the app is in front,
+    /// a transfer is not left to the system's discretion.
+    private func nudgeStalled(at now: Date) {
+        guard isInFront else { return }
+        var states: [String: DownloadManager.State] = [:]
+        var idle: [String: TimeInterval] = [:]
+        for bookID in downloads.inFlight {
+            states[bookID] = downloads.state(for: bookID)
+            idle[bookID] = stallClock.idle(bookID, at: now)
+        }
+        for bookID in nudge.due(states: states, idle: idle, isOnWiFi: conditions.isOnWiFi) {
+            Task {
+                // Made again, it has its own twenty seconds before it is slow.
+                if await downloads.remake(bookID) { stallClock.forget(bookID) }
+            }
+        }
+    }
+
     /// Whether a download is under way or waiting its turn. A paused one is
     /// the wearer's to resume, and nothing about it changes by the second.
     private var hasDownloadMoving: Bool {
@@ -323,6 +344,7 @@ final class WatchAppModel {
                 stallClock.observe(bookID, bytes: 0, at: now)
             }
         }
+        nudgeStalled(at: now)
         noteFailures()
         // Every second while a download moves, and once more as the last
         // stops, so that how it ended is drawn and told. Never for nothing:

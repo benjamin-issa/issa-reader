@@ -500,6 +500,10 @@ final class FixtureDownloads: WatchDownloading {
             fractionCompleted: fraction, bytesWritten: Int64(fraction * 640_000_000), totalBytes: 640_000_000)
     }
 
+    /// A table has no transfer to make again: a stalled scene stays as it
+    /// is drawn.
+    func remake(_: String) async -> Bool { false }
+
     func pause(_ bookID: String) {
         states[bookID] = .paused(fractionCompleted: states[bookID]?.fraction ?? 0)
     }
