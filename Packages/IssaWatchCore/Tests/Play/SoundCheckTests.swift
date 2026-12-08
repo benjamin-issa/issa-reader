@@ -156,7 +156,7 @@ struct SoundCheckTests {
             "askedTwice": "true",
             "firstErrorDomain": "NSOSStatusErrorDomain",
             "firstErrorCode": "1",
-            "outputs": "BluetoothA2DPOutput:AirPods Pro, Speaker:Speaker",
+            "outputs": "BluetoothA2DPOutput, Speaker",
             "charging": "true",
             "speaker": "never",
             "automatic": "true",
@@ -168,6 +168,19 @@ struct SoundCheckTests {
         #expect(plain.logFields["automatic"] == "false")
         #expect(plain.logFields["errorCode"] == nil)
         #expect(plain.logFields["routeWait"] == nil)
+    }
+
+    /// The log is exported for sharing, and headphones are often named for
+    /// their owner. The page, which stays on the Watch, names them.
+    @Test("the log names no output, only its kind; the page names them")
+    func logHoldsNoNames() {
+        let owned = SoundOutput(portType: "BluetoothA2DPOutput", name: "Alice's AirPods Pro")
+        let record = Self.record(SoundActivation(activated: true, outputs: [owned]))
+        for value in record.logFields.values {
+            #expect(!value.contains("Alice"), "a name in the log: \(value)")
+        }
+        #expect(record.logFields["outputs"] == "BluetoothA2DPOutput")
+        #expect(Self.lines(record).contains("Through · Alice's AirPods Pro (BluetoothA2DPOutput)"))
     }
 
     @Test("the last try is kept where the Watch keeps it, and read back whole")
