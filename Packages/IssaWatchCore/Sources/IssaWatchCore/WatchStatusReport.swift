@@ -34,8 +34,11 @@ public enum WatchStatusReport {
     ///   - isOnWiFi: whether the Watch is on Wi-Fi, said beside each
     ///     waiting book so the iPhone can say what it waits for. Nil says
     ///     nothing.
+    ///   - acted: how far the books added on the iPhone have been acted on
+    ///     (`DesiredBooksReconciler.acted`).
     public static func status(
         signedIn: Bool, shelf: WatchShelf, downloads: [Download], isOnWiFi: Bool? = nil,
+        acted: WatchStatus.ActedOn? = nil,
     ) -> WatchStatus {
         var books = shelf.onWatch.map { entry in
             WatchBookStatus(id: entry.id, title: entry.title, bytes: entry.bytes, state: .onWatch, fraction: 1)
@@ -47,7 +50,7 @@ public enum WatchStatusReport {
                 id: download.id, title: download.title, bytes: download.bytes, state: state, fraction: fraction,
                 offWiFi: state == .waiting ? isOnWiFi.map { !$0 } : nil))
         }
-        return WatchStatus(signedIn: signedIn, books: books, usedBytes: shelf.usedBytes, freeBytes: nil)
+        return WatchStatus(signedIn: signedIn, books: books, usedBytes: shelf.usedBytes, freeBytes: nil, acted: acted)
     }
 
     /// A download as the link names it, or nil for one that is over.

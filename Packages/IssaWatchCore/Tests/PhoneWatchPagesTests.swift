@@ -155,7 +155,8 @@ struct PhoneKeepCheckTests {
         theirs.set(\.keepAtMostBytes, to: 4_000_000_000, at: Date(timeIntervalSince1970: 300), on: .watch)
         state.receive(WatchContext(status: WatchStatus(signedIn: true), settings: theirs))
         #expect(state.desired.held.isEmpty)
-        #expect(state.context?.desired == DesiredBooks(revision: 1, books: ["book-dracula"]))
+        #expect(state.context?.desired
+            == DesiredBooks(revision: 1, books: ["book-dracula"], added: ["book-dracula": 1]))
         #expect(WatchAddBooks.row(for: PageBooks.dracula, state: state).warning == nil)
     }
 
@@ -400,7 +401,7 @@ struct WatchAddBooksTests {
         }
         let row = WatchAddBooks.row(for: peter, state: state)
         #expect(row.isOn)
-        #expect(row.control == .waitingForWatch)
+        #expect(row.control == .waitingForWatch(isFollowed: true))
         #expect(row.status == "400 MB · Waiting for your Watch")
         #expect(row.warning == nil)
         #expect(row.note == "To make room, the Watch will remove the book you opened longest ago.")
@@ -458,11 +459,88 @@ struct WatchAddBooksControlTests {
     @Test("asked for, and the Watch has not said it heard: waiting for the Watch")
     func waitingForWatch() {
         let row = Self.row(WatchStatus(signedIn: true)) { $0.keep("book-time-machine", bytes: 640_000_000) }
-        #expect(row.control == .waitingForWatch)
+        #expect(row.control == .waitingForWatch(isFollowed: true))
         #expect(row.status == "640 MB · Waiting for your Watch")
         #expect(row.isOn)
         // Before the Watch has said anything at all, the same.
-        #expect(Self.row(nil) { $0.keep("book-time-machine", bytes: 640_000_000) }.control == .waitingForWatch)
+        #expect(Self.row(nil) { $0.keep("book-time-machine", bytes: 640_000_000) }.control
+            == .waitingForWatch(isFollowed: true))
+    }
+
+    static let addedAt = Date(timeIntervalSince1970: 1_796_500_000)
+
+    /// A Watch before 1.11.0 (80) never says what it has acted on, so a book
+    /// it fetched and let go looks the same as one it has yet to hear of.
+    @Test("a Watch that does not say what it acted on is asked after a book for two minutes, and the row says the same")
+    func waitingForAnOlderWatch() {
+        var state = watchState(status: WatchStatus(signedIn: true), keepAtMost: 8_000_000_000) {
+            $0.keep("book-time-machine", bytes: 640_000_000, at: Self.addedAt)
+        }
+        let book = [PageBooks.timeMachine]
+        #expect(WatchAddBooks.row(for: PageBooks.timeMachine, state: state).control
+            == .waitingForWatch(isFollowed: true))
+        #expect(WatchAddBooks(state: state, library: book).hasBookInFlight)
+
+        state.stopWaiting(at: Self.addedAt.addingTimeInterval(119))
+        #expect(WatchAddBooks.row(for: PageBooks.timeMachine, state: state).control.isInFlight)
+
+        state.stopWaiting(at: Self.addedAt.addingTimeInterval(120))
+        let row = WatchAddBooks.row(for: PageBooks.timeMachine, state: state)
+        #expect(row.control == .waitingForWatch(isFollowed: false))
+        #expect(!row.control.isInFlight)
+        #expect(!WatchAddBooks(state: state, library: book).hasBookInFlight, "the page goes on asking")
+        #expect(row.status == "640 MB · Waiting for your Watch")
+        #expect(row.isOn)
+    }
+
+    /// The four ways a book leaves a Watch of 1.11.0 (80) on its own (Cleanup
+    /// once it is finished, the wearer's Remove, "Keep at most" making room,
+    /// a download given up for want of room) all look the same from here:
+    /// acted on, and no longer listed.
+    @Test("a book the Watch acted on and has let go shows Add, is not on its way, and Add asks for it again")
+    func lettingGo() {
+        var state = watchState(status: nil, keepAtMost: 8_000_000_000) {
+            $0.keep("book-time-machine", bytes: 640_000_000, at: Self.addedAt)
+        }
+        let added = state.desired.revision
+        state.receive(status: WatchStatus(
+            signedIn: true, acted: .init(revision: added, books: ["book-time-machine"])))
+        let row = WatchAddBooks.row(for: PageBooks.timeMachine, state: state)
+        #expect(row.control == .add)
+        #expect(!row.isOn, "Remove is offered for a book the Watch no longer has")
+        #expect(!row.control.isInFlight)
+        #expect(row.status == "640 MB")
+        #expect(row.note == nil && row.warning == nil)
+        #expect(!WatchAddBooks(state: state, library: [PageBooks.timeMachine]).hasBookInFlight)
+        #expect(state.desired.books == ["book-time-machine"], "the set was changed by the Watch's word alone")
+
+        // Add: the same book, under a revision of its own, waited for.
+        state.keep("book-time-machine", bytes: 640_000_000, at: Self.addedAt.addingTimeInterval(3600))
+        #expect(state.desired.books == ["book-time-machine"])
+        #expect(state.desired.revision > added)
+        #expect(state.context?.desired?.added == ["book-time-machine": state.desired.revision])
+        let again = WatchAddBooks.row(for: PageBooks.timeMachine, state: state)
+        #expect(again.control == .waitingForWatch(isFollowed: true))
+        #expect(again.isOn)
+    }
+
+    @Test("a book the Watch has yet to act on, or could not fetch yet, is waited for however long it takes")
+    func notYetActedOn() {
+        var state = watchState(status: nil, keepAtMost: 8_000_000_000) {
+            $0.keep("book-time-machine", bytes: 640_000_000, at: Self.addedAt)
+        }
+        let added = state.desired.revision
+        // The Watch has acted on a set from before the add.
+        state.receive(status: WatchStatus(
+            signedIn: true, acted: .init(revision: added - 1, books: ["book-time-machine"])))
+        state.stopWaiting(at: Self.addedAt.addingTimeInterval(3600))
+        #expect(WatchAddBooks.row(for: PageBooks.timeMachine, state: state).control
+            == .waitingForWatch(isFollowed: true))
+        // On the set with the add, and with no catalogue yet to fetch it from.
+        state.receive(status: WatchStatus(signedIn: true, acted: .init(revision: added, books: [])))
+        #expect(WatchAddBooks.row(for: PageBooks.timeMachine, state: state).control
+            == .waitingForWatch(isFollowed: true))
+        #expect(WatchAddBooks.row(for: PageBooks.timeMachine, state: state).isOn)
     }
 
     @Test("waiting on the Watch: for Wi-Fi where the Watch said it is off it, otherwise to download")
@@ -519,10 +597,13 @@ struct WatchAddBooksControlTests {
         #expect(held.isOn)
     }
 
-    @Test("a state a later Watch names: on the Watch's list, and nothing more claimed")
+    @Test("a state a later Watch names: the ring where it has got, the size alone, and nothing waited for")
     func unknownState() {
         let row = Self.row(Self.status(.init(rawValue: "verifying"), fraction: 0.9))
-        #expect(row.control == .waitingForWatch)
+        #expect(row.control == .other(fraction: 0.9))
+        #expect(row.status == "640 MB")
+        #expect(row.line == nil)
+        #expect(!row.control.isInFlight)
         #expect(row.isOn)
         #expect(row.warning == nil)
     }
@@ -535,14 +616,50 @@ struct WatchAddBooksControlTests {
         #expect(row.status == "640 MB")
     }
 
+    /// The command goes by a queue, and a poll can be answered first.
+    @Test("a book removed stays removed while the Watch still lists it, in any state, and not once it is gone")
+    func removedUntilGone() {
+        for state in [WatchBookStatus.State.downloading, .waiting, .paused, .onWatch] {
+            let before = Self.status(state, fraction: 0.42)
+            var bridge = watchState(status: before, keepAtMost: 8_000_000_000) { $0.remove("book-time-machine") }
+            bridge.receive(status: before)
+            let row = WatchAddBooks.row(for: PageBooks.timeMachine, state: bridge)
+            #expect(row.control == .add, "a \(state.rawValue) book came back")
+            #expect(bridge.removing == ["book-time-machine"])
+            bridge.receive(status: WatchStatus(signedIn: true))
+            #expect(bridge.removing.isEmpty)
+        }
+    }
+
     @Test("only a book on its way has the page ask the Watch how it is getting on")
     func inFlight() {
         let moving: [WatchAddBooks.Row.Control] = [
-            .waitingForWatch, .waiting, .downloading(fraction: 0.1), .paused(fraction: 0.1),
+            .waitingForWatch(isFollowed: true), .waiting, .downloading(fraction: 0.1), .paused(fraction: 0.1),
         ]
-        let still: [WatchAddBooks.Row.Control] = [.add, .onWatch, .attention]
+        let still: [WatchAddBooks.Row.Control] = [
+            .add, .onWatch, .attention, .waitingForWatch(isFollowed: false), .other(fraction: 0.1),
+        ]
         #expect(moving.allSatisfy { $0.isInFlight })
         #expect(!still.contains { $0.isInFlight })
+    }
+
+    /// What the page's own asking hangs on: any row on its way, and none
+    /// once every book has arrived or was never asked for.
+    @Test("the page asks the Watch while any book on it is on its way, and not otherwise")
+    func pageInFlight() {
+        let library = PageBooks.library
+        #expect(WatchAddBooks(state: watchState(keepAtMost: 8_000_000_000), library: library).hasBookInFlight)
+        let arrived = WatchStatus(
+            signedIn: true,
+            books: [WatchBookStatus(
+                id: "book-time-machine", title: "The Time Machine", bytes: 640_000_000, state: .onWatch, fraction: 1)],
+            usedBytes: 640_000_000)
+        #expect(!WatchAddBooks(state: watchState(status: arrived), library: library).hasBookInFlight)
+        #expect(!WatchAddBooks(state: watchState(status: nil), library: library).hasBookInFlight)
+        #expect(!WatchAddBooks(state: watchState(status: arrived), library: []).hasBookInFlight)
+        // One book asked for on a page of books that are not.
+        let asked = watchState(status: arrived) { $0.keep("book-peter") }
+        #expect(WatchAddBooks(state: asked, library: library).hasBookInFlight)
     }
 
     @Test("the words are the design's")
@@ -578,5 +695,27 @@ struct WatchAddBooksControlTests {
         #expect(newer.status.books.first { $0.id == alice.uuid }?.offWiFi == true)
         #expect(WatchAddBooks.row(for: alice, state: watchState(status: newer.status)).status
             == "210 MB · Waiting for Wi-Fi")
+    }
+
+    /// The status a 1.11.0 (79) Watch sends says nothing of what it has
+    /// acted on, and the one a 1.11.0 (80) Watch sends does: both are read
+    /// here, and only the second can show a book let go.
+    @Test("an older Watch's status leaves an added book waiting, and a newer one's shows it let go")
+    func actedFromTheFixtures() throws {
+        let older = try StatusReply(propertyList: WatchLinkFixtureTests.fixture("status-reply"))
+        #expect(older.status.acted == nil)
+        let newer = try StatusReply(propertyList: WatchLinkFixtureTests.fixture("status-acted"))
+        #expect(newer.status.acted == LinkSamples.watchStatusActed.acted)
+
+        func dracula(_ status: WatchStatus) -> WatchAddBooks.Row {
+            var state = watchState(status: nil, keepAtMost: 8_000_000_000) { $0.keep("book-dracula") }
+            state.receive(status: status)
+            return WatchAddBooks.row(for: PageBooks.dracula, state: state)
+        }
+        var gone = older.status
+        gone.books.removeAll { $0.id == "book-dracula" }
+        #expect(dracula(gone).control == .waitingForWatch(isFollowed: true))
+        #expect(dracula(newer.status).control == .add)
+        #expect(!dracula(newer.status).isOn)
     }
 }

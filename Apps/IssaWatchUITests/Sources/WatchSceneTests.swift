@@ -233,7 +233,6 @@ class WatchSceneTestCase: XCTestCase {
         start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.4)
     }
 
-    /// Scrolls the screen up by about a screenful.
     /// A book's row in the Library, brought on screen: the books being read
     /// come first, so a row can be below the others, where a lazy list has
     /// not made it yet.
@@ -248,6 +247,7 @@ class WatchSceneTestCase: XCTestCase {
         return row
     }
 
+    /// Scrolls the screen up by about a screenful.
     func scrollDown(_ app: XCUIApplication, by share: CGFloat = 0.6) {
         let window = app.windows.element(boundBy: 0)
         let start = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85))
@@ -575,13 +575,15 @@ final class WatchLibrarySceneTests: WatchSceneTestCase {
         let all = require("watch.library.all", in: app, "the All books caption")
         XCTAssertEqual(all.label, "ALL BOOKS")
         XCTAssertLessThan(all.frame.minY, alice.frame.minY, "the caption is not above the rest")
-        // Scrolled down to reach Alice: Dracula, where it is still drawn, is
-        // above the caption.
-        if dracula.exists, !dracula.frame.isEmpty {
-            XCTAssertLessThan(dracula.frame.minY, all.frame.minY, "a book being read is under All books")
-        }
         expectNothingClipped(in: app)
         shoot("library-all-books")
+
+        // And the rest from A: Emma, the next row down, below Alice.
+        let emma = element("watch.library.book.\(Book.emma)", in: app)
+        bringIntoView(emma, in: app)
+        XCTAssertTrue(emma.exists && !emma.frame.isEmpty, "Emma's row is not in the library")
+        XCTAssertTrue(alice.exists && !alice.frame.isEmpty, "Alice's row went from the library")
+        XCTAssertLessThan(alice.frame.minY, emma.frame.minY, "All books is not A to Z")
     }
 
     /// The "Not enough room" row opens the same screen a refused download

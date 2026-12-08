@@ -66,7 +66,14 @@ final class WatchAppModel {
     /// The screens pushed onto the first one.
     var path: [WatchRoute] = []
     var handshake: CredentialHandshake
-    var library: [WatchLibraryEntry] = []
+    var library: [WatchLibraryEntry] = [] {
+        // Put in order here, once for each list, however it arrived: the
+        // Library is drawn again every second while a download moves, and
+        // was sorting the whole list each time.
+        didSet { libraryGroups = WatchLibraryFilter.ordered(library) }
+    }
+    /// `library` under the Library's two captions (`WatchLibraryFilter.ordered`).
+    private(set) var libraryGroups = ReadingOrder.Groups<WatchLibraryEntry>(reading: [], rest: [])
     var libraryState: LibraryState = .idle
     var stalled: StalledDownloads
     /// The book that has just ended: the Finished screen.
@@ -746,9 +753,9 @@ final class WatchAppModel {
     }
 
     /// The Library's rows under its two captions: the books being read,
-    /// then the rest (`WatchLibraryFilter.ordered`).
+    /// then the rest, in the order the list was put in when it arrived.
     var libraryRows: ReadingOrder.Groups<WatchLibraryRow> {
-        WatchLibraryFilter.ordered(library).map { entry in
+        libraryGroups.map { entry in
             WatchLibraryRow(entry: entry, shelf: shelf.shelf.entry(entry.id), download: presentation(for: entry.id))
         }
     }
@@ -1195,7 +1202,8 @@ final class WatchAppModel {
                 id: bookID, title: title(of: bookID), bytes: size(of: bookID) ?? 0, presentation: presentation))
         }
         return WatchStatusReport.status(
-            signedIn: isSignedIn, shelf: shelf.shelf, downloads: listed, isOnWiFi: conditions.isOnWiFi)
+            signedIn: isSignedIn, shelf: shelf.shelf, downloads: listed, isOnWiFi: conditions.isOnWiFi,
+            acted: reconciler.acted)
     }
 
     /// Tells the iPhone where the Watch stands, if that has changed.

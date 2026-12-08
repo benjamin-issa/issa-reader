@@ -29,7 +29,7 @@ struct PhoneBridgeTests {
         #expect(context.auth == AuthStatus(
             epoch: rig.firstEpoch, state: .signedIn, server: LinkSamples.server, user: LinkSamples.user))
         #expect(context.settings == WatchSettings())
-        #expect(context.desired == DesiredBooks(revision: 1, books: ["book-dracula"]))
+        #expect(context.desired == DesiredBooks(revision: 1, books: ["book-dracula"], added: ["book-dracula": 1]))
         #expect(context.writes == PositionWrites(["book-dracula": LinkSamples.timestamp]))
         #expect(Set(try #require(rig.transport.contexts.last).keys) == ["v", "auth", "settings", "desired", "writes"])
     }
@@ -496,7 +496,8 @@ struct PhoneBridgeTests {
         rig.bridge.keep("book-dracula", onWatch: true)
         rig.bridge.keep("book-alice", onWatch: true)
         rig.bridge.keep("book-dracula", onWatch: false)
-        #expect(rig.transport.lastContext?.desired == DesiredBooks(revision: 3, books: ["book-alice"]))
+        #expect(rig.transport.lastContext?.desired
+            == DesiredBooks(revision: 3, books: ["book-alice"], added: ["book-alice": 2]))
         // The command says which revision it was sent at: the one with the
         // book off.
         #expect(rig.transport.commands == [.remove(bookID: "book-dracula", revision: 3)])
@@ -544,6 +545,106 @@ struct PhoneBridgeTests {
         after.books.removeAll { $0.id == "book-time-machine" }
         try rig.transport.watchSends(WatchContext(status: after))
         #expect(rig.bridge.state.removing.isEmpty)
+    }
+
+    /// The command is queued; the page asks every few seconds. A poll
+    /// answered before the Watch acts used to bring back the ring.
+    @Test("a book stopped on its way stays off the page while the Watch still lists it, and is forgotten once gone")
+    func stopIsConfirmed() async throws {
+        let rig = BridgeRig()
+        rig.signIn()
+        try rig.transport.watchSends(LinkSamples.watchContext)
+        rig.bridge.remove("book-dracula")
+        rig.transport.statusAnswer = LinkSamples.watchStatus
+        await rig.bridge.refreshStatus()
+        #expect(rig.bridge.state.removing == ["book-dracula"])
+        #expect(!rig.bridge.state.booksOnWatch.contains { $0.id == "book-dracula" }, "the ring came back")
+
+        var after = LinkSamples.watchStatus
+        after.books.removeAll { $0.id == "book-dracula" }
+        rig.transport.statusAnswer = after
+        await rig.bridge.refreshStatus()
+        #expect(rig.bridge.state.removing.isEmpty)
+    }
+
+    /// The Watch as the reconciler and the status it sends make it, for
+    /// following an Add from the iPhone's button to the Watch's fetch.
+    static func status(of watch: DesiredBooksReconcilerTests.Watch) -> WatchContext {
+        let books = watch.onWatch.sorted().map {
+            WatchBookStatus(id: $0, title: $0, bytes: 1_000_000, state: .onWatch, fraction: 1)
+        } + watch.inFlight.sorted().map {
+            WatchBookStatus(id: $0, title: $0, bytes: 1_000_000, state: .downloading, fraction: 0.1)
+        }
+        return WatchContext(status: WatchStatus(signedIn: true, books: books, acted: watch.reconciler.acted))
+    }
+
+    @Test("a book the Watch fetched and let go shows Add, and Add has the Watch fetch it again")
+    func addedAgainReachesTheWatch() throws {
+        let rig = BridgeRig()
+        rig.signIn()
+        let dracula = PageBooks.book("dracula", "Dracula", readaloudBytes: 1_000_000)
+        func row() -> WatchAddBooks.Row { WatchAddBooks.row(for: dracula, state: rig.bridge.state) }
+        var watch = DesiredBooksReconcilerTests.Watch()
+
+        rig.bridge.keep("dracula", onWatch: true, bytes: 1_000_000)
+        let first = try #require(rig.transport.lastContext?.desired)
+        #expect(watch.apply(first) == [.download("dracula")])
+        watch.finishDownloads()
+        try rig.transport.watchSends(Self.status(of: watch))
+        #expect(row().control == .onWatch)
+
+        // Cleared once finished, removed by the wearer, pushed off by "Keep
+        // at most" or given up for want of room: gone, and not fetched again
+        // for a set that has not moved.
+        watch.onWatch = []
+        #expect(watch.apply(first) == [])
+        try rig.transport.watchSends(Self.status(of: watch))
+        #expect(row().control == .add)
+        #expect(!row().isOn)
+        #expect(!row().control.isInFlight)
+
+        // Add.
+        rig.bridge.keep("dracula", onWatch: true, bytes: 1_000_000)
+        let again = try #require(rig.transport.lastContext?.desired)
+        #expect(again.books == ["dracula"])
+        #expect(again.revision > first.revision)
+        #expect(again.added["dracula"] == again.revision)
+        #expect(row().control == .waitingForWatch(isFollowed: true))
+
+        // The Watch hears it, fetches the book, and says so.
+        #expect(watch.apply(again) == [.download("dracula")])
+        try rig.transport.watchSends(Self.status(of: watch))
+        #expect(row().control == .downloading(fraction: 0.1))
+        #expect(watch.apply(again) == [], "asked for twice")
+    }
+
+    /// A Watch before 1.11.0 (80) cannot say it has let a book go, so the
+    /// book looks as if it is still on its way. The page stops asking it.
+    @Test("a Watch that does not say what it acted on is asked after an added book for two minutes")
+    func olderWatchIsAskedForAWhile() async throws {
+        let rig = BridgeRig()
+        rig.signIn()
+        try rig.transport.watchSends(WatchContext(status: WatchStatus(signedIn: true)))
+        rig.bridge.keep("book-peter", onWatch: true)
+        func row() -> WatchAddBooks.Row { WatchAddBooks.row(for: PageBooks.peter, state: rig.bridge.state) }
+        #expect(row().control == .waitingForWatch(isFollowed: true))
+
+        rig.clock.advance(119)
+        await rig.bridge.refreshStatus()
+        #expect(row().control.isInFlight)
+        rig.clock.advance(1)
+        await rig.bridge.refreshStatus()
+        #expect(row().control == .waitingForWatch(isFollowed: false))
+        #expect(row().status == "Waiting for your Watch")
+
+        // One that does say is waited on for as long as it has not acted.
+        rig.bridge.keep("book-alice", onWatch: true)
+        try rig.transport.watchSends(WatchContext(status: WatchStatus(
+            signedIn: true, acted: .init(revision: 0, books: []))))
+        rig.clock.advance(3600)
+        await rig.bridge.refreshStatus()
+        #expect(WatchAddBooks.row(for: PageBooks.alice, state: rig.bridge.state).control
+            == .waitingForWatch(isFollowed: true))
     }
 
     /// The switch and the command travel by different channels and arrive in

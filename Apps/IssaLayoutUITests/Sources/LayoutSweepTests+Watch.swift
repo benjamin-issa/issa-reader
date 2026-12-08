@@ -48,11 +48,14 @@ extension LayoutSweepTests {
     private var watchPeter: String { "11111111-1111-4111-8111-111111111111" }
     private var watchPride: String { "55555555-5555-4555-8555-555555555555" }
     /// The library's read-alongs beside the stand-in alone: on their way,
-    /// waiting for Wi-Fi, asked for and not yet heard of, and not asked for.
+    /// waiting for Wi-Fi, asked for and not yet heard of, and not asked for;
+    /// and two on the Watch, in the middle of All books and at its end.
     private var watchEmma: String { "99999999-9999-4999-8999-999999999999" }
     private var watchTreasureIsland: String { "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" }
     private var watchWindInTheWillows: String { "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" }
     private var watchLittleWomen: String { "cccccccc-cccc-4ccc-8ccc-cccccccccccc" }
+    private var watchMiddlemarch: String { "dddddddd-dddd-4ddd-8ddd-dddddddddddd" }
+    private var watchWutheringHeights: String { "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee" }
 
     /// Settings with the Watch's row, the Watch Settings page top and bottom,
     /// Add books with a row in each state its button is drawn in, the
@@ -60,11 +63,11 @@ extension LayoutSweepTests {
     /// its button.
     ///
     /// On the way, the per-row actions these screens have: "Remove" on the
-    /// Watch Settings page, and Add, the ring's stop, the swipe and the menu
-    /// on Add books, each pressed on a middle row or on the last, and the
-    /// command the app sent, or the row's own button, read back to see which
-    /// book it reached. A first-row-only press passes the bug where every
-    /// row acts on the first.
+    /// Watch Settings page, and Add, the ring's stop, the swipe, the menu
+    /// and the tick's Remove on Add books, each pressed on a middle row or on
+    /// the last, and the command the app sent, or the row's own button, read
+    /// back to see which book it reached. A first-row-only press passes the
+    /// bug where every row acts on the first.
     func testWatchScreens() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-IssaUITestFixture", "-IssaUITestFixtureWatch", "-issa.library.mode", "all"]
@@ -108,7 +111,7 @@ extension LayoutSweepTests {
         XCTAssertTrue(header.waitForExistence(timeout: 10))
         XCTAssertTrue(header.label.contains("Issa Reader is on it · Signed in"), "the header says \(header.label)")
         let storage = watchElement("watch.storage", in: app)
-        XCTAssertTrue(storage.label.contains("1.5 GB of books"), "the storage line says \(storage.label)")
+        XCTAssertTrue(storage.label.contains("1.9 GB of books"), "the storage line says \(storage.label)")
         // The Watch's free space is not the iPhone's to show.
         XCTAssertFalse(storage.label.lowercased().contains("free"), "the storage line names free space")
         let top = try app.snapshot()
@@ -235,28 +238,57 @@ extension LayoutSweepTests {
         XCTAssertTrue(waitForWatchProbe(probe, "3:remove:\(watchEmma)"),
                       "the ring's stop sent \(probe.value as? String ?? "nothing")")
         XCTAssertTrue(waitForWatchLabel(fetching, "Add to Apple Watch, Emma"), "Emma is still on its way")
-        // The swipe, on the last row.
-        let lastRow = watchElement("watch.addBook.\(watchTreasureIsland)", in: app)
-        watchReveal(lastRow, in: app)
-        lastRow.swipeLeft(velocity: .slow)
-        let swipeRemove = app.buttons["Remove"].firstMatch
-        if swipeRemove.waitForExistence(timeout: 3) { swipeRemove.tap() }
+        // The swipe, on a middle row.
+        let treasureRow = watchElement("watch.addBook.\(watchTreasureIsland)", in: app)
+        watchReveal(treasureRow, in: app)
+        watchSwipeRemove(treasureRow, in: app)
         XCTAssertTrue(waitForWatchProbe(probe, "4:remove:\(watchTreasureIsland)"),
-                      "the swipe on the last row sent \(probe.value as? String ?? "nothing")")
+                      "the swipe on a middle row sent \(probe.value as? String ?? "nothing")")
         XCTAssertTrue(
             waitForWatchLabel(watchElement("watch.control.\(watchTreasureIsland)", in: app),
                               "Add to Apple Watch, Treasure Island"),
             "Treasure Island is still wanted")
-        // The menu, on a middle row.
+        // The menu, on a middle row: headed by the book, so it is never one
+        // bare row (a one-row menu opens as a pill). Read by eye.
         let windRow = watchElement("watch.addBook.\(watchWindInTheWillows)", in: app)
         watchReveal(windRow, in: app)
         windRow.press(forDuration: 1.2)
         let menuRemove = app.buttons["Remove from Apple Watch"].firstMatch
         XCTAssertTrue(menuRemove.waitForExistence(timeout: 5), "the row's menu does not offer Remove")
+        watchCapture(app, "watchAddBooksRowMenu")
         menuRemove.tap()
         XCTAssertTrue(waitForWatchProbe(probe, "5:remove:\(watchWindInTheWillows)"),
                       "the menu on a middle row sent \(probe.value as? String ?? "nothing")")
         XCTAssertEqual(notAsked.label, "Waiting for your Watch", "Remove reached Little Women too")
+
+        // The tick's Remove, on a middle row and on the last, by the command
+        // it sent.
+        let ticks = [(6, watchMiddlemarch, "Middlemarch"), (7, watchWutheringHeights, "Wuthering Heights")]
+        for (count, id, title) in ticks {
+            let tick = watchElement("watch.control.\(id)", in: app)
+            watchReveal(tick, in: app)
+            watchReveal(tick, in: app, downwards: false)
+            XCTAssertEqual(tick.label, "On your Watch, \(title)", "\(title) is not on the Watch")
+            tick.tap()
+            let remove = app.buttons["Remove from Apple Watch"].firstMatch
+            XCTAssertTrue(remove.waitForExistence(timeout: 5), "the tick's menu on \(title) does not offer Remove")
+            remove.tap()
+            XCTAssertTrue(waitForWatchProbe(probe, "\(count):remove:\(id)"),
+                          "the tick's Remove on \(title) sent \(probe.value as? String ?? "nothing")")
+            XCTAssertTrue(waitForWatchLabel(tick, "Add to Apple Watch, \(title)"), "\(title) is still wanted")
+        }
+
+        // Add, then the swipe, on the last row: wanted again, and the Watch
+        // still has it, so the tick is back; then swiped off.
+        let lastControl = watchElement("watch.control.\(watchWutheringHeights)", in: app)
+        lastControl.tap()
+        XCTAssertTrue(waitForWatchLabel(lastControl, "On your Watch, Wuthering Heights"),
+                      "Add did not reach Wuthering Heights")
+        watchSwipeRemove(watchElement("watch.addBook.\(watchWutheringHeights)", in: app), in: app)
+        XCTAssertTrue(waitForWatchProbe(probe, "8:remove:\(watchWutheringHeights)"),
+                      "the swipe on the last row sent \(probe.value as? String ?? "nothing")")
+        XCTAssertTrue(waitForWatchLabel(lastControl, "Add to Apple Watch, Wuthering Heights"),
+                      "Wuthering Heights is still wanted")
         app.goBack()
         XCTAssertTrue(watchElement("screen.watchSettings", in: app).waitForExistence(timeout: 15),
                       "Back did not return to Watch Settings")
@@ -333,6 +365,14 @@ extension LayoutSweepTests {
             XCTAssertFalse(row.exists, "Watch Settings is offered with no Watch")
         }
         XCTAssertTrue(foot.exists, "the foot of Settings was never reached")
+    }
+
+    /// Swipes a row to its trailing action and presses "Remove", where the
+    /// swipe left it showing rather than carried it out.
+    private func watchSwipeRemove(_ row: XCUIElement, in app: XCUIApplication) {
+        row.swipeLeft(velocity: .slow)
+        let remove = app.buttons["Remove"].firstMatch
+        if remove.waitForExistence(timeout: 3) { remove.tap() }
     }
 
     private func waitForWatchProbe(_ probe: XCUIElement, _ value: String) -> Bool {

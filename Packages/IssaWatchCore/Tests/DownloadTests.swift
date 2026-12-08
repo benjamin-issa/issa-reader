@@ -308,6 +308,105 @@ struct DesiredBooksReconcilerTests {
         #expect(watch.apply(DesiredBooks(revision: 2, books: ["dracula", "alice"])) == [.download("alice")])
     }
 
+    /// The iPhone shows a book the Watch let go with its Add button, and
+    /// pressed, the book is named under a revision of its own.
+    @Test("a book the wearer removed is fetched again once it is added again on the iPhone, and once only")
+    func addedAgain() {
+        var watch = Watch()
+        _ = watch.apply(DesiredBooks(revision: 1, books: ["dracula"], added: ["dracula": 1]))
+        watch.finishDownloads()
+        watch.onWatch = []
+        #expect(watch.apply(DesiredBooks(revision: 2, books: ["dracula", "alice"], added: ["dracula": 1, "alice": 2]))
+            == [.download("alice")], "a book let go was fetched again for a switch that never moved")
+
+        let again = DesiredBooks(revision: 3, books: ["dracula", "alice"], added: ["dracula": 3, "alice": 2])
+        #expect(watch.apply(again) == [.download("dracula")])
+        #expect(watch.reconciler.applied == ["dracula", "alice"])
+        // The same context, handed over again at every launch.
+        watch.finishDownloads()
+        watch.onWatch = []
+        #expect(watch.apply(again) == [])
+    }
+
+    @Test("a book added again that is still on the Watch, or on its way, is only noted")
+    func addedAgainWhileThere() {
+        var watch = Watch()
+        _ = watch.apply(DesiredBooks(revision: 1, books: ["dracula", "alice"], added: ["dracula": 1, "alice": 1]))
+        watch.finishDownloads()
+        watch.inFlight = ["alice"]
+        #expect(watch.apply(DesiredBooks(revision: 2, books: ["dracula", "alice"], added: ["dracula": 2, "alice": 2]))
+            == [])
+        #expect(watch.reconciler.applied == ["dracula", "alice"])
+    }
+
+    /// Added again while the Watch could not see the iPhone, and some other
+    /// change made since: the newest set names the add, and that is enough.
+    @Test("an add made between two sets the Watch heard is still a new request")
+    func addedAgainUnheard() {
+        var watch = Watch()
+        _ = watch.apply(DesiredBooks(revision: 4, books: ["dracula"], added: ["dracula": 4]))
+        watch.finishDownloads()
+        watch.onWatch = []
+        #expect(watch.apply(DesiredBooks(revision: 9, books: ["dracula", "emma"], added: ["dracula": 6, "emma": 9]))
+            == [.download("dracula"), .download("emma")])
+    }
+
+    /// A Watch that acted on sets which named no adds holds books without
+    /// the revision they were added at. An iPhone of 1.11.0 (80) names none
+    /// for a book it added before it either.
+    @Test("a book acted on before sets named their adds is not fetched again once they do")
+    func addsNamedLater() {
+        var watch = Watch()
+        _ = watch.apply(DesiredBooks(revision: 5, books: ["dracula"]))
+        watch.finishDownloads()
+        watch.onWatch = []
+        #expect(watch.apply(DesiredBooks(revision: 6, books: ["dracula", "alice"], added: ["alice": 6]))
+            == [.download("alice")])
+    }
+
+    @Test("what the Watch says it has acted on: the newest set, and the books of it in hand")
+    func actedOn() {
+        var watch = Watch()
+        #expect(watch.reconciler.acted == nil)
+        let desired = DesiredBooks(revision: 3, books: ["dracula", "a-book-with-no-read-along"])
+        // No catalogue yet: the set is read, and nothing is in hand.
+        _ = watch.apply(desired, offered: nil)
+        #expect(watch.reconciler.acted == WatchStatus.ActedOn(revision: 3, books: []))
+        // Asked for and begun: in hand. The one the Watch cannot fetch is not.
+        _ = watch.apply(desired)
+        #expect(watch.reconciler.acted == WatchStatus.ActedOn(revision: 3, books: ["dracula"]))
+        // Let go on the Watch, and still acted on.
+        watch.finishDownloads()
+        watch.onWatch = []
+        _ = watch.apply(desired)
+        #expect(watch.reconciler.acted == WatchStatus.ActedOn(revision: 3, books: ["dracula"]))
+        // Switched off: no longer.
+        _ = watch.apply(DesiredBooks(revision: 4, books: []))
+        #expect(watch.reconciler.acted == WatchStatus.ActedOn(revision: 4, books: []))
+    }
+
+    /// What an iPhone of 1.11.0 (79) sends names no adds; one of 1.11.0 (80)
+    /// does. Both are read, and only the second asks again.
+    @Test("an older iPhone's set asks nothing again, and a newer one's add is a new request")
+    func addsFromTheFixtures() throws {
+        let older = try #require(try PhoneContext(propertyList: WatchLinkFixtureTests.fixture("phone-context")).desired)
+        #expect(older.added.isEmpty)
+        let newer = try #require(
+            try PhoneContext(propertyList: WatchLinkFixtureTests.fixture("phone-context-added")).desired)
+        #expect(newer.added == ["book-time-machine": 9, "book-dracula": 12])
+
+        let offered: Set<String> = ["book-time-machine", "book-dracula"]
+        let cases: [(DesiredBooks, [Action])] = [(older, []), (newer, [.download("book-dracula")])]
+        for (desired, fetched) in cases {
+            var watch = Watch()
+            // Acted on before Dracula was added again, and Dracula since let go.
+            _ = watch.apply(DesiredBooks(revision: 11, books: older.books), offered: offered)
+            watch.finishDownloads()
+            watch.onWatch.remove("book-dracula")
+            #expect(watch.apply(desired, offered: offered) == fetched)
+        }
+    }
+
     /// watchOS stops a Watch app often, and the books a pass asks for are
     /// begun one at a time after it: a book is not taken as done until it
     /// is on its way.

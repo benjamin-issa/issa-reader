@@ -91,23 +91,49 @@ struct ReadingOrderTests {
     /// The Watch's list holds entries of its own, not books.
     @Test("the same order for any item that says whether it is being read, and when")
     func anyItem() {
-        struct Entry: Equatable {
-            let title: String
-            let isReading: Bool
-            let readAt: Double?
-        }
         let entries = [
-            Entry(title: "Persuasion", isReading: true, readAt: 10),
-            Entry(title: "Emma", isReading: false, readAt: 99),
-            Entry(title: "Mansfield Park", isReading: true, readAt: 20),
-            Entry(title: "Northanger Abbey", isReading: true, readAt: nil),
-            Entry(title: "Lady Susan", isReading: true, readAt: 20),
+            Entry(id: "p", title: "Persuasion", isReading: true, readAt: 10),
+            Entry(id: "e", title: "Emma", isReading: false, readAt: 99),
+            Entry(id: "m", title: "Mansfield Park", isReading: true, readAt: 20),
+            Entry(id: "n", title: "Northanger Abbey", isReading: true, readAt: nil),
+            Entry(id: "l", title: "Lady Susan", isReading: true, readAt: 20),
         ]
-        let groups = ReadingOrder.groups(entries, isReading: \.isReading, readAt: \.readAt, title: \.title)
+        let groups = Entry.groups(entries)
         #expect(groups.reading.map(\.title) == ["Lady Susan", "Mansfield Park", "Persuasion", "Northanger Abbey"])
         #expect(groups.rest.map(\.title) == ["Emma"])
         let titles = groups.map { $0.title }
         #expect(titles.reading == groups.reading.map(\.title))
         #expect(titles.rest == ["Emma"])
+    }
+
+    /// Two editions of one title, read at the same moment or never: the
+    /// order is the comparator's to say, not left to how a sort treats
+    /// equals or to the order the list arrived in.
+    @Test("a tie of time and title is settled by the identifier, in both parts and from either order")
+    func tiesAreSettled() {
+        let entries = [
+            Entry(id: "emma-2", title: "Emma", isReading: true, readAt: 50),
+            Entry(id: "emma-1", title: "Emma", isReading: true, readAt: 50),
+            Entry(id: "kim-2", title: "Kim", isReading: true, readAt: nil),
+            Entry(id: "kim-1", title: "Kim", isReading: true, readAt: nil),
+            Entry(id: "ivanhoe-2", title: "Ivanhoe", isReading: false, readAt: nil),
+            Entry(id: "ivanhoe-1", title: "Ivanhoe", isReading: false, readAt: nil),
+        ]
+        for list in [entries, Array(entries.reversed())] {
+            let groups = Entry.groups(list)
+            #expect(groups.reading.map(\.id) == ["emma-1", "emma-2", "kim-1", "kim-2"])
+            #expect(groups.rest.map(\.id) == ["ivanhoe-1", "ivanhoe-2"])
+        }
+    }
+
+    struct Entry: Equatable {
+        let id: String
+        let title: String
+        let isReading: Bool
+        let readAt: Double?
+
+        static func groups(_ entries: [Entry]) -> ReadingOrder.Groups<Entry> {
+            ReadingOrder.groups(entries, isReading: \.isReading, readAt: \.readAt, title: \.title, id: \.id)
+        }
     }
 }

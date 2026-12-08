@@ -14,6 +14,13 @@ import Foundation
 /// fetch it again. A book is removed for its switch going off once. And a
 /// set numbered below the last one acted on is ignored whole.
 ///
+/// **Added again on the iPhone, a book is fetched again.** The iPhone shows
+/// a book the Watch has let go with its Add button, though it is still in
+/// the set (`WatchStatus.ActedOn`), and pressed, that names the book under a
+/// revision of its own (`DesiredBooks.added`). One above the last set acted
+/// on is a new request, made since: the book is asked for as one switched
+/// on for the first time is, and one still here is only noted.
+///
 /// **A book is acted on once its download has begun**, not when it is asked
 /// for. The app begins what a pass asks for one book at a time, after the
 /// pass, and watchOS stops a Watch app between one moment and the next: a
@@ -116,6 +123,7 @@ public struct DesiredBooksReconciler: Equatable, Sendable, Codable {
         }
         self.epoch = epoch
         if let revision, desired.revision < revision { return [] }
+        let before = revision
         revision = desired.revision
 
         var actions: [Action] = []
@@ -130,6 +138,11 @@ public struct DesiredBooksReconciler: Equatable, Sendable, Codable {
             applied.remove(id)
             // Still here only if its going was waiting on the player.
             if onWatch.contains(id) { actions.append(.keep(id)) }
+        }
+
+        // Added again since the last set acted on: asked for afresh, below.
+        for id in switched where applied.contains(id) {
+            if let at = desired.added[id], at > (before ?? .min) { applied.remove(id) }
         }
 
         // Switched off. Not while it is playing, and not if it is also the
@@ -160,6 +173,14 @@ public struct DesiredBooksReconciler: Equatable, Sendable, Codable {
             }
         }
         return actions
+    }
+
+    /// What the Watch tells the iPhone of the sets it has acted on: the
+    /// newest, and the books of it in hand. A book still being asked for, or
+    /// one the Watch cannot fetch yet, is not among them. Nil until a set has
+    /// been acted on.
+    public var acted: WatchStatus.ActedOn? {
+        revision.map { WatchStatus.ActedOn(revision: $0, books: applied) }
     }
 
     /// The app has begun the download a `.download` asked for, or put the

@@ -28,6 +28,12 @@ public struct PhoneBridgeState: Equatable, Sendable {
     /// gone: the page stops listing one at once and does not wait to hear.
     /// Not kept between launches.
     public private(set) var removing: Set<String> = []
+    /// The books added here that the Watch has yet to list, each with when
+    /// it was added, for `waitLimit` at most. Only a Watch that says what it
+    /// has acted on (`WatchStatus.ActedOn`) can say it has let a book go;
+    /// one that does not, before 1.11.0 (80), is not asked after a book for
+    /// ever. Not kept between launches.
+    public private(set) var asked: [String: Date] = [:]
     /// The book playing on this iPhone, for the Watch's "Playing on iPhone".
     /// Not kept in this record between launches: a book that was playing
     /// when the app was last stopped is not playing now. The Watch has the
@@ -80,15 +86,25 @@ public struct PhoneBridgeState: Equatable, Sendable {
     /// it is not asked for: it is held as wanted until the setting allows it
     /// (`PhoneKeepCheck`), and the page says why meanwhile.
     ///
-    /// - Parameter bytes: the size of the book's read-along, where the
-    ///   library gives one. A book of unknown size is let through.
-    public mutating func keep(_ bookID: String, bytes: Int64? = nil) {
+    /// Pressed for a book still in the set, which the Watch has let go
+    /// (`isDropped`), it asks for the book again. For one wanted and not let
+    /// go, nothing changes.
+    ///
+    /// - Parameters:
+    ///   - bytes: the size of the book's read-along, where the library gives
+    ///     one. A book of unknown size is let through.
+    ///   - now: when it was pressed.
+    public mutating func keep(_ bookID: String, bytes: Int64? = nil, at now: Date = Date()) {
         let verdict = PhoneKeepCheck.verdict(
             bookBytes: bytes, keepAtMost: settings.keepAtMostBytes.value, otherBytes: 0)
         if verdict == .largerThanLimit, let bytes {
             desired.hold(bookID, bytes: bytes)
-        } else {
+        } else if isDropped(bookID) {
+            desired.askAgain(bookID)
+            asked[bookID] = now
+        } else if !desired.contains(bookID) {
             desired.keep(bookID, true)
+            asked[bookID] = now
         }
         // Wanted again, so listed again, though the "Remove" that came before
         // may not have reached the Watch yet. That command carries the
@@ -102,7 +118,18 @@ public struct PhoneBridgeState: Equatable, Sendable {
     /// The command to the Watch is the bridge's to send.
     public mutating func remove(_ bookID: String) {
         desired.keep(bookID, false)
+        asked[bookID] = nil
         if status?.books.contains(where: { $0.id == bookID }) ?? false { removing.insert(bookID) }
+    }
+
+    /// How long a book added here is waited for, by a Watch that does not
+    /// say what it has acted on, before the page stops asking that Watch
+    /// how it is getting on.
+    public static let waitLimit: TimeInterval = 120
+
+    /// Lets go of the books added more than `waitLimit` before `now`.
+    public mutating func stopWaiting(at now: Date) {
+        asked = asked.filter { now.timeIntervalSince($0.value) < Self.waitLimit }
     }
 
     /// The iPhone moved to another book.
@@ -149,9 +176,12 @@ public struct PhoneBridgeState: Equatable, Sendable {
         var theirs = theirs
         theirs.freeBytes = nil
         status = theirs
-        let states = Dictionary(theirs.books.map { ($0.id, $0.state) }, uniquingKeysWith: { first, _ in first })
-        // A book that is gone, or is being fetched afresh, has been removed.
-        removing = removing.filter { states[$0] == .onWatch }
+        let listed = Set(theirs.books.map(\.id))
+        // A book that is gone has been removed. One still listed, in any
+        // state, is one the Watch has yet to act on the command for: a poll
+        // answered first would otherwise bring back its ring or its tick.
+        removing = removing.filter { listed.contains($0) }
+        asked = asked.filter { !listed.contains($0.key) }
     }
 
     /// "Keep my current book on the Watch" is a setting, which either device
@@ -174,9 +204,30 @@ public extension PhoneBridgeState {
     /// Whether a book is wanted on the Watch, or there: it was added here
     /// (even one held back for its size, which is still wanted), or the
     /// Watch has it anyway, fetched from the Watch itself. Either way,
-    /// "Remove" takes it off the Watch.
+    /// "Remove" takes it off the Watch. Not a book the Watch has let go.
     func keeps(_ bookID: String) -> Bool {
-        desired.contains(bookID) || desired.held[bookID] != nil || booksOnWatch.contains { $0.id == bookID }
+        (desired.contains(bookID) && !isDropped(bookID)) || desired.held[bookID] != nil
+            || booksOnWatch.contains { $0.id == bookID }
+    }
+
+    /// Whether the Watch acted on the book's latest Add and no longer has
+    /// it: cleared once finished, removed on the Watch, pushed off by "Keep
+    /// at most", or given up for want of room. The book stays in the set the
+    /// Watch is sent, which does not fetch it again for that, and is shown
+    /// as not there, with Add, which asks for it again.
+    func isDropped(_ bookID: String) -> Bool {
+        guard desired.contains(bookID), let status, let acted = status.acted,
+              !status.books.contains(where: { $0.id == bookID })
+        else { return false }
+        return acted.revision >= (desired.added[bookID] ?? 0) && acted.books.contains(bookID)
+    }
+
+    /// Whether a book added here, that the Watch has yet to list, is still
+    /// to be asked after: always, of a Watch that says what it has acted
+    /// on, since it is yet to act on this one; of one that does not, for
+    /// `waitLimit` after the add.
+    func awaitsWatch(_ bookID: String) -> Bool {
+        status?.acted != nil || asked[bookID] != nil
     }
 
     /// What the other books on the Watch, or on their way to it, take up:

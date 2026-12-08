@@ -68,7 +68,7 @@ public enum WatchLibraryFilter {
     /// A to Z (`ReadingOrder`): what the Library lists under its two
     /// captions.
     public static func ordered(_ entries: [WatchLibraryEntry]) -> ReadingOrder.Groups<WatchLibraryEntry> {
-        ReadingOrder.groups(entries, isReading: \.isReading, readAt: \.readAt, title: \.title)
+        ReadingOrder.groups(entries, isReading: \.isReading, readAt: \.readAt, title: \.title, id: \.id)
     }
 
     /// - Parameter ceiling: the largest file offered. The device's own

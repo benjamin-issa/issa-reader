@@ -62,8 +62,12 @@ struct WatchAddBooksScreen: View {
         #if ISSA_UITEST_FIXTURE
         .overlay(alignment: .topLeading) { WatchCommandProbe() }
         #endif
-        // How each book is getting on, for as long as the page is open.
-        .task { await watch.followStatus() }
+        // How each book on its way is getting on, for as long as the page
+        // is open and one is: a page with none asks the Watch nothing.
+        .task(id: page.hasBookInFlight) {
+            guard page.hasBookInFlight else { return }
+            await watch.followStatus()
+        }
     }
 }
 
@@ -112,12 +116,18 @@ struct WatchAddBookRow: View {
             }
         }
         .contextMenu {
-            if row.isOn {
-                Button(PhoneWatchCopy.removeFromWatch, systemImage: "trash", role: .destructive) {
-                    watch.keep(row.id, onWatch: false)
+            // Headed by the book, as the tick's menu is, so it is never one
+            // bare row floating by itself.
+            Section(row.title) {
+                if row.isOn {
+                    Button(PhoneWatchCopy.removeFromWatch, systemImage: "trash", role: .destructive) {
+                        watch.keep(row.id, onWatch: false)
+                    }
+                } else {
+                    Button(PhoneWatchCopy.addToWatch, systemImage: "plus.circle") {
+                        watch.keep(row.id, onWatch: true)
+                    }
                 }
-            } else {
-                Button(PhoneWatchCopy.addToWatch, systemImage: "plus.circle") { watch.keep(row.id, onWatch: true) }
             }
         }
         .accessibilityElement(children: .contain)
@@ -200,6 +210,11 @@ struct WatchBookControl: View {
             case .attention:
                 WatchControlGlyph(systemName: "exclamationmark.triangle.fill", colour: Palette.alert)
                     // The warning under the title says it.
+                    .accessibilityHidden(true)
+            case let .other(fraction):
+                // A state this iPhone has no words for: the ring alone, and
+                // nothing said.
+                WatchDownloadRing(fraction: fraction)
                     .accessibilityHidden(true)
             }
         }
