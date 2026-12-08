@@ -23,13 +23,15 @@ struct WatchKeepRow: View {
     var body: some View {
         if let watch = AppServices.shared.watch, let row = watch.keepRow(for: book) {
             VStack(alignment: .leading, spacing: Metrics.spacing4) {
+                // The words first, in line with the editions above, and the
+                // control at the end of the row, where their buttons are.
                 if row.control == .add {
                     Button { watch.keep(book.uuid, onWatch: true) } label: {
                         HStack(spacing: Metrics.spacing12) {
-                            WatchControlGlyph(systemName: "plus.circle")
                             texts(PhoneWatchCopy.addToWatch, row.size)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            WatchControlGlyph(systemName: "plus.circle")
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -38,12 +40,12 @@ struct WatchKeepRow: View {
                     .accessibilityIdentifier("bookDetail.keepOnWatch")
                 } else {
                     HStack(spacing: Metrics.spacing12) {
+                        texts(row.control == .onWatch ? PhoneWatchCopy.onAppleWatch : row.line, row.size)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         WatchBookControl(
                             watch: watch, row: row, identifier: "bookDetail.watchState", isInteractive: false)
                             // The words beside it say the same.
                             .accessibilityHidden(true)
-                        texts(row.control == .onWatch ? PhoneWatchCopy.onAppleWatch : row.line, row.size)
-                            .frame(maxWidth: .infinity, alignment: .leading)
                         if row.isOn {
                             Button(PhoneWatchCopy.remove) { watch.keep(book.uuid, onWatch: false) }
                                 .buttonStyle(.plain)

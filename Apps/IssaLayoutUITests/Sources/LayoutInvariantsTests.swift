@@ -77,6 +77,31 @@ final class LayoutInvariantsTests: XCTestCase {
         }
     }
 
+    /// UIKit's empty elements under an inset-grouped list are not content…
+    func testAnEmptyElementUnderAListIsNotContent() {
+        let root = Fake.node(type: .collectionView, x: 0, width: 402, children: [
+            Fake.node(type: .other, x: -16, width: 434, children: []),
+            Fake.node(type: .cell, x: 16, width: 370, children: [Fake.text(x: 32, width: 300)]),
+        ])
+        assertScrollContentFits(root, reference())
+    }
+
+    /// …but the same element with something in it, or under a scroll view, is.
+    func testAnOverWideElementWithContentUnderAListFails() {
+        let filled = Fake.node(type: .collectionView, x: 0, width: 402, children: [
+            Fake.node(type: .other, x: -16, width: 434, children: [Fake.text(x: -8, width: 418)]),
+        ])
+        expectingFailure(containing: "pt scroll view") {
+            assertScrollContentFits(filled, reference())
+        }
+        let scrolled = Fake.node(type: .scrollView, x: 0, width: 402, children: [
+            Fake.node(type: .other, x: -16, width: 434, children: []),
+        ])
+        expectingFailure(containing: "pt scroll view") {
+            assertScrollContentFits(scrolled, reference())
+        }
+    }
+
     /// A rail put back inside the screen's padding, clipping 16 points short.
     func testRailShortOfTheEdgeFails() {
         let root = Fake.screen([

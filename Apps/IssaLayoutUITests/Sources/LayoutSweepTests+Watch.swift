@@ -209,6 +209,21 @@ extension LayoutSweepTests {
         assertScrollContentFits(books, reference)
         watchCapture(app, "watchAddBooks")
 
+        // The tick's menu: headed by the book, so it is never one bare row
+        // (a one-row menu opens as a pill), with Remove in it. Read by eye.
+        onWatch.tap()
+        let tickRemove = app.buttons["Remove from Apple Watch"].firstMatch
+        XCTAssertTrue(tickRemove.waitForExistence(timeout: 5), "the tick's menu does not offer Remove")
+        watchCapture(app, "watchAddBooksTickMenu")
+        // Closed by a tap on the page's title, which does nothing else.
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15)).tap()
+        XCTAssertTrue(
+            XCTWaiter().wait(
+                for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: tickRemove)],
+                timeout: 5) == .completed,
+            "the tick's menu did not close")
+        XCTAssertEqual(probe.value as? String, "2:remove:\(watchAlice)", "closing the menu removed a book")
+
         // Add, on a middle row: that book, and no other, is asked for.
         watchReveal(notAsked, in: app)
         notAsked.tap()

@@ -18,7 +18,6 @@ import SwiftUI
 struct WatchAddBooksScreen: View {
     let watch: WatchCompanion
     @Environment(AppModel.self) private var app
-    @State private var width: CGFloat = 0
 
     var body: some View {
         let page = watch.addBooks
@@ -51,9 +50,11 @@ struct WatchAddBooksScreen: View {
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
         .environment(\.defaultMinListRowHeight, WatchPageMetrics.rowHeight)
-        // No wider than 700 points, as the other Watch pages.
-        .contentMargins(.horizontal, max(WatchPageMetrics.rowInset, (width - 700) / 2), for: .scrollContent)
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        // No wider than 700 points, as the other Watch pages. By the list's
+        // frame: margins set on its content widened the content past the
+        // screen, which the sweep's scroll check caught.
+        .frame(maxWidth: 700)
+        .frame(maxWidth: .infinity)
         .background(WatchPageColors.ground)
         .navigationTitle(PhoneWatchCopy.addBooksTitle)
         .navigationBarTitleDisplayMode(.large)
