@@ -1,6 +1,6 @@
 # Privacy Policy — Issa Reader
 
-**Effective 7 December 2026.**
+**Effective 8 December 2026.**
 
 ## The short version
 
@@ -322,6 +322,13 @@ the next heading.
 - A small snapshot of the current book — title, author, chapter, progress and a
   small cover — for the complications and the Smart Stack card, in a container
   readable only by Issa Reader on the Watch and its own widgets.
+- From build 80, a record of the last time you pressed Play and the Watch was
+  asked for its sound: when, whether the Watch gave it, the error code if not,
+  the kinds and names of the outputs it listed (for example "AirPods Pro"),
+  whether it was charging and your speaker setting. It is shown in Settings ›
+  Sound check, so that a problem with headphones can be described; it stays on
+  the Watch, and the app's diagnostics log records only the kinds of outputs,
+  never their names.
 
 **What the Watch sends, and to whom.** Two destinations.
 
@@ -351,6 +358,10 @@ it. That link is Apple's, runs only between your two devices, and is governed by
 - a bookmark you make on the Watch is handed to the iPhone, because bookmarks
   are kept on the device and not on your server;
 - "Play on iPhone" sends the book and your place to the iPhone.
+- From build 80, while a book is playing on the iPhone, the iPhone tells the
+  Watch which book it is (its identifier and title) and when it last confirmed
+  it, so the Watch can offer its Now Playing controls; it tells the Watch again
+  when the book stops.
 
 **What the iPhone keeps about the Watch.** In the app's preferences on the
 iPhone: which books you chose to keep on the Watch, the Watch's settings, and
