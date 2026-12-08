@@ -192,6 +192,8 @@ struct WatchLibraryFilterTests {
         #expect(WatchLibraryRow(entry: Self.entry, shelf: nil, download: .waiting).accessory == .inFlight(fraction: 0))
         #expect(WatchLibraryRow(entry: Self.entry, shelf: nil, download: .paused(fraction: 0.5)).accessory
             == .inFlight(fraction: 0.5))
+        let slow = DownloadPresentation.slow(fraction: 0.3, writtenBytes: 3, totalBytes: 10)
+        #expect(WatchLibraryRow(entry: Self.entry, shelf: nil, download: slow).accessory == .inFlight(fraction: 0.3))
     }
 
     /// Never a bare "Failed": the row says which it was, and is marked as

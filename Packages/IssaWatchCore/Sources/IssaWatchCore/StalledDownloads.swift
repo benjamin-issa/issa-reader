@@ -19,8 +19,7 @@ public struct StalledDownloads: Equatable, Sendable, Codable {
     public enum Origin: String, Sendable, Codable {
         /// The wearer, on the Watch.
         case wearer
-        /// A "Keep on Apple Watch" switch, or "Keep my current book", on the
-        /// iPhone. Nobody is watching it, so it is tried again, once, each
+        /// "Add to Apple Watch", or "Keep my current book", on the iPhone. Nobody is watching it, so it is tried again, once, each
         /// time room is made.
         case phone
     }

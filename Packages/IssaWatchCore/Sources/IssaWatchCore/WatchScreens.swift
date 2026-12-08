@@ -171,7 +171,8 @@ public struct WatchLibraryRow: Equatable, Sendable, Identifiable {
         } else if let download, download.isInFlight {
             detail = length
             accessory = switch download {
-            case let .downloading(fraction, _, _), let .paused(fraction): .inFlight(fraction: fraction)
+            case let .downloading(fraction, _, _), let .slow(fraction, _, _), let .paused(fraction):
+                .inFlight(fraction: fraction)
             default: .inFlight(fraction: 0)
             }
         } else if let place = shelf?.place, place.bookTime > 0, place.total > 0 {

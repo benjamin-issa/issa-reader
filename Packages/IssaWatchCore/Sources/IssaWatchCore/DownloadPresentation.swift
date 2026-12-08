@@ -8,16 +8,22 @@ import IssaCore
 /// the two that the buttons on those screens lead to: Paused, which is where
 /// "Pause" leaves a download, and a failure the wearer can try again.
 ///
-/// **Waiting is inferred.** The system carries a background transfer on its
-/// own terms and says nothing when it is holding one back: the callback that
-/// would say so is never made for a background session. So "Waiting for
-/// Wi-Fi and power" is shown when it is sufficient to explain the silence:
-/// the Watch is off Wi-Fi, which these downloads require, or nothing has
-/// arrived for twenty seconds and the Watch is not charging.
+/// **Waiting and slow are inferred.** The system carries a background
+/// transfer on its own terms and says nothing when it is holding one back:
+/// the callback that would say so is never made for a background session.
+/// So each is shown only where it is sufficient to explain the silence.
+/// "Waiting for Wi-Fi": the Watch is off Wi-Fi, which these downloads
+/// require. "Downloading slowly": nothing has arrived for twenty seconds and
+/// the Watch is not charging, which is when the system gives a transfer the
+/// least of its time. Neither download waits for the charger now, so off it
+/// a book still arrives, only more slowly.
 public enum DownloadPresentation: Equatable, Sendable {
     /// The ring, the percentage, "270 of 640 MB", and Pause.
     case downloading(fraction: Double, writtenBytes: Int64, totalBytes: Int64)
-    /// "Waiting for Wi-Fi and power", and Pause.
+    /// The same, with "Downloading slowly. It's faster with Issa Reader
+    /// open." under it.
+    case slow(fraction: Double, writtenBytes: Int64, totalBytes: Int64)
+    /// "Waiting for Wi-Fi", and Pause.
     case waiting
     /// The ring where it stopped, and Resume.
     case paused(fraction: Double)
@@ -44,8 +50,11 @@ public enum DownloadPresentation: Equatable, Sendable {
     }
 
     /// How long without a byte, off the charger, before a download is said
-    /// to be waiting.
+    /// to be slow.
     public static let stallAfter: TimeInterval = 20
+
+    /// What the slow download's screen says under the ring.
+    public static let slowText = "Downloading slowly. It's faster with Issa Reader open."
 
     /// - Parameters:
     ///   - state: the download manager's word on the job, or nil when it has
@@ -88,15 +97,16 @@ public enum DownloadPresentation: Equatable, Sendable {
     private static func active(
         fraction: Double, written: Int64, total: Int64, _ conditions: Conditions,
     ) -> DownloadPresentation {
+        if !conditions.isOnWiFi { return .waiting }
         let stalled = (conditions.idle ?? 0) >= stallAfter && !conditions.isCharging
-        if !conditions.isOnWiFi || stalled { return .waiting }
+        if stalled { return .slow(fraction: fraction, writtenBytes: written, totalBytes: total) }
         return .downloading(fraction: fraction, writtenBytes: written, totalBytes: total)
     }
 
     /// Whether a transfer is in hand: fetching, waiting or paused.
     public var isInFlight: Bool {
         switch self {
-        case .downloading, .waiting, .paused: true
+        case .downloading, .slow, .waiting, .paused: true
         case .readyOffline, .notEnoughRoom, .failed: false
         }
     }
@@ -106,7 +116,7 @@ public enum DownloadPresentation: Equatable, Sendable {
     public var needsAttention: Bool {
         switch self {
         case .notEnoughRoom, .failed: true
-        case .downloading, .waiting, .paused, .readyOffline: false
+        case .downloading, .slow, .waiting, .paused, .readyOffline: false
         }
     }
 }

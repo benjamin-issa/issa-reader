@@ -48,12 +48,21 @@ struct DownloadPresentationTests {
         #expect(Self.make(.queued, offWiFi) == .waiting)
     }
 
-    @Test("Waiting: nothing has arrived for twenty seconds and the Watch is not charging")
-    func waitingStalled() {
+    /// Neither download waits for the charger now. Off it, the system gives
+    /// a transfer less of its time, and the screen says so rather than
+    /// claiming it waits for power.
+    @Test("Slow: nothing has arrived for twenty seconds and the Watch is not charging")
+    func slowOffTheCharger() {
         #expect(Self.make(Self.fetching, Conditions(isOnWiFi: true, isCharging: false, idle: 19.9))
             == .downloading(fraction: 0.42, writtenBytes: 270_000_000, totalBytes: 640_000_000))
-        #expect(Self.make(Self.fetching, Conditions(isOnWiFi: true, isCharging: false, idle: 20)) == .waiting)
-        #expect(Self.make(.queued, Conditions(isOnWiFi: true, isCharging: false, idle: 45)) == .waiting)
+        #expect(Self.make(Self.fetching, Conditions(isOnWiFi: true, isCharging: false, idle: 20))
+            == .slow(fraction: 0.42, writtenBytes: 270_000_000, totalBytes: 640_000_000))
+        #expect(Self.make(.queued, Conditions(isOnWiFi: true, isCharging: false, idle: 45))
+            == .slow(fraction: 0, writtenBytes: 0, totalBytes: Self.size))
+        // Off Wi-Fi as well: the one thing it does wait for.
+        #expect(Self.make(Self.fetching, Conditions(isOnWiFi: false, isCharging: false, idle: 45)) == .waiting)
+        #expect(DownloadPresentation.slowText == "Downloading slowly. It's faster with Issa Reader open.")
+        #expect(!DownloadPresentation.slowText.lowercased().contains("charg"))
         // On the charger and on Wi-Fi, silence is only a slow server.
         #expect(Self.make(Self.fetching, Conditions(isOnWiFi: true, isCharging: true, idle: 600))
             == .downloading(fraction: 0.42, writtenBytes: 270_000_000, totalBytes: 640_000_000))
@@ -115,7 +124,8 @@ struct DownloadPresentationTests {
     @Test("which states are in hand, and which need the wearer")
     func kinds() {
         let inFlight: [DownloadPresentation] = [
-            .downloading(fraction: 0, writtenBytes: 0, totalBytes: 0), .waiting, .paused(fraction: 0),
+            .downloading(fraction: 0, writtenBytes: 0, totalBytes: 0), .slow(fraction: 0, writtenBytes: 0, totalBytes: 0),
+            .waiting, .paused(fraction: 0),
         ]
         let stopped: [DownloadPresentation] = [.notEnoughRoom(needed: 1, free: 0), .failed("x")]
         #expect(inFlight.allSatisfy { $0.isInFlight && !$0.needsAttention })
@@ -148,7 +158,45 @@ struct DownloadPresentationTests {
     }
 }
 
-@Suite("The iPhone's Keep on Apple Watch switches")
+@Suite("Which of the Watch's two downloads fetches a book")
+struct WatchDownloadRoutingTests {
+    @Test("a book neither manager has goes to the asker's own")
+    func fresh() {
+        #expect(WatchDownloadRouting.manager(askedBy: .wearer, heldBy: nil) == .wearer)
+        #expect(WatchDownloadRouting.manager(askedBy: .phone, heldBy: nil) == .phone)
+    }
+
+    @Test("a book is carried on where it is: asked again by its own asker, it is resumed there")
+    func same() {
+        #expect(WatchDownloadRouting.manager(askedBy: .wearer, heldBy: .wearer) == .wearer)
+        #expect(WatchDownloadRouting.manager(askedBy: .phone, heldBy: .phone) == .phone)
+    }
+
+    /// The iPhone's no longer waits for the charger. "Resume" on a book the
+    /// iPhone added used to move it to the wearer's, from nothing.
+    @Test("the wearer resuming a book the iPhone added carries it on in the iPhone's, not from nothing in its own")
+    func wearerResumesThePhones() {
+        #expect(WatchDownloadRouting.manager(askedBy: .wearer, heldBy: .phone) == .phone)
+    }
+
+    @Test("the iPhone asking for a book the wearer is fetching changes nothing")
+    func phoneLeavesTheWearers() {
+        #expect(WatchDownloadRouting.manager(askedBy: .phone, heldBy: .wearer) == nil)
+    }
+
+    @Test("the iPhone's waiting transfers are made again once a launch, once taken back on and with a library to ask")
+    func remakesWaiting() {
+        #expect(WatchDownloadRouting.remakesWaiting(isReattached: true, hasLibrary: true, hasRemade: false))
+        for (reattached, library, remade) in [
+            (false, true, false), (true, false, false), (false, false, false), (true, true, true),
+        ] {
+            #expect(!WatchDownloadRouting.remakesWaiting(
+                isReattached: reattached, hasLibrary: library, hasRemade: remade))
+        }
+    }
+}
+
+@Suite("The books the iPhone adds to the Watch")
 struct DesiredBooksReconcilerTests {
     typealias Action = DesiredBooksReconciler.Action
 

@@ -40,12 +40,32 @@ struct WatchStatusReportTests {
             Self.download("d", .waiting),
             Self.download("a", .downloading(fraction: 0.42, writtenBytes: 1, totalBytes: 2)),
             Self.download("c", .paused(fraction: 0.5)),
+            // Slow is still downloading, as far as it has got.
+            Self.download("b", .slow(fraction: 0.3, writtenBytes: 3, totalBytes: 10)),
         ])
-        #expect(status.books.map(\.id) == ["a", "c", "d"])
-        #expect(status.books.map(\.state) == [.downloading, .paused, .waiting])
-        #expect(status.books.map(\.fraction) == [0.42, 0.5, 0])
+        #expect(status.books.map(\.id) == ["a", "b", "c", "d"])
+        #expect(status.books.map(\.state) == [.downloading, .downloading, .paused, .waiting])
+        #expect(status.books.map(\.fraction) == [0.42, 0.3, 0.5, 0])
         #expect(status.books.allSatisfy { $0.bytes == 3_200_000_000 })
+        #expect(status.books.allSatisfy { $0.offWiFi == nil }, "nothing was said of Wi-Fi")
         #expect(status.usedBytes == 0)
+    }
+
+    @Test("a waiting book says whether the Watch is off Wi-Fi, and no other book says anything of it")
+    func offWiFi() throws {
+        let downloads = [
+            Self.download("d", .waiting),
+            Self.download("a", .downloading(fraction: 0.42, writtenBytes: 1, totalBytes: 2)),
+        ]
+        let off = WatchStatusReport.status(signedIn: true, shelf: Self.shelf(), downloads: downloads, isOnWiFi: false)
+        #expect(off.books.map(\.offWiFi) == [nil, nil, nil, true])
+        let on = WatchStatusReport.status(signedIn: true, shelf: Self.shelf(), downloads: downloads, isOnWiFi: true)
+        #expect(on.books.first { $0.id == "d" }?.offWiFi == false)
+        // On the wire only beside the waiting book.
+        let wire = try crossed(StatusReply(status: off).propertyList)
+        let books = try #require((wire["status"] as? [String: Any])?["books"] as? [[String: Any]])
+        #expect(books.filter { $0["offWiFi"] != nil }.compactMap { $0["id"] as? String } == ["d"])
+        #expect(try StatusReply(propertyList: wire).status == off)
     }
 
     /// The owner's rule: a wanted book that cannot arrive without the wearer

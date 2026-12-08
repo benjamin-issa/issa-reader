@@ -28,9 +28,15 @@ public enum WatchStatusReport {
         }
     }
 
-    /// - Parameter downloads: the downloads in hand. One for a book already
-    ///   on the Watch is left out: the book is listed once, as on the Watch.
-    public static func status(signedIn: Bool, shelf: WatchShelf, downloads: [Download]) -> WatchStatus {
+    /// - Parameters:
+    ///   - downloads: the downloads in hand. One for a book already on the
+    ///     Watch is left out: the book is listed once, as on the Watch.
+    ///   - isOnWiFi: whether the Watch is on Wi-Fi, said beside each
+    ///     waiting book so the iPhone can say what it waits for. Nil says
+    ///     nothing.
+    public static func status(
+        signedIn: Bool, shelf: WatchShelf, downloads: [Download], isOnWiFi: Bool? = nil,
+    ) -> WatchStatus {
         var books = shelf.onWatch.map { entry in
             WatchBookStatus(id: entry.id, title: entry.title, bytes: entry.bytes, state: .onWatch, fraction: 1)
         }
@@ -38,7 +44,8 @@ public enum WatchStatusReport {
         for download in downloads.sorted(by: { $0.id < $1.id }) where !onWatch.contains(download.id) {
             guard let (state, fraction) = wire(download.presentation) else { continue }
             books.append(WatchBookStatus(
-                id: download.id, title: download.title, bytes: download.bytes, state: state, fraction: fraction))
+                id: download.id, title: download.title, bytes: download.bytes, state: state, fraction: fraction,
+                offWiFi: state == .waiting ? isOnWiFi.map { !$0 } : nil))
         }
         return WatchStatus(signedIn: signedIn, books: books, usedBytes: shelf.usedBytes, freeBytes: nil)
     }
@@ -46,7 +53,8 @@ public enum WatchStatusReport {
     /// A download as the link names it, or nil for one that is over.
     private static func wire(_ presentation: DownloadPresentation) -> (WatchBookStatus.State, Double)? {
         switch presentation {
-        case let .downloading(fraction, _, _): (.downloading, fraction)
+        // Slow is still downloading: the iPhone shows how far it has got.
+        case let .downloading(fraction, _, _), let .slow(fraction, _, _): (.downloading, fraction)
         case .waiting: (.waiting, 0)
         case let .paused(fraction): (.paused, fraction)
         // One name for both, and no word of which: see `needsAttention`.
