@@ -233,7 +233,6 @@ class WatchSceneTestCase: XCTestCase {
         start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.4)
     }
 
-    /// Scrolls the screen up by about a screenful.
     /// A book's row in the Library, brought on screen: the books being read
     /// come first, so a row can be below the others, where a lazy list has
     /// not made it yet.
@@ -248,6 +247,7 @@ class WatchSceneTestCase: XCTestCase {
         return row
     }
 
+    /// Scrolls the screen up by about a screenful.
     func scrollDown(_ app: XCUIApplication, by share: CGFloat = 0.6) {
         let window = app.windows.element(boundBy: 0)
         let start = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85))
