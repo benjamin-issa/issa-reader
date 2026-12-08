@@ -111,13 +111,18 @@ class IssaPlaybackServiceTest {
         assertEquals(AutoBrowseTree.ROOT, root.value?.mediaId)
         assertTrue(checkNotNull(root.params).extras.getBoolean(AutoBrowseTree.SEARCH_SUPPORTED))
         val tabs = children(AutoBrowseTree.ROOT).value.orEmpty()
-        assertEquals(listOf("Recent", "Library", "Downloaded"), tabs.map { it.mediaMetadata.title.toString() })
+        assertEquals(listOf("Downloaded", "Recent", "Library"), tabs.map { it.mediaMetadata.title.toString() })
         assertTrue(tabs.all { it.mediaMetadata.artworkUri?.scheme == "android.resource" })
 
         val narrow = controllerInfo("com.google.android.projection.gearhead", version = 0, trusted = true)
         val two = LibraryParams.Builder().setExtras(Bundle().apply { putInt(AutoBrowseTree.ROOT_CHILDREN_LIMIT, 2) }).build()
         callback.onGetLibraryRoot(session, narrow, two).await()
-        assertEquals(2, children(AutoBrowseTree.ROOT, narrow).value?.size)
+        // A car that draws two tabs keeps the first two: what plays with no
+        // signal, and what the driver was in the middle of.
+        assertEquals(
+            listOf("Downloaded", "Recent"),
+            children(AutoBrowseTree.ROOT, narrow).value.orEmpty().map { it.mediaMetadata.title.toString() },
+        )
     }
 
     /** The shelves hold what CarPlay's did: audio only, the reader's own files never. */

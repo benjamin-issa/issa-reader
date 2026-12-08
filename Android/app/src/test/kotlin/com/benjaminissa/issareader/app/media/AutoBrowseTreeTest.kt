@@ -90,10 +90,11 @@ class AutoBrowseTreeTest {
     @Test
     fun theTabsAreCarPlays() {
         val tabs = CarCatalogue.Shelf.entries.map { AutoBrowseTree.tab(it, null) }
-        assertEquals(listOf("Recent", "Library", "Downloaded"), tabs.map { it.mediaMetadata.title.toString() })
+        assertEquals(listOf("Downloaded", "Recent", "Library"), tabs.map { it.mediaMetadata.title.toString() })
         assertTrue(tabs.all { it.mediaMetadata.isBrowsable == true && it.mediaMetadata.isPlayable == false })
         assertEquals(tabs, AutoBrowseTree.tabs(tabs, limit = 4))
-        assertEquals(CarCatalogue.Shelf.DOWNLOADED, AutoBrowseTree.shelf(tabs[2].mediaId))
+        assertEquals(CarCatalogue.Shelf.DOWNLOADED, AutoBrowseTree.shelf(tabs[0].mediaId))
+        assertEquals(CarCatalogue.Shelf.LIBRARY, AutoBrowseTree.shelf(tabs[2].mediaId))
     }
 
     /** The root says search is supported, which voice search needs, and that rows are list rows. */
@@ -189,7 +190,7 @@ class AutoBrowseTreeTest {
         val empty = AutoBrowseTree.catalogue(emptyList(), emptySet())
         val messages = CarCatalogue.Shelf.entries.map { AutoBrowseTree.items(empty, it).single() }
         assertEquals(
-            listOf("Nothing started yet", "No audiobooks in your library", "No downloads on this phone"),
+            listOf("No downloads on this phone", "Nothing started yet", "No audiobooks in your library"),
             messages.map { it.mediaMetadata.title.toString() },
         )
         assertTrue(messages.all { it.mediaMetadata.isPlayable == false && it.mediaMetadata.isBrowsable == false })

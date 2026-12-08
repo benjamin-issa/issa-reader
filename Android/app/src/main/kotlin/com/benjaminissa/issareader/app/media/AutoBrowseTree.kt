@@ -17,8 +17,8 @@ import com.benjaminissa.issareader.playback.android.SessionMediaIds
  * media items.
  *
  * Android Auto draws a media app's root children as tabs and their children
- * as lists, so the shape is CarPlay's: **Recent**, **Library** and
- * **Downloaded**, each a list of playable books — the same contents, order,
+ * as lists, so the shape is CarPlay's: **Downloaded**, **Recent** and
+ * **Library**, in that order, each a list of playable books — the same contents, order,
  * limits and empty messages, because they come from the same
  * [CarCatalogue]. A row says the title, "author · Xh Ym left", how far through
  * it is and whether it will play without a signal, with the square cover.

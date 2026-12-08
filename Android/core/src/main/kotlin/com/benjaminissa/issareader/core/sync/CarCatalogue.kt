@@ -34,11 +34,14 @@ class CarCatalogue(
     val downloadedAudioUuids: Set<String> = emptySet(),
 ) {
     /**
-     * The car's tabs.
+     * The car's tabs, in the order the car shows them.
      *
      * Three, deliberately. A car's lists are read at a glance at 70mph, and
-     * the useful questions are "what was I in the middle of", "what else is
-     * there", and "what will play without a signal".
+     * the useful questions are "what will play without a signal", "what was I
+     * in the middle of", and "what else is there". Downloaded comes first: it
+     * plays whatever the road does to the signal, and it is already in the
+     * order the books were last listened to. The order of the entries is the
+     * order of the tabs, and a car that draws only two keeps the first two.
      */
     enum class Shelf(
         val title: String,
@@ -54,9 +57,9 @@ class CarCatalogue(
          */
         val emptyMessage: String,
     ) {
+        DOWNLOADED("Downloaded", "arrow.down.circle", "No downloads on this phone"),
         RECENT("Recent", "clock", "Nothing started yet"),
         LIBRARY("Library", "books.vertical", "No audiobooks in your library"),
-        DOWNLOADED("Downloaded", "arrow.down.circle", "No downloads on this phone"),
         ;
 
         /** Swift's raw value: `recent`, `library`, `downloaded`. */

@@ -8,15 +8,19 @@ import Foundation
 /// as though it could play, a list longer than the head unit will draw, a
 /// subtitle that says nothing useful at a glance.
 public struct CarPlayCatalogue: Sendable {
-    /// The car's tabs.
+    /// The car's tabs, in the order the car shows them.
     ///
     /// Three, deliberately. CarPlay lists are read at a glance at 70mph, and
-    /// the useful questions are "what was I in the middle of", "what else is
-    /// there", and "what will play without a signal".
+    /// the useful questions are "what will play without a signal", "what was
+    /// I in the middle of", and "what else is there". Downloaded comes first:
+    /// it is the shelf that plays whatever the road does to the signal, and
+    /// it is already in the order the books were last listened to. The order
+    /// of the cases is the order of the tabs, and a car that draws only two
+    /// keeps the first two.
     public enum Shelf: String, Sendable, CaseIterable, Hashable {
+        case downloaded
         case recent
         case library
-        case downloaded
 
         public var title: String {
             switch self {

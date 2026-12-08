@@ -264,6 +264,16 @@ struct CarPlayCatalogueTests {
         #expect(CarPlayCatalogue.durationText(.infinity) == "0m")
     }
 
+    // MARK: - Order
+
+    @Test("the car's first tab is Downloaded, then Recent, then Library")
+    func tabOrder() {
+        // The tabs are built from `allCases`, so the case order is the order
+        // a driver sees, and the first is the tab the car opens on.
+        #expect(CarPlayCatalogue.Shelf.allCases == [.downloaded, .recent, .library])
+        #expect(CarPlayCatalogue.Shelf.allCases.map(\.title) == ["Downloaded", "Recent", "Library"])
+    }
+
     // MARK: - Empty
 
     @Test("every shelf has something to say when it is empty",

@@ -255,7 +255,7 @@ check() {
 }
 
 check "tabs" \
-  "The car lists Issa Reader; opening it shows three tabs: Recent, Library, Downloaded."
+  "The car lists Issa Reader; opening it shows three tabs, Downloaded first: Downloaded, Recent, Library."
 check "recent" \
   "Recent lists the books in progress, most recent first, each \"author · Xh Ym left\" with a progress bar and a square cover. No book from the phone's own files appears in any tab."
 check "library" \

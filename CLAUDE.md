@@ -226,7 +226,7 @@ tests" on Android means all of these:
    server's sign-in has to see one host throughout.
 4. **Android Auto, on the Desktop Head Unit, against each release pin.**
    `scripts/android-auto-check.sh <label>` walks the checklist:
-   - the Recent, Library and Downloaded tabs;
+   - the Downloaded, Recent and Library tabs, Downloaded first;
    - playing from Recent;
    - the chapter queue;
    - the rate button;
