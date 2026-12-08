@@ -25,6 +25,11 @@ public enum WatchTimings {
     /// A screen asking for headphones tries by itself no sooner than this
     /// after the last try, the wearer's or its own, ended.
     public static let triesApart: TimeInterval = 1
+    /// How many tries a change of outputs may set off under one screen
+    /// asking for headphones, before only the wearer, or a return to the
+    /// app, can ask again. A bound on a Watch whose outputs keep changing
+    /// a second or more after each try gives the audio back.
+    public static let routeChangeTries = 3
 }
 
 /// One sitting with a book or several: from the first play until half an hour

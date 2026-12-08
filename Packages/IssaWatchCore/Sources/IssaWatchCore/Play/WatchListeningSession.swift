@@ -165,6 +165,9 @@ public final class WatchListeningSession {
     @ObservationIgnored private var lastTryEnded: Date?
     /// A try the app is making by itself, while it is under way.
     @ObservationIgnored private var tryingByItself: Task<Void, Never>?
+    /// The tries a change of outputs may still set off. Filled again by
+    /// every press and every return to the app.
+    @ObservationIgnored private var routeChangeTriesLeft = WatchTimings.routeChangeTries
     /// The look at the outputs a try is waiting for, and how to end the
     /// wait early when they change.
     @ObservationIgnored private var routeLook: (number: Int, wake: CheckedContinuation<Void, Never>)?
@@ -478,6 +481,7 @@ public final class WatchListeningSession {
     ///   that screen as it was.
     private func attempt(_ trigger: SoundDirector.Trigger) async {
         guard phase == .ready, let coordinator, !isStarting else { return }
+        if trigger == .press { routeChangeTriesLeft = WatchTimings.routeChangeTries }
         isStarting = true
         defer {
             isStarting = false
@@ -642,6 +646,12 @@ public final class WatchListeningSession {
               SoundDirector.triesByItself(on: prompt, after: trigger)
         else { return }
         if let lastTryEnded, now().timeIntervalSince(lastTryEnded) < WatchTimings.triesApart { return }
+        if trigger == .routeChange {
+            // However the Watch's outputs behave, a screen does not go on
+            // asking for the audio by itself for as long as it is up.
+            guard routeChangeTriesLeft > 0 else { return }
+            routeChangeTriesLeft -= 1
+        }
         tryingByItself = Task { [weak self] in
             await self?.attempt(trigger)
             self?.tryingByItself = nil
@@ -651,6 +661,7 @@ public final class WatchListeningSession {
     /// The app is on the screen again: back from Control Centre, perhaps,
     /// where the wearer has just chosen their headphones.
     public func returnedToApp() {
+        routeChangeTriesLeft = WatchTimings.routeChangeTries
         tryByItself(after: .returnToApp)
     }
 

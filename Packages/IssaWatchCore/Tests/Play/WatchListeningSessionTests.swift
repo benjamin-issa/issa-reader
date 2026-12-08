@@ -867,6 +867,35 @@ struct WatchListeningSessionTests {
         await rig.tearDown()
     }
 
+    /// A Watch whose outputs change a second or more after every try would
+    /// otherwise be asked for the audio once a second for as long as the
+    /// screen is up.
+    @Test("changes of outputs set off three tries under one screen, and a press allows three more")
+    func routeChangeTriesAreBounded() async throws {
+        let rig = await Rig()
+        await showConnectHeadphones(rig)
+
+        for _ in 0..<5 {
+            rig.time.advance(by: WatchTimings.triesApart)
+            rig.sound.route(.nowhere)
+            await rig.session.triedByItself()
+        }
+        #expect(rig.sound.activations == 1 + WatchTimings.routeChangeTries, "changes of outputs went on trying")
+        #expect(rig.session.prompt == .connectHeadphones)
+
+        // The wearer pressing asks, and the screen listens again.
+        await rig.session.chooseHeadphones()
+        #expect(rig.sound.activations == 2 + WatchTimings.routeChangeTries)
+        rig.time.advance(by: WatchTimings.triesApart)
+        rig.sound.answer = SoundActivation(activated: true, route: Self.airPods)
+        rig.sound.route(Self.airPods)
+        await rig.session.triedByItself()
+        #expect(rig.sound.activations == 3 + WatchTimings.routeChangeTries)
+        #expect(rig.session.isPlaying)
+        rig.session.pause()
+        await rig.tearDown()
+    }
+
     @Test("a try made by itself that the wearer leaves the screen under does not play")
     func leftWhileTrying() async throws {
         let rig = await Rig()
