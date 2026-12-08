@@ -67,6 +67,23 @@ enum LinkSamples {
             usedBytes: 1_500_000_000, freeBytes: 6_200_000_000)
     }
 
+    /// A status as a 1.11.0 (80) Watch sends one while it is off Wi-Fi:
+    /// its waiting book says so. Kept beside `watchStatus`, whose fixtures a
+    /// 1.11.0 (79) Watch wrote with no such word.
+    static var watchStatusOffWiFi: WatchStatus {
+        WatchStatus(
+            signedIn: true,
+            books: [
+                WatchBookStatus(
+                    id: "book-time-machine", title: "The Time Machine", bytes: 640_000_000,
+                    state: .onWatch, fraction: 1),
+                WatchBookStatus(
+                    id: "book-alice", title: "Alice’s Adventures in Wonderland", bytes: 210_000_000,
+                    state: .waiting, fraction: 0, offWiFi: true),
+            ],
+            usedBytes: 640_000_000)
+    }
+
     static var watchContext: WatchContext {
         WatchContext(
             status: watchStatus,
@@ -124,6 +141,7 @@ enum LinkSamples {
             ("handoff-playing", HandoffReply.playing),
             ("handoff-ready-reply", HandoffReply.ready),
             ("status-reply", StatusReply(status: watchStatus)),
+            ("status-off-wifi", StatusReply(status: watchStatusOffWiFi)),
         ]
     }
 

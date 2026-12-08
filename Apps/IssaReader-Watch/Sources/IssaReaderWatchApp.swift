@@ -58,6 +58,11 @@ struct IssaReaderWatchApp: App {
         .backgroundTask(.appRefresh(WatchAppModel.cleanupRefreshIdentifier)) { [model] in
             await model.backgroundRefresh()
         }
+        // The iPhone said something while the app was not running: a book
+        // added there is begun now, not when the app is next opened.
+        .backgroundTask(.watchConnectivity) { [model] in
+            await model.receiveFromPhoneInBackground()
+        }
     }
 }
 

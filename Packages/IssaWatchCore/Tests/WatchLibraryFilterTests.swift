@@ -43,18 +43,50 @@ struct WatchLibraryFilterTests {
         #expect(WatchLibraryFilter.entries(from: books).isEmpty)
     }
 
-    /// A captured catalogue, and the titles of its read-alongs.
+    /// A captured catalogue, and the titles of its read-alongs. The Gap Book
+    /// has the "Reading" status, and comes first; Peter and Wendy is "Read",
+    /// and the second Gap Book "To read".
     static let captures: [(String, [String])] = [
-        ("v2-14-23/books.json", ["Peter and Wendy", "The Gap Book"]),
+        ("v2-14-23/books.json", ["The Gap Book", "Peter and Wendy"]),
         ("v3/books.json", ["Peter and Wendy"]),
-        ("v3/beta61/books.json", ["Peter and Wendy", "The Gap Book", "The Gap Book, Announced"]),
+        ("v3/beta61/books.json", ["The Gap Book", "Peter and Wendy", "The Gap Book, Announced"]),
     ]
 
-    @Test("only the books with a read-along are listed, in title order", arguments: captures)
+    @Test("only the books with a read-along are listed, the ones being read first", arguments: captures)
     func offered(_ path: String, _ titles: [String]) throws {
         let entries = WatchLibraryFilter.entries(from: try Self.catalogue(path))
         #expect(entries.map(\.title) == titles)
         #expect(entries.allSatisfy { $0.availability == .offered })
+        #expect(entries.map(\.isReading) == entries.map { $0.title == "The Gap Book" })
+    }
+
+    @Test("an entry carries whether its book is being read, and when it was")
+    func readingState() throws {
+        let entries = WatchLibraryFilter.entries(from: try Self.catalogue("v3/beta61/books.json"))
+        let gap = try #require(entries.first)
+        #expect(gap.title == "The Gap Book")
+        #expect(gap.isReading)
+        #expect(gap.readAt == 1_795_211_527_134)
+        #expect(entries.dropFirst().allSatisfy { !$0.isReading })
+    }
+
+    /// The Library's two captions, over entries as the Watch keeps them.
+    @Test("the Library lists the books being read, most recently read first, then the rest A to Z")
+    func theLibrarysOrder() {
+        let entries = [
+            WatchLibraryEntry(id: "a", title: "Alice’s Adventures in Wonderland"),
+            WatchLibraryEntry(id: "t", title: "The Time Machine", isReading: true, readAt: 2_000),
+            WatchLibraryEntry(id: "d", title: "Dracula", isReading: true, readAt: 9_000),
+            WatchLibraryEntry(id: "e", title: "Emma"),
+            WatchLibraryEntry(id: "p", title: "Peter and Wendy", isReading: true),
+            WatchLibraryEntry(id: "l", title: "Little Women", isReading: true, readAt: 2_000),
+        ]
+        let groups = WatchLibraryFilter.ordered(entries)
+        #expect(groups.reading.map(\.id) == ["d", "l", "t", "p"])
+        #expect(groups.rest.map(\.id) == ["a", "e"])
+        // An entry built by hand is no book being read.
+        #expect(!WatchLibraryEntry(id: "x", title: "X").isReading)
+        #expect(WatchLibraryEntry(id: "x", title: "X").readAt == nil)
     }
 
     @Test("an entry carries the read-along's own size and length")
@@ -160,6 +192,8 @@ struct WatchLibraryFilterTests {
         #expect(WatchLibraryRow(entry: Self.entry, shelf: nil, download: .waiting).accessory == .inFlight(fraction: 0))
         #expect(WatchLibraryRow(entry: Self.entry, shelf: nil, download: .paused(fraction: 0.5)).accessory
             == .inFlight(fraction: 0.5))
+        let slow = DownloadPresentation.slow(fraction: 0.3, writtenBytes: 3, totalBytes: 10)
+        #expect(WatchLibraryRow(entry: Self.entry, shelf: nil, download: slow).accessory == .inFlight(fraction: 0.3))
     }
 
     /// Never a bare "Failed": the row says which it was, and is marked as

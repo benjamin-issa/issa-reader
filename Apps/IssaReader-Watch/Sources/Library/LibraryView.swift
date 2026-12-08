@@ -1,8 +1,10 @@
+import IssaCore
 import IssaWatchCore
 import SwiftUI
 import WatchKit
 
-/// The library's read-along books, to fetch onto the Watch.
+/// The library's read-along books, to fetch onto the Watch: the ones being
+/// read first, under "Currently reading", then the rest under "All books".
 struct LibraryView: View {
     @Environment(WatchAppModel.self) private var model
 
@@ -12,11 +14,21 @@ struct LibraryView: View {
         let rows = model.libraryRows
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 6) {
-                if rows.isEmpty {
+                if rows.all.isEmpty {
                     emptyState
                 } else {
-                    ForEach(rows) { row in
-                        LibraryRowView(row: row, coverSize: WatchCoverSize.row(screenWidth: screenWidth))
+                    if !rows.reading.isEmpty {
+                        LibraryCaption(title: "CURRENTLY READING", identifier: "watch.library.reading")
+                        ForEach(rows.reading) { row in
+                            LibraryRowView(row: row, coverSize: WatchCoverSize.row(screenWidth: screenWidth))
+                        }
+                    }
+                    if !rows.rest.isEmpty {
+                        LibraryCaption(title: "ALL BOOKS", identifier: "watch.library.all")
+                            .padding(.top, rows.reading.isEmpty ? 0 : 4)
+                        ForEach(rows.rest) { row in
+                            LibraryRowView(row: row, coverSize: WatchCoverSize.row(screenWidth: screenWidth))
+                        }
                     }
                 }
             }
@@ -59,6 +71,22 @@ struct LibraryView: View {
                 .foregroundStyle(WatchColors.secondaryText.color)
                 .fixedSize(horizontal: false, vertical: true)
         }
+    }
+}
+
+/// A small caption over a group of rows, as "ON THIS WATCH" is on Home.
+private struct LibraryCaption: View {
+    let title: String
+    let identifier: String
+
+    var body: some View {
+        Text(title)
+            .font(.caption2.weight(.medium))
+            .tracking(1)
+            .foregroundStyle(WatchColors.secondaryText.color)
+            .padding(.top, 4)
+            .accessibilityAddTraits(.isHeader)
+            .accessibilityIdentifier(identifier)
     }
 }
 

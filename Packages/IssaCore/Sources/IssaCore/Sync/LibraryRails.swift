@@ -306,8 +306,15 @@ public struct LibraryRails: Sendable, Equatable {
 
     /// Most recently positioned first; never-opened books at the end.
     static func byRecency(_ books: [Book]) -> [Book] {
-        books.sorted { left, right in
-            switch (left.position?.timestamp, right.position?.timestamp) {
+        byRecency(books, timestamp: { $0.position?.timestamp })
+    }
+
+    /// The same order for anything that carries a book's position timestamp:
+    /// `ReadingOrder` applies it to the Watch's own list, which holds no
+    /// `Book`. A stable sort, so items with one timestamp keep their order.
+    static func byRecency<Item>(_ items: [Item], timestamp: (Item) -> Double?) -> [Item] {
+        items.sorted { left, right in
+            switch (timestamp(left), timestamp(right)) {
             case let (l?, r?): l > r
             case (nil, _?): false
             case (_?, nil): true

@@ -37,6 +37,9 @@ final class WatchCompanion: PhoneBridgeHost {
     /// How long a hand-off waits for the library to say where the Watch
     /// stopped before starting from what this iPhone already knows.
     var refreshLimit: Duration = .seconds(4)
+    /// How often a page showing a book on its way to the Watch asks the
+    /// Watch how it is getting on.
+    var statusInterval: Duration = .seconds(5)
     /// The time, for "12 min ago". A seam: the layout sweep's pictures must
     /// not change with the day they were taken on.
     var now: @MainActor () -> Date = { Date() }
@@ -293,15 +296,29 @@ final class WatchCompanion: PhoneBridgeHost {
     /// A book of the library's, for a row's cover.
     func book(_ bookID: String) -> Book? { app.bookByUUID[bookID] }
 
-    /// The "Keep on Apple Watch" row for a book's own screen: nil when no
-    /// Watch is found, or the book has no read-along for it to play.
+    /// The Watch's row for a book's own screen: nil when no Watch is found,
+    /// or the book has no read-along for it to play.
     func keepRow(for book: Book) -> WatchAddBooks.Row? {
         guard isWatchFound, WatchAddBooks.offers(book) else { return nil }
         return WatchAddBooks.row(for: book, state: bridge.state)
     }
 
+    /// "Add to Apple Watch", or "Remove", for one book.
     func keep(_ bookID: String, onWatch: Bool) {
         bridge.keep(bookID, onWatch: onWatch, bytes: app.bookByUUID[bookID].flatMap(WatchAddBooks.bytes(of:)))
+    }
+
+    /// Asks the Watch what is on it now, and again every `statusInterval`,
+    /// until cancelled: for as long as a page showing a book on its way is
+    /// on screen. The Watch tells the iPhone of a change in its context, but
+    /// only in steps, so a download's ring would move by twentieths; asked,
+    /// it answers with the fraction as it stands. Only a Watch that can be
+    /// reached is asked.
+    func followStatus() async {
+        while !Task.isCancelled {
+            await bridge.refreshStatus()
+            try? await Task.sleep(for: statusInterval)
+        }
     }
 
     /// "Listened on Apple Watch · 12 min ago", for a book whose place the

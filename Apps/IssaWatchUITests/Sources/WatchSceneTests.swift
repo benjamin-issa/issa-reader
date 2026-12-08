@@ -234,6 +234,20 @@ class WatchSceneTestCase: XCTestCase {
     }
 
     /// Scrolls the screen up by about a screenful.
+    /// A book's row in the Library, brought on screen: the books being read
+    /// come first, so a row can be below the others, where a lazy list has
+    /// not made it yet.
+    @discardableResult
+    func libraryRow(
+        _ bookID: String, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line,
+    ) -> XCUIElement {
+        require("watch.library.reading", in: app, "the library", file: file, line: line)
+        let row = element("watch.library.book.\(bookID)", in: app)
+        bringIntoView(row, in: app)
+        XCTAssertTrue(row.exists, "the row for \(bookID) is not in the library", file: file, line: line)
+        return row
+    }
+
     func scrollDown(_ app: XCUIApplication, by share: CGFloat = 0.6) {
         let window = app.windows.element(boundBy: 0)
         let start = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85))
@@ -531,7 +545,7 @@ final class WatchHomeSceneTests: WatchSceneTestCase {
 final class WatchLibrarySceneTests: WatchSceneTestCase {
     func testLibrary() {
         let app = launch("library")
-        require("watch.library.book.\(Book.alice)", in: app, "the library")
+        require("watch.library.book.\(Book.timeMachine)", in: app, "the library")
         // A book taken off the Watch keeps its place, and says so.
         expectText("Place saved · 4h 12m left", in: app)
         expectNothingClipped(in: app)
@@ -543,6 +557,31 @@ final class WatchLibrarySceneTests: WatchSceneTestCase {
         shoot("library-scrolled")
         scrollDown(app)
         shoot("library-end")
+    }
+
+    /// The owner's ask: the books being read come first, under their own
+    /// caption, the one read last at the top; then the rest, from A.
+    func testTheBooksBeingReadComeFirst() {
+        let app = launch("library")
+        let reading = require("watch.library.reading", in: app, "the Currently reading caption")
+        XCTAssertEqual(reading.label, "CURRENTLY READING")
+        let timeMachine = require("watch.library.book.\(Book.timeMachine)", in: app, "The Time Machine's row")
+        let dracula = require("watch.library.book.\(Book.dracula)", in: app, "Dracula's row")
+        XCTAssertLessThan(reading.frame.minY, timeMachine.frame.minY, "the caption is not above the first book")
+        XCTAssertLessThan(timeMachine.frame.minY, dracula.frame.minY, "the book read last is not first")
+
+        let alice = element("watch.library.book.\(Book.alice)", in: app)
+        bringIntoView(alice, in: app)
+        let all = require("watch.library.all", in: app, "the All books caption")
+        XCTAssertEqual(all.label, "ALL BOOKS")
+        XCTAssertLessThan(all.frame.minY, alice.frame.minY, "the caption is not above the rest")
+        // Scrolled down to reach Alice: Dracula, where it is still drawn, is
+        // above the caption.
+        if dracula.exists, !dracula.frame.isEmpty {
+            XCTAssertLessThan(dracula.frame.minY, all.frame.minY, "a book being read is under All books")
+        }
+        expectNothingClipped(in: app)
+        shoot("library-all-books")
     }
 
     /// The "Not enough room" row opens the same screen a refused download
@@ -603,8 +642,11 @@ final class WatchLibrarySceneTests: WatchSceneTestCase {
 
     func testWaiting() {
         let app = launch("waiting")
-        expectText("Waiting for Wi-Fi and power", in: app)
-        expectText("It will finish on its own once the Watch is on Wi-Fi and charging.", in: app)
+        expectText("Waiting for Wi-Fi", in: app)
+        expectText("It will finish on its own once the Watch is on Wi\u{2011}Fi.", in: app)
+        XCTAssertFalse(
+            app.staticTexts.containing(NSPredicate(format: "label CONTAINS[c] %@", "charg")).firstMatch.exists,
+            "the waiting screen still speaks of the charger")
         expectNothingClipped(in: app)
         shoot("waiting")
         scrollDown(app)
@@ -623,7 +665,7 @@ final class WatchLibrarySceneTests: WatchSceneTestCase {
         // Cancel lets the download go and returns to the library.
         scrollDown(app)
         require("watch.download.cancel", in: app, "Cancel").tap()
-        require("watch.library.book.\(Book.littleWomen)", in: app, "the library")
+        libraryRow(Book.littleWomen, in: app)
     }
 
     func testReadyOffline() {
@@ -667,8 +709,7 @@ final class WatchLibrarySceneTests: WatchSceneTestCase {
         shoot("room-ran-out")
         // Left without an answer, the library says why on the book's row.
         goBack(app)
-        let row = require("watch.library.book.\(Book.littleWomen)", in: app, "Little Women's row")
-        bringIntoView(row, in: app)
+        let row = libraryRow(Book.littleWomen, in: app)
         XCTAssertTrue(row.label.contains("Not enough room"), "the row says \(row.label)")
         shoot("room-ran-out-row")
     }
@@ -684,7 +725,7 @@ final class WatchLibrarySceneTests: WatchSceneTestCase {
         // Not now gives up a book the wearer asked for: the sheet is back to
         // offering it.
         require("watch.download.notNow", in: app, "Not now").tap()
-        require("watch.library.book.\(Book.littleWomen)", in: app, "the library").tap()
+        libraryRow(Book.littleWomen, in: app).tap()
         require("watch.download.start", in: app, "the download sheet")
     }
 }

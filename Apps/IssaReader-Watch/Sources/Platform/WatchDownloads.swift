@@ -39,11 +39,14 @@ protocol WatchDownloading: AnyObject {
 
 /// The two download managers.
 ///
-/// **The wearer's**, for a book asked for on the Watch: started at once and
-/// carried on while the Watch is locked. **The iPhone's**, for a book
-/// switched on from the iPhone: discretionary, so the system fetches it when
-/// it judges the moment is right, which in practice is on the charger. Both
-/// are Wi-Fi only, by the request and not merely by this app's manners.
+/// **The wearer's**, for a book asked for on the Watch, and **the
+/// iPhone's**, for a book added from the iPhone. Both start a book at once
+/// and carry on while the Watch is locked, and both are Wi-Fi only, by the
+/// request and not merely by this app's manners. The iPhone's was
+/// discretionary until 1.11.0 (80), which in practice waited for the
+/// charger; it keeps its own identifier so that the transfers it made then
+/// are found again, and those still waiting their turn are made again at
+/// launch, so they leave that queue (`DownloadManager.restartUnbegun`).
 ///
 /// Each is a background session of its own, with its own identifier and its
 /// own record of which transfers it has let go of, so neither can mistake the
@@ -61,6 +64,11 @@ final class WatchDownloadManagers: WatchDownloading {
     private let wearer: DownloadManager
     private let phone: DownloadManager
     private let tokens: any TokenProviding
+    /// What the once-only remaking of the iPhone's waiting transfers waits
+    /// for (`WatchDownloadRouting.remakesWaiting`).
+    private var isReattached = false
+    private var hasLibrary = false
+    private var hasRemade = false
 
     /// - Parameters:
     ///   - server: the library last signed in to, or any address where there
@@ -78,15 +86,12 @@ final class WatchDownloadManagers: WatchDownloading {
             fenceStore: UserDefaults(suiteName: "issa.watch.downloads.wearer"),
             destinationFor: destination)
 
-        let configuration = URLSessionConfiguration.background(withIdentifier: Self.phoneIdentifier)
-        configuration.sessionSendsLaunchEvents = true
-        // The whole difference between the two: this one waits for the
-        // system's own idea of a good moment.
-        configuration.isDiscretionary = true
+        // The manager's own session: not discretionary, and sending the app
+        // the events of what finished while it was away, as the wearer's.
         phone = DownloadManager(
             baseURL: server, tokens: tokens, identifier: Self.phoneIdentifier,
             fenceStore: UserDefaults(suiteName: "issa.watch.downloads.phone"),
-            sessionConfiguration: configuration, destinationFor: destination)
+            destinationFor: destination)
 
         for manager in [wearer, phone] {
             manager.wifiOnly = true
@@ -95,7 +100,25 @@ final class WatchDownloadManagers: WatchDownloading {
         Task { [weak self, wearer, phone] in
             await wearer.reattach()
             await phone.reattach()
+            self?.isReattached = true
+            self?.remakeWaitingTransfers()
             self?.onReattached?()
+        }
+    }
+
+    /// Once a launch, when both halves are in hand: the iPhone's transfers
+    /// that have not received a byte are made again in its session as it
+    /// is now. Those made while it was discretionary waited for the charger.
+    private func remakeWaitingTransfers() {
+        guard WatchDownloadRouting.remakesWaiting(
+            isReattached: isReattached, hasLibrary: hasLibrary, hasRemade: hasRemade)
+        else { return }
+        hasRemade = true
+        Task { [phone] in
+            let remade = await phone.restartUnbegun()
+            if !remade.isEmpty {
+                IssaLog.info("watch downloads made again out of the waiting queue", ["count": String(remade.count)])
+            }
         }
     }
 
@@ -142,20 +165,13 @@ final class WatchDownloadManagers: WatchDownloading {
     }
 
     func start(_ bookID: String, origin: StalledDownloads.Origin) async {
-        let job = Self.job(bookID)
-        let chosen = origin == .wearer ? wearer : phone
-        let other = origin == .wearer ? phone : wearer
-        // One transfer a book. The wearer asking for a book the iPhone had
-        // queued means "now": the queued transfer is let go, and the book is
-        // fetched by the manager that does not wait. The iPhone asking for a
-        // book the wearer is already fetching changes nothing.
-        if other.state(for: job) != nil {
-            guard origin == .wearer else { return }
-            other.cancel(job)
-        }
+        // One transfer a book, in whichever manager has it
+        // (`WatchDownloadRouting`).
+        guard let chosen = WatchDownloadRouting.manager(askedBy: origin, heldBy: self.origin(of: bookID))
+        else { return }
         // No expected size: whether the book fits was decided before this
         // was called, by the Watch's own room check, with its own rules.
-        await chosen.start(job)
+        await (chosen == .wearer ? wearer : phone).start(Self.job(bookID))
     }
 
     func pause(_ bookID: String) {
@@ -178,6 +194,9 @@ final class WatchDownloadManagers: WatchDownloading {
         // The token stays the gate's, whoever is signed in.
         wearer.reconfigure(baseURL: server, tokens: tokens)
         phone.reconfigure(baseURL: server, tokens: tokens)
+        // Called once the gate is open onto the session's token.
+        hasLibrary = true
+        remakeWaitingTransfers()
     }
 
     func finishBackgroundEvents(for identifier: String) async {

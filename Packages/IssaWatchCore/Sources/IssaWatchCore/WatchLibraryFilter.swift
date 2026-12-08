@@ -18,10 +18,16 @@ public struct WatchLibraryEntry: Equatable, Sendable, Identifiable {
     /// The read-along's size, or nil where the server did not say.
     public var bytes: Int64?
     public var availability: Availability
+    /// Whether the book is being read (`ReadingOrder.isReading`), as the
+    /// library said when the list was fetched.
+    public var isReading: Bool
+    /// The timestamp of the book's place in the library, in milliseconds,
+    /// where it has one: how recently it was read.
+    public var readAt: Double?
 
     public init(
         id: String, title: String, author: String? = nil, duration: Double? = nil, bytes: Int64? = nil,
-        availability: Availability = .offered,
+        availability: Availability = .offered, isReading: Bool = false, readAt: Double? = nil,
     ) {
         self.id = id
         self.title = title
@@ -29,6 +35,8 @@ public struct WatchLibraryEntry: Equatable, Sendable, Identifiable {
         self.duration = duration
         self.bytes = bytes
         self.availability = availability
+        self.isReading = isReading
+        self.readAt = readAt
     }
 }
 
@@ -56,10 +64,18 @@ public enum WatchLibraryFilter {
     /// makes of sizes far inside what an `Int64` holds.
     static let largestPlausibleBytes: Int64 = 1 << 44
 
+    /// The books being read first, most recently read first, then the rest
+    /// A to Z (`ReadingOrder`): what the Library lists under its two
+    /// captions.
+    public static func ordered(_ entries: [WatchLibraryEntry]) -> ReadingOrder.Groups<WatchLibraryEntry> {
+        ReadingOrder.groups(entries, isReading: \.isReading, readAt: \.readAt, title: \.title)
+    }
+
     /// - Parameter ceiling: the largest file offered. The device's own
     ///   unless a test stands where a 32-bit Watch would.
+    /// - Returns: in the Library's order, `ordered(_:)`.
     public static func entries(from books: [Book], ceiling: Int64? = deviceCeiling) -> [WatchLibraryEntry] {
-        books
+        let entries = books
             .filter { $0.servableFormats.contains(.readaloud) }
             .map { book in
                 // The size at its full width: on a 32-bit Watch the plain
@@ -71,8 +87,9 @@ public enum WatchLibraryFilter {
                     id: book.uuid, title: book.title,
                     author: book.byline.isEmpty ? nil : book.byline,
                     duration: book.narrationDuration.flatMap { $0.isFinite && $0 > 0 ? $0 : nil },
-                    bytes: bytes, availability: tooLarge ? .tooLarge : .offered)
+                    bytes: bytes, availability: tooLarge ? .tooLarge : .offered,
+                    isReading: ReadingOrder.isReading(book), readAt: book.position?.timestamp)
             }
-            .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        return ordered(entries).all
     }
 }

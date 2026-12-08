@@ -128,6 +128,20 @@ enum LayoutInvariants {
         }
     }
 
+    /// Whether a list's child is one of the empty elements UIKit puts under
+    /// an inset-grouped list on iOS 27, which hold nothing to lay out.
+    ///
+    /// One for each section of the Watch's Add books list, the first such list
+    /// this check met: no identifier, no label, no children, and 16 points
+    /// wider than the list on each side. Whatever UIKit draws with them, it is
+    /// not content refusing the list's width, which has something in it.
+    /// Narrow on purpose: only under a collection view, and only empty. A row
+    /// is a cell, and a scroll view's over-wide child is still caught.
+    static func isEmptyListBackdrop(_ node: XCUIElementSnapshot, in container: XCUIElementSnapshot) -> Bool {
+        container.elementType == .collectionView && node.elementType == .other
+            && node.identifier.isEmpty && node.label.isEmpty && node.children.isEmpty
+    }
+
     static func describe(_ node: XCUIElementSnapshot) -> String {
         let id = node.identifier.isEmpty ? "" : " #\(node.identifier)"
         let label = node.label.isEmpty ? "" : " “\(node.label.prefix(40))”"
@@ -346,6 +360,7 @@ extension XCTestCase {
             guard box.width > 1 else { return }
             guard LayoutInvariants.isOnScreen(box, in: reference.window) else { return }
             for child in node.children where !LayoutInvariants.isDeliberateBleed(child.identifier) {
+                guard !LayoutInvariants.isEmptyListBackdrop(child, in: node) else { continue }
                 let frame = child.frame
                 guard frame.width > box.width + tolerance else { continue }
                 failures.append("""

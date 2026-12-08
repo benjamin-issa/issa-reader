@@ -72,7 +72,7 @@ public struct PhoneBridgeState: Equatable, Sendable {
         followSettings()
     }
 
-    /// "Keep on Apple Watch", switched on.
+    /// "Add to Apple Watch".
     ///
     /// A book larger than "Keep at most" could never stay on the Watch, so
     /// it is not asked for: it is held as wanted until the setting allows it
@@ -169,10 +169,10 @@ public extension PhoneBridgeState {
         (status?.books ?? []).filter { !removing.contains($0.id) }
     }
 
-    /// Whether a book's "Keep on Apple Watch" switch is on: it was switched
-    /// on here (even one held back for its size, which is still wanted), or
-    /// the Watch has it anyway, fetched from the Watch itself. Either way,
-    /// turning the switch off takes it off the Watch.
+    /// Whether a book is wanted on the Watch, or there: it was added here
+    /// (even one held back for its size, which is still wanted), or the
+    /// Watch has it anyway, fetched from the Watch itself. Either way,
+    /// "Remove" takes it off the Watch.
     func keeps(_ bookID: String) -> Bool {
         desired.contains(bookID) || desired.held[bookID] != nil || booksOnWatch.contains { $0.id == bookID }
     }

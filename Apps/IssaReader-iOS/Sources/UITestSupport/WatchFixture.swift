@@ -35,6 +35,21 @@ enum WatchFixture {
     /// The fixture library's other read-along.
     static let prideID = "55555555-5555-4555-8555-555555555555"
 
+    /// Read-alongs the library lists only on a launch with this stand-in
+    /// (`catalogueRows`), so that Add books has a row in each state its
+    /// button is drawn in, and two lists: Peter and Wendy and Pride and
+    /// Prejudice are being read, and these are not. Emma is on its way,
+    /// Treasure Island waits for Wi-Fi, The Wind in the Willows is asked for
+    /// and not yet heard of, and Little Women is not asked for.
+    static let emmaID = "99999999-9999-4999-8999-999999999999"
+    static let treasureIslandID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    static let windInTheWillowsID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+    static let littleWomenID = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+
+    /// Whether this launch asked for the stand-in. Read by `FixtureLibrary`
+    /// off the main actor, so the argument alone.
+    static var isRequested: Bool { ProcessInfo.processInfo.arguments.contains(argument) }
+
     /// What every fixture book's position is stamped (`FixtureLibrary`), and
     /// so the stamp the Watch has to have written for "Listened on Apple
     /// Watch" to show.
@@ -55,7 +70,7 @@ enum WatchFixture {
         transport.receivedContext = context.propertyList
         Self.transport = transport
         return Installed(
-            transport: transport, storage: InMemoryWatchStorage(),
+            transport: transport, storage: InMemoryWatchStorage(kept: kept),
             // Twelve minutes after the Watch last wrote, whatever the day.
             now: { Date(timeIntervalSince1970: positionTimestamp / 1000 + 12 * 60) })
     }
@@ -87,8 +102,16 @@ enum WatchFixture {
         }
     }
 
-    /// What the Watch last said: four books in the four states a row has to
-    /// be drawn in, and where the wearer stopped listening.
+    /// What the iPhone kept from before this launch: The Wind in the
+    /// Willows asked for, which the Watch has not yet said it heard.
+    static var kept: [String: Any] {
+        var state = PhoneBridgeState()
+        state.keep(windInTheWillowsID, bytes: 380_000_000)
+        return state.propertyList
+    }
+
+    /// What the Watch last said: its books in the states a row has to be
+    /// drawn in, and where the wearer stopped listening.
     static var context: WatchContext {
         WatchContext(
             status: WatchStatus(
@@ -105,6 +128,11 @@ enum WatchFixture {
                         id: prideID, title: "Pride and Prejudice", bytes: 3_200_000_000,
                         state: .init(rawValue: "needsAttention"), fraction: 0),
                     WatchBookStatus(
+                        id: emmaID, title: "Emma", bytes: 700_000_000, state: .downloading, fraction: 0.68),
+                    WatchBookStatus(
+                        id: treasureIslandID, title: "Treasure Island", bytes: 420_000_000, state: .waiting,
+                        fraction: 0, offWiFi: true),
+                    WatchBookStatus(
                         id: aliceID, title: "Alice’s Adventures in Wonderland", bytes: 210_000_000,
                         state: .downloading, fraction: 0.42),
                 ],
@@ -112,6 +140,42 @@ enum WatchFixture {
             lastListen: LastListen(
                 bookID: FixtureLibrary.readalongUUID, bookTime: 5 * 3600 + 2 * 60, timestamp: positionTimestamp),
             writes: PositionWrites([FixtureLibrary.readalongUUID: positionTimestamp]))
+    }
+}
+
+extension WatchFixture {
+    /// The rows `FixtureLibrary` adds to its catalogue on a launch with this
+    /// stand-in, in the shape the server sends: public-domain read-alongs,
+    /// none of them being read.
+    static var catalogueRows: [[String: Any]] {
+        [
+            row(emmaID, "Emma", author: "Jane Austen", bytes: 700_000_000),
+            row(treasureIslandID, "Treasure Island", author: "Robert Louis Stevenson", bytes: 420_000_000),
+            row(windInTheWillowsID, "The Wind in the Willows", author: "Kenneth Grahame", bytes: 380_000_000),
+            row(littleWomenID, "Little Women", author: "Louisa May Alcott", bytes: 640_000_000),
+        ]
+    }
+
+    private static func row(_ uuid: String, _ title: String, author: String, bytes: Int64) -> [String: Any] {
+        [
+            "uuid": uuid,
+            "title": title,
+            "authors": [["uuid": "\(uuid)-aut", "name": author, "role": "aut"]],
+            "narrators": [["uuid": "\(uuid)-nrt", "name": "A Narrator", "role": "nrt"]],
+            "creators": [],
+            "tags": [],
+            "collections": [],
+            "identifiers": [],
+            "series": [],
+            "status": ["uuid": "status-To read", "name": "To read"],
+            "ebook": [
+                "uuid": "\(uuid)-ebook", "filepath": "\(uuid)-ebook.epub", "missing": false, "identifiers": [],
+            ],
+            "readaloud": [
+                "uuid": "\(uuid)-readaloud", "filepath": "\(uuid)-readaloud.epub", "missing": false,
+                "identifiers": [], "status": "ALIGNED", "fileSize": bytes,
+            ],
+        ]
     }
 }
 
@@ -162,6 +226,11 @@ final class InMemoryWatchTransport: PhoneLinkTransport {
 @MainActor
 final class InMemoryWatchStorage: PhoneBridgeStorage {
     private(set) var kept: [String: Any]?
+
+    /// - Parameter kept: what a launch before this one would have left.
+    init(kept: [String: Any]? = nil) {
+        self.kept = kept
+    }
 
     func load() -> [String: Any]? { kept }
     func save(_ state: [String: Any]) { kept = state }

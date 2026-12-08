@@ -297,7 +297,7 @@ public struct WatchBookStatus: Equatable, Sendable, Identifiable {
         /// Whole and playable with no iPhone.
         public static let onWatch = State(rawValue: "onWatch")
         public static let downloading = State(rawValue: "downloading")
-        /// Asked for, and waiting on Wi-Fi, power, or the system's own timing.
+        /// Asked for, and waiting on Wi-Fi or the system's own timing.
         public static let waiting = State(rawValue: "waiting")
         public static let paused = State(rawValue: "paused")
         public static let failed = State(rawValue: "failed")
@@ -310,13 +310,18 @@ public struct WatchBookStatus: Equatable, Sendable, Identifiable {
     public var state: State
     /// How much of it has arrived, 0 to 1. 1 for a book that is on the Watch.
     public var fraction: Double
+    /// For a waiting book: whether the Watch is off Wi-Fi, which its
+    /// downloads need. Nil where the Watch did not say, as no Watch before
+    /// 1.11.0 (80) does: the iPhone then claims no reason for the wait.
+    public var offWiFi: Bool?
 
-    public init(id: String, title: String, bytes: Int64, state: State, fraction: Double) {
+    public init(id: String, title: String, bytes: Int64, state: State, fraction: Double, offWiFi: Bool? = nil) {
         self.id = id
         self.title = title
         self.bytes = bytes
         self.state = state
         self.fraction = Self.clamped(fraction)
+        self.offWiFi = offWiFi
     }
 
     private static func clamped(_ fraction: Double) -> Double {
@@ -330,6 +335,7 @@ public struct WatchBookStatus: Equatable, Sendable, Identifiable {
         writer.set(Key.bytes, bytes)
         writer.set(Key.state, state.rawValue)
         writer.set(Key.fraction, fraction)
+        writer.set(Key.offWiFi, offWiFi)
         return writer.values
     }
 
@@ -339,7 +345,8 @@ public struct WatchBookStatus: Equatable, Sendable, Identifiable {
             title: fields.optionalString(Key.title) ?? "",
             bytes: fields.optionalInt64(Key.bytes) ?? 0,
             state: State(rawValue: fields.string(Key.state)),
-            fraction: fields.optionalDouble(Key.fraction) ?? 0)
+            fraction: fields.optionalDouble(Key.fraction) ?? 0,
+            offWiFi: fields.optionalBool(Key.offWiFi))
     }
 
     private enum Key {
@@ -348,6 +355,8 @@ public struct WatchBookStatus: Equatable, Sendable, Identifiable {
         static let bytes = "bytes"
         static let state = "state"
         static let fraction = "fraction"
+        /// Added in 1.11.0 (80). An older iPhone reads past it.
+        static let offWiFi = "offWiFi"
     }
 }
 

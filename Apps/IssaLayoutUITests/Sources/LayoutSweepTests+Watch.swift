@@ -47,15 +47,24 @@ extension LayoutSweepTests {
     private var watchAlice: String { "88888888-8888-4888-8888-888888888888" }
     private var watchPeter: String { "11111111-1111-4111-8111-111111111111" }
     private var watchPride: String { "55555555-5555-4555-8555-555555555555" }
+    /// The library's read-alongs beside the stand-in alone: on their way,
+    /// waiting for Wi-Fi, asked for and not yet heard of, and not asked for.
+    private var watchEmma: String { "99999999-9999-4999-8999-999999999999" }
+    private var watchTreasureIsland: String { "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" }
+    private var watchWindInTheWillows: String { "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" }
+    private var watchLittleWomen: String { "cccccccc-cccc-4ccc-8ccc-cccccccccccc" }
 
     /// Settings with the Watch's row, the Watch Settings page top and bottom,
-    /// Add books with a book that could not arrive, the Reading tab with the
-    /// Watch's card and line, and a book's screen with its switch.
+    /// Add books with a row in each state its button is drawn in, the
+    /// Reading tab with the Watch's card and line, and a book's screen with
+    /// its button.
     ///
-    /// On the way, the one per-row action these screens have: "Remove" is
-    /// pressed on a middle row and on the last, and the command the app sent
-    /// is read back to see which book it named. A first-row-only press passes
-    /// the bug where every row acts on the first.
+    /// On the way, the per-row actions these screens have: "Remove" on the
+    /// Watch Settings page, and Add, the ring's stop, the swipe and the menu
+    /// on Add books, each pressed on a middle row or on the last, and the
+    /// command the app sent, or the row's own button, read back to see which
+    /// book it reached. A first-row-only press passes the bug where every
+    /// row acts on the first.
     func testWatchScreens() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-IssaUITestFixture", "-IssaUITestFixtureWatch", "-issa.library.mode", "all"]
@@ -164,22 +173,90 @@ extension LayoutSweepTests {
         addBooks.tap()
         XCTAssertTrue(watchElement("screen.watchAddBooks", in: app).waitForExistence(timeout: 15),
                       "the row did not open Add books")
-        let onWatch = watchElement("watch.keep.\(watchPeter)", in: app)
-        XCTAssertTrue(onWatch.waitForExistence(timeout: 10), "no switch for the book on the Watch")
-        XCTAssertEqual(onWatch.value as? String, "1")
+        // The books being read first, under their own title, then the rest.
+        for title in ["Currently reading", "All books"] {
+            XCTAssertTrue(
+                app.descendants(matching: .any).matching(NSPredicate(format: "label ==[c] %@", title)).firstMatch
+                    .waitForExistence(timeout: 10),
+                "no \(title) list")
+        }
+        let peterRow = watchElement("watch.addBook.\(watchPeter)", in: app)
+        let prideRow = watchElement("watch.addBook.\(watchPride)", in: app)
+        let emmaRow = watchElement("watch.addBook.\(watchEmma)", in: app)
+        XCTAssertTrue(peterRow.waitForExistence(timeout: 10), "no row for the book on the Watch")
+        XCTAssertLessThan(peterRow.frame.minY, prideRow.frame.minY, "the books being read are out of order")
+        XCTAssertLessThan(prideRow.frame.minY, emmaRow.frame.minY, "a book not being read is above one that is")
+        // Each row's button, in the state it is drawn in.
+        let onWatch = watchElement("watch.control.\(watchPeter)", in: app)
+        XCTAssertTrue(onWatch.label.hasPrefix("On your Watch"), "the book on the Watch has \(onWatch.label)")
+        let fetching = watchElement("watch.control.\(watchEmma)", in: app)
+        XCTAssertEqual(fetching.label, "Remove from Apple Watch, Emma")
+        XCTAssertEqual(fetching.value as? String, "Downloading · 68%")
+        let notAsked = watchElement("watch.control.\(watchLittleWomen)", in: app)
+        watchReveal(notAsked, in: app)
+        XCTAssertEqual(notAsked.label, "Add to Apple Watch, Little Women")
+        XCTAssertEqual(watchElement("watch.control.\(watchWindInTheWillows)", in: app).label, "Waiting for your Watch")
         // The book the Watch could not fetch: still wanted, and saying why.
-        let wanted = watchElement("watch.keep.\(watchPride)", in: app)
-        XCTAssertEqual(wanted.value as? String, "1", "a book that needs attention lost its switch")
         XCTAssertTrue(
             app.descendants(matching: .any)
                 .matching(NSPredicate(
                     format: "label CONTAINS %@", "Couldn't download. Open Issa Reader on your Watch to see why."))
                 .firstMatch.exists,
             "the book that could not arrive does not say so")
+        watchReveal(peterRow, in: app, downwards: false)
         let books = try app.snapshot()
         assertHorizontallyContained(books, reference, screen: "watchAddBooks")
         assertScrollContentFits(books, reference)
         watchCapture(app, "watchAddBooks")
+
+        // The tick's menu: headed by the book, so it is never one bare row
+        // (a one-row menu opens as a pill), with Remove in it. Read by eye.
+        onWatch.tap()
+        let tickRemove = app.buttons["Remove from Apple Watch"].firstMatch
+        XCTAssertTrue(tickRemove.waitForExistence(timeout: 5), "the tick's menu does not offer Remove")
+        watchCapture(app, "watchAddBooksTickMenu")
+        // Closed by a tap on the page's title, which does nothing else.
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15)).tap()
+        XCTAssertTrue(
+            XCTWaiter().wait(
+                for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: tickRemove)],
+                timeout: 5) == .completed,
+            "the tick's menu did not close")
+        XCTAssertEqual(probe.value as? String, "2:remove:\(watchAlice)", "closing the menu removed a book")
+
+        // Add, on a middle row: that book, and no other, is asked for.
+        watchReveal(notAsked, in: app)
+        notAsked.tap()
+        XCTAssertTrue(waitForWatchLabel(notAsked, "Waiting for your Watch"), "Add did not reach Little Women")
+        XCTAssertEqual(fetching.label, "Remove from Apple Watch, Emma", "Add moved another row")
+        // The ring's stop, on a middle row.
+        watchReveal(fetching, in: app, downwards: false)
+        fetching.tap()
+        XCTAssertTrue(waitForWatchProbe(probe, "3:remove:\(watchEmma)"),
+                      "the ring's stop sent \(probe.value as? String ?? "nothing")")
+        XCTAssertTrue(waitForWatchLabel(fetching, "Add to Apple Watch, Emma"), "Emma is still on its way")
+        // The swipe, on the last row.
+        let lastRow = watchElement("watch.addBook.\(watchTreasureIsland)", in: app)
+        watchReveal(lastRow, in: app)
+        lastRow.swipeLeft(velocity: .slow)
+        let swipeRemove = app.buttons["Remove"].firstMatch
+        if swipeRemove.waitForExistence(timeout: 3) { swipeRemove.tap() }
+        XCTAssertTrue(waitForWatchProbe(probe, "4:remove:\(watchTreasureIsland)"),
+                      "the swipe on the last row sent \(probe.value as? String ?? "nothing")")
+        XCTAssertTrue(
+            waitForWatchLabel(watchElement("watch.control.\(watchTreasureIsland)", in: app),
+                              "Add to Apple Watch, Treasure Island"),
+            "Treasure Island is still wanted")
+        // The menu, on a middle row.
+        let windRow = watchElement("watch.addBook.\(watchWindInTheWillows)", in: app)
+        watchReveal(windRow, in: app)
+        windRow.press(forDuration: 1.2)
+        let menuRemove = app.buttons["Remove from Apple Watch"].firstMatch
+        XCTAssertTrue(menuRemove.waitForExistence(timeout: 5), "the row's menu does not offer Remove")
+        menuRemove.tap()
+        XCTAssertTrue(waitForWatchProbe(probe, "5:remove:\(watchWindInTheWillows)"),
+                      "the menu on a middle row sent \(probe.value as? String ?? "nothing")")
+        XCTAssertEqual(notAsked.label, "Waiting for your Watch", "Remove reached Little Women too")
         app.goBack()
         XCTAssertTrue(watchElement("screen.watchSettings", in: app).waitForExistence(timeout: 15),
                       "Back did not return to Watch Settings")
@@ -219,10 +296,15 @@ extension LayoutSweepTests {
         watchReveal(manage, in: app)
         XCTAssertTrue(manage.exists, "no Manage downloads on the book's screen")
         manage.tap()
-        let keep = app.switches["bookDetail.keepOnWatch"].firstMatch
+        let keep = watchElement("bookDetail.keepOnWatch", in: app)
         watchReveal(keep, in: app)
-        XCTAssertTrue(keep.waitForExistence(timeout: 10), "no Keep on Apple Watch switch on the book's screen")
-        XCTAssertEqual(keep.value as? String, "1", "a book on the Watch has its switch off")
+        XCTAssertTrue(keep.waitForExistence(timeout: 10), "no Watch button on the book's screen")
+        // On the Watch: the tick, "On Apple Watch", and Remove.
+        XCTAssertEqual(keep.label, "Remove from Apple Watch", "a book on the Watch offers \(keep.label)")
+        XCTAssertTrue(
+            app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "On Apple Watch"))
+                .firstMatch.exists,
+            "the book's screen does not say the book is on the Watch")
         let detail = try app.snapshot()
         assertHorizontallyContained(detail, reference, screen: "watchBookDetail")
         watchCapture(app, "watchBookDetail")
@@ -255,6 +337,12 @@ extension LayoutSweepTests {
 
     private func waitForWatchProbe(_ probe: XCUIElement, _ value: String) -> Bool {
         waitForWatchValue(probe, value)
+    }
+
+    private func waitForWatchLabel(_ element: XCUIElement, _ label: String, timeout: TimeInterval = 5) -> Bool {
+        let reads = NSPredicate(format: "label == %@", label)
+        let expectation = XCTNSPredicateExpectation(predicate: reads, object: element)
+        return XCTWaiter().wait(for: [expectation], timeout: timeout) == .completed
     }
 
     private func waitForWatchValue(_ element: XCUIElement, _ value: String, timeout: TimeInterval = 5) -> Bool {

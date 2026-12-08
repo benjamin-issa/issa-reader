@@ -6,10 +6,10 @@ import WatchKit
 /// What the Watch can see of its own circumstances: whether it has a
 /// network, whether that network is Wi-Fi, and whether it is on its charger.
 ///
-/// The three things "Waiting for Wi-Fi and power" and the Offline card are
-/// decided from. None of them is a promise about the library's server, which
-/// is often on a home network the Watch may not be on; they are what is
-/// sufficient to explain why nothing is arriving.
+/// The three things "Waiting for Wi-Fi", "Downloading slowly" and the
+/// Offline card are decided from. None of them is a promise about the
+/// library's server, which is often on a home network the Watch may not be
+/// on; they are what is sufficient to explain why nothing is arriving.
 @Observable
 @MainActor
 final class WatchConditions {

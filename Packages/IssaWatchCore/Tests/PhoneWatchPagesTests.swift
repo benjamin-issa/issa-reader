@@ -8,7 +8,7 @@ import Testing
 enum PageBooks {
     static func book(
         _ id: String, _ title: String, readaloudBytes: Int64? = nil, readaloud: Bool = true,
-        missing: Bool = false,
+        missing: Bool = false, status: String? = nil, progress: Double? = nil, readAt: Double = 0,
     ) -> Book {
         var json: [String: Any] = [
             "uuid": id, "title": title,
@@ -16,6 +16,13 @@ enum PageBooks {
             "identifiers": [], "tags": [], "series": [],
             "ebook": ["uuid": "e", "filepath": "e.epub", "identifiers": []],
         ]
+        if let status { json["status"] = ["uuid": "status-\(status)", "name": status] }
+        if let progress {
+            json["position"] = [
+                "locator": ["href": "a", "type": "t", "locations": ["totalProgression": progress]],
+                "timestamp": readAt,
+            ]
+        }
         if readaloud {
             var edition: [String: Any] = ["uuid": "r", "filepath": "r.epub", "identifiers": [], "missing": missing]
             if let readaloudBytes { edition["fileSize"] = readaloudBytes }
@@ -72,7 +79,7 @@ struct WatchPresenceTests {
     }
 }
 
-@Suite("Whether a book switched on for the Watch can be kept there")
+@Suite("Whether a book added to the Watch can be kept there")
 struct PhoneKeepCheckTests {
     static let twoGB: Int64 = 2_000_000_000
 
@@ -300,14 +307,40 @@ struct WatchSettingsPageTests {
 
 @Suite("The Add books page")
 struct WatchAddBooksTests {
-    @Test("it lists the library's read-along books and no others, by title")
+    @Test("it lists the library's read-along books and no others, by title, when nobody is reading")
     func theList() {
         let page = WatchAddBooks(state: watchState(status: nil), library: PageBooks.library)
         #expect(page.rows.map(\.title) == [
             "Alice’s Adventures in Wonderland", "Dracula", "Peter and Wendy", "The Time Machine",
         ])
+        #expect(page.sections.map(\.title) == ["All books"], "a list with nothing in it is shown")
         #expect(!WatchAddBooks.offers(PageBooks.frankenstein))
         #expect(!WatchAddBooks.offers(PageBooks.book("x", "Lost", missing: true)), "a read-along the library has lost")
+    }
+
+    /// The owner's ask: in a long list, the book wanted is the one being
+    /// read, so those come first.
+    @Test("the books being read come first, under Currently reading, most recently read first")
+    func currentlyReadingFirst() {
+        let library = [
+            PageBooks.book("book-alice", "Alice’s Adventures in Wonderland"),
+            PageBooks.book("book-wuthering", "Wuthering Heights", status: "Reading", progress: 0.2, readAt: 3_000),
+            PageBooks.book("book-time-machine", "The Time Machine", progress: 0.5, readAt: 7_000),
+            PageBooks.book("book-dracula", "Dracula", status: "Read", progress: 1, readAt: 9_000),
+            PageBooks.book("book-middlemarch", "Middlemarch", status: "To read", progress: 0.3, readAt: 8_000),
+            PageBooks.book("book-emma", "Emma", status: "Reading", progress: 0.1, readAt: 3_000),
+            PageBooks.frankenstein,
+        ]
+        let page = WatchAddBooks(state: watchState(status: nil), library: library)
+        #expect(page.sections.map(\.title) == ["Currently reading", "All books"])
+        #expect(page.sections[0].rows.map(\.title) == ["The Time Machine", "Emma", "Wuthering Heights"])
+        #expect(page.sections[1].rows.map(\.title) == ["Alice’s Adventures in Wonderland", "Dracula", "Middlemarch"])
+        #expect(page.rows.map(\.id) == page.sections.flatMap { $0.rows.map(\.id) })
+
+        // Everyone reading: no "All books" with nothing under it.
+        let reading = WatchAddBooks(state: watchState(status: nil), library: [library[1], library[5]])
+        #expect(reading.sections.map(\.title) == ["Currently reading"])
+        #expect(WatchAddBooks(state: watchState(status: nil), library: []).sections.isEmpty)
     }
 
     @Test("each row says the size, then where the book stands on the Watch")
@@ -315,14 +348,20 @@ struct WatchAddBooksTests {
         let page = WatchAddBooks(state: watchState(keepAtMost: 8_000_000_000), library: PageBooks.library)
         let rows = Dictionary(uniqueKeysWithValues: page.rows.map { ($0.id, $0) })
         #expect(rows["book-time-machine"]?.status == "640 MB · On your Watch")
-        #expect(rows["book-dracula"]?.status == "3.2 GB · Downloading to Watch")
-        #expect(rows["book-alice"]?.status == "210 MB · Downloading to Watch")
+        #expect(rows["book-dracula"]?.status == "3.2 GB · Downloading · 42%")
+        // Waiting, and the Watch gave no reason.
+        #expect(rows["book-alice"]?.status == "210 MB · Waiting to download")
         // Not on the Watch, and its size unknown: nothing to say.
         #expect(rows["book-peter"]?.status == "")
         #expect(page.rows.allSatisfy { $0.warning == nil })
+        let controls = rows.mapValues { $0.control }
+        #expect(controls == [
+            "book-time-machine": .onWatch, "book-dracula": .downloading(fraction: 0.42), "book-alice": .waiting,
+            "book-peter": .add,
+        ])
     }
 
-    @Test("a switch is on for a book wanted here, and for one the Watch has anyway")
+    @Test("Remove is offered for a book wanted here, and for one the Watch has anyway")
     func switches() {
         let state = watchState(status: LinkSamples.watchStatus, keepAtMost: 8_000_000_000) {
             $0.keep("book-peter")
@@ -336,12 +375,13 @@ struct WatchAddBooksTests {
         #expect(none.rows.allSatisfy { !$0.isOn })
     }
 
-    @Test("a book the Watch could not fetch keeps its switch on, with the warning under it")
+    @Test("a book the Watch could not fetch is still wanted, with the warning under it")
     func needsAttention() {
         var status = LinkSamples.watchStatus
         status.books[1].state = .init(rawValue: "needsAttention")
         let row = WatchAddBooks.row(for: PageBooks.dracula, state: watchState(status: status))
         #expect(row.isOn)
+        #expect(row.control == .attention)
         #expect(row.status == "3.2 GB")
         #expect(row.warning == "Couldn't download. Open Issa Reader on your Watch to see why.")
         #expect(row.note == nil)
@@ -360,11 +400,13 @@ struct WatchAddBooksTests {
         }
         let row = WatchAddBooks.row(for: peter, state: state)
         #expect(row.isOn)
+        #expect(row.control == .waitingForWatch)
+        #expect(row.status == "400 MB · Waiting for your Watch")
         #expect(row.warning == nil)
         #expect(row.note == "To make room, the Watch will remove the book you opened longest ago.")
         #expect(state.desired.books == ["book-peter"], "a book that fits by displacing was not asked for")
 
-        // Switched off, there is nothing to warn of.
+        // Not added, there is nothing to warn of.
         let off = WatchAddBooks.row(for: peter, state: watchState(status: status, keepAtMost: 1_000_000_000))
         #expect(!off.isOn)
         #expect(off.note == nil)
@@ -382,5 +424,159 @@ struct WatchAddBooksTests {
         status.books[0].bytes = 655_000_000
         let row = WatchAddBooks.row(for: PageBooks.timeMachine, state: watchState(status: status))
         #expect(row.status == "655 MB · On your Watch")
+    }
+}
+
+/// The button at the end of each row on the Add books page, the same one
+/// on a book's own screen, and the line under the title that goes with it.
+@Suite("What stands at the end of a book's row on the Add books page")
+struct WatchAddBooksControlTests {
+    static func status(_ state: WatchBookStatus.State, fraction: Double = 0, offWiFi: Bool? = nil) -> WatchStatus {
+        WatchStatus(
+            signedIn: true,
+            books: [WatchBookStatus(
+                id: "book-time-machine", title: "The Time Machine", bytes: 640_000_000, state: state,
+                fraction: fraction, offWiFi: offWiFi)],
+            usedBytes: 0)
+    }
+
+    static func row(
+        _ status: WatchStatus?, keepAtMost: Int64 = 8_000_000_000, _ change: (inout PhoneBridgeState) -> Void = { _ in },
+    ) -> WatchAddBooks.Row {
+        WatchAddBooks.row(for: PageBooks.timeMachine, state: watchState(status: status, keepAtMost: keepAtMost, change))
+    }
+
+    @Test("not asked for and not on the Watch: Add, and the size alone")
+    func add() {
+        let row = Self.row(WatchStatus(signedIn: true))
+        #expect(row.control == .add)
+        #expect(row.status == "640 MB")
+        #expect(!row.isOn)
+        #expect(row.warning == nil && row.note == nil)
+    }
+
+    @Test("asked for, and the Watch has not said it heard: waiting for the Watch")
+    func waitingForWatch() {
+        let row = Self.row(WatchStatus(signedIn: true)) { $0.keep("book-time-machine", bytes: 640_000_000) }
+        #expect(row.control == .waitingForWatch)
+        #expect(row.status == "640 MB · Waiting for your Watch")
+        #expect(row.isOn)
+        // Before the Watch has said anything at all, the same.
+        #expect(Self.row(nil) { $0.keep("book-time-machine", bytes: 640_000_000) }.control == .waitingForWatch)
+    }
+
+    @Test("waiting on the Watch: for Wi-Fi where the Watch said it is off it, otherwise to download")
+    func waiting() {
+        let offWiFi = Self.row(Self.status(.waiting, offWiFi: true))
+        #expect(offWiFi.control == .waiting)
+        #expect(offWiFi.status == "640 MB · Waiting for Wi-Fi")
+        #expect(Self.row(Self.status(.waiting, offWiFi: false)).status == "640 MB · Waiting to download")
+        // A Watch from before 1.11.0 (80) says nothing of Wi-Fi: no reason is claimed.
+        #expect(Self.row(Self.status(.waiting)).status == "640 MB · Waiting to download")
+        #expect(offWiFi.isOn)
+    }
+
+    @Test("downloading: a ring as far as it has got, and the percentage")
+    func downloading() {
+        let row = Self.row(Self.status(.downloading, fraction: 0.42))
+        #expect(row.control == .downloading(fraction: 0.42))
+        #expect(row.status == "640 MB · Downloading · 42%")
+        #expect(Self.row(Self.status(.downloading, fraction: 0.29)).status == "640 MB · Downloading · 29%")
+        #expect(row.isOn)
+    }
+
+    @Test("paused on the Watch: the ring where it stopped")
+    func paused() {
+        let row = Self.row(Self.status(.paused, fraction: 0.5))
+        #expect(row.control == .paused(fraction: 0.5))
+        #expect(row.status == "640 MB · Paused")
+    }
+
+    @Test("on the Watch: a tick")
+    func onWatch() {
+        let row = Self.row(Self.status(.onWatch, fraction: 1))
+        #expect(row.control == .onWatch)
+        #expect(row.status == "640 MB · On your Watch")
+        #expect(row.isOn)
+    }
+
+    @Test("a book that cannot arrive: the warning, whether the Watch found it or the iPhone did")
+    func attention() {
+        let sentence = "Couldn't download. Open Issa Reader on your Watch to see why."
+        for state in [WatchBookStatus.State.failed, .init(rawValue: "needsAttention")] {
+            let row = Self.row(Self.status(state))
+            #expect(row.control == .attention)
+            #expect(row.status == "640 MB", "the warning says it, once")
+            #expect(row.warning == sentence)
+            #expect(row.isOn)
+        }
+        // Larger than Keep at most: held on the iPhone, never asked for.
+        let held = Self.row(WatchStatus(signedIn: true), keepAtMost: 500_000_000) {
+            $0.keep("book-time-machine", bytes: 640_000_000)
+        }
+        #expect(held.control == .attention)
+        #expect(held.warning?.hasPrefix("The Time Machine is 640 MB, more than your Keep at most setting") == true)
+        #expect(held.isOn)
+    }
+
+    @Test("a state a later Watch names: on the Watch's list, and nothing more claimed")
+    func unknownState() {
+        let row = Self.row(Self.status(.init(rawValue: "verifying"), fraction: 0.9))
+        #expect(row.control == .waitingForWatch)
+        #expect(row.isOn)
+        #expect(row.warning == nil)
+    }
+
+    @Test("a book just removed can be added again at once, before the Watch has said it is gone")
+    func removed() {
+        let row = Self.row(Self.status(.downloading, fraction: 0.42)) { $0.remove("book-time-machine") }
+        #expect(row.control == .add)
+        #expect(!row.isOn)
+        #expect(row.status == "640 MB")
+    }
+
+    @Test("only a book on its way has the page ask the Watch how it is getting on")
+    func inFlight() {
+        let moving: [WatchAddBooks.Row.Control] = [
+            .waitingForWatch, .waiting, .downloading(fraction: 0.1), .paused(fraction: 0.1),
+        ]
+        let still: [WatchAddBooks.Row.Control] = [.add, .onWatch, .attention]
+        #expect(moving.allSatisfy { $0.isInFlight })
+        #expect(!still.contains { $0.isInFlight })
+    }
+
+    @Test("the words are the design's")
+    func words() {
+        #expect(PhoneWatchCopy.addBooksNote
+            == "Add a book and it downloads to your Watch over Wi-Fi. Remove it here, or on the Watch. "
+            + "Each book's own screen has the same button.")
+        #expect(!PhoneWatchCopy.addBooksNote.lowercased().contains("charg"))
+        #expect(PhoneWatchCopy.addToWatch == "Add to Apple Watch")
+        #expect(PhoneWatchCopy.removeFromWatch == "Remove from Apple Watch")
+        #expect(PhoneWatchCopy.remove == "Remove")
+        #expect(PhoneWatchCopy.onAppleWatch == "On Apple Watch")
+        #expect(PhoneWatchCopy.onYourWatch == "On your Watch")
+        #expect(PhoneWatchCopy.waitingForWatch == "Waiting for your Watch")
+        #expect(PhoneWatchCopy.waitingForWiFi == "Waiting for Wi-Fi")
+        #expect(PhoneWatchCopy.waitingToDownload == "Waiting to download")
+        #expect(PhoneWatchCopy.downloading(0.42) == "Downloading · 42%")
+        #expect(PhoneWatchCopy.paused == "Paused")
+        #expect(PhoneWatchCopy.currentlyReading == "Currently reading")
+        #expect(PhoneWatchCopy.allBooks == "All books")
+    }
+
+    /// The status a 1.11.0 (79) Watch sends has no word on Wi-Fi, and the
+    /// one a 1.11.0 (80) Watch sends off Wi-Fi does: both are read here.
+    @Test("an older Watch's waiting book is waiting to download, and a newer one's off Wi-Fi is waiting for Wi-Fi")
+    func waitingFromTheFixtures() throws {
+        let alice = PageBooks.alice
+        let older = try StatusReply(propertyList: WatchLinkFixtureTests.fixture("status-reply"))
+        #expect(older.status.books.first { $0.id == alice.uuid }?.offWiFi == nil)
+        #expect(WatchAddBooks.row(for: alice, state: watchState(status: older.status)).status
+            == "210 MB · Waiting to download")
+        let newer = try StatusReply(propertyList: WatchLinkFixtureTests.fixture("status-off-wifi"))
+        #expect(newer.status.books.first { $0.id == alice.uuid }?.offWiFi == true)
+        #expect(WatchAddBooks.row(for: alice, state: watchState(status: newer.status)).status
+            == "210 MB · Waiting for Wi-Fi")
     }
 }
