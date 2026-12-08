@@ -149,12 +149,12 @@ final class WatchPlayerTests: XCTestCase {
         ]),
         ("player.connectHeadphones", "Now Playing", [
             "sound.heading": "Connect headphones",
-            "sound.body": "This Watch plays books through Bluetooth headphones.",
+            "sound.body": "Open Control Centre, tap AirPlay and choose your headphones. The book starts when they connect.",
             "sound.primary": "Choose headphones",
         ]),
         ("player.connectInControlCentre", "Now Playing", [
             "sound.heading": "Connect headphones",
-            "sound.body": "Connect headphones in Control Centre, then tap Play",
+            "sound.body": "Open Control Centre, tap AirPlay and choose your headphones. The book starts when they connect.",
             "sound.primary": "Try again",
         ]),
         ("player.noSpeakerWhileCharging", "Now Playing", [
@@ -196,6 +196,42 @@ final class WatchPlayerTests: XCTestCase {
             _ = app.wait(for: .runningForeground, timeout: 5)
             Thread.sleep(forTimeInterval: 0.6)
             photograph(scene.name)
+            app.terminate()
+        }
+    }
+
+    /// The screens that say where to connect headphones carry the longest
+    /// words of any notice. On every Watch all of them are read in order,
+    /// under the title bar and inside the sides of the glass, and the button
+    /// is on the screen or a scroll away, whole, and can be pressed: the
+    /// notice gives up its picture, then scrolls, before it gives up any of
+    /// that.
+    func testTheHeadphoneNoticesFit() {
+        for scene in ["player.connectHeadphones", "player.connectInControlCentre", "player.noSpeakerWhileCharging"] {
+            let app = launch(scene: scene)
+            let heading = element("sound.heading", in: app)
+            XCTAssertTrue(heading.waitForExistence(timeout: 20), "\(scene): no heading")
+            let body = element("sound.body", in: app)
+            let button = element("sound.primary", in: app)
+            XCTAssertTrue(body.exists && button.exists, "\(scene): the notice is not all there")
+            let window = app.windows.element(boundBy: 0).frame
+            let title = app.staticTexts["Now Playing"]
+            XCTAssertTrue(title.exists, "\(scene): no title bar")
+            XCTAssertGreaterThanOrEqual(
+                heading.frame.minY, title.frame.maxY - 2,
+                "\(scene): the heading is behind the title bar (\(heading.frame) under \(title.frame))")
+            for (name, item) in [("heading", heading), ("body", body), ("button", button)] {
+                XCTAssertGreaterThanOrEqual(item.frame.minX, window.minX - 0.5, "\(scene): the \(name) is off the leading edge")
+                XCTAssertLessThanOrEqual(item.frame.maxX, window.maxX + 0.5, "\(scene): the \(name) is off the trailing edge")
+            }
+            XCTAssertLessThan(heading.frame.maxY, body.frame.minY + 0.5, "\(scene): the heading runs into the words")
+            XCTAssertLessThan(body.frame.maxY, button.frame.minY + 0.5, "\(scene): the words run into the button")
+            photograph("\(scene).fit")
+            for _ in 0 ..< 3 where button.frame.maxY > window.maxY + 0.5 { app.swipeUp() }
+            XCTAssertLessThanOrEqual(
+                button.frame.maxY, window.maxY + 0.5, "\(scene): the button cannot be brought onto the screen")
+            XCTAssertTrue(button.isHittable, "\(scene): the button cannot be pressed")
+            XCTAssertGreaterThanOrEqual(button.frame.height, 30, "\(scene): the button is shorter than a finger")
             app.terminate()
         }
     }
@@ -408,7 +444,8 @@ final class WatchPlayerTests: XCTestCase {
         play.tap()
         let body = element("sound.body", in: app)
         XCTAssertTrue(body.waitForExistence(timeout: 30))
-        XCTAssertEqual(body.label, "Connect headphones in Control Centre, then tap Play")
+        XCTAssertEqual(
+            body.label, "Open Control Centre, tap AirPlay and choose your headphones. The book starts when they connect.")
         XCTAssertEqual(element("sound.primary", in: app).label, "Try again")
         Thread.sleep(forTimeInterval: 2)
         let after = reading(of: app)

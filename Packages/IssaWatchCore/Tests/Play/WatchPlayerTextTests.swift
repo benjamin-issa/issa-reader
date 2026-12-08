@@ -132,8 +132,12 @@ struct WatchPlayerTextTests {
         #expect(WatchPlayerText.playOnSpeaker == "Play on speaker")
         #expect(WatchPlayerText.chooseHeadphones == "Choose headphones")
         #expect(WatchPlayerText.connectHeadphones == "Connect headphones")
-        #expect(WatchPlayerText.connectHeadphonesBody == "This Watch plays books through Bluetooth headphones.")
-        #expect(WatchPlayerText.connectInControlCentre == "Connect headphones in Control Centre, then tap Play")
+        #expect(
+            WatchPlayerText.connectHeadphonesBody
+                == "Open Control Centre, tap AirPlay and choose your headphones. The book starts when they connect.")
+        #expect(
+            WatchPlayerText.connectInControlCentre
+                == "Open Control Centre, tap AirPlay and choose your headphones. The book starts when they connect.")
         #expect(WatchPlayerText.tryAgain == "Try again")
         #expect(WatchPlayerText.noSpeakerWhileCharging == "No speaker while charging")
         #expect(WatchPlayerText.noSpeakerWhileChargingBody == "Connect headphones to listen.")
