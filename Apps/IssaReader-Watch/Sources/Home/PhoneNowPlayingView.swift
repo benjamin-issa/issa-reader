@@ -106,6 +106,7 @@ extension WatchAppModel {
         guard PhoneNowPlayingPush.opens(isShowing: path.last == .phoneNowPlaying, watchIsPlaying: watchIsPlaying)
         else { return }
         path.append(.phoneNowPlaying)
+        player.player?.phoneNowPlayingOpened()
     }
 
     /// Now Playing for the iPhone's audio, from a press: the first screen's
@@ -113,5 +114,6 @@ extension WatchAppModel {
     func openPhoneNowPlaying() {
         guard path.last != .phoneNowPlaying else { return }
         path.append(.phoneNowPlaying)
+        player.player?.phoneNowPlayingOpened()
     }
 }

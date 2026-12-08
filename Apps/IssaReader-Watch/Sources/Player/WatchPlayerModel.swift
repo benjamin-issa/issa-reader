@@ -73,6 +73,9 @@ final class WatchPlayerModel {
     /// opened came back, and played under the next one.
     @ObservationIgnored private var isClosed = false
     @ObservationIgnored private var noticeEpoch = 0
+    /// Whether the player has stood back from the system's Now Playing for
+    /// the iPhone's audio, and when it takes it back.
+    @ObservationIgnored private var standBack = PhoneNowPlayingStandBack()
     /// The book that was open before this one, being closed.
     @ObservationIgnored private let earlier: Task<Void, Never>?
 
@@ -114,8 +117,13 @@ final class WatchPlayerModel {
         }
         session.onPlayingChange = { [weak self] playing in
             guard let self else { return }
-            // Played once, the page is the ordinary one for good.
-            if playing { arrangement = .controls }
+            // Played once, the page is the ordinary one for good. And
+            // sounding, the book is the one the buttons are for, however it
+            // was started: the sound prompts start it from the session.
+            if playing {
+                arrangement = .controls
+                takeBack()
+            }
             publishNowPlaying()
             if !playing { publishGlance() }
         }
@@ -158,6 +166,10 @@ final class WatchPlayerModel {
         // while the book opened, and has come back to it.
         await opening?.value
         guard !isClosed else { return }
+        // The wearer asked for the Watch's book. Before anything else: the
+        // same book, open already, is not opened again, and nothing else
+        // would register the buttons it let go of.
+        takeBack()
         guard session.phase.opensWhenAskedFor else {
             // The same book asked for again: Resume plays it, a tap on a
             // complication only shows it.
@@ -231,26 +243,31 @@ final class WatchPlayerModel {
     // MARK: - What the buttons do
 
     func playPause() async {
+        takeBack()
         await session.togglePlayPause()
     }
 
     func skipBack() async {
+        takeBack()
         await session.skip(by: -15)
         publishNowPlaying()
     }
 
     func skipForward() async {
+        takeBack()
         await session.skip(by: 30)
         publishNowPlaying()
     }
 
     func choose(speed: Double) async {
+        takeBack()
         await session.setSpeed(speed)
         publishNowPlaying()
         list = nil
     }
 
     func choose(chapter index: Int) async {
+        takeBack()
         list = nil
         page = .nowPlaying
         await session.play(chapter: index)
@@ -258,11 +275,13 @@ final class WatchPlayerModel {
     }
 
     func choose(sleep mode: SleepTimer.Mode) {
+        takeBack()
         if mode == .off { sleepTimer.cancel() } else { sleepTimer.start(mode) }
         list = nil
     }
 
     func chooseHeadphones() async {
+        takeBack()
         list = nil
         page = .nowPlaying
         await session.chooseHeadphones()
@@ -271,6 +290,7 @@ final class WatchPlayerModel {
     /// "Add bookmark": makes it, says so, and goes back to the player by
     /// itself.
     func addBookmark(showing: Bool = true) async {
+        takeBack()
         guard let receipt = await session.addBookmark(), showing else { return }
         show(.bookmark(receipt))
         let epoch = noticeEpoch
@@ -288,12 +308,14 @@ final class WatchPlayerModel {
         defer { isHandingOff = false }
         guard let receipt = await session.handOffToPhone() else { return }
         publishGlance()
+        apply(standBack.handle(.handedOff(receipt.outcome)))
         show(.handoff(receipt))
     }
 
     /// "Back to Watch": the player again, at wherever the book was last
     /// heard, which may by now be further on, on the iPhone.
     func backToWatch() async {
+        takeBack()
         dismissNotice()
         await session.reconcile()
         publishNowPlaying()
@@ -313,6 +335,7 @@ final class WatchPlayerModel {
     /// The double tap, and the Action button's shortcut: what the wearer set
     /// each to do.
     func perform(_ action: WatchSettings.ButtonAction) async {
+        takeBack()
         switch action {
         case .playPause: await session.togglePlayPause()
         case .bookmark: await addBookmark()
@@ -340,10 +363,38 @@ final class WatchPlayerModel {
 
     // MARK: - The system's Now Playing, and the complications
 
+    /// Now Playing for the iPhone's audio has opened: the player stands back
+    /// from the system's, unless its own book is playing
+    /// (`PhoneNowPlayingStandBack`).
+    func phoneNowPlayingOpened() {
+        apply(standBack.handle(.phoneNowPlayingOpened(watchIsPlaying: session.isPlaying)))
+    }
+
+    /// The wearer did something in the player, or its book began to sound:
+    /// what it stood back from for the iPhone's audio, it takes back.
+    private func takeBack() {
+        apply(standBack.handle(.watchPlayerUsed))
+    }
+
+    private func apply(_ change: PhoneNowPlayingStandBack.Change?) {
+        switch change {
+        case .standBack:
+            remote.tearDown()
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        case .takeBack:
+            remote.activate()
+            publishNowPlaying()
+        case nil:
+            break
+        }
+    }
+
     /// Tells the Watch's own Now Playing what is on, so the headphones'
-    /// buttons and the system's screen follow the book.
+    /// buttons and the system's screen follow the book. Nothing while the
+    /// player stands back for the iPhone's audio: a chapter or a pause
+    /// noticed meanwhile would put the Watch's book back over it.
     private func publishNowPlaying() {
-        guard let state = session.state, let coordinator = session.coordinator else { return }
+        guard !standBack.isStandingBack, let state = session.state, let coordinator = session.coordinator else { return }
         remote.updateNowPlaying(
             title: state.bookTitle,
             author: session.details?.author ?? "",

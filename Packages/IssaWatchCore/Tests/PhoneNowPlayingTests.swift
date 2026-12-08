@@ -101,6 +101,53 @@ struct PhoneNowPlayingTests {
         #expect(!Self.untimed.isSameBook(as: nil))
     }
 
+    // MARK: - The Watch's own player standing back
+
+    @Test("Now Playing for the iPhone, opened over a quiet Watch, has the Watch's player let go")
+    func standsBackWhenOpened() {
+        var player = PhoneNowPlayingStandBack()
+        #expect(player.handle(.phoneNowPlayingOpened(watchIsPlaying: false)) == .standBack)
+        #expect(player.isStandingBack)
+        #expect(player.handle(.phoneNowPlayingOpened(watchIsPlaying: false)) == nil, "let go of twice")
+    }
+
+    @Test("not while the Watch's own book is playing")
+    func notOverTheWatchsBook() {
+        var player = PhoneNowPlayingStandBack()
+        #expect(player.handle(.phoneNowPlayingOpened(watchIsPlaying: true)) == nil)
+        #expect(!player.isStandingBack)
+    }
+
+    @Test("a book handed to the iPhone and playing there has the Watch's player let go; ready there, not")
+    func standsBackWhenHandedOff() {
+        var ready = PhoneNowPlayingStandBack()
+        #expect(ready.handle(.handedOff(.ready)) == nil)
+        #expect(!ready.isStandingBack)
+        var playing = PhoneNowPlayingStandBack()
+        #expect(playing.handle(.handedOff(.playing)) == .standBack)
+        #expect(playing.isStandingBack)
+    }
+
+    /// Play pressed on the same open book is the case that matters: the book
+    /// is not opened again, and nothing else would register the buttons.
+    @Test("the next thing done in the Watch's player takes it all back, once")
+    func takesBack() {
+        var player = PhoneNowPlayingStandBack()
+        _ = player.handle(.handedOff(.playing))
+        #expect(player.handle(.watchPlayerUsed) == .takeBack)
+        #expect(!player.isStandingBack)
+        #expect(player.handle(.watchPlayerUsed) == nil, "taken back twice")
+        // And let go of again, the next time Now Playing for the iPhone opens.
+        #expect(player.handle(.phoneNowPlayingOpened(watchIsPlaying: false)) == .standBack)
+        #expect(player.handle(.watchPlayerUsed) == .takeBack)
+    }
+
+    @Test("a player that never let go has nothing to take back")
+    func nothingToTakeBack() {
+        var player = PhoneNowPlayingStandBack()
+        #expect(player.handle(.watchPlayerUsed) == nil)
+    }
+
     /// The opt-out would have watchOS leave the app closed when the iPhone
     /// starts audio, and with it the one way the delegate is told.
     @Test("the Watch app does not opt out of being opened for the iPhone's audio")

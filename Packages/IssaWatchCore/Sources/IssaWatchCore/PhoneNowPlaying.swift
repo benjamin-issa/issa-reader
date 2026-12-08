@@ -7,8 +7,9 @@ import Foundation
 // calls `handleRemoteNowPlayingActivity()`, and the app is expected to show
 // the iPhone's audio itself. It does, with WatchKit's `NowPlayingView`, which
 // is the system's own screen for it. What is decided here is when that
-// screen is opened, when the first screen offers the way back to it, and
-// when the iPhone tells the Watch what is playing.
+// screen is opened, when the first screen offers the way back to it, when
+// the iPhone tells the Watch what is playing, and when the Watch's own
+// player stands back from the system's Now Playing for it.
 
 /// The book playing on the iPhone, as the iPhone's context says it.
 ///
@@ -129,5 +130,68 @@ public struct PhoneNowPlayingRow: Equatable, Sendable {
         else { return nil }
         let title = nowPlaying.title.trimmingCharacters(in: .whitespacesAndNewlines)
         return PhoneNowPlayingRow(bookTitle: title.isEmpty ? nil : title)
+    }
+}
+
+/// Whether the Watch's own player stands back from the system's Now Playing,
+/// so that the iPhone's audio has it.
+///
+/// The Watch's player keeps its book on the system's Now Playing, and the
+/// headphones' buttons, for as long as the book is open, which outlasts its
+/// screen. Over the iPhone's audio, the system's Now Playing screen could
+/// then show the Watch's paused book, and the buttons reach the Watch. So the
+/// player lets both go when Now Playing for the iPhone opens while the Watch
+/// is quiet, and when a book handed to the iPhone plays there. It takes both
+/// back at the next thing the wearer does in it, and whenever its book
+/// sounds: a headphone button that did nothing after that would be worse
+/// than the screen it mended.
+public struct PhoneNowPlayingStandBack: Equatable, Sendable {
+    public enum Event: Equatable, Sendable {
+        /// Now Playing for the iPhone's audio opened, however it was opened.
+        case phoneNowPlayingOpened(watchIsPlaying: Bool)
+        /// "Play on iPhone" was answered.
+        case handedOff(WatchHandoff.Outcome)
+        /// The wearer did something in the Watch's player, or its book began
+        /// to sound.
+        case watchPlayerUsed
+    }
+
+    public enum Change: Equatable, Sendable {
+        /// Take the book off the system's Now Playing, and let go of the
+        /// headphones' buttons.
+        case standBack
+        /// Take the buttons again, and put the book back.
+        case takeBack
+    }
+
+    /// The player has let go, and not yet taken back.
+    public private(set) var isStandingBack = false
+
+    public init() {}
+
+    /// What to do about `event`: nil when nothing changes.
+    public mutating func handle(_ event: Event) -> Change? {
+        switch event {
+        case let .phoneNowPlayingOpened(watchIsPlaying):
+            // The Watch's own book in the wearer's ears is the one the
+            // buttons are for.
+            guard !watchIsPlaying else { return nil }
+            return standBack()
+        case let .handedOff(outcome):
+            // Ready, and nothing plays on the iPhone: the Watch's book is
+            // still the one to come back to.
+            guard outcome == .playing else { return nil }
+            return standBack()
+        case .watchPlayerUsed:
+            guard isStandingBack else { return nil }
+            isStandingBack = false
+            return .takeBack
+        }
+    }
+
+    private mutating func standBack() -> Change? {
+        guard !isStandingBack else { return nil }
+        isStandingBack = true
+        return .standBack
     }
 }
