@@ -367,7 +367,11 @@ seen is recorded:
   in "Couldn't download" on the iPhone.
 - **Listening.** The speaker and headphones; headphones taken off in the
   middle of a chapter; a phone call; the Crown's volume; double tap; the Now
-  Playing controls; a book played to its end with the screen off.
+  Playing controls; a book played to its end with the screen off. AirPods
+  paired with the iPhone, chosen with the AirPlay button in the Watch's
+  Control Centre while "Connect headphones" is up: the book starts by itself.
+  After each try, Settings › Sound check says what the Watch answered; record
+  it with whatever was seen.
 - **Places.** A place saved on the Watch offline reaches the server later and
   the iPhone opens there; "Picked up from iPhone" on the Watch; "Play on
   iPhone" with the iPhone app open, closed and not running; a bookmark made on

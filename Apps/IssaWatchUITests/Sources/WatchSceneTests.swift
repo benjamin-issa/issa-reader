@@ -927,4 +927,63 @@ final class WatchSettingsSceneTests: WatchSceneTestCase {
         XCTAssertFalse(element("watch.settings.signOut", in: app).exists, "Sign out is offered with nothing to sign out of")
         shoot("settings-signed-out")
     }
+
+    // MARK: - Sound check
+
+    /// The last row of Settings, under Sign out, opens the page; on a Watch
+    /// that has asked for nothing it says so.
+    func testSoundCheckIsSettingsLastRow() {
+        let app = launch("settings")
+        require("watch.settings.Playback speed", in: app, "Settings")
+        let row = element("watch.settings.Sound check", in: app)
+        bringIntoView(row, in: app)
+        XCTAssertTrue(row.exists, "no Sound check row in Settings")
+        let signOut = element("watch.settings.signOut", in: app)
+        XCTAssertTrue(signOut.exists)
+        XCTAssertLessThan(signOut.frame.minY, row.frame.minY, "Sound check is not below Sign out")
+        expectNothingClipped(in: app)
+        row.tap()
+        let nothing = require("watch.soundCheck.nothing", in: app, "the Sound check page")
+        XCTAssertEqual(nothing.label, "Nothing tried yet. Play a book, then come back.")
+        expectText("Sound check", in: app)
+    }
+
+    func testSoundCheck() {
+        let app = launch("soundCheck")
+        let lastTry = require("watch.soundCheck.lastTry", in: app, "the Sound check page")
+        // The time is the launch's, told on the Watch's own clock.
+        XCTAssertTrue(lastTry.label.hasPrefix("Last try · "), "the first line says \(lastTry.label)")
+        expectText("Sound check", in: app)
+        expectNothingClipped(in: app)
+        shoot("sound-check")
+        let says: [(String, String)] = [
+            ("answer", "Sound given"),
+            ("askedTwice", "Asked twice · first refused, error 561017449"),
+            ("through", "Through · AirPods Pro (BluetoothA2DPOutput)"),
+            ("waited", "Waited for output · 0.4 s"),
+            ("charging", "Charging · No"),
+            ("speaker", "Watch speaker · Ask each session"),
+            ("startedBy", "Started by · You"),
+        ]
+        // In the order they are read is the unit tests' to say; here, that
+        // each is on the page, whole, and inside the glass.
+        for (id, words) in says {
+            let line = element("watch.soundCheck.\(id)", in: app)
+            bringIntoView(line, in: app)
+            XCTAssertTrue(line.exists, "no \(id) line")
+            XCTAssertEqual(line.label, words, "the \(id) line")
+            expectNothingClipped(in: app)
+        }
+        shoot("sound-check-end")
+        XCTAssertFalse(element("watch.soundCheck.nothing", in: app).exists)
+    }
+
+    func testSoundCheckWithNothingTried() {
+        let app = launch("soundCheckEmpty")
+        let nothing = require("watch.soundCheck.nothing", in: app, "the Sound check page")
+        XCTAssertEqual(nothing.label, "Nothing tried yet. Play a book, then come back.")
+        XCTAssertFalse(element("watch.soundCheck.lastTry", in: app).exists)
+        expectNothingClipped(in: app)
+        shoot("sound-check-empty")
+    }
 }

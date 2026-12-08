@@ -272,26 +272,42 @@ public final class AudioPlayer {
     /// as the session is.
     static let longFormSession = LongFormSession()
 
-    /// Takes the Watch's audio route, and says whether it was given.
+    /// Takes the Watch's audio route, and says whether it was given and what
+    /// the system said with its answer.
     ///
     /// The one way a session becomes active on the Watch: whatever starts a
-    /// book awaits this first and plays only on true. The system may show its
-    /// own route picker before it answers, when no output has been chosen for
-    /// it, and answers false if the wearer dismisses that, if nothing can
-    /// play, or while another app holds the audio.
+    /// book awaits this first and plays only when it was given. The system
+    /// may show its own route picker before it answers, when no output has
+    /// been chosen for it, and refuses if the wearer dismisses that, if
+    /// nothing can play, or while another app holds the audio. A refusal in
+    /// the spoken-audio mode is asked once more in the plain mode
+    /// (`LongFormSession.activate(_:)`).
     ///
     /// The session stops counting as active when the book's listening ends
     /// (`endSession`), when the system interrupts it, when the headphones it
     /// was playing through go away, and when the audio services restart. A
     /// play after any of those needs this again.
-    public static func activateLongFormSession() async -> Bool {
-        await longFormSession.activate {
-            await withCheckedContinuation { continuation in
-                AVAudioSession.sharedInstance().activate(options: []) { activated, _ in
-                    continuation.resume(returning: activated)
+    @discardableResult
+    public static func activateLongFormSession() async -> LongFormActivation {
+        await longFormSession.activate(LongFormSession.Requests(
+            request: {
+                await withCheckedContinuation { continuation in
+                    AVAudioSession.sharedInstance().activate(options: []) { activated, error in
+                        continuation.resume(returning: LongFormAnswer(activated: activated, error: error))
+                    }
                 }
-            }
-        }
+            },
+            isSpokenAudio: { AVAudioSession.sharedInstance().mode == .spokenAudio },
+            useDefaultMode: {
+                do {
+                    try AVAudioSession.sharedInstance().setCategory(
+                        .playback, mode: .default, policy: .longFormAudio, options: [])
+                    return true
+                } catch {
+                    IssaLog.failure("set the Watch's audio category in the plain mode", error)
+                    return false
+                }
+            }))
     }
     #endif
 

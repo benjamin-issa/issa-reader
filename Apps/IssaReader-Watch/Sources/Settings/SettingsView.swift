@@ -50,6 +50,12 @@ struct SettingsView: View {
                     .accessibilityIdentifier("watch.settings.signIn")
                 }
             }
+
+            // Last, below everything a wearer sets: it is for the day a book
+            // will not start, and someone asks what the Watch said.
+            Section {
+                row(SoundCheckText.title, value: nil, to: .soundCheck)
+            }
         }
         .navigationTitle("Settings")
         .navigationBarTitleDisplayMode(.inline)

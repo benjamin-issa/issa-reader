@@ -79,6 +79,10 @@ struct WatchPlayerView: View {
                 Task {
                     if phase == .active {
                         await model.refreshSettings()
+                        // Back from Control Centre, perhaps, with headphones
+                        // chosen there: a screen that said to go there tries
+                        // again by itself.
+                        session.returnedToApp()
                     } else {
                         await model.appDidLeaveForeground()
                     }

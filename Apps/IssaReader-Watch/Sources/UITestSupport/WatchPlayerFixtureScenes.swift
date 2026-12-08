@@ -408,11 +408,21 @@ final class PlayerFixtureSound: WatchSoundEnvironment {
     }
 
     func activate() async -> SoundActivation {
-        let activated = await AudioPlayer.activateLongFormSession()
-        return SoundActivation(activated: activated, route: activated ? route : .nowhere)
+        let answer = await AudioPlayer.activateLongFormSession()
+        return SoundActivation(answer, outputs: answer.activated ? currentOutputs() : [])
     }
 
-    func currentRoute() -> SoundRoute { route }
+    /// The launch's output, named as a Watch names it.
+    func currentOutputs() -> [SoundOutput] {
+        switch route {
+        case let .headphones(name): [SoundOutput(portType: "BluetoothA2DPOutput", name: name)]
+        case .speaker: [SoundOutput(portType: "Speaker", name: "Speaker")]
+        case .nowhere: []
+        }
+    }
+
+    /// Nothing is kept: the Sound check page's scenes bring their own record.
+    func keep(_ record: SoundCheckRecord) {}
 }
 
 /// The player over the bundled read-along, with what a test reads off it.

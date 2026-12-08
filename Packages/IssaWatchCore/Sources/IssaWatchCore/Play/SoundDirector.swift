@@ -1,4 +1,30 @@
 import Foundation
+import IssaPlayback
+
+/// One output the Watch says its sound is going to, as it names it.
+public struct SoundOutput: Codable, Equatable, Sendable {
+    /// The port's type, as `AVAudioSession.Port`'s raw value:
+    /// "BluetoothA2DPOutput", "Speaker".
+    public var portType: String
+    /// The port's own name: "AirPods Pro", "Speaker".
+    public var name: String
+
+    public init(portType: String, name: String) {
+        self.portType = portType
+        self.name = name
+    }
+}
+
+/// An error the Watch gave with its answer, as its domain and code.
+public struct SoundError: Codable, Equatable, Sendable {
+    public var domain: String
+    public var code: Int
+
+    public init(domain: String, code: Int) {
+        self.domain = domain
+        self.code = code
+    }
+}
 
 /// Where a book's sound is going, as the Watch reports it once it has been
 /// asked for the audio.
@@ -11,24 +37,104 @@ public enum SoundRoute: Equatable, Sendable {
     case nowhere
 }
 
+extension SoundRoute {
+    /// The port types that are the Watch itself, by `AVAudioSession.Port`'s
+    /// raw values: its speaker, and the receiver, which no Watch has been
+    /// seen to report but which would be its own if one did.
+    static let watchOwnPorts: Set<String> = ["Speaker", "Receiver"]
+
+    /// What a pair of headphones with no name is called.
+    static let unnamedHeadphones = "Headphones"
+
+    /// Where the sound is going, from the outputs the Watch lists.
+    ///
+    /// Anything that is not the Watch itself is headphones, whatever its
+    /// type. Long-form audio on a Watch goes only to an output the wearer
+    /// chose, or to the speaker, so an output that is not the speaker is one
+    /// they chose. A list of the types headphones may have is a list some
+    /// new kind of headphones is missing from, and a book would then not
+    /// play through them. Headphones win where both are listed.
+    public init(outputs: [SoundOutput]) {
+        if let headphones = outputs.first(where: { !Self.watchOwnPorts.contains($0.portType) }) {
+            let name = headphones.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            self = .headphones(name: name.isEmpty ? Self.unnamedHeadphones : name)
+        } else {
+            self = outputs.isEmpty ? .nowhere : .speaker
+        }
+    }
+}
+
 /// What became of asking the Watch for the audio.
 ///
 /// The Watch's session is activated by a call that answers later, possibly
 /// after the system has put its own list of outputs on screen, and that can
 /// be refused. Everything the player decides about sound is decided from this
-/// answer, never from a guess made before it.
+/// answer, never from a guess made before it. What the Watch said with it,
+/// its error and the outputs it listed, is kept as it was said, for the
+/// record of the last try.
 public struct SoundActivation: Equatable, Sendable {
     /// Whether the Watch gave this app the audio.
     public var activated: Bool
     /// Where the sound would go, read after the answer.
     public var route: SoundRoute
+    /// The outputs the Watch listed after its answer.
+    public var outputs: [SoundOutput]
+    /// The error the Watch gave with its answer, if any.
+    public var error: SoundError?
+    /// Whether this is the answer to a second request, made in the plain
+    /// mode after the first was refused in the spoken-audio one.
+    public var askedTwice: Bool
+    /// The first request's error, where there were two and it gave one.
+    public var firstError: SoundError?
 
-    public init(activated: Bool, route: SoundRoute) {
+    public init(
+        activated: Bool, route: SoundRoute, outputs: [SoundOutput] = [], error: SoundError? = nil,
+        askedTwice: Bool = false, firstError: SoundError? = nil,
+    ) {
         self.activated = activated
         self.route = route
+        self.outputs = outputs
+        self.error = error
+        self.askedTwice = askedTwice
+        self.firstError = firstError
+    }
+
+    /// The answer, with where the sound goes read from the outputs listed
+    /// with it.
+    public init(
+        activated: Bool, outputs: [SoundOutput], error: SoundError? = nil,
+        askedTwice: Bool = false, firstError: SoundError? = nil,
+    ) {
+        self.init(
+            activated: activated, route: SoundRoute(outputs: outputs), outputs: outputs, error: error,
+            askedTwice: askedTwice, firstError: firstError)
+    }
+
+    /// The playback package's answer, with the outputs read after it.
+    public init(_ longForm: LongFormActivation, outputs: [SoundOutput]) {
+        self.init(
+            activated: longForm.activated, outputs: outputs, error: SoundError(longForm.answer),
+            askedTwice: longForm.firstAnswer != nil,
+            firstError: longForm.firstAnswer.flatMap { SoundError($0) })
+    }
+
+    /// The same answer, with the outputs read again.
+    public func reading(_ outputs: [SoundOutput]) -> SoundActivation {
+        var again = self
+        again.outputs = outputs
+        again.route = SoundRoute(outputs: outputs)
+        return again
     }
 
     public static let refused = SoundActivation(activated: false, route: .nowhere)
+}
+
+extension SoundError {
+    /// The error in one of the system's answers, where it gave one.
+    init?(_ answer: LongFormAnswer) {
+        guard let domain = answer.errorDomain, let code = answer.errorCode else { return nil }
+        self.init(domain: domain, code: code)
+    }
 }
 
 /// How the player shows where the sound is going while a book plays.
@@ -179,6 +285,47 @@ public enum SoundDirector {
         case .connectHeadphones, .noSpeakerWhileCharging, .busy: .activateAgain
         case .speakerQuestion, .connectInControlCentre, nil: .showControlCentre
         }
+    }
+
+    /// What asked the Watch for the audio.
+    public enum Trigger: String, Codable, Equatable, Sendable {
+        /// The wearer: Play, or a button on one of the sound screens.
+        case press
+        /// The Watch's outputs changed under a screen asking for headphones.
+        case routeChange
+        /// The app came back to the screen under one.
+        case returnToApp
+
+        /// Whether the app asked by itself.
+        public var isAutomatic: Bool { self != .press }
+    }
+
+    /// Whether a screen that says to connect headphones tries again by
+    /// itself, after this.
+    ///
+    /// Any of the three asking for headphones listens for the outputs
+    /// changing, which is headphones connecting. Coming back to the app is
+    /// heard only by the one for a Watch with a speaker: there no request
+    /// puts the system's list on screen, and the wearer has been to Control
+    /// Centre. On a Watch with no speaker a request can put that list up,
+    /// and its going away brings the app back, which would ask again, and
+    /// again.
+    public static func triesByItself(on prompt: SoundPrompt?, after trigger: Trigger) -> Bool {
+        switch (prompt, trigger) {
+        case (.connectHeadphones, .routeChange), (.connectInControlCentre, .routeChange),
+             (.noSpeakerWhileCharging, .routeChange), (.connectInControlCentre, .returnToApp):
+            true
+        default:
+            false
+        }
+    }
+
+    /// Whether a try the app made by itself plays: only through headphones.
+    /// Anything else leaves the screen as it was, for the wearer to answer.
+    /// The app never moves them on to the speaker, or to another screen, by
+    /// itself.
+    public static func playsByItself(_ decision: Decision) -> Bool {
+        if case .play(.headphones) = decision { true } else { false }
     }
 }
 

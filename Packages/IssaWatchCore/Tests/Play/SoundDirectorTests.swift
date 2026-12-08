@@ -1,4 +1,5 @@
 import Foundation
+import IssaPlayback
 import Testing
 
 @testable import IssaWatchCore
@@ -181,5 +182,119 @@ struct SoundDirectorTests {
         #expect(bar.level == 1)
         bar.changed(to: .nan, at: start + 30)
         #expect(bar.level == 0)
+    }
+
+    // MARK: - Trying by itself
+
+    @Test("a screen asking for headphones tries by itself when the outputs change; only the Control Centre one when the app comes back")
+    func whatTriesByItself() {
+        let prompts: [SoundPrompt?] = [
+            nil, .speakerQuestion, .connectHeadphones, .connectInControlCentre, .noSpeakerWhileCharging, .busy,
+        ]
+        let onRouteChange = prompts.filter { SoundDirector.triesByItself(on: $0, after: .routeChange) }
+        #expect(onRouteChange == [.connectHeadphones, .connectInControlCentre, .noSpeakerWhileCharging])
+        // On a Watch with no speaker a try can put the system's list up, and
+        // its going away brings the app back: never on a return.
+        let onReturn = prompts.filter { SoundDirector.triesByItself(on: $0, after: .returnToApp) }
+        #expect(onReturn == [.connectInControlCentre])
+        for prompt in prompts {
+            #expect(!SoundDirector.triesByItself(on: prompt, after: .press), "a press is not a try made by itself")
+        }
+        #expect(!SoundDirector.Trigger.press.isAutomatic)
+        #expect(SoundDirector.Trigger.routeChange.isAutomatic)
+        #expect(SoundDirector.Trigger.returnToApp.isAutomatic)
+    }
+
+    @Test("a try made by itself plays through headphones and nothing else")
+    func whatPlaysByItself() {
+        #expect(SoundDirector.playsByItself(.play(.headphones(name: "AirPods Pro"))))
+        #expect(!SoundDirector.playsByItself(.play(.speakerBar)))
+        #expect(!SoundDirector.playsByItself(.play(.speakerChip)))
+        for prompt: SoundPrompt in [
+            .speakerQuestion, .connectHeadphones, .connectInControlCentre, .noSpeakerWhileCharging, .busy,
+        ] {
+            #expect(!SoundDirector.playsByItself(.prompt(prompt)))
+        }
+    }
+}
+
+/// Where the sound is going, from the outputs the Watch lists, named as it
+/// names them.
+@Suite("Reading the Watch's outputs")
+struct SoundRouteTests {
+    static func output(_ portType: String, _ name: String) -> SoundOutput {
+        SoundOutput(portType: portType, name: name)
+    }
+
+    static let speaker = output("Speaker", "Speaker")
+
+    @Test("nothing listed is nowhere")
+    func nothing() {
+        #expect(SoundRoute(outputs: []) == .nowhere)
+    }
+
+    @Test("the Watch's own speaker, or its receiver, is the speaker")
+    func theWatchItself() {
+        #expect(SoundRoute(outputs: [Self.speaker]) == .speaker)
+        #expect(SoundRoute(outputs: [Self.output("Receiver", "Receiver")]) == .speaker)
+        #expect(SoundRoute(outputs: [Self.speaker, Self.output("Receiver", "Receiver")]) == .speaker)
+    }
+
+    @Test("every kind of headphones the system names is headphones, by their own name")
+    func knownHeadphones() {
+        for type in ["BluetoothA2DPOutput", "BluetoothLE", "BluetoothHFP", "Headphones"] {
+            #expect(SoundRoute(outputs: [Self.output(type, "AirPods Pro")]) == .headphones(name: "AirPods Pro"), "\(type)")
+        }
+    }
+
+    /// The fault this was written for: an output of a type the old list did
+    /// not have was read as nowhere, and the wearer told to connect the
+    /// headphones they were wearing.
+    @Test("an output of a type nothing here knows is headphones too, not nowhere")
+    func unknownTypes() {
+        #expect(SoundRoute(outputs: [Self.output("BluetoothLEA", "AirPods Pro")]) == .headphones(name: "AirPods Pro"))
+        #expect(SoundRoute(outputs: [Self.output("CarAudio", "The Car")]) == .headphones(name: "The Car"))
+    }
+
+    @Test("headphones win over the speaker, listed before it or after")
+    func headphonesWin() {
+        let beats = Self.output("BluetoothA2DPOutput", "Beats Flex")
+        #expect(SoundRoute(outputs: [Self.speaker, beats]) == .headphones(name: "Beats Flex"))
+        #expect(SoundRoute(outputs: [beats, Self.speaker]) == .headphones(name: "Beats Flex"))
+    }
+
+    @Test("headphones with no name are called headphones")
+    func unnamed() {
+        #expect(SoundRoute(outputs: [Self.output("BluetoothA2DPOutput", "  ")]) == .headphones(name: "Headphones"))
+    }
+
+    @Test("an answer read again takes its route from the outputs read")
+    func readingAgain() {
+        let given = SoundActivation(activated: true, outputs: [])
+        #expect(given.route == .nowhere)
+        let later = given.reading([Self.output("BluetoothA2DPOutput", "AirPods Pro")])
+        #expect(later.activated)
+        #expect(later.route == .headphones(name: "AirPods Pro"))
+        #expect(later.outputs == [Self.output("BluetoothA2DPOutput", "AirPods Pro")])
+    }
+
+    @Test("the playback package's answer keeps the system's errors, and whether it asked twice")
+    func fromTheSystemsAnswer() {
+        let refusal = LongFormAnswer(activated: false, errorDomain: "NSOSStatusErrorDomain", errorCode: 561_017_449)
+        let once = SoundActivation(LongFormActivation(answer: refusal), outputs: [])
+        #expect(!once.activated)
+        #expect(once.route == .nowhere)
+        #expect(once.error == SoundError(domain: "NSOSStatusErrorDomain", code: 561_017_449))
+        #expect(!once.askedTwice)
+        #expect(once.firstError == nil)
+
+        let twice = SoundActivation(
+            LongFormActivation(answer: LongFormAnswer(activated: true), firstAnswer: refusal),
+            outputs: [Self.speaker])
+        #expect(twice.activated)
+        #expect(twice.route == .speaker)
+        #expect(twice.error == nil)
+        #expect(twice.askedTwice)
+        #expect(twice.firstError == SoundError(domain: "NSOSStatusErrorDomain", code: 561_017_449))
     }
 }

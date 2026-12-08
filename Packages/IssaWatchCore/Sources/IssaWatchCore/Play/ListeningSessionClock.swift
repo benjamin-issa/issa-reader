@@ -17,6 +17,14 @@ public enum WatchTimings {
     /// How long the server is given to say where the book was last left
     /// before the Watch opens it at its own place.
     public static let serverPlaceWait: TimeInterval = 3
+    /// The Watch gave the audio and listed nowhere to send it: the outputs
+    /// are looked at again this often, for the route to settle,
+    public static let routeLookEvery: TimeInterval = 0.2
+    /// this many times, before nowhere is believed.
+    public static let routeLooks = 10
+    /// A screen asking for headphones tries by itself no sooner than this
+    /// after the last try, the wearer's or its own, ended.
+    public static let triesApart: TimeInterval = 1
 }
 
 /// One sitting with a book or several: from the first play until half an hour

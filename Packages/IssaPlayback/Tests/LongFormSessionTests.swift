@@ -120,6 +120,94 @@ struct LongFormSessionTests {
         #expect(player.isPlaying)
     }
 
+    // MARK: - Asking again in the plain mode
+
+    static let insufficientPriority = LongFormAnswer(
+        activated: false, errorDomain: NSOSStatusErrorDomain, errorCode: 561_017_449)
+
+    @Test("refused in the spoken-audio mode, the session is asked for once more in the plain mode, and that answer is used")
+    func refusedInSpokenAudioAsksAgain() async {
+        let session = LongFormSession()
+        let system = ScriptedAudioSystem(answers: [Self.insufficientPriority, LongFormAnswer(activated: true)])
+
+        let outcome = await session.activate(system.requests)
+
+        #expect(outcome.activated)
+        #expect(outcome.answer == LongFormAnswer(activated: true))
+        #expect(outcome.firstAnswer == Self.insufficientPriority, "the first refusal was not kept")
+        #expect(system.requestCount == 2)
+        #expect(system.modeChangeCount == 1)
+        #expect(!system.isSpokenAudio, "the category was not set again in the plain mode")
+        #expect(session.isActive, "the second answer was given, and the session not counted as active")
+    }
+
+    @Test("refused twice, a press is still only two requests, and the session is not active")
+    func refusedTwiceIsTwoRequests() async {
+        let session = LongFormSession()
+        let system = ScriptedAudioSystem(answers: [Self.insufficientPriority, Self.insufficientPriority])
+
+        let outcome = await session.activate(system.requests)
+
+        #expect(!outcome.activated)
+        #expect(outcome.firstAnswer == Self.insufficientPriority)
+        #expect(system.requestCount == 2)
+        #expect(!session.isActive)
+
+        // The next press finds the plain mode already set, and asks once.
+        let next = await session.activate(system.requests)
+        #expect(next.firstAnswer == nil)
+        #expect(system.requestCount == 3)
+        #expect(system.modeChangeCount == 1)
+    }
+
+    @Test("given the first time, nothing is asked again and the mode is left alone")
+    func givenFirstTime() async {
+        let session = LongFormSession()
+        let system = ScriptedAudioSystem(answers: [LongFormAnswer(activated: true)])
+
+        let outcome = await session.activate(system.requests)
+
+        #expect(outcome.activated)
+        #expect(outcome.firstAnswer == nil)
+        #expect(system.requestCount == 1)
+        #expect(system.modeChangeCount == 0)
+        #expect(system.isSpokenAudio)
+    }
+
+    @Test("refused in the plain mode already, nothing is asked again")
+    func refusedInThePlainMode() async {
+        let session = LongFormSession()
+        let system = ScriptedAudioSystem(answers: [Self.insufficientPriority], spokenAudio: false)
+
+        let outcome = await session.activate(system.requests)
+
+        #expect(!outcome.activated)
+        #expect(outcome.answer == Self.insufficientPriority, "the refusal's error was not kept")
+        #expect(outcome.firstAnswer == nil)
+        #expect(system.requestCount == 1)
+        #expect(system.modeChangeCount == 0)
+    }
+
+    @Test("a category that will not take the plain mode leaves the first refusal as the answer")
+    func plainModeNotTaken() async {
+        let session = LongFormSession()
+        let system = ScriptedAudioSystem(answers: [Self.insufficientPriority], takesDefaultMode: false)
+
+        let outcome = await session.activate(system.requests)
+
+        #expect(!outcome.activated)
+        #expect(outcome.answer == Self.insufficientPriority)
+        #expect(outcome.firstAnswer == nil)
+        #expect(system.requestCount == 1, "asked again in a mode the Watch did not take")
+    }
+
+    @Test("the system's error is kept as its domain and code")
+    func errorAsDomainAndCode() {
+        let error = NSError(domain: NSOSStatusErrorDomain, code: 561_017_449)
+        #expect(LongFormAnswer(activated: false, error: error) == Self.insufficientPriority)
+        #expect(LongFormAnswer(activated: true, error: nil) == LongFormAnswer(activated: true))
+    }
+
     /// How the Watch resumes after an interruption: the activation is awaited
     /// and the play is the tail of a start. A pause made while it waited is
     /// the listener's last word.
@@ -140,5 +228,49 @@ struct LongFormSessionTests {
         _ = await session.activate { true }
         #expect(!player.playAfterStart(second, because: .callEnded), "a pause made during the wait was undone")
         #expect(!player.isPlaying)
+    }
+}
+
+/// The Watch's audio system as a script: what each request for the session
+/// answers, in turn, and whether the category takes the plain mode when it
+/// is set again.
+private final class ScriptedAudioSystem: @unchecked Sendable {
+    private let lock = NSLock()
+    private var answers: [LongFormAnswer]
+    private var spokenAudio: Bool
+    private let takesDefaultMode: Bool
+    private var requestsMade = 0
+    private var modeChanges = 0
+
+    init(answers: [LongFormAnswer], spokenAudio: Bool = true, takesDefaultMode: Bool = true) {
+        self.answers = answers
+        self.spokenAudio = spokenAudio
+        self.takesDefaultMode = takesDefaultMode
+    }
+
+    var isSpokenAudio: Bool { lock.withLock { spokenAudio } }
+    var requestCount: Int { lock.withLock { requestsMade } }
+    var modeChangeCount: Int { lock.withLock { modeChanges } }
+
+    var requests: LongFormSession.Requests {
+        LongFormSession.Requests(
+            request: { self.answer() },
+            isSpokenAudio: { self.isSpokenAudio },
+            useDefaultMode: { self.useDefaultMode() })
+    }
+
+    private func answer() -> LongFormAnswer {
+        lock.withLock {
+            requestsMade += 1
+            return answers.isEmpty ? LongFormAnswer(activated: false) : answers.removeFirst()
+        }
+    }
+
+    private func useDefaultMode() -> Bool {
+        lock.withLock {
+            modeChanges += 1
+            if takesDefaultMode { spokenAudio = false }
+            return takesDefaultMode
+        }
     }
 }

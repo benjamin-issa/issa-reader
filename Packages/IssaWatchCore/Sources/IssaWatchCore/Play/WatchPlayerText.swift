@@ -204,10 +204,14 @@ public enum WatchPlayerText {
     public static let playOnSpeaker = "Play on speaker"
 
     public static let connectHeadphones = "Connect headphones"
-    public static let connectHeadphonesBody = "This Watch plays books through Bluetooth headphones."
+    /// Says where headphones are chosen, since no call a Watch app can make
+    /// opens that list, and that the screen is listening for them.
+    public static let connectHeadphonesBody =
+        "Open Control Centre, tap AirPlay and choose your headphones. The book starts when they connect."
     /// Said where no call can put the system's own list of outputs on screen:
-    /// the Watch has a route it could use, and has been told not to.
-    public static let connectInControlCentre = "Connect headphones in Control Centre, then tap Play"
+    /// the Watch has a route it could use, and has been told not to. The
+    /// same sentence: where to connect them is the same place.
+    public static let connectInControlCentre = connectHeadphonesBody
     public static let tryAgain = "Try again"
 
     public static let noSpeakerWhileCharging = "No speaker while charging"
