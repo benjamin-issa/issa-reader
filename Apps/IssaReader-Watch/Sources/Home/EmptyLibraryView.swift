@@ -9,44 +9,51 @@ struct EmptyLibraryView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 6) {
-                VStack(alignment: .leading, spacing: 0) {
-                    Text("Signed in")
+            PhoneNowPlayingTimeline { phoneRow in
+                VStack(alignment: .leading, spacing: 6) {
+                    // The iPhone's audio, above everything: Now Playing for
+                    // it opens over this screen, and this is the way back.
+                    if let phoneRow {
+                        PhoneNowPlayingRowButton(row: phoneRow, identifier: Identifier.phoneNowPlaying)
+                    }
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text("Signed in")
+                            .font(.footnote)
+                            .foregroundStyle(WatchColors.secondaryText.color)
+                            .accessibilityIdentifier(Identifier.signedIn)
+                        if let user, !user.isEmpty {
+                            Text(user)
+                                .font(.footnote.weight(.semibold))
+                                .lineLimit(1)
+                                .accessibilityIdentifier(Identifier.user)
+                        }
+                    }
+                    .accessibilityElement(children: .combine)
+                    .padding(.bottom, 2)
+
+                    Text("No books yet")
+                        .font(.headline)
+                        .accessibilityAddTraits(.isHeader)
+                        .accessibilityIdentifier(Identifier.heading)
+                    Text("Add one to listen without your iPhone.")
                         .font(.footnote)
                         .foregroundStyle(WatchColors.secondaryText.color)
-                        .accessibilityIdentifier(Identifier.signedIn)
-                    if let user, !user.isEmpty {
-                        Text(user)
-                            .font(.footnote.weight(.semibold))
-                            .lineLimit(1)
-                            .accessibilityIdentifier(Identifier.user)
-                    }
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier(Identifier.body)
+                    Button("Get books") { model.getBooks() }
+                        .buttonStyle(WatchPrimaryButtonStyle())
+                        .padding(.top, 8)
+                        .accessibilityIdentifier(Identifier.getBooks)
+                    // Not in the sketch, and needed: the account line and the
+                    // way to sign out live in Settings, and with no book on
+                    // the Watch this screen is the only way there.
+                    Button("Settings") { model.path.append(.settings) }
+                        .buttonStyle(WatchSecondaryButtonStyle())
+                        .accessibilityIdentifier(Identifier.settings)
                 }
-                .accessibilityElement(children: .combine)
-                .padding(.bottom, 2)
-
-                Text("No books yet")
-                    .font(.headline)
-                    .accessibilityAddTraits(.isHeader)
-                    .accessibilityIdentifier(Identifier.heading)
-                Text("Add one to listen without your iPhone.")
-                    .font(.footnote)
-                    .foregroundStyle(WatchColors.secondaryText.color)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier(Identifier.body)
-                Button("Get books") { model.getBooks() }
-                    .buttonStyle(WatchPrimaryButtonStyle())
-                    .padding(.top, 8)
-                    .accessibilityIdentifier(Identifier.getBooks)
-                // Not in the sketch, and needed: the account line and the way
-                // to sign out live in Settings, and with no book on the
-                // Watch this screen is the only way there.
-                Button("Settings") { model.path.append(.settings) }
-                    .buttonStyle(WatchSecondaryButtonStyle())
-                    .accessibilityIdentifier(Identifier.settings)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, WatchMetrics.edgePadding)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, WatchMetrics.edgePadding)
         }
         .background(WatchColors.screen.color)
         .navigationTitle("Issa Reader")
@@ -62,5 +69,6 @@ struct EmptyLibraryView: View {
         static let body = "watch.empty.body"
         static let getBooks = "watch.empty.getBooks"
         static let settings = "watch.empty.settings"
+        static let phoneNowPlaying = "watch.empty.phoneNowPlaying"
     }
 }

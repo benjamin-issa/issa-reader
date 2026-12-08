@@ -22,8 +22,8 @@ struct PhoneNowPlayingView: View {
     }
 }
 
-/// "Playing on iPhone", and the book under it: Home's way back to Now
-/// Playing for the iPhone's audio.
+/// "Playing on iPhone", and the book under it: the first screen's way back
+/// to Now Playing for the iPhone's audio.
 struct PhoneNowPlayingRowLabel: View {
     let row: PhoneNowPlayingRow
 
@@ -59,7 +59,9 @@ struct PhoneNowPlayingRowLabel: View {
     }
 }
 
-/// The row, pressed: Now Playing for the iPhone's audio.
+/// The row, pressed: on Home and on every other first screen, since Now
+/// Playing for the iPhone's audio is opened over whichever is up, and a
+/// wearer who leaves it needs the way back from there.
 struct PhoneNowPlayingRowButton: View {
     @Environment(WatchAppModel.self) private var model
     let row: PhoneNowPlayingRow
@@ -106,7 +108,7 @@ extension WatchAppModel {
         path.append(.phoneNowPlaying)
     }
 
-    /// Now Playing for the iPhone's audio, from a press: the Home screen's
+    /// Now Playing for the iPhone's audio, from a press: the first screen's
     /// row, or "Now Playing" after Play on iPhone.
     func openPhoneNowPlaying() {
         guard path.last != .phoneNowPlaying else { return }

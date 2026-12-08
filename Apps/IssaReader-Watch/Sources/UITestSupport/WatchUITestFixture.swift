@@ -101,6 +101,11 @@ enum WatchUITestFixture {
         /// Home, with the iPhone's word that a book is playing half an hour
         /// old: an iPhone app killed while it played. No row.
         case homePhonePlayingStale
+        /// "No books yet" while the iPhone says a book is playing on it:
+        /// "Playing on iPhone" at the top of that first screen too.
+        case emptyPhonePlaying
+        /// "Sign in on iPhone" while the iPhone says a book is playing on it.
+        case signInOnPhonePhonePlaying
         /// The Library: books on the Watch, off it, on their way and stopped.
         case library
         /// The download sheet, before anything is fetched.
@@ -229,7 +234,8 @@ enum WatchUITestFixture {
     private static func shelf(for scene: Scene) -> [WatchShelf.Entry] {
         switch scene {
         case .empty, .signInOnPhone, .code, .qr, .address, .sessionEnded, .signedOut, .downloadSheet,
-             .downloading, .waiting, .paused, .notEnoughRoom, .roomRanOut, .downloadFailed:
+             .downloading, .waiting, .paused, .notEnoughRoom, .roomRanOut, .downloadFailed, .emptyPhonePlaying,
+             .signInOnPhonePhonePlaying:
             return []
         case .homeNotStarted:
             return [entry(emma, addedHoursAgo: 2)]
@@ -288,7 +294,7 @@ enum WatchUITestFixture {
         let keychain = FixtureKeychain()
         let accounts = WatchAccountStore(defaults: defaults)
         switch scene {
-        case .signInOnPhone, .address:
+        case .signInOnPhone, .address, .signInOnPhonePhonePlaying:
             break
         case .code, .qr:
             accounts.save(.init(knownServer: server))
@@ -384,7 +390,7 @@ enum WatchUITestFixture {
         case .homeOffline:
             model.conditions.isOnline = false
             model.conditions.isOnWiFi = false
-        case .homePhonePlaying, .phoneStartedAudio:
+        case .homePhonePlaying, .phoneStartedAudio, .emptyPhonePlaying, .signInOnPhonePhonePlaying:
             // As the iPhone's context would have it: the same book that
             // started the audio.
             model.phoneNowPlaying = PhoneNowPlayingFixture.playing
