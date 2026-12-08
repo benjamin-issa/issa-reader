@@ -67,7 +67,10 @@ public final class PhoneBridge: PhoneLinkReceiver {
         let kept = storage.load()
         signOutCheck.protectedDataBecameAvailable(foundKept: kept != nil)
         if let kept {
+            // What is playing was never kept, and is no less true for it.
+            let playing = state.nowPlaying
             state = PhoneBridgeState(propertyList: kept)
+            state.setNowPlaying(playing)
             // What the Watch said meanwhile was taken in over a record that
             // was not this one.
             if let context = transport.receivedContext { received(context: context) }
@@ -102,6 +105,16 @@ public final class PhoneBridge: PhoneLinkReceiver {
     /// The book being read on the iPhone, where it has a read-along.
     public func currentBookChanged(_ bookID: String?) {
         update { $0.setCurrent(bookID) }
+    }
+
+    /// The book playing on the iPhone, or nil when nothing is.
+    ///
+    /// Said to the Watch when it changes, and never saved: it is not part
+    /// of the record kept between launches, so there is nothing to write.
+    public func nowPlayingChanged(_ playing: PhoneNowPlaying?) {
+        guard playing != state.nowPlaying else { return }
+        state.setNowPlaying(playing)
+        publish()
     }
 
     // MARK: - From the Watch Settings page

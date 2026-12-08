@@ -72,6 +72,7 @@ struct WatchRootView: View {
         case .code: CodeSignInView()
         case let .player(bookID, autoplay):
             WatchPlayerScreen(bookID: bookID, autoplay: autoplay, ports: model.playerPorts)
+        case .phoneNowPlaying: PhoneNowPlayingView()
         }
     }
 

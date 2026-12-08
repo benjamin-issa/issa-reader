@@ -202,6 +202,9 @@ struct HandoffView: View {
     let outcome: WatchHandoff.Outcome
     let bookTime: TimeInterval
     let backToWatch: () -> Void
+    /// "Now Playing": the iPhone's own controls. Nil where there is no app
+    /// around the player to open them in.
+    var nowPlaying: (() -> Void)?
 
     var body: some View {
         ScrollView {
@@ -211,6 +214,14 @@ struct HandoffView: View {
                     .accessibilityIdentifier(Identifier.heading)
                 PlayerCaption(text: WatchPlayerText.handedOff(from: bookTime))
                     .accessibilityIdentifier(Identifier.body)
+                // Once the iPhone has the book playing, its controls are what
+                // a wearer who handed it over most likely wants next.
+                if outcome == .playing, let nowPlaying {
+                    Button(WatchPlayerText.nowPlayingTitle, action: nowPlaying)
+                        .buttonStyle(PlayerPrimaryButtonStyle(height: 31))
+                        .padding(.top, 3)
+                        .accessibilityIdentifier(Identifier.nowPlaying)
+                }
                 Button(WatchPlayerText.backToWatch, action: backToWatch)
                     .buttonStyle(PlayerGreyButtonStyle(height: 31))
                     .padding(.top, 3)
@@ -227,6 +238,7 @@ struct HandoffView: View {
         static let heading = "handoff.heading"
         static let body = "handoff.body"
         static let back = "handoff.back"
+        static let nowPlaying = "handoff.nowPlaying"
     }
 }
 

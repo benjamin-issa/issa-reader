@@ -32,6 +32,9 @@ enum WatchRoute: Hashable {
     ///   a tap on a complication or the Smart Stack card opens the book at
     ///   its place and never starts sound.
     case player(bookID: String, autoplay: Bool)
+    /// Now Playing for audio on the iPhone: the system's own screen, with the
+    /// iPhone's controls. Needs no sign-in.
+    case phoneNowPlaying
 
     /// Whether this is the player's screen for a book.
     func isPlayer(of bookID: String) -> Bool {

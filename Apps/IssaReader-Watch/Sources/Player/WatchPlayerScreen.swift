@@ -51,6 +51,9 @@ struct WatchPlayerView: View {
 
     @Environment(\.isLuminanceReduced) private var isDimmed
     @Environment(\.scenePhase) private var scenePhase
+    /// The app around the player, where there is one: a fixture's player
+    /// stands alone.
+    @Environment(WatchAppModel.self) private var app: WatchAppModel?
     /// Whether this screen has asked the book to open. Once: the task below
     /// runs again each time the screen comes back from one of its lists, and
     /// coming back from choosing a speed must not start a paused book.
@@ -112,9 +115,10 @@ struct WatchPlayerView: View {
             BookmarkAddedView(bookTime: receipt.bookTime, chapterNumber: receipt.chapterNumber)
                 .onTapGesture { model.dismissNotice() }
         } else if case let .handoff(receipt) = model.notice {
-            HandoffView(outcome: receipt.outcome, bookTime: receipt.bookTime) {
-                Task { await model.backToWatch() }
-            }
+            HandoffView(
+                outcome: receipt.outcome, bookTime: receipt.bookTime,
+                backToWatch: { Task { await model.backToWatch() } },
+                nowPlaying: app.map { app in { app.openPhoneNowPlaying() } })
         } else if let state = model.nowPlaying {
             pages(state)
         } else {

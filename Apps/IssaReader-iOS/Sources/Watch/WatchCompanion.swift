@@ -43,7 +43,13 @@ final class WatchCompanion: PhoneBridgeHost {
     /// Whether the iPhone's protected data can be read. A seam: a simulator
     /// is never locked.
     var isProtectedDataAvailable: @MainActor () -> Bool = { UIApplication.shared.isProtectedDataAvailable }
+    /// How long what is playing must hold before the Watch is told: a pause
+    /// and a press of Play within it tell the Watch nothing, and a stop is
+    /// on the Watch's Home screen a moment after it.
+    var nowPlayingSettle: Duration = .seconds(1)
     private var unlockObserver: (any NSObjectProtocol)?
+    /// What the Watch is about to be told is playing, waiting out its settle.
+    private var nowPlayingTold: (playing: PhoneNowPlaying?, task: Task<Void, Never>)?
 
     init(
         app: AppModel, settings: PlaybackSettings, nowPlaying: NowPlayingController,
@@ -72,6 +78,7 @@ final class WatchCompanion: PhoneBridgeHost {
         }
         observeSignIn()
         observeCurrentBook()
+        observeNowPlaying()
     }
 
     /// The iPhone was unlocked. A launch made before its first unlock after
@@ -157,6 +164,49 @@ final class WatchCompanion: PhoneBridgeHost {
             Task { @MainActor [weak self] in self?.observeCurrentBook() }
         }
         bridge.currentBookChanged(current)
+    }
+
+    /// What the Watch's "Playing on iPhone" names: the book making sound
+    /// now, by either player, or nothing.
+    static func nowPlaying(isPlaying: Bool, book: Book?) -> PhoneNowPlaying? {
+        guard isPlaying, let book else { return nil }
+        return PhoneNowPlaying(bookID: book.uuid, title: book.title)
+    }
+
+    private var currentNowPlaying: PhoneNowPlaying? {
+        Self.nowPlaying(isPlaying: app.playback?.player.isPlaying == true, book: app.playbackBook)
+    }
+
+    /// Follows what is playing for as long as the process lives, by
+    /// observation as the sign-in is: audio starts and stops from the lock
+    /// screen, a car and the end of a book, with no view on screen.
+    private func observeNowPlaying() {
+        let playing = withObservationTracking {
+            currentNowPlaying
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in self?.observeNowPlaying() }
+        }
+        settleNowPlaying(playing)
+    }
+
+    /// Tells the bridge once a change has held for `nowPlayingSettle`. A
+    /// change back within it calls off the telling: the Watch already has
+    /// what it would have been told.
+    private func settleNowPlaying(_ playing: PhoneNowPlaying?) {
+        // Already on its way: something else the observation reads moved,
+        // and the wait is not begun again for it.
+        if let told = nowPlayingTold, told.playing == playing { return }
+        nowPlayingTold?.task.cancel()
+        nowPlayingTold = nil
+        guard playing != bridge.state.nowPlaying else { return }
+        let settle = nowPlayingSettle
+        let task = Task { [weak self] in
+            try? await Task.sleep(for: settle)
+            guard !Task.isCancelled, let self else { return }
+            nowPlayingTold = nil
+            bridge.nowPlayingChanged(playing)
+        }
+        nowPlayingTold = (playing, task)
     }
 
     /// A position this iPhone has had accepted (`AppModel.writePosition`).

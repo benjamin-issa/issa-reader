@@ -126,15 +126,11 @@ enum WatchPlayerFixtureScenes {
                 BookmarkAddedView(bookTime: 5 * 3600 + 2 * 60, chapterNumber: 15)
             }
         case "player.handoff.playing":
-            titled("The Salt Road") {
-                HandoffView(outcome: .playing, bookTime: 5 * 3600 + 2 * 60) {}
-            }
+            AnyView(HandoffNowPlayingScene(outcome: .playing))
         case "player.handoff.waiting":
             titled("The Salt Road") { HandoffWaitingView() }
         case "player.handoff.ready":
-            titled("The Salt Road") {
-                HandoffView(outcome: .ready, bookTime: 5 * 3600 + 2 * 60) {}
-            }
+            AnyView(HandoffNowPlayingScene(outcome: .ready))
         case "player.wontPlay":
             titled(WatchPlayerText.nowPlayingTitle) { WontPlayView() }
         case "player.glances":

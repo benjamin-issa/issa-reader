@@ -42,6 +42,14 @@ enum LinkSamples {
             writes: PositionWrites(["book-dracula": timestamp, "book-time-machine": 1_796_499_000_000]))
     }
 
+    /// The iPhone's context while a book plays on it. Written from 1.11.0
+    /// (80) on; the builds before never said, and `phoneContext` is theirs.
+    static var phoneContextNowPlaying: PhoneContext {
+        var context = phoneContext
+        context.nowPlaying = PhoneNowPlaying(bookID: "book-time-machine", title: "The Time Machine")
+        return context
+    }
+
     static var watchStatus: WatchStatus {
         WatchStatus(
             signedIn: true,
@@ -95,6 +103,7 @@ enum LinkSamples {
     static var resting: [(name: String, payload: any WatchLinkPayload)] {
         [
             ("phone-context", phoneContext),
+            ("phone-context-now-playing", phoneContextNowPlaying),
             ("watch-context", watchContext),
             ("bookmark-add", WatchTransfer.bookmarkAdd(bookmark)),
             ("handoff-ready", WatchTransfer.handoffReady(handoff)),
