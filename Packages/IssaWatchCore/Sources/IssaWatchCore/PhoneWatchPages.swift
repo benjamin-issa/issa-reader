@@ -256,10 +256,16 @@ public struct WatchAddBooks: Equatable, Sendable {
     public struct Row: Identifiable, Equatable, Sendable {
         /// What stands at the end of the row, and on the book's own screen.
         public enum Control: Equatable, Sendable {
-            /// Not asked for, and not on the Watch: ⊕, which adds it.
+            /// Not asked for, and not on the Watch: ⊕, which adds it. Also a
+            /// book the Watch fetched and has since let go.
             case add
             /// Asked for, and the Watch has not yet said it has heard.
-            case waitingForWatch
+            ///
+            /// - Parameter isFollowed: whether the iPhone still asks the
+            ///   Watch how it is getting on: no longer, two minutes after the
+            ///   add, of a Watch that never says what it has acted on. The
+            ///   row says the same either way.
+            case waitingForWatch(isFollowed: Bool)
             /// The Watch has it on its list and has not begun.
             case waiting
             /// A ring as far as the book has got, with a stop square: a tap
@@ -272,13 +278,17 @@ public struct WatchAddBooks: Equatable, Sendable {
             /// It cannot arrive as things stand; the warning under the row
             /// says why.
             case attention
+            /// A state a later Watch names: the ring where the Watch says the
+            /// book has got, and nothing claimed for it.
+            case other(fraction: Double)
 
             /// Whether the book is asked for and on its way: while one is on
             /// screen, the iPhone asks the Watch how it is getting on.
             public var isInFlight: Bool {
                 switch self {
-                case .waitingForWatch, .waiting, .downloading, .paused: true
-                case .add, .onWatch, .attention: false
+                case let .waitingForWatch(isFollowed): isFollowed
+                case .waiting, .downloading, .paused: true
+                case .add, .onWatch, .attention, .other: false
                 }
             }
         }
@@ -288,8 +298,8 @@ public struct WatchAddBooks: Equatable, Sendable {
         /// "640 MB", where the size is known.
         public let size: String?
         /// Where the book stands, in the control's words: "Downloading ·
-        /// 42%". Nil for a book not asked for, and for one whose warning
-        /// says it.
+        /// 42%". Nil for a book not asked for, for one whose warning says
+        /// it, and for one in a state this iPhone has no words for.
         public let line: String?
         public let control: Control
         /// Whether the book is wanted on the Watch, or there: "Remove" is
@@ -319,6 +329,10 @@ public struct WatchAddBooks: Equatable, Sendable {
 
     /// Every row, in the page's order.
     public var rows: [Row] { sections.flatMap(\.rows) }
+
+    /// Whether any book on the page is on its way: while one is, the page
+    /// asks the Watch how it is getting on, and otherwise it does not.
+    public var hasBookInFlight: Bool { rows.contains { $0.control.isInFlight } }
 
     /// Whether a book can go to the Watch at all: one with a read-along the
     /// library can serve. The Watch plays nothing else.
@@ -366,7 +380,8 @@ public struct WatchAddBooks: Equatable, Sendable {
                 break
             }
         }
-        let control = Self.control(onWatch: onWatch, isOn: isOn, hasWarning: warning != nil)
+        let control = Self.control(
+            onWatch: onWatch, isOn: isOn, hasWarning: warning != nil, isFollowed: state.awaitsWatch(book.uuid))
         return Row(
             id: book.uuid, title: book.title, size: size, line: Self.line(control, onWatch: onWatch),
             control: control, isOn: isOn, warning: warning, note: note)
@@ -376,25 +391,28 @@ public struct WatchAddBooks: Equatable, Sendable {
     ///   - onWatch: what the Watch last said of the book, if it has.
     ///   - isOn: whether the book is wanted on the Watch, or there.
     ///   - hasWarning: whether the book cannot arrive as things stand.
-    static func control(onWatch: WatchBookStatus?, isOn: Bool, hasWarning: Bool) -> Row.Control {
+    ///   - isFollowed: for a book wanted and not yet listed, whether the
+    ///     Watch is still to be asked after it (`PhoneBridgeState.awaitsWatch`).
+    static func control(onWatch: WatchBookStatus?, isOn: Bool, hasWarning: Bool, isFollowed: Bool) -> Row.Control {
         if hasWarning { return .attention }
-        guard let onWatch else { return isOn ? .waitingForWatch : .add }
+        guard let onWatch else { return isOn ? .waitingForWatch(isFollowed: isFollowed) : .add }
         switch onWatch.state {
         case .onWatch: return .onWatch
         case .downloading: return .downloading(fraction: onWatch.fraction)
         case .waiting: return .waiting
         case .paused: return .paused(fraction: onWatch.fraction)
-        // A state a later Watch names: the book is on its list, and nothing
-        // more is claimed for it.
-        default: return .waitingForWatch
+        // A state a later Watch names: on its list, as far as it has got,
+        // and nothing more is claimed for it, nor waited for.
+        default: return .other(fraction: onWatch.fraction)
         }
     }
 
     /// What follows the size: where the book stands, in the control's words.
-    /// Nil for a book not asked for, and for one whose warning says it.
+    /// Nil for a book not asked for, for one whose warning says it, and for
+    /// one in a state this iPhone has no words for.
     static func line(_ control: Row.Control, onWatch: WatchBookStatus?) -> String? {
         switch control {
-        case .add, .attention: nil
+        case .add, .attention, .other: nil
         case .waitingForWatch: PhoneWatchCopy.waitingForWatch
         // Off Wi-Fi only where the Watch said so: one that did not say gives
         // no reason, and none is made up for it.

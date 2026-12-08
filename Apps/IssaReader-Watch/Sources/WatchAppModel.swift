@@ -1194,7 +1194,8 @@ final class WatchAppModel {
                 id: bookID, title: title(of: bookID), bytes: size(of: bookID) ?? 0, presentation: presentation))
         }
         return WatchStatusReport.status(
-            signedIn: isSignedIn, shelf: shelf.shelf, downloads: listed, isOnWiFi: conditions.isOnWiFi)
+            signedIn: isSignedIn, shelf: shelf.shelf, downloads: listed, isOnWiFi: conditions.isOnWiFi,
+            acted: reconciler.acted)
     }
 
     /// Tells the iPhone where the Watch stands, if that has changed.

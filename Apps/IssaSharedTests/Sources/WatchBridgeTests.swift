@@ -481,7 +481,7 @@ extension WidgetStorage {
             // Add, on a middle row.
             fixture.companion.keep(rows[1].id, onWatch: true)
             #expect(fixture.transport.contexts.last?.desired?.books == [fifth])
-            #expect(controls()[fifth] == .waitingForWatch)
+            #expect(controls()[fifth] == .waitingForWatch(isFollowed: true))
             #expect(controls().filter { $0.key != fifth } == before.filter { $0.key != fifth }, "Add moved another row")
 
             // Remove, from the tick's menu, on a middle row.
@@ -531,6 +531,9 @@ extension WidgetStorage {
             var status = Self.watchContext.status
             status.books[1].fraction = 0.6
             fixture.transport.statusAnswer = status
+            // The page asks only while a book on it is on its way: none yet,
+            // since the Watch has said nothing.
+            #expect(!fixture.companion.addBooks.hasBookInFlight)
 
             let following = Task { await fixture.companion.followStatus() }
             for _ in 0 ..< 300 where fixture.transport.requests.count < 3 {
@@ -543,6 +546,12 @@ extension WidgetStorage {
             let second = try #require(fixture.app.bookByUUID[LifecycleServer.second])
             #expect(fixture.companion.keepRow(for: second)?.control == .downloading(fraction: 0.6))
             #expect(fixture.companion.keepRow(for: second)?.status == "3.2 GB · Downloading · 60%")
+            #expect(fixture.companion.addBooks.hasBookInFlight)
+            // Arrived: the page that drew it asks no more.
+            status.books[1].state = .onWatch
+            status.books[1].fraction = 1
+            fixture.bridge.received(context: WatchContext(status: status).propertyList)
+            #expect(!fixture.companion.addBooks.hasBookInFlight)
 
             let asked = fixture.transport.requests.count
             try await Task.sleep(for: .milliseconds(100))
@@ -564,12 +573,13 @@ extension WidgetStorage {
             defer { fixture.tearDown() }
             fixture.companion.keep(Self.third, onWatch: true)
             fixture.companion.keep(LifecycleServer.first, onWatch: true)
-            #expect(fixture.transport.contexts.last?.desired
-                == DesiredBooks(revision: 2, books: [Self.third, LifecycleServer.first]))
+            #expect(fixture.transport.contexts.last?.desired == DesiredBooks(
+                revision: 2, books: [Self.third, LifecycleServer.first],
+                added: [Self.third: 1, LifecycleServer.first: 2]))
 
             fixture.companion.keep(Self.third, onWatch: false)
             #expect(fixture.transport.contexts.last?.desired
-                == DesiredBooks(revision: 3, books: [LifecycleServer.first]))
+                == DesiredBooks(revision: 3, books: [LifecycleServer.first], added: [LifecycleServer.first: 2]))
             // Numbered with the revision that has the book off, so a Watch
             // that hears it after the book was switched back on knows it for
             // the older word.
@@ -884,8 +894,11 @@ struct WatchFixtureTests {
             ["Emma", "Little Women", "The Wind in the Willows", "Treasure Island"],
         ])
         let rows = addBooks.rows
+        // The Wind in the Willows was asked for by a launch before this one,
+        // and is no longer followed: this Watch says nothing of what it has
+        // acted on, and the two minutes went with that launch.
         #expect(rows.map(\.control) == [
-            .onWatch, .attention, .downloading(fraction: 0.68), .add, .waitingForWatch, .waiting,
+            .onWatch, .attention, .downloading(fraction: 0.68), .add, .waitingForWatch(isFollowed: false), .waiting,
         ])
         #expect(rows.map(\.status) == [
             "640 MB · On your Watch", "3.2 GB", "700 MB · Downloading · 68%", "640 MB",

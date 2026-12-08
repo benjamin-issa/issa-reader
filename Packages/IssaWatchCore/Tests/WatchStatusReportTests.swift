@@ -106,6 +106,25 @@ struct WatchStatusReportTests {
         }
     }
 
+    /// What lets the iPhone tell a book the Watch let go from one it has
+    /// yet to hear of. Nothing said where nothing has been acted on.
+    @Test("the status says how far the iPhone's set has been acted on, and it crosses the link")
+    func acted() throws {
+        #expect(WatchStatusReport.status(signedIn: true, shelf: Self.shelf(), downloads: []).acted == nil)
+        let acted = WatchStatus.ActedOn(revision: 7, books: ["book-time-machine", "book-dracula"])
+        let status = WatchStatusReport.status(signedIn: true, shelf: Self.shelf(), downloads: [], acted: acted)
+        #expect(status.acted == acted)
+        #expect(try StatusReply(propertyList: crossed(StatusReply(status: status).propertyList)).status.acted == acted)
+        // One that cannot be read costs nothing else.
+        var wire = StatusReply(status: status).propertyList
+        var fields = try #require(wire["status"] as? [String: Any])
+        fields["acted"] = ["books": ["book-dracula"]]
+        wire["status"] = fields
+        let read = try StatusReply(propertyList: wire).status
+        #expect(read.acted == nil)
+        #expect(read.books == status.books)
+    }
+
     @Test("a download of a book already on the Watch is not listed twice")
     func notTwice() {
         let status = WatchStatusReport.status(signedIn: false, shelf: Self.shelf(), downloads: [

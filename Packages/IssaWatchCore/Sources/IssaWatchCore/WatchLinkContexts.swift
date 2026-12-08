@@ -129,12 +129,22 @@ public struct DesiredBooks: Equatable, Sendable {
     public var keepCurrent: Bool
     /// That book, where there is one.
     public var current: String?
+    /// The revision each book was last added at. One added again, after the
+    /// Watch had fetched it and let it go, has a revision above any the
+    /// Watch has acted on, and is fetched again (`DesiredBooksReconciler`).
+    /// Empty from an iPhone before 1.11.0 (80), which never says; a Watch
+    /// before it reads past it.
+    public var added: [String: Int]
 
-    public init(revision: Int, books: [String], keepCurrent: Bool = false, current: String? = nil) {
+    public init(
+        revision: Int, books: [String], keepCurrent: Bool = false, current: String? = nil,
+        added: [String: Int] = [:],
+    ) {
         self.revision = revision
         self.books = books
         self.keepCurrent = keepCurrent
         self.current = current
+        self.added = added
     }
 
     var fields: [String: Any] {
@@ -143,6 +153,7 @@ public struct DesiredBooks: Equatable, Sendable {
         writer.set(Key.books, books as [Any])
         writer.set(Key.keepCurrent, keepCurrent)
         writer.set(Key.current, current)
+        writer.set(Key.added, added.isEmpty ? nil : added as [String: Any])
         return writer.values
     }
 
@@ -151,6 +162,9 @@ public struct DesiredBooks: Equatable, Sendable {
         books = (fields.optionalArray(Key.books) ?? []).compactMap { $0 as? String }
         keepCurrent = fields.optionalBool(Key.keepCurrent) ?? false
         current = fields.optionalString(Key.current)
+        added = (fields.optionalFields(Key.added)?.values ?? [:]).compactMapValues { value in
+            LinkFields.integer(value).flatMap { Int(exactly: $0) }
+        }
     }
 
     private enum Key {
@@ -158,6 +172,8 @@ public struct DesiredBooks: Equatable, Sendable {
         static let books = "books"
         static let keepCurrent = "keepCurrent"
         static let current = "current"
+        /// Added in 1.11.0 (80).
+        static let added = "added"
     }
 }
 
@@ -248,12 +264,56 @@ public struct WatchStatus: Equatable, Sendable {
     public var usedBytes: Int64
     /// What the Watch has free, where it could be read.
     public var freeBytes: Int64?
+    /// How far the Watch has acted on the books added on the iPhone. Nil
+    /// from a Watch before 1.11.0 (80), which never says, and from one that
+    /// has yet to hear of any.
+    public var acted: ActedOn?
 
-    public init(signedIn: Bool, books: [WatchBookStatus] = [], usedBytes: Int64 = 0, freeBytes: Int64? = nil) {
+    /// The newest set of books added on the iPhone (`DesiredBooks`) that the
+    /// Watch has acted on, and which of its books it took in hand: fetched,
+    /// began fetching, or found already there.
+    ///
+    /// What lets the iPhone tell a book the Watch has yet to hear of from one
+    /// it fetched and has since let go, cleared once finished, removed by the
+    /// wearer, pushed off by "Keep at most", or given up for want of room.
+    /// Neither is in the status's own `books`; only the second is in these.
+    public struct ActedOn: Equatable, Sendable {
+        /// The revision of that set.
+        public var revision: Int
+        public var books: Set<String>
+
+        public init(revision: Int, books: Set<String>) {
+            self.revision = revision
+            self.books = books
+        }
+
+        var fields: [String: Any] {
+            var writer = LinkWriter()
+            writer.set(Key.revision, revision)
+            writer.set(Key.books, books.sorted() as [Any])
+            return writer.values
+        }
+
+        init(_ fields: LinkFields) throws {
+            revision = try fields.int(Key.revision)
+            books = Set((fields.optionalArray(Key.books) ?? []).compactMap { $0 as? String })
+        }
+
+        private enum Key {
+            static let revision = "rev"
+            static let books = "books"
+        }
+    }
+
+    public init(
+        signedIn: Bool, books: [WatchBookStatus] = [], usedBytes: Int64 = 0, freeBytes: Int64? = nil,
+        acted: ActedOn? = nil,
+    ) {
         self.signedIn = signedIn
         self.books = books
         self.usedBytes = usedBytes
         self.freeBytes = freeBytes
+        self.acted = acted
     }
 
     var fields: [String: Any] {
@@ -262,6 +322,7 @@ public struct WatchStatus: Equatable, Sendable {
         writer.set(Key.books, books.map(\.fields) as [Any])
         writer.set(Key.usedBytes, usedBytes)
         writer.set(Key.freeBytes, freeBytes)
+        writer.set(Key.acted, acted?.fields)
         return writer.values
     }
 
@@ -274,6 +335,8 @@ public struct WatchStatus: Equatable, Sendable {
         }
         usedBytes = fields.optionalInt64(Key.usedBytes) ?? 0
         freeBytes = fields.optionalInt64(Key.freeBytes)
+        // One that cannot be read is as good as none: the books still show.
+        acted = fields.optionalFields(Key.acted).flatMap { try? ActedOn($0) }
     }
 
     private enum Key {
@@ -281,6 +344,8 @@ public struct WatchStatus: Equatable, Sendable {
         static let books = "books"
         static let usedBytes = "usedBytes"
         static let freeBytes = "freeBytes"
+        /// Added in 1.11.0 (80). An older iPhone reads past it.
+        static let acted = "acted"
     }
 }
 

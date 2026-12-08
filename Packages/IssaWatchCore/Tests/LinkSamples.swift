@@ -50,6 +50,16 @@ enum LinkSamples {
         return context
     }
 
+    /// The iPhone's context once a book has been added: each book named
+    /// with the revision it was added at, Dracula added again since the
+    /// Watch let it go. Written from 1.11.0 (80) on; the builds before never
+    /// said, and `phoneContext` is theirs.
+    static var phoneContextAdded: PhoneContext {
+        var context = phoneContext
+        context.desired?.added = ["book-time-machine": 9, "book-dracula": 12]
+        return context
+    }
+
     static var watchStatus: WatchStatus {
         WatchStatus(
             signedIn: true,
@@ -82,6 +92,22 @@ enum LinkSamples {
                     state: .waiting, fraction: 0, offWiFi: true),
             ],
             usedBytes: 640_000_000)
+    }
+
+    /// A status as a 1.11.0 (80) Watch sends one: how far it has acted on
+    /// the iPhone's set. The Time Machine is on it; Dracula it fetched and
+    /// has since let go. Kept beside `watchStatus`, whose fixtures a 1.11.0
+    /// (79) Watch wrote with no such word.
+    static var watchStatusActed: WatchStatus {
+        WatchStatus(
+            signedIn: true,
+            books: [
+                WatchBookStatus(
+                    id: "book-time-machine", title: "The Time Machine", bytes: 640_000_000,
+                    state: .onWatch, fraction: 1),
+            ],
+            usedBytes: 640_000_000,
+            acted: .init(revision: 12, books: ["book-time-machine", "book-dracula"]))
     }
 
     static var watchContext: WatchContext {
@@ -121,6 +147,7 @@ enum LinkSamples {
         [
             ("phone-context", phoneContext),
             ("phone-context-now-playing", phoneContextNowPlaying),
+            ("phone-context-added", phoneContextAdded),
             ("watch-context", watchContext),
             ("bookmark-add", WatchTransfer.bookmarkAdd(bookmark)),
             ("handoff-ready", WatchTransfer.handoffReady(handoff)),
@@ -142,6 +169,7 @@ enum LinkSamples {
             ("handoff-ready-reply", HandoffReply.ready),
             ("status-reply", StatusReply(status: watchStatus)),
             ("status-off-wifi", StatusReply(status: watchStatusOffWiFi)),
+            ("status-acted", StatusReply(status: watchStatusActed)),
         ]
     }
 

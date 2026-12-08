@@ -25,6 +25,9 @@ public struct PhoneDesired: Equatable, Sendable {
     /// each with its size: wanted, and not asked of the Watch until the
     /// setting is raised to fit them (`PhoneKeepCheck`). Never on the wire.
     public private(set) var held: [String: Int64] = [:]
+    /// The revision each book in the set was last added at
+    /// (`DesiredBooks.added`). None for a book added before 1.11.0 (80).
+    public private(set) var added: [String: Int] = [:]
 
     public init() {}
 
@@ -37,7 +40,7 @@ public struct PhoneDesired: Equatable, Sendable {
     public var wire: DesiredBooks {
         DesiredBooks(
             revision: revision, books: books, keepCurrent: keepsCurrent,
-            current: keepsCurrent ? current : nil)
+            current: keepsCurrent ? current : nil, added: added)
     }
 
     /// Switches a book on or off. Switching it to what it already is changes
@@ -47,6 +50,16 @@ public struct PhoneDesired: Equatable, Sendable {
         guard on != contains(bookID) else { return }
         if on { books.append(bookID) } else { books.removeAll { $0 == bookID } }
         advance()
+        added[bookID] = on ? revision : nil
+    }
+
+    /// Asks again for a book already in the set, which the Watch fetched and
+    /// has since let go: a revision of its own, above any set the Watch has
+    /// acted on, which it takes as a new request (`DesiredBooksReconciler`).
+    public mutating func askAgain(_ bookID: String) {
+        guard contains(bookID) else { return }
+        advance()
+        added[bookID] = revision
     }
 
     /// Switches on a book too large for "Keep at most": remembered as
@@ -91,6 +104,7 @@ public struct PhoneDesired: Equatable, Sendable {
         guard hadOwner else { return }
         books = []
         held = [:]
+        added = [:]
         current = nil
         advance()
     }
@@ -111,6 +125,7 @@ extension PhoneDesired {
         writer.set(Key.current, current)
         writer.set(Key.owner, owner)
         writer.set(Key.held, held.mapValues { NSNumber(value: $0) } as [String: Any])
+        writer.set(Key.added, added as [String: Any])
         return writer.values
     }
 
@@ -127,6 +142,9 @@ extension PhoneDesired {
         for (bookID, value) in fields.optionalFields(Key.held)?.values ?? [:] {
             if let bytes = LinkFields.integer(value), bytes > 0, !contains(bookID) { held[bookID] = bytes }
         }
+        for (bookID, value) in fields.optionalFields(Key.added)?.values ?? [:] {
+            if contains(bookID), let at = LinkFields.integer(value).flatMap({ Int(exactly: $0) }) { added[bookID] = at }
+        }
     }
 
     private enum Key {
@@ -136,5 +154,6 @@ extension PhoneDesired {
         static let current = "current"
         static let owner = "owner"
         static let held = "held"
+        static let added = "added"
     }
 }

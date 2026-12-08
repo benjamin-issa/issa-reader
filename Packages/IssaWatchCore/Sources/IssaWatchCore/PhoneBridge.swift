@@ -132,7 +132,8 @@ public final class PhoneBridge: PhoneLinkReceiver {
     ///   wanted, and not asked of the Watch until the setting allows it.
     public func keep(_ bookID: String, onWatch: Bool, bytes: Int64? = nil) {
         if onWatch {
-            update { $0.keep(bookID, bytes: bytes) }
+            let now = now()
+            update { $0.keep(bookID, bytes: bytes, at: now) }
         } else {
             remove(bookID)
         }
@@ -159,7 +160,14 @@ public final class PhoneBridge: PhoneLinkReceiver {
     /// Asks a Watch that can be reached what is on it now. The page shows
     /// what was last known meanwhile, and goes on showing it if no answer
     /// comes.
+    ///
+    /// First lets go of the books added long enough ago that a Watch which
+    /// does not say what it has acted on is no longer waited for
+    /// (`PhoneBridgeState.waitLimit`): a page asking every few seconds stops
+    /// once nothing it shows is still on its way.
     public func refreshStatus() async {
+        let now = now()
+        update { $0.stopWaiting(at: now) }
         guard presence.isWatchAppFound, presence.isReachable else { return }
         guard let answer = await transport.ask(.statusRequest),
               let reply = try? StatusReply(propertyList: answer)
