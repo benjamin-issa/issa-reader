@@ -843,6 +843,38 @@ struct DownloadFenceTests {
         await subject.shutDown()
     }
 
+    /// The Watch's transfers for books chosen on the iPhone were made in a
+    /// discretionary session, and keep that for life. A launch whose session
+    /// is no longer discretionary makes again the ones still waiting their
+    /// turn, and leaves alone any that has bytes.
+    @Test("a reattached transfer that has received nothing is made again, and one that has bytes is let be")
+    func unbegunTransfersAreMadeAgain() async {
+        let root = temporary()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let subject = manager(books: root.appending(path: "Books", directoryHint: .isDirectory))
+        let waiting = DownloadManager.Job(bookUUID: "waiting", format: .readaloud)
+        let arriving = DownloadManager.Job(bookUUID: "arriving", format: .readaloud)
+
+        let queued = URLSession.shared.downloadTask(with: unreachableServer.appending(path: "waiting"))
+        queued.taskDescription = DownloadManager.encode(waiting)
+        let carried = await DownloadStubProtocol.finishedTask(.epub)
+        carried.taskDescription = DownloadManager.encode(arriving)
+        #expect(DownloadManager.hasReceivedNothing(queued))
+        #expect(!DownloadManager.hasReceivedNothing(carried), "bytes have arrived")
+        subject.adopt([queued, carried])
+
+        #expect(await subject.restartUnbegun() == [waiting])
+        #expect(queued.state == .canceling || queued.state == .completed, "the old transfer goes on waiting")
+        #expect(subject.hasTask(for: waiting), "no new transfer was made")
+        #expect(subject.request(for: waiting)?.url != queued.originalRequest?.url, "the old transfer was kept")
+        #expect(subject.request(for: waiting)?.url?.path().hasSuffix("/waiting/files") == true)
+        #expect(subject.state(for: waiting)?.isActive == true)
+        // The one with bytes is the same transfer it was.
+        #expect(subject.request(for: arriving)?.url == carried.originalRequest?.url)
+        #expect(!DownloadManager.hasReceivedNothing(queued), "a transfer that has stopped is not made again")
+        await subject.shutDown()
+    }
+
     /// The first launch after upgrading from a build that kept no fence. It
     /// has no record of the numbers the last process reached, so it cannot
     /// tell a stale stamp from a live one — and throwing a finished book away

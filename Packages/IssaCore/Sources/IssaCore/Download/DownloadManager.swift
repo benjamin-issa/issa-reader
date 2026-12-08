@@ -565,6 +565,38 @@ public final class DownloadManager: NSObject {
         adopt(await session.tasks.2)
     }
 
+    /// Makes again, under this session's own configuration, every transfer
+    /// this manager holds that has not received a byte, and leaves the rest
+    /// alone. Called after `reattach()`.
+    ///
+    /// A background transfer keeps the configuration it was made under for
+    /// as long as it lives, whatever the session it is reattached to now
+    /// says. The Watch's transfers for books chosen on the iPhone were made
+    /// discretionary, which in practice waits for the charger; that session
+    /// no longer is, and a transfer still waiting its turn in the old queue
+    /// would wait there regardless. Made again, it loses nothing. One that
+    /// has bytes is let be: starting it over would throw them away.
+    ///
+    /// - Returns: the jobs made again.
+    @discardableResult
+    public func restartUnbegun() async -> [Job] {
+        let unbegun = tasks.filter { Self.hasReceivedNothing($0.value) }.map(\.key)
+            .sorted { Self.encode($0) < Self.encode($1) }
+        for job in unbegun {
+            // The cancel moves the job's fence, so the old transfer's own
+            // cancellation, when it is reported, is nobody's.
+            cancel(job)
+            await start(job)
+        }
+        return unbegun
+    }
+
+    /// Whether a transfer is still to receive its first byte: the one kind
+    /// that loses nothing by being made again.
+    nonisolated static func hasReceivedNothing(_ task: URLSessionTask) -> Bool {
+        task.countOfBytesReceived == 0 && (task.state == .running || task.state == .suspended)
+    }
+
     // MARK: - Woken for the session's events
 
     /// When the session last said it had no more events to deliver, with
