@@ -55,10 +55,27 @@ public struct LongFormActivation: Equatable, Sendable {
 /// is tested where the package's tests run.
 final class LongFormSession: Sendable {
     private let active = Atomic<Bool>(false)
+    private let plainModeGiven = Atomic<Bool>(false)
+    /// Seconds on a clock that only goes forward. A test hands in its own.
+    private let now: @Sendable () -> TimeInterval
+
+    /// How soon a refusal in the spoken-audio mode has to come back to be
+    /// asked again in the plain one.
+    static let quickRefusal: TimeInterval = 1
+
+    init(now: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
+        self.now = now
+    }
 
     /// Whether the last activation succeeded and nothing has ended the
     /// session since.
     var isActive: Bool { active.load(ordering: .relaxed) }
+
+    /// Whether this process has had the spoken-audio mode refused and the
+    /// plain one given. From then on the category is set in the plain mode
+    /// wherever it is set: for every new player, and after the audio
+    /// services reset and the engine is rebuilt.
+    var needsPlainMode: Bool { plainModeGiven.load(ordering: .relaxed) }
 
     /// How a request for the session is made, and the one change of mode a
     /// refusal is allowed.
@@ -78,13 +95,19 @@ final class LongFormSession: Sendable {
     /// plain mode, which is how Apple's own Watch sample sets the category:
     /// a Watch refusing the one may give the other, and nothing the Watch
     /// says beforehand tells them apart. Once, so a press of Play is never
-    /// more than two requests; and the plain mode is kept afterwards, so the
-    /// next press goes straight to it.
+    /// more than two requests; and only a refusal that came back within a
+    /// second. The system's list of outputs, dismissed, is refused too, and
+    /// a person takes longer than that to dismiss it: asking again would put
+    /// it straight back up. The plain mode, once given, is kept for the
+    /// process (`needsPlainMode`), so later requests go straight to it.
     func activate(_ requests: Requests) async -> LongFormActivation {
+        let askedAt = now()
         let first = await requests.request()
         var outcome = LongFormActivation(answer: first)
-        if !first.activated, requests.isSpokenAudio(), requests.useDefaultMode() {
+        if !first.activated, now() - askedAt < Self.quickRefusal,
+           requests.isSpokenAudio(), requests.useDefaultMode() {
             outcome = LongFormActivation(answer: await requests.request(), firstAnswer: first)
+            if outcome.activated { plainModeGiven.store(true, ordering: .relaxed) }
         }
         active.store(outcome.activated, ordering: .relaxed)
         return outcome

@@ -201,6 +201,57 @@ struct LongFormSessionTests {
         #expect(system.requestCount == 1, "asked again in a mode the Watch did not take")
     }
 
+    /// The system's list of outputs, put up on a Watch with nothing to play
+    /// through and dismissed, is a refusal too. Asked again, the list came
+    /// straight back.
+    @Test("a refusal that came back at once is asked again in the plain mode; one that took a person's time is not")
+    func onlyAQuickRefusalAsksAgain() async {
+        let quick = ScriptedAudioSystem(
+            answers: [Self.insufficientPriority, LongFormAnswer(activated: true)], takes: [0.2, 0.2])
+        let quickly = LongFormSession(now: { quick.time })
+        let given = await quickly.activate(quick.requests)
+        #expect(given.activated)
+        #expect(quick.requestCount == 2)
+
+        let dismissed = ScriptedAudioSystem(answers: [LongFormAnswer(activated: false)], takes: [3])
+        let slowly = LongFormSession(now: { dismissed.time })
+        let refused = await slowly.activate(dismissed.requests)
+        #expect(!refused.activated)
+        #expect(refused.firstAnswer == nil)
+        #expect(dismissed.requestCount == 1, "a dismissed list was put straight back up")
+        #expect(dismissed.modeChangeCount == 0)
+        #expect(dismissed.isSpokenAudio, "the mode was changed for a refusal that was not asked again")
+        #expect(!slowly.needsPlainMode)
+    }
+
+    /// A new player, the audio services resetting and the engine being
+    /// rebuilt all set the category again. In spoken audio, every press
+    /// after them was refused first.
+    @Test("the plain mode, needed and given, is the mode every later setting of the category asks for")
+    func thePlainModeIsKept() async {
+        #expect(!LongFormSession().needsPlainMode, "a process starts in spoken audio")
+
+        let given = ScriptedAudioSystem(answers: [Self.insufficientPriority, LongFormAnswer(activated: true)])
+        let session = LongFormSession(now: { given.time })
+        _ = await session.activate(given.requests)
+        #expect(session.needsPlainMode)
+        // Kept: whatever is asked after, and however it is answered.
+        _ = await session.activate(given.requests)
+        session.ended()
+        #expect(session.needsPlainMode)
+
+        // Refused in both, the plain mode was not shown to be needed.
+        let refusedTwice = ScriptedAudioSystem(answers: [Self.insufficientPriority, Self.insufficientPriority])
+        let other = LongFormSession(now: { refusedTwice.time })
+        _ = await other.activate(refusedTwice.requests)
+        #expect(!other.needsPlainMode)
+        // Given in spoken audio, it was never needed.
+        let first = ScriptedAudioSystem(answers: [LongFormAnswer(activated: true)])
+        let plain = LongFormSession(now: { first.time })
+        _ = await plain.activate(first.requests)
+        #expect(!plain.needsPlainMode)
+    }
+
     @Test("the system's error is kept as its domain and code")
     func errorAsDomainAndCode() {
         let error = NSError(domain: NSOSStatusErrorDomain, code: 561_017_449)
@@ -232,18 +283,25 @@ struct LongFormSessionTests {
 }
 
 /// The Watch's audio system as a script: what each request for the session
-/// answers, in turn, and whether the category takes the plain mode when it
-/// is set again.
+/// answers, in turn, how long it takes to, and whether the category takes
+/// the plain mode when it is set again.
 private final class ScriptedAudioSystem: @unchecked Sendable {
     private let lock = NSLock()
     private var answers: [LongFormAnswer]
+    /// Seconds each answer takes, in turn; none for the rest.
+    private var takes: [TimeInterval]
     private var spokenAudio: Bool
     private let takesDefaultMode: Bool
     private var requestsMade = 0
     private var modeChanges = 0
+    private var clock: TimeInterval = 1_000
 
-    init(answers: [LongFormAnswer], spokenAudio: Bool = true, takesDefaultMode: Bool = true) {
+    init(
+        answers: [LongFormAnswer], takes: [TimeInterval] = [], spokenAudio: Bool = true,
+        takesDefaultMode: Bool = true,
+    ) {
         self.answers = answers
+        self.takes = takes
         self.spokenAudio = spokenAudio
         self.takesDefaultMode = takesDefaultMode
     }
@@ -251,6 +309,8 @@ private final class ScriptedAudioSystem: @unchecked Sendable {
     var isSpokenAudio: Bool { lock.withLock { spokenAudio } }
     var requestCount: Int { lock.withLock { requestsMade } }
     var modeChangeCount: Int { lock.withLock { modeChanges } }
+    /// The script's own clock, which moves only as answers take their time.
+    var time: TimeInterval { lock.withLock { clock } }
 
     var requests: LongFormSession.Requests {
         LongFormSession.Requests(
@@ -262,6 +322,7 @@ private final class ScriptedAudioSystem: @unchecked Sendable {
     private func answer() -> LongFormAnswer {
         lock.withLock {
             requestsMade += 1
+            if !takes.isEmpty { clock += takes.removeFirst() }
             return answers.isEmpty ? LongFormAnswer(activated: false) : answers.removeFirst()
         }
     }
