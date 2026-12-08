@@ -663,20 +663,53 @@ struct WatchListeningSessionTests {
         let session: WatchListeningSession = rig.session
         let pressing = Task { await session.play() }
 
-        for look in 1 ... WatchTimings.routeLooks {
-            try #require(await playerEventually { rig.sleeper.count(Self.look) == 1 }, "look \(look) never began")
-            rig.sleeper.wake(Self.look)
-        }
+        try #require(await playerEventually { rig.sleeper.count(Self.look) == 1 }, "the first look never began")
+        // Most of the two seconds go by: the last look is only what is left.
+        rig.time.advance(by: 1.9)
+        rig.sleeper.wake(Self.look)
+        try #require(await playerEventually { rig.sleeper.count(near: 0.1) == 1 }, "the last look was not what was left")
+        #expect(rig.session.prompt == nil, "nowhere was believed before two seconds had passed")
+        rig.time.advance(by: 0.2)
+        rig.sleeper.wake(near: 0.1)
         await pressing.value
 
-        #expect(Double(WatchTimings.routeLooks) * Self.look == 2, "the looks do not add up to two seconds")
-        #expect(rig.sleeper.count(Self.look) == 0, "it looked more than ten times")
+        #expect(WatchTimings.routeWait == 2)
+        #expect(rig.sleeper.count(Self.look) == 0, "it looked on past two seconds")
         #expect(!rig.session.isPlaying)
         #expect(rig.session.prompt == .connectHeadphones)
         #expect(rig.session.audioReleases == 1)
         let record = try #require(rig.sound.records.last)
         #expect(record.given)
         #expect(record.outputs.isEmpty)
+        await rig.tearDown()
+    }
+
+    /// The wait was ten looks, and a change of outputs ended a look: a
+    /// Watch announcing changes in a burst believed nowhere at once.
+    @Test("ten changes of outputs in a tenth of a second do not end the wait before two seconds")
+    func aBurstOfChangesIsNotTheWait() async throws {
+        let rig = await Rig()
+        rig.sound.answer = SoundActivation(activated: true, route: .nowhere)
+        await rig.session.open()
+        let session: WatchListeningSession = rig.session
+        let pressing = Task { await session.play() }
+        try #require(await playerEventually { rig.sleeper.count(Self.look) == 1 })
+
+        for change in 1 ... 10 {
+            rig.time.advance(by: 0.01)
+            rig.sound.route(.nowhere)
+            // Each change is a look, and the next one begins.
+            try #require(
+                await playerEventually { rig.sleeper.count(Self.look) == change + 1 },
+                "the wait ended at change \(change)")
+        }
+        #expect(rig.session.isStarting)
+        #expect(rig.session.prompt == nil, "nowhere was believed a tenth of a second in")
+
+        rig.time.advance(by: WatchTimings.routeWait)
+        rig.sleeper.wake(Self.look)
+        await pressing.value
+        #expect(rig.session.prompt == .connectHeadphones)
         await rig.tearDown()
     }
 

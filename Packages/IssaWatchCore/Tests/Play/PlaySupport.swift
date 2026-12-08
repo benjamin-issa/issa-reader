@@ -294,6 +294,29 @@ final class PlayerManualSleep: @unchecked Sendable {
         lock.withLock { waiting.filter { $0.seconds == seconds }.count }
     }
 
+    /// Ends every sleep within a thousandth of a second of this length: a
+    /// wait worked out from a clock, which comes out a hair either side.
+    @discardableResult
+    func wake(near seconds: TimeInterval) -> Int {
+        let due = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+            let matching = waiting.filter { Self.isNear($0.seconds, seconds) }.map(\.wake)
+            waiting.removeAll { Self.isNear($0.seconds, seconds) }
+            return matching
+        }
+        due.forEach { $0.resume() }
+        return due.count
+    }
+
+    /// How many sleeps within a thousandth of a second of this length are
+    /// under way.
+    func count(near seconds: TimeInterval) -> Int {
+        lock.withLock { waiting.filter { Self.isNear($0.seconds, seconds) }.count }
+    }
+
+    private static func isNear(_ one: TimeInterval, _ other: TimeInterval) -> Bool {
+        abs(one - other) < 0.001
+    }
+
     /// Ends every sleep, for a test that is done: a continuation left
     /// waiting is a task that never ends.
     func wakeAll() {

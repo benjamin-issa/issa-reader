@@ -584,13 +584,17 @@ public final class WatchListeningSession {
     ///
     /// Its outputs can take a moment to settle after the answer, and read at
     /// once they were read as nothing: so they are looked at again, every
-    /// fifth of a second, or as soon as they change, ten times over, before
-    /// nowhere is believed. A change that brings nothing still uses up a
-    /// look, so the wait is never longer than two seconds.
+    /// fifth of a second, or as soon as they change, for two seconds by the
+    /// clock, before nowhere is believed. A change only brings the next look
+    /// forward: a Watch that says its outputs changed ten times in a tenth
+    /// of a second has not waited for them.
     private func settle(_ activation: SoundActivation, turn: Int) async -> SoundActivation {
         var settled = activation
-        for _ in 0 ..< WatchTimings.routeLooks {
-            await nextRouteLook()
+        let began = now()
+        while turn == closings {
+            let left = WatchTimings.routeWait - now().timeIntervalSince(began)
+            guard left > 0 else { break }
+            await nextRouteLook(within: left)
             guard turn == closings else { break }
             settled = settled.reading(sound.currentOutputs())
             if settled.route != .nowhere { break }
@@ -598,15 +602,16 @@ public final class WatchListeningSession {
         return settled
     }
 
-    /// Waits a fifth of a second, or until the outputs change if that is
-    /// sooner.
-    private func nextRouteLook() async {
+    /// Waits a fifth of a second, or what is left of the wait if that is
+    /// less, or until the outputs change if that is sooner.
+    private func nextRouteLook(within left: TimeInterval) async {
         routeLooksTaken += 1
         let number = routeLooksTaken
+        let wait = min(WatchTimings.routeLookEvery, left)
         await withCheckedContinuation { continuation in
             routeLook = (number, continuation)
             Task { [weak self, sleep] in
-                await sleep(WatchTimings.routeLookEvery)
+                await sleep(wait)
                 self?.endRouteLook(number)
             }
         }
