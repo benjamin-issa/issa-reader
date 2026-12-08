@@ -165,9 +165,21 @@ public final class WatchListeningSession {
     @ObservationIgnored private var lastTryEnded: Date?
     /// A try the app is making by itself, while it is under way.
     @ObservationIgnored private var tryingByItself: Task<Void, Never>?
-    /// The tries a change of outputs may still set off. Filled again by
-    /// every press and every return to the app.
-    @ObservationIgnored private var routeChangeTriesLeft = WatchTimings.routeChangeTries
+    /// The tries the screen up may still make by itself. Filled again by a
+    /// press, and by nothing else.
+    @ObservationIgnored private var automaticTriesLeft = WatchTimings.automaticTries
+    /// A change of outputs or a return to the app that came too soon after
+    /// a try, or while one was under way: tried once the gap has passed.
+    @ObservationIgnored private var heldTrigger: SoundDirector.Trigger?
+    /// The wait for that gap to pass, while one is under way.
+    @ObservationIgnored private var gapWait: Task<Void, Never>?
+    /// A press that came while the app was trying by itself, to be made
+    /// once that try has ended.
+    @ObservationIgnored private var pressIsHeld = false
+    /// The headphones the wearer asked to change away from, which no try
+    /// made by itself plays through while the screen that sent them to
+    /// Control Centre is up.
+    @ObservationIgnored private var ignoredHeadphones: String?
     /// The look at the outputs a try is waiting for, and how to end the
     /// wait early when they change.
     @ObservationIgnored private var routeLook: (number: Int, wake: CheckedContinuation<Void, Never>)?
@@ -468,7 +480,8 @@ public final class WatchListeningSession {
 
     /// A press of Play, from the screen, the headphones, a double tap or the
     /// Action button: asks the Watch for the audio, and plays if the answer
-    /// allows it.
+    /// allows it. One that comes while the app is trying by itself is made
+    /// when that try ends, and returns at once.
     public func play() async {
         await attempt(.press)
     }
@@ -480,12 +493,20 @@ public final class WatchListeningSession {
     ///   under is still up; any other answer gives the audio back and leaves
     ///   that screen as it was.
     private func attempt(_ trigger: SoundDirector.Trigger) async {
-        guard phase == .ready, let coordinator, !isStarting else { return }
-        if trigger == .press { routeChangeTriesLeft = WatchTimings.routeChangeTries }
+        guard phase == .ready, let coordinator else { return }
+        guard !isStarting else {
+            // A press while the app tries by itself is the wearer's, and is
+            // made once that try has ended. One while their own press is
+            // asking adds nothing to it.
+            if trigger == .press, tryingByItself != nil { pressIsHeld = true }
+            return
+        }
+        if trigger == .press { automaticTriesLeft = WatchTimings.automaticTries }
         isStarting = true
         defer {
             isStarting = false
             lastTryEnded = now()
+            waitOutTheGap()
         }
         // A close while this waits, on the Watch or on a chunk, is the last
         // word: nothing after it plays, or puts anything on the screen.
@@ -502,12 +523,19 @@ public final class WatchListeningSession {
         }
         if SoundDirector.provesSpeaker(activation) { sound.hasPlayedFromSpeaker = true }
         let settings = await ports.settings.settings()
-        // Kept whatever becomes of the try: what the Watch said is the news.
+        // Kept whatever becomes of the press: what the Watch said is the
+        // news. A try the app made by itself goes in the log and no
+        // further, so the Sound check page still answers for the wearer's
+        // last press.
         let record = SoundCheckRecord(
             date: askedAt, activation: activation, isCharging: sound.isCharging,
             speakerPolicy: settings.speakerPolicy.value, trigger: trigger, routeWait: routeWait)
-        sound.keep(record)
+        if trigger == .press { sound.keep(record) }
         guard turn == closings else {
+            // Closed while the Watch answered. The close gave back what the
+            // book held then; an answer given after it is the audio handed
+            // over again, to a book nobody is listening to.
+            if activation.activated { releaseAudio(from: coordinator) }
             log(record, outcome: "closed")
             return
         }
@@ -520,7 +548,8 @@ public final class WatchListeningSession {
             isCharging: sound.isCharging,
             hasPlayedFromSpeaker: sound.hasPlayedFromSpeaker))
 
-        if trigger.isAutomatic, !SoundDirector.playsByItself(decision) || prompt != shownAtStart {
+        if trigger.isAutomatic,
+           !SoundDirector.playsByItself(decision, ignoring: ignoredHeadphones) || prompt != shownAtStart {
             // Quietly: the screen asking for headphones stays as it was, and
             // the Watch is not left holding an output nobody chose.
             log(record, outcome: "\(Self.describe(decision)), given back")
@@ -533,9 +562,9 @@ public final class WatchListeningSession {
         case let .prompt(prompt):
             if decision.releasesAudio { releaseAudio() }
             badge = nil
-            self.prompt = prompt
+            showPrompt(prompt)
         case let .play(badge):
-            prompt = nil
+            showPrompt(nil)
             disconnection = nil
             if isFinished {
                 // Play on a book that has ended starts it again, which is a
@@ -562,7 +591,7 @@ public final class WatchListeningSession {
                     "why": coordinator.player.failureToReport.rawValue,
                 ])
                 if coordinator.player.startFailure == .audioBusy {
-                    self.prompt = .busy
+                    showPrompt(.busy)
                 } else {
                     phase = .unplayable
                 }
@@ -641,32 +670,74 @@ public final class WatchListeningSession {
     }
 
     /// Tries for the audio once, by itself, where the screen asking for
-    /// headphones listens for this (`SoundDirector.triesByItself`).
+    /// headphones listens for this (`SoundDirector.triesByItself`), and only
+    /// with headphones listed already (`SoundDirector.mayTryByItself`).
+    /// With none, asking would put the system's list on screen, or take the
+    /// audio from another app, and nobody asked for either.
     ///
     /// One at a time, and none within a second of the last try ending, the
     /// wearer's or its own: asking for the audio and giving it back can move
     /// the outputs too, and that must not set off another try, and another.
+    /// What comes too soon is held, one at a time, and tried as things stand
+    /// once the second has passed: headphones that connect just after a try
+    /// still start the book.
     private func tryByItself(after trigger: SoundDirector.Trigger) {
-        guard phase == .ready, !isStarting, tryingByItself == nil,
-              SoundDirector.triesByItself(on: prompt, after: trigger)
-        else { return }
-        if let lastTryEnded, now().timeIntervalSince(lastTryEnded) < WatchTimings.triesApart { return }
-        if trigger == .routeChange {
-            // However the Watch's outputs behave, a screen does not go on
-            // asking for the audio by itself for as long as it is up.
-            guard routeChangeTriesLeft > 0 else { return }
-            routeChangeTriesLeft -= 1
+        guard phase == .ready, SoundDirector.triesByItself(on: prompt, after: trigger) else { return }
+        if isStarting || tryingByItself != nil {
+            // The try under way sets the gap going when it ends.
+            heldTrigger = trigger
+            return
         }
+        if let lastTryEnded, now().timeIntervalSince(lastTryEnded) < WatchTimings.triesApart {
+            heldTrigger = trigger
+            waitOutTheGap()
+            return
+        }
+        // However the Watch's outputs behave, and however often the wearer
+        // raises it, a screen does not go on asking for the audio by itself
+        // for as long as it is up.
+        guard automaticTriesLeft > 0,
+              SoundDirector.mayTryByItself(outputs: sound.currentOutputs(), ignoring: ignoredHeadphones)
+        else { return }
+        automaticTriesLeft -= 1
         tryingByItself = Task { [weak self] in
             await self?.attempt(trigger)
             self?.tryingByItself = nil
+            // Held while this was under way, and so after the try's own end.
+            self?.waitOutTheGap()
+            await self?.makeHeldPress()
         }
+    }
+
+    /// Tries what was held back, once a second has passed since the last
+    /// try ended.
+    private func waitOutTheGap() {
+        guard heldTrigger != nil, gapWait == nil, let lastTryEnded else { return }
+        let wait = WatchTimings.triesApart - now().timeIntervalSince(lastTryEnded)
+        let turn = closings
+        gapWait = Task { [weak self, sleep] in
+            await sleep(wait)
+            guard let self, turn == self.closings else { return }
+            self.gapWait = nil
+            guard let trigger = self.heldTrigger else { return }
+            self.heldTrigger = nil
+            self.tryByItself(after: trigger)
+        }
+    }
+
+    /// Makes the press that came while the app tried by itself, now that
+    /// the try has ended: unless the book is playing by now, which is what
+    /// the press asked for.
+    private func makeHeldPress() async {
+        guard pressIsHeld else { return }
+        pressIsHeld = false
+        guard !isPlaying else { return }
+        await attempt(.press)
     }
 
     /// The app is on the screen again: back from Control Centre, perhaps,
     /// where the wearer has just chosen their headphones.
     public func returnedToApp() {
-        routeChangeTriesLeft = WatchTimings.routeChangeTries
         tryByItself(after: .returnToApp)
     }
 
@@ -713,9 +784,20 @@ public final class WatchListeningSession {
 
     /// Gives the audio back, so that the Watch is not left holding an output
     /// it has been told not to use, or one that has gone.
-    private func releaseAudio() {
+    ///
+    /// - Parameter held: the engine that holds it, where the book has
+    ///   already let go of that engine.
+    private func releaseAudio(from held: AudiobookCoordinator? = nil) {
         audioReleases += 1
-        coordinator?.player.endSession()
+        (held ?? coordinator)?.player.endSession()
+    }
+
+    /// Puts a screen up in place of playing, or takes it down.
+    private func showPrompt(_ shown: SoundPrompt?) {
+        // The pair the wearer asked to change away from is passed over only
+        // while the screen that sent them to Control Centre is up.
+        if shown != .connectInControlCentre { ignoredHeadphones = nil }
+        prompt = shown
     }
 
     private func rateChanged(_ rate: Float) {
@@ -752,11 +834,23 @@ public final class WatchListeningSession {
             // The speaker is all there is, and the wearer does not want it.
             // Nothing a Watch app can call opens the list of outputs, so the
             // book stops and the screen says where to connect them.
+            //
+            // Headphones it was playing through are the pair being changed
+            // away from: still listed, or listed again, they must not start
+            // the book by themselves and undo this. Not a pair heard earlier
+            // and gone since, as under the speaker's question: connecting
+            // that again is what the screen asks for.
+            let changingFrom: String? = if case .headphones = badge { lastHeadphones } else { nil }
             pause()
             clock.session.forgetSpeaker()
             releaseAudio()
             badge = nil
-            prompt = .connectInControlCentre
+            showPrompt(.connectInControlCentre)
+            ignoredHeadphones = changingFrom
+            // A press, and the end of a try: giving the audio back moves
+            // the outputs as a try's end does.
+            automaticTriesLeft = WatchTimings.automaticTries
+            lastTryEnded = now()
         }
     }
 
@@ -768,8 +862,9 @@ public final class WatchListeningSession {
     /// Leaves a prompt without playing.
     public func dismissPrompt() {
         guard prompt != nil else { return }
-        prompt = nil
+        showPrompt(nil)
         releaseAudio()
+        lastTryEnded = now()
     }
 
     /// Headphones came out or went out of range. The player has already
@@ -1105,6 +1200,11 @@ public final class WatchListeningSession {
         // Before anything is waited on: an opening or a press of Play under
         // way finds the book closed at its next step.
         closings += 1
+        // Nothing held for later is made after it.
+        heldTrigger = nil
+        pressIsHeld = false
+        gapWait?.cancel()
+        gapWait = nil
         if !savingPlace { writer.forget() }
         writing?.cancel()
         writing = nil
@@ -1131,7 +1231,7 @@ public final class WatchListeningSession {
         window = nil
         windowCentre = nil
         badge = nil
-        prompt = nil
+        showPrompt(nil)
         phase = .closed
         await letGoOfShelf()
     }

@@ -303,29 +303,45 @@ public enum SoundDirector {
     /// Whether a screen that says to connect headphones tries again by
     /// itself, after this.
     ///
-    /// Any of the three asking for headphones listens for the outputs
-    /// changing, which is headphones connecting. Coming back to the app is
-    /// heard only by the one for a Watch with a speaker: there no request
-    /// puts the system's list on screen, and the wearer has been to Control
-    /// Centre. On a Watch with no speaker a request can put that list up,
-    /// and its going away brings the app back, which would ask again, and
-    /// again.
+    /// The three asking for headphones listen for the outputs changing,
+    /// which is headphones connecting, and for the app coming back, from
+    /// Control Centre perhaps, where they were chosen: each of them says the
+    /// book starts when they connect. The question is the wearer's to
+    /// answer, and nothing else is asking for headphones. Neither kind of try
+    /// asks the Watch for anything until headphones are listed
+    /// (`mayTryByItself`), so neither can put the system's list on screen.
     public static func triesByItself(on prompt: SoundPrompt?, after trigger: Trigger) -> Bool {
-        switch (prompt, trigger) {
-        case (.connectHeadphones, .routeChange), (.connectInControlCentre, .routeChange),
-             (.noSpeakerWhileCharging, .routeChange), (.connectInControlCentre, .returnToApp):
-            true
-        default:
-            false
+        guard trigger.isAutomatic else { return false }
+        switch prompt {
+        case .connectHeadphones, .connectInControlCentre, .noSpeakerWhileCharging: return true
+        case .speakerQuestion, .busy, nil: return false
         }
     }
 
-    /// Whether a try the app made by itself plays: only through headphones.
+    /// Whether a try the app makes by itself may ask the Watch for the
+    /// audio: only with headphones listed already, and not the pair the
+    /// wearer has just asked to change away from.
+    ///
+    /// Asking with nothing listed is what puts the system's list of outputs
+    /// on screen, and asking at all takes the audio from whatever else is
+    /// playing. Neither is for the app to do unasked, so it asks only where
+    /// the answer can be headphones the wearer wants.
+    ///
+    /// - Parameters:
+    ///   - outputs: what the Watch lists now, read without asking.
+    ///   - ignored: the pair the wearer asked to change away from, if any.
+    public static func mayTryByItself(outputs: [SoundOutput], ignoring ignored: String?) -> Bool {
+        guard case let .headphones(name) = SoundRoute(outputs: outputs) else { return false }
+        return name != ignored
+    }
+
+    /// Whether a try the app made by itself plays: only through headphones,
+    /// and not through the pair the wearer asked to change away from.
     /// Anything else leaves the screen as it was, for the wearer to answer.
     /// The app never moves them on to the speaker, or to another screen, by
     /// itself.
-    public static func playsByItself(_ decision: Decision) -> Bool {
-        if case .play(.headphones) = decision { true } else { false }
+    public static func playsByItself(_ decision: Decision, ignoring ignored: String? = nil) -> Bool {
+        if case let .play(.headphones(name)) = decision { name != ignored } else { false }
     }
 }
 

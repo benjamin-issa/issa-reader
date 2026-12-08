@@ -186,17 +186,18 @@ struct SoundDirectorTests {
 
     // MARK: - Trying by itself
 
-    @Test("a screen asking for headphones tries by itself when the outputs change; only the Control Centre one when the app comes back")
+    /// Each of the three says the book starts when the headphones connect;
+    /// what keeps a try from putting the system's list up is that none asks
+    /// without headphones listed, not which screen it is under.
+    @Test("a screen asking for headphones tries by itself when the outputs change and when the app comes back; the question never does")
     func whatTriesByItself() {
         let prompts: [SoundPrompt?] = [
             nil, .speakerQuestion, .connectHeadphones, .connectInControlCentre, .noSpeakerWhileCharging, .busy,
         ]
         let onRouteChange = prompts.filter { SoundDirector.triesByItself(on: $0, after: .routeChange) }
         #expect(onRouteChange == [.connectHeadphones, .connectInControlCentre, .noSpeakerWhileCharging])
-        // On a Watch with no speaker a try can put the system's list up, and
-        // its going away brings the app back: never on a return.
         let onReturn = prompts.filter { SoundDirector.triesByItself(on: $0, after: .returnToApp) }
-        #expect(onReturn == [.connectInControlCentre])
+        #expect(onReturn == [.connectHeadphones, .connectInControlCentre, .noSpeakerWhileCharging])
         for prompt in prompts {
             #expect(!SoundDirector.triesByItself(on: prompt, after: .press), "a press is not a try made by itself")
         }
@@ -205,7 +206,23 @@ struct SoundDirectorTests {
         #expect(SoundDirector.Trigger.returnToApp.isAutomatic)
     }
 
-    @Test("a try made by itself plays through headphones and nothing else")
+    @Test("a try made by itself asks for the audio only with headphones listed, and not the pair the wearer is changing away from")
+    func whenATryMayAsk() {
+        let airPods = SoundOutput(portType: "BluetoothA2DPOutput", name: "AirPods Pro")
+        let beats = SoundOutput(portType: "BluetoothA2DPOutput", name: "Beats Flex")
+        let speaker = SoundOutput(portType: "Speaker", name: "Speaker")
+        // Nothing listed: asking is what puts the system's list on screen.
+        #expect(!SoundDirector.mayTryByItself(outputs: [], ignoring: nil))
+        // The speaker alone: asking takes the audio, and to no headphones.
+        #expect(!SoundDirector.mayTryByItself(outputs: [speaker], ignoring: nil))
+        #expect(SoundDirector.mayTryByItself(outputs: [airPods], ignoring: nil))
+        #expect(SoundDirector.mayTryByItself(outputs: [speaker, airPods], ignoring: nil))
+        // The pair the wearer asked to change away from.
+        #expect(!SoundDirector.mayTryByItself(outputs: [airPods], ignoring: "AirPods Pro"))
+        #expect(SoundDirector.mayTryByItself(outputs: [beats], ignoring: "AirPods Pro"))
+    }
+
+    @Test("a try made by itself plays through headphones and nothing else, and not through the pair the wearer is leaving")
     func whatPlaysByItself() {
         #expect(SoundDirector.playsByItself(.play(.headphones(name: "AirPods Pro"))))
         #expect(!SoundDirector.playsByItself(.play(.speakerBar)))
@@ -215,6 +232,8 @@ struct SoundDirectorTests {
         ] {
             #expect(!SoundDirector.playsByItself(.prompt(prompt)))
         }
+        #expect(!SoundDirector.playsByItself(.play(.headphones(name: "AirPods Pro")), ignoring: "AirPods Pro"))
+        #expect(SoundDirector.playsByItself(.play(.headphones(name: "Beats Flex")), ignoring: "AirPods Pro"))
     }
 }
 
