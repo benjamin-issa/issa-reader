@@ -13,6 +13,15 @@ struct HomeView: View {
         let content = WatchHomeContent(shelf: model.shelf.shelf)
         ScrollView {
             VStack(alignment: .leading, spacing: 8) {
+                // The iPhone's audio, above everything on the Watch: it is
+                // playing now, and its controls are a tap away.
+                if let row = PhoneNowPlayingRow.resolve(model.phoneNowPlaying) {
+                    Button { model.openPhoneNowPlaying() } label: {
+                        PhoneNowPlayingRowLabel(row: row)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("watch.home.phoneNowPlaying")
+                }
                 if model.isOffline {
                     OfflineCard()
                 }

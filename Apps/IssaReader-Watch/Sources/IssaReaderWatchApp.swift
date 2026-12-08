@@ -1,15 +1,19 @@
 import IssaCore
 import IssaWatchCore
 import SwiftUI
+import WatchKit
 
 @main
 struct IssaReaderWatchApp: App {
     @State private var model: WatchAppModel
+    /// For watchOS's word that the iPhone started audio.
+    @WKApplicationDelegateAdaptor(WatchAppDelegate.self) private var delegate
 
     init() {
         #if ISSA_UITEST_FIXTURE
         if let fixture = WatchUITestFixture.model() {
             _model = State(initialValue: fixture)
+            WatchAppDelegate.model = fixture
             WatchPlayerCenter.shared.configure(
                 ports: fixture.playerPorts, standIns: WatchUITestFixture.playerStandIns())
             Task { await fixture.start() }
@@ -18,6 +22,9 @@ struct IssaReaderWatchApp: App {
         #endif
         let model = WatchAppModel(.live)
         _model = State(initialValue: model)
+        // Before WatchKit can say the iPhone has started audio: an app it
+        // launches for that is built first, and told after.
+        WatchAppDelegate.model = model
         // Here, and not when the first screen appears. The Action button's
         // shortcut launches the app with no screen at all, and has to find a
         // player that knows its shelf and an app that has opened its link

@@ -92,6 +92,12 @@ enum WatchUITestFixture {
         case homeNotStarted
         /// Home with no network: the Offline card.
         case homeOffline
+        /// Home while the iPhone says a book is playing on it: "Playing on
+        /// iPhone" at the top.
+        case homePhonePlaying
+        /// Home, and then watchOS says the iPhone has started audio: Now
+        /// Playing for it, pushed by the delegate's own path.
+        case phoneStartedAudio
         /// The Library: books on the Watch, off it, on their way and stopped.
         case library
         /// The download sheet, before anything is fetched.
@@ -221,7 +227,8 @@ enum WatchUITestFixture {
         case .readyOffline:
             return [entry(littleWomen, addedHoursAgo: 0)]
         case .signedOutWithBooks, .home, .homeOffline, .onWatch, .onWatchStopped, .finished, .settings,
-             .settingsSignedOut, .playbackSpeed, .speaker, .actionButton, .cleanup, .keepAtMost, .player:
+             .settingsSignedOut, .playbackSpeed, .speaker, .actionButton, .cleanup, .keepAtMost, .player,
+             .homePhonePlaying, .phoneStartedAudio:
             return booksOnWatch
         }
     }
@@ -294,6 +301,8 @@ enum WatchUITestFixture {
             // A session can only end after there was one: the server refuses
             // the token, and there is no iPhone to ask for another.
             dependencies.afterStart = { $0.handle(.serverRefusedToken) }
+        } else if scene == .phoneStartedAudio {
+            dependencies.afterStart = { _ in PhoneNowPlayingFixture.phoneStartsAudio() }
         } else if let link = value(after: openURLArgument).flatMap(URL.init(string:)) {
             // Through the door `.onOpenURL` uses, and no other.
             dependencies.afterStart = { $0.open(link) }
@@ -345,6 +354,10 @@ enum WatchUITestFixture {
         case .homeOffline:
             model.conditions.isOnline = false
             model.conditions.isOnWiFi = false
+        case .homePhonePlaying, .phoneStartedAudio:
+            // As the iPhone's context would have it: the same book that
+            // started the audio.
+            model.phoneNowPlaying = PhoneNowPlayingFixture.playing
         case .code, .qr, .address:
             model.path = [.code]
         case .library:

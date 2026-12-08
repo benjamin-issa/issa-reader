@@ -71,6 +71,9 @@ final class WatchAppModel {
     var stalled: StalledDownloads
     /// The book that has just ended: the Finished screen.
     var finishedBookID: String?
+    /// What the iPhone last said is playing on it: Home's "Playing on
+    /// iPhone" row.
+    var phoneNowPlaying: PhoneNowPlaying?
     /// The wearer has read the news that the session ended or the Watch was
     /// signed out, since it last became news. Kept between launches, so the
     /// same news is not told again at each one.
@@ -996,6 +999,7 @@ final class WatchAppModel {
         }
         desired = (context.desired, context.auth.epoch)
         phoneWrites = context.writes
+        if phoneNowPlaying != context.nowPlaying { phoneNowPlaying = context.nowPlaying }
         Task { await applyDesired() }
     }
 
