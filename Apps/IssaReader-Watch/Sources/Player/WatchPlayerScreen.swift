@@ -80,8 +80,8 @@ struct WatchPlayerView: View {
                     if phase == .active {
                         await model.refreshSettings()
                         // Back from Control Centre, perhaps, with headphones
-                        // chosen there: a screen that said to go there tries
-                        // again by itself.
+                        // chosen there: a screen asking for them tries again
+                        // by itself, if the Watch lists them.
                         session.returnedToApp()
                     } else {
                         await model.appDidLeaveForeground()

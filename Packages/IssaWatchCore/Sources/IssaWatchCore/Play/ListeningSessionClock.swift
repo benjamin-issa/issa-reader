@@ -20,16 +20,18 @@ public enum WatchTimings {
     /// The Watch gave the audio and listed nowhere to send it: the outputs
     /// are looked at again this often, for the route to settle,
     public static let routeLookEvery: TimeInterval = 0.2
-    /// this many times, before nowhere is believed.
-    public static let routeLooks = 10
+    /// for this long, before nowhere is believed. However often they are
+    /// said to change: each change is a look, and not a part of the wait.
+    public static let routeWait: TimeInterval = 2
     /// A screen asking for headphones tries by itself no sooner than this
     /// after the last try, the wearer's or its own, ended.
     public static let triesApart: TimeInterval = 1
-    /// How many tries a change of outputs may set off under one screen
-    /// asking for headphones, before only the wearer, or a return to the
-    /// app, can ask again. A bound on a Watch whose outputs keep changing
-    /// a second or more after each try gives the audio back.
-    public static let routeChangeTries = 3
+    /// How many tries a screen asking for headphones may make by itself,
+    /// on changes of outputs and returns to the app together, before only
+    /// the wearer can ask again. A bound on a Watch whose outputs keep
+    /// changing, or whose wearer keeps raising it, while another app holds
+    /// the audio.
+    public static let automaticTries = 3
 }
 
 /// One sitting with a book or several: from the first play until half an hour

@@ -231,8 +231,15 @@ public final class AudioPlayer {
         // sound to headphones (or, where the Watch allows, its speaker)
         // rather than to nothing. Spoken audio first, as on the phone; the
         // plain mode if the Watch will not take the two together, since a
-        // session with no category set does not play at all.
+        // session with no category set does not play at all. And the plain
+        // mode alone once the Watch has refused spoken audio and given the
+        // plain mode in this process: a new player, or a rebuild, that set
+        // spoken audio again would have every press after it refused first.
         let session = AVAudioSession.sharedInstance()
+        if Self.longFormSession.needsPlainMode {
+            try? session.setCategory(.playback, mode: .default, policy: .longFormAudio, options: [])
+            return
+        }
         do {
             try session.setCategory(.playback, mode: .spokenAudio, policy: .longFormAudio, options: [])
         } catch {
@@ -280,8 +287,8 @@ public final class AudioPlayer {
     /// may show its own route picker before it answers, when no output has
     /// been chosen for it, and refuses if the wearer dismisses that, if
     /// nothing can play, or while another app holds the audio. A refusal in
-    /// the spoken-audio mode is asked once more in the plain mode
-    /// (`LongFormSession.activate(_:)`).
+    /// the spoken-audio mode that came back at once is asked once more in
+    /// the plain mode (`LongFormSession.activate(_:)`).
     ///
     /// The session stops counting as active when the book's listening ends
     /// (`endSession`), when the system interrupts it, when the headphones it

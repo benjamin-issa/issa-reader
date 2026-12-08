@@ -51,11 +51,14 @@ public struct SoundCheckRecord: Codable, Equatable, Sendable {
     }
 
     /// The record as fields of the app's log.
+    ///
+    /// The outputs by their port types alone. Their names often name their
+    /// owner ("Alice's AirPods Pro"), and the log is exported; the Sound
+    /// check page, which stays on the Watch, keeps the names.
     public var logFields: [String: String] {
         var fields = [
             "given": String(given),
-            "outputs": outputs.isEmpty
-                ? "none" : outputs.map { "\($0.portType):\($0.name)" }.joined(separator: ", "),
+            "outputs": outputs.isEmpty ? "none" : outputs.map(\.portType).joined(separator: ", "),
             "charging": String(isCharging),
             "speaker": speakerSetting,
             "automatic": String(trigger.isAutomatic),

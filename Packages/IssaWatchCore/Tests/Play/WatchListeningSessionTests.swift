@@ -1,9 +1,9 @@
 import Foundation
 import IssaCore
 import IssaEPUB
-import IssaPlayback
 import Testing
 
+@testable import IssaPlayback
 @testable import IssaWatchCore
 
 private actor SessionTokens: TokenProviding {
@@ -295,12 +295,18 @@ struct WatchListeningSessionTests {
         #expect(await playerEventually { rig.sound.activations == 1 })
 
         await rig.session.close()
+        #expect(coordinator.player.sessionsEnded == 1, "the close gave back what it held")
         rig.sound.releaseAnswer()
         await pressing.value
         #expect(!coordinator.player.isPlaying, "the closed book sounded")
         #expect(rig.session.phase == .closed)
         #expect(rig.session.badge == nil)
         #expect(rig.session.prompt == nil)
+        // The Watch gave the audio after the close: given back again, or
+        // the Watch would hold it, and the music it stopped would stay
+        // stopped, for a book nobody is listening to.
+        #expect(coordinator.player.sessionsEnded == 2, "the audio the Watch gave after the close was kept")
+        #expect(rig.session.audioReleases == 1)
         await rig.tearDown()
     }
 
@@ -663,20 +669,53 @@ struct WatchListeningSessionTests {
         let session: WatchListeningSession = rig.session
         let pressing = Task { await session.play() }
 
-        for look in 1 ... WatchTimings.routeLooks {
-            try #require(await playerEventually { rig.sleeper.count(Self.look) == 1 }, "look \(look) never began")
-            rig.sleeper.wake(Self.look)
-        }
+        try #require(await playerEventually { rig.sleeper.count(Self.look) == 1 }, "the first look never began")
+        // Most of the two seconds go by: the last look is only what is left.
+        rig.time.advance(by: 1.9)
+        rig.sleeper.wake(Self.look)
+        try #require(await playerEventually { rig.sleeper.count(near: 0.1) == 1 }, "the last look was not what was left")
+        #expect(rig.session.prompt == nil, "nowhere was believed before two seconds had passed")
+        rig.time.advance(by: 0.2)
+        rig.sleeper.wake(near: 0.1)
         await pressing.value
 
-        #expect(Double(WatchTimings.routeLooks) * Self.look == 2, "the looks do not add up to two seconds")
-        #expect(rig.sleeper.count(Self.look) == 0, "it looked more than ten times")
+        #expect(WatchTimings.routeWait == 2)
+        #expect(rig.sleeper.count(Self.look) == 0, "it looked on past two seconds")
         #expect(!rig.session.isPlaying)
         #expect(rig.session.prompt == .connectHeadphones)
         #expect(rig.session.audioReleases == 1)
         let record = try #require(rig.sound.records.last)
         #expect(record.given)
         #expect(record.outputs.isEmpty)
+        await rig.tearDown()
+    }
+
+    /// The wait was ten looks, and a change of outputs ended a look: a
+    /// Watch announcing changes in a burst believed nowhere at once.
+    @Test("ten changes of outputs in a tenth of a second do not end the wait before two seconds")
+    func aBurstOfChangesIsNotTheWait() async throws {
+        let rig = await Rig()
+        rig.sound.answer = SoundActivation(activated: true, route: .nowhere)
+        await rig.session.open()
+        let session: WatchListeningSession = rig.session
+        let pressing = Task { await session.play() }
+        try #require(await playerEventually { rig.sleeper.count(Self.look) == 1 })
+
+        for change in 1 ... 10 {
+            rig.time.advance(by: 0.01)
+            rig.sound.route(.nowhere)
+            // Each change is a look, and the next one begins.
+            try #require(
+                await playerEventually { rig.sleeper.count(Self.look) == change + 1 },
+                "the wait ended at change \(change)")
+        }
+        #expect(rig.session.isStarting)
+        #expect(rig.session.prompt == nil, "nowhere was believed a tenth of a second in")
+
+        rig.time.advance(by: WatchTimings.routeWait)
+        rig.sleeper.wake(Self.look)
+        await pressing.value
+        #expect(rig.session.prompt == .connectHeadphones)
         await rig.tearDown()
     }
 
@@ -697,6 +736,8 @@ struct WatchListeningSessionTests {
 
     // MARK: - Trying by itself
 
+    static let beats = SoundRoute.headphones(name: "Beats Flex")
+
     /// "Connect headphones", for a Watch that has never played out loud.
     func showConnectHeadphones(_ rig: Rig) async {
         rig.sound.answer = .refused
@@ -715,6 +756,27 @@ struct WatchListeningSessionTests {
         #expect(rig.session.prompt == .connectInControlCentre)
     }
 
+    /// "No speaker while charging".
+    func showNoSpeakerWhileCharging(_ rig: Rig) async {
+        rig.sound.answer = .refused
+        rig.sound.isCharging = true
+        await rig.session.open()
+        await rig.session.play()
+        #expect(rig.session.prompt == .noSpeakerWhileCharging)
+    }
+
+    /// The three screens that ask for headphones.
+    static let askingForHeadphones: [SoundPrompt] = [.connectHeadphones, .connectInControlCentre, .noSpeakerWhileCharging]
+
+    func show(_ prompt: SoundPrompt, on rig: Rig) async {
+        switch prompt {
+        case .connectHeadphones: await showConnectHeadphones(rig)
+        case .connectInControlCentre: await showConnectInControlCentre(rig)
+        case .noSpeakerWhileCharging: await showNoSpeakerWhileCharging(rig)
+        case .speakerQuestion, .busy: Issue.record("\(prompt) does not ask for headphones")
+        }
+    }
+
     @Test("headphones connecting under Connect headphones start the book, with nothing pressed")
     func headphonesConnectUnderThePrompt() async throws {
         let rig = await Rig()
@@ -729,12 +791,61 @@ struct WatchListeningSessionTests {
         #expect(rig.session.isPlaying)
         #expect(rig.session.prompt == nil)
         #expect(rig.session.badge == .headphones(name: "AirPods Pro"))
-        #expect(rig.sound.records.last?.trigger == .routeChange)
+        // The Sound check page still answers for the wearer's press.
+        #expect(rig.sound.records.map(\.trigger) == [.press], "a try made by itself took the press's place on the Sound check page")
         rig.session.pause()
         await rig.tearDown()
     }
 
-    @Test("outputs changing to the speaker under Connect headphones leave the screen as it was, and give the audio back")
+    /// Asking with nothing listed is what puts the system's list of outputs
+    /// on screen, and asking at all takes the audio from another app: a
+    /// change of outputs that was AirPods going to the iPhone, or a raise of
+    /// the wrist, did both.
+    @Test("with no headphones listed nothing is asked for by itself, under any screen asking for them, whatever set it off")
+    func noHeadphonesNoTry() async throws {
+        for screen in Self.askingForHeadphones {
+            let rig = await Rig()
+            await show(screen, on: rig)
+            let asked = rig.sound.activations
+            let releases = rig.session.audioReleases
+            for listed: SoundRoute in [.nowhere, .speaker] {
+                rig.time.advance(by: WatchTimings.triesApart)
+                rig.sound.list(listed)
+                await rig.session.triedByItself()
+                rig.time.advance(by: WatchTimings.triesApart)
+                rig.session.returnedToApp()
+                await rig.session.triedByItself()
+            }
+            #expect(rig.sound.activations == asked, "\(screen): the Watch was asked for the audio with no headphones listed")
+            #expect(rig.session.audioReleases == releases, "\(screen)")
+            #expect(rig.session.prompt == screen)
+            #expect(!rig.session.isPlaying)
+            await rig.tearDown()
+        }
+    }
+
+    /// Each of the three says the book starts when they connect, and
+    /// connecting them in Control Centre comes back to the app.
+    @Test("coming back to the app under any screen asking for headphones, with them listed, plays")
+    func returningWithHeadphones() async throws {
+        for screen in Self.askingForHeadphones {
+            let rig = await Rig()
+            await show(screen, on: rig)
+            rig.time.advance(by: WatchTimings.triesApart)
+
+            rig.sound.answer = SoundActivation(activated: true, route: Self.airPods)
+            rig.session.returnedToApp()
+            await rig.session.triedByItself()
+
+            #expect(rig.session.isPlaying, "\(screen): headphones listed on coming back did not start the book")
+            #expect(rig.session.prompt == nil)
+            #expect(rig.session.badge == .headphones(name: "AirPods Pro"))
+            rig.session.pause()
+            await rig.tearDown()
+        }
+    }
+
+    @Test("headphones listed that turn out to be the speaker when asked leave the screen as it was, and give the audio back")
     func onlyTheSpeakerArrives() async throws {
         let rig = await Rig()
         await showConnectHeadphones(rig)
@@ -742,7 +853,7 @@ struct WatchListeningSessionTests {
         rig.time.advance(by: WatchTimings.triesApart)
 
         rig.sound.answer = SoundActivation(activated: true, route: .speaker)
-        rig.sound.route(.speaker)
+        rig.sound.list(Self.airPods)
         await rig.session.triedByItself()
 
         #expect(rig.sound.activations == 2)
@@ -768,41 +879,8 @@ struct WatchListeningSessionTests {
         #expect(rig.sound.activations == 2, "one return was not one try")
         #expect(rig.session.isPlaying)
         #expect(rig.session.prompt == nil)
-        #expect(rig.sound.records.last?.trigger == .returnToApp)
+        #expect(rig.sound.records.map(\.trigger) == [.press])
         rig.session.pause()
-        await rig.tearDown()
-    }
-
-    @Test("coming back to the app under the speaker's screen, with no headphones, leaves it as it was")
-    func returningWithoutHeadphones() async throws {
-        let rig = await Rig()
-        await showConnectInControlCentre(rig)
-        rig.time.advance(by: WatchTimings.triesApart)
-
-        rig.session.returnedToApp()
-        await rig.session.triedByItself()
-
-        #expect(rig.sound.activations == 2)
-        #expect(!rig.session.isPlaying)
-        #expect(rig.session.prompt == .connectInControlCentre)
-        await rig.tearDown()
-    }
-
-    /// On a Watch with no speaker a try can put the system's list on screen,
-    /// and its going away brings the app back: a try there would be a loop.
-    @Test("under Connect headphones, coming back to the app tries nothing")
-    func returningUnderConnectHeadphones() async throws {
-        let rig = await Rig()
-        await showConnectHeadphones(rig)
-        rig.time.advance(by: WatchTimings.triesApart)
-
-        rig.sound.answer = SoundActivation(activated: true, route: Self.airPods)
-        rig.session.returnedToApp()
-        await rig.session.triedByItself()
-
-        #expect(rig.sound.activations == 1)
-        #expect(!rig.session.isPlaying)
-        #expect(rig.session.prompt == .connectHeadphones)
         await rig.tearDown()
     }
 
@@ -830,68 +908,161 @@ struct WatchListeningSessionTests {
     }
 
     /// Asking for the audio and giving it back can themselves move the
-    /// outputs. Without a gap, each try would set off the next.
-    @Test("one try at a time, and none within a second of the last ending")
+    /// outputs. Without a gap, each try would set off the next; and without
+    /// holding what comes inside it, headphones connecting then were lost.
+    @Test("one try at a time, none within a second of the last ending, and what comes sooner is tried once, after it")
     func triesAreApart() async throws {
         let rig = await Rig()
         await showConnectHeadphones(rig)
+        // Headphones listed, and every try refused: another app has the
+        // audio.
+        rig.sound.listed = Self.airPods
 
-        // Half a second after the press: too soon.
+        // Half a second after the press: held, and not asked yet.
         rig.time.advance(by: 0.5)
-        rig.sound.route(.nowhere)
+        rig.sound.list(Self.airPods)
         await rig.session.triedByItself()
         #expect(rig.sound.activations == 1, "a try began within a second of the press")
+        #expect(await playerEventually { rig.sleeper.count(near: 0.5) == 1 }, "nothing waits for the second to pass")
 
-        // A second after it: one try, and none beside it while it waits.
+        // The second passes: one try, and none beside it while it waits.
         rig.time.advance(by: 0.5)
         rig.sound.holdAnswer()
-        rig.sound.route(.nowhere)
+        rig.sleeper.wake(near: 0.5)
         #expect(await playerEventually { rig.sound.activations == 2 })
-        rig.sound.route(.nowhere)
+        rig.sound.list(Self.airPods)
         rig.session.returnedToApp()
         rig.sound.releaseAnswer()
         await rig.session.triedByItself()
         #expect(rig.sound.activations == 2, "a second try began while the first was out")
         #expect(rig.session.prompt == .connectHeadphones)
 
-        // The try's own giving back, heard at once: nothing.
-        rig.sound.route(.nowhere)
-        await rig.session.triedByItself()
-        #expect(rig.sound.activations == 2, "a try set off the next")
-
-        // A second later the screen is listening again.
+        // What came while it was out is tried once, a second after it ended.
+        #expect(await playerEventually { rig.sleeper.count(WatchTimings.triesApart) == 1 })
         rig.time.advance(by: WatchTimings.triesApart)
-        rig.sound.route(.nowhere)
+        rig.sleeper.wake(WatchTimings.triesApart)
+        #expect(await playerEventually { rig.sound.activations == 3 })
         await rig.session.triedByItself()
-        #expect(rig.sound.activations == 3)
+        #expect(await !playerEventually { rig.sound.activations > 3 }, "two held back were tried twice")
         await rig.tearDown()
     }
 
-    /// A Watch whose outputs change a second or more after every try would
-    /// otherwise be asked for the audio once a second for as long as the
-    /// screen is up.
-    @Test("changes of outputs set off three tries under one screen, and a press allows three more")
-    func routeChangeTriesAreBounded() async throws {
+    /// The press shows Connect headphones after waiting two seconds for an
+    /// output, and the AirPods finish connecting a moment later.
+    @Test("headphones that connect just after a try are not lost: the book starts once the second has passed")
+    func headphonesJustAfterATry() async throws {
         let rig = await Rig()
         await showConnectHeadphones(rig)
 
-        for _ in 0..<5 {
+        rig.time.advance(by: 0.4)
+        rig.sound.answer = SoundActivation(activated: true, route: Self.airPods)
+        rig.sound.route(Self.airPods)
+        await rig.session.triedByItself()
+        #expect(rig.sound.activations == 1, "a try began within a second of the last")
+        #expect(await playerEventually { rig.sleeper.count(near: 0.6) == 1 }, "nothing waits for the second to pass")
+
+        rig.time.advance(by: 0.7)
+        rig.sleeper.wake(near: 0.6)
+        #expect(await playerEventually { rig.session.isPlaying }, "the headphones that connected were never tried")
+        #expect(rig.sound.activations == 2)
+        #expect(rig.session.prompt == nil)
+        rig.session.pause()
+        await rig.tearDown()
+    }
+
+    /// A screen whose outputs keep changing, or whose wearer keeps raising
+    /// the Watch, while another app holds the audio, would otherwise ask
+    /// for it for as long as it is up: and a return to the app filled the
+    /// count again.
+    @Test("changes of outputs and returns to the app share three tries under one screen, and only a press allows more")
+    func automaticTriesAreBounded() async throws {
+        let rig = await Rig()
+        await showConnectHeadphones(rig)
+        // Headphones listed, and every try refused.
+        rig.sound.listed = Self.airPods
+
+        for round in 0 ..< 8 {
             rig.time.advance(by: WatchTimings.triesApart)
-            rig.sound.route(.nowhere)
+            if round.isMultiple(of: 2) { rig.sound.list(Self.airPods) } else { rig.session.returnedToApp() }
             await rig.session.triedByItself()
         }
-        #expect(rig.sound.activations == 1 + WatchTimings.routeChangeTries, "changes of outputs went on trying")
+        #expect(rig.sound.activations == 1 + WatchTimings.automaticTries, "the screen went on asking by itself")
         #expect(rig.session.prompt == .connectHeadphones)
 
-        // The wearer pressing asks, and the screen listens again.
+        // The wearer pressing asks, and the screen may try again.
         await rig.session.chooseHeadphones()
-        #expect(rig.sound.activations == 2 + WatchTimings.routeChangeTries)
+        #expect(rig.sound.activations == 2 + WatchTimings.automaticTries)
+        rig.time.advance(by: WatchTimings.triesApart)
+        rig.sound.answer = SoundActivation(activated: true, route: Self.airPods)
+        rig.session.returnedToApp()
+        await rig.session.triedByItself()
+        #expect(rig.sound.activations == 3 + WatchTimings.automaticTries)
+        #expect(rig.session.isPlaying)
+        rig.session.pause()
+        await rig.tearDown()
+    }
+
+    /// From the Sound list, with AirPods playing: the wearer wants other
+    /// headphones. Giving the audio back moves the outputs, and the AirPods
+    /// are still connected.
+    @Test("Choose headphones from the Sound list is not undone by the same pair, still listed or back again; another pair starts the book")
+    func choosingOtherHeadphones() async throws {
+        let rig = await Rig()
+        await rig.session.open()
+        await rig.session.play()
+        #expect(rig.session.soundRows.first == .headphones(name: "AirPods Pro"))
+
+        await rig.session.chooseHeadphones()
+        #expect(rig.session.prompt == .connectInControlCentre)
+        #expect(!rig.session.isPlaying)
+        let asked = rig.sound.activations
+
+        // The giving back heard at once, then the same pair listed a second
+        // later, and the app come back from Control Centre.
+        rig.sound.route(Self.airPods)
+        rig.time.advance(by: WatchTimings.triesApart)
+        rig.sound.route(Self.airPods)
+        await rig.session.triedByItself()
+        rig.time.advance(by: WatchTimings.triesApart)
+        rig.session.returnedToApp()
+        await rig.session.triedByItself()
+        #expect(rig.sound.activations == asked, "the pair the wearer asked to change away from was asked for again")
+        #expect(!rig.session.isPlaying, "the book started again in the headphones the wearer had just left")
+        #expect(rig.session.prompt == .connectInControlCentre)
+
+        // Another pair, chosen in Control Centre.
+        rig.time.advance(by: WatchTimings.triesApart)
+        rig.sound.answer = SoundActivation(activated: true, route: Self.beats)
+        rig.sound.route(Self.beats)
+        await rig.session.triedByItself()
+        #expect(rig.session.isPlaying)
+        #expect(rig.session.badge == .headphones(name: "Beats Flex"))
+        rig.session.pause()
+        await rig.tearDown()
+    }
+
+    /// Under the question the sound was on the speaker. The pair last heard,
+    /// which went away before it, is not one the wearer is leaving.
+    @Test("Choose headphones from the speaker's question passes over no pair: the headphones that went earlier start the book when they connect again")
+    func choosingHeadphonesFromTheQuestion() async throws {
+        let rig = await Rig()
+        await rig.session.open()
+        await rig.session.play()
+        let coordinator = try rig.coordinator
+        coordinator.player.pause(reason: .routeLoss)
+        coordinator.player.onRouteLoss?()
+
+        rig.sound.answer = SoundActivation(activated: true, route: .speaker)
+        await rig.session.play()
+        #expect(rig.session.prompt == .speakerQuestion)
+        await rig.session.chooseHeadphones()
+        #expect(rig.session.prompt == .connectInControlCentre)
+
         rig.time.advance(by: WatchTimings.triesApart)
         rig.sound.answer = SoundActivation(activated: true, route: Self.airPods)
         rig.sound.route(Self.airPods)
         await rig.session.triedByItself()
-        #expect(rig.sound.activations == 3 + WatchTimings.routeChangeTries)
-        #expect(rig.session.isPlaying)
+        #expect(rig.session.isPlaying, "the pair connected in Control Centre was passed over")
         rig.session.pause()
         await rig.tearDown()
     }
@@ -912,6 +1083,51 @@ struct WatchListeningSessionTests {
 
         #expect(!rig.session.isPlaying, "the book started under a screen the wearer had left")
         #expect(rig.session.prompt == nil)
+        await rig.tearDown()
+    }
+
+    /// The headphones' button, the Action button or a double tap, pressed
+    /// while the app was asking by itself, did nothing at all.
+    @Test("a press while the app tries by itself is made once that try ends")
+    func aPressDuringATry() async throws {
+        let rig = await Rig()
+        await showConnectHeadphones(rig)
+        rig.time.advance(by: WatchTimings.triesApart)
+
+        // Headphones listed; the app's own try is refused, the press given.
+        rig.sound.answer = SoundActivation(activated: true, route: Self.airPods)
+        rig.sound.answers = [.refused]
+        rig.sound.holdAnswer()
+        rig.sound.route(Self.airPods)
+        #expect(await playerEventually { rig.sound.activations == 2 })
+        await rig.session.togglePlayPause()
+        #expect(rig.sound.activations == 2, "the press asked while the try was out")
+        rig.sound.releaseAnswer()
+
+        #expect(await playerEventually { rig.session.isPlaying }, "the press was lost")
+        #expect(rig.sound.activations == 3)
+        #expect(rig.sound.records.last?.trigger == .press)
+        rig.session.pause()
+        await rig.tearDown()
+    }
+
+    @Test("a press while the app tries by itself, which plays, asks for nothing more")
+    func aPressDuringATryThatPlays() async throws {
+        let rig = await Rig()
+        await showConnectHeadphones(rig)
+        rig.time.advance(by: WatchTimings.triesApart)
+
+        rig.sound.answer = SoundActivation(activated: true, route: Self.airPods)
+        rig.sound.holdAnswer()
+        rig.sound.route(Self.airPods)
+        #expect(await playerEventually { rig.sound.activations == 2 })
+        await rig.session.perform(.play)
+        rig.sound.releaseAnswer()
+        await rig.session.triedByItself()
+
+        #expect(rig.session.isPlaying)
+        #expect(rig.sound.activations == 2, "the book was playing, and was asked for again")
+        rig.session.pause()
         await rig.tearDown()
     }
 

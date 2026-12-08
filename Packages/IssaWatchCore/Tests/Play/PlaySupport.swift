@@ -192,6 +192,12 @@ actor PlayerSyncStub: WatchSyncPort {
 final class PlayerSoundStub: WatchSoundEnvironment {
     /// What the Watch answers the next request for the audio with.
     var answer = SoundActivation(activated: true, route: .headphones(name: "AirPods Pro"))
+    /// What it answers the next requests with, in turn, before `answer`.
+    var answers: [SoundActivation] = []
+    /// What the Watch lists without being asked, where that is not where
+    /// its answer would send the sound: headphones listed while another app
+    /// holds the audio.
+    var listed: SoundRoute?
     var isCharging = false
     var hasPlayedFromSpeaker = false
     var onRouteChange: (@MainActor () -> Void)?
@@ -213,19 +219,27 @@ final class PlayerSoundStub: WatchSoundEnvironment {
 
     func activate() async -> SoundActivation {
         activations += 1
+        let scripted = answers.isEmpty ? nil : answers.removeFirst()
         if holdsAnswer { await withCheckedContinuation { waiting.append($0) } }
-        var given = answer
+        var given = scripted ?? answer
         if given.outputs.isEmpty { given.outputs = Self.outputs(for: given.route) }
         return given
     }
 
-    func currentOutputs() -> [SoundOutput] { Self.outputs(for: answer.route) }
+    func currentOutputs() -> [SoundOutput] { Self.outputs(for: listed ?? answer.route) }
 
     func keep(_ record: SoundCheckRecord) { records.append(record) }
 
-    /// The Watch's outputs changed to this.
+    /// The Watch's outputs changed to this, listed and answered alike.
     func route(_ route: SoundRoute) {
         answer.route = route
+        listed = nil
+        onRouteChange?()
+    }
+
+    /// The Watch's outputs changed to this, and its answer did not.
+    func list(_ route: SoundRoute) {
+        listed = route
         onRouteChange?()
     }
 
@@ -292,6 +306,29 @@ final class PlayerManualSleep: @unchecked Sendable {
     /// How many sleeps of this length are under way.
     func count(_ seconds: TimeInterval) -> Int {
         lock.withLock { waiting.filter { $0.seconds == seconds }.count }
+    }
+
+    /// Ends every sleep within a thousandth of a second of this length: a
+    /// wait worked out from a clock, which comes out a hair either side.
+    @discardableResult
+    func wake(near seconds: TimeInterval) -> Int {
+        let due = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+            let matching = waiting.filter { Self.isNear($0.seconds, seconds) }.map(\.wake)
+            waiting.removeAll { Self.isNear($0.seconds, seconds) }
+            return matching
+        }
+        due.forEach { $0.resume() }
+        return due.count
+    }
+
+    /// How many sleeps within a thousandth of a second of this length are
+    /// under way.
+    func count(near seconds: TimeInterval) -> Int {
+        lock.withLock { waiting.filter { Self.isNear($0.seconds, seconds) }.count }
+    }
+
+    private static func isNear(_ one: TimeInterval, _ other: TimeInterval) -> Bool {
+        abs(one - other) < 0.001
     }
 
     /// Ends every sleep, for a test that is done: a continuation left
