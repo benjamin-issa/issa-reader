@@ -16,15 +16,19 @@ public struct PhoneContext: WatchLinkContext {
     public var desired: DesiredBooks?
     /// The reading positions this iPhone last had accepted, by book.
     public var writes: PositionWrites
+    /// The book playing on the iPhone now. Absent when nothing is, and from
+    /// an iPhone app older than 1.11.0 (80), which never says.
+    public var nowPlaying: PhoneNowPlaying?
 
     public init(
         auth: AuthStatus, settings: WatchSettings? = nil, desired: DesiredBooks? = nil,
-        writes: PositionWrites = PositionWrites(),
+        writes: PositionWrites = PositionWrites(), nowPlaying: PhoneNowPlaying? = nil,
     ) {
         self.auth = auth
         self.settings = settings
         self.desired = desired
         self.writes = writes
+        self.nowPlaying = nowPlaying
     }
 
     public var propertyList: [String: Any] {
@@ -33,6 +37,7 @@ public struct PhoneContext: WatchLinkContext {
         writer.set(Key.settings, settings?.propertyList)
         writer.set(Key.desired, desired?.fields)
         writer.set(Key.writes, writes.fields)
+        writer.set(Key.nowPlaying, nowPlaying?.fields)
         return writer.values
     }
 
@@ -42,6 +47,9 @@ public struct PhoneContext: WatchLinkContext {
         settings = fields.optionalFields(Key.settings).map { WatchSettings(propertyList: $0.values) }
         desired = try fields.optionalFields(Key.desired).map(DesiredBooks.init)
         writes = PositionWrites(fields.optionalFields(Key.writes))
+        // One that cannot be read costs the Home screen its row, and nothing
+        // else: the sign-in and the switches beside it still arrive.
+        nowPlaying = fields.optionalFields(Key.nowPlaying).flatMap { try? PhoneNowPlaying($0) }
     }
 
     private enum Key {
@@ -49,6 +57,7 @@ public struct PhoneContext: WatchLinkContext {
         static let settings = "settings"
         static let desired = "desired"
         static let writes = "writes"
+        static let nowPlaying = "nowPlaying"
     }
 }
 

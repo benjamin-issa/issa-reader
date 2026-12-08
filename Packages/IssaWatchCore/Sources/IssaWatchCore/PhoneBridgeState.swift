@@ -28,6 +28,10 @@ public struct PhoneBridgeState: Equatable, Sendable {
     /// gone: the page stops listing one at once and does not wait to hear.
     /// Not kept between launches.
     public private(set) var removing: Set<String> = []
+    /// The book playing on this iPhone, for the Watch's "Playing on iPhone".
+    /// Not kept between launches: a book that was playing when the app was
+    /// last stopped is not playing now.
+    public private(set) var nowPlaying: PhoneNowPlaying?
 
     public init() {}
 
@@ -43,7 +47,7 @@ public struct PhoneBridgeState: Equatable, Sendable {
         let signedIn = status.state == .signedIn
         return PhoneContext(
             auth: status, settings: settings, desired: signedIn ? desired.wire : nil,
-            writes: signedIn ? writes.wire : PositionWrites())
+            writes: signedIn ? writes.wire : PositionWrites(), nowPlaying: nowPlaying)
     }
 
     // MARK: - The iPhone's own changes
@@ -102,6 +106,11 @@ public struct PhoneBridgeState: Equatable, Sendable {
     /// The iPhone moved to another book.
     public mutating func setCurrent(_ bookID: String?) {
         desired.setCurrent(bookID)
+    }
+
+    /// A book began playing on the iPhone, or stopped.
+    public mutating func setNowPlaying(_ playing: PhoneNowPlaying?) {
+        nowPlaying = playing
     }
 
     public mutating func record(write timestamp: Double, for bookID: String) {
