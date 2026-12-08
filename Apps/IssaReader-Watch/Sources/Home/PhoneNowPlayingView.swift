@@ -22,8 +22,8 @@ struct PhoneNowPlayingView: View {
     }
 }
 
-/// "Playing on iPhone", and the book under it: Home's way back to Now
-/// Playing for the iPhone's audio.
+/// "Playing on iPhone", and the book under it: the first screen's way back
+/// to Now Playing for the iPhone's audio.
 struct PhoneNowPlayingRowLabel: View {
     let row: PhoneNowPlayingRow
 
@@ -59,6 +59,45 @@ struct PhoneNowPlayingRowLabel: View {
     }
 }
 
+/// The row, pressed: on Home and on every other first screen, since Now
+/// Playing for the iPhone's audio is opened over whichever is up, and a
+/// wearer who leaves it needs the way back from there.
+struct PhoneNowPlayingRowButton: View {
+    @Environment(WatchAppModel.self) private var model
+    let row: PhoneNowPlayingRow
+    let identifier: String
+
+    var body: some View {
+        Button { model.openPhoneNowPlaying() } label: {
+            PhoneNowPlayingRowLabel(row: row)
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(identifier)
+    }
+}
+
+/// A first screen, drawn again each minute with the "Playing on iPhone" row
+/// as it then stands: the iPhone's word is believed only for so long after
+/// it was said (`PhoneNowPlayingRow`).
+///
+/// Off, it is drawn once and with no row: the same screen pushed over Home,
+/// or laid over it in a sheet, where the way back is Home's own.
+struct PhoneNowPlayingTimeline<Content: View>: View {
+    @Environment(WatchAppModel.self) private var model
+    var isOn = true
+    @ViewBuilder let content: (PhoneNowPlayingRow?) -> Content
+
+    var body: some View {
+        if isOn {
+            TimelineView(.everyMinute) { _ in
+                content(model.phoneNowPlayingRow)
+            }
+        } else {
+            content(nil)
+        }
+    }
+}
+
 extension WatchAppModel {
     /// watchOS brought the app to the front because the iPhone started
     /// audio: Now Playing for it, unless `PhoneNowPlayingPush` says not.
@@ -67,12 +106,14 @@ extension WatchAppModel {
         guard PhoneNowPlayingPush.opens(isShowing: path.last == .phoneNowPlaying, watchIsPlaying: watchIsPlaying)
         else { return }
         path.append(.phoneNowPlaying)
+        player.player?.phoneNowPlayingOpened()
     }
 
-    /// Now Playing for the iPhone's audio, from a press: the Home screen's
+    /// Now Playing for the iPhone's audio, from a press: the first screen's
     /// row, or "Now Playing" after Play on iPhone.
     func openPhoneNowPlaying() {
         guard path.last != .phoneNowPlaying else { return }
         path.append(.phoneNowPlaying)
+        player.player?.phoneNowPlayingOpened()
     }
 }

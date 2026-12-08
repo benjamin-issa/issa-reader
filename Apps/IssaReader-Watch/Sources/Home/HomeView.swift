@@ -12,59 +12,61 @@ struct HomeView: View {
     var body: some View {
         let content = WatchHomeContent(shelf: model.shelf.shelf)
         ScrollView {
-            VStack(alignment: .leading, spacing: 8) {
-                // The iPhone's audio, above everything on the Watch: it is
-                // playing now, and its controls are a tap away.
-                if let row = PhoneNowPlayingRow.resolve(model.phoneNowPlaying) {
-                    Button { model.openPhoneNowPlaying() } label: {
-                        PhoneNowPlayingRowLabel(row: row)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("watch.home.phoneNowPlaying")
-                }
-                if model.isOffline {
-                    OfflineCard()
-                }
-                if let hero = content.hero {
-                    HeroView(hero: hero, coverSize: WatchCoverSize.hero(screenWidth: screenWidth))
-                }
-                if !content.rows.isEmpty {
-                    Text("ON THIS WATCH")
-                        .font(.caption2.weight(.medium))
-                        .tracking(1)
-                        .foregroundStyle(WatchColors.secondaryText.color)
-                        .padding(.top, 4)
-                        .accessibilityAddTraits(.isHeader)
-                        .accessibilityIdentifier("watch.home.onThisWatch")
-                    ForEach(content.rows) { row in
-                        Button {
-                            model.path.append(.player(bookID: row.id, autoplay: true))
-                        } label: {
-                            BookRowLabel(
-                                bookID: row.id, title: row.title, detail: row.detail,
-                                coverSize: WatchCoverSize.row(screenWidth: screenWidth))
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("watch.home.book.\(row.id)")
-                    }
-                }
-                Button { model.getBooks() } label: {
-                    NavigationRowLabel(title: "Get books", systemImage: "icloud.and.arrow.down")
-                }
-                .buttonStyle(.plain)
-                .padding(.top, 4)
-                .accessibilityIdentifier("watch.home.getBooks")
-                Button { model.path.append(.settings) } label: {
-                    NavigationRowLabel(title: "Settings", systemImage: "gearshape")
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("watch.home.settings")
+            PhoneNowPlayingTimeline { phoneRow in
+                list(content, phoneRow: phoneRow)
             }
-            .padding(.horizontal, WatchMetrics.edgePadding)
         }
         .background(WatchColors.screen.color)
         .navigationTitle("Issa Reader")
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func list(_ content: WatchHomeContent, phoneRow: PhoneNowPlayingRow?) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            // The iPhone's audio, above everything on the Watch: it is
+            // playing now, and its controls are a tap away.
+            if let phoneRow {
+                PhoneNowPlayingRowButton(row: phoneRow, identifier: "watch.home.phoneNowPlaying")
+            }
+            if model.isOffline {
+                OfflineCard()
+            }
+            if let hero = content.hero {
+                HeroView(hero: hero, coverSize: WatchCoverSize.hero(screenWidth: screenWidth))
+            }
+            if !content.rows.isEmpty {
+                Text("ON THIS WATCH")
+                    .font(.caption2.weight(.medium))
+                    .tracking(1)
+                    .foregroundStyle(WatchColors.secondaryText.color)
+                    .padding(.top, 4)
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("watch.home.onThisWatch")
+                ForEach(content.rows) { row in
+                    Button {
+                        model.path.append(.player(bookID: row.id, autoplay: true))
+                    } label: {
+                        BookRowLabel(
+                            bookID: row.id, title: row.title, detail: row.detail,
+                            coverSize: WatchCoverSize.row(screenWidth: screenWidth))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("watch.home.book.\(row.id)")
+                }
+            }
+            Button { model.getBooks() } label: {
+                NavigationRowLabel(title: "Get books", systemImage: "icloud.and.arrow.down")
+            }
+            .buttonStyle(.plain)
+            .padding(.top, 4)
+            .accessibilityIdentifier("watch.home.getBooks")
+            Button { model.path.append(.settings) } label: {
+                NavigationRowLabel(title: "Settings", systemImage: "gearshape")
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("watch.home.settings")
+        }
+        .padding(.horizontal, WatchMetrics.edgePadding)
     }
 }
 

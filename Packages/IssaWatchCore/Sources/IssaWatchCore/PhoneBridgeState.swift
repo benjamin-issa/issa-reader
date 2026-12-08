@@ -29,8 +29,10 @@ public struct PhoneBridgeState: Equatable, Sendable {
     /// Not kept between launches.
     public private(set) var removing: Set<String> = []
     /// The book playing on this iPhone, for the Watch's "Playing on iPhone".
-    /// Not kept between launches: a book that was playing when the app was
-    /// last stopped is not playing now.
+    /// Not kept in this record between launches: a book that was playing
+    /// when the app was last stopped is not playing now. The Watch has the
+    /// last context sent all the same, and goes by the time in it
+    /// (`PhoneNowPlaying.at`).
     public private(set) var nowPlaying: PhoneNowPlaying?
 
     public init() {}

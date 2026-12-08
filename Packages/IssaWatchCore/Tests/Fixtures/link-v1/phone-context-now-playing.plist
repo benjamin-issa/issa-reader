@@ -29,6 +29,8 @@
 	</dict>
 	<key>nowPlaying</key>
 	<dict>
+		<key>at</key>
+		<real>1796499400</real>
 		<key>id</key>
 		<string>book-time-machine</string>
 		<key>title</key>

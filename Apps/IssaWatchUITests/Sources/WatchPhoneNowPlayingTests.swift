@@ -29,6 +29,49 @@ final class WatchPhoneNowPlayingTests: WatchSceneTestCase {
         XCTAssertFalse(element(Self.row, in: app).exists, "a row for audio the iPhone never said was playing")
     }
 
+    /// The system hands the Watch the iPhone's last context at every launch,
+    /// and an iPhone app killed while it played never said it stopped. Its
+    /// word, half an hour old, is not believed.
+    func testHomeHasNoRowForWordTheIPhoneHasNotRepeated() {
+        let app = launch("homePhonePlayingStale")
+        require("watch.home.resume", in: app, "the home screen")
+        XCTAssertFalse(element(Self.row, in: app).exists, "a row for audio the iPhone said half an hour ago")
+    }
+
+    /// Now Playing is opened over whichever first screen is up, and each has
+    /// the way back to it: here the one with no books on the Watch.
+    func testNoBooksYetHasTheRow() {
+        let app = launch("emptyPhonePlaying")
+        let row = require("watch.empty.phoneNowPlaying", in: app, "the Playing on iPhone row")
+        XCTAssertTrue(row.label.contains("Playing on iPhone"), "the row says \(row.label)")
+        XCTAssertTrue(row.label.contains("Little Women"), "the row names another book: \(row.label)")
+        let heading = require("watch.empty.heading", in: app, "No books yet")
+        XCTAssertLessThan(row.frame.maxY, heading.frame.minY, "the row is not at the top")
+        expectNothingClipped(in: app)
+        shoot("empty-phone-playing")
+        row.tap()
+        require(Self.screen, in: app, "Now Playing, from No books yet")
+        goBack(app)
+        require("watch.empty.phoneNowPlaying", in: app, "No books yet, back from Now Playing")
+    }
+
+    /// And the message screens': "Sign in on iPhone" stands for those, for
+    /// the session ended and for signed out, which draw the row the same way.
+    func testSignInOnPhoneHasTheRow() {
+        let app = launch("signInOnPhonePhonePlaying")
+        let row = require("watch.message.phoneNowPlaying", in: app, "the Playing on iPhone row")
+        XCTAssertTrue(row.label.contains("Playing on iPhone"), "the row says \(row.label)")
+        let heading = require("watch.message.heading", in: app, "Sign in on iPhone")
+        XCTAssertEqual(heading.label, "Sign in on iPhone")
+        XCTAssertLessThan(row.frame.maxY, heading.frame.minY, "the row is not at the top")
+        expectNothingClipped(in: app)
+        shoot("signInOnPhone-phone-playing")
+        row.tap()
+        require(Self.screen, in: app, "Now Playing, from Sign in on iPhone")
+        goBack(app)
+        require("watch.message.phoneNowPlaying", in: app, "Sign in on iPhone, back from Now Playing")
+    }
+
     func testTheRowOpensNowPlaying() {
         let app = launch("homePhonePlaying")
         require(Self.row, in: app, "the Playing on iPhone row").tap()

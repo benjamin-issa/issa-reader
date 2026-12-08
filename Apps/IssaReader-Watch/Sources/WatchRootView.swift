@@ -40,15 +40,17 @@ struct WatchRootView: View {
         .task { await model.start() }
     }
 
+    /// Every one of them offers the way back to Now Playing for the
+    /// iPhone's audio, which is opened over whichever is up.
     @ViewBuilder
     private var first: some View {
         switch model.rootScreen {
         case .home: HomeView()
         case let .noBooks(user): EmptyLibraryView(user: user)
-        case .connecting: ConnectingView()
-        case .signInOnPhone: SignInOnPhoneView()
-        case .sessionEnded: SessionEndedView()
-        case .signedOut: SignedOutView()
+        case .connecting: ConnectingView(offersPhoneNowPlaying: true)
+        case .signInOnPhone: SignInOnPhoneView(offersPhoneNowPlaying: true)
+        case .sessionEnded: SessionEndedView(offersPhoneNowPlaying: true)
+        case .signedOut: SignedOutView(offersPhoneNowPlaying: true)
         }
     }
 

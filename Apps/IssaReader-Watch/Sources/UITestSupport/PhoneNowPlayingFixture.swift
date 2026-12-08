@@ -7,10 +7,22 @@ import WatchKit
 @MainActor
 enum PhoneNowPlayingFixture {
     /// The book the iPhone says it is playing: one the Watch does not have,
-    /// so the row cannot be mistaken for the hero's.
+    /// so the row cannot be mistaken for the hero's. Said two minutes before
+    /// the fixture's now.
     static var playing: PhoneNowPlaying {
+        said(minutesAgo: 2)
+    }
+
+    /// The same, said half an hour before: by an iPhone app that has said
+    /// nothing since.
+    static var stale: PhoneNowPlaying {
+        said(minutesAgo: 30)
+    }
+
+    private static func said(minutesAgo minutes: Double) -> PhoneNowPlaying {
         PhoneNowPlaying(
-            bookID: WatchUITestFixture.littleWomen.id, title: WatchUITestFixture.littleWomen.title)
+            bookID: WatchUITestFixture.littleWomen.id, title: WatchUITestFixture.littleWomen.title,
+            at: WatchUITestFixture.now.timeIntervalSince1970 - minutes * 60)
     }
 
     /// Says the iPhone started audio the way watchOS does: to whatever the

@@ -46,13 +46,19 @@ final class WatchCompanion: PhoneBridgeHost {
     /// Whether the iPhone's protected data can be read. A seam: a simulator
     /// is never locked.
     var isProtectedDataAvailable: @MainActor () -> Bool = { UIApplication.shared.isProtectedDataAvailable }
-    /// How long what is playing must hold before the Watch is told: a pause
-    /// and a press of Play within it tell the Watch nothing, and a stop is
-    /// on the Watch's Home screen a moment after it.
+    /// How long a book must have been playing before the Watch is told:
+    /// one skipped through on the way to another is not said. A stop is
+    /// told at once (`PhoneNowPlayingTelling`).
     var nowPlayingSettle: Duration = .seconds(1)
+    /// How often the Watch is told again that a book is still playing.
+    var nowPlayingConfirmEvery: Duration = .seconds(PhoneNowPlaying.confirmEvery)
     private var unlockObserver: (any NSObjectProtocol)?
     /// What the Watch is about to be told is playing, waiting out its settle.
     private var nowPlayingTold: (playing: PhoneNowPlaying?, task: Task<Void, Never>)?
+    /// Tells the Watch again, every `nowPlayingConfirmEvery`, that the book
+    /// it was last told of is still playing. Begun as a book is told, and
+    /// ended by the next telling.
+    private var nowPlayingConfirming: Task<Void, Never>?
 
     init(
         app: AppModel, settings: PlaybackSettings, nowPlaying: NowPlayingController,
@@ -192,24 +198,52 @@ final class WatchCompanion: PhoneBridgeHost {
         settleNowPlaying(playing)
     }
 
-    /// Tells the bridge once a change has held for `nowPlayingSettle`. A
-    /// change back within it calls off the telling: the Watch already has
-    /// what it would have been told.
+    /// Tells the bridge of a stop at once, and of a book once it has held
+    /// for `nowPlayingSettle` (`PhoneNowPlayingTelling`). A change back
+    /// within the settle calls off the telling: the Watch already has what it
+    /// would have been told.
     private func settleNowPlaying(_ playing: PhoneNowPlaying?) {
         // Already on its way: something else the observation reads moved,
         // and the wait is not begun again for it.
         if let told = nowPlayingTold, told.playing == playing { return }
         nowPlayingTold?.task.cancel()
         nowPlayingTold = nil
-        guard playing != bridge.state.nowPlaying else { return }
-        let settle = nowPlayingSettle
-        let task = Task { [weak self] in
-            try? await Task.sleep(for: settle)
-            guard !Task.isCancelled, let self else { return }
-            nowPlayingTold = nil
-            bridge.nowPlayingChanged(playing)
+        switch PhoneNowPlayingTelling.when(playing, told: bridge.state.nowPlaying) {
+        case nil:
+            return
+        case .now:
+            // Not after a wait: an app suspended a moment after a pause
+            // would never come back to it.
+            tellNowPlaying(playing)
+        case .afterSettle:
+            let settle = nowPlayingSettle
+            let task = Task { [weak self] in
+                try? await Task.sleep(for: settle)
+                guard !Task.isCancelled, let self else { return }
+                nowPlayingTold = nil
+                tellNowPlaying(playing)
+            }
+            nowPlayingTold = (playing, task)
         }
-        nowPlayingTold = (playing, task)
+    }
+
+    /// Tells the bridge, and while a book plays, tells it again every
+    /// `nowPlayingConfirmEvery`: the Watch believes the iPhone's word only
+    /// for so long after it was said (`PhoneNowPlayingRow`), so that one
+    /// left by an app killed while it played goes by itself.
+    private func tellNowPlaying(_ playing: PhoneNowPlaying?) {
+        nowPlayingConfirming?.cancel()
+        nowPlayingConfirming = nil
+        bridge.nowPlayingChanged(playing)
+        guard playing != nil else { return }
+        let every = nowPlayingConfirmEvery
+        nowPlayingConfirming = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: every)
+                guard !Task.isCancelled, let self else { return }
+                bridge.nowPlayingConfirmed()
+            }
+        }
     }
 
     /// A position this iPhone has had accepted (`AppModel.writePosition`).

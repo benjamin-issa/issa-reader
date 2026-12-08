@@ -71,9 +71,17 @@ final class WatchAppModel {
     var stalled: StalledDownloads
     /// The book that has just ended: the Finished screen.
     var finishedBookID: String?
-    /// What the iPhone last said is playing on it: Home's "Playing on
-    /// iPhone" row.
+    /// What the iPhone last said is playing on it: the first screen's
+    /// "Playing on iPhone" row.
     var phoneNowPlaying: PhoneNowPlaying?
+    /// That row, while the iPhone's word is recent enough to believe
+    /// (`PhoneNowPlayingRow`). Read through `clock` too, which is set as the
+    /// app comes to the front, so a screen showing it looks again then, and
+    /// not only at the minute its timeline next ticks.
+    var phoneNowPlayingRow: PhoneNowPlayingRow? {
+        _ = clock
+        return PhoneNowPlayingRow.resolve(phoneNowPlaying, now: dependencies.now())
+    }
     /// The wearer has read the news that the session ended or the Watch was
     /// signed out, since it last became news. Kept between launches, so the
     /// same news is not told again at each one.
