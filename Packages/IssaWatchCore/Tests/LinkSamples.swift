@@ -42,11 +42,12 @@ enum LinkSamples {
             writes: PositionWrites(["book-dracula": timestamp, "book-time-machine": 1_796_499_000_000]))
     }
 
-    /// The iPhone's context while a book plays on it. Written from 1.11.0
-    /// (80) on; the builds before never said, and `phoneContext` is theirs.
+    /// The iPhone's context while a book plays on it, said ten minutes
+    /// before the rig's clock. Written from 1.11.0 (80) on; the builds
+    /// before never said, and `phoneContext` is theirs.
     static var phoneContextNowPlaying: PhoneContext {
         var context = phoneContext
-        context.nowPlaying = PhoneNowPlaying(bookID: "book-time-machine", title: "The Time Machine")
+        context.nowPlaying = PhoneNowPlaying(bookID: "book-time-machine", title: "The Time Machine", at: 1_796_499_400)
         return context
     }
 

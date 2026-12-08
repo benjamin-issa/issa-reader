@@ -98,6 +98,9 @@ enum WatchUITestFixture {
         /// Home, and then watchOS says the iPhone has started audio: Now
         /// Playing for it, pushed by the delegate's own path.
         case phoneStartedAudio
+        /// Home, with the iPhone's word that a book is playing half an hour
+        /// old: an iPhone app killed while it played. No row.
+        case homePhonePlayingStale
         /// The Library: books on the Watch, off it, on their way and stopped.
         case library
         /// The download sheet, before anything is fetched.
@@ -241,7 +244,7 @@ enum WatchUITestFixture {
             return [entry(littleWomen, addedHoursAgo: 0)]
         case .signedOutWithBooks, .home, .homeOffline, .onWatch, .onWatchStopped, .finished, .settings,
              .settingsSignedOut, .playbackSpeed, .speaker, .actionButton, .cleanup, .keepAtMost, .soundCheck,
-             .soundCheckEmpty, .player, .homePhonePlaying, .phoneStartedAudio:
+             .soundCheckEmpty, .player, .homePhonePlaying, .phoneStartedAudio, .homePhonePlayingStale:
             return booksOnWatch
         }
     }
@@ -385,6 +388,8 @@ enum WatchUITestFixture {
             // As the iPhone's context would have it: the same book that
             // started the audio.
             model.phoneNowPlaying = PhoneNowPlayingFixture.playing
+        case .homePhonePlayingStale:
+            model.phoneNowPlaying = PhoneNowPlayingFixture.stale
         case .code, .qr, .address:
             model.path = [.code]
         case .library:

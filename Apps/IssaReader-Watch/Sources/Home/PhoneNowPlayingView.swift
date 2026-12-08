@@ -59,6 +59,43 @@ struct PhoneNowPlayingRowLabel: View {
     }
 }
 
+/// The row, pressed: Now Playing for the iPhone's audio.
+struct PhoneNowPlayingRowButton: View {
+    @Environment(WatchAppModel.self) private var model
+    let row: PhoneNowPlayingRow
+    let identifier: String
+
+    var body: some View {
+        Button { model.openPhoneNowPlaying() } label: {
+            PhoneNowPlayingRowLabel(row: row)
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(identifier)
+    }
+}
+
+/// A first screen, drawn again each minute with the "Playing on iPhone" row
+/// as it then stands: the iPhone's word is believed only for so long after
+/// it was said (`PhoneNowPlayingRow`).
+///
+/// Off, it is drawn once and with no row: the same screen pushed over Home,
+/// or laid over it in a sheet, where the way back is Home's own.
+struct PhoneNowPlayingTimeline<Content: View>: View {
+    @Environment(WatchAppModel.self) private var model
+    var isOn = true
+    @ViewBuilder let content: (PhoneNowPlayingRow?) -> Content
+
+    var body: some View {
+        if isOn {
+            TimelineView(.everyMinute) { _ in
+                content(model.phoneNowPlayingRow)
+            }
+        } else {
+            content(nil)
+        }
+    }
+}
+
 extension WatchAppModel {
     /// watchOS brought the app to the front because the iPhone started
     /// audio: Now Playing for it, unless `PhoneNowPlayingPush` says not.

@@ -29,6 +29,15 @@ final class WatchPhoneNowPlayingTests: WatchSceneTestCase {
         XCTAssertFalse(element(Self.row, in: app).exists, "a row for audio the iPhone never said was playing")
     }
 
+    /// The system hands the Watch the iPhone's last context at every launch,
+    /// and an iPhone app killed while it played never said it stopped. Its
+    /// word, half an hour old, is not believed.
+    func testHomeHasNoRowForWordTheIPhoneHasNotRepeated() {
+        let app = launch("homePhonePlayingStale")
+        require("watch.home.resume", in: app, "the home screen")
+        XCTAssertFalse(element(Self.row, in: app).exists, "a row for audio the iPhone said half an hour ago")
+    }
+
     func testTheRowOpensNowPlaying() {
         let app = launch("homePhonePlaying")
         require(Self.row, in: app, "the Playing on iPhone row").tap()

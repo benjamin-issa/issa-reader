@@ -109,11 +109,28 @@ public final class PhoneBridge: PhoneLinkReceiver {
 
     /// The book playing on the iPhone, or nil when nothing is.
     ///
-    /// Said to the Watch when it changes, and never saved: it is not part
-    /// of the record kept between launches, so there is nothing to write.
+    /// Said to the Watch when it changes, with the time it was said
+    /// (`PhoneNowPlaying.at`), and never saved: it is not part of the record
+    /// kept between launches, so there is nothing to write.
     public func nowPlayingChanged(_ playing: PhoneNowPlaying?) {
-        guard playing != state.nowPlaying else { return }
-        state.setNowPlaying(playing)
+        guard let playing else {
+            guard state.nowPlaying != nil else { return }
+            state.setNowPlaying(nil)
+            publish()
+            return
+        }
+        guard !playing.isSameBook(as: state.nowPlaying) else { return }
+        state.setNowPlaying(playing.confirmed(at: now()))
+        publish()
+    }
+
+    /// The book is still playing: said again, at the time it is said, though
+    /// nothing else has changed. A Watch tells by that time an iPhone still
+    /// playing from one that stopped without a word, killed or crashed while
+    /// it played.
+    public func nowPlayingConfirmed() {
+        guard let playing = state.nowPlaying else { return }
+        state.setNowPlaying(playing.confirmed(at: now()))
         publish()
     }
 
