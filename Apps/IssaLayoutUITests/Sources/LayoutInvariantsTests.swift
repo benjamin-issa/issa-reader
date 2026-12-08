@@ -86,6 +86,33 @@ final class LayoutInvariantsTests: XCTestCase {
         assertScrollContentFits(root, reference())
     }
 
+    /// …but one with a label is something to read, and is measured.
+    func testALabelledElementUnderAListFails() {
+        let root = Fake.node(type: .collectionView, x: 0, width: 402, children: [
+            Fake.node(type: .other, x: -16, width: 434, label: "Currently reading", children: []),
+        ])
+        expectingFailure(containing: "pt scroll view") {
+            assertScrollContentFits(root, reference())
+        }
+    }
+
+    /// …and one that reaches further than the backdrops UIKit draws, or
+    /// further on one side than the other, is not one of them.
+    func testAWideOrLopsidedEmptyElementUnderAListFails() {
+        let wide = Fake.node(type: .collectionView, x: 0, width: 402, children: [
+            Fake.node(type: .other, x: -40, width: 482, children: []),
+        ])
+        expectingFailure(containing: "pt scroll view") {
+            assertScrollContentFits(wide, reference())
+        }
+        let lopsided = Fake.node(type: .collectionView, x: 0, width: 402, children: [
+            Fake.node(type: .other, x: -2, width: 434, children: []),
+        ])
+        expectingFailure(containing: "pt scroll view") {
+            assertScrollContentFits(lopsided, reference())
+        }
+    }
+
     /// …but the same element with something in it, or under a scroll view, is.
     func testAnOverWideElementWithContentUnderAListFails() {
         let filled = Fake.node(type: .collectionView, x: 0, width: 402, children: [
@@ -254,30 +281,34 @@ private enum Fake {
         x: CGFloat,
         width: CGFloat,
         identifier: String = "",
+        label: String = "",
         children: [XCUIElementSnapshot]
     ) -> XCUIElementSnapshot {
         Snapshot(
             elementType: type,
             identifier: identifier,
+            label: label,
             frame: CGRect(x: x, y: 100, width: width, height: 20),
             children: children)
     }
 
     // `XCUIElementSnapshot` is not Sendable and this project builds with strict
     // concurrency, so the initialiser has to promise what the type already is:
-    // three `let`s and an array of the same, built and read on one actor.
+    // four `let`s and an array of the same, built and read on one actor.
     private final class Snapshot: NSObject, XCUIElementSnapshot, @unchecked Sendable {
         let elementType: XCUIElement.ElementType
         let identifier: String
+        let label: String
         let frame: CGRect
         let children: [any XCUIElementSnapshot]
 
         init(
-            elementType: XCUIElement.ElementType, identifier: String,
+            elementType: XCUIElement.ElementType, identifier: String, label: String,
             frame: CGRect, children: [any XCUIElementSnapshot]
         ) {
             self.elementType = elementType
             self.identifier = identifier
+            self.label = label
             self.frame = frame
             self.children = children
         }
@@ -290,7 +321,6 @@ private enum Fake {
         var verticalSizeClass: XCUIElement.SizeClass { .unspecified }
         var value: Any? { nil }
         var placeholderValue: String? { nil }
-        var label: String { "" }
         var title: String { "" }
         var parent: XCUIElementSnapshot? { nil }
         var dictionaryRepresentation: [XCUIElement.AttributeName: Any] { [:] }

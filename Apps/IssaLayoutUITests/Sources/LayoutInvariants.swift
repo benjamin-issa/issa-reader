@@ -135,12 +135,23 @@ enum LayoutInvariants {
     /// this check met: no identifier, no label, no children, and 16 points
     /// wider than the list on each side. Whatever UIKit draws with them, it is
     /// not content refusing the list's width, which has something in it.
-    /// Narrow on purpose: only under a collection view, and only empty. A row
-    /// is a cell, and a scroll view's over-wide child is still caught.
+    /// Narrow on purpose: only under a collection view, only empty, and only
+    /// as far over as that: at most `backdropOverhang` on each side, the two
+    /// sides even. A row is a cell, a scroll view's over-wide child is still
+    /// caught, and so is an empty one that reaches further or sits to one
+    /// side.
     static func isEmptyListBackdrop(_ node: XCUIElementSnapshot, in container: XCUIElementSnapshot) -> Bool {
-        container.elementType == .collectionView && node.elementType == .other
-            && node.identifier.isEmpty && node.label.isEmpty && node.children.isEmpty
+        guard container.elementType == .collectionView, node.elementType == .other,
+              node.identifier.isEmpty, node.label.isEmpty, node.children.isEmpty
+        else { return false }
+        let leading = container.frame.minX - node.frame.minX
+        let trailing = node.frame.maxX - container.frame.maxX
+        return leading <= backdropOverhang && trailing <= backdropOverhang && abs(leading - trailing) <= 1
     }
+
+    /// The most an empty list backdrop has been seen to reach past its list
+    /// on one side, 16 points, and a point to spare.
+    static let backdropOverhang: CGFloat = 17
 
     static func describe(_ node: XCUIElementSnapshot) -> String {
         let id = node.identifier.isEmpty ? "" : " #\(node.identifier)"
