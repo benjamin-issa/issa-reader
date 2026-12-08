@@ -116,12 +116,18 @@ struct WatchAddBookRow: View {
             }
         }
         .contextMenu {
-            if row.isOn {
-                Button(PhoneWatchCopy.removeFromWatch, systemImage: "trash", role: .destructive) {
-                    watch.keep(row.id, onWatch: false)
+            // Headed by the book, as the tick's menu is, so it is never one
+            // bare row floating by itself.
+            Section(row.title) {
+                if row.isOn {
+                    Button(PhoneWatchCopy.removeFromWatch, systemImage: "trash", role: .destructive) {
+                        watch.keep(row.id, onWatch: false)
+                    }
+                } else {
+                    Button(PhoneWatchCopy.addToWatch, systemImage: "plus.circle") {
+                        watch.keep(row.id, onWatch: true)
+                    }
                 }
-            } else {
-                Button(PhoneWatchCopy.addToWatch, systemImage: "plus.circle") { watch.keep(row.id, onWatch: true) }
             }
         }
         .accessibilityElement(children: .contain)
