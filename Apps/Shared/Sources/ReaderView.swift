@@ -2139,13 +2139,24 @@ public struct ReaderView: View {
                 // it is what a reader who has cleared the screen still wants —
                 // which turned out not to be true of the reader.
                 if !model.progressText.isEmpty {
-                    Text(model.progressText)
-                        .font(Typography.caption.monospacedDigit())
-                        .foregroundStyle(model.style.theme.text.opacity(0.55))
-                        .contentTransition(.numericText())
-                        // The page element already says where the reader is, in
-                        // words. Left visible, this would follow it as "3 slash 12".
-                        .accessibilityHidden(true)
+                    Button {
+                        settings.readerStyle.progressDisplay = settings.readerStyle.progressDisplay.toggled
+                    } label: {
+                        Text(model.progressText)
+                            .font(Typography.caption.monospacedDigit())
+                            .foregroundStyle(model.style.theme.text.opacity(0.55))
+                            .contentTransition(.numericText())
+                            .frame(minWidth: 44, maxHeight: .infinity, alignment: .trailing)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(model.spokenProgressToggle)
+                    .accessibilityHint(
+                        settings.readerStyle.progressDisplay == .book
+                            ? "Shows book page"
+                            : "Shows book percentage",
+                    )
+                    .accessibilityIdentifier("reader.progress")
                 }
             }
         }

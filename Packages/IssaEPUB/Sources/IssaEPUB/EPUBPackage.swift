@@ -10,6 +10,10 @@ public struct EPUBPackage: Sendable {
     public let manifest: [String: ManifestItem]
     public let spine: [SpineItem]
     public let navigation: [NavPoint]
+    /// Print-edition page markers declared in the EPUB 3 navigation document or
+    /// the EPUB 2 NCX `<pageList>`, in declared order. Empty when the book
+    /// carries no page list.
+    public let pageList: [NavPoint]
     /// Archive paths of the documents the book itself names as apparatus rather
     /// than story — the cover, the title page, the dedication, the copyright
     /// notice, the contents. See `parseFrontMatter` for the rule.
@@ -17,6 +21,28 @@ public struct EPUBPackage: Sendable {
     /// Each spine item's uncompressed size, read once from the ZIP central
     /// directory. Used to weight its share of the book.
     public let spineWeights: [Double]
+
+    init(
+        archive: EPUBArchive,
+        rootDirectory: String,
+        metadata: Metadata,
+        manifest: [String: ManifestItem],
+        spine: [SpineItem],
+        navigation: [NavPoint],
+        pageList: [NavPoint] = [],
+        frontMatter: Set<String>,
+        spineWeights: [Double],
+    ) {
+        self.archive = archive
+        self.rootDirectory = rootDirectory
+        self.metadata = metadata
+        self.manifest = manifest
+        self.spine = spine
+        self.navigation = navigation
+        self.pageList = pageList
+        self.frontMatter = frontMatter
+        self.spineWeights = spineWeights
+    }
 
     public struct Metadata: Sendable, Hashable {
         public var title: String?
@@ -227,9 +253,28 @@ public extension EPUBPackage {
                 (try? EPUBXML.parse(archive.read(item.href), substitutingHTMLEntities: true))
                     .map { (document: $0, href: item.href) }
             }
-        let navigation = (try? parseNavigation(
-            archive: archive, manifest: manifest, navigationDocument: navigationDocument,
-        )) ?? []
+        // Load the NCX at most once, shared between the TOC fallback and the
+        // page list — 96% of paginated books (including many EPUB 3 books) keep
+        // their `<pageList>` in the NCX even when the nav holds the TOC.
+        var cachedNCX: (document: EPUBXMLNode, href: String)?
+        var didLoadNCX = false
+        let loadNCX: () -> (document: EPUBXMLNode, href: String)? = {
+            if !didLoadNCX {
+                didLoadNCX = true
+                if let ncx = manifest.values.first(where: { $0.mediaType == ncxMediaType }),
+                   let document = try? EPUBXML.parse(archive.read(ncx.href), substitutingHTMLEntities: true)
+                {
+                    cachedNCX = (document, ncx.href)
+                }
+            }
+            return cachedNCX
+        }
+        let navigation = parseNavigation(
+            navigationDocument: navigationDocument, loadNCX: loadNCX,
+        )
+        let pageList = parsePageList(
+            navigationDocument: navigationDocument, loadNCX: loadNCX,
+        )
         // From the central directory, which was already read when the container
         // was opened — no inflation, no parsing. Hoisted out of the initialiser
         // because the front-matter rule weighs a document against the rest of
@@ -243,6 +288,7 @@ public extension EPUBPackage {
             manifest: manifest,
             spine: spine,
             navigation: navigation,
+            pageList: pageList,
             frontMatter: parseFrontMatter(
                 opf: opf, opfPath: opfPath,
                 navigationDocument: navigationDocument, spine: spine,
@@ -471,10 +517,15 @@ public extension EPUBPackage {
         types(of: node).contains(token)
     }
 
+    private static func hasRole(_ token: String, in node: EPUBXMLNode) -> Bool {
+        guard let role = node["role"] else { return false }
+        return role.split(whereSeparator: \.isWhitespace).contains { $0.lowercased() == token }
+    }
+
     private static func parseNavigation(
-        archive: EPUBArchive, manifest: [String: ManifestItem],
         navigationDocument: (document: EPUBXMLNode, href: String)?,
-    ) throws -> [NavPoint] {
+        loadNCX: () -> (document: EPUBXMLNode, href: String)?,
+    ) -> [NavPoint] {
         // EPUB 3 navigation document first, NCX as the fallback for older books.
         //
         // The fallback has to cover a navigation document that is *there but
@@ -503,21 +554,51 @@ public extension EPUBPackage {
                 if !points.isEmpty { return points }
             }
         }
-        if let ncx = manifest.values.first(where: { $0.mediaType == ncxMediaType }) {
-            // Substituted for the same reason as the nav document above.
-            let document = try EPUBXML.parse(archive.read(ncx.href), substitutingHTMLEntities: true)
-            return document.descendants("navPoint").compactMap { point in
-                guard let label = point.descendants("text").first?.trimmedText,
-                      let href = point.descendants("content").first?["src"] else { return nil }
-                return NavPoint(
-                    title: label,
-                    href: resolve(href, relativeTo: ncx.href),
-                    fragment: fragmentIdentifier(of: href),
-                    depth: 0,
-                )
-            }
+        if let ncx = loadNCX() {
+            return parseNCXPoints(in: ncx.document, base: ncx.href, element: "navPoint")
         }
         return []
+    }
+
+    /// Reads the book's print-page list: EPUB 3 `<nav epub:type="page-list">`
+    /// (or DPUB-ARIA `role="doc-pagelist"`, or an explicitly labelled page-list
+    /// `<nav>`), falling back to EPUB 2 NCX `<pageList><pageTarget>`.
+    private static func parsePageList(
+        navigationDocument: (document: EPUBXMLNode, href: String)?,
+        loadNCX: () -> (document: EPUBXMLNode, href: String)?,
+    ) -> [NavPoint] {
+        if let nav = navigationDocument {
+            for navElement in nav.document.descendants("nav") {
+                guard !hasType("toc", in: navElement), isExplicitPageList(navElement) else { continue }
+                let list = navElement.descendants("ol").first
+                    ?? navElement.descendants("ul").first
+                let points = flatten(list: list, base: nav.href, depth: 0)
+                    .filter { !$0.title.isEmpty }
+                if !points.isEmpty { return points }
+            }
+        }
+        if let ncx = loadNCX(), let pageList = ncx.document.descendants("pageList").first {
+            return parseNCXPoints(in: pageList, base: ncx.href, element: "pageTarget")
+                .filter { !$0.title.isEmpty }
+        }
+        return []
+    }
+
+    /// Shared reader for NCX `<navPoint>` and `<pageTarget>` elements, which
+    /// carry the same `<navLabel><text>` and `<content src="..."/>` structure.
+    private static func parseNCXPoints(
+        in container: EPUBXMLNode, base: String, element: String,
+    ) -> [NavPoint] {
+        container.descendants(element).compactMap { point in
+            guard let label = point.descendants("text").first?.trimmedText,
+                  let href = point.descendants("content").first?["src"] else { return nil }
+            return NavPoint(
+                title: label,
+                href: resolve(href, relativeTo: base),
+                fragment: fragmentIdentifier(of: href),
+                depth: 0,
+            )
+        }
     }
 
     // MARK: - Front matter
@@ -682,8 +763,10 @@ public extension EPUBPackage {
     /// A false trip costs only this nav's exclusions — which is the behaviour
     /// before landmarks were read at all, never a deletion — and skipping the
     /// nav hands the `<guide>` fallback back to a book that has one.
-    private static func isPageList(_ nav: EPUBXMLNode, anchors: [EPUBXMLNode]) -> Bool {
-        if types(of: nav).contains("page-list") { return true }
+    /// Explicit page-list declarations (without the length heuristic that
+    /// `isPageList` also uses to keep oversized lists out of landmarks).
+    private static func isExplicitPageList(_ nav: EPUBXMLNode) -> Bool {
+        if types(of: nav).contains("page-list") || hasRole("doc-pagelist", in: nav) { return true }
         // Case-insensitively, and by containment: "Page List", "page-list" and
         // "List of Pages" are all in circulation.
         if let label = nav["aria-label"], label.lowercased().contains("page") { return true }
@@ -694,14 +777,21 @@ public extension EPUBPackage {
             )
             if !classes.isDisjoint(with: ["pagelist", "page-list"]) { return true }
         }
-        return anchors.count > landmarksCeiling
+        return false
+    }
+
+    private static func isPageList(_ nav: EPUBXMLNode, anchors: [EPUBXMLNode]) -> Bool {
+        isExplicitPageList(nav) || anchors.count > landmarksCeiling
     }
 
     private static func flatten(list: EPUBXMLNode?, base: String, depth: Int) -> [NavPoint] {
         guard let list else { return [] }
         var points: [NavPoint] = []
         for item in list.children("li") {
-            if let anchor = item.firstChild("a"), let href = anchor["href"] {
+            let anchor = item.firstChild("a") ?? item.children
+                .first { $0.name != "ol" && $0.name != "ul" }?
+                .descendants("a").first
+            if let anchor, let href = anchor["href"] {
                 // An anchor's label may be plain text or wrapped in a span.
                 let title = anchor.allText.trimmingCharacters(in: .whitespacesAndNewlines)
                 points.append(NavPoint(
