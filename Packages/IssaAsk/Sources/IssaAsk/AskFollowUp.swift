@@ -72,7 +72,11 @@ enum AskFollowUp {
         var spent = 0
         for (age, exchange) in exchanges.reversed().enumerated() {
             let question = scrub(exchange.question)
-            let whole = "Question: \(question)\nAnswer: \(scrub(withoutCitationMarks(exchange.answer)))"
+            let highlightPrefix: String = exchange.highlight.flatMap { raw in
+                let scrubbed = scrub(raw).trimmingCharacters(in: .whitespacesAndNewlines)
+                return scrubbed.isEmpty ? nil : "Highlighted text: \(scrubbed)\n"
+            } ?? ""
+            let whole = "\(highlightPrefix)Question: \(question)\nAnswer: \(scrub(withoutCitationMarks(exchange.answer)))"
             let wholeCost = AskPromptBuilder.conservativeTokens(whole)
             if age < 3 || spent + wholeCost <= tokenBudget {
                 newestFirst.append(whole)

@@ -38,6 +38,13 @@ final class AskJob {
         let id = UUID()
         let question: String
         let answer: AskAnswer
+        let highlight: AskHighlight?
+
+        init(question: String, answer: AskAnswer, highlight: AskHighlight? = nil) {
+            self.question = question
+            self.answer = answer
+            self.highlight = highlight
+        }
     }
 
     /// Maximum follow-up turns in one open sheet before offering a fresh
@@ -47,6 +54,8 @@ final class AskJob {
 
     let bookUUID: String
     let question: String
+    /// Highlighted text this turn was asked about, on Turn 1 only.
+    let highlight: AskHighlight?
     /// Exchanges already answered in this sheet, in chronological order.
     let earlier: [Exchange]
     /// The engine that answered, kept for conversations that take follow-ups
@@ -115,9 +124,11 @@ final class AskJob {
         earlier: [Exchange] = [],
         engine: AskEngine? = nil,
         seriesScope: AskScope? = nil,
+        highlight: AskHighlight? = nil,
     ) {
         self.bookUUID = bookUUID
         self.question = question
+        self.highlight = highlight
         self.earlier = earlier
         self.engine = engine
         self.boundary = boundary
@@ -131,7 +142,9 @@ final class AskJob {
     /// locked boundary, series scope, answerer, model metadata and engine.
     convenience init(following previous: AskJob, question: String) {
         let prior: [Exchange] = if case let .answered(answer) = previous.state {
-            previous.earlier + [Exchange(question: previous.question, answer: answer)]
+            previous.earlier + [Exchange(
+                question: previous.question, answer: answer, highlight: previous.highlight,
+            )]
         } else {
             previous.earlier
         }
@@ -144,6 +157,7 @@ final class AskJob {
             earlier: prior,
             engine: previous.engine,
             seriesScope: previous.seriesScope,
+            highlight: nil,
         )
         copyProviderMetadata(from: previous)
     }
@@ -177,6 +191,7 @@ final class AskJob {
             earlier: Array(earlier.dropLast()),
             engine: engine,
             seriesScope: seriesScope,
+            highlight: last.highlight,
         )
         restored.copyProviderMetadata(from: self)
         restored.state = .answered(last.answer)

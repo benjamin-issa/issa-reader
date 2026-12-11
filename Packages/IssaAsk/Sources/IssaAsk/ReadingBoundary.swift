@@ -69,4 +69,33 @@ public struct ReadingBoundary: Sendable, Hashable, Codable {
     /// and `FrontMatterClassifier.Classification.hidden(atSpine:)` hides all
     /// front and back matter (including next-book previews at the back).
     public static let endOfBook = ReadingBoundary(spineIndex: .max, charOffset: .max)
+
+    /// Lifts the boundary to the end of a visible highlight in the same chapter
+    /// when narration is running behind where the reader highlighted on screen.
+    public func reaching(_ highlight: AskHighlight) -> ReadingBoundary {
+        guard highlight.spineIndex == spineIndex, highlight.end > charOffset else { return self }
+        var lifted = self
+        lifted.charOffset = highlight.end
+        return lifted
+    }
+}
+
+/// Text the reader highlighted on the page they are reading to ask about.
+///
+/// Carried by value on the first question only — never stored as engine state —
+/// so follow-ups naturally stay on topic or move on while keeping the first
+/// turn's quote in conversation history.
+public struct AskHighlight: Sendable, Hashable, Codable {
+    /// The highlighted excerpt, trimmed of outer whitespace.
+    public var text: String
+    /// Index into `EPUBPackage.spine` where the highlight lives.
+    public var spineIndex: Int
+    /// UTF-16 end offset into the chapter's rendered string.
+    public var end: Int
+
+    public init(text: String, spineIndex: Int, end: Int) {
+        self.text = text
+        self.spineIndex = spineIndex
+        self.end = end
+    }
 }

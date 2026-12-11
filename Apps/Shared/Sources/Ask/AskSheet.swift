@@ -30,6 +30,7 @@ struct AskSheet: View {
     let model: ReaderModel
     var layout: Layout = .sheet
     let sheetID: UUID
+    @Binding var highlight: AskHighlight?
     @Environment(AskCoordinator.self) private var coordinator
     @Environment(PlaybackSettings.self) private var settings
     @Environment(AppModel.self) private var app: AppModel?
@@ -94,6 +95,20 @@ struct AskSheet: View {
     /// two-line answer in a half sheet and a nine-line one in the same half
     /// sheet are different failures.
     var onContentHeight: ((CGFloat) -> Void)?
+
+    init(
+        model: ReaderModel,
+        layout: Layout = .sheet,
+        sheetID: UUID,
+        highlight: Binding<AskHighlight?> = .constant(nil),
+        onContentHeight: ((CGFloat) -> Void)? = nil,
+    ) {
+        self.model = model
+        self.layout = layout
+        self.sheetID = sheetID
+        self._highlight = highlight
+        self.onContentHeight = onContentHeight
+    }
 
     private var job: AskJob? { coordinator.job(for: model.book.uuid) }
 
@@ -331,7 +346,7 @@ struct AskSheet: View {
     @ViewBuilder
     private func latestTurn(_ job: AskJob) -> some View {
         VStack(alignment: .leading, spacing: Metrics.spacing16) {
-            QuestionBubble(text: job.question, maxWidth: bubbleWidth)
+            QuestionBubble(text: job.question, highlight: job.highlight?.text, maxWidth: bubbleWidth)
             switch job.state {
             case .working:
                 working(job)
@@ -355,7 +370,7 @@ struct AskSheet: View {
     /// the footnote, the actions or the pill, which belong to the latest.
     private func earlierTurn(_ exchange: AskJob.Exchange, scope: AskScope?) -> some View {
         VStack(alignment: .leading, spacing: Metrics.spacing16) {
-            QuestionBubble(text: exchange.question, maxWidth: bubbleWidth)
+            QuestionBubble(text: exchange.question, highlight: exchange.highlight?.text, maxWidth: bubbleWidth)
             AnswerText(text: exchange.answer.text)
             AskSourcesRow(
                 sources: exchange.answer.sources,
@@ -405,25 +420,27 @@ struct AskSheet: View {
             // off the screen, and `AskSourcesRow` explains why a horizontal
             // scroller inside a sheet detent is a gesture fight. It is the same
             // layout the book details screen wraps its tags with.
-            FlowRow(spacing: Metrics.spacing8) {
-                ForEach(chips, id: \.self) { chip in
-                    Button {
-                        send(chip, includeSeries: false)
-                    } label: {
-                        Text(chip)
-                            .font(Typography.footnote)
-                            .foregroundStyle(Palette.inkSecondary)
-                            .lineLimit(2)
-                            .multilineTextAlignment(.leading)
-                            .padding(.horizontal, Metrics.spacing12)
-                            // The text's own height and 8 above and below, as
-                            // before 1.10.0: a 44-point minimum in build 76
-                            // made the chips look swollen (the user, 3 Dec 2026).
-                            .padding(.vertical, Metrics.spacing8)
-                            .background(Palette.surface, in: Capsule())
-                            .overlay(Capsule().strokeBorder(Palette.border, lineWidth: 1))
+            if highlight == nil {
+                FlowRow(spacing: Metrics.spacing8) {
+                    ForEach(chips, id: \.self) { chip in
+                        Button {
+                            send(chip, includeSeries: false)
+                        } label: {
+                            Text(chip)
+                                .font(Typography.footnote)
+                                .foregroundStyle(Palette.inkSecondary)
+                                .lineLimit(2)
+                                .multilineTextAlignment(.leading)
+                                .padding(.horizontal, Metrics.spacing12)
+                                // The text's own height and 8 above and below, as
+                                // before 1.10.0: a 44-point minimum in build 76
+                                // made the chips look swollen (the user, 3 Dec 2026).
+                                .padding(.vertical, Metrics.spacing8)
+                                .background(Palette.surface, in: Capsule())
+                                .overlay(Capsule().strokeBorder(Palette.border, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
             }
 
@@ -853,7 +870,7 @@ struct AskSheet: View {
 
     private var placeholder: String {
         switch composerMode {
-        case .newQuestion: AskAICopy.sheetFieldNew
+        case .newQuestion: highlight == nil ? AskAICopy.sheetFieldNew : AskAICopy.sheetFieldHighlighted
         case .followUp: AskAICopy.sheetFieldFollowUp
         case .another: AskAICopy.sheetFieldAnother
         case .waiting: job?.engine == nil ? AskAICopy.sheetFieldAnother : AskAICopy.sheetFieldFollowUp
@@ -878,6 +895,33 @@ struct AskSheet: View {
                 .fill(Palette.border)
                 .frame(height: 1)
             VStack(alignment: .leading, spacing: Metrics.spacing8) {
+                if mode == .newQuestion, let activeHighlight = highlight {
+                    HStack(alignment: .center, spacing: Metrics.spacing8) {
+                        HighlightQuote(text: activeHighlight.text)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Button {
+                            highlight = nil
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(Palette.inkTertiary)
+                                .frame(width: 32, height: 32)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(AskAICopy.sheetClearHighlight)
+                        .accessibilityIdentifier("ask.highlight.clear")
+                    }
+                    .padding(.leading, Metrics.spacing12)
+                    .padding(.trailing, Metrics.spacing4)
+                    .padding(.vertical, Metrics.spacing8)
+                    .background(Palette.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(Palette.border, lineWidth: 1)
+                    }
+                    .accessibilityIdentifier("ask.highlight.strip")
+                }
                 if !alternatives.isEmpty {
                     voiceAlternativesBar(alternatives)
                 }
@@ -978,7 +1022,10 @@ struct AskSheet: View {
         // The device, chosen while it cannot answer yet: the caption already
         // says why, and the question stays in the field.
         if answerer == .device, !availability.isReady { return }
-        guard let source = model.askSource(), let boundary = model.readingBoundary() else {
+        let activeHighlight = highlight
+        guard let source = model.askSource(),
+              let boundary = model.readingBoundary(reaching: activeHighlight)
+        else {
             isStillOpening = true
             return
         }
@@ -987,7 +1034,9 @@ struct AskSheet: View {
             seriesScope: includeSeries
                 ? seriesResolution.scope(current: source, boundary: boundary, earlier: seriesVolumes)
                 : nil,
+            highlight: activeHighlight,
         )
+        highlight = nil
         isStillOpening = false
         fieldFocused = false
         draft = ""
@@ -996,10 +1045,13 @@ struct AskSheet: View {
     /// The job's question again, from where the reader is now and with the
     /// earlier books it was asked with.
     private func askAgain(_ job: AskJob) {
-        guard let source = model.askSource(), let boundary = model.readingBoundary() else { return }
+        guard let source = model.askSource(),
+              let boundary = model.readingBoundary(reaching: job.highlight)
+        else { return }
         coordinator.ask(
             job.question, source: source, boundary: boundary, answerer: job.answerer,
             seriesScope: job.seriesScope?.withCurrent(source: source, boundary: boundary),
+            highlight: job.highlight,
         )
     }
 
@@ -1206,8 +1258,9 @@ struct AskSheet: View {
         voiceReadNames = []
         let player = model.readalong?.player
         let existing = draft
+        let activeHighlight = highlight
         let source = model.askSource()
-        let boundary = model.readingBoundary()
+        let boundary = model.readingBoundary(reaching: activeHighlight)
         let coordinator = self.coordinator
         coordinator.voice.start(
             bookUUID: model.book.uuid,
@@ -1219,7 +1272,7 @@ struct AskSheet: View {
                 // so tap-mic and Hold-to-Open both get full series hints.
                 await seriesLoadTask?.value
                 guard let resolvedSource = source ?? model.askSource(),
-                      let resolvedBoundary = boundary ?? model.readingBoundary()
+                      let resolvedBoundary = boundary ?? model.readingBoundary(reaching: activeHighlight)
                 else { return [] }
                 // The conversation's own scope once there is one; otherwise
                 // the one a series question asked now would have.
@@ -1498,7 +1551,10 @@ struct AskSheet: View {
                 // carry the conversation on.
                 if job.answeredBy != .device, failure.offersDeviceInstead, availability.isReady {
                     Button(isFollowUp ? AskAICopy.sheetAskOnDeviceInstead : "Answer on this \(AskDevice.noun)") {
-                        coordinator.ask(job.question, in: model, answerer: .device)
+                        coordinator.ask(
+                            job.question, in: model, answerer: .device,
+                            highlight: job.highlight,
+                        )
                     }
                     .font(Typography.callout)
                     .foregroundStyle(Palette.tangerineText.color)
@@ -1554,31 +1610,85 @@ struct AskSheet: View {
 
 // MARK: -
 
+/// Compact quoted highlight: one or two lines (`beginning … end` when long),
+/// and a small bounded scroll box when a long quote is tapped so it never
+/// takes over the sheet or stretches short quotes into empty space.
+private struct HighlightQuote: View {
+    let text: String
+    @State private var expanded = false
+
+    private var singleLine: String {
+        text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
+    private var canExpand: Bool {
+        singleLine.count > 90
+    }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: Metrics.spacing8) {
+            Capsule()
+                .fill(Palette.tangerine)
+                .frame(width: 2.5)
+                .padding(.vertical, 2)
+            if expanded && canExpand {
+                ScrollView {
+                    Text(text)
+                        .font(Typography.footnote)
+                        .foregroundStyle(Palette.inkSecondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .contentShape(Rectangle())
+                .onTapGesture { expanded = false }
+            } else {
+                Text(singleLine)
+                    .font(Typography.footnote)
+                    .foregroundStyle(Palette.inkSecondary)
+                    .lineLimit(2)
+                    .truncationMode(.middle)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        if canExpand { expanded = true }
+                    }
+            }
+        }
+        .frame(maxHeight: (expanded && canExpand) ? 96 : nil)
+        .fixedSize(horizontal: false, vertical: !(expanded && canExpand))
+    }
+}
+
 /// The reader's question, as a messages screen draws one: on the right, in a
 /// bubble.
 private struct QuestionBubble: View {
     let text: String
+    var highlight: String? = nil
     let maxWidth: CGFloat
 
     var body: some View {
         HStack {
             Spacer(minLength: Metrics.spacing48)
-            Text(text)
-                .font(Typography.body)
-                .foregroundStyle(Palette.ink)
-                .fixedSize(horizontal: false, vertical: true)
-                .textSelection(.enabled)
-                .padding(.vertical, Metrics.spacing8)
-                .padding(.horizontal, Metrics.spacing12)
-                .background(Palette.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(Palette.border, lineWidth: 1)
+            VStack(alignment: .leading, spacing: Metrics.spacing8) {
+                if let highlight {
+                    HighlightQuote(text: highlight)
                 }
-                .frame(maxWidth: maxWidth, alignment: .trailing)
+                Text(text)
+                    .font(Typography.body)
+                    .foregroundStyle(Palette.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            }
+            .padding(.vertical, Metrics.spacing8)
+            .padding(.horizontal, Metrics.spacing12)
+            .background(Palette.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(Palette.border, lineWidth: 1)
+            }
+            .frame(maxWidth: maxWidth, alignment: .trailing)
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("You asked: \(text)")
+        .accessibilityLabel(highlight == nil ? "You asked: \(text)" : "About highlighted text, you asked: \(text)")
     }
 }
 

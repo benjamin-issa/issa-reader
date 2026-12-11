@@ -331,11 +331,13 @@ public actor AskEngine {
         question: String,
         source: BookSource,
         boundary: ReadingBoundary,
+        highlight: AskHighlight? = nil,
     ) -> AsyncThrowingStream<AskEvent, any Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
                 await self.perform(
-                    question: question, source: source, boundary: boundary, into: continuation,
+                    question: question, source: source, boundary: boundary,
+                    highlight: highlight, into: continuation,
                 )
             }
             continuation.onTermination = { _ in task.cancel() }
@@ -357,7 +359,7 @@ public actor AskEngine {
                 }
                 await self.perform(
                     question: question, source: asked.source, boundary: asked.boundary,
-                    into: continuation,
+                    highlight: nil, into: continuation,
                 )
             }
             continuation.onTermination = { _ in task.cancel() }
@@ -368,11 +370,13 @@ public actor AskEngine {
         question: String,
         source: BookSource,
         boundary: ReadingBoundary,
+        highlight: AskHighlight? = nil,
         into continuation: AsyncThrowingStream<AskEvent, any Error>.Continuation,
     ) async {
         do {
             try await answer(
-                question: question, source: source, boundary: boundary, into: continuation,
+                question: question, source: source, boundary: boundary,
+                highlight: highlight, into: continuation,
             )
             continuation.finish()
         } catch is CancellationError {
@@ -391,6 +395,7 @@ public actor AskEngine {
         question: String,
         source: BookSource,
         boundary: ReadingBoundary,
+        highlight: AskHighlight? = nil,
         into continuation: AsyncThrowingStream<AskEvent, any Error>.Continuation,
     ) async throws {
         try Task.checkCancellation()
@@ -436,6 +441,11 @@ public actor AskEngine {
         // turns and their cited excerpts carried in front of it.
         let restates = conversation?.hasHistory == true
         let sanitised = QueryTerms.sanitise(question)
+        let highlightText: String? = highlight.flatMap { raw in
+            let trimmed = raw.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return nil }
+            return AskPromptBuilder.fittedHighlight(trimmed, contextSize: builderContextSize)
+        }
         let isContinuation = (followsUp || restates) && lastExchange != nil
             && AskFollowUp.isContinuation(sanitised)
         let followUpLimit = AskFollowUp.retrievalLimit(
@@ -456,15 +466,43 @@ public actor AskEngine {
             AskProfile.SemanticOptions.followUp(passages: followUpLimit, ceiling: followUpCeiling)
         }
         let activeSemanticOptions = followsUp ? followUpSemantic : profile.semantic
-        let (retrieval, usedSemantic) = try await retrieve(
+        let volumeOrder: (String) -> Int = { [scope] uuid in
+            scope?.volumeOrder(for: uuid) ?? 0
+        }
+        var (retrieval, usedSemantic) = try await retrieve(
             question: question,
             source: source,
             boundary: boundary,
             limit: retrievalLimit,
-            allowsFastPath: Self.usesKinshipFastPath && !followsUp,
+            allowsFastPath: Self.usesKinshipFastPath && !followsUp && highlightText == nil,
             recencyPassages: followsUp ? 0 : profile.recencyPassages,
             semanticOptions: activeSemanticOptions,
         )
+        // A highlighted excerpt runs its own plain book-text search and blends
+        // into the question's results — never glued onto the question, never
+        // altering question type, and skipped when the question already named
+        // an unread character.
+        if let highlightText {
+            let blockedByQuestion: Bool = if case let .notYet(unmet) = retrieval, !unmet.isEmpty {
+                true
+            } else {
+                false
+            }
+            if !blockedByQuestion {
+                let about = try await retrieve(
+                    question: highlightText,
+                    source: source,
+                    boundary: boundary,
+                    limit: retrievalLimit,
+                    allowsFastPath: false,
+                    recencyPassages: profile.recencyPassages,
+                    semanticOptions: activeSemanticOptions,
+                    isBookText: true,
+                )
+                retrieval = AskRetriever.adding(about.retrieval, to: retrieval, volumeOrder: volumeOrder)
+                usedSemantic = usedSemantic || about.usedSemantic
+            }
+        }
 
         switch retrieval {
         // Two ways the answer is "not yet", and both are settled here rather
@@ -524,9 +562,6 @@ public actor AskEngine {
                 []
             }
             var ranked = rawRanked
-            let volumeOrder: (String) -> Int = { [scope] uuid in
-                scope?.volumeOrder(for: uuid) ?? 0
-            }
             if isContinuation, let prior = lastExchange {
                 let contextual = AskFollowUp.contextualQuery(question: sanitised, after: prior)
                 if contextual != sanitised {
@@ -555,6 +590,18 @@ public actor AskEngine {
             let activeScrubber = profile.scrubsBookIdentity
                 ? (scrubber ?? BookIdentityScrubber(package: source.package))
                 : nil
+            let scrubbedHighlight: String? = highlightText.flatMap { raw in
+                let scrubbed = (activeScrubber?.scrub(raw) ?? raw)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                return scrubbed.isEmpty ? nil : scrubbed
+            }
+            let turnContextParts = [
+                followsUp ? nil : seriesContextNote,
+                scrubbedHighlight.map(AskPromptBuilder.highlightNote),
+            ].compactMap { $0 }
+            let turnContextNote: String? = turnContextParts.isEmpty
+                ? nil
+                : turnContextParts.joined(separator: "\n\n")
             let matchingPrior = followsUp && seeded == nil
                 ? AskFollowUp.matchingPriorOrdinals(for: ranked, in: shown, limit: 4)
                 : []
@@ -645,7 +692,8 @@ public actor AskEngine {
                 do {
                     generated = try await generateEverythingRead(
                         question: sanitised, ranked: candidates, options: options, source: source,
-                        boundary: boundary, render: render, into: continuation,
+                        boundary: boundary, contextNote: turnContextNote, render: render,
+                        into: continuation,
                     )
                 } catch let failure as AskFailure where failure == .tooMuchContext {
                     // The window was smaller than the estimate said. The
@@ -669,6 +717,7 @@ public actor AskEngine {
                         priorShown: (!followsUp || seeded != nil) ? [:] : shown,
                         followsUp: followsUp,
                         priorMatchNote: priorMatchNote,
+                        contextNote: turnContextNote,
                         into: continuation,
                     )
                 } catch let failure as AskFailure where failure == .tooMuchContext && restates {
@@ -689,6 +738,7 @@ public actor AskEngine {
                 // next question can be restated with it. Never a withheld one.
                 conversation.append(.init(
                     question: sanitised, answer: final.text, cited: final.sources.map(\.passage),
+                    highlight: highlightText,
                 ))
                 lastExchange = (sanitised, final.text)
             } else if let thread {
@@ -713,6 +763,10 @@ public actor AskEngine {
         }
     }
 
+    private var builderContextSize: Int {
+        model.contextSize
+    }
+
     private func retrieve(
         question: String,
         source: BookSource,
@@ -721,6 +775,7 @@ public actor AskEngine {
         allowsFastPath: Bool,
         recencyPassages: Int,
         semanticOptions: AskProfile.SemanticOptions?,
+        isBookText: Bool = false,
     ) async throws -> (retrieval: AskRetriever.Retrieval, usedSemantic: Bool) {
         try await AskRetriever.retrieve(
             question: question,
@@ -730,6 +785,7 @@ public actor AskEngine {
             recencyPassages: recencyPassages,
             embedder: embedder,
             semanticOptions: semanticOptions,
+            isBookText: isBookText,
         )
     }
 
@@ -786,6 +842,7 @@ public actor AskEngine {
         options: AskGenerationOptions,
         source: BookSource,
         boundary: ReadingBoundary,
+        contextNote: String?,
         render: AskPromptBuilder.Render,
         into continuation: AsyncThrowingStream<AskEvent, any Error>.Continuation,
     ) async throws -> (answer: AskAnswer, shown: [Int: Passage]) {
@@ -801,7 +858,6 @@ public actor AskEngine {
             []
         }
         let instructions = activeInstructions
-        let contextNote = seriesContextNote
         let seriesNote: String? = hasSeriesSearchTool ? AskPromptBuilder.seriesSearchNote : nil
         let bookLabel = bookLabeler
         return try await turnstile.withTurn { () async throws -> (answer: AskAnswer, shown: [Int: Passage]) in
@@ -1184,6 +1240,7 @@ public actor AskEngine {
         priorShown: [Int: Passage] = [:],
         followsUp: Bool = false,
         priorMatchNote: String? = nil,
+        contextNote: String? = nil,
         into continuation: AsyncThrowingStream<AskEvent, any Error>.Continuation,
     ) async throws -> (answer: AskAnswer, shown: [Int: Passage]) {
         let activeCeiling = passageCeilingOverride ?? self.profile.passageCeiling
@@ -1191,7 +1248,6 @@ public actor AskEngine {
             base: followsUp ? AskPromptBuilder.followUpReminder : self.profile.reminder,
         )
         let instructions = activeInstructions
-        let contextNote = followsUp ? nil : seriesContextNote
         let bookLabel = bookLabeler
         return try await turnstile.withTurn { () async throws -> (answer: AskAnswer, shown: [Int: Passage]) in
             var lastFailure = AskFailure.tooMuchContext

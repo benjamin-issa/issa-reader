@@ -85,6 +85,12 @@ public struct QueryTerms: Sendable, Hashable {
     /// paragraph, not a question, and every token in it dilutes the match.
     public static let maximumQuestionLength = 300
 
+    /// Collapses runs of whitespace and newlines into single spaces without
+    /// applying the 300-character question clamp.
+    static func collapsed(_ text: String) -> String {
+        text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
     /// - Parameter knownNames: the book's own name table, bounded by the
     ///   reading position. A token matching one is promoted to a name even when
     ///   `NLTagger` did not tag it — invented names ("Cheshire", "Bilbo") are
@@ -94,10 +100,15 @@ public struct QueryTerms: Sendable, Hashable {
     ///   name table, *not* bounded — see `AskIndexStore.nameWords(in:)`. Read
     ///   only to decide which of the question's lower-case words the spoiler
     ///   probe checks; never a search term and never a promotion.
+    /// - Parameter isBookText: true when extracting search terms from
+    ///   highlighted book text rather than a reader's question: skips question
+    ///   classification, kinship expansion, the 300-char clamp and the spoiler
+    ///   probe, and orders proper names ahead of prose words.
     public static func extract(
         from question: String, knownNames: [String] = [], bookNames: Set<String> = [],
+        isBookText: Bool = false,
     ) -> QueryTerms {
-        let sanitised = sanitise(question)
+        let sanitised = isBookText ? collapsed(question) : sanitise(question)
         let known = Set(knownNames.map { tokens(in: $0).joined(separator: " ") })
 
         var names = taggedNames(in: sanitised)
@@ -124,12 +135,37 @@ public struct QueryTerms: Sendable, Hashable {
             terms.append(token)
         }
         // A tagged multi-word name contributes its parts as search tokens; FTS5
-        // indexes words, not phrases.
-        for name in names {
-            for part in tokens(in: name).map(strippingPossessive)
-                where !terms.contains(part) && part.count > 1 {
-                terms.append(part)
+        // indexes words, not phrases. For book text, place name tokens first so
+        // `FTSQuery.maximumTokens` never drops a character/place name from a
+        // long highlighted paragraph.
+        if isBookText {
+            var nameParts: [String] = []
+            for name in names {
+                for part in tokens(in: name).map(strippingPossessive)
+                    where part.count > 1 && !nameParts.contains(part) {
+                    nameParts.append(part)
+                }
             }
+            let rest = terms.filter { !nameParts.contains($0) }
+            terms = nameParts + rest
+        } else {
+            for name in names {
+                for part in tokens(in: name).map(strippingPossessive)
+                    where !terms.contains(part) && part.count > 1 {
+                    terms.append(part)
+                }
+            }
+        }
+
+        if isBookText {
+            return QueryTerms(
+                question: sanitised,
+                names: names,
+                terms: terms,
+                kinshipGroups: [],
+                nameCandidates: [],
+                kind: .general(nil),
+            )
         }
 
         // Classified from the names already found, rather than running

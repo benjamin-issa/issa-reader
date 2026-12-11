@@ -135,6 +135,7 @@ public struct AskRetriever: Sendable {
         limit: Int = Limits.excerpts,
         semanticRetriever: SemanticRetriever?,
         semanticOptions: AskProfile.SemanticOptions?,
+        isBookText: Bool = false,
     ) async throws -> (retrieval: Retrieval, usedSemantic: Bool) {
         // The book's own names, bounded by the position, so an invented one the
         // general-purpose tagger misses ("Cheshire", "Ryn") is still recognised
@@ -146,7 +147,9 @@ public struct AskRetriever: Sendable {
         // lower-case words the probe below checks, and an empty set would
         // quietly check fewer.
         let bookNames = try await store.nameWords(in: bookUUID)
-        let terms = QueryTerms.extract(from: question, knownNames: known, bookNames: bookNames)
+        let terms = QueryTerms.extract(
+            from: question, knownNames: known, bookNames: bookNames, isBookText: isBookText,
+        )
 
         // Every question, a recap's included. "What has happened so far?" names
         // nobody and probes nothing — but "What has happened to the Cheshire
@@ -224,13 +227,14 @@ public struct AskRetriever: Sendable {
                 }
             }
             do {
-                let sanitised = QueryTerms.sanitise(question)
+                let sanitised = isBookText ? QueryTerms.collapsed(question) : QueryTerms.sanitise(question)
                 if let semantic = try await semanticRetriever.retrieveIfReady(
                     sanitisedQuestion: sanitised,
                     knownNames: known,
                     bookNames: bookNames,
                     options: semanticOptions,
                     fallbackLimit: limit,
+                    isBookText: isBookText,
                 ), !semantic.isEmpty {
                     // For identity questions ("Who is X?"), preserve upstream's
                     // top earliest-introduction passages alongside semantic hits
@@ -255,7 +259,16 @@ public struct AskRetriever: Sendable {
         }
 
         let found = try await keywordEvidence(for: terms, limit: limit)
-        guard !found.isEmpty else { return (.notYet(unmet: []), false) }
+        if found.isEmpty {
+            guard isBookText, recencyPassages > 0 else { return (.notYet(unmet: []), false) }
+            let recent = try await store.recapPassages(
+                in: bookUUID, before: boundary, limit: recencyPassages, paratext: paratext,
+            )
+            let nearby = Self.inReadersChapter(recent, boundary: boundary)
+            let fallback = nearby.isEmpty ? recent : nearby
+            guard !fallback.isEmpty else { return (.notYet(unmet: []), false) }
+            return (.evidence(Self.recapRanked(fallback), kind: .general(nil)), false)
+        }
 
         if allowsFastPath, case let .kinship(subject, relation, _, form) = terms.kind,
            let answer = KinshipExtractor.answer(
