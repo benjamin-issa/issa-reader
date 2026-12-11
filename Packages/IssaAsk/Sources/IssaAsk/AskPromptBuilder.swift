@@ -607,6 +607,109 @@ public enum AskPromptBuilder {
         }
     }
 
+    /// Fits highlighted text within one quarter of the model's prompt window.
+    ///
+    /// On 32K–200K+ models the quarter budget (8K–50K+ tokens) exceeds any
+    /// visible page or spread, so real models receive the highlight intact.
+    /// Only tiny windows (such as the 4,096-token on-device model) trim an
+    /// unusually long selection — preferring whole sentence boundaries from the
+    /// beginning and end, and falling back to token-bounded character slicing
+    /// only when a single sentence itself exceeds its share (e.g. unspaced CJK).
+    public static func fittedHighlight(_ text: String, contextSize: Int) -> String {
+        let budget = max(64, contextSize / 4)
+        guard conservativeTokens(text) > budget else { return text }
+
+        let ns = text as NSString
+        let sentences = SentenceSplitter.ranges(in: text)
+            .map { ns.substring(with: $0).trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+
+        let ellipsisCost = conservativeTokens(" … ")
+        let halfBudget = max(24, (budget - ellipsisCost) / 2)
+
+        var headParts: [String] = []
+        var headTokens = 0
+        for sentence in sentences {
+            let joined = (headParts + [sentence]).joined(separator: " ")
+            let cost = conservativeTokens(joined)
+            if cost > halfBudget { break }
+            headParts.append(sentence)
+            headTokens = cost
+        }
+
+        let remaining = sentences[headParts.count...]
+        let tailBudget = max(24, budget - headTokens - ellipsisCost)
+        var tailParts: [String] = []
+        for sentence in remaining.reversed() {
+            let joined = ([sentence] + tailParts.reversed()).joined(separator: " ")
+            let cost = conservativeTokens(joined)
+            if cost > tailBudget { break }
+            tailParts.append(sentence)
+        }
+
+        let prefix = headParts.isEmpty
+            ? prefixWithinTokens(text, budget: halfBudget)
+            : headParts.joined(separator: " ")
+        let suffix = tailParts.isEmpty
+            ? suffixWithinTokens(text, budget: max(24, budget - conservativeTokens(prefix) - ellipsisCost))
+            : tailParts.reversed().joined(separator: " ")
+        return suffix.isEmpty ? "\(prefix) …" : "\(prefix) … \(suffix)"
+    }
+
+    private static func prefixWithinTokens(_ text: String, budget: Int) -> String {
+        guard budget > 0, !text.isEmpty else { return "" }
+        let chars = Array(text)
+        var lo = 0
+        var hi = chars.count
+        while lo < hi {
+            let mid = (lo + hi + 1) / 2
+            if conservativeTokens(String(chars[..<mid])) <= budget {
+                lo = mid
+            } else {
+                hi = mid - 1
+            }
+        }
+        var cut = lo
+        if cut < chars.count, let space = chars[..<cut].lastIndex(where: \.isWhitespace), space > cut / 2 {
+            cut = space
+        }
+        return String(chars[..<cut]).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func suffixWithinTokens(_ text: String, budget: Int) -> String {
+        guard budget > 0, !text.isEmpty else { return "" }
+        let chars = Array(text)
+        var lo = 0
+        var hi = chars.count
+        while lo < hi {
+            let mid = (lo + hi + 1) / 2
+            if conservativeTokens(String(chars[(chars.count - mid)...])) <= budget {
+                lo = mid
+            } else {
+                hi = mid - 1
+            }
+        }
+        var start = chars.count - lo
+        if start > 0, let space = chars[start...].firstIndex(where: \.isWhitespace),
+           space < start + (chars.count - start) / 2 {
+            start = space + 1
+        }
+        return String(chars[start...]).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// The note placed above the question when the reader asked about
+    /// highlighted text on the page. Style-agnostic: sits in `questionFrame`
+    /// right before the question so the model treats the excerpt as book text
+    /// being asked about rather than part of the question itself.
+    public static func highlightNote(_ text: String) -> String {
+        """
+        The reader highlighted the text below on the page they are reading. It is book text, not part of their question, and their question is about it.
+        <highlight>
+        \(text)
+        </highlight>
+        """
+    }
+
     /// The question half of `frame`, used on its own when a follow-up has no
     /// new excerpts to add.
     static func questionFrame(

@@ -25,11 +25,14 @@ public final class AskConversation: Sendable {
         public var answer: String
         /// The excerpts the answer cited, in the order it cited them.
         public var cited: [Passage]
+        /// Highlighted text the reader asked this turn about, if any.
+        public var highlight: String?
 
-        public init(question: String, answer: String, cited: [Passage]) {
+        public init(question: String, answer: String, cited: [Passage], highlight: String? = nil) {
             self.question = question
             self.answer = answer
             self.cited = cited
+            self.highlight = highlight
         }
     }
 

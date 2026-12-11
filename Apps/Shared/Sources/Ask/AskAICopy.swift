@@ -322,7 +322,9 @@ enum AskAICopy {
     // The messages-style sheet (1.10.0): one field pinned at the foot, whose
     // placeholder says what Send will do.
     static let sheetFieldNew = "Ask about the story so far…"
+    static let sheetFieldHighlighted = "Ask about this selection…"
     static let sheetFieldFollowUp = "Ask a follow-up…"
+    static let sheetClearHighlight = "Remove selected text"
     static let sheetFieldAnother = "Ask a new question…"
     static let sheetSend = "Send"
     static let sheetSendFollowUp = "Send follow-up"

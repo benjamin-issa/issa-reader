@@ -25,7 +25,7 @@ extension ReaderModel {
     /// pass clips the overflow, so `characterRange` runs on past the last word
     /// the reader can see — which on a long paragraph is a page and a half of
     /// story they have not read.
-    func readingBoundary() -> ReadingBoundary? {
+    func readingBoundary(reaching highlight: AskHighlight? = nil) -> ReadingBoundary? {
         // The last page on screen, not the first. The saved position stays on
         // the left page, but the right one of a spread has been read as much,
         // and bounding here left all of it out of every answer.
@@ -44,7 +44,7 @@ extension ReaderModel {
            let href = loadedSpineHref,
            ReadiumLocator(href: entry.textHref, type: "application/xhtml+xml").matchesHref(href),
            let range = layout.fragmentRange(for: entry.fragmentID) {
-            return ReadingBoundary(
+            let base = ReadingBoundary(
                 spineIndex: chapterIndex,
                 charOffset: NSMaxRange(range),
                 chapterTitle: chapterTitle,
@@ -54,6 +54,7 @@ extension ReaderModel {
                     ?? pageIndex) + 1,
                 kind: .narratedSentence,
             )
+            return highlight.map { base.reaching($0) } ?? base
         }
 
         // An empty painted range means nothing laid out on this page — a page
@@ -62,13 +63,33 @@ extension ReaderModel {
         // the sense that it is never *shorter*; there is nothing else to use.
         let painted = layout.paintedCharacterRange(for: page)
         let bounded = painted.length > 0 ? painted : page.characterRange
-        return ReadingBoundary(
+        let base = ReadingBoundary(
             spineIndex: chapterIndex,
             charOffset: NSMaxRange(bounded),
             chapterTitle: chapterTitle,
             pageNumber: pageIndex + shownPages.count,
             kind: .pageEnd,
         )
+        return highlight.map { base.reaching($0) } ?? base
+    }
+
+    /// The text currently selected on screen, clamped to the visible painted
+    /// range so a long-pressed sentence wrapping onto the next page can never
+    /// include off-page words.
+    func askHighlight(userInitiatedOnly: Bool = false) -> AskHighlight? {
+        if userInitiatedOnly, !hasUserSelection { return nil }
+        guard let selection, let layout, selectionChapter == chapterIndex,
+              let page = shownPages.last else { return nil }
+        let painted = layout.paintedCharacterRange(for: page)
+        let bounded = painted.length > 0 ? painted : page.characterRange
+        let text = layout.attributedText.string as NSString
+        let start = max(0, selection.location)
+        let end = min(NSMaxRange(selection), NSMaxRange(bounded), text.length)
+        guard end > start else { return nil }
+        let trimmed = text.substring(with: NSRange(location: start, length: end - start))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return AskHighlight(text: trimmed, spineIndex: chapterIndex, end: end)
     }
 
     /// The file the index is built from: the very edition the reader opened.

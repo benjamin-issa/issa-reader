@@ -46,10 +46,13 @@ public struct SeriesRetriever: Sendable {
         limit: Int = AskRetriever.Limits.excerpts,
         embedder: (any EmbeddingModel)? = nil,
         semanticOptions: AskProfile.SemanticOptions? = nil,
+        isBookText: Bool = false,
     ) async throws -> (retrieval: AskRetriever.Retrieval, usedSemantic: Bool) {
         let known = await store.topNames(in: scope, limit: AskRetriever.Limits.knownNames)
         let bookNames = try await store.nameWords(in: scope)
-        let terms = QueryTerms.extract(from: question, knownNames: known, bookNames: bookNames)
+        let terms = QueryTerms.extract(
+            from: question, knownNames: known, bookNames: bookNames, isBookText: isBookText,
+        )
 
         // The store's one series-wide spoiler guard, over every name the
         // question may be asking about.
@@ -61,7 +64,8 @@ public struct SeriesRetriever: Sendable {
         // the ending/recap with no specific topic (so "What happened to the ring
         // in the last book?" still runs full search across Book N-1).
         let previousNumber = scope.current.bookNumber.map { $0 - 1 }
-        if !terms.names.contains(where: { !QueryTerms.stopWords.contains($0.lowercased()) }),
+        if !isBookText,
+           !terms.names.contains(where: { !QueryTerms.stopWords.contains($0.lowercased()) }),
            Self.asksAboutPreviousBook(question, terms: terms, previousNumber: previousNumber) {
             if let previousNumber,
                let previous = scope.earlier.last,
@@ -107,7 +111,7 @@ public struct SeriesRetriever: Sendable {
             let semanticFloor = currentFloor(for: targetLimit, currentHasAskedNames: currentHasAskedNames)
             do {
                 if let semantic = try await retrieveSemanticMixed(
-                    sanitisedQuestion: QueryTerms.sanitise(question),
+                    sanitisedQuestion: isBookText ? QueryTerms.collapsed(question) : QueryTerms.sanitise(question),
                     terms: terms,
                     matchingVolumes: matchingVolumes,
                     embedder: embedder,
@@ -541,13 +545,15 @@ extension AskRetriever {
         reservesCurrentFloor: Bool = true,
         embedder: (any EmbeddingModel)?,
         semanticOptions: AskProfile.SemanticOptions?,
+        isBookText: Bool = false,
     ) async throws -> (retrieval: Retrieval, usedSemantic: Bool) {
         if let scope, scope.isSeries {
             return try await SeriesRetriever(
                 store: store, scope: scope, recencyPassages: recencyPassages,
                 reservesCurrentFloor: reservesCurrentFloor,
             ).retrieveWithSemantic(
-                question: question, limit: limit, embedder: embedder, semanticOptions: semanticOptions,
+                question: question, limit: limit, embedder: embedder,
+                semanticOptions: semanticOptions, isBookText: isBookText,
             )
         }
         return try await AskRetriever(
@@ -560,6 +566,31 @@ extension AskRetriever {
                 SemanticRetriever(store: store, bookUUID: bookUUID, boundary: boundary, embedder: $0)
             },
             semanticOptions: semanticOptions,
+            isBookText: isBookText,
         )
+    }
+
+    /// Blends supplemental evidence (such as a highlighted excerpt search) into
+    /// a question's retrieval. A highlight can only add excerpts — never drop
+    /// them, never override an unmet-name refusal, and never alter question kind.
+    static func adding(
+        _ supplemental: Retrieval,
+        to primary: Retrieval,
+        volumeOrder: (String) -> Int = { _ in 0 },
+    ) -> Retrieval {
+        guard case let .evidence(extra, _) = supplemental, !extra.isEmpty else { return primary }
+        switch primary {
+        case .answered:
+            return primary
+        case let .notYet(unmet):
+            return unmet.isEmpty ? .evidence(extra, kind: .general(nil)) : primary
+        case let .evidence(found, kind):
+            return .evidence(
+                AskFollowUp.mergingRanked(
+                    primary: found, secondary: extra, interleaving: true, volumeOrder: volumeOrder,
+                ),
+                kind: kind,
+            )
+        }
     }
 }
