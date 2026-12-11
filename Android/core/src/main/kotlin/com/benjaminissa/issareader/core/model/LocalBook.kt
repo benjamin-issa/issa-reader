@@ -4,6 +4,7 @@ import com.benjaminissa.issareader.core.StorageRoot
 import com.benjaminissa.issareader.core.SwiftDateSerializer
 import com.benjaminissa.issareader.core.networking.FlexibleDate
 import com.benjaminissa.issareader.core.networking.StorytellerDate
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import java.io.File
 import java.time.DateTimeException
@@ -55,7 +56,27 @@ data class LocalCopy(
      * place and the row itself. Unknown values are kept and ignored.
      */
     val noticeValues: List<String> = emptyList(),
+    /**
+     * The catalog this book was downloaded from, for one that did not come
+     * from the reader's files. What the catalog's own list reads to say the
+     * book is already here, and what the list's wording reads so it never
+     * promises an original in the reader's files that does not exist.
+     */
+    val catalog: CatalogOrigin? = null,
 ) {
+    /**
+     * Where a downloaded book came from: enough to find its entry again,
+     * and the catalog's name as it was, for a sentence.
+     */
+    @Serializable
+    data class CatalogOrigin(
+        /** `OpdsCatalog.id`. */
+        @SerialName("catalogID") val catalogId: String,
+        /** `OpdsEntry.id`. */
+        @SerialName("entryID") val entryId: String,
+        val catalogName: String,
+    )
+
     /** The notices this build knows how to show, in the order they were raised. */
     val notices: List<LocalNotice> get() = noticeValues.mapNotNull { LocalNotice.fromRawValue(it) }
 
@@ -86,6 +107,7 @@ fun LocalCopy(
     epubVersion: String? = null,
     isFixedLayout: Boolean = false,
     notices: List<LocalNotice>,
+    catalog: LocalCopy.CatalogOrigin? = null,
 ): LocalCopy = LocalCopy(
     fileName = fileName,
     fingerprint = fingerprint,
@@ -97,6 +119,7 @@ fun LocalCopy(
     epubVersion = epubVersion,
     isFixedLayout = isFixedLayout,
     noticeValues = notices.map { it.rawValue },
+    catalog = catalog,
 )
 
 /**

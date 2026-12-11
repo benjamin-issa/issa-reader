@@ -92,6 +92,7 @@ class AppEnvironment(
                     nowPlaying = graph.nowPlaying,
                     ask = graph.ask,
                     fontImport = graph.fontImport,
+                    local = graph.local,
                 )
             },
             localBook = { uuid -> graph.local.book(uuid)?.let { LocalReaderBook(it, graph.local) } },

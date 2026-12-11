@@ -850,11 +850,54 @@ class ProviderWireTest {
         """.trimIndent()
         stream(list, contentType = "application/json")
         val models = ProviderCatalog.models(ProviderKind.OPENAI, OPENAI_KEY, client, server.url("/v1/"))
+        // This key lists no Terra, so Sol leads as it always did.
         assertEquals(listOf("gpt-6.2-sol", "gpt-6-luna", "gpt-4.1-mini"), models.map { it.id })
         assertEquals("GPT-6.2 Sol", models[0].displayName)
         assertTrue(models[0].supportsEffort)
         assertFalse(models[2].supportsEffort)
         assertEquals("Bearer $OPENAI_KEY", server.takeRequest().headers["Authorization"])
+    }
+
+    /**
+     * Sol was the model a new OpenAI key started on, and led the list. The
+     * newest Terra does now: older than Sol here, and listed after it, and
+     * first all the same, with the rest newest first behind it.
+     */
+    @Test
+    fun `a key's list leads with the newest Terra, then the rest newest first`() = runBlocking {
+        val list = """
+            {"object":"list","data":[
+              {"id":"gpt-4o","object":"model","created":1715000000,"owned_by":"openai"},
+              {"id":"gpt-6.2-sol","object":"model","created":1790000000,"owned_by":"openai"},
+              {"id":"gpt-5.6-terra","object":"model","created":1760000000,"owned_by":"openai"},
+              {"id":"gpt-6.2-astra","object":"model","created":1790000005,"owned_by":"openai"},
+              {"id":"gpt-6.1-terra","object":"model","created":1785000000,"owned_by":"openai"},
+              {"id":"gpt-6-luna","object":"model","created":1780000000,"owned_by":"openai"}
+            ]}
+        """.trimIndent()
+        stream(list, contentType = "application/json")
+        val models = ProviderCatalog.models(ProviderKind.OPENAI, OPENAI_KEY, client, server.url("/v1/"))
+        assertEquals(
+            listOf("gpt-6.1-terra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-luna", "gpt-5.6-terra", "gpt-4o"),
+            models.map { it.id },
+        )
+        // What the page ticks is what the list leads with.
+        assertEquals(models[0], ProviderKind.OPENAI.preferredModel(models))
+    }
+
+    /**
+     * Of the ids the app ships as tested today: an account that lists all of
+     * them is started on one of them, so the row ticked as the page opens is
+     * in the short list and says "Tested with Issa Reader".
+     */
+    @Test
+    fun `each provider's preselected model is one the study marked Tested`() {
+        fun listed(kind: ProviderKind) = kind.testedModelIds.sorted().map { ProviderModel(id = it, displayName = it, contextSize = 1_000_000) }
+        for (kind in ProviderKind.entries) {
+            val preferred = checkNotNull(kind.preferredModel(listed(kind)))
+            assertTrue("$kind", preferred.id in kind.testedModelIds)
+        }
+        assertEquals("gpt-6.1-terra", ProviderKind.OPENAI.preferredModel(listed(ProviderKind.OPENAI))?.id)
     }
 
     @Test

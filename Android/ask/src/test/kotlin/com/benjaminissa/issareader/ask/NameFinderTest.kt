@@ -91,12 +91,14 @@ class NameFinderTest {
     }
 
     @Test
-    fun `a tie goes to the spelling that is not shouting`() {
+    fun `a spelling that is not shouting always beats an all-caps heading`() {
         assertTrue(NameFinder.prefers("Ryn", "RYN", mentions = 10, existing = 10))
         assertFalse(NameFinder.prefers("RYN", "Ryn", mentions = 10, existing = 10))
-        // Counts still come first: a book that really does print the capitals
-        // more often is printing the character's name.
-        assertTrue(NameFinder.prefers("RYN", "Ryn", mentions = 30, existing = 10))
+        // Even when the shouted headings outnumber the mentions in prose (a
+        // book that heads each chapter with whose it is), the ordinary
+        // spelling is the character's.
+        assertTrue(NameFinder.prefers("Ryn", "RYN", mentions = 10, existing = 30))
+        assertFalse(NameFinder.prefers("RYN", "Ryn", mentions = 30, existing = 10))
         assertFalse(NameFinder.isAllCaps("Ryn"))
         assertTrue(NameFinder.isAllCaps("RYN"))
         assertFalse(NameFinder.isAllCaps("123"))

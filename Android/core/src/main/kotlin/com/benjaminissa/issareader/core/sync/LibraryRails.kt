@@ -2,7 +2,11 @@ package com.benjaminissa.issareader.core.sync
 
 import com.benjaminissa.issareader.core.LocalizedComparison
 import com.benjaminissa.issareader.core.model.Book
+import com.benjaminissa.issareader.core.model.SeriesMembership
+import com.benjaminissa.issareader.core.model.isLocal
 import com.benjaminissa.issareader.core.orderedBy
+import java.io.File
+import kotlin.math.floor
 
 /** A series as the library can show it: a name, and its books in reading order. */
 data class SeriesGroup(
@@ -39,6 +43,149 @@ data class SeriesGroup(
             if (held != (1..held.size).map { it.toDouble() }) return null
             return held.size
         }
+
+    /**
+     * The earlier whole-number books of a book's series, split into those
+     * whose text is already on this device ([usable]) and those in the
+     * library with a text edition that are not downloaded ([missingBooks]).
+     *
+     * Whole numbers from 1 only: prequels (below 1, such as 0.1 or 0.2) and
+     * fractional novellas (1.5, 2.5) are deliberately skipped, because
+     * later-published prequels and side stories frequently spoil the main
+     * numbered books. Nothing is ever downloaded, and an earlier numbered
+     * book that is included is treated as finished.
+     */
+    data class EarlierBooks(
+        val currentNumber: Int,
+        val usable: List<Entry>,
+        val missingBooks: List<MissingEntry> = emptyList(),
+    ) {
+        data class Entry(val book: Book, val number: Int, val fileUrl: File)
+
+        data class MissingEntry(val book: Book, val number: Int)
+
+        val missing: List<Int> get() = missingBooks.map { it.number }
+
+        companion object {
+            val empty = EarlierBooks(currentNumber = 0, usable = emptyList(), missingBooks = emptyList())
+        }
+    }
+
+    companion object {
+        /**
+         * The earlier books of [book]'s series that a question about it may
+         * also read.
+         *
+         * @param textUrl where a book's text is on this device, or null when
+         *   it is not downloaded.
+         */
+        fun earlierBooks(book: Book, catalogue: List<Book>, textUrl: (Book) -> File?): EarlierBooks {
+            // A featured numbered series if the book has one; otherwise its
+            // primary series.
+            val series = book.series.firstOrNull { it.featured == true && it.position != null }
+                ?: book.primarySeries
+                ?: return EarlierBooks.empty
+            val currentPosition = series.position ?: return EarlierBooks.empty
+            if (!currentPosition.isFinite() || currentPosition < 1 || currentPosition > 10_000 || !isWhole(currentPosition)) {
+                return EarlierBooks.empty
+            }
+            val currentNumber = currentPosition.toInt()
+            if (currentNumber <= 1) return EarlierBooks.empty
+
+            val normalizedName = normalizedSeriesKey(series.name)
+            if (normalizedName.isEmpty()) return EarlierBooks.empty
+            val currentLanguage = baseLanguage(book.language)
+            val currentAuthors = authorKeys(book)
+
+            // The strictly earlier whole-number siblings in the same series,
+            // one for each number: a downloaded copy first, then the copy
+            // most recently read.
+            val byNumber = HashMap<Int, Pair<Book, File?>>()
+            val seenUuids = hashSetOf(book.uuid)
+            for (sibling in catalogue) {
+                if (!seenUuids.add(sibling.uuid)) continue
+                val membership = matchingSeriesMembership(
+                    sibling, series, normalizedName,
+                    currentIsLocal = book.isLocal, currentAuthors = currentAuthors,
+                ) ?: continue
+                val position = membership.position ?: continue
+                if (!position.isFinite() || position < 1 || !isWhole(position) || position >= currentPosition) continue
+
+                // A different language is skipped when both books declare one.
+                val siblingLanguage = baseLanguage(sibling.language)
+                if (currentLanguage != null && siblingLanguage != null && siblingLanguage != currentLanguage) continue
+
+                val number = position.toInt()
+                val url = textUrl(sibling)
+                // An audiobook-only sibling has no text to search or to
+                // download for Ask.
+                if (url == null && !sibling.isLocal && !sibling.isReadable) continue
+                val existing = byNumber[number]
+                if (existing == null) {
+                    byNumber[number] = sibling to url
+                } else if (existing.second == null && url != null) {
+                    byNumber[number] = sibling to url
+                } else if ((existing.second != null) == (url != null) &&
+                    (sibling.position?.timestamp ?: Double.NEGATIVE_INFINITY) >
+                    (existing.first.position?.timestamp ?: Double.NEGATIVE_INFINITY)
+                ) {
+                    byNumber[number] = sibling to url
+                }
+            }
+
+            val usable = ArrayList<EarlierBooks.Entry>()
+            val missingBooks = ArrayList<EarlierBooks.MissingEntry>()
+            for (number in byNumber.keys.sorted()) {
+                val (match, url) = byNumber[number] ?: continue
+                if (url != null) {
+                    usable.add(EarlierBooks.Entry(match, number, url))
+                } else {
+                    missingBooks.add(EarlierBooks.MissingEntry(match, number))
+                }
+            }
+            return EarlierBooks(currentNumber, usable, missingBooks)
+        }
+
+        /**
+         * A positioned membership of [sibling] in the series [target] names:
+         * by the server's series uuid when both are server books, or by the
+         * normalised name and a shared author (when both books declare
+         * authors), so two unrelated series that share a title are not
+         * merged.
+         */
+        private fun matchingSeriesMembership(
+            sibling: Book,
+            target: SeriesMembership,
+            normalizedName: String,
+            currentIsLocal: Boolean,
+            currentAuthors: Set<String>,
+        ): SeriesMembership? {
+            if (!currentIsLocal && !sibling.isLocal && target.uuid.isNotEmpty()) {
+                sibling.series.firstOrNull { it.uuid == target.uuid && it.position != null }?.let { return it }
+            }
+            val byName = sibling.series.firstOrNull { normalizedSeriesKey(it.name) == normalizedName && it.position != null }
+                ?: return null
+            val siblingAuthors = authorKeys(sibling)
+            if (currentAuthors.isNotEmpty() && siblingAuthors.isNotEmpty() && currentAuthors.none { it in siblingAuthors }) {
+                return null
+            }
+            return byName
+        }
+
+        private fun authorKeys(book: Book): Set<String> =
+            book.authors.map { it.name.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
+
+        private fun normalizedSeriesKey(name: String): String = name.trim().lowercase()
+
+        private fun baseLanguage(language: String?): String? {
+            val trimmed = language?.trim()?.lowercase()
+            if (trimmed.isNullOrEmpty()) return null
+            return trimmed.split('-', '_').firstOrNull { it.isNotEmpty() }
+        }
+
+        /** Whether a position is a whole number: 2, and not 2.5. */
+        private fun isWhole(position: Double): Boolean = position == floor(position)
+    }
 }
 
 /**

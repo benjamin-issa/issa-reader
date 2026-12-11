@@ -8,15 +8,19 @@ import Foundation
 /// as though it could play, a list longer than the head unit will draw, a
 /// subtitle that says nothing useful at a glance.
 public struct CarPlayCatalogue: Sendable {
-    /// The car's tabs.
+    /// The car's tabs, in the order the car shows them.
     ///
     /// Three, deliberately. CarPlay lists are read at a glance at 70mph, and
-    /// the useful questions are "what was I in the middle of", "what else is
-    /// there", and "what will play without a signal".
+    /// the useful questions are "what will play without a signal", "what was
+    /// I in the middle of", and "what else is there". Downloaded comes first:
+    /// it is the shelf that plays whatever the road does to the signal, and
+    /// it is already in the order the books were last listened to. The order
+    /// of the cases is the order of the tabs, and a car that draws only two
+    /// keeps the first two.
     public enum Shelf: String, Sendable, CaseIterable, Hashable {
+        case downloaded
         case recent
         case library
-        case downloaded
 
         public var title: String {
             switch self {
@@ -53,16 +57,28 @@ public struct CarPlayCatalogue: Sendable {
         public let subtitle: String
         public let progress: Double?
         /// Whether it will play with no signal, which in a car is the difference
-        /// between working and not.
+        /// between working and not. True only when the audio is on the phone:
+        /// the book's ebook being there plays nothing.
         public let isDownloaded: Bool
     }
 
     public let books: [Book]
-    public let downloadedUUIDs: Set<String>
+    /// The books whose read-along or audiobook is on the phone.
+    ///
+    /// Not the books with *a* download. This was `downloadedUUIDs`, the
+    /// library's set, which holds a book as soon as any edition of it is on
+    /// the device, and that was the same thing only while nobody downloaded an
+    /// ebook by itself. The Ask sheet now fetches the ebooks of a whole series
+    /// in one tap, and each of them stood on the Downloaded shelf marked as
+    /// playable offline: a row that streams, or in a tunnel does nothing. The
+    /// name says which set is wanted so the next caller cannot hand over the
+    /// other one. The library's own Downloaded shelf stays by book, because it
+    /// lists what is on the device rather than what can be played.
+    public let downloadedAudioUUIDs: Set<String>
 
-    public init(books: [Book], downloadedUUIDs: Set<String> = []) {
+    public init(books: [Book], downloadedAudioUUIDs: Set<String> = []) {
         self.books = books
-        self.downloadedUUIDs = downloadedUUIDs
+        self.downloadedAudioUUIDs = downloadedAudioUUIDs
     }
 
     /// Books the car could actually play.
@@ -101,7 +117,7 @@ public struct CarPlayCatalogue: Sendable {
             // never yet opened is precisely what this shelf exists to offer.
             // In-progress books come first, most recently positioned on top;
             // unstarted downloads follow in the library's own order.
-            playable.filter { downloadedUUIDs.contains($0.uuid) }
+            playable.filter { downloadedAudioUUIDs.contains($0.uuid) }
                 .sorted { ($0.position?.timestamp ?? 0) > ($1.position?.timestamp ?? 0) }
         }
         return selected.prefix(limit).map(entry)
@@ -113,7 +129,7 @@ public struct CarPlayCatalogue: Sendable {
             title: book.title,
             subtitle: subtitle(for: book),
             progress: book.progress,
-            isDownloaded: downloadedUUIDs.contains(book.uuid),
+            isDownloaded: downloadedAudioUUIDs.contains(book.uuid),
         )
     }
 

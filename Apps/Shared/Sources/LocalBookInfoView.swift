@@ -163,17 +163,35 @@ struct LocalBookInfoView: View {
         .overlay(RoundedRectangle(cornerRadius: Metrics.radiusMedium).strokeBorder(Palette.border, lineWidth: 1))
     }
 
-    private var missingReason: String {
+    private var missingReason: String { Self.missingReason(copy, progress: current.progress) }
+
+    /// Why the card is there. A book downloaded from a catalog has no file
+    /// in Files to choose again; it says what its row on the list says.
+    static func missingReason(_ copy: LocalCopy?, progress: Double?) -> String {
+        if let catalog = copy?.catalog { return LocalBooksCopy.restoredNotice(fromCatalog: catalog.catalogName) }
         let file = copy?.fileName ?? "the file"
-        let place = current.progress.map { " from \(ReadingProgress.percentText($0))" } ?? ""
+        let place = progress.map { " from \(ReadingProgress.percentText($0))" } ?? ""
         return "Your place and highlights came back from the backup, but the EPUB didn’t. Choose \(file) again to keep reading\(place)."
+    }
+
+    /// The "Added from" row: the catalog a book was downloaded from, or the
+    /// reader's own files.
+    static func addedFrom(_ copy: LocalCopy?) -> String {
+        copy?.catalog?.catalogName ?? LocalBooksCopy.originalsPlace
+    }
+
+    /// The line under the card. Only a book added from Files has an original
+    /// somewhere else: a downloaded one's only copy is this one.
+    static func keptLine(_ copy: LocalCopy?) -> String {
+        if let catalog = copy?.catalog { return "A copy kept by Issa Reader, downloaded from \(catalog.catalogName)." }
+        return "A copy kept by Issa Reader. The original in \(LocalBooksCopy.originalsPlace) stays where it is."
     }
 
     private var details: some View {
         VStack(alignment: .leading, spacing: Metrics.spacing8) {
             Text("On this \(LocalDevice.noun)").overlineStyle()
             VStack(spacing: 0) {
-                if !isMissing { row("Added from", LocalBooksCopy.originalsPlace) }
+                if !isMissing { row("Added from", Self.addedFrom(copy)) }
                 row("File", copy?.fileName ?? "—", truncation: .middle)
                 if !isMissing {
                     row("Size", copy.map { ByteCountText.text($0.byteCount) } ?? "—")
@@ -185,7 +203,7 @@ struct LocalBookInfoView: View {
             }
             .background(Palette.surface, in: RoundedRectangle(cornerRadius: Metrics.radiusMedium))
             .overlay(RoundedRectangle(cornerRadius: Metrics.radiusMedium).strokeBorder(Palette.border, lineWidth: 1))
-            Text("A copy kept by Issa Reader. The original in \(LocalBooksCopy.originalsPlace) stays where it is.")
+            Text(Self.keptLine(copy))
                 .font(Typography.footnote)
                 .foregroundStyle(Palette.inkTertiary)
                 .fixedSize(horizontal: false, vertical: true)

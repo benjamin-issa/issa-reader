@@ -134,6 +134,14 @@ public struct BookContentService: Sendable {
         /// not — so a book left with only an audiobook has no text on the
         /// device, and neither of those derived files has anything behind it.
         public var carriesText: Bool { self != .audiobook }
+
+        /// Whether this edition can be listened to with nothing but itself.
+        ///
+        /// A read-along carries its narration inside the EPUB and an audiobook
+        /// is nothing else; an ebook has none. So a book with only its ebook
+        /// on the device is downloaded and still cannot be played without a
+        /// signal, which is the one thing a car asks.
+        public var carriesAudio: Bool { self != .ebook }
     }
 
     public func localURL(for book: Book, format: Format) -> URL {
@@ -239,12 +247,43 @@ public struct BookContentService: Sendable {
     /// `ReaderModel` was constructing an entire service, and three filesystem
     /// syscalls with it, just to ask.
     public static func preferredReadingFormat(for book: Book) -> Format? {
-        let readaloudUsable = book.readaloud?.filepath != nil && book.readaloud?.missing != true
+        let readaloudUsable = servesReadaloud(book)
         let ebookUsable = book.ebook != nil && book.ebook?.missing != true
         if readaloudUsable, book.readaloud?.isAligned == true { return .readaloud }
         if ebookUsable { return .ebook }
         if readaloudUsable { return .readaloud }
         return nil
+    }
+
+    /// Whether the server has a read-along file to hand over: a path, and not
+    /// one it has lost.
+    private static func servesReadaloud(_ book: Book) -> Bool {
+        book.readaloud?.filepath != nil && book.readaloud?.missing != true
+    }
+
+    /// Whether the server has a read-along worth fetching for its narration:
+    /// a file it can hand over, and aligned.
+    ///
+    /// The read-along Read fetches when nothing of the book is on the device,
+    /// and so the one the reader offers to a book opened as its ebook
+    /// (`ReadAlongOffer`). One still being aligned is not it: the same
+    /// megabytes, and no voice at the end of them.
+    public static func servesAlignedReadaloud(_ book: Book) -> Bool {
+        servesReadaloud(book) && book.readaloud?.isAligned == true
+    }
+
+    /// Whether an ebook on the device is opened ahead of a read-along that
+    /// would have to be fetched.
+    ///
+    /// Everywhere but the television, which exists for the read-along and
+    /// keeps the rule it had: there the aligned edition is fetched whatever
+    /// else is here.
+    public static var opensDownloadedEbookFirst: Bool {
+        #if os(tvOS)
+        false
+        #else
+        true
+        #endif
     }
 
     /// The edition to open on this device.
@@ -255,14 +294,46 @@ public struct BookContentService: Sendable {
     /// the ebook, a reader offline with no ebook downloaded could not open a
     /// book they had with them.
     public func preferredReadingFormat(for book: Book) -> Format? {
-        Self.preferredReadingFormat(for: book, readaloudOnDevice: isDownloaded(book, format: .readaloud))
+        Self.preferredReadingFormat(
+            for: book,
+            readaloudOnDevice: isDownloaded(book, format: .readaloud),
+            ebookOnDevice: Self.opensDownloadedEbookFirst && isDownloaded(book, format: .ebook),
+            placeIsAudioScaled: book.position?.locator.isAudioScaled ?? false)
     }
 
     /// The same, for a caller with its own view of the disk: `AppModel` counts
     /// an edition inside its undo window as gone.
-    public static func preferredReadingFormat(for book: Book, readaloudOnDevice: Bool) -> Format? {
+    ///
+    /// What is on the device comes first, the read-along ahead of the ebook,
+    /// and only a book with neither goes by the server's word. Resume used to
+    /// go by it whenever the read-along was not here, so a reader with the
+    /// ebook downloaded waited out several hundred megabytes of an edition
+    /// they had not asked for, or offline could not open the book at all.
+    ///
+    /// Except for a place on the audio's clock, where the server's word is
+    /// the read-along: see `placeIsAudioScaled`.
+    ///
+    /// - Parameter ebookOnDevice: false where the rule does not apply
+    ///   (`opensDownloadedEbookFirst`), which leaves the rule as it was.
+    /// - Parameter placeIsAudioScaled: whether the book's stored place, the
+    ///   one the reader lands on, is on the audio's clock
+    ///   (`ReadiumLocator.isAudioScaled`), as the car, the Watch and the
+    ///   audiobook write it. Only a read-along's overlay puts such a place on
+    ///   a sentence. The ebook has none, so it opened at a guess from the
+    ///   whole-book fraction, and the first page turn saved the guess over
+    ///   the real place.
+    public static func preferredReadingFormat(
+        for book: Book, readaloudOnDevice: Bool, ebookOnDevice: Bool, placeIsAudioScaled: Bool,
+    ) -> Format? {
         if book.readaloud != nil, readaloudOnDevice { return .readaloud }
-        return preferredReadingFormat(for: book)
+        let servers = preferredReadingFormat(for: book)
+        // Fetched, as it was before an ebook here came first, so the place
+        // lands where it was left.
+        if placeIsAudioScaled, servers == .readaloud { return servers }
+        // The file here reads whatever the server has since done with its
+        // own copy, as the read-along's does.
+        if book.ebook != nil, ebookOnDevice { return .ebook }
+        return servers
     }
 
     /// Every book with at least one file on disk, from a single directory read.
@@ -284,14 +355,36 @@ public struct BookContentService: Sendable {
     /// empty set — that is what a fresh install and a "sign out and delete my
     /// downloads" both leave behind — so it is answered rather than thrown.
     public static func downloadedBookUUIDs(in directory: URL? = nil) throws -> Set<String> {
+        Set(try downloadedEditions(in: directory).keys)
+    }
+
+    /// Every book with a file on disk and which of its editions they are, from
+    /// the same single directory read.
+    ///
+    /// For a caller that has to tell the editions apart across a whole
+    /// library: "is this book on the device" and "can this book be played
+    /// with no signal" have different answers once an ebook can be downloaded
+    /// on its own, and asking `downloadedFormats` of every book to find out is
+    /// the per-book `stat`s the single read exists to avoid.
+    ///
+    /// Throws, and answers an absent directory with nothing, for the reasons
+    /// `downloadedBookUUIDs` gives.
+    public static func downloadedEditions(
+        in directory: URL? = nil,
+    ) throws -> [String: Set<Format>] {
         let directory = directory ?? preparedDefaultDirectory
         let names: [String]
         do {
             names = try FileManager.default.contentsOfDirectory(atPath: directory.path)
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-            return []
+            return [:]
         }
-        return Set(names.compactMap(bookUUID(fromFilename:)))
+        var editions: [String: Set<Format>] = [:]
+        for name in names {
+            guard let named = decodeFilename(name) else { continue }
+            editions[named.bookUUID, default: []].insert(named.format)
+        }
+        return editions
     }
 
     /// The uuid a download's filename encodes, or nil if it is not one of ours.

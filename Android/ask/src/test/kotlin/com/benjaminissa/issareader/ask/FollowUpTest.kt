@@ -1008,9 +1008,15 @@ class FollowUpTest {
         )
         assertEquals(QueryTerms.sentenceOpeners - newOpeners, HeuristicNameTagger.INDEX_SENTENCE_OPENERS)
         assertTrue(HeuristicNameTagger.INDEX_SENTENCE_OPENERS.none { it in newOpeners })
+        // 1.11.0 added "catch" and "refresh" for recaps, and the plurals of
+        // the capitals that are never names; the index keeps none of them.
         assertEquals(
-            QueryTerms.questionImperatives - setOf("connect", "distinguish", "reconsider"),
+            QueryTerms.questionImperatives - setOf("connect", "distinguish", "reconsider", "catch", "refresh"),
             HeuristicNameTagger.INDEX_QUESTION_IMPERATIVES,
+        )
+        assertEquals(
+            QueryTerms.capitalisedNonNames - setOf("chapters", "sections", "parts", "books", "volumes", "pages"),
+            HeuristicNameTagger.INDEX_CAPITALISED_NON_NAMES,
         )
     }
 }

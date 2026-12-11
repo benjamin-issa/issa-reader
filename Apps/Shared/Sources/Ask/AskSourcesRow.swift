@@ -39,6 +39,9 @@ struct AskSourcesRow: View {
     /// The chapter each excerpt is in, resolved by the caller: only
     /// `ReaderModel` can name a chapter, and only for a book it has open.
     let title: (AskSource) -> String?
+    /// Whether "Open in the book" can jump to this source (true for the open
+    /// book; false for earlier series volumes so a tap never leaves the open book).
+    var canOpen: (AskSource) -> Bool = { _ in true }
     let onOpen: (AskSource) -> Void
 
     /// What the reader has done about the cards, which is not the same question
@@ -60,11 +63,13 @@ struct AskSourcesRow: View {
     init(
         sources: [AskSource],
         title: @escaping (AskSource) -> String?,
+        canOpen: @escaping (AskSource) -> Bool = { _ in true },
         onOpen: @escaping (AskSource) -> Void,
         opensFirst: Bool = true,
     ) {
         self.sources = sources
         self.title = title
+        self.canOpen = canOpen
         self.onOpen = onOpen
         initial = opensFirst ? .untouched : .closed
         _opened = State(initialValue: initial)
@@ -147,6 +152,7 @@ struct AskSourcesRow: View {
             Text(AskSourceLabel.heading(source, title: title(source)))
                 .font(Typography.caption)
                 .foregroundStyle(Palette.inkTertiary)
+                .fixedSize(horizontal: false, vertical: true)
 
             // Six lines: enough for the paragraph to be recognisable, and short
             // of a long passage pushing the answer itself off a medium detent.
@@ -156,18 +162,20 @@ struct AskSourcesRow: View {
                 .lineLimit(6)
                 .fixedSize(horizontal: false, vertical: true)
 
-            Button {
-                onOpen(source)
-            } label: {
-                HStack(spacing: Metrics.spacing4) {
-                    Text("Open in the book")
-                    Image(systemName: "arrow.right")
+            if canOpen(source) {
+                Button {
+                    onOpen(source)
+                } label: {
+                    HStack(spacing: Metrics.spacing4) {
+                        Text("Open in the book")
+                        Image(systemName: "arrow.right")
+                    }
+                    .font(Typography.footnote.weight(.semibold))
+                    .foregroundStyle(Palette.tangerine)
                 }
-                .font(Typography.footnote.weight(.semibold))
-                .foregroundStyle(Palette.tangerine)
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("ask.source.open")
             }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("ask.source.open")
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(Metrics.spacing12)

@@ -29,6 +29,8 @@ enum ReaderCommand: String, Sendable {
     /// is: the answer is bounded by one book's reading position, and the menu
     /// has no idea which book the reader means.
     case ask
+    /// Ask by voice: opens Ask and begins on-device speech capture.
+    case askByVoice
     /// Playback › Play with no player yet: the narrated book in front starts
     /// its narration, as its page's play button would (`KeyReaderNarration`).
     case playPause
@@ -36,6 +38,10 @@ enum ReaderCommand: String, Sendable {
     /// next Play starts on the page the reader is on. Aimed like Play, at the
     /// key reader, since a marker belongs to one book's window.
     case stopNarration
+    /// Playback › Download Read-Along, Cancel Download or Switch to Read-Along:
+    /// whichever the book in front offers while its ebook is open
+    /// (`KeyReaderReadAlong`). The toolbar's item does the same.
+    case readAlong
 
     var notification: Notification.Name { Notification.Name("issa.reader.\(rawValue)") }
 
@@ -95,5 +101,49 @@ final class KeyReaderNarration {
     /// to start.
     static func playEnabled(hasCoordinator: Bool, narratedReaderIsKey: Bool) -> Bool {
         hasCoordinator || narratedReaderIsKey
+    }
+}
+
+/// What the reader window in front offers about its book's read-along, for
+/// the Playback menu's item.
+///
+/// The item's words change with the offer — Download Read-Along, Cancel
+/// Download, Switch to Read-Along — and a `Commands` body cannot see a
+/// window's model, so the key reader says them here, as it says whether it
+/// has narration to play (`KeyReaderNarration`).
+@MainActor
+@Observable
+final class KeyReaderReadAlong {
+    static let shared = KeyReaderReadAlong()
+
+    /// The reader window that is key and has an offer, by a token of its own.
+    private(set) var owner: UUID?
+
+    /// The item's title, or nil with nothing on offer: the book in front is
+    /// open as its read-along, has none, or is not a reader at all.
+    private(set) var title: String?
+
+    /// What the item reads with nothing on offer, greyed out.
+    static let idleTitle = "Download Read-Along"
+
+    /// A reader window's state. Windows report in any order — the one losing
+    /// the key can speak after the one gaining it — so one only ever clears
+    /// itself.
+    func update(token: UUID, isKey: Bool, title offered: String?) {
+        if isKey, let offered {
+            owner = token
+            title = offered
+        } else if owner == token {
+            owner = nil
+            title = nil
+        }
+    }
+
+    /// The window has closed.
+    func left(_ token: UUID) {
+        if owner == token {
+            owner = nil
+            title = nil
+        }
     }
 }

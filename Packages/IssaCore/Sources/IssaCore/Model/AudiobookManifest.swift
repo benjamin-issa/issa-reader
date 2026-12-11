@@ -72,7 +72,9 @@ public struct AudiobookManifest: Codable, Hashable, Sendable {
         public var type: String?
         public var title: String?
         public var duration: Double?
-        public var size: Int?
+        /// Bytes. Nil for a size this device's `Int` cannot hold as well as
+        /// for none; `$size` is the number at its full width.
+        @PlatformByteCount public var size: Int? = nil
         public var bitrate: Double?
         public var rel: [String]?
 

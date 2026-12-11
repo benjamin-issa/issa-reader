@@ -3,6 +3,7 @@ package com.benjaminissa.issareader.app
 import android.content.ComponentCallbacks2
 import android.content.Context
 import android.os.Handler
+import android.os.LocaleList
 import android.os.Looper
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.lifecycle.DefaultLifecycleObserver
@@ -10,12 +11,16 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import com.benjaminissa.issareader.app.ask.AIKeys
 import com.benjaminissa.issareader.app.ask.AndroidEmbeddingEnvironment
+import com.benjaminissa.issareader.app.ask.AndroidOnDeviceSpeech
+import com.benjaminissa.issareader.app.ask.AndroidSpeechVoiceCapture
 import com.benjaminissa.issareader.app.ask.ChatGptSignIn
 import com.benjaminissa.issareader.app.ask.AskCoordinator
 import com.benjaminissa.issareader.app.ask.AskNotificationRouter
 import com.benjaminissa.issareader.app.ask.AskNotifier
+import com.benjaminissa.issareader.app.ask.AskVoiceSession
 import com.benjaminissa.issareader.app.ask.GeminiNanoPlatform
 import com.benjaminissa.issareader.app.ask.LiteRtSearchModel
+import com.benjaminissa.issareader.app.ask.MicrophonePermission
 import com.benjaminissa.issareader.app.ask.NetworkCost
 import com.benjaminissa.issareader.app.ask.PlayModelPack
 import com.benjaminissa.issareader.app.ask.SearchModel
@@ -23,6 +28,7 @@ import com.benjaminissa.issareader.app.ask.SearchModelDownloadWork
 import com.benjaminissa.issareader.app.download.WorkManagerTransferBackend
 import com.benjaminissa.issareader.ask.AskIndexStore
 import com.benjaminissa.issareader.ask.android.LiteRtEmbeddingModel
+import com.benjaminissa.issareader.app.catalogs.CatalogLibrary
 import com.benjaminissa.issareader.app.local.LocalBooksRoute
 import com.benjaminissa.issareader.app.local.LocalBooksWiring
 import com.benjaminissa.issareader.app.local.LocalDevice
@@ -48,6 +54,7 @@ import com.benjaminissa.issareader.app.reader.ReaderServices
 import com.benjaminissa.issareader.app.widget.CurrentBookWidget
 import com.benjaminissa.issareader.core.CurrentBookSnapshotStore
 import com.benjaminissa.issareader.core.StorageRoot
+import com.benjaminissa.issareader.core.opds.CatalogStore
 import com.benjaminissa.issareader.core.networking.TokenProviding
 import com.benjaminissa.issareader.core.diagnostics.IssaLog
 import com.benjaminissa.issareader.core.download.BookContentService
@@ -57,9 +64,11 @@ import com.benjaminissa.issareader.core.networking.ApiClient
 import com.benjaminissa.issareader.core.networking.ServerAddress
 import com.benjaminissa.issareader.core.sync.LibraryService
 import com.benjaminissa.issareader.playback.MediaBackend
+import com.benjaminissa.issareader.playback.MicrophoneSession
 import com.benjaminissa.issareader.playback.android.AndroidDurationMeasurer
 import com.benjaminissa.issareader.playback.android.AndroidMediaSupport
 import com.benjaminissa.issareader.playback.android.ExoMediaBackend
+import com.benjaminissa.issareader.playback.android.MicrophoneFocus
 import com.benjaminissa.issareader.render.android.ReaderFonts
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -147,6 +156,20 @@ class AppGraph(
         mediaSupport = mediaSupport,
         contentResolver = context.contentResolver,
         measurer = AndroidDurationMeasurer(),
+        // The reader's OPDS catalogs. The list is a file under `StorageRoot`;
+        // each password is sealed under a Keystore alias of its own, in
+        // no-backup storage beside the server's sign-in token and the AI keys
+        // and apart from both, so no store can open another's files. A
+        // download waits in the cache directory, which the system may clear.
+        catalogs = CatalogLibrary(
+            store = CatalogStore(
+                secrets = KeystoreTokenStorage(
+                    File(context.noBackupFilesDir, CATALOG_PASSWORDS),
+                    KeystoreTokenStorage.AndroidKeystoreKey(CATALOG_KEYSTORE_ALIAS),
+                ),
+            ),
+            scope = mainScope,
+        ),
     )
 
     /**
@@ -243,6 +266,32 @@ class AppGraph(
     val searchModelDownloads = SearchModelDownloadWork(context, searchModel, mainScope)
 
     /**
+     * The system's question about the microphone, which the Ask sheet puts
+     * when a voice turn asks: one for the turn and the sheet to share.
+     */
+    val microphonePermission: MicrophonePermission = MicrophonePermission.of(context)
+
+    /**
+     * Ask by voice: the one turn of the app, on the system's on-device
+     * recogniser and nothing else. Built at launch and costing nothing: it
+     * asks the system whether there is such a recogniser only when a screen
+     * wants to know, and opens the microphone only when the reader taps it.
+     */
+    val askVoice: AskVoiceSession = AskVoiceSession(
+        capture = AndroidSpeechVoiceCapture(
+            speech = AndroidOnDeviceSpeech(context),
+            permission = microphonePermission,
+            scope = mainScope,
+            systemLocales = {
+                val locales = LocaleList.getDefault()
+                List(locales.size()) { locales[it] }
+            },
+        ),
+        microphone = MicrophoneSession(MicrophoneFocus(context), mainScope),
+        scope = mainScope,
+    )
+
+    /**
      * Every question in flight, above the reader: `AppModel.readerDidClose`
      * evicts a reader's model the moment its screen goes away, and an answer
      * has to outlive that.
@@ -267,6 +316,8 @@ class AppGraph(
         searchModelDownloads = searchModelDownloads,
         networkCost = { NetworkCost.current(context) },
         embeddingEnvironment = AndroidEmbeddingEnvironment(context),
+        voice = askVoice,
+        microphonePermission = microphonePermission,
     )
 
     /** What a tapped Ask notification opens: the book, and its answer's sheet. */
@@ -473,6 +524,12 @@ class AppGraph(
 
         /** Preferences about this install, which the backup rules exclude. */
         const val INSTALL_PREFERENCES = "issa.install"
+
+        /** The folder in `noBackupFilesDir` an OPDS catalog's sealed password is written to, one file per catalog. */
+        const val CATALOG_PASSWORDS = "CatalogPasswords"
+
+        /** The Keystore alias the catalogs' passwords are sealed under, and nothing else is. */
+        const val CATALOG_KEYSTORE_ALIAS = "issa.catalogs"
 
         /**
          * Says where the app's files live, before anything writes.

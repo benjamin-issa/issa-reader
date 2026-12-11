@@ -63,6 +63,49 @@ class BookIdentityScrubberTest {
         assertEquals("Saki ate the cake.", scrubber.scrub("Saki ate the cake."))
     }
 
+    /**
+     * Android's own, for 1.11.0's series: Swift holds the merged scrubber
+     * only through a prompt whose title pages the series' paratext rule has
+     * already hidden, so the merge itself is pinned here.
+     */
+    @Test
+    fun `a series' scrubber takes every volume's title, headings and author, and starts where the open book does`() {
+        val directory = AskFixture.temporaryDirectory()
+        try {
+            val open = java.io.File(directory, "open.epub")
+            TestEpub.write(
+                open, title = "The Amber Throne: A Tale of the Sea", authors = listOf("Vance, Elena"),
+                chapters = listOf(
+                    TestEpub.Chapter("cover.xhtml", "Cover", "The Amber Throne"),
+                    TestEpub.Chapter("ch1.xhtml", "Chapter 1: Southport", "Kestrel stepped onto the stone quay."),
+                ),
+            )
+            val earlier = java.io.File(directory, "earlier.epub")
+            TestEpub.write(
+                earlier, title = "The Iron Crown", authors = listOf("Elena Vance", "Vance, Elena"),
+                chapters = listOf(TestEpub.Chapter("ch1.xhtml", "Chapter 1: The Harbor", "Kestrel sailed out at dawn.")),
+            )
+            val primary = EpubPackage.open(open)
+            val scrubber = BookIdentityScrubber.of(primary, listOf(EpubPackage.open(earlier)))
+
+            val text = listOf(
+                "The Iron Crown", "by Elena Vance", "The Harbor", "THE AMBER THRONE", "Southport",
+                "Kestrel read The Iron Crown aloud to Elena Vance, and to VANCE, ELENA.",
+            ).joinToString("\n")
+            // Both books' title lines and headings go; a title inside prose
+            // stays, and the author is replaced whichever way round.
+            assertEquals("Kestrel read The Iron Crown aloud to [author], and to [author].", scrubber.scrub(text))
+            // Everything read starts at the open book's first chapter, not
+            // the earlier book's.
+            assertEquals(1, BookIdentityScrubber.storyStart(primary))
+            assertEquals(1, scrubber.storyStart)
+            // One book's scrubber knows nothing of the other's.
+            assertTrue(BookIdentityScrubber.of(primary).scrub(text).contains("The Harbor"))
+        } finally {
+            AskFixture.remove(directory)
+        }
+    }
+
     @Test
     fun `everything read so far reaches the model with no title, author or chapter heading`() {
         for (book in listOf(AskFixture.alice, AskFixture.franklin)) for (kind in ProviderKind.entries) runBlocking(Dispatchers.Default) {

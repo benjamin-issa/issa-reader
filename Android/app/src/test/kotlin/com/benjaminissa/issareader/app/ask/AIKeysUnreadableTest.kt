@@ -8,6 +8,7 @@ import com.benjaminissa.issareader.ask.ProviderModel
 import com.benjaminissa.issareader.core.InMemoryKeyValueStore
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -81,5 +82,26 @@ class AIKeysUnreadableTest {
             "The key couldn't be saved securely on this device, so it wasn't added. Restart the device and try again.",
             KEY_NOT_SAVED,
         )
+    }
+
+    /**
+     * "Enter it again" starts on the model the reader chose, which the
+     * registration still holds when its key does not read back.
+     */
+    @Test
+    fun `a key that no longer reads back keeps the model it was added with`() {
+        val defaults = InMemoryKeyValueStore()
+        val key = Key()
+        val storage = KeystoreTokenStorage(folder.root, key)
+        assertTrue(AIKeys(storage, defaults).register(ProviderKind.OPENAI, "sk-test-1", model))
+        key.broken = true
+
+        val keys = AIKeys(storage, defaults)
+
+        assertNull("an unreadable key was offered to Ask", keys.registration(ProviderKind.OPENAI))
+        assertEquals(model, keys.storedModel(ProviderKind.OPENAI))
+        assertNull(keys.storedModel(ProviderKind.ANTHROPIC))
+        val listed = listOf(ProviderModel(id = "gpt-6.1-terra", displayName = "GPT-6.1 Terra", contextSize = 400_000), model)
+        assertEquals(model.id, ProviderKind.OPENAI.modelToTick(listed, keys.storedModel(ProviderKind.OPENAI))?.id)
     }
 }

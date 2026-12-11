@@ -156,6 +156,12 @@ class AIKeys(
     fun registration(kind: ProviderKind): Registration? = registrations.firstOrNull { it.kind == kind }
 
     /**
+     * The model saved with [kind]'s account, whether or not its key or
+     * sign-in still reads back: the one a reader entering it again chose.
+     */
+    fun storedModel(kind: ProviderKind): ProviderModel? = stored.firstOrNull { it.kind == kind }?.model
+
+    /**
      * The key, read when a question is sent, and when Manage shows its first
      * and last few characters (`AskCoordinator.maskedKey`) — at no other time.
      * Null for a provider the reader signed in to.

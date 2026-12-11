@@ -35,9 +35,9 @@ public final class LocalLibrary: ReaderPersistence {
     public private(set) var imports: [LocalImport] = []
     /// A removal the reader can still take back.
     public private(set) var pendingRemoval: PendingRemoval?
-    /// Set by File › Add Book… and the Mac's sign-in link, and taken by the
-    /// list window, which opens the picker: the request can arrive before the
-    /// window does, and is waiting for it when it opens.
+    /// Set by File › Add Book…, and taken by the list window, which opens
+    /// the picker: the request can arrive before the window does, and is
+    /// waiting for it when it opens.
     public var addRequested = false
     /// Whether the list has been shown this session, which is when the Mac's
     /// File menu gains Add Book… — never for a reader who has not looked.
@@ -53,8 +53,25 @@ public final class LocalLibrary: ReaderPersistence {
     public struct PendingRemoval: Equatable, Sendable {
         public let books: [Book]
         public var titles: [String] { books.map(\.title) }
+        /// Whether every book in it was added from the reader's files, and so
+        /// has an original still there. One downloaded from a catalog has not.
+        public var originalsKept: Bool { books.allSatisfy { $0.localCopy?.catalog == nil } }
         /// The toast's words.
-        @MainActor public var message: String { LocalBooksCopy.removed(titles) }
+        @MainActor public var message: String { LocalBooksCopy.removed(titles, originalsKept: originalsKept) }
+        /// And what VoiceOver says for it.
+        @MainActor public var spoken: String { LocalBooksCopy.removedSpoken(titles, originalsKept: originalsKept) }
+    }
+
+    /// How the import of a book downloaded from a catalog ended.
+    public enum DownloadedImport: Equatable, Sendable {
+        /// Added, as this book.
+        case added(bookUUID: String)
+        /// The same book was here already, from Files or from a catalog.
+        case alreadyHere(bookUUID: String)
+        /// Refused, and why. Its row stays on the list until dismissed.
+        case failed(LocalImportError)
+        /// Stopped by the reader before it finished.
+        case cancelled
     }
 
     /// Told as a book leaves the list, before anything is deleted: whatever is
@@ -65,6 +82,13 @@ public final class LocalLibrary: ReaderPersistence {
     /// state other objects keep per book — a question index, a reader style —
     /// goes with it.
     @ObservationIgnored public var onForget: ((String) -> Void)?
+
+    #if !os(tvOS)
+    /// The reader's OPDS catalogs: the other way a book reaches this list.
+    /// Owned here so that every scene handed the library has them too, and a
+    /// test's library has a catalog list of its own.
+    public let catalogs: CatalogLibrary
+    #endif
 
     /// `Local/`.
     public let root: URL
@@ -83,6 +107,8 @@ public final class LocalLibrary: ReaderPersistence {
     @ObservationIgnored private var runner: Task<Void, Never>?
     @ObservationIgnored private var running: (id: UUID, task: Task<Void, Never>)?
     @ObservationIgnored private var removalTask: Task<Void, Never>?
+    /// Who is waiting to hear how a downloaded book's import ended, by row.
+    @ObservationIgnored private var downloadWaiters: [UUID: CheckedContinuation<DownloadedImport, Never>] = [:]
     /// The undo manager the pending removal registered with, so its entry is
     /// withdrawn once the removal is undone or carried out.
     @ObservationIgnored private weak var removalUndoManager: UndoManager?
@@ -90,6 +116,7 @@ public final class LocalLibrary: ReaderPersistence {
     /// store would not answer, or the row is a shape a later build wrote.
     @ObservationIgnored private var unreadable: Set<String> = []
 
+    #if os(tvOS)
     /// - Parameters:
     ///   - root: the `Local` folder; a test passes a temporary one.
     ///   - storeDirectory: where the device store's file goes; the app's
@@ -102,6 +129,36 @@ public final class LocalLibrary: ReaderPersistence {
             IssaLog.warning("local library store could not be opened", [:])
         }
     }
+    #else
+    /// - Parameters:
+    ///   - root: the `Local` folder; a test passes a temporary one.
+    ///   - storeDirectory: where the device store's file goes; the app's
+    ///     `Store/` by default, beside every server's, and backed up like them.
+    ///
+    /// The catalog list is the app's own — its file under the storage root,
+    /// its passwords in the Keychain — unless the library was given a
+    /// `storeDirectory`, as a test's is: then the list is kept there and its
+    /// passwords in memory, so no test reads or writes the reader's.
+    public convenience init(root: URL = LocalBookFiles.defaultRoot, storeDirectory: URL? = nil) {
+        let store = storeDirectory.map {
+            CatalogStore(directory: $0.appending(path: "Catalogs"), secrets: CatalogLibrary.MemorySecrets())
+        } ?? CatalogLibrary.appStore()
+        self.init(root: root, storeDirectory: storeDirectory, catalogs: CatalogLibrary(store: store))
+    }
+
+    /// - Parameter catalogs: the catalog list this library's books may come
+    ///   from, for a caller that has built one of its own.
+    public init(root: URL, storeDirectory: URL?, catalogs: CatalogLibrary) {
+        self.root = root
+        self.catalogs = catalogs
+        store = try? LibraryStore(serverKey: LibraryStore.deviceBooksKey, directory: storeDirectory)
+        importer = LocalBookImporter(root: root)
+        if store == nil {
+            IssaLog.warning("local library store could not be opened", [:])
+        }
+        catalogs.attach(to: self)
+    }
+    #endif
 
     // MARK: - Loading
 
@@ -212,8 +269,33 @@ public final class LocalLibrary: ReaderPersistence {
     func setBooksForTesting(_ books: [Book]) { self.books = books }
 
     /// Whether the list has anything on it at all: a book, a book waiting for
-    /// its file, or a file on its way in.
-    public var hasAnything: Bool { !books.isEmpty || !missingFiles.isEmpty || !imports.isEmpty }
+    /// its file, a file on its way in, or a catalog to get one from. A
+    /// catalog counts the way a book does: with either, this list is where
+    /// the app opens when no server is connected.
+    public var hasAnything: Bool {
+        #if os(tvOS)
+        hasBooks
+        #else
+        hasBooks || !catalogs.catalogs.isEmpty
+        #endif
+    }
+
+    /// The same, of books alone: one here, one waiting for its file, or one
+    /// on its way in.
+    public var hasBooks: Bool { !books.isEmpty || !missingFiles.isEmpty || !imports.isEmpty }
+
+    /// The book a catalog's entry was downloaded as, if it is still here.
+    ///
+    /// Not one whose file a restored backup left behind (`Local/` is not
+    /// backed up): its entry offers the download again, and the book that
+    /// arrives is matched to that record and put back under it, with its
+    /// place and highlights.
+    public func book(fromCatalog catalogID: String, entry entryID: String) -> Book? {
+        books.first {
+            $0.localCopy?.catalog?.catalogID == catalogID && $0.localCopy?.catalog?.entryID == entryID
+                && !missingFiles.contains($0.uuid)
+        }
+    }
 
     /// What each book takes on this device, by uuid: its copy, its cover, and
     /// the narration and face extracted from it, which are this library's to
@@ -249,6 +331,43 @@ public final class LocalLibrary: ReaderPersistence {
         startRunner()
     }
 
+    /// Queues a book a catalog download has left in a file of the app's own,
+    /// and says how it ended.
+    ///
+    /// The same queue, the same checks and the same row on the list as a file
+    /// from the picker: a downloaded book is a book like any other from the
+    /// moment its bytes are here. What differs is whose the file is. The
+    /// reader's original is never touched; this one is the app's, and its
+    /// folder is deleted once its row has left the list.
+    ///
+    /// - Parameters:
+    ///   - file: the download, named as the book should be: `Dracula.epub`.
+    ///   - origin: the catalog entry it is, kept on the book.
+    ///   - scratch: the folder holding `file`, deleted with the row.
+    public func importDownload(
+        _ file: URL, from origin: LocalCopy.CatalogOrigin, scratch: URL,
+    ) async -> DownloadedImport {
+        let item = LocalImport(source: file, origin: origin, scratch: scratch)
+        imports.append(item)
+        IssaLog.info("catalog download queued for import", [:])
+        return await withCheckedContinuation { continuation in
+            downloadWaiters[item.id] = continuation
+            startRunner()
+        }
+    }
+
+    /// Tells whoever is waiting on a downloaded book how it ended. Once: a
+    /// row that failed and is tried again later has nobody waiting.
+    private func settle(_ id: UUID, _ outcome: DownloadedImport) {
+        downloadWaiters.removeValue(forKey: id)?.resume(returning: outcome)
+    }
+
+    /// A row has left the list for good: what the app fetched for it goes.
+    private func left(_ item: LocalImport) {
+        settle(item.id, .cancelled)
+        if let scratch = item.scratch { try? FileManager.default.removeItem(at: scratch) }
+    }
+
     /// Runs the same file again, after a problem whose action is Try Again.
     public func retry(_ id: UUID) {
         guard let index = imports.firstIndex(where: { $0.id == id }) else { return }
@@ -260,8 +379,9 @@ public final class LocalLibrary: ReaderPersistence {
     public func cancelImport(_ id: UUID) {
         guard let index = imports.firstIndex(where: { $0.id == id }), imports[index].isUnfinished
         else { return }
-        imports.remove(at: index)
+        let item = imports.remove(at: index)
         if running?.id == id { running?.task.cancel() }
+        left(item)
     }
 
     /// Stops every file still to finish.
@@ -271,7 +391,8 @@ public final class LocalLibrary: ReaderPersistence {
 
     /// Takes a problem row away.
     public func dismissImport(_ id: UUID) {
-        imports.removeAll { $0.id == id && !$0.isUnfinished }
+        guard let index = imports.firstIndex(where: { $0.id == id && !$0.isUnfinished }) else { return }
+        left(imports.remove(at: index))
     }
 
     /// The toast about a duplicate has been seen.
@@ -334,20 +455,29 @@ public final class LocalLibrary: ReaderPersistence {
         switch result {
         case let .failure(error):
             imports[index].stage = .failed(error)
+            settle(item.id, .failed(error))
             IssaLog.info("local import refused", ["reason": String(describing: error)])
         case let .success(prepared):
             do {
-                let book = try await add(prepared, reattaching: item.reattaching)
+                let book = try await add(prepared, reattaching: item.reattaching, origin: item.origin)
+                // Told before the row is looked for again: the book is on the
+                // list whether or not its row was cancelled in the meantime.
+                if let book {
+                    settle(item.id, .added(bookUUID: book.uuid))
+                } else if let duplicate {
+                    settle(item.id, .alreadyHere(bookUUID: duplicate.uuid))
+                }
                 guard let row = imports.firstIndex(where: { $0.id == item.id }) else { return }
                 if let book {
                     imports[row].stage = .added(bookUUID: book.uuid)
                     holdAddedRow(item.id)
                 } else {
                     // A duplicate: nothing added, and the toast says which.
-                    imports.remove(at: row)
+                    left(imports.remove(at: row))
                 }
             } catch {
                 prepared.discard()
+                settle(item.id, .failed(error))
                 if let row = imports.firstIndex(where: { $0.id == item.id }) {
                     imports[row].stage = .failed(error)
                 }
@@ -359,7 +489,8 @@ public final class LocalLibrary: ReaderPersistence {
         let hold = addedHold
         Task { [weak self] in
             try? await Task.sleep(for: hold)
-            self?.imports.removeAll { $0.id == id }
+            guard let self, let index = imports.firstIndex(where: { $0.id == id }) else { return }
+            left(imports.remove(at: index))
         }
     }
 
@@ -373,7 +504,9 @@ public final class LocalLibrary: ReaderPersistence {
     /// fresh uuid, with its row written last.
     ///
     /// - Returns: the book added or restored, or nil for a duplicate.
-    private func add(_ prepared: LocalBookImporter.Prepared, reattaching: String?) async throws(LocalImportError) -> Book? {
+    private func add(
+        _ prepared: LocalBookImporter.Prepared, reattaching: String?, origin: LocalCopy.CatalogOrigin? = nil,
+    ) async throws(LocalImportError) -> Book? {
         let match = books.first {
             guard let id = prepared.packageIdentifier, !id.isEmpty else { return false }
             return $0.localCopy?.packageIdentifier == id
@@ -388,7 +521,7 @@ public final class LocalLibrary: ReaderPersistence {
 
         if let match {
             if missingFiles.contains(match.uuid) {
-                return try await reattach(prepared, to: match)
+                return try await reattach(prepared, to: match, origin: origin)
             }
             prepared.discard()
             duplicate = match
@@ -422,7 +555,8 @@ public final class LocalLibrary: ReaderPersistence {
             packageIdentifier: prepared.packageIdentifier,
             epubVersion: prepared.epubVersion,
             isFixedLayout: prepared.isFixedLayout,
-            notices: prepared.notices)
+            notices: prepared.notices,
+            catalog: origin)
         let book = Book.local(
             uuid: uuid, metadata: prepared.metadata,
             narrationDuration: prepared.narrationDuration, copy: copy)
@@ -445,7 +579,9 @@ public final class LocalLibrary: ReaderPersistence {
     }
 
     /// Puts a file back under the record a backup restored without it.
-    private func reattach(_ prepared: LocalBookImporter.Prepared, to existing: Book) async throws(LocalImportError) -> Book {
+    private func reattach(
+        _ prepared: LocalBookImporter.Prepared, to existing: Book, origin: LocalCopy.CatalogOrigin? = nil,
+    ) async throws(LocalImportError) -> Book {
         let files = files(for: existing.uuid)
         do {
             try FileManager.default.createDirectory(at: files.folder, withIntermediateDirectories: true)
@@ -481,6 +617,9 @@ public final class LocalLibrary: ReaderPersistence {
         // narration does not play here, has to say why it reads as text
         // (R-28) — and one that plays now must not keep saying it cannot.
         copy.notices = prepared.notices
+        // Put back by downloading it again: that entry is where it is from
+        // now. Put back from Files, it keeps whatever it remembered.
+        if let origin { copy.catalog = origin }
         // The same book, perhaps a fresher copy: what it says about itself and
         // whether it narrates are read again, and the reader's place kept.
         var restored = Book.local(

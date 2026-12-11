@@ -1,5 +1,6 @@
 import Foundation
 import IssaAsk
+import IssaCore
 import IssaUI
 import Testing
 
@@ -20,23 +21,49 @@ struct AskCopyRulesTests {
     static var disclosures: [String] {
         var all: [String] = [
             AskAICopy.bandDevice, AskAICopy.bandApple, AskAICopy.bandAccounts, AskAICopy.bandChatGPT,
-            AskAICopy.labelQuestion, AskAICopy.labelBook, AskAICopy.applePolicyName,
+            AskAICopy.labelQuestion, AskAICopy.labelBook, AskAICopy.labelEarlierBooks,
+            AskAICopy.applePolicyName,
             AskAICopy.spoilers, AskAICopy.rowNothingConnected, AskAICopy.masterOffNote,
             AskAICopy.defaultNote, AskAICopy.defaultNoteNone, AskAICopy.factFree, AskAICopy.factOffline,
             AskAICopy.deviceUnavailableBand, AskAICopy.deviceUnavailableFact,
             AskAICopy.appleFactCost, AskAICopy.appleFactFallback,
             AskAICopy.accountsFactCost, AskAICopy.accountsFactFallback, AskAICopy.accountsNote,
             AskAICopy.chipDevice, AskAICopy.chipApple, AskAICopy.pickerOffSubtitle,
-            AskAICopy.appleConsentBody, AskAICopy.addIntro, AskAICopy.addChatGPTSubtitle,
+            AskAICopy.appleConsentBody, AskAICopy.appleConsentSent, AskAICopy.addIntro,
+            AskAICopy.addChatGPTSubtitle,
             AskAICopy.addOpenAIKeySubtitle, AskAICopy.addAnthropicKeySubtitle, AskAICopy.anthropicWhy,
             AskAICopy.addFooter, AskAICopy.chatGPTIntro, AskAICopy.chatGPTFactCost, AskAICopy.factWhen,
-            AskAICopy.chatGPTFactSignIn, AskAICopy.chatGPTFooter, AskAICopy.chatGPTSigningInFooter,
+            AskAICopy.chatGPTFactSignIn, AskAICopy.chatGPTConsent, AskAICopy.chatGPTFooter,
+            AskAICopy.chatGPTSigningInFooter,
             AskAICopy.modelFooterPlan, AskAICopy.modelFooterKey,
             AskAICopy.manageFooterSignIn, AskAICopy.manageFooterKey, AskAICopy.signOutBody,
             AskAICopy.searchFactPassages, AskAICopy.searchFactLeaves, AskAICopy.searchFactTokens,
             AskAICopy.searchPage1, AskAICopy.searchPage2, AskAICopy.searchPage3, AskAICopy.searchPage4,
             AskAICopy.searchPageSource, AskAICopy.sheetCaptionChatGPT, AskAICopy.nudgeTitle, AskAICopy.nudgeBody,
+            AskAICopy.skipParatextNote,
+            AskAICopy.seriesDownloadAction,
+            AskAICopy.seriesDownloadAllTitle,
+            AskAICopy.seriesDownloadPartialTitle("Book 2"),
+            AskAICopy.seriesDownloadNotDownloaded,
+            AskAICopy.seriesDownloadingDetail,
+            AskAICopy.seriesDownloadAll("Books 1–3"),
+            AskAICopy.seriesDownloadPartial("Book 2", count: 1),
+            AskAICopy.seriesDownloadPartial("Books 1–2", count: 2),
+            AskAICopy.seriesDownloading("Books 1–3"),
+            AskAICopy.seriesDownloadFailed("Book 2"),
+            AskAICopy.voicePreparing, AskAICopy.voiceListening, AskAICopy.voiceDownloading,
+            AskAICopy.voiceDidntCatchThat, AskAICopy.voiceMicDenied, AskAICopy.voiceUnsupported,
+            AskAICopy.voiceDownloadFailed, AskAICopy.voiceAudioUnavailable, AskAICopy.voiceActionLabel,
+            AskAICopy.voiceHoldHint, AskAICopy.voiceStopLabel, AskAICopy.voiceCancelLabel,
+            AskAICopy.voiceOpenSettings, AskAICopy.voiceOnDeviceNote, AskAICopy.voiceDidYouMean("Alice"),
+            AskAICopy.sentHeader,
         ]
+        // Every row of "What is sent when you ask", whatever the device shows.
+        all += AskSentFact.allCases.map(\.text)
+        // The caption under the Ask sheet's send buttons, in each of its
+        // shapes: one earlier book or several, with a book that is not
+        // downloaded, and with one that could not be opened.
+        all += Self.seriesCaptions
         for kind in ProviderKind.allCases {
             all += [
                 AskAICopy.bandProvider(kind), AskAICopy.bandKey(kind), AskAICopy.policyName(kind),
@@ -46,10 +73,41 @@ struct AskCopyRulesTests {
         }
         for answerer in AskAnswerer.allCases {
             for method in [AIKeys.AuthMethod.apiKey, .chatGPTOAuth] {
-                all.append(AskDisclosure.caption(for: answerer, authMethod: method).heading)
+                for offersSeries in [false, true] {
+                    // As VoiceOver reads the band: the heading and every
+                    // label under it.
+                    all.append(AskDisclosure.caption(
+                        for: answerer, authMethod: method, offersSeries: offersSeries,
+                    ).spoken)
+                }
             }
         }
         return all
+    }
+
+    /// `AskSeriesResolution.scopeCaption`, as the sheet can show it. Its
+    /// words come from the books' numbers alone, so the books are stubs.
+    static var seriesCaptions: [String] {
+        func entry(_ number: Int) -> SeriesGroup.EarlierBooks.Entry {
+            let json: [String: Any] = [
+                "uuid": "book-\(number)", "title": "Book",
+                "authors": [], "narrators": [], "creators": [], "collections": [], "identifiers": [],
+                "tags": [], "series": [],
+            ]
+            let book = try! JSONDecoder().decode(Book.self, from: JSONSerialization.data(withJSONObject: json))
+            return SeriesGroup.EarlierBooks.Entry(
+                book: book, number: number, fileURL: URL(fileURLWithPath: "/dev/null"),
+            )
+        }
+        let one = AskSeriesResolution(currentNumber: 2, usable: [entry(1)], missingNumbers: [])
+        let gaps = AskSeriesResolution(
+            currentNumber: 5, usable: [entry(1), entry(2)], missingNumbers: [3], failedNumbers: [4],
+        )
+        return [
+            one.scopeCaption(omittingMissing: false),
+            gaps.scopeCaption(omittingMissing: false),
+            gaps.scopeCaption(omittingMissing: true),
+        ]
     }
 
     /// What another company does with what it receives, and promises about
@@ -69,26 +127,138 @@ struct AskCopyRulesTests {
             for word in Self.forbidden {
                 #expect(!words.contains(word), "“\(sentence)” says “\(word)”")
             }
-            // "Never sent" promises something is left out. The one sentence
-            // that says it is about where Issa Reader itself sends a question
-            // an account could not answer — nowhere — which the app does
-            // promise, and which the design's copy says word for word.
-            if sentence != AskAICopy.accountsFactFallback {
+            // "Never sent" promises something is left out. Two sentences say
+            // it, and both promise what Issa Reader itself does. One is about
+            // where it sends a question an account could not answer —
+            // nowhere — in the design's own words. The other closes "What is
+            // sent when you ask", and names only what no request is built
+            // from: text past the reading boundary, which every read of the
+            // index is bounded by; books outside the series, which a question
+            // never opens; and the reader's server and sign-in, which the Ask
+            // engine is never handed. Neither is the promise the rule is
+            // about, that a book's name is left out of its own text.
+            if !Self.promisesOfItsOwn.contains(sentence) {
                 #expect(!sentence.lowercased().contains("never sent"), "“\(sentence)”")
             }
         }
     }
 
-    @Test("every place that sends something names both things it sends")
+    static var promisesOfItsOwn: [String] { [AskAICopy.accountsFactFallback, AskAICopy.sentNever] }
+
+    // MARK: - What each band lists
+
+    /// Every band a place that sends something is drawn with, outside the Ask
+    /// sheet: the cards, the consent pages, the key pages and the manage pages.
+    static var bandsThatSend: [AskDisclosure] {
+        var bands: [AskDisclosure] = [.apple, .accounts, .chatGPT]
+        for kind in ProviderKind.allCases { bands += [.provider(kind), .key(kind)] }
+        return bands
+    }
+
+    @Test("every place that sends something names all three things it can be sent")
     func labelsWhereSomethingIsSent() {
-        #expect(AskDisclosure.apple.showsLabels)
-        #expect(AskDisclosure.accounts.showsLabels)
-        #expect(AskDisclosure.chatGPT.showsLabels)
-        for kind in ProviderKind.allCases {
-            #expect(AskDisclosure.provider(kind).showsLabels)
-            #expect(AskDisclosure.key(kind).showsLabels)
+        for band in Self.bandsThatSend {
+            #expect(band.sent == [.question, .book, .earlierBooks], "\(band.heading)")
+            #expect(band.sent.map(\.title) == [
+                "Your question", "The book so far", "Earlier books, if you ask across the series",
+            ], "\(band.heading)")
+            #expect(band.showsLabels)
         }
-        #expect(!AskDisclosure.device.showsLabels, "nothing leaves the device, so nothing is listed")
+        #expect(AskDisclosure.device.sent.isEmpty, "nothing leaves the device, so nothing is listed")
+        #expect(!AskDisclosure.device.showsLabels)
+        #expect(AskDisclosure.warning("This iPhone can’t run Apple Intelligence.").sent.isEmpty)
+    }
+
+    @Test("VoiceOver hears the heading and every label as one sentence")
+    func bandsAreSpokenWhole() {
+        #expect(AskDisclosure.apple.spoken
+            == "Sent to Apple when you ask with it: Your question, The book so far, Earlier books, if you ask across the series")
+        for band in Self.bandsThatSend {
+            for label in band.sent { #expect(band.spoken.contains(label.title), "\(band.heading)") }
+        }
+        #expect(AskDisclosure.device.spoken == AskAICopy.bandDevice, "nothing is listed after it")
+    }
+
+    /// The sheet speaks for one book. Where that book has earlier ones on the
+    /// device to send, its band names them; where it has none, it does not
+    /// name what this question cannot send.
+    @Test("the Ask sheet's band names earlier books only where it offers to send them")
+    func sheetBandFollowsTheSeriesOffer() {
+        for answerer in [AskAnswerer.cloud, .openAI, .anthropic] {
+            for method in [AIKeys.AuthMethod.apiKey, .chatGPTOAuth] {
+                let offered = AskDisclosure.caption(for: answerer, authMethod: method, offersSeries: true)
+                #expect(offered.sent == [.question, .book, .earlierBooks], "\(answerer)")
+                let single = AskDisclosure.caption(for: answerer, authMethod: method, offersSeries: false)
+                #expect(single.sent == [.question, .book], "\(answerer)")
+            }
+        }
+        for offersSeries in [false, true] {
+            let device = AskDisclosure.caption(for: .device, authMethod: .apiKey, offersSeries: offersSeries)
+            #expect(device.sent.isEmpty, "the device is sent nothing, series or not")
+        }
+    }
+
+    // MARK: - What a reader agrees to
+
+    /// The two halves every consent has: what a question sends and to whom,
+    /// and what a question across a series adds. A review of 1.11.0 found the
+    /// second half said nowhere but under the Ask sheet's send buttons.
+    @Test("every consent says what a question sends, and what a series question adds")
+    func consentsNameTheSeries() {
+        var consents = [(AskAICopy.appleConsentSent, "Apple"), (AskAICopy.chatGPTConsent, "OpenAI")]
+        for kind in ProviderKind.allCases { consents.append((AskAICopy.keyConsent(kind), kind.displayName)) }
+        for (sentence, company) in consents {
+            #expect(sentence.contains("your question"), "“\(sentence)”")
+            #expect(sentence.contains("up to your place"), "“\(sentence)”")
+            #expect(sentence.contains("are sent to \(company)."), "“\(sentence)”")
+            #expect(sentence.contains("If you ask across a series, passages from the earlier books"), "“\(sentence)”")
+        }
+        // A reader's own account is sent the book so far, not a selection of
+        // it; Apple's servers are sent passages. The sentences do not blur
+        // the two.
+        #expect(AskAICopy.appleConsentSent.contains("passages from the book up to your place"))
+        #expect(AskAICopy.chatGPTConsent.contains("your question and the book up to your place"))
+        #expect(AskAICopy.keyConsent(.anthropic).contains("your question and the book up to your place"))
+    }
+
+    // MARK: - What is sent when you ask
+
+    @Test("the section lists a place only where the page shows its card")
+    func sentRowsFollowTheCards() {
+        let everything = AskSentFact.shown(deviceAnswers: true, appleServersShown: true)
+        #expect(everything == AskSentFact.allCases)
+        #expect(everything.first == .device && everything.last == .neverSent)
+
+        // A device that cannot run Apple Intelligence still draws Apple's
+        // card, disabled, to say why: its row stays, the device's goes.
+        let noDeviceModel = AskSentFact.shown(deviceAnswers: false, appleServersShown: true)
+        #expect(!noDeviceModel.contains(.device))
+        #expect(noDeviceModel.first == .appleServers)
+
+        // A build or system that cannot reach Apple's servers draws no card
+        // for them, and the section does not name them either.
+        let noServers = AskSentFact.shown(deviceAnswers: true, appleServersShown: false)
+        #expect(!noServers.contains(.appleServers))
+        #expect(noServers.prefix(2) == [.device, .accounts])
+
+        // Whatever the device, the rest is listed, in the same order: a
+        // reader with nothing connected sees what an account would be sent.
+        let always: [AskSentFact] = [.accounts, .series, .ownFiles, .followUp, .voice, .openAICode, .neverSent]
+        for deviceAnswers in [false, true] {
+            for appleServersShown in [false, true] {
+                let rows = AskSentFact.shown(deviceAnswers: deviceAnswers, appleServersShown: appleServersShown)
+                #expect(rows.filter(always.contains) == always)
+            }
+        }
+    }
+
+    @Test("every row has its own sentence and an icon")
+    func sentRowsAreDistinct() {
+        let sentences = AskSentFact.allCases.map(\.text)
+        #expect(Set(sentences).count == sentences.count)
+        for fact in AskSentFact.allCases {
+            #expect(!fact.text.isEmpty && !fact.symbol.isEmpty, "\(fact)")
+        }
     }
 
     // MARK: - Contrast
@@ -126,8 +296,10 @@ struct AskCopyRulesTests {
             all.append(Pairing(name: "the \(name) band's heading", ink: tone.ink, ground: tone.fill))
             all.append(Pairing(name: "the \(name) icon on its circle", ink: tone.ink, ground: tone.badge))
         }
-        // The Add pill's label.
+        // The Add pill's label and the failed series download card pairings.
         all.append(Pairing(name: "the Add pill", ink: Palette.tangerineText, ground: Palette.Band.provider.badge))
+        all.append(Pairing(name: "warning card detail", ink: inkSecondary, ground: Palette.Band.warning.fill))
+        all.append(Pairing(name: "warning card dismiss", ink: Palette.Band.warning.ink, ground: Palette.Band.warning.fill))
         return all
     }()
 

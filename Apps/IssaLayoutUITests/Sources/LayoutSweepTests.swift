@@ -115,12 +115,30 @@ final class LayoutSweepTests: XCTestCase {
         let app = XCUIApplication()
         // And not the books-from-Files list, which a reader who has used its
         // link lands on instead: an earlier test on this device may have.
+        // As a first launch sees it: "Welcome.", whatever an earlier test on
+        // this device signed in to, and with nothing on the device: a book
+        // an earlier test left would be where the app opens instead.
         app.launchArguments = [
             "-IssaUITestFixture", "-issa.lastServer", "", "-issa.local.showsListSignedOut", "NO",
+            "-issa.signedInBefore", "NO", "-IssaUITestFixtureCatalogs", "none",
         ]
         app.launch()
 
-        XCTAssertTrue(app.otherElements["screen.signIn"].waitForExistence(timeout: 30))
+        XCTAssertTrue(app.signInScreen.waitForExistence(timeout: 30))
+        XCTAssertTrue(app.staticTexts["Welcome."].exists, "a first launch is not welcomed back")
+        // The form's eleven things, the ones a query can name: both ways in,
+        // and the button for a reader with no server, under them.
+        let browser = app.buttons["Continue in browser"].firstMatch
+        let code = app.buttons["Use a device code"].firstMatch
+        let without = app.buttons["button.withoutStoryteller"].firstMatch
+        XCTAssertTrue(browser.exists && code.exists && without.exists, "the sign-in form is missing a way in")
+        XCTAssertEqual(without.label, "Use Issa Reader without Storyteller")
+        XCTAssertTrue(without.isEnabled, "the button for a reader with no server waits on a server address")
+        XCTAssertLessThan(browser.frame.maxY, code.frame.minY + 1)
+        XCTAssertLessThan(code.frame.maxY, without.frame.minY + 1)
+        XCTAssertGreaterThanOrEqual(without.frame.height, 52 - 0.5, "the outlined button is shorter than drawn")
+        XCTAssertGreaterThanOrEqual(browser.frame.height, 50 - 0.5, "the filled button is shorter than drawn")
+        XCTAssertGreaterThanOrEqual(code.frame.height, 44 - 0.5, "the device-code link is not a full target")
         let reference = try LayoutReference.read(from: app)
         let root = try app.snapshot()
 
@@ -133,6 +151,17 @@ final class LayoutSweepTests: XCTestCase {
         // point is that there is one.
         assertScrollContentFits(root, reference)
         capture(app, "signIn")
+
+        // And as a reader who has signed in before sees it.
+        app.terminate()
+        app.launchArguments = [
+            "-IssaUITestFixture", "-issa.lastServer", "", "-issa.local.showsListSignedOut", "NO",
+            "-issa.signedInBefore", "YES", "-IssaUITestFixtureCatalogs", "none",
+        ]
+        app.launch()
+        XCTAssertTrue(app.signInScreen.waitForExistence(timeout: 30))
+        XCTAssertTrue(app.staticTexts["Welcome back."].exists, "a returning reader is not welcomed back")
+        capture(app, "signInReturning")
     }
 
     /// The sign-in form offering a locked-out device its saved sign-in over
@@ -148,14 +177,21 @@ final class LayoutSweepTests: XCTestCase {
             "-IssaUITestFixture", "-IssaUITestFixtureCleartextOffer",
             "-issa.lastServer", "https://issa-fixture.test",
             "-issa.local.showsListSignedOut", "NO",
+            // A device with a saved sign-in has signed in before, whatever
+            // an earlier test on this simulator settled.
+            "-issa.signedInBefore", "YES",
         ]
         app.launch()
 
-        XCTAssertTrue(app.otherElements["screen.signIn"].waitForExistence(timeout: 30))
+        XCTAssertTrue(app.signInScreen.waitForExistence(timeout: 30))
         let button = app.buttons["button.useCleartextServer"].firstMatch
         XCTAssertTrue(button.waitForExistence(timeout: 30), "no offer on the sign-in form")
+        // At the largest text the form is taller than the screen and the
+        // offer is its last part: scrolled to, as a reader would (7 Dec 2026).
+        reveal(button, in: app)
         XCTAssertTrue(button.isHittable, "the offer's button cannot be pressed")
         XCTAssertTrue(button.label.contains("not encrypted"), "the offer's button says \(button.label)")
+        XCTAssertTrue(app.staticTexts["Welcome back."].exists, "a device with a saved sign-in is not welcomed back")
         let reference = try LayoutReference.read(from: app)
         let root = try app.snapshot()
         assertHorizontallyContained(root, reference, screen: "signInOffer")
@@ -183,15 +219,17 @@ final class LayoutSweepTests: XCTestCase {
             "-issa.local.showsListSignedOut", "NO",
         ]
         app.launch()
-        XCTAssertTrue(app.otherElements["screen.signIn"].waitForExistence(timeout: 30))
+        // The form, or, with the planted book already on the device, the
+        // list, whose way back leads to the form.
+        XCTAssertTrue(app.bringUpSignIn(), "no sign-in screen")
         // The planted book is added as the app starts; give it the moment.
-        let link = app.buttons["link.readFromFiles"].firstMatch
-        XCTAssertTrue(link.waitForExistence(timeout: 10), "no link to the books from Files")
+        let link = app.buttons["button.withoutStoryteller"].firstMatch
+        XCTAssertTrue(link.waitForExistence(timeout: 10), "no way to the books on this device")
         Thread.sleep(forTimeInterval: 3)
         link.tap()
 
         let list = app.descendants(matching: .any)["screen.localBooks"]
-        XCTAssertTrue(list.waitForExistence(timeout: 15), "the link did not open the local list")
+        XCTAssertTrue(list.waitForExistence(timeout: 15), "the button did not open the local list")
         let row = app.descendants(matching: .any)["localBook.row"].firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 15), "the planted book was not added")
         let reference = try LayoutReference.read(from: app)
@@ -235,6 +273,221 @@ final class LayoutSweepTests: XCTestCase {
         assertHorizontallyContained(empty, reference, screen: "localBooksEmpty")
         assertScrollContentFits(empty, reference)
         capture(app, "localBooksEmpty")
+    }
+
+    // MARK: - Without Storyteller
+
+    /// The catalog fixture: a local library of the launch's own, with nothing
+    /// on it but the catalogs named, and a catalog client that never reaches
+    /// the network (`CatalogFixture`).
+    private func launchWithoutServer(catalogs: String, _ extra: [String] = []) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "-IssaUITestFixture", "-issa.lastServer", "", "-issa.local.showsListSignedOut", "NO",
+            "-issa.local.hasAddedBefore", "NO", "-issa.signedInBefore", "NO",
+            "-IssaUITestFixtureCatalogs", catalogs,
+        ] + extra
+        app.launch()
+        return app
+    }
+
+    /// Replaces what is in the catalog form's address field, and leaves the
+    /// keyboard down so the form under it can be photographed.
+    private func typeCatalogAddress(_ address: String, in app: XCUIApplication) {
+        let field = app.textFields["field.catalogAddress"].firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 15), "no address field on the catalog form")
+        // Back on screen first. Where the form is taller than the screen, the
+        // fields below have scrolled the address under the title bar or past
+        // it, and a tap by coordinate does not scroll: it landed on the bar,
+        // and nothing was typed (iPhone SE and the extra-large-text phone,
+        // 7 Dec 2026). Slow drags with a hold, so no momentum moves the field
+        // again between the tap's aim and the tap.
+        let upper = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4))
+        let lower = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6))
+        for _ in 0..<8 where !field.isHittable {
+            upper.press(forDuration: 0.1, thenDragTo: lower, withVelocity: .slow, thenHoldForDuration: 0.3)
+        }
+        // At its trailing edge, so the cursor is after the last character
+        // and the deletes below take all of them: a tap on the text itself
+        // puts the cursor where it lands.
+        field.coordinate(withNormalizedOffset: CGVector(dx: 0.96, dy: 0.5)).tap()
+        let existing = (field.value as? String) ?? ""
+        // The placeholder is reported as the value of an empty field.
+        if !existing.isEmpty, existing != "https://books.example.org/opds" {
+            field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: existing.count))
+        }
+        field.typeText(address + "\n")
+    }
+
+    /// "Add your books", then "Add a catalog" in each of the three states the
+    /// design draws: a catalog found, one that asks for a sign-in, and one
+    /// that asks for it over plain HTTP.
+    func testWithoutStorytellerScreens() throws {
+        let app = launchWithoutServer(catalogs: "none")
+        let button = app.buttons["button.withoutStoryteller"].firstMatch
+        XCTAssertTrue(button.waitForExistence(timeout: 30), "no button for a reader without a server")
+        button.tap()
+
+        XCTAssertTrue(app.descendants(matching: .any)["screen.addBooks"].waitForExistence(timeout: 15),
+                      "the first press did not lead to Add your books")
+        XCTAssertTrue(app.staticTexts["Add your books."].exists)
+        let catalogCard = app.descendants(matching: .any)["addBooks.catalog"].firstMatch
+        let filesCard = app.descendants(matching: .any)["addBooks.files"].firstMatch
+        XCTAssertTrue(catalogCard.exists && filesCard.exists, "Add your books is missing a card")
+        let reference = try LayoutReference.read(from: app)
+        recordReference(reference)
+        var root = try app.snapshot()
+        assertHorizontallyContained(root, reference, screen: "addBooks")
+        assertScrollContentFits(root, reference)
+        capture(app, "addBooks")
+
+        catalogCard.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["screen.addCatalog"].waitForExistence(timeout: 15),
+                      "the catalog card did not open the catalog form")
+        let submit = app.buttons["button.addCatalog"].firstMatch
+        let chip = app.descendants(matching: .any)["addCatalog.found"].firstMatch
+        let warning = app.descendants(matching: .any)["addCatalog.notEncrypted"].firstMatch
+
+        // Found, with no sign-in.
+        typeCatalogAddress("catalog.issa-fixture.test/opds", in: app)
+        XCTAssertTrue(chip.waitForExistence(timeout: 20), "the catalog was not found")
+        XCTAssertTrue(chip.label.contains("Found “Maple Street Library”"), "the chip says \(chip.label)")
+        XCTAssertTrue(chip.label.contains("No sign-in needed."), "the chip says \(chip.label)")
+        XCTAssertEqual(submit.label, "Add Catalog")
+        XCTAssertFalse(warning.exists, "an https catalog is called not encrypted")
+        root = try app.snapshot()
+        assertHorizontallyContained(root, reference, screen: "addCatalogFound")
+        assertScrollContentFits(root, reference)
+        capture(app, "addCatalogFound")
+
+        // A sign-in, over HTTPS: the ordinary button.
+        typeCatalogAddress("signin.issa-fixture.test/opds", in: app)
+        XCTAssertTrue(app.textFields["field.catalogUsername"].waitForExistence(timeout: 20),
+                      "a catalog that asks for a sign-in offered no username field")
+        XCTAssertTrue(chip.label.contains("This catalog asks you to sign in."), "the chip says \(chip.label)")
+        XCTAssertEqual(submit.label, "Sign in and Add Catalog")
+        XCTAssertFalse(submit.isEnabled, "the sign-in button can be pressed with nothing typed")
+        XCTAssertFalse(warning.exists)
+        // With a username and password in, as the design draws it: the
+        // button in its usual filled style, and not pressed.
+        let username = app.textFields["field.catalogUsername"].firstMatch
+        username.tap()
+        username.typeText("reader\n")
+        let password = app.secureTextFields["field.catalogPassword"].firstMatch
+        password.tap()
+        password.typeText("maple-street\n")
+        XCTAssertTrue(submit.isEnabled)
+        root = try app.snapshot()
+        assertHorizontallyContained(root, reference, screen: "addCatalogSignIn")
+        assertScrollContentFits(root, reference)
+        capture(app, "addCatalogSignIn")
+
+        // A sign-in over plain HTTP: the warning, and the button that names
+        // the address. Colour is the contact sheet's to show.
+        typeCatalogAddress("192.168.1.10:8080/opds", in: app)
+        XCTAssertTrue(warning.waitForExistence(timeout: 20), "a plain-http catalog carries no warning")
+        XCTAssertEqual(warning.label, "Not encrypted — this catalog is on http://.")
+        XCTAssertEqual(submit.label, "Sign in over http://192.168.1.10:8080 (not encrypted)")
+        XCTAssertTrue(app.staticTexts[
+            "Your password would cross this network as plain text. Nothing is sent until you press the button."
+        ].exists, "the plain-text warning is not under the button")
+        // Another catalog: what was typed for the last one is not offered to
+        // it. Both fields are empty, and the button cannot be pressed.
+        let typedName = (username.value as? String) ?? ""
+        XCTAssertTrue(typedName.isEmpty || typedName == "Username",
+                      "the username typed for another catalog is still in the field: \(typedName)")
+        let typedPassword = (password.value as? String) ?? ""
+        XCTAssertFalse(typedPassword.contains("•"),
+                       "the password typed for another catalog is still in the field")
+        XCTAssertFalse(submit.isEnabled, "the sign-in button can be pressed with nothing typed for this catalog")
+        // Typed again for this one, as the design draws it: the button at
+        // full strength, still naming the address; nothing has been sent.
+        username.tap()
+        username.typeText("reader\n")
+        password.tap()
+        password.typeText("maple-street\n")
+        XCTAssertTrue(submit.isEnabled)
+        XCTAssertEqual(submit.label, "Sign in over http://192.168.1.10:8080 (not encrypted)")
+        root = try app.snapshot()
+        assertHorizontallyContained(root, reference, screen: "addCatalogSignInHTTP")
+        assertScrollContentFits(root, reference)
+        capture(app, "addCatalogSignInHTTP")
+    }
+
+    /// "On this iPhone" with catalogs on it, then a catalog browsed: its
+    /// folders, a page of books of every kind, and one book's own page.
+    func testCatalogScreens() throws {
+        let app = launchWithoutServer(
+            catalogs: "two", ["-IssaUITestFixtureLocalImport", "local-import.epub"])
+        // With a catalog here the app opens on the list.
+        let list = app.descendants(matching: .any)["screen.localBooks"]
+        XCTAssertTrue(list.waitForExistence(timeout: 30), "an app with catalogs and no server did not open on the list")
+        let rows = app.descendants(matching: .any).matching(identifier: "localCatalog.row")
+        XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: 15), "the planted catalogs are not on the list")
+        XCTAssertEqual(rows.count, 2)
+        XCTAssertTrue(rows.element(boundBy: 1).label.contains("Not encrypted"),
+                      "a plain-http catalog's row does not say so: \(rows.element(boundBy: 1).label)")
+        XCTAssertFalse(rows.element(boundBy: 0).label.contains("Not encrypted"))
+        // The list builds its rows as they come on screen, and at the largest
+        // text the catalogs fill it: the book's row is looked for below, and
+        // the page brought back for the picture (7 Dec 2026).
+        let planted = app.descendants(matching: .any)["localBook.row"].firstMatch
+        var isAdded = planted.waitForExistence(timeout: 20)
+        var swipes = 0
+        while !isAdded, swipes < 4 {
+            app.swipeUp(velocity: .slow)
+            swipes += 1
+            isAdded = planted.waitForExistence(timeout: 3)
+        }
+        XCTAssertTrue(isAdded, "the planted book was not added")
+        for _ in 0..<swipes { app.swipeDown(velocity: .slow) }
+        // Past the "Added" row, so the picture is the list at rest.
+        Thread.sleep(forTimeInterval: 3)
+        let reference = try LayoutReference.read(from: app)
+        recordReference(reference)
+        var root = try app.snapshot()
+        assertHorizontallyContained(root, reference, screen: "localBooksCatalogs")
+        assertScrollContentFits(root, reference)
+        capture(app, "localBooksCatalogs")
+
+        // The + menu: both ways to add.
+        app.buttons["button.addLocalBook"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Add an OPDS catalog"].firstMatch.waitForExistence(timeout: 10),
+                      "the + menu has no catalog row")
+        XCTAssertTrue(app.buttons["Choose EPUB files"].firstMatch.exists, "the + menu has no files row")
+        capture(app, "localBooksAddMenu")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.6)).tap()
+
+        // The catalog's first page: folders.
+        rows.element(boundBy: 0).tap()
+        XCTAssertTrue(app.descendants(matching: .any)["screen.catalogBrowser"].waitForExistence(timeout: 15),
+                      "the catalog's row did not open it")
+        let folder = app.descendants(matching: .any)["catalog.folder"].firstMatch
+        XCTAssertTrue(folder.waitForExistence(timeout: 20), "the catalog's first page has no folders")
+        root = try app.snapshot()
+        assertHorizontallyContained(root, reference, screen: "catalogFolders")
+        assertScrollContentFits(root, reference)
+        capture(app, "catalogFolders")
+
+        // A page of books: one to download, ones that cannot be.
+        folder.tap()
+        let book = app.descendants(matching: .any)["catalog.book"].firstMatch
+        XCTAssertTrue(book.waitForExistence(timeout: 20), "the folder has no books")
+        XCTAssertTrue(app.descendants(matching: .any)["catalog.download"].firstMatch.exists,
+                      "no book offers a download")
+        XCTAssertTrue(app.staticTexts["Not supported"].firstMatch.exists, "a PDF is not marked Not supported")
+        root = try app.snapshot()
+        assertHorizontallyContained(root, reference, screen: "catalogBooks")
+        assertScrollContentFits(root, reference)
+        capture(app, "catalogBooks")
+
+        // And a book's own page.
+        book.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["screen.catalogEntry"].waitForExistence(timeout: 15))
+        // Captured, not measured: on iPad a form sheet's dimming layer is an
+        // image wider than the window, and it is the system's, not ours.
+        capture(app, "catalogEntry")
+        app.buttons["Done"].firstMatch.tap()
     }
 
     // MARK: - Signed in
@@ -450,19 +703,45 @@ final class LayoutSweepTests: XCTestCase {
     ///
     /// Returns the window reference and the page, with the bars showing; nil
     /// after recording the failure when the reader never got that far.
-    private func openReader(_ app: XCUIApplication) throws -> (reference: LayoutReference, page: XCUIElement)? {
+    private func openReader(
+        _ app: XCUIApplication, titled title: String = "Peter and Wendy",
+    ) throws -> (reference: LayoutReference, page: XCUIElement)? {
+        guard let reference = try openBook(app, titled: title) else { return nil }
+        let page = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "value BEGINSWITH %@", "Page "))
+            .firstMatch
+        guard page.waitForExistence(timeout: 60) else {
+            capture(app, "reader")
+            XCTFail("the reader never drew a page: is the planted EPUB on disk under this book's name?")
+            return nil
+        }
+        // The bars, so their layout is measured too. The middle of the page
+        // toggles them; the edges would turn it.
+        let back = app.buttons["Back to the book"].firstMatch
+        if !back.waitForExistence(timeout: 3) {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            XCTAssertTrue(back.waitForExistence(timeout: 10), "the reader's bars never showed")
+        }
+        return (reference, page)
+    }
+
+    /// As far as the reader's screen, with the first-run guide out of the
+    /// way: the shelf's search, the book screen, Read. For a test whose
+    /// reader comes up with something over the page, which `openReader`'s wait
+    /// for the page would not see through.
+    private func openBook(_ app: XCUIApplication, titled title: String) throws -> LayoutReference? {
         waitForLibrary(app)
         selectTab("Library", in: app)
         let search = app.textFields["Title, author, narrator, series, tag"]
         XCTAssertTrue(search.waitForExistence(timeout: 15), "no library search field")
         search.tap()
-        search.typeText("Peter and Wendy\n")
+        search.typeText("\(title)\n")
         let book = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@",
-                                  "cell.book.", "Peter and Wendy"))
+                                  "cell.book.", title))
             .firstMatch
         guard book.waitForExistence(timeout: 15) else {
-            XCTFail("the read-along book is not on the shelf")
+            XCTFail("\(title) is not on the shelf")
             return nil
         }
         book.tap()
@@ -487,22 +766,7 @@ final class LayoutSweepTests: XCTestCase {
         if coach.waitForExistence(timeout: 20) {
             coach.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         }
-        let page = app.descendants(matching: .any)
-            .matching(NSPredicate(format: "value BEGINSWITH %@", "Page "))
-            .firstMatch
-        guard page.waitForExistence(timeout: 60) else {
-            capture(app, "reader")
-            XCTFail("the reader never drew a page: is the planted EPUB on disk under this book's name?")
-            return nil
-        }
-        // The bars, so their layout is measured too. The middle of the page
-        // toggles them; the edges would turn it.
-        let back = app.buttons["Back to the book"].firstMatch
-        if !back.waitForExistence(timeout: 3) {
-            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-            XCTAssertTrue(back.waitForExistence(timeout: 10), "the reader's bars never showed")
-        }
-        return (reference, page)
+        return reference
     }
 
     func testReaderScreen() throws {
@@ -520,6 +784,158 @@ final class LayoutSweepTests: XCTestCase {
         // After the capture, which is the chrome as a reader first sees it.
         assertChromeLeavesThePageAlone(app, page)
         if !readerHasRail { assertEllipsisMenuHoldsContents(app) }
+    }
+
+    // MARK: - The read-along, from an ebook
+
+    /// The fixture's ebook whose read-along is still on the server
+    /// (`ReadAlongOfferFixture`): 312 MB, aligned, and never served.
+    private static let offeredBook = "The Time Machine"
+
+    private func launchOffer(_ state: String) -> XCUIApplication {
+        launch(["-issa.library.mode", "all", "-IssaUITestFixtureReadAlongOffer", state])
+    }
+
+    /// An open menu's row by the start of its label. A row with a second line
+    /// reads the two as one label, and at an accessibility text size is not a
+    /// button to the tree, so neither an exact label nor a `buttons` query
+    /// finds it.
+    private func menuRow(_ app: XCUIApplication, beginning title: String) -> XCUIElement {
+        app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label BEGINSWITH %@", title))
+            .firstMatch
+    }
+
+    /// Whether anything on screen says `words`, as its label or in it.
+    private func says(_ app: XCUIApplication, _ words: String) -> Bool {
+        app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS %@", words))
+            .firstMatch.exists
+    }
+
+    /// The ellipsis menu of an ebook with its read-along a download away:
+    /// Contents, then "Download Read-Along" and its size.
+    ///
+    /// The book this replaces had only a Contents button in its bar. With an
+    /// offer it has the menu, of two rows, which therefore opens below the
+    /// bar and not over it.
+    func testReadAlongOfferRow() throws {
+        let app = launchOffer("available")
+        guard try openReader(app, titled: Self.offeredBook) != nil else { return }
+        let more = app.descendants(matching: .any)["reader.more"].firstMatch
+        guard more.waitForExistence(timeout: 10) else {
+            capture(app, "readerReadAlongRow")
+            return XCTFail("an ebook with its read-along on offer has no ellipsis menu")
+        }
+        XCTAssertFalse(app.buttons["reader.contents"].exists,
+                       "Contents is still a button of its own beside the menu")
+        XCTAssertEqual(more.label, "More", "no ring is drawn, so the button says nothing of one")
+        XCTAssertFalse(app.buttons["Play narration"].exists,
+                       "the planted ebook narrates: this is not the state under test")
+        let barBottom = app.buttons["Back to the book"].firstMatch.frame.maxY
+
+        more.tap()
+        let contents = app.descendants(matching: .any)["Contents"].firstMatch
+        XCTAssertTrue(contents.waitForExistence(timeout: 5), "the ellipsis menu has no Contents")
+        let row = menuRow(app, beginning: "Download Read-Along")
+        XCTAssertTrue(row.exists, "the menu has no Download Read-Along row")
+        XCTAssertTrue(says(app, "312 MB"), "the row does not say how large the read-along is")
+        XCTAssertFalse(stopNarrationItem(app).exists, "an ebook's menu lists Stop Narration")
+        if row.exists, !readerHasRail {
+            // Directly under Contents. A rail's menu opens upward and lists
+            // its rows the other way up.
+            XCTAssertGreaterThan(row.frame.minY, contents.frame.minY - 0.5,
+                                 "the read-along's row is above Contents")
+            XCTAssertGreaterThan(row.frame.maxY, barBottom + 0.5,
+                                 "the open menu ends on the top bar")
+        }
+        capture(app, "readerReadAlongRow")
+        closeMenu(app, below: max(row.exists ? row.frame.maxY : 0, contents.frame.maxY))
+        XCTAssertTrue(app.buttons["Back to the book"].firstMatch.waitForExistence(timeout: 5))
+    }
+
+    /// The tip, hanging from the menu button: its two sentences, the Download
+    /// button naming the size, and a close button a finger can hit.
+    ///
+    /// Raised by the fixture rather than by tapping: it takes three taps
+    /// inside two seconds, which a test runner cannot promise
+    /// (`FrustratedTapDetectorTests` holds the counting to its limits).
+    func testReadAlongTip() throws {
+        let app = launchOffer("tip")
+        guard let reference = try openBook(app, titled: Self.offeredBook) else { return }
+        let download = app.buttons["reader.readAlongTip.download"].firstMatch
+        guard download.waitForExistence(timeout: 60) else {
+            capture(app, "readerReadAlongTip")
+            return XCTFail("the read-along tip never came up")
+        }
+        XCTAssertTrue(says(app, "Listen with the read-along"), "the tip has no title")
+        XCTAssertTrue(
+            says(app, "Only the ebook is on this device. Download the read-along to hear this book read aloud."),
+            "the tip does not say what it is offering")
+        XCTAssertEqual(download.label, "Download · 312 MB")
+        let close = app.buttons["reader.readAlongTip.close"].firstMatch
+        XCTAssertTrue(close.exists, "the tip has no close button")
+
+        // Inside the window with room to spare, at every width and text size.
+        let window = reference.window
+        for (name, element) in [("Download", download), ("close", close)] where element.exists {
+            let frame = element.frame
+            XCTAssertGreaterThanOrEqual(frame.height, 43.5, "the tip's \(name) is \(frame.height) points tall")
+            XCTAssertGreaterThanOrEqual(frame.minX, window.minX + 12 - 0.5, "the tip's \(name) runs off the left")
+            XCTAssertLessThanOrEqual(frame.maxX, window.maxX - 12 + 0.5, "the tip's \(name) runs off the right")
+            XCTAssertLessThanOrEqual(frame.maxY, window.maxY, "the tip's \(name) runs off the bottom")
+        }
+        if close.exists {
+            XCTAssertGreaterThanOrEqual(close.frame.width, 43.5, "the close button is under a finger's 44")
+        }
+        // The bar it points at is showing, and the tip stands below it.
+        if !readerHasRail {
+            let more = app.descendants(matching: .any)["reader.more"].firstMatch
+            if more.exists {
+                XCTAssertGreaterThanOrEqual(download.frame.minY, more.frame.maxY,
+                                            "the tip is drawn over the bar it points at")
+            }
+        }
+        capture(app, "readerReadAlongTip")
+
+        // Its close button takes it down and leaves the reader as it was.
+        close.tap()
+        let gone = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in !download.exists }, object: nil)
+        XCTAssertEqual(XCTWaiter().wait(for: [gone], timeout: 5), .completed, "the tip did not close")
+        XCTAssertTrue(app.buttons["Back to the book"].firstMatch.waitForExistence(timeout: 5),
+                      "closing the tip took the bars with it")
+    }
+
+    /// A download in flight: the ring around the menu button, which says so to
+    /// VoiceOver, and the row turned to "Cancel Download" with how far it is.
+    ///
+    /// The ring's colours and its place around the glyph are the contact
+    /// sheet's to show; no accessibility query can see either.
+    func testReadAlongDownloading() throws {
+        let app = launchOffer("downloading")
+        guard try openReader(app, titled: Self.offeredBook) != nil else { return }
+        let more = app.descendants(matching: .any)["reader.more"].firstMatch
+        guard more.waitForExistence(timeout: 10) else {
+            capture(app, "readerReadAlongRing")
+            return XCTFail("an ebook whose read-along is downloading has no ellipsis menu")
+        }
+        XCTAssertEqual(more.label, "More. Read-along downloading, 42 percent")
+        XCTAssertGreaterThanOrEqual(more.frame.width, 43.5, "the ring changed the button's size")
+        XCTAssertGreaterThanOrEqual(more.frame.height, 43.5, "the ring changed the button's size")
+        capture(app, "readerReadAlongRing")
+
+        more.tap()
+        let contents = app.descendants(matching: .any)["Contents"].firstMatch
+        XCTAssertTrue(contents.waitForExistence(timeout: 5), "the ellipsis menu has no Contents")
+        let row = menuRow(app, beginning: "Cancel Download")
+        XCTAssertTrue(row.exists, "the menu has no Cancel Download row")
+        XCTAssertTrue(says(app, "Read-along · 42% of 312 MB"), "the row does not say how far the download is")
+        XCTAssertFalse(menuRow(app, beginning: "Download Read-Along").exists,
+                       "the menu still offers the download it is cancelling")
+        capture(app, "readerReadAlongCancel")
+        closeMenu(app, below: max(row.exists ? row.frame.maxY : 0, contents.frame.maxY))
+        XCTAssertTrue(app.buttons["Back to the book"].firstMatch.waitForExistence(timeout: 5))
     }
 
     /// The Ask sheet for a reader with nothing set up: the device's band under
@@ -804,6 +1220,10 @@ final class LayoutSweepTests: XCTestCase {
                 tapSwitch(servers)
             }
             XCTAssertTrue(turnOn.waitForExistence(timeout: 10), "turning them on asks first")
+            // What Turn On agrees to is said whole: a question across a
+            // series sends the earlier books' passages too (1.11.0 (79)).
+            XCTAssertTrue(sentence(startingWith: "When you ask with Apple’s servers", in: app).label
+                .contains("If you ask across a series"), "the consent does not say what a series question sends")
             capture(app, "askAppleServers")
             app.buttons["ask.appleServers.notNow"].firstMatch.tap()
             XCTAssertEqual(servers.value as? String, "0", "Not Now left Apple's servers on")
@@ -815,18 +1235,6 @@ final class LayoutSweepTests: XCTestCase {
             tapSwitch(servers)
             tapSwitch(servers)
             XCTAssertFalse(turnOn.waitForExistence(timeout: 2), "the consent was asked a second time")
-        }
-
-        // The search model, and how it works.
-        let howItWorks = app.buttons["settings.ask.searchModel.howItWorks"].firstMatch
-        if howItWorks.waitForExistence(timeout: 5) {
-            reveal(howItWorks, in: app)
-            howItWorks.tap()
-            XCTAssertTrue(app.descendants(matching: .any)["screen.ask.searchModel"].waitForExistence(timeout: 10))
-            capture(app, "askSearchModel")
-            app.goBack()
-        } else {
-            XCTFail("the search model's card is missing")
         }
 
         // Adding an account: the three ways in are each a row, and each Add
@@ -858,6 +1266,9 @@ final class LayoutSweepTests: XCTestCase {
         let agreeChatGPT = app.buttons["ask.chatGPT.agree"].firstMatch
         XCTAssertTrue(agreeChatGPT.waitForExistence(timeout: 10), "ChatGPT asks for agreement before signing in")
         XCTAssertFalse(threeWays.exists, "ChatGPT's Add asked which way again")
+        XCTAssertTrue(sentence(startingWith: "When you ask with ChatGPT", in: app).label
+            .contains("If you ask across a series"),
+            "ChatGPT's page does not say what a question sends before Agree and Sign In")
         capture(app, "askChatGPT")
         // A key instead, from ChatGPT's page, and back to ChatGPT's — not to
         // the three ways.
@@ -895,11 +1306,49 @@ final class LayoutSweepTests: XCTestCase {
         check.tap()
         let luna = app.buttons["aiKey.model.gpt-6-luna"].firstMatch
         XCTAssertTrue(luna.waitForExistence(timeout: 10), "the key's models are listed")
-        capture(app, "askModel")
-        luna.tap()
-        // Leaving here stores nothing.
+        // The button is in a bar under the list, in view as the page opens:
+        // nothing is scrolled to reach it. As the list's last row it was off
+        // the bottom of a long list, and on the iPad's sheet testers ticked a
+        // model and closed the page without ever connecting (1.11.0 (78)).
         let agree = app.buttons["aiKey.agree"].firstMatch
-        reveal(agree, in: app)
+        XCTAssertTrue(agree.waitForExistence(timeout: 10), "no Agree and Add Key")
+        XCTAssertTrue(agree.isHittable && app.frame.contains(agree.frame),
+                      "Agree and Add Key is not in view as the page opens")
+        XCTAssertTrue(app.switches["ask.model.makeDefault"].firstMatch.exists, "Make it my default left the page")
+        XCTAssertTrue(sentence(startingWith: "When you ask with this key", in: app).label
+            .contains("If you ask across a series"), "the key's consent does not say what a series question sends")
+        // The model a new OpenAI connection starts on is the newest Terra,
+        // first in the list and ticked.
+        let terra = app.buttons["aiKey.model.gpt-6.1-terra"].firstMatch
+        let sol = app.buttons["aiKey.model.gpt-6.2-sol"].firstMatch
+        XCTAssertTrue(terra.exists && terra.isSelected, "the newest Terra is not the model preselected")
+        XCTAssertFalse(sol.exists && sol.isSelected, "Sol is still the model preselected")
+        // The models the app was not tested with are one row, closed.
+        let untested = app.buttons["aiKey.model.gpt-4.1-mini"].firstMatch
+        XCTAssertFalse(untested.exists, "an untested model is listed outside Other models")
+        capture(app, "askModel")
+        let others = app.buttons.matching(NSPredicate(
+            format: "identifier == %@ OR label == %@", "aiKey.model.others", "Other models",
+        )).firstMatch
+        revealAboveBar(others, in: app)
+        XCTAssertTrue(others.exists, "no Other models row")
+        others.tap()
+        // A middle row of the folded ones, by identity, then the last of the
+        // tested: each tick lands on the row pressed and nowhere else.
+        XCTAssertTrue(untested.waitForExistence(timeout: 10), "Other models did not open")
+        revealAboveBar(untested, in: app)
+        untested.tap()
+        XCTAssertTrue(untested.isSelected, "the untested model pressed is not the one ticked")
+        let above = app.buttons["aiKey.model.gpt-5.6-sol"].firstMatch
+        XCTAssertFalse(above.exists && above.isSelected, "the tick landed on the row above the one pressed")
+        XCTAssertFalse(terra.exists && terra.isSelected, "two models are ticked")
+        XCTAssertTrue(agree.isHittable, "Agree and Add Key left the page when Other models opened")
+        capture(app, "askModelOthers")
+        revealAboveBar(luna, in: app, towardsTop: true)
+        luna.tap()
+        XCTAssertTrue(luna.isSelected, "Luna was pressed and is not the model ticked")
+        XCTAssertFalse(untested.exists && untested.isSelected, "the earlier choice is still ticked")
+        // Leaving here stores nothing. Still without a scroll.
         XCTAssertTrue(agree.exists && agree.isHittable, "Agree and Add Key cannot be reached")
         agree.tap()
 
@@ -923,6 +1372,32 @@ final class LayoutSweepTests: XCTestCase {
         manage.tap()
         XCTAssertTrue(app.descendants(matching: .any)["screen.ask.manage.openai"].waitForExistence(timeout: 10))
         capture(app, "askManage")
+        // The account's Model page has the same bar: Use This Model is in
+        // view under the list, with the model connected (Luna, the last of
+        // the tested) ticked, and a middle row pressed is the one stored.
+        let changeModel = app.buttons["aiKey.changeModel"].firstMatch
+        reveal(changeModel, in: app)
+        changeModel.tap()
+        let useModel = app.buttons["aiKey.useModel"].firstMatch
+        XCTAssertTrue(useModel.waitForExistence(timeout: 10), "the Model page has no Use This Model")
+        XCTAssertTrue(useModel.isHittable && app.frame.contains(useModel.frame),
+                      "Use This Model is not in view as the page opens")
+        XCTAssertFalse(useModel.isEnabled, "Use This Model is offered for the model already in use")
+        revealAboveBar(luna, in: app)
+        XCTAssertTrue(luna.exists && luna.isSelected, "the model connected is not the one ticked")
+        let astra = app.buttons["aiKey.model.gpt-6.2-astra"].firstMatch
+        revealAboveBar(astra, in: app, towardsTop: true)
+        astra.tap()
+        XCTAssertTrue(astra.isSelected, "the model pressed is not the one ticked")
+        XCTAssertFalse(luna.exists && luna.isSelected, "the tick stayed on the model in use")
+        capture(app, "askManageModel")
+        XCTAssertTrue(useModel.isEnabled && useModel.isHittable, "Use This Model cannot be pressed")
+        useModel.tap()
+        let stored = app.buttons.matching(NSPredicate(
+            format: "identifier == %@ AND (label CONTAINS %@ OR value CONTAINS %@)",
+            "aiKey.changeModel", "GPT-6.2 Astra", "GPT-6.2 Astra",
+        )).firstMatch
+        XCTAssertTrue(stored.waitForExistence(timeout: 10), "the account's model is not the one chosen")
         let remove = app.buttons["aiKey.remove"].firstMatch
         reveal(remove, in: app)
         remove.tap()
@@ -931,8 +1406,57 @@ final class LayoutSweepTests: XCTestCase {
         confirm.tap()
         XCTAssertTrue(addOpenAIKey.waitForExistence(timeout: 10), "the key was not removed")
 
-        // Ask off: only the switch is left.
-        for _ in 0..<10 where !app.switches["settings.ask.toggle"].firstMatch.isHittable {
+        // Down the rest of the page, in its own order. The search model used
+        // to be looked at before the accounts, from the foot of the page and
+        // back up; with the section between them that way back is, at the
+        // largest text, longer than `settle` drags.
+        //
+        // What is sent, in one place, under the cards: from its heading, and
+        // again from its last row where one screen does not hold it all (a
+        // small phone, the largest text).
+        let sentHeading = sentence(startingWith: "What is sent when you ask", in: app)
+        let sentLast = sentence(startingWith: "Never sent:", in: app)
+        reveal(sentHeading, in: app)
+        XCTAssertTrue(sentHeading.exists, "the section that says what is sent is missing")
+        bringToTop(sentHeading, in: app)
+        // Every row a device that answers, with Apple's servers offered, has:
+        // by its own words, so a row that lost them is a row missing.
+        for row in [
+            "To Apple’s servers:", "To your AI account:", "Across a series:",
+            "Books you added from your files are sent the same way when you ask about them.", "In a follow-up:",
+            "Spoken questions are turned into text", "OpenAI also gets a random caching code",
+        ] {
+            XCTAssertTrue(sentence(startingWith: row, in: app).exists, "no “\(row)” row under What is sent")
+        }
+        // The device's row by its end: the device's card begins "On this" too.
+        XCTAssertTrue(app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label ENDSWITH %@", ": nothing. The answer is made here.")).firstMatch.exists,
+            "no row for the device under What is sent")
+        capture(app, "askSent")
+        if !(sentLast.exists && sentLast.isHittable && app.frame.contains(sentLast.frame)) {
+            // To the top, not merely into reach: at the largest text the row
+            // is most of a screen, and one that can be tapped at the foot of
+            // the page is still mostly under the tab bar.
+            reveal(sentLast, in: app)
+            bringToTop(sentLast, in: app)
+            capture(app, "askSentEnd")
+        }
+        XCTAssertTrue(sentLast.exists, "the section does not end on what is never sent")
+
+        // The search model, and how it works.
+        let howItWorks = app.buttons["settings.ask.searchModel.howItWorks"].firstMatch
+        if howItWorks.waitForExistence(timeout: 5) {
+            reveal(howItWorks, in: app)
+            howItWorks.tap()
+            XCTAssertTrue(app.descendants(matching: .any)["screen.ask.searchModel"].waitForExistence(timeout: 10))
+            capture(app, "askSearchModel")
+            app.goBack()
+        } else {
+            XCTFail("the search model's card is missing")
+        }
+
+        // Ask off: only the switch is left. From the foot of the page now.
+        for _ in 0..<16 where !app.switches["settings.ask.toggle"].firstMatch.isHittable {
             app.swipeDown(velocity: .fast)
         }
         tapSwitch(app.switches["settings.ask.toggle"].firstMatch)
@@ -1011,13 +1535,16 @@ final class LayoutSweepTests: XCTestCase {
         tapSwitch(anthropic)
         XCTAssertTrue(waitForValue(anthropic, "0"), "Anthropic's switch did not turn it back off")
 
-        for _ in 0..<10 where !app.descendants(matching: .any)["settings.ask.default"].firstMatch.isHittable {
+        let defaultRow = app.descendants(matching: .any)["settings.ask.default"].firstMatch
+        for _ in 0..<10 where !defaultRow.isHittable {
             app.swipeDown(velocity: .fast)
         }
         // A tap while the fast swipes' momentum is still carrying the page
-        // only stops it (the iPhone Duo's outer display, 3 Dec 2026).
-        sleep(2)
-        app.descendants(matching: .any)["settings.ask.default"].firstMatch.tap()
+        // only stops it (the iPhone Duo's outer display, 3 Dec 2026). And the
+        // swipes can stop with the row half off the top of that display, where
+        // `isHittable` still says yes: `settle` waits, then brings it in.
+        settle(defaultRow, in: app)
+        defaultRow.tap()
         XCTAssertTrue(app.descendants(matching: .any)["screen.ask.default"].waitForExistence(timeout: 10))
         capture(app, "askAIDefault")
         // At the largest text size the follow-up line under each place puts
@@ -1064,13 +1591,53 @@ final class LayoutSweepTests: XCTestCase {
         sleep(2)
         let upper = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4))
         let lower = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6))
-        for _ in 0..<8 where !(element.exists && element.isHittable) {
+        for _ in 0..<8 where !isWithinReach(element, in: app) {
             if element.frame.midY < app.frame.midY {
                 upper.press(forDuration: 0.1, thenDragTo: lower, withVelocity: .slow, thenHoldForDuration: 0.3)
             } else {
                 lower.press(forDuration: 0.1, thenDragTo: upper, withVelocity: .slow, thenHoldForDuration: 0.3)
             }
             sleep(1)
+        }
+    }
+
+    /// Whether a tap on the middle of `element` reaches it: on screen, and
+    /// not at the screen's very edge.
+    ///
+    /// `isHittable` alone says yes to a row half off the top of iPhone Duo's
+    /// outer display, which has no bar there. The tap on its middle then
+    /// lands three points from the top of the screen, iOS takes it as "scroll
+    /// to the top", and nothing opens: the Default row failed that way twice
+    /// running once the page had grown by a section (7 Dec 2026).
+    private func isWithinReach(_ element: XCUIElement, in app: XCUIApplication) -> Bool {
+        guard element.exists, element.isHittable else { return false }
+        let middle = element.frame.midY
+        return middle > app.frame.minY + 60 && middle < app.frame.maxY - 60
+    }
+
+    /// The text on screen that begins with `words`: a sentence of the Ask AI
+    /// pages, found by what it says.
+    private func sentence(startingWith words: String, in app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", words)).firstMatch
+    }
+
+    /// Drags the page until `element` is just under the title bar, for a
+    /// picture of what follows it: `reveal` stops as soon as an element can
+    /// be tapped, which for one coming up from below is the foot of the
+    /// screen, with everything under it still out of sight.
+    ///
+    /// Slow drags with a hold, so no momentum carries the page on, each no
+    /// longer than the distance left.
+    private func bringToTop(_ element: XCUIElement, in app: XCUIApplication) {
+        let bars = app.navigationBars.allElementsBoundByIndex.map(\.frame.maxY)
+        let top = (bars.max() ?? app.frame.minY) + 8
+        for _ in 0..<8 {
+            guard element.exists else { return }
+            let distance = element.frame.minY - top
+            guard distance > 16 else { return }
+            let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7))
+            let to = from.withOffset(CGVector(dx: 0, dy: -min(distance, app.frame.height * 0.4)))
+            from.press(forDuration: 0.1, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.3)
         }
     }
 
@@ -1103,6 +1670,52 @@ final class LayoutSweepTests: XCTestCase {
         for _ in 0..<12 where !(element.exists && element.isHittable) {
             app.swipeUp(velocity: .slow)
         }
+    }
+
+    /// Scrolls a list of models that has a bar fixed under it until `element`
+    /// is whole between the page's title bar and that bar, where a tap on its
+    /// middle reaches it.
+    ///
+    /// Not `reveal`, for two reasons. It stops at `isHittable`, which a row
+    /// lying under the bar still is: on this test's first run the tap that
+    /// followed never ticked the row on the iPad, and at the largest text the
+    /// tap meant for "Other models" took the whole sheet away, the row being
+    /// under the part of the bar that holds the button. And it swipes from
+    /// the middle of the screen, which at the largest text is the bar.
+    ///
+    /// In short drags, each less than the room a row has to land in: a longer
+    /// one can carry a tall row from under the bar to under the title in one
+    /// move, and it is never seen in between.
+    ///
+    /// - Parameter towardsTop: where to look for a row the list has not drawn:
+    ///   above what is showing, or below it.
+    private func revealAboveBar(_ element: XCUIElement, in app: XCUIApplication, towardsTop: Bool = false) {
+        let bar = app.descendants(matching: .any)["ask.pinnedBar"].firstMatch
+        guard bar.waitForExistence(timeout: 10) else { return XCTFail("the page has no bar under its list") }
+        let bottom = bar.frame.minY
+        // The page's own title bar: the lowest one above the bar. A sheet's
+        // sits below the one of the page behind it.
+        let top = app.navigationBars.allElementsBoundByIndex
+            .map(\.frame.maxY).filter { $0 < bottom }.max() ?? app.frame.minY
+        let room = bottom - top
+        guard room >= 120 else { return XCTFail("the bar leaves no list to scroll") }
+        let inView = {
+            element.exists && element.frame.minY >= top && element.frame.maxY <= bottom
+        }
+        let step = min(160, room * 0.4)
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        let lower = origin.withOffset(CGVector(dx: bar.frame.midX, dy: bottom - 24))
+        let upper = origin.withOffset(CGVector(dx: bar.frame.midX, dy: bottom - 24 - step))
+        for _ in 0..<24 where !inView() {
+            // A row that is drawn says which side of the room it is on.
+            let above = element.exists ? element.frame.minY < top : towardsTop
+            if above {
+                upper.press(forDuration: 0.1, thenDragTo: lower, withVelocity: .slow, thenHoldForDuration: 0.3)
+            } else {
+                lower.press(forDuration: 0.1, thenDragTo: upper, withVelocity: .slow, thenHoldForDuration: 0.3)
+            }
+        }
+        XCTAssertTrue(inView(), "\(element) could not be brought between the title bar and the bar under the list")
     }
 
     /// Taps a switch by its knob, where XCUITest exposes one: a tap on the

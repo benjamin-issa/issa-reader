@@ -291,6 +291,14 @@ class LiteRtEmbeddingModel internal constructor(
     // EmbeddingModel
 
     /**
+     * A live question is embedded only by a model that is already loaded. One
+     * asked while it is not is answered from the keyword search, and the
+     * model that [prewarm] is loading meanwhile serves the next: a question
+     * never waits for a load. Swift's `CoreMLEmbeddingModel` says the same.
+     */
+    override suspend fun isReadyForImmediateQuery(): Boolean = isResident
+
+    /**
      * One L2-normalised, 768-value vector per text, in order.
      *
      * A text of more tokens than the model takes is cut at its end until it

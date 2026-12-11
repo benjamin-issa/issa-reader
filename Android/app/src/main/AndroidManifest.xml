@@ -21,6 +21,19 @@
         asked (Android 13 and later).
     -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!--
+        Ask by voice: the system's on-device speech recogniser listens for the
+        reader's question, and will only do so for an app that may use the
+        microphone. Asked for in context, the first time the microphone in the
+        Ask sheet is tapped. The app itself records nothing.
+    -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!--
+        Not needed to read: a permission to use the microphone otherwise says
+        the app requires one, and Google Play would hide it from every tablet
+        and e-reader without.
+    -->
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
 
     <!--
         Whether the system's AI service (AICore, which Gemini Nano runs in) is

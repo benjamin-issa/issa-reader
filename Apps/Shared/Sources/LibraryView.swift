@@ -637,6 +637,9 @@ struct ContinueCardLink: View {
             .bookMenu(book)
             .accessibilityIdentifier("card.continue")
             #else
+            // The Apple Watch's offer to carry on from where the wearer
+            // stopped listening there. Off unless Watch Settings turns it on.
+            WatchContinueCard()
             ContinueCard(book: book, session: session) {
                 // The same resume path a widget tap takes; the reader fetches
                 // on open when the file is absent (item 02).
@@ -715,6 +718,10 @@ public struct ContinueCard: View {
                         .font(Typography.caption)
                         .foregroundStyle(Palette.inkSecondary)
                 }
+                #if os(iOS)
+                // Where the last listening happened, when it was the Watch.
+                WatchListenedLine(book: book)
+                #endif
             }
             Spacer(minLength: 0)
         }
@@ -741,9 +748,10 @@ public struct ContinueCard: View {
     }
 }
 
-private extension View {
+extension View {
     /// The surface, inset and border every Continue card wears, kept in one
-    /// place so the interactive and plain layouts cannot drift apart.
+    /// place so the interactive and plain layouts cannot drift apart, nor the
+    /// Apple Watch's variant of the card from either.
     func cardChrome() -> some View {
         padding(Metrics.spacing16)
             .background(Palette.surface, in: RoundedRectangle(cornerRadius: Metrics.radiusLarge))

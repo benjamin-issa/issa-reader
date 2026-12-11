@@ -40,6 +40,7 @@ import com.benjaminissa.issareader.app.ui.ask.Fact
 import com.benjaminissa.issareader.app.ui.ask.PillStyle
 import com.benjaminissa.issareader.ask.ProviderKind
 import com.benjaminissa.issareader.ask.ProviderModel
+import com.benjaminissa.issareader.ask.modelGroups
 import com.benjaminissa.issareader.ui.ButtonRow
 import com.benjaminissa.issareader.ui.Metrics
 import com.benjaminissa.issareader.ui.Palette
@@ -86,7 +87,11 @@ internal fun ChatGPTConnect(coordinator: AskCoordinator, onBack: () -> Unit, onU
 
     val ready = pending as? PendingSignIn.Ready
     if (ready != null) {
-        var chosen by remember(ready) { mutableStateOf(ready.models.preferred(ProviderKind.OPENAI)) }
+        // A reader already connected to OpenAI keeps the model they chose.
+        var chosen by remember(ready) { mutableStateOf(coordinator.modelToTick(ProviderKind.OPENAI, ready.models)) }
+        // Whether "Other models" is unfolded: decided as the list arrives,
+        // and the reader's from then on.
+        var othersOpen by remember(ready) { mutableStateOf(ProviderKind.OPENAI.modelGroups(ready.models, chosen).othersStartOpen) }
         // As for a key: a new account starts as the default, a sign-in that
         // replaces OpenAI's key or sign-in starts where the reader left it.
         var makeDefault by remember(ready) {
@@ -94,20 +99,32 @@ internal fun ChatGPTConnect(coordinator: AskCoordinator, onBack: () -> Unit, onU
         }
         // Back from the models lets the session go and returns to the start.
         BackHandler { coordinator.abandonChatGptSignIn() }
-        SettingsPage(title = AskAICopy.MODEL_TITLE, onBack = { coordinator.abandonChatGptSignIn() }, largeTitle = false, listTag = "screen.aiKey") {
-            modelChoices(ProviderKind.OPENAI, ready.models, chosen, onChoose = { chosen = it }, chatGptPlan = true)
-            makeDefaultSection(AskAICopy.CHATGPT_TITLE, makeDefault) { makeDefault = it }
-            agreeFooter(
-                consent = null,
-                title = AskAICopy.CHATGPT_CONNECT,
-                enabled = chosen != null,
-                onClick = {
-                    val model: ProviderModel = chosen ?: return@agreeFooter
-                    // Stored only now. One that could not be is let go of by
-                    // the coordinator, and the reader starts again.
-                    if (coordinator.finishChatGptSignIn(model, makeDefault)) onDone() else notice = signInNotSaved()
-                },
-            )
+        SettingsPage(
+            title = AskAICopy.MODEL_TITLE,
+            onBack = { coordinator.abandonChatGptSignIn() },
+            largeTitle = false,
+            listTag = "screen.aiKey",
+            // Everything that finishes the page, fixed under the list rather
+            // than at the end of it. What was sent was agreed to before the
+            // browser opened, so there is no consent sentence here.
+            bottomBar = {
+                AskPinnedBar(details = { MakeDefaultSwitch(AskAICopy.CHATGPT_TITLE, makeDefault) { makeDefault = it } }) {
+                    AskPill(
+                        AskAICopy.CHATGPT_CONNECT,
+                        onClick = {
+                            val model: ProviderModel = chosen ?: return@AskPill
+                            // Stored only now. One that could not be is let go
+                            // of by the coordinator, and the reader starts again.
+                            if (coordinator.finishChatGptSignIn(model, makeDefault)) onDone() else notice = signInNotSaved()
+                        },
+                        enabled = chosen != null,
+                        fillWidth = true,
+                        modifier = Modifier.testTag("aiKey.agree"),
+                    )
+                }
+            },
+        ) {
+            modelChoices(ProviderKind.OPENAI, ready.models, chosen, onChoose = { chosen = it }, othersOpen, onOthersOpen = { othersOpen = it }, chatGptPlan = true)
         }
         return
     }
@@ -157,6 +174,15 @@ internal fun ChatGPTConnect(coordinator: AskCoordinator, onBack: () -> Unit, onU
                     Modifier.fillMaxWidth().padding(horizontal = Metrics.screenMargin).padding(top = Metrics.spacing24),
                     verticalArrangement = Arrangement.spacedBy(Metrics.spacing12),
                 ) {
+                    // What the button agrees to, directly above it, as a
+                    // key's sentence is above Connect: a series question's
+                    // earlier books are named before the browser opens.
+                    Text(
+                        AskAICopy.chatGptConsent(),
+                        style = SystemText.subheadline,
+                        color = Palette.inkSecondary,
+                        modifier = Modifier.padding(horizontal = Metrics.spacing8).testTag("aiKey.chatGPT.consent"),
+                    )
                     AskPill(
                         AskAICopy.CHATGPT_AGREE,
                         onClick = {

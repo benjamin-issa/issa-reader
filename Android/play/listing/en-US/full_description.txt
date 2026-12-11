@@ -1,7 +1,7 @@
 Issa Reader is a native reader for Storyteller, the self-hosted server that lines an ebook up with its audiobook so you can move between reading and listening without losing your place.
 
 REQUIRES A STORYTELLER SERVER
-Issa Reader is a client, not a bookshop. It has no catalogue of its own and nothing to sell you. Point it at a Storyteller server you run, sign in, and read your own library. It also opens EPUB books from your own files, with no server at all, and keeps them on your phone.
+Issa Reader is a client, not a bookshop. It has no catalogue of its own and nothing to sell you. Point it at a Storyteller server you run, sign in, and read your own library. It also opens EPUB books from your own files, or from an OPDS catalog whose address you add, with no server at all, and keeps them on your phone.
 
 READ
 A real typesetting engine, not a web view. Pages are laid out natively, so turning one is instant and the type is properly set. Six bundled reading faces, including Literata, Source Serif 4 and OpenDyslexic, or add a font of your own. Four page colours for daylight, lamplight and the middle of the night. Size, line spacing, justification and margins are yours to set, per book or for everything. Highlights, bookmarks and Find in book are a tap away.
@@ -19,7 +19,7 @@ YOUR WHOLE LIBRARY, ON YOUR PHONE
 The catalogue is fetched once and kept locally, so searching by title, author, narrator, series or tag is instant and works with no signal at all. Shelves are built on your phone from what you actually have. Download books to read and listen offline.
 
 ASK ABOUT YOUR BOOK
-Ask a question about the book you are reading and get an answer drawn only from the pages you have read. On phones that can run Gemini Nano, it is worked out on the phone itself. On any phone, you can instead add your own Anthropic or OpenAI API key in Settings › Advanced; a question you send that way goes to that provider, with the book up to your place, under your own account. Ask is off until you turn it on.
+Ask a question about the book you are reading and get an answer drawn only from the pages you have read. On phones that can run Gemini Nano, it is worked out on the phone itself. On any phone, you can instead add your own Anthropic or OpenAI API key, or sign in with ChatGPT, in Settings › Ask AI; a question you send that way goes to that provider, with the book up to your place, under your own account. In a later book of a series, such an account can also be asked across the earlier books you have downloaded. Where your phone recognises speech on the device, you can speak a question instead of typing it. Ask is off until you turn it on.
 
 ON YOUR HOME SCREEN
 A widget with your current book's cover, chapter and progress, the other books you are reading a tap away, and shortcuts that open them.
@@ -28,6 +28,6 @@ ON AN E INK SCREEN
 E-Ink mode draws the app in black and white with no animation, in outlines rather than colour, for screens such as the Boox Palma. The sentence being read aloud can be underlined, outlined or inverted.
 
 PRIVATE BY DESIGN
-No account with us, no analytics, no advertising and no tracking. Your books and your place in them travel only between your phone and your own server, and to an AI provider only if you add your own key and ask it a question.
+No account with us, no analytics, no advertising and no tracking. Your books and your place in them travel only between your phone and your own server, and to an AI provider only if you connect your own account and ask it a question. A catalog you add is contacted only to browse it and download from it.
 
 Issa Reader is an independent client and is not affiliated with the Storyteller project.

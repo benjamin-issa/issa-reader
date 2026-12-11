@@ -116,7 +116,7 @@ struct CarPlayCatalogueTests {
                 book("OnDevice", progress: 0.5, positionTimestamp: 10),
                 book("Streamed", progress: 0.5, positionTimestamp: 20),
             ],
-            downloadedUUIDs: ["OnDevice"],
+            downloadedAudioUUIDs: ["OnDevice"],
         )
         let entries = catalogue.entries(for: .downloaded, limit: Self.plenty)
         #expect(entries.map(\.title) == ["OnDevice"])
@@ -134,11 +134,70 @@ struct CarPlayCatalogueTests {
                 book("HalfDone", progress: 0.5, positionTimestamp: 10),
                 book("Streamed", progress: 0.5, positionTimestamp: 20),
             ],
-            downloadedUUIDs: ["FreshDownload", "HalfDone"],
+            downloadedAudioUUIDs: ["FreshDownload", "HalfDone"],
         )
         let titles = catalogue.entries(for: .downloaded, limit: Self.plenty).map(\.title)
         // In progress first, most recent on top; unstarted downloads follow.
         #expect(titles == ["HalfDone", "FreshDownload"])
+    }
+
+    /// The bug this pins. The shelf was handed the library's by-book set, in
+    /// which a book counts as soon as any edition is on the phone, and the Ask
+    /// sheet downloads a whole series' ebooks in one tap: every one of them
+    /// then stood on the car's offline shelf with no audio on the phone.
+    ///
+    /// Six books the car could play, in the order the server lists them, and
+    /// the disk as it would be read. The ebook-only downloads are the second,
+    /// the fourth and the last, never the first: a rule that only spared the
+    /// top row would pass a test that only looked there.
+    @Test("a book with only its ebook on the phone is not on the Downloaded shelf")
+    func ebookOnlyDownloadsAreNotPlayableOffline() {
+        let books = [
+            book("Alice", progress: 0.5, positionTimestamp: 60),
+            book("Dracula", progress: 0.5, positionTimestamp: 50),
+            book("Emma", progress: 0.5, positionTimestamp: 40, narrated: true),
+            book("Kidnapped", progress: 0.5, positionTimestamp: 30, narrated: true),
+            book("Persuasion", progress: 0.5, positionTimestamp: 20),
+            book("Walden", progress: 0.5, positionTimestamp: 10, narrated: true),
+        ]
+        let onDisk: [String: Set<BookContentService.Format>] = [
+            "Alice": [.audiobook],
+            "Dracula": [.ebook],
+            "Emma": [.ebook, .readaloud],
+            "Kidnapped": [.ebook],
+            "Persuasion": [.audiobook, .ebook],
+            "Walden": [.ebook],
+        ]
+        let catalogue = CarPlayCatalogue(
+            books: books,
+            downloadedAudioUUIDs: DownloadsInventory.booksWithAudio(in: onDisk),
+        )
+
+        let shelf = catalogue.entries(for: .downloaded, limit: Self.plenty)
+        #expect(shelf.map(\.bookUUID) == ["Alice", "Emma", "Persuasion"])
+        #expect(shelf.allSatisfy { $0.isDownloaded })
+        for absent in ["Dracula", "Kidnapped", "Walden"] {
+            #expect(!shelf.contains { $0.bookUUID == absent },
+                    "\(absent) has only its ebook on the phone")
+        }
+
+        // And on the shelves that list every book, the row says the same.
+        let library = catalogue.entries(for: .library, limit: Self.plenty)
+        #expect(library.map(\.bookUUID)
+            == ["Alice", "Dracula", "Emma", "Kidnapped", "Persuasion", "Walden"])
+        let downloaded = Dictionary(
+            uniqueKeysWithValues: library.map { ($0.bookUUID, $0.isDownloaded) })
+        #expect(downloaded == [
+            "Alice": true, "Dracula": false, "Emma": true,
+            "Kidnapped": false, "Persuasion": true, "Walden": false,
+        ])
+        // By row as well as by name: a middle row and the last one.
+        #expect(library[3].bookUUID == "Kidnapped")
+        #expect(library[3].isDownloaded == false)
+        #expect(library[5].bookUUID == "Walden")
+        #expect(library[5].isDownloaded == false)
+        #expect(library[4].bookUUID == "Persuasion")
+        #expect(library[4].isDownloaded == true)
     }
 
     @Test("a download does not jump the queue on the other shelves")
@@ -151,7 +210,7 @@ struct CarPlayCatalogueTests {
                 book("Streamed", progress: 0.5, positionTimestamp: 900),
                 book("OnDevice", progress: 0.5, positionTimestamp: 100),
             ],
-            downloadedUUIDs: ["OnDevice"],
+            downloadedAudioUUIDs: ["OnDevice"],
         )
         #expect(catalogue.entries(for: .recent, limit: Self.plenty).map(\.title)
             == ["Streamed", "OnDevice"])
@@ -203,6 +262,16 @@ struct CarPlayCatalogueTests {
         #expect(CarPlayCatalogue.durationText(.nan) == "0m")
         #expect(CarPlayCatalogue.durationText(-100) == "0m")
         #expect(CarPlayCatalogue.durationText(.infinity) == "0m")
+    }
+
+    // MARK: - Order
+
+    @Test("the car's first tab is Downloaded, then Recent, then Library")
+    func tabOrder() {
+        // The tabs are built from `allCases`, so the case order is the order
+        // a driver sees, and the first is the tab the car opens on.
+        #expect(CarPlayCatalogue.Shelf.allCases == [.downloaded, .recent, .library])
+        #expect(CarPlayCatalogue.Shelf.allCases.map(\.title) == ["Downloaded", "Recent", "Library"])
     }
 
     // MARK: - Empty

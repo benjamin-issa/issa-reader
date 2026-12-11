@@ -245,10 +245,68 @@ struct OpenAIOAuthTests {
         }
 
         let models = try await ProviderCatalog.models(.openAI, key: "oauth-token", session: httpSession)
-        #expect(models.map(\.id) == ["gpt-6.2-sol", "gpt-6.1-terra"])
-        #expect(models[0].displayName == "GPT-6.2 Sol")
+        // Terra leads: it is the model a new connection starts on. It was
+        // Sol, floated above the Terra the server listed first.
+        #expect(models.map(\.id) == ["gpt-6.1-terra", "gpt-6.2-sol"])
+        #expect(models[0].displayName == "GPT-6.1 Terra")
         #expect(models[0].supportsEffort == true)
-        #expect(models[1].contextSize == 400_000)
+        #expect(models[0].contextSize == 400_000)
+        #expect(models[1].displayName == "GPT-6.2 Sol")
+    }
+
+    /// A plan's list comes in the server's order and without dates. The newest
+    /// Terra is found by its version alone and moved to the front; nothing
+    /// else changes place.
+    @Test("a ChatGPT plan's list leads with its newest Terra and keeps the server's order behind it")
+    func catalogFloatsTheNewestTerraOfAPlan() async throws {
+        let httpSession = makeMockSession { _ in
+            let body = try JSONSerialization.data(withJSONObject: [
+                "models": [
+                    ["slug": "gpt-6.2-astra", "display_name": "GPT-6.2 Astra", "visibility": "list"],
+                    ["slug": "gpt-5.6-terra", "display_name": "GPT-5.6 Terra", "visibility": "list"],
+                    ["slug": "gpt-6.2-sol", "display_name": "GPT-6.2 Sol", "visibility": "list"],
+                    ["slug": "gpt-6.1-terra", "display_name": "GPT-6.1 Terra", "visibility": "list"],
+                    ["slug": "gpt-6-luna", "display_name": "GPT-6 Luna", "visibility": "list"],
+                    ["slug": "gpt-6.1-terra", "display_name": "GPT-6.1 Terra", "visibility": "list"],
+                ],
+            ])
+            return (200, body)
+        }
+
+        let models = try await ProviderCatalog.models(.openAI, key: "oauth-token", session: httpSession)
+        #expect(models.map(\.id) == [
+            "gpt-6.1-terra", "gpt-6.2-astra", "gpt-5.6-terra", "gpt-6.2-sol", "gpt-6-luna",
+        ])
+        #expect(models.allSatisfy { $0.created == nil })
+        #expect(ProviderKind.openAI.preferredModel(among: models) == models[0])
+    }
+
+    @Test("a ChatGPT plan with no Terra still leads with Sol, and one with neither keeps the server's order")
+    func catalogOfAPlanWithoutTerra() async throws {
+        let withSol = makeMockSession { _ in
+            let body = try JSONSerialization.data(withJSONObject: [
+                "models": [
+                    ["slug": "gpt-6-luna", "display_name": "GPT-6 Luna", "visibility": "list"],
+                    ["slug": "gpt-6.2-sol", "display_name": "GPT-6.2 Sol", "visibility": "list"],
+                ],
+            ])
+            return (200, body)
+        }
+        let first = try await ProviderCatalog.models(.openAI, key: "oauth-token", session: withSol)
+        #expect(first.map(\.id) == ["gpt-6.2-sol", "gpt-6-luna"])
+
+        let withNeither = makeMockSession { _ in
+            let body = try JSONSerialization.data(withJSONObject: [
+                "models": [
+                    ["slug": "gpt-6-luna", "display_name": "GPT-6 Luna", "visibility": "list"],
+                    ["slug": "gpt-6.2-astra", "display_name": "GPT-6.2 Astra", "visibility": "list"],
+                ],
+            ])
+            return (200, body)
+        }
+        let second = try await ProviderCatalog.models(.openAI, key: "oauth-token", session: withNeither)
+        #expect(second.map(\.id) == ["gpt-6-luna", "gpt-6.2-astra"])
+        #expect(ProviderKind.openAI.preferredModel(among: second)?.id == "gpt-6-luna")
     }
 
     @Test("OpenAIWire retries once on 401 when tokenProvider yields a refreshed token")

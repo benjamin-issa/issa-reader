@@ -4,12 +4,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import com.benjaminissa.issareader.app.model.AppModel
 import com.benjaminissa.issareader.app.model.CurrentBookPublisher
+import com.benjaminissa.issareader.core.KeyValueStore
 import com.benjaminissa.issareader.core.Session
 import com.benjaminissa.issareader.core.diagnostics.IssaLog
 import com.benjaminissa.issareader.core.download.BookContentService
 import com.benjaminissa.issareader.core.download.DownloadManager
+import com.benjaminissa.issareader.core.download.ReadAlongOffer
+import com.benjaminissa.issareader.core.download.ReadAlongTipPolicy
 import com.benjaminissa.issareader.core.model.Annotation
 import com.benjaminissa.issareader.core.model.AudioAnchor
 import com.benjaminissa.issareader.core.model.Book
@@ -18,6 +22,7 @@ import com.benjaminissa.issareader.core.model.ReadingProgress
 import com.benjaminissa.issareader.core.model.ReadiumLocator
 import com.benjaminissa.issareader.core.model.StoredPosition
 import com.benjaminissa.issareader.core.model.asProgression
+import com.benjaminissa.issareader.core.networking.StorytellerError
 import com.benjaminissa.issareader.core.sync.PositionOrigin
 import com.benjaminissa.issareader.core.sync.ProgressService
 import com.benjaminissa.issareader.epub.EpubFontResolver
@@ -39,8 +44,10 @@ import com.benjaminissa.issareader.render.ArchiveImageSource
 import com.benjaminissa.issareader.render.BookSearch
 import com.benjaminissa.issareader.render.ChapterParser
 import com.benjaminissa.issareader.render.EInkNarrationMark
+import com.benjaminissa.issareader.render.FrustratedTapDetector
 import com.benjaminissa.issareader.render.LocatorAnchoring
 import com.benjaminissa.issareader.render.ReaderStyle
+import com.benjaminissa.issareader.render.ReaderTapZone
 import com.benjaminissa.issareader.render.RenderedPage
 import com.benjaminissa.issareader.render.StyledChapter
 import com.benjaminissa.issareader.render.TextRange
@@ -56,6 +63,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -140,7 +148,18 @@ class ReaderModel(
      * page rather than instead of it; identified, so the same words a second
      * time are a second notice.
      */
-    data class ChapterNotice(val message: String, val id: String = UUID.randomUUID().toString())
+    data class ChapterNotice(
+        val message: String,
+        val id: String = UUID.randomUUID().toString(),
+        /** What the notice offers, if anything. Left alone, the notice goes as any other does and nothing is done. */
+        val action: Action? = null,
+    ) {
+        /** Something a notice offers to do, as a button beside its words. */
+        enum class Action {
+            /** "Listen": reopen this place in the read-along that has just finished downloading, and start its narration. */
+            LISTEN_TO_READ_ALONG,
+        }
+    }
 
     var phase: Phase by mutableStateOf(Phase.Loading("Opening…"))
         private set
@@ -353,8 +372,10 @@ class ReaderModel(
 
     /**
      * Whether this book may appear outside the app: the widget's snapshot. A
-     * book from the reader's files never does — PRIVACY-ANDROID.md promises they are
-     * never sent anywhere.
+     * book from the reader's files never does — PRIVACY-ANDROID.md promises it
+     * stays out of the widget. (A question the reader sends to a provider about
+     * one is the one thing that carries its text off the phone, and the policy
+     * says so.)
      */
     val publishesToSystem: Boolean get() = !isLocal
 
@@ -395,6 +416,11 @@ class ReaderModel(
 
     fun toggleChrome() {
         chromeVisible = !chromeVisible
+    }
+
+    /** Brings the chrome back if it was away, for something that points at it: the read-along tip hangs from the menu button. */
+    fun showChrome() {
+        if (!chromeVisible) chromeVisible = true
     }
 
     /** Where the reader gets its downloads from, so it uses the one download engine. */
@@ -551,6 +577,7 @@ class ReaderModel(
             is Source.Server -> {
                 val content = BookContentService(source.session.client, booksDirectory)
                 val preferred = downloadHost?.readingFormat(book) ?: content.preferredReadingFormat(book) ?: run {
+                    listensWhenOpened = false
                     phase = Phase.Failed("This book has no readable edition on the server.")
                     return
                 }
@@ -560,6 +587,7 @@ class ReaderModel(
             is Source.Local -> {
                 if (!source.files.epub.exists()) {
                     IssaLog.warning("local book file missing", mapOf("book" to book.uuid))
+                    listensWhenOpened = false
                     phase = Phase.Failed(LOCAL_FILE_MISSING)
                     return
                 }
@@ -573,6 +601,8 @@ class ReaderModel(
             checkStillOpening(generation)
             this.epubPackage = epubPackage
             fileUrl = file
+            openedFormat = openedEdition(file, opening)
+            watchReadAlongOffer()
             // A book the server calls ALIGNED can still carry no overlays, and
             // a book from the reader's files narrates only when its import
             // found every file of its audio playable here (`hasReadalong`).
@@ -593,8 +623,10 @@ class ReaderModel(
             pendingReparse = false
 
             // Resume where the server says we were, before the first render,
-            // with a local fallback, reconciled by timestamp.
-            val stored = resolveStoredPosition()
+            // with a local fallback, reconciled by timestamp. Unless this open
+            // is a change of edition, which lands where the reader was looking
+            // when they asked for it: see `switchLanding`.
+            val stored = switchLanding ?: resolveStoredPosition()
             checkStillOpening(generation)
             restoredSentenceId = stored?.locator?.sentenceId
             val storedAnchor = if (timeline.isEmpty) null else loadAudioAnchor?.invoke()
@@ -666,6 +698,9 @@ class ReaderModel(
             }
 
             if (!loaded) {
+                // Listen was for this attempt, as below: a Try Again that
+                // opens the book does not start talking unasked.
+                listensWhenOpened = false
                 // The other way out of `loadChapter` is its bounds guard, which
                 // sets nothing, and left the spinner up for ever.
                 if (phase is Phase.Failed) return
@@ -720,6 +755,25 @@ class ReaderModel(
             // Nothing saves on open, so a reader who opened a book and put the
             // phone down left the widget showing the previous session.
             publishSnapshot(bookProgress)
+            // A change of edition has arrived. Last, so that Listen starts
+            // the voice on a book that is open in every other respect.
+            //
+            // From the page, as `playFromVisiblePage` has it: the first
+            // sentence that begins on it. The play button's own start
+            // (`startNarration`) takes the sentence carried over from the page
+            // before when there is one, and following the voice then turns
+            // back to where that sentence began, which is not the place the
+            // reader asked to hear.
+            //
+            // Only to a reader still open. The change of edition runs on the
+            // app's scope and outlives the screen: a reader who went back
+            // while the read-along was opening has the library in front of
+            // them, and the voice is not started there.
+            switchLanding = null
+            if (listensWhenOpened) {
+                listensWhenOpened = false
+                if (isReaderVisible) playFromVisiblePage()
+            }
         } catch (e: CancellationException) {
             // The opener was replaced, not the reader's intent: the transfer is
             // still running and the next pass picks the wait back up.
@@ -727,6 +781,9 @@ class ReaderModel(
         } catch (e: Exception) {
             val edition = (opening as? Opening.Server)?.format?.rawValue ?: "local"
             IssaLog.failure("open book", e, mapOf("book" to book.title, "format" to edition))
+            // Listen was for this attempt. A Try Again that then succeeds
+            // opens the book, and does not start talking unasked.
+            listensWhenOpened = false
             phase = when (opening) {
                 is Opening.Server -> {
                     // "The file never arrived" is not "the server is down".
@@ -766,12 +823,31 @@ class ReaderModel(
             val alreadyOnDisk = downloadHost?.isDownloaded(book, opening.format) ?: content.isDownloaded(book, opening.format)
             phase = if (alreadyOnDisk) Phase.Loading("Opening…") else Phase.Downloading(0, 0)
             val host = downloadHost
-            when {
-                alreadyOnDisk -> content.localUrl(book, opening.format)
-                host != null -> host.downloadAndWait(book, opening.format) { written, total ->
-                    phase = Phase.Downloading(written, total)
+            if (alreadyOnDisk) {
+                content.localUrl(book, opening.format)
+            } else {
+                try {
+                    if (host != null) {
+                        host.downloadAndWait(book, opening.format) { written, total ->
+                            phase = Phase.Downloading(written, total)
+                        }
+                    } else {
+                        content.ensureDownloaded(book, opening.format)
+                    }
+                } catch (error: Exception) {
+                    // Offline: when the small ebook is already here — from
+                    // Series Ask's download of an earlier book, say — and the
+                    // read-along that was wanted could not be fetched for any
+                    // reason but the reader's own cancel, the ebook is opened
+                    // rather than leaving the reader with nothing.
+                    val wasCancelled = !currentCoroutineContext().isActive ||
+                        error is CancellationException ||
+                        (error as? StorytellerError.Download)?.reason == AppModel.DOWNLOAD_CANCELLED
+                    val ebookOnDisk = !wasCancelled && opening.format == BookContentService.Format.READALOUD &&
+                        (host?.isDownloaded(book, BookContentService.Format.EBOOK) ?: content.isDownloaded(book, BookContentService.Format.EBOOK))
+                    if (!ebookOnDisk) throw error
+                    content.localUrl(book, BookContentService.Format.EBOOK)
                 }
-                else -> content.ensureDownloaded(book, opening.format)
             }
         }
     }
@@ -811,6 +887,396 @@ class ReaderModel(
         val format = openingFormat ?: return
         downloadHost?.downloads?.cancel(DownloadManager.Job(book.uuid, format))
         phase = Phase.Failed("Download cancelled.")
+    }
+
+    // The read-along, from the ebook
+
+    /**
+     * The edition this model has open: the ebook or the read-along of a
+     * server book. Null before the book has opened, and for a book from the
+     * reader's own files, which has the one file.
+     *
+     * Remembered because the rule that chose it is asked again on every open
+     * and can answer differently once a download lands; what is on screen is
+     * whatever this says.
+     */
+    var openedFormat: BookContentService.Format? by mutableStateOf(null)
+        private set
+
+    /**
+     * Whether the reader has anything to say about this book's read-along
+     * while its ebook is open: a row in the menu.
+     *
+     * Stored, and written only when it turns, so that the reader's top bar
+     * can read it. [readAlongOffer] itself changes with every chunk of a
+     * download that arrives, and read by the bar it would redraw the whole of
+     * it several times a second; the row and the ring read it in small
+     * composables of their own.
+     */
+    var offersReadAlong: Boolean by mutableStateOf(false)
+        private set
+
+    /**
+     * The offer as it was last looked at, to tell what a download came to
+     * from one more tick of it. Null until the first look, which announces
+     * nothing: a failure left over from last week is not news on opening.
+     */
+    private var lastReadAlongOffer: ReadAlongOffer? = null
+
+    /** What follows the offer while the reader is on screen; every open starts another. */
+    private var offerWatch: Job? = null
+
+    /**
+     * The download manager's word on the read-along's transfer, as the watch
+     * last heard it. The manager's states are a flow, which a composition
+     * reading [readAlongOffer] cannot hear change; this can be heard, and
+     * the offer reads the manager itself for the answer.
+     */
+    private var readAlongTransfer: DownloadManager.State? by mutableStateOf(null)
+
+    /**
+     * Where a change of edition lands, in place of the stored position: the
+     * place on screen when the reader asked for it.
+     *
+     * The stored position would be asked of the server, and the save made a
+     * moment ago may still be in the queue — or the device offline, where the
+     * answer is the copy this model was created with. The reader is looking
+     * at the place; it does not need looking up. Kept until an open arrives
+     * there, so a Try Again after a failure lands on it too.
+     */
+    private var switchLanding: StoredPosition? = null
+
+    /**
+     * Whether the open in progress was asked for by Listen, and so starts
+     * narration when it arrives. On the model and not in the caller, because
+     * a change of page size can replace the open that was asked with another.
+     */
+    private var listensWhenOpened = false
+
+    private var stagedOffer: ReadAlongOffer? by mutableStateOf(null)
+
+    /**
+     * Stands in for the offer when set.
+     *
+     * A seam for the screenshots and for tests, null on every path a reader
+     * can reach: a download in flight cannot be had from a book planted in a
+     * test, and the ring and the row that show one still have to be drawn.
+     */
+    internal var stagedReadAlongOffer: ReadAlongOffer?
+        get() = stagedOffer
+        set(value) {
+            stagedOffer = value
+            lookAtReadAlongOffer()
+        }
+
+    private val readAlongJob: DownloadManager.Job
+        get() = DownloadManager.Job(book.uuid, BookContentService.Format.READALOUD)
+
+    /**
+     * The edition a file `open` resolved is, which is not always the one
+     * asked for: a read-along that would not arrive can fall back to an ebook
+     * on the device. Null for a local book, which has the one file.
+     */
+    private fun openedEdition(file: File, opening: Opening): BookContentService.Format? {
+        if (opening !is Opening.Server) return null
+        val content = BookContentService(opening.session.client, booksDirectory)
+        return BookContentService.Format.entries.firstOrNull { it.carriesText && content.localUrl(book, it) == file }
+            ?: opening.format
+    }
+
+    /**
+     * What this reader can offer about the book's read-along, now.
+     *
+     * Computed from the app's own account of the download, so it cannot go
+     * stale. Reading it registers the transfer's state, the Wi-Fi rule's
+     * refusals and a removal in its undo window with whoever is observing,
+     * and for exactly that reason it is read by small composables and not by
+     * the reader's screen; see [offersReadAlong].
+     */
+    val readAlongOffer: ReadAlongOffer
+        get() {
+            stagedReadAlongOffer?.let { return it }
+            // Asked first, and of this model alone: with the read-along open,
+            // nothing open yet, or a book that has no read-along, there is no
+            // offer whatever the app would say, and the disk is not asked.
+            val app = downloadHost
+            if (openedFormat != BookContentService.Format.EBOOK || isLocal || app == null || book.readaloud == null) {
+                return ReadAlongOffer.None
+            }
+            // Read to be heard, not for what they say: the transfer as the
+            // watch last heard it, and the count the app bumps whenever a
+            // file comes or goes, since the disk itself tells nobody.
+            readAlongTransfer
+            app.downloadsRevision
+            val job = readAlongJob
+            return ReadAlongOffer.resolve(
+                book = book,
+                isLocal = isLocal,
+                opened = openedFormat,
+                readaloudOnDevice = app.isDownloaded(book, BookContentService.Format.READALOUD),
+                state = app.downloads?.state(job),
+                refusal = app.downloadRefusals[job],
+            )
+        }
+
+    /**
+     * Looks at the offer as an open finds it, and follows it from there.
+     *
+     * What stands at an open is where the book starts from, and is said to
+     * nobody: only what a download comes to afterwards is.
+     */
+    private fun watchReadAlongOffer() {
+        lastReadAlongOffer = null
+        lookAtReadAlongOffer()
+        followReadAlongOffer()
+    }
+
+    /**
+     * Follows the offer for as long as the reader is on screen.
+     *
+     * The watch is the model's and not a composable's because what it has to
+     * catch happens once: a download finishing or failing while the ebook is
+     * open. A composable that happened not to be composed at that moment —
+     * the page while a sheet is up, the row while its menu is closed — would
+     * miss it. It stops when the screen goes, so a model the app has let go
+     * of is not kept by it; coming back looks afresh ([setReaderVisible]).
+     */
+    private fun followReadAlongOffer() {
+        offerWatch?.cancel()
+        offerWatch = null
+        if (!isReaderVisible) return
+        val job = readAlongJob
+        offerWatch = services.scope.launch {
+            launch {
+                snapshotFlow { downloadHost?.downloads }.collectLatest { manager ->
+                    manager?.states?.collect { readAlongTransfer = it[job] }
+                }
+            }
+            snapshotFlow { readAlongOffer }.collect { offer ->
+                // Nothing to compare with until an open has looked.
+                if (lastReadAlongOffer != null) readAlongOfferTurned(offer)
+            }
+        }
+    }
+
+    private fun lookAtReadAlongOffer() = readAlongOfferTurned(readAlongOffer)
+
+    /** Records the offer, and says over the page what a download came to. */
+    private fun readAlongOfferTurned(offer: ReadAlongOffer) {
+        val previous = lastReadAlongOffer
+        lastReadAlongOffer = offer
+        val offers = offer != ReadAlongOffer.None
+        if (offersReadAlong != offers) offersReadAlong = offers
+        // Said to a reader who is here to be told. One who closed the book
+        // finds the read-along open the next time, or the row as it stands.
+        if (previous == null || previous == offer || !isReaderVisible) return
+        when (offer) {
+            ReadAlongOffer.Ready -> {
+                // Only for a download seen arriving. The read-along turning up
+                // by any other route — a removal taken back in Downloads — is
+                // not the answer to something asked for here.
+                if (previous !is ReadAlongOffer.Downloading) return
+                IssaLog.info("read-along ready in reader", mapOf("book" to book.uuid))
+                chapterNotice = ChapterNotice(ReadAlongOffer.READY_NOTICE, action = ChapterNotice.Action.LISTEN_TO_READ_ALONG)
+            }
+            is ReadAlongOffer.Failed, is ReadAlongOffer.WaitingForWiFi -> announceReadAlongSetback(offer)
+            ReadAlongOffer.None, is ReadAlongOffer.Available, is ReadAlongOffer.Downloading, is ReadAlongOffer.Paused -> Unit
+        }
+    }
+
+    /** Says why the read-along is not arriving: the transfer's own reason, or the Wi-Fi rule's sentence. */
+    private fun announceReadAlongSetback(offer: ReadAlongOffer) {
+        when (offer) {
+            is ReadAlongOffer.WaitingForWiFi -> chapterNotice = ChapterNotice(offer.sentence)
+            is ReadAlongOffer.Failed -> {
+                IssaLog.warning("read-along download failed in reader", mapOf("book" to book.uuid))
+                offer.failureNotice?.let { chapterNotice = ChapterNotice(it) }
+            }
+            else -> Unit
+        }
+    }
+
+    /**
+     * Does what the read-along's row said it would when it was drawn.
+     *
+     * The row's own intent, not the offer's at the moment of the tap: a row
+     * reading "Cancel Download" can be chosen in the instant the download
+     * finishes. Each action then declines for itself, since the offer no
+     * longer matches it, and a read-along that has just arrived is not thrown
+     * away by a stale row.
+     */
+    suspend fun performReadAlong(intent: ReadAlongOffer.Intent) {
+        when (intent) {
+            ReadAlongOffer.Intent.DOWNLOAD -> downloadReadAlong()
+            ReadAlongOffer.Intent.CANCEL -> cancelReadAlongDownload()
+            ReadAlongOffer.Intent.SWITCH_TO_READ_ALONG -> switchToReadAlong()
+        }
+    }
+
+    /**
+     * [performReadAlong], begun on the reader's own scope: the menu a row was
+     * chosen in closes, and a notice goes as its button is pressed, and
+     * neither may take a change of edition down with it halfway.
+     */
+    fun performReadAlongSoon(intent: ReadAlongOffer.Intent) {
+        services.scope.launch { performReadAlong(intent) }
+    }
+
+    /**
+     * Asks for the read-along, through the app's one download engine, so the
+     * Wi-Fi rule, the free-space check and the Downloads screen all apply.
+     *
+     * The transfer is the app's from here: it carries on if this book is
+     * closed, and nothing in the reader cancels it but its own row.
+     */
+    suspend fun downloadReadAlong() {
+        val app = downloadHost ?: return
+        val before = readAlongOffer
+        if (before.intent != ReadAlongOffer.Intent.DOWNLOAD) return
+        IssaLog.info("read-along asked for in reader", mapOf("book" to book.uuid))
+        app.download(book, BookContentService.Format.READALOUD)
+        val after = readAlongOffer
+        if (after == before) {
+            // Refused or failed in exactly the words it was before, the ask
+            // changed nothing the watch can see, and a tap that is heard has
+            // to say so: the same thing again, over the page.
+            lastReadAlongOffer = after
+            announceReadAlongSetback(after)
+        } else {
+            // Looked at now, not left for the watch a turn later: what the
+            // download comes to is told from what it was when it was asked for.
+            readAlongOfferTurned(after)
+        }
+    }
+
+    /** Stops the read-along's download and discards what had arrived. */
+    fun cancelReadAlongDownload() {
+        val app = downloadHost ?: return
+        if (readAlongOffer.intent != ReadAlongOffer.Intent.CANCEL) return
+        IssaLog.info("read-along download cancelled in reader", mapOf("book" to book.uuid))
+        app.cancelDownload(readAlongJob)
+        lookAtReadAlongOffer()
+    }
+
+    /**
+     * Reopens this place in the read-along, once it is on the device, and
+     * starts its narration from the page: what Listen does, and the menu's
+     * "Switch to Read-Along".
+     *
+     * The open is `open` itself, which asks the edition rule again and is now
+     * answered with the read-along; nothing here chooses a file. The place is
+     * saved first, for every other device, and handed to the open directly,
+     * for this one ([switchLanding]).
+     *
+     * Narration starts from the page on screen, by the reader's own
+     * [playFromVisiblePage]. A read-along that turns out to have no narration
+     * to play is still the edition left open.
+     */
+    suspend fun switchToReadAlong() {
+        if (readAlongOffer.intent != ReadAlongOffer.Intent.SWITCH_TO_READ_ALONG || phase != Phase.Ready ||
+            pageSize.isEmpty || locatorForCurrentPage() == null
+        ) {
+            return
+        }
+        IssaLog.info("switching to read-along", mapOf("book" to book.uuid))
+        saveProgress()
+        // Asked again after the save, which waits on the queue: the reader
+        // can have turned a page meanwhile, and a second press of Listen can
+        // have got here first.
+        if (phase != Phase.Ready) return
+        val place = locatorForCurrentPage() ?: return
+        switchLanding = StoredPosition(locator = place, timestamp = ProgressService.now())
+        listensWhenOpened = true
+        // The ebook's chapter is let go of before the read-along's package
+        // replaces its own: a save or a reflow arriving between the two would
+        // pair one edition's spine with the other's laid-out text.
+        saveTask?.cancel()
+        saveTask = null
+        firstUnsavedChangeAt = null
+        clearSelection()
+        dropNeighbours()
+        layout = null
+        phase = Phase.Loading("Opening…")
+        open(pageSize)
+    }
+
+    // The read-along's tip
+
+    /**
+     * Whether the tip about the read-along is up, hanging from the menu
+     * button.
+     *
+     * The Swift reader keeps this, and the taps counted towards it, in its
+     * view. Here the page that is tapped and the bar the tip hangs from are
+     * separate composables with only the model between them, so the model
+     * holds both; and what three taps decide can then be tested without a
+     * screen.
+     */
+    var showsReadAlongTip: Boolean by mutableStateOf(false)
+        private set
+
+    /** Counts taps in the middle of the page towards the tip. Fed from the page's one tap handler. */
+    private val tapDetector = FrustratedTapDetector()
+
+    /**
+     * Where the tip's quiet hour is kept: the app's preferences, handed over
+     * by the screen. Kept between launches, and for every book: a reader who
+     * closed the tip in one book has been told.
+     */
+    var readAlongTipStore: KeyValueStore? = null
+
+    /** The quiet hour's clock, in seconds since 1970. A test seam. */
+    internal var readAlongTipClock: () -> Double = { System.currentTimeMillis() / 1000.0 }
+
+    /** When the tip was last dismissed, where there is nowhere to keep it. */
+    private var readAlongTipDismissedHere = 0.0
+
+    /** When the tip was last dismissed, in seconds since 1970; zero for never. */
+    internal var readAlongTipDismissedAt: Double
+        get() = readAlongTipStore?.let { it.getString(ReadAlongTipPolicy.DISMISSED_AT_KEY)?.toDoubleOrNull() ?: 0.0 }
+            ?: readAlongTipDismissedHere
+        private set(value) {
+            readAlongTipDismissedHere = value
+            readAlongTipStore?.putString(ReadAlongTipPolicy.DISMISSED_AT_KEY, value.toString())
+        }
+
+    /**
+     * Takes a tap in the middle of the page, and says whether it was the one
+     * that brings up the read-along tip instead of toggling the bars.
+     *
+     * Nothing is counted in a book with no offer, which is nearly every book:
+     * the tap is the plain toggle it always was.
+     *
+     * @param x where the tap landed on the page, in dp.
+     * @param uptime when, in seconds on a clock that only runs forward.
+     */
+    fun middleTapAsksForReadAlong(x: Double, y: Double, uptime: Double = System.nanoTime() / 1e9): Boolean {
+        if (!offersReadAlong || showsReadAlongTip) return false
+        if (!tapDetector.tap(x, y, uptime, ReaderTapZone.MIDDLE)) return false
+        return ReadAlongTipPolicy.mayShow(readAlongOffer, style.tapToPlay, readAlongTipDismissedAt, readAlongTipClock())
+    }
+
+    /** Brings the tip up, and the bar it points at with it. */
+    fun presentReadAlongTip() {
+        showChrome()
+        showsReadAlongTip = true
+    }
+
+    /**
+     * Takes the tip down. However it went — its close button, a tap outside
+     * it, its Download, or the offer changing under it — its quiet hour
+     * starts from then.
+     */
+    fun dismissReadAlongTip() {
+        if (!showsReadAlongTip) return
+        showsReadAlongTip = false
+        readAlongTipDismissedAt = readAlongTipClock()
+    }
+
+    /** The tip's own Download: the tip goes, and the read-along is asked for. */
+    fun downloadFromReadAlongTip() {
+        dismissReadAlongTip()
+        performReadAlongSoon(ReadAlongOffer.Intent.DOWNLOAD)
     }
 
     /**
@@ -1533,6 +1999,13 @@ class ReaderModel(
         if (!visible) entryWhenHidden = readalong?.activeEntry
         readalong?.player?.setHighFrequencyUpdates(visible)
         onVisibilityChanged?.invoke(visible)
+        // Whatever the read-along's offer came to while the reader was away
+        // was said to nobody, and is not news to come back to.
+        if (visible && lastReadAlongOffer != null) {
+            lastReadAlongOffer = null
+            lookAtReadAlongOffer()
+        }
+        followReadAlongOffer()
     }
 
     suspend fun resize(size: PageSize) {
@@ -2554,7 +3027,12 @@ class ReaderModel(
         val page = currentPage ?: return null
         val entry = readalong?.activeEntry
         val href = currentSpineHref
-        if (isPlaying && entry != null && href != null &&
+        // Still the voice while Ask by voice has it paused to listen: the
+        // reader has heard no further than the sentence it stopped on, and a
+        // question asked across that pause must not be bounded by the whole
+        // page instead.
+        val narrating = isPlaying || readalong?.player?.lastStopReason == AudioPlayer.StopReason.VOICE_INPUT
+        if (narrating && entry != null && href != null &&
             ReadiumLocator(href = entry.textHref, type = XHTML).matchesHref(href)
         ) {
             val range = layout.fragmentRange(entry.fragmentId)

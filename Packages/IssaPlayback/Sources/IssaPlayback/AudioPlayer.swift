@@ -225,6 +225,26 @@ public final class AudioPlayer {
         #if os(iOS) || os(tvOS)
         let session = AVAudioSession.sharedInstance()
         try? session.setCategory(.playback, mode: .spokenAudio, options: [])
+        #elseif os(watchOS)
+        // The same category, under the long-form policy: it is what lets a
+        // Watch app keep playing with the screen off, and what sends the
+        // sound to headphones (or, where the Watch allows, its speaker)
+        // rather than to nothing. Spoken audio first, as on the phone; the
+        // plain mode if the Watch will not take the two together, since a
+        // session with no category set does not play at all. And the plain
+        // mode alone once the Watch has refused spoken audio and given the
+        // plain mode in this process: a new player, or a rebuild, that set
+        // spoken audio again would have every press after it refused first.
+        let session = AVAudioSession.sharedInstance()
+        if Self.longFormSession.needsPlainMode {
+            try? session.setCategory(.playback, mode: .default, policy: .longFormAudio, options: [])
+            return
+        }
+        do {
+            try session.setCategory(.playback, mode: .spokenAudio, policy: .longFormAudio, options: [])
+        } catch {
+            try? session.setCategory(.playback, mode: .default, policy: .longFormAudio, options: [])
+        }
         #endif
     }
 
@@ -234,6 +254,15 @@ public final class AudioPlayer {
     /// - Returns: false when the system refused to activate it.
     @discardableResult
     static func activateAudioSession() -> Bool {
+        #if os(watchOS)
+        // Nothing is activated here. A long-form session goes active only
+        // through `activateLongFormSession()`, which is asynchronous and may
+        // put the system's route picker on screen, and this is called from
+        // `play`, which is neither. So this answers whether that call has
+        // already succeeded, and a play before it has is refused like any
+        // other the system would not hand the audio to.
+        return longFormSession.isActive
+        #else
         #if os(iOS) || os(tvOS)
         do {
             try AVAudioSession.sharedInstance().setActive(true)
@@ -242,7 +271,52 @@ public final class AudioPlayer {
         }
         #endif
         return true
+        #endif
     }
+
+    #if os(watchOS)
+    /// Whether the Watch's long-form session is active. One for the process,
+    /// as the session is.
+    static let longFormSession = LongFormSession()
+
+    /// Takes the Watch's audio route, and says whether it was given and what
+    /// the system said with its answer.
+    ///
+    /// The one way a session becomes active on the Watch: whatever starts a
+    /// book awaits this first and plays only when it was given. The system
+    /// may show its own route picker before it answers, when no output has
+    /// been chosen for it, and refuses if the wearer dismisses that, if
+    /// nothing can play, or while another app holds the audio. A refusal in
+    /// the spoken-audio mode that came back at once is asked once more in
+    /// the plain mode (`LongFormSession.activate(_:)`).
+    ///
+    /// The session stops counting as active when the book's listening ends
+    /// (`endSession`), when the system interrupts it, when the headphones it
+    /// was playing through go away, and when the audio services restart. A
+    /// play after any of those needs this again.
+    @discardableResult
+    public static func activateLongFormSession() async -> LongFormActivation {
+        await longFormSession.activate(LongFormSession.Requests(
+            request: {
+                await withCheckedContinuation { continuation in
+                    AVAudioSession.sharedInstance().activate(options: []) { activated, error in
+                        continuation.resume(returning: LongFormAnswer(activated: activated, error: error))
+                    }
+                }
+            },
+            isSpokenAudio: { AVAudioSession.sharedInstance().mode == .spokenAudio },
+            useDefaultMode: {
+                do {
+                    try AVAudioSession.sharedInstance().setCategory(
+                        .playback, mode: .default, policy: .longFormAudio, options: [])
+                    return true
+                } catch {
+                    IssaLog.failure("set the Watch's audio category in the plain mode", error)
+                    return false
+                }
+            }))
+    }
+    #endif
 
     /// Stops, and gives the audio route back so whatever this interrupted can
     /// carry on.
@@ -257,8 +331,11 @@ public final class AudioPlayer {
     public func endSession() {
         pause(reason: .sessionEnded)
         sessionsEnded += 1
-        #if os(iOS) || os(tvOS)
+        #if os(iOS) || os(tvOS) || os(watchOS)
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        #endif
+        #if os(watchOS)
+        Self.longFormSession.ended()
         #endif
     }
 
@@ -295,6 +372,11 @@ public final class AudioPlayer {
     ///   time it is delivered and no `.ended` follows, so it is not an
     ///   interruption: nothing is latched and the player is not held back.
     func interruptionBegan(wasSuspended: Bool = false) {
+        #if os(watchOS)
+        // Either way the system has the session now, and only an activation
+        // gives it back.
+        Self.longFormSession.ended()
+        #endif
         if wasSuspended {
             // Over before it was heard, so nothing is latched and no
             // interruption is under way. But a player that claimed to be
@@ -344,6 +426,18 @@ public final class AudioPlayer {
             #if os(iOS) || os(tvOS)
             try? AVAudioSession.sharedInstance().setActive(true)
             #endif
+            #if os(watchOS)
+            // The Watch's session comes back only through its asynchronous
+            // activation, so the resume is a start that waits on it: a pause
+            // or another interruption in between is the last word, and an
+            // activation the system refuses is reported as a refused play is.
+            let token = beginStart()
+            callEndRetry = Task { [weak self] in
+                _ = await Self.activateLongFormSession()
+                guard !Task.isCancelled else { return }
+                self?.playAfterStart(token, because: .callEnded)
+            }
+            #else
             if activateSession() {
                 play(because: .callEnded)
             } else {
@@ -360,6 +454,7 @@ public final class AudioPlayer {
                     self?.playAfterStart(token, because: .callEnded)
                 }
             }
+            #endif
         }
         onInterruption?(resumes)
     }
@@ -377,7 +472,7 @@ public final class AudioPlayer {
     /// the convention — which every audio app is judged against — is to pause
     /// rather than start playing a book out loud in a quiet room.
     private func observeSession() {
-        #if os(iOS) || os(tvOS)
+        #if os(iOS) || os(tvOS) || os(watchOS)
         let center = NotificationCenter.default
         observers.interruption = center.addObserver(
             forName: AVAudioSession.interruptionNotification,
@@ -428,6 +523,12 @@ public final class AudioPlayer {
                       AVAudioSession.RouteChangeReason(rawValue: rawReason) == .oldDeviceUnavailable
                 else { return }
                 self.pause(reason: .routeLoss)
+                #if os(watchOS)
+                // What is left to play through may be the Watch's own
+                // speaker. The next play asks for the route again, so that
+                // nothing carries on out loud by itself.
+                Self.longFormSession.ended()
+                #endif
                 self.onRouteLoss?()
             }
         }
@@ -796,6 +897,7 @@ public final class AudioPlayer {
         source = nil
         currentTime = 0
         duration = 0
+        lastStopReason = nil
     }
 
     /// What the newest `load` opened, so `rebuildEngine` can open it again on
@@ -873,6 +975,8 @@ public final class AudioPlayer {
         case rebuild
         /// The book moved between the car and the reader.
         case handOff
+        /// Ask by voice closed and resumed playback it had paused.
+        case askEnded
     }
 
     public func play(because reason: StartReason = .reader) {
@@ -916,6 +1020,7 @@ public final class AudioPlayer {
         wasPlayingBeforeInterruption = false
         latchedAt = nil
         interruptedAt = nil
+        lastStopReason = nil
         // Every start but the rebuild's own gets one rebuild if it turns out
         // to make no sound; the rebuild's start gets none, so a dead audio
         // system ends in a stop and a message rather than a loop.
@@ -1033,6 +1138,8 @@ public final class AudioPlayer {
         case systemPause
         /// A play the system refused, over a book that was already playing.
         case refused
+        /// Ask by voice paused playback while capturing the reader's question.
+        case voiceInput
 
         /// What the reader is told about a stop of this kind, which they did
         /// not ask for and would otherwise only hear as silence. Nil for the
@@ -1042,16 +1149,23 @@ public final class AudioPlayer {
             case .itemFailed: .wouldNotOpen
             case .watchdog, .engineFailed: .audioStopped
             case .requested, .interruption, .systemSuspension, .routeLoss, .sessionEnded, .unloaded,
-                 .systemPause, .refused: nil
+                 .systemPause, .refused, .voiceInput: nil
             }
         }
     }
+
+    /// Why the book that was playing last stopped, until it plays again or is
+    /// unloaded. A stop that found nothing playing does not replace it, so a
+    /// reader can still be told apart from, say, a call that came in while Ask
+    /// by voice already had the narration paused.
+    public private(set) var lastStopReason: StopReason?
 
     /// Stops, without counting as the listener's pause: what `pause()` does,
     /// and what an interruption's pause is.
     private func stopPlaying(reason: StopReason) {
         let wasPlaying = isPlaying
         if isPlaying {
+            lastStopReason = reason
             IssaLog.info("audio stopped", [
                 "reason": reason.rawValue,
                 "file": currentAudioHref ?? "",
@@ -1324,6 +1438,11 @@ public final class AudioPlayer {
     /// silence. Internal so a test can deliver the notice the system would.
     func mediaServicesWereReset() {
         logState("audio services were reset")
+        #if os(watchOS)
+        // The session went with the services. The rebuild's own play is
+        // refused for want of it, and says so; the next press activates.
+        Self.longFormSession.ended()
+        #endif
         Self.configureAudioSession()
         startRebuild(because: .servicesReset)
     }

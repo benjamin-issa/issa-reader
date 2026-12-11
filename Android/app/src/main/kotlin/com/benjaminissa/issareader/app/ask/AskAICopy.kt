@@ -39,6 +39,13 @@ object AskAICopy {
     const val LABEL_QUESTION = "Your question"
     const val LABEL_BOOK = "The book so far"
 
+    /**
+     * The third thing a place can be sent (1.11.0), and the only one that
+     * depends on how the question is asked: the label says so itself, since
+     * the cards in Settings show it whatever book is open.
+     */
+    const val LABEL_EARLIER_BOOKS = "Earlier books, if you ask across the series"
+
     /** "Governed by OpenAI’s privacy policy.", the policy linked. */
     fun governedOne(kind: ProviderKind): LinkedSentence = LinkedSentence(
         listOf(
@@ -121,10 +128,83 @@ object AskAICopy {
     const val ACCOUNT_KEY_AGAIN = "Enter key again"
     const val ACCOUNT_ADD = "Add"
     fun accountSwitch(kind: ProviderKind): String = "Use ${kind.displayName} in Ask AI"
+
+    // What is sent when you ask
+    //
+    // One row each, under the cards (`AskSentFact`), in the iPhone's words
+    // wherever the phone does what the iPhone does. Every row says what
+    // `AskEngine` and the two wires put in a request, and no more: a row the
+    // code stops backing comes out, it is not softened. There is no row for
+    // Apple's servers, which Android has none of.
+
+    const val SENT_HEADER = "What is sent when you ask"
+
+    /**
+     * Android's own. The iPhone's says "nothing", of a model that is Apple's
+     * and part of the system. Gemini Nano answers here too, but through ML
+     * Kit, which reports diagnostics about its own use to Google
+     * (`PRIVACY-ANDROID.md`), so the row says what the band above it says:
+     * what Issa Reader sends.
+     */
+    fun sentDevice(noun: String = AskDevice.noun): String = "On this $noun: Issa Reader sends nothing. The answer is made here."
+
+    /**
+     * "The book", not passages of it: a reader's own account is sent
+     * everything read so far, as far as the model's window takes it
+     * (`AskProfile.provider(model, kind)`).
+     */
+    const val SENT_ACCOUNTS = "To your AI account: your question, and the book up to your place."
+
+    /**
+     * "Anywhere in": an earlier book is taken as read to its end
+     * (`AskScope.Volume.earlier`), so the reader's place bounds the open book
+     * and no other. "On this phone", not "downloaded": an earlier book added
+     * from the reader's files counts as much as one downloaded from their
+     * server.
+     */
+    fun sentSeries(noun: String = AskDevice.noun): String =
+        "Across a series: passages from anywhere in the earlier books on this $noun, with their book numbers."
+
+    /**
+     * Nothing in Ask asks where a book came from: one the reader added from
+     * their files is indexed, searched and sent as one from their server is.
+     */
+    const val SENT_OWN_FILES = "Books you added from your files are sent the same way when you ask about them."
+    const val SENT_FOLLOW_UP = "In a follow-up: the earlier questions and answers of that conversation."
+
+    /**
+     * Android's own. The iPhone hears the microphone itself, and says the
+     * audio isn't saved or sent. Here the system's recogniser on the phone
+     * listens (`OnDeviceSpeech`) and hands back words: Issa Reader opens no
+     * microphone and takes none of the audio, so the row says who turns it
+     * into text and what Issa Reader does, and promises nothing for Android.
+     * "Save", not "keep": that word is held back for what another company
+     * does with what it is sent (`AskCopyRulesTest`).
+     */
+    fun sentVoice(noun: String = AskDevice.noun): String =
+        "Spoken questions are turned into text on this $noun by Android’s speech recognition. Issa Reader doesn’t save or send the audio."
+
+    /**
+     * The identifier `AskCoordinator.bookCacheKey` makes and `OpenAiWire`
+     * sends, with a key and with a ChatGPT plan alike. Anthropic is sent
+     * none.
+     */
+    fun sentOpenAiCode(noun: String = AskDevice.noun): String =
+        "OpenAI also gets a random caching code with each question, the same for one book while the app is open. " +
+            "It’s made on this $noun and says nothing about you or the book."
+
+    /**
+     * Only what no request is ever built from: the reading boundary is a
+     * clause of every read of the index, a series question opens the earlier
+     * books of that series and no others, and neither wire is handed the
+     * server or the session.
+     */
+    const val SENT_NEVER =
+        "Never sent: anything past your place in the book you’re reading, any book outside its series, or your server’s address and sign-in."
     const val BETTER_HEADER = "Better answers"
     const val SKIP_PARATEXT_HEADER = "Book extras"
     const val SKIP_PARATEXT_TITLE = "Skip intros and previews"
-    const val SKIP_PARATEXT_NOTE = "Leaves out introductions, character lists, glossaries and next-book previews so Ask stays inside the story."
+    const val SKIP_PARATEXT_NOTE = "Leaves out introductions, character lists, glossaries and previews in the book you’re reading."
 
     // 06 Default picker
 
@@ -161,11 +241,22 @@ object AskAICopy {
     const val CHATGPT_AGREE = "Agree and Sign In"
     const val USE_KEY_INSTEAD = "Use an API Key Instead"
     const val CHATGPT_FOOTER = "You’ll sign in on OpenAI’s website. Nothing about your books is sent until you ask."
+
+    /** What Agree and Sign In agrees to: ChatGPT's sentence, as [keyConsent] is a key's. */
+    fun chatGptConsent(noun: String = AskDevice.noun): String =
+        "When you ask with ChatGPT, your question and the book up to your place are sent to OpenAI. ${consentSeries(noun)}"
+
+    /** The second half of every consent: a question asked across a series. */
+    private fun consentSeries(noun: String): String =
+        "If you ask across a series, passages from the earlier books on this $noun are sent too."
     const val SIGNING_IN = "Signing in with ChatGPT…"
     const val SIGNING_IN_FOOTER = "Finish signing in on OpenAI’s website, then come back here."
     const val MODEL_TITLE = "Choose a model"
     const val MODEL_HEADER_PLAN = "Models your ChatGPT plan can use"
     const val MODEL_TESTED = "Tested with Issa Reader"
+
+    /** The row the untested models are folded under. */
+    const val MODEL_OTHERS = "Other models"
     const val MODEL_FOOTER_PLAN = "Larger models answer better and use more of your plan’s limit."
     const val MAKE_DEFAULT_TITLE = "Make it my default"
 
@@ -206,8 +297,8 @@ object AskAICopy {
     const val HOW_TO_GET_KEY = "How to get a key"
     const val MODEL_HEADER_KEY = "Models your key can use"
     const val MODEL_FOOTER_KEY = "Larger models answer better and cost more per question."
-    fun keyConsent(kind: ProviderKind): String =
-        "When you ask with this key, your question and the book up to where you are are sent to ${kind.displayName}."
+    fun keyConsent(kind: ProviderKind, noun: String = AskDevice.noun): String =
+        "When you ask with this key, your question and the book up to your place are sent to ${kind.displayName}. ${consentSeries(noun)}"
     const val KEY_AGREE = "Agree and Add Key"
 
     // 20–22 Manage
@@ -286,6 +377,43 @@ object AskAICopy {
     const val NUDGE_SET_UP = "Set Up"
     const val NUDGE_CLOSE = "Not now"
 
+    // Series Ask (1.11.0): the earlier books of a series, and the card that
+    // offers to download the ones that are not on the phone.
+    const val SERIES_DOWNLOAD_ACTION = "Download"
+    const val SERIES_DOWNLOAD_ALL_TITLE = "Ask across the series"
+    fun seriesDownloadPartialTitle(books: String): String = "Include $books"
+    const val SERIES_DOWNLOAD_NOT_DOWNLOADED = "Not downloaded"
+    const val SERIES_DOWNLOADING_DETAIL = "You can still ask about this book."
+    fun seriesDownloadAll(books: String): String = "Download $books to ask across the series"
+    fun seriesDownloadPartial(books: String, count: Int): String = "Download $books to include ${if (count == 1) "it" else "them"}"
+    fun seriesDownloading(books: String): String = "Downloading $books…"
+    fun seriesDownloadFailed(books: String): String = "$books didn’t download."
+
+    // Ask by voice (1.11.0)
+
+    const val VOICE_PREPARING = "Starting microphone…"
+    const val VOICE_LISTENING = "Listening…"
+    const val VOICE_DOWNLOADING = "Preparing on-device speech…"
+    const val VOICE_DIDNT_CATCH_THAT = "Didn’t catch that. Tap the mic to try again."
+    fun voiceMicDenied(noun: String = AskDevice.noun): String =
+        "Microphone access is turned off for Issa Reader. Turn it on in Settings on this $noun to ask by voice."
+    const val VOICE_UNSUPPORTED = "On-device voice isn’t available for this language."
+
+    /** Swift's names Apple's model; the one a phone downloads is Android's own. */
+    const val VOICE_DOWNLOAD_FAILED = "Couldn’t download Android’s on-device speech model. Check your connection and try again."
+    const val VOICE_AUDIO_UNAVAILABLE = "Couldn’t start the microphone right now."
+    /**
+     * The name of the sparkle's long press, and of the microphone. Swift
+     * also words a hint for the press ("Hold to ask by voice"); TalkBack
+     * makes its own from this label ("double-tap and hold to…").
+     */
+    const val VOICE_ACTION_LABEL = "Ask by voice"
+    const val VOICE_STOP_LABEL = "Stop listening"
+    const val VOICE_CANCEL_LABEL = "Cancel voice input"
+    fun voiceOnDeviceNote(noun: String = AskDevice.noun): String = "Transcribed on this $noun"
+    const val VOICE_OPEN_SETTINGS = "Open Settings"
+    fun voiceDidYouMean(name: String): String = "Did you mean $name?"
+
     /**
      * Every sentence the screens can show that says where a question goes, or
      * what it is sent with, or whose policy governs it: the cards, the bands,
@@ -295,25 +423,36 @@ object AskAICopy {
     fun disclosures(noun: String = AskDevice.noun): List<String> {
         val providers = ProviderKind.entries
         return listOf(
-            bandDevice(noun), BAND_ACCOUNTS, BAND_CHATGPT, LABEL_QUESTION, LABEL_BOOK,
+            bandDevice(noun), BAND_ACCOUNTS, BAND_CHATGPT, LABEL_QUESTION, LABEL_BOOK, LABEL_EARLIER_BOOKS,
             governedAccounts.text, governedGoogle.text, SPOILERS,
             settingsSubNone(noun), MASTER_OFF_NOTE, DEFAULT_NOTE, defaultNoteNone(noun),
             FACT_FREE, FACT_OFFLINE, deviceUnavailableBand(noun), DEVICE_UNAVAILABLE_FACT,
             ACCOUNTS_FACT_COST, ACCOUNTS_FACT_FALLBACK, accountsNote(noun),
             pickerChipDevice(noun), PICKER_INTRO, PICKER_OFF_SUB,
             ADD_INTRO, ADD_CHATGPT_SUB, ANTHROPIC_WHY, ADD_FOOTER, REPLACES_CHATGPT, REPLACES_KEY,
-            CHATGPT_INTRO, CHATGPT_FACT_COST, FACT_WHEN, chatGptFactSignIn(noun), CHATGPT_FOOTER, SIGNING_IN_FOOTER,
+            CHATGPT_INTRO, CHATGPT_FACT_COST, FACT_WHEN, chatGptFactSignIn(noun), chatGptConsent(noun), CHATGPT_FOOTER, SIGNING_IN_FOOTER,
             MODEL_FOOTER_PLAN, MODEL_FOOTER_KEY,
             MANAGE_MAKE_DEFAULT_OFF, manageFooterSignIn(noun), manageFooterKey(noun), SIGN_OUT_BODY,
             CAPTION_CHATGPT, NUDGE_BODY,
             AskCopy.promise(noun),
             SearchModelCopy.factLeaves(noun), SearchModelCopy.FACT_TOKENS, SearchModelCopy.pageLeaves(noun),
             SearchModelCopy.PAGE_TOKENS, SearchModelCopy.SOURCE, SearchModelCopy.MOBILE_DATA_NOTE,
+            SKIP_PARATEXT_NOTE,
+            SERIES_DOWNLOAD_ACTION, SERIES_DOWNLOAD_ALL_TITLE, seriesDownloadPartialTitle("Book 2"),
+            SERIES_DOWNLOAD_NOT_DOWNLOADED, SERIES_DOWNLOADING_DETAIL, seriesDownloadAll("Books 1–3"),
+            seriesDownloadPartial("Book 2", count = 1), seriesDownloadPartial("Books 1–2", count = 2),
+            seriesDownloading("Books 1–3"), seriesDownloadFailed("Book 2"),
+            VOICE_PREPARING, VOICE_LISTENING, VOICE_DOWNLOADING, VOICE_DIDNT_CATCH_THAT, voiceMicDenied(noun),
+            VOICE_UNSUPPORTED, VOICE_DOWNLOAD_FAILED, VOICE_AUDIO_UNAVAILABLE, VOICE_ACTION_LABEL,
+            VOICE_STOP_LABEL, VOICE_CANCEL_LABEL, VOICE_OPEN_SETTINGS, voiceOnDeviceNote(noun), voiceDidYouMean("Alice"),
+            // Every row of "What is sent when you ask", whatever the phone shows.
+            SENT_HEADER, sentDevice(noun), SENT_ACCOUNTS, sentSeries(noun), SENT_OWN_FILES, SENT_FOLLOW_UP, sentVoice(noun),
+            sentOpenAiCode(noun), SENT_NEVER,
         ) + providers.flatMap { kind ->
             listOf(
                 bandProvider(kind), bandKey(kind), governedOne(kind).text,
                 pickerChipProvider(kind), addKeySub(kind), keyFactCost(kind), keyFooter(kind, noun).text,
-                keyConsent(kind), captionKey(kind), removeKeyTitle(kind, noun), removeKeyBody(kind),
+                keyConsent(kind, noun), captionKey(kind), removeKeyTitle(kind, noun), removeKeyBody(kind),
             )
         }
     }

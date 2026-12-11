@@ -296,6 +296,14 @@ private struct AskChatGPTConnect: View {
                     .askRowGroup()
                     .accessibilityIdentifier("ask.chatGPT.signingIn")
                 } else {
+                    // What the button agrees to, directly above it, as a
+                    // key's is above Agree and Add Key.
+                    Text(AskAICopy.chatGPTConsent)
+                        .font(.footnote)
+                        .foregroundStyle(Palette.inkSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 4)
+                        .accessibilityIdentifier("ask.chatGPT.consent")
                     VStack(spacing: 4) {
                         Button(AskAICopy.chatGPTAgree) { signIn() }
                             .buttonStyle(AskPrimaryButtonStyle())
@@ -343,7 +351,8 @@ private struct AskChatGPTConnect: View {
                 guard !Task.isCancelled, flow.signInID == id, isShowing else { return }
                 flow.session = session
                 flow.models = models
-                flow.chosen = models.first { $0.id == ProviderKind.openAI.preferredModelID } ?? models.first
+                flow.chosen = ProviderKind.openAI.startingModel(
+                    among: models, stored: coordinator.keys.storedModel(for: .openAI))
                 path.append(.chatGPTModels)
             } catch let failure as OpenAIOAuth.Failure {
                 guard flow.signInID == id else { return }
@@ -499,7 +508,7 @@ private struct AskProviderKeyEntry: View {
                 guard !Task.isCancelled, isShowing else { return }
                 flow.checkedKey = candidate
                 flow.models = models
-                flow.chosen = models.first { $0.id == kind.preferredModelID } ?? models.first
+                flow.chosen = kind.startingModel(among: models, stored: coordinator.keys.storedModel(for: kind))
                 path.append(.keyModels(kind))
             } catch {
                 guard !Task.isCancelled, isShowing else { return }
@@ -512,10 +521,43 @@ private struct AskProviderKeyEntry: View {
     }
 }
 
+// MARK: - The model ticked
+
+extension ProviderKind {
+    /// The model ticked as "Choose a model" opens, once a key or a sign-in
+    /// has been checked and the provider has listed what it may use.
+    ///
+    /// A reader already connected keeps the model they chose. A key
+    /// replaced, a sign-in made again, or a sign-in traded for a key ticked
+    /// the preferred model, and the button stores whatever is ticked: a
+    /// reader on Sol was moved to the newest Terra, and nothing said so.
+    /// Only a new connection, or an account whose model the provider no
+    /// longer lists, starts on the preferred one.
+    ///
+    /// - Parameter stored: the model stored with this provider's account
+    ///   (`AIKeys.storedModel(for:)`), nil when there is none.
+    func startingModel(among models: [ProviderModel], stored: ProviderModel?) -> ProviderModel? {
+        if let stored, let listed = models.first(where: { $0.id == stored.id }) { return listed }
+        return preferredModel(among: models)
+    }
+}
+
+extension AIKeys {
+    /// The model stored with `kind`'s account, counted as the model page
+    /// counts an account: one whose key the Keychain would not give back
+    /// when last asked is still the reader's, with the model they chose.
+    func storedModel(for kind: ProviderKind) -> ProviderModel? {
+        (registration(for: kind) ?? unreadableRegistration(for: kind))?.model
+    }
+}
+
 // MARK: - 11, 14, 18 Model and agree
 
 /// The model, whether new questions start here, and the button that stores
 /// the credential — the first moment anything is saved.
+///
+/// The list scrolls; the switch, a key's consent and the button stand under
+/// it in a bar that does not.
 private struct AskProviderModelChoice: View {
     let kind: ProviderKind
     let isChatGPT: Bool
@@ -535,7 +577,14 @@ private struct AskProviderModelChoice: View {
         @Bindable var flow = flow
         List {
             ProviderModelList(kind: kind, models: flow.models, chosen: $flow.chosen, isChatGPTPlan: isChatGPT)
-            SettingsSection(note: isChatGPT ? nil : AskAICopy.keyConsent(kind)) {
+        }
+        .paperListBackground()
+        .accessibilityIdentifier("screen.ask.model")
+        // Everything that finishes the page, fixed under the list rather than
+        // at the end of it: see `AskPinnedBar` for what went wrong when it
+        // scrolled.
+        .askPinnedBar {
+            AskPinnedBarDetails {
                 Toggle(isOn: $flow.makeDefault) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(AskAICopy.makeDefaultTitle).foregroundStyle(Palette.ink)
@@ -543,28 +592,32 @@ private struct AskProviderModelChoice: View {
                             .font(.footnote)
                             .foregroundStyle(Palette.inkSecondary)
                     }
+                    // The whole width but the switch's: outside a list's
+                    // row nothing else sends the switch to the far edge,
+                    // and on the Mac it would sit against its label.
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .toggleStyle(.switch)
                 .tint(Palette.tangerine)
                 .accessibilityIdentifier("ask.model.makeDefault")
-            }
-            .paperRowBackground()
-            Section {
-                Button(isChatGPT ? AskAICopy.chatGPTConnect : AskAICopy.keyAgree) { connect() }
-                    .buttonStyle(AskPrimaryButtonStyle())
-                    .disabled(flow.chosen == nil)
-                    .listRowBackground(Color.clear)
-                    .listRowInsets(EdgeInsets())
-                    .accessibilityIdentifier("aiKey.agree")
-                if let problem = flow.problem {
-                    AskProblem(text: problem)
-                        .listRowBackground(Color.clear)
+                // A key's consent, where the button that agrees to it is:
+                // pressing the button is the agreement, so the sentence
+                // is never further from it than the line above.
+                if !isChatGPT {
+                    Text(AskAICopy.keyConsent(kind))
+                        .settingsFooter()
+                        .accessibilityIdentifier("ask.model.consent")
                 }
             }
+            Button(isChatGPT ? AskAICopy.chatGPTConnect : AskAICopy.keyAgree) { connect() }
+                .buttonStyle(AskPrimaryButtonStyle())
+                .disabled(flow.chosen == nil)
+                .accessibilityIdentifier("aiKey.agree")
+            if let problem = flow.problem {
+                AskProblem(text: problem)
+            }
         }
-        .paperListBackground()
         .navigationTitle(AskAICopy.modelTitle)
-        .accessibilityIdentifier("screen.ask.model")
         .onAppear {
             guard replacing == nil else { return }
             let had = coordinator.keys.registration(for: target) != nil

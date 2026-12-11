@@ -177,6 +177,33 @@ struct LocalBookTests {
         #expect(try await store.audioAnchor(forBook: kept.uuid) != nil)
     }
 
+    // MARK: - Where a downloaded book came from
+
+    /// Every book added before 1.11.0 was stored without the field, and has
+    /// to keep decoding: the row is the reader's place and highlights.
+    @Test("a copy stored before catalogs existed decodes as a book from Files")
+    func copyWithoutCatalog() throws {
+        var stored = try #require(
+            try JSONSerialization.jsonObject(with: JSONEncoder().encode(Self.copy())) as? [String: Any])
+        #expect(stored["catalog"] == nil, "a book from Files writes no origin at all")
+        stored.removeValue(forKey: "catalog")
+        let copy = try JSONDecoder().decode(LocalCopy.self, from: JSONSerialization.data(withJSONObject: stored))
+        #expect(copy.catalog == nil)
+        #expect(copy == Self.copy())
+    }
+
+    @Test("a downloaded book remembers its catalog and its entry there")
+    func copyWithCatalog() throws {
+        var copy = Self.copy()
+        copy.catalog = LocalCopy.CatalogOrigin(
+            catalogID: "c-1", entryID: "urn:maple:book:alice", catalogName: "Maple Street Library")
+        let decoded = try JSONDecoder().decode(LocalCopy.self, from: JSONEncoder().encode(copy))
+        #expect(decoded.catalog?.catalogID == "c-1")
+        #expect(decoded.catalog?.entryID == "urn:maple:book:alice")
+        #expect(decoded.catalog?.catalogName == "Maple Street Library")
+        #expect(decoded == copy)
+    }
+
     // MARK: - Files
 
     @Test("a book's files are all inside its own folder")

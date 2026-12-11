@@ -207,7 +207,7 @@ private fun Details(book: Book, copy: LocalCopy?, isMissing: Boolean) {
     Column(verticalArrangement = Arrangement.spacedBy(Metrics.spacing8)) {
         Overline("On this ${LocalDevice.noun}")
         val rows = buildList {
-            if (!isMissing) add(Triple("Added from", LocalBookInfo.ADDED_FROM, false))
+            if (!isMissing) add(Triple("Added from", LocalBookInfo.addedFrom(copy), false))
             add(Triple("File", copy?.fileName ?: "—", true))
             if (!isMissing) {
                 add(Triple("Size", copy?.let { ByteCountText.text(it.byteCount) } ?: "—", false))
@@ -239,7 +239,7 @@ private fun Details(book: Book, copy: LocalCopy?, isMissing: Boolean) {
             }
         }
         Text(
-            "A copy kept by Issa Reader. The original in ${LocalBooksCopy.ORIGINALS_PLACE} stays where it is.",
+            LocalBookInfo.footnote(copy),
             style = Typography.footnote,
             color = Palette.inkTertiary,
         )

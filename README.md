@@ -1,14 +1,50 @@
 # Issa Reader
 
 A native Apple client suite for **[Storyteller](https://storyteller-platform.dev/)** —
-ebooks, audiobooks, and synchronised read-along on iPhone, iPad, Apple TV and the Mac —
-and its Android counterpart, for phones and Android Auto.
+ebooks, audiobooks, and synchronised read-along on iPhone, iPad, Apple TV, Apple
+Watch and the Mac — and its Android counterpart, for phones and Android Auto.
 
-Written in Swift 6 for iOS 26, macOS 26 and tvOS 26, built with Xcode 27.1. The
-Android app is written in Kotlin with Jetpack Compose for Android 11 and later;
-see [Android](#android).
+Written in Swift 6 for iOS 26, macOS 26, tvOS 26 and watchOS 26, built with
+Xcode 27.1. The Android app is written in Kotlin with Jetpack Compose for
+Android 11 and later; see [Android](#android).
 
-![Read-along on iPhone](docs/screenshots/ios-09-readalong-highlight.png)
+<p align="center">
+  <img src="docs/screenshots/ios-09-readalong-highlight.png" width="13%" alt="Read-along on iPhone: the sentence being narrated is highlighted">
+  <img src="docs/screenshots/ios-24-book.png" width="13%" alt="A book's own screen on iPhone">
+  <img src="docs/screenshots/ios-21-readalong-offer.png" width="13%" alt="Inside an ebook, the offer to download its read-along">
+  <img src="docs/screenshots/ios-22-catalog.png" width="13%" alt="Browsing an OPDS catalog on iPhone">
+  <img src="docs/screenshots/ios-23-ask.png" width="13%" alt="Ask about this book, answered from the part already read">
+  <img src="docs/screenshots/ios-20-signin.png" width="13%" alt="The sign-in screen, with the way in without a server">
+  <img src="docs/screenshots/android-01-readalong.png" width="13%" alt="Read-along on Android">
+</p>
+<p align="center">
+  <img src="docs/screenshots/watch-01-home.png" width="16%" alt="Apple Watch: the book to resume">
+  <img src="docs/screenshots/watch-02-now-playing.png" width="16%" alt="Apple Watch: Now Playing">
+  <img src="docs/screenshots/watch-03-library.png" width="16%" alt="Apple Watch: the library's read-along books">
+  <img src="docs/screenshots/watch-04-downloading.png" width="16%" alt="Apple Watch: a book downloading">
+</p>
+<p align="center">
+  <img src="docs/screenshots/macos-02-library.png" width="33%" alt="The library on the Mac">
+  <img src="docs/screenshots/macos-03-catalog.png" width="25%" alt="A catalog on the Mac">
+  <img src="docs/screenshots/tvos-03-library.png" width="39%" alt="The library on Apple TV">
+</p>
+
+Top row: iPhone (read-along; a book; the read-along offered from inside its
+ebook; a catalog; Ask; sign-in) and Android. Middle: Apple Watch. Bottom: the
+Mac and Apple TV. Every book shown is in the public domain or invented for the
+tests.
+
+## Download
+
+| | |
+| --- | --- |
+| iPhone, iPad, Mac and Apple TV | **[Issa Reader on the App Store](https://apps.apple.com/app/issa-reader/id6806803431)**. One listing covers all four; it is free, with nothing to buy inside |
+| The next version, in beta | **[Join the TestFlight beta](https://testflight.apple.com/join/UgbTqbT4)** for iPhone, iPad and Mac. As of December 2026 the beta is 1.11.0, and three things in the table below are in it and not yet in the App Store's version: the Apple Watch app, catalogs, and questions across a series or by voice |
+| Apple Watch | Part of the iPhone app from 1.11.0, so for now it comes with the TestFlight beta: install the beta on the iPhone and the Watch app is offered on the paired Watch |
+| Android | Not on Google Play yet: its first production listing is in Google's review. Until it is through, build it from source (see [Android](#android)) |
+
+Either way you need a [Storyteller](https://storyteller-platform.dev/) server
+to sign in to, or EPUB books of your own to open without one.
 
 ## About Storyteller
 
@@ -45,17 +81,19 @@ accommodate it.
 | Sign-in | Two routes on iPhone and Mac — the server's own login page in the system browser, or a pairing code — both ending in the same token. The browser route covers a password and every identity provider the server offers, so nobody has to know which kind of account they have. The device authorization grant ([RFC 8628](https://www.rfc-editor.org/rfc/rfc8628)) is the only route on Apple TV; verified end to end against Keycloak on iPhone and Apple TV |
 | Library | Whole catalogue in one fetch, cached locally; instant search, and every shelf and Explore rail derived on device |
 | Reader | Native TextKit 2 pagination, six bundled faces, four page themes, adjustable size and leading |
-| Read-along | SMIL media overlays parsed into a book timeline; the highlight tracks real narration with exact glyph rectangles and turns pages to follow it |
+| Read-along | SMIL media overlays parsed into a book timeline; the highlight tracks real narration with exact glyph rectangles and turns pages to follow it. From 1.11.0 (beta), Resume opens whichever edition is already on the device, and a book opened as its ebook offers its read-along from inside the reader: download it while you read, then switch to it on the same sentence |
 | Playback | Variable rate with pitch correction, chapter and sentence navigation, Now Playing on the lock screen |
 | CarPlay | Shelves and chapters as CarPlay lists, Now Playing, and a resume that lands on the sentence you left — the reader and the audiobook share one position anchor |
 | Controls | Every external control remappable per surface — phone, CarPlay, headphones — including a car's steering-wheel buttons |
 | Apple TV | Device-code sign-in, poster-shelf library, and a real page of the book with the spoken sentence highlighted, chapter marks on a timeline, and page turns from the remote |
 | iPhone Duo | Closed, the reader's tools stand in a rail down the side below the sensor bar, and the shelf keeps three covers across. Open and held wide, a book reads as two pages either side of the fold, and the library shows the shelf and the chosen book side by side with the divider on the fold. Propped open like a laptop, a narrated book shows the sentence being read on the upright half and the player on the flat one. Every other iPhone and iPad draws what it did before |
 | Mac | Sidebar library, each book in its own window, menu-bar transport, `issareader://` links and Handoff |
-| Ask about a book | A question about the story so far, answered on the device by Apple Intelligence from the part you have actually read — never from further on. On by default where the device can run it, and off in Settings. An optional on-device search model (~307 MB, opt-in in Settings on 6 GB+ Apple devices with a 16-core+ Neural Engine) improves scene retrieval across long books completely offline. Apple's servers send a question, with the book up to your place, to Apple's Private Cloud Compute instead: off until you turn them on in Settings › Ask AI, then offered per question or as the default; iPhone, iPad and Mac with Apple Intelligence, not Apple TV. Your own Anthropic or OpenAI account (an API key, or a ChatGPT sign-in), added in Settings › Ask AI, adds that provider as a choice — and brings Ask to devices without Apple Intelligence, Android included |
+| Apple Watch (beta, 1.11.0) | Read-along books on the wrist, with the iPhone left behind. The Watch signs in from the iPhone, or with a pairing code of its own; lists the library's read-along books; downloads them over Wi-Fi; and plays them through headphones or its speaker, with chapters, speed, a sleep timer, the Crown for volume, complications and a Smart Stack card. The place is saved to the server, so the iPhone picks up where the Watch stopped and the other way round. Watch Settings on the iPhone chooses which books are kept there and how much room they may take |
+| Ask about a book | A question about the story so far, answered on the device by Apple Intelligence from the part you have actually read — never from further on. On by default where the device can run it, and off in Settings. An optional on-device search model (~307 MB, opt-in in Settings on 4 GB+ Apple devices with a 16-core+ Neural Engine) improves scene retrieval across long books completely offline. Apple's servers send a question, with the book up to your place, to Apple's Private Cloud Compute instead: off until you turn them on in Settings › Ask AI, then offered per question or as the default; iPhone, iPad and Mac with Apple Intelligence, not Apple TV. Your own Anthropic or OpenAI account (an API key, or a ChatGPT sign-in), added in Settings › Ask AI, adds that provider as a choice — and brings Ask to devices without Apple Intelligence, Android included. From 1.11.0 (beta): in a later book of a numbered series, Apple's servers or your own account can also be asked across the earlier books you have downloaded, and a question can be spoken instead of typed, transcribed on the device. Settings › Ask AI lists exactly what each choice is sent |
 | Widget | Current book, chapter and progress from a shared App Group snapshot |
-| Books from your files | With or without a server, a DRM-free EPUB chosen from Files or iCloud Drive is copied into the app and read on that device alone, with read-along narration when it has media overlays. Kept apart from the server's library and never sent anywhere; iPhone, iPad and Mac, not Apple TV |
-| Android | The iPhone app on Android phones: the same sign-in, library, reader, read-along, player, remappable controls, books from your files, widget and Ask (by Gemini Nano, where the phone has it, and off until you turn it on; with your own key or ChatGPT plan and the optional search model, 165 MB, as on the iPhone), with Android Auto in CarPlay's place |
+| Books from your files | With or without a server, a DRM-free EPUB chosen from Files or iCloud Drive is copied into the app and read on that device alone, with read-along narration when it has media overlays. Kept apart from the server's library and never sent to it; passages leave the device only if you ask Apple's servers or your own AI account a question about the book. iPhone, iPad and Mac, not Apple TV |
+| Catalogs (beta, 1.11.0) | Add an [OPDS](https://opds.io/) catalog by its address, from the sign-in screen or beside the books from your files, with no Storyteller server needed: browse its shelves, search it, and download its EPUBs into the same list. OPDS 1.2 and 2.0 feeds; a catalog's own username and password where it asks for one (HTTP Basic or Digest), sent only to the address you confirmed. iPhone, iPad, Mac and Android, not Apple TV |
+| Android | The iPhone app on Android phones: the same sign-in, library, reader, read-along, player, remappable controls, books from your files, catalogs, widget and Ask (by Gemini Nano, where the phone has it, and off until you turn it on; with your own key or ChatGPT plan and the optional search model, 165 MB, as on the iPhone; across a series and by voice from 1.11.0), with Android Auto in CarPlay's place |
 
 ## Layout
 
@@ -67,11 +105,14 @@ Packages/
   IssaPlayback  audio engine, read-along coordinator, control remapping
   IssaUI        design tokens, type ramp, bundled fonts
   IssaAsk       per-book text index, bounded retrieval, on-device answering
+  IssaWatchCore the Apple Watch's decisions, and the link between it and the iPhone
 Apps/
   IssaReader-iOS      iPhone and iPad, plus the CarPlay scene
   IssaReader-macOS    native Mac app
   IssaReader-tvOS     Apple TV
+  IssaReader-Watch    Apple Watch app, carried inside the iPhone app
   IssaWidgets         WidgetKit extension
+  IssaWatchWidgets    the Watch's complications and Smart Stack card
   Shared              views and app model used by more than one platform
 Android/              the Android app and its modules (see "Android" below)
 Tools/
@@ -80,8 +121,9 @@ Tools/
   design    the app icon's SVG masters and spec
 ```
 
-The Xcode project is generated: edit `project.yml`, then `xcodegen generate`.
-It is not committed.
+The Xcode project is generated: edit `project.yml` (the Watch's targets are in
+`project.watch.yml`, which it includes), then `xcodegen generate`. It is not
+committed.
 
 ## Getting started
 

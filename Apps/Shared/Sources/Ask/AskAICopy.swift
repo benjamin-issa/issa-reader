@@ -32,6 +32,10 @@ enum AskAICopy {
     static func bandKey(_ kind: ProviderKind) -> String { "Sent to \(kind.displayName) when you ask with this key" }
     static let labelQuestion = "Your question"
     static let labelBook = "The book so far"
+    /// The third thing a place can be sent (1.11.0), and the only one that
+    /// depends on how the question is asked: the label says so itself, since
+    /// the cards in Settings show it whatever book is open.
+    static let labelEarlierBooks = "Earlier books, if you ask across the series"
 
     static let governedBy = "Governed by"
     static let applePolicyName = "Apple’s privacy policy"
@@ -97,10 +101,55 @@ enum AskAICopy {
     static let accountKeyAgain = "Enter key again"
     static let accountAdd = "Add"
     static func accountSwitch(_ kind: ProviderKind) -> String { "Use \(kind.displayName) in Ask AI" }
+
+    // MARK: - What is sent when you ask
+
+    // One row each, under the cards (`AskSentFact`). Every row says what
+    // `AskEngine` and the two wires put in a request, and no more: a row the
+    // code stops backing comes out, it is not softened.
+    static let sentHeader = "What is sent when you ask"
+    static var sentDevice: String { "On this \(device): nothing. The answer is made here." }
+    /// "Passages": Apple's servers are asked with the excerpts found for the
+    /// question and the pages just read (`AskProfile.cloud`).
+    static let sentApple = "To Apple’s servers: your question, and passages from the book up to your place."
+    /// "The book", not passages of it: a reader's own account is sent
+    /// everything read so far, as far as the model's window takes it
+    /// (`AskProfile.provider(for:)`).
+    static let sentAccounts = "To your AI account: your question, and the book up to your place."
+    /// "Anywhere in": an earlier book is taken as read to its end
+    /// (`AskScope.Volume.earlier`), so the reader's place bounds the open
+    /// book and no other. "On this device", not "downloaded": an earlier book
+    /// added from the reader's files counts as much as one downloaded from
+    /// their server.
+    static var sentSeries: String {
+        "Across a series: passages from anywhere in the earlier books on this \(device), with their book numbers."
+    }
+    /// Nothing in Ask asks where a book came from: one the reader added from
+    /// their files is indexed, searched and sent as one from their server is.
+    static let sentOwnFiles = "Books you added from your files are sent the same way when you ask about them."
+    static let sentFollowUp = "In a follow-up: the earlier questions and answers of that conversation."
+    /// "Saved", not "kept": that word is held back for what another company
+    /// does with what it is sent (`AskCopyRulesTests.forbidden`). And
+    /// "audio", since no recording is made: the microphone's buffers go to
+    /// the recogniser on the device and nowhere else.
+    static var sentVoice: String {
+        "Spoken questions are turned into text on this \(device). The audio isn’t saved or sent."
+    }
+    /// The identifier `AskCoordinator.bookCacheKey` makes and `OpenAIWire`
+    /// sends, with a key and with a ChatGPT plan alike. Anthropic is sent
+    /// none.
+    static var sentOpenAICode: String {
+        "OpenAI also gets a random caching code with each question, the same for one book while the app is open. It’s made on this \(device) and says nothing about you or the book."
+    }
+    /// Only what no request is ever built from: the reading boundary is a
+    /// clause of every read of the index, a series question opens the
+    /// earlier books of that series and no others, and neither wire is handed
+    /// the server or the session.
+    static let sentNever = "Never sent: anything past your place in the book you’re reading, any book outside its series, or your server’s address and sign-in."
     static let betterHeader = "Better answers"
     static let skipParatextHeader = "Book extras"
     static let skipParatextTitle = "Skip intros and previews"
-    static let skipParatextNote = "Leaves out introductions, character lists, glossaries and next-book previews so Ask stays inside the story."
+    static let skipParatextNote = "Leaves out introductions, character lists, glossaries and previews in the book you’re reading."
 
     // MARK: - 06 Default picker
 
@@ -118,6 +167,14 @@ enum AskAICopy {
 
     static let appleConsentTitle = "Use Apple’s servers?"
     static let appleConsentBody = "Only for questions you send to Apple’s servers, or all of them if you make it your default."
+    /// What turning them on agrees to, in the shape of a key's consent.
+    static var appleConsentSent: String {
+        "When you ask with Apple’s servers, your question and passages from the book up to your place are sent to Apple. \(consentSeries)"
+    }
+    /// The second half of every consent: a question asked across a series.
+    private static var consentSeries: String {
+        "If you ask across a series, passages from the earlier books on this \(device) are sent too."
+    }
     static let appleConsentOn = "Turn On"
     static let appleConsentNotNow = "Not Now"
     static let routeApple = "Apple"
@@ -151,11 +208,17 @@ enum AskAICopy {
     static let chatGPTAgree = "Agree and Sign In"
     static let useKeyInstead = "Use an API Key Instead"
     static let chatGPTFooter = "You’ll sign in on OpenAI’s website. Nothing about your books is sent until you ask."
+    /// What Agree and Sign In agrees to, above the button.
+    static var chatGPTConsent: String {
+        "When you ask with ChatGPT, your question and the book up to your place are sent to OpenAI. \(consentSeries)"
+    }
     static let chatGPTSigningIn = "Signing in with ChatGPT…"
     static let chatGPTSigningInFooter = "Finish signing in on OpenAI’s website, then come back here."
     static let modelTitle = "Choose a model"
     static let modelHeaderPlan = "Models your ChatGPT plan can use"
     static let modelTested = "Tested with Issa Reader"
+    /// The row the untested models are folded under.
+    static let modelOthers = "Other models"
     static let modelFooterPlan = "Larger models answer better and use more of your plan’s limit."
     static let makeDefaultTitle = "Make it my default"
     /// "ChatGPT" for a sign-in, the company for a key.
@@ -188,7 +251,7 @@ enum AskAICopy {
     static let modelHeaderKey = "Models your key can use"
     static let modelFooterKey = "Larger models answer better and cost more per question."
     static func keyConsent(_ kind: ProviderKind) -> String {
-        "When you ask with this key, your question and the book up to where you are are sent to \(kind.displayName)."
+        "When you ask with this key, your question and the book up to your place are sent to \(kind.displayName). \(consentSeries)"
     }
     static let keyAgree = "Agree and Add Key"
 
@@ -278,5 +341,63 @@ enum AskAICopy {
     static let nudgeBody = "Use your ChatGPT or Claude account."
     static let nudgeSetUp = "Set Up"
     static let nudgeClose = "Not now"
+
+    static let seriesDownloadAction = "Download"
+    static let seriesDownloadAllTitle = "Ask across the series"
+    static func seriesDownloadPartialTitle(_ books: String) -> String { "Include \(books)" }
+    static let seriesDownloadNotDownloaded = "Not downloaded"
+    static let seriesDownloadingDetail = "You can still ask about this book."
+
+    static func seriesDownloadAll(_ books: String) -> String {
+        "Download \(books) to ask across the series"
+    }
+
+    static func seriesDownloadPartial(_ books: String, count: Int) -> String {
+        "Download \(books) to include \(count == 1 ? "it" : "them")"
+    }
+
+    static func seriesDownloading(_ books: String) -> String {
+        "Downloading \(books)…"
+    }
+
+    static func seriesDownloadFailed(_ books: String) -> String {
+        "\(books) didn’t download."
+    }
+
+    // MARK: - Ask by voice
+
+    static let voicePreparing = "Starting microphone…"
+    static let voiceListening = "Listening…"
+    static let voiceDownloading = "Preparing on-device speech…"
+    static var voiceDidntCatchThat: String {
+        #if os(macOS)
+        "Didn’t catch that. Click the mic to try again."
+        #else
+        "Didn’t catch that. Tap the mic to try again."
+        #endif
+    }
+    static var voiceMicDenied: String {
+        #if os(macOS)
+        "Microphone access is turned off for Issa Reader. Turn it on in System Settings on this \(device) to ask by voice."
+        #else
+        "Microphone access is turned off for Issa Reader. Turn it on in Settings on this \(device) to ask by voice."
+        #endif
+    }
+    static let voiceUnsupported = "On-device voice isn’t available for this language."
+    static let voiceDownloadFailed = "Couldn’t download Apple’s on-device speech model. Check your connection and try again."
+    static let voiceAudioUnavailable = "Couldn’t start the microphone right now."
+    static let voiceActionLabel = "Ask by voice"
+    static let voiceHoldHint = "Hold to ask by voice"
+    static let voiceStopLabel = "Stop listening"
+    static let voiceCancelLabel = "Cancel voice input"
+    static var voiceOnDeviceNote: String { "Transcribed on this \(device)" }
+    static var voiceOpenSettings: String {
+        #if os(macOS)
+        "System Settings"
+        #else
+        "Open Settings"
+        #endif
+    }
+    static func voiceDidYouMean(_ name: String) -> String { "Did you mean \(name)?" }
 }
 #endif

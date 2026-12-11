@@ -173,7 +173,7 @@ private fun BookDetailContent(book: Book) {
     Column(margin, verticalArrangement = Arrangement.spacedBy(Metrics.spacing16)) {
         Hero(book)
         RatingControl(book)
-        ActionRow(book)
+        ActionRow(book, downloaded)
     }
     val description = book.description
     if (!description.isNullOrEmpty()) {
@@ -443,7 +443,7 @@ private fun Stars(app: AppModel, book: Book, mine: Double?) {
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ActionRow(book: Book) {
+private fun ActionRow(book: Book, downloaded: Set<BookContentService.Format>) {
     val environment = LocalAppEnvironment.current
     val app = environment.app
     val shell = LocalShellActions.current
@@ -460,7 +460,11 @@ private fun ActionRow(book: Book) {
     DisposableEffect(book.uuid) {
         onDispose { pageShowing[0] = false }
     }
-    val primary = BookPrimaryAction.reading(book)
+    // The edition Read or Resume opens on this device, by the rule Resume
+    // itself goes by: an ebook here opens ahead of the read-along the server
+    // has. Asked again when the editions here change, not on every draw.
+    val opens = remember(book, downloaded) { app.readingFormat(book) }
+    val primary = BookPrimaryAction.reading(book, opens)
     Column(verticalArrangement = Arrangement.spacedBy(Metrics.spacing8)) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(Metrics.spacing12), verticalArrangement = Arrangement.spacedBy(Metrics.spacing12)) {
             if (primary != null && app.session != null) {
@@ -485,9 +489,7 @@ private fun ActionRow(book: Book) {
                 }
             }
         }
-        // Only when the read-along is actually aligned: the server hands back
-        // a read-along primary the moment alignment is requested.
-        if (primary?.format == BookContentService.Format.READALOUD && book.readaloud?.isAligned == true) {
+        if (primary?.includesNarration(book) == true) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Icon(painterResource(Symbols.waveform), contentDescription = null, tint = Palette.inkSecondary, modifier = Modifier.size(14.dp))
                 Text("Narration included — tap any line to hear it", style = Typography.caption, color = Palette.inkSecondary)

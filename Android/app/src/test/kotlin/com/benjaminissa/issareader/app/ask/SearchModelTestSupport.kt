@@ -4,6 +4,7 @@ import com.benjaminissa.issareader.ask.AskIndexStore
 import com.benjaminissa.issareader.ask.BookSource
 import com.benjaminissa.issareader.ask.EmbeddingMode
 import com.benjaminissa.issareader.ask.EmbeddingModel
+import com.benjaminissa.issareader.ask.ParatextPolicy
 import com.benjaminissa.issareader.ask.android.EmbeddingModelError
 import com.benjaminissa.issareader.ask.android.EmbeddingModelState
 import kotlinx.coroutines.CancellationException
@@ -244,7 +245,19 @@ class FakeEmbeddingWork(
 ) : EmbeddingWork {
     /** Every batch asked for, as (book, scope, size). */
     val batches: MutableList<Triple<String, AskIndexStore.EmbeddingScope, Int>> = ArrayList()
+
+    /** How each batch was told to treat the book's front and back matter, beside [batches]. */
+    val batchParatext: MutableList<ParatextPolicy> = ArrayList()
+
+    /** Every count asked for with a policy other than the reader's own, as (book, policy). */
+    val forcedCounts: MutableList<String> = ArrayList()
     val prepared: MutableList<String> = ArrayList()
+
+    /** Books whose index will not build. */
+    val unpreparable: MutableSet<String> = HashSet()
+
+    /** Books a batch throws for, as an earlier volume whose index has gone bad does. */
+    val unembeddable: MutableSet<String> = HashSet()
     var cacheClears = 0
 
     /** Batches that were inside the model when their loop was stopped. */
@@ -261,10 +274,18 @@ class FakeEmbeddingWork(
     val holds: MutableList<CompletableDeferred<Unit>> = ArrayList()
 
     override suspend fun prepare(source: BookSource) {
+        if (source.bookUuid in unpreparable) throw java.io.IOException("no index for ${source.bookUuid}")
         prepared += source.bookUuid
     }
 
-    override suspend fun progress(bookUuid: String, modelId: String, upToSpine: Int?, ensureSpans: Boolean): AskIndexStore.EmbeddingProgress {
+    override suspend fun progress(
+        bookUuid: String,
+        modelId: String,
+        upToSpine: Int?,
+        ensureSpans: Boolean,
+        paratext: ParatextPolicy,
+    ): AskIndexStore.EmbeddingProgress {
+        if (paratext == ParatextPolicy.FORCED) forcedCounts += bookUuid
         val read = readPending[bookUuid] ?: 0
         val ahead = aheadPending[bookUuid] ?: 0
         return if (upToSpine != null) {
@@ -274,8 +295,16 @@ class FakeEmbeddingWork(
         }
     }
 
-    override suspend fun embedNextBatch(bookUuid: String, embedder: EmbeddingModel, scope: AskIndexStore.EmbeddingScope, maxSpans: Int): Int {
+    override suspend fun embedNextBatch(
+        bookUuid: String,
+        embedder: EmbeddingModel,
+        scope: AskIndexStore.EmbeddingScope,
+        maxSpans: Int,
+        paratext: ParatextPolicy,
+    ): Int {
         batches += Triple(bookUuid, scope, maxSpans)
+        batchParatext += paratext
+        if (bookUuid in unembeddable) throw java.io.IOException("no vectors for $bookUuid")
         hold?.let { make ->
             val gate = make().also { holds += it }
             try {

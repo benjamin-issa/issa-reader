@@ -293,6 +293,38 @@ struct DownloadsInventoryTests {
         #expect(DownloadsInventory.departed(from: ["a"], to: ["a", "b"]).isEmpty)
     }
 
+    // MARK: - What can be played with no signal
+
+    /// The car's reading of the disk. An ebook on its own is a download and
+    /// plays nothing, which is the whole of the bug: the Ask sheet fetches a
+    /// series' ebooks in one tap, and each then stood on CarPlay's Downloaded
+    /// shelf.
+    @Test("only a read-along or an audiobook makes a book playable offline")
+    func booksWithAudioLeavesEbooksOut() {
+        let editions: [String: Set<BookContentService.Format>] = [
+            "ebook-only": [.ebook],
+            "readaloud-only": [.readaloud],
+            "audiobook-only": [.audiobook],
+            "ebook-and-readaloud": [.ebook, .readaloud],
+            "ebook-and-audiobook": [.ebook, .audiobook],
+            "everything": [.ebook, .audiobook, .readaloud],
+        ]
+        #expect(DownloadsInventory.booksWithAudio(in: editions) == [
+            "readaloud-only", "audiobook-only", "ebook-and-readaloud",
+            "ebook-and-audiobook", "everything",
+        ])
+        #expect(DownloadsInventory.booksWithAudio(in: [:]).isEmpty)
+    }
+
+    @Test("which editions carry audio", arguments: [
+        (BookContentService.Format.ebook, false),
+        (.audiobook, true),
+        (.readaloud, true),
+    ])
+    func carriesAudio(_ format: BookContentService.Format, _ expected: Bool) {
+        #expect(format.carriesAudio == expected)
+    }
+
     // MARK: - The reader-facing name
 
     /// The app says "Read-along" and the server says "Readaloud", and the

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!-- The same group as the iPhone app's, by name, so the code that writes
+       the current-book snapshot there needs no second name. It is not the
+       same folder: a group's container is per device, and what the Watch
+       writes to it is read by the Watch's own widgets and by nothing on the
+       iPhone. -->
+  <key>com.apple.security.application-groups</key>
+  <array>
+    <string>group.com.benjaminissa.issareader</string>
+  </array>
+</dict>
+</plist>

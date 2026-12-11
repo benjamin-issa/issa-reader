@@ -490,41 +490,43 @@ class AskCoordinatorTest {
         assertFalse(PlaybackSettings(defaults).askEnabled)
     }
 
-    /** Swift's `askSkipParatextPersists`. */
+    /** Swift's `askSkipParatextPersists`, on by default since 1.11.0. */
     @Test
-    fun `skipping intros and previews is off by default and survives a relaunch`() {
+    fun `skipping intros and previews is on by default and survives a relaunch`() {
         val defaults = RecordingStore()
         val settings = PlaybackSettings(defaults)
-        assertFalse(settings.askSkipParatext)
+        assertTrue(settings.askSkipParatext)
         assertFalse(PlaybackSettings.ASK_SKIP_PARATEXT_KEY in defaults.written)
+        assertNull("on is the absence of a choice, not a choice written for the reader", defaults.getBooleanOrNull(PlaybackSettings.ASK_SKIP_PARATEXT_KEY))
         assertEquals("issa.ask.skipParatext", PlaybackSettings.ASK_SKIP_PARATEXT_KEY)
 
-        settings.askSkipParatext = true
-        assertTrue(defaults.getBoolean(PlaybackSettings.ASK_SKIP_PARATEXT_KEY))
-        assertTrue(PlaybackSettings(defaults).askSkipParatext)
-
         settings.askSkipParatext = false
-        assertFalse(defaults.getBoolean(PlaybackSettings.ASK_SKIP_PARATEXT_KEY))
+        assertEquals(false, defaults.getBooleanOrNull(PlaybackSettings.ASK_SKIP_PARATEXT_KEY))
         assertFalse(PlaybackSettings(defaults).askSkipParatext)
+
+        settings.askSkipParatext = true
+        assertEquals(true, defaults.getBooleanOrNull(PlaybackSettings.ASK_SKIP_PARATEXT_KEY))
+        assertTrue(PlaybackSettings(defaults).askSkipParatext)
     }
 
     /** Android's own: the coordinator is where the setting reaches the index. */
     @Test
     fun `the coordinator applies the stored choice at launch and a change at once`() {
-        val defaults = InMemoryKeyValueStore().apply { putBoolean(PlaybackSettings.ASK_SKIP_PARATEXT_KEY, true) }
+        // A reader who turned it off, in this build or the one before the default changed.
+        val defaults = InMemoryKeyValueStore().apply { putBoolean(PlaybackSettings.ASK_SKIP_PARATEXT_KEY, false) }
         AskHarness(defaults = defaults).use { harness ->
             harness.run {
-                assertTrue("the stored choice is the index's from launch", coordinator.store.isParatextFilteringEnabled)
-                assertTrue(coordinator.skipParatext)
-                coordinator.setSkipParatext(false)
-                assertFalse(coordinator.store.isParatextFilteringEnabled)
-                assertFalse(settings.askSkipParatext)
+                assertFalse("the stored choice is the index's from launch", coordinator.store.isParatextFilteringEnabled)
+                assertFalse(coordinator.skipParatext)
                 coordinator.setSkipParatext(true)
                 assertTrue(coordinator.store.isParatextFilteringEnabled)
-                assertTrue(PlaybackSettings(defaults).askSkipParatext)
+                assertTrue(settings.askSkipParatext)
+                coordinator.setSkipParatext(false)
+                assertFalse(coordinator.store.isParatextFilteringEnabled)
+                assertFalse(PlaybackSettings(defaults).askSkipParatext)
             }
         }
-        AskHarness().use { assertFalse("off unless chosen", it.coordinator.store.isParatextFilteringEnabled) }
+        AskHarness().use { assertTrue("on unless turned off", it.coordinator.store.isParatextFilteringEnabled) }
     }
 
     /** Every key written, so "writes nothing" is a fact rather than a default read back. */

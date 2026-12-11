@@ -68,8 +68,16 @@ public struct BookPrimaryAction: Equatable, Sendable {
     /// Nil on the same gate as `resolve`: no readable edition, no control. The
     /// `format` it carries is the edition Read will open, so a caller can tell
     /// whether Read gives synced narration (`.readaloud`) or plain text.
-    public static func reading(book: Book) -> BookPrimaryAction? {
-        guard let format = BookContentService.preferredReadingFormat(for: book) else { return nil }
+    ///
+    /// - Parameter format: the edition Read opens on this device, by the rule
+    ///   the reader itself opens by (`AppModel.readingFormat(for:)`). Taken
+    ///   from the server's rule alone, it said the read-along for a book
+    ///   whose ebook is on the device, and the screen promised narration over
+    ///   the silent ebook that Read then opened.
+    public static func reading(
+        book: Book, opening format: BookContentService.Format?,
+    ) -> BookPrimaryAction? {
+        guard BookContentService.preferredReadingFormat(for: book) != nil, let format else { return nil }
         let kind: Kind
         if let progress = book.progress, progress > 0 {
             kind = .resume(progress: progress)
@@ -153,6 +161,15 @@ public struct BookPrimaryAction: Equatable, Sendable {
         case .retry:
             return "Retry"
         }
+    }
+
+    /// Whether the screen says Read comes with narration: it opens the
+    /// read-along, and one the server has aligned. The server hands back a
+    /// read-along the moment alignment is requested, and promising "tap any
+    /// line to hear it" over a book still being aligned is a lie the reader
+    /// discovers by tapping.
+    public func includesNarration(of book: Book) -> Bool {
+        format == .readaloud && book.readaloud?.isAligned == true
     }
 
     /// The line beneath the button. Only a failure has one — and until now the

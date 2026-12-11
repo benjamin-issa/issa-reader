@@ -1,0 +1,28 @@
+
+
+  	
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- A feed written by a server that prints blank lines before the XML
+     declaration, as a template engine does when a file it includes ends in a
+     newline. A declaration anywhere but the first byte is an error to a
+     strict parser; a catalog reader has to forgive it. -->
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <id>urn:uuid:5c1c0f0e-6d0b-4c56-9a0e-000000000007</id>
+  <title>Leading Whitespace</title>
+  <updated>2026-12-01T09:00:00Z</updated>
+  <link rel="self" href="leading-whitespace.xml" type="application/atom+xml;profile=opds-catalog;kind=acquisition"/>
+  <entry>
+    <id>urn:maple:book:alice</id>
+    <title>Alice's Adventures in Wonderland</title>
+    <author><name>Lewis Carroll</name></author>
+    <updated>2026-11-20T09:00:00Z</updated>
+    <link rel="http://opds-spec.org/acquisition/open-access" href="books/alice.epub" type="application/epub+zip"/>
+  </entry>
+  <entry>
+    <id>urn:maple:book:time-machine</id>
+    <title>The Time Machine</title>
+    <author><name>H. G. Wells</name></author>
+    <updated>2026-11-21T09:00:00Z</updated>
+    <link rel="http://opds-spec.org/acquisition/open-access" href="books/time-machine.epub" type="application/epub+zip"/>
+  </entry>
+</feed>

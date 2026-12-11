@@ -7,6 +7,11 @@ let package = Package(
         .iOS(.v26),
         .macOS(.v26),
         .tvOS(.v26),
+        // The Apple Watch companion links IssaCore, IssaEPUB, IssaPlayback and
+        // IssaWatchCore, and nothing else: no IssaUI, no renderer, no Ask.
+        // SwiftPM has no per-target platform list, so the rest are declared for
+        // watchOS too and simply never built there.
+        .watchOS(.v26),
     ],
     products: [
         .library(name: "IssaCore", targets: ["IssaCore"]),
@@ -15,6 +20,7 @@ let package = Package(
         .library(name: "IssaPlayback", targets: ["IssaPlayback"]),
         .library(name: "IssaUI", targets: ["IssaUI"]),
         .library(name: "IssaAsk", targets: ["IssaAsk"]),
+        .library(name: "IssaWatchCore", targets: ["IssaWatchCore"]),
     ],
     dependencies: [
         .package(url: "https://github.com/groue/GRDB.swift.git", from: "7.0.0"),
@@ -62,6 +68,16 @@ let package = Package(
             ],
             path: "Packages/IssaAsk/Sources/IssaAsk",
         ),
+        .target(
+            // What the Watch app, its widget and the iPhone's side of the link
+            // agree on, with no interface in it: neither WatchKit nor SwiftUI is
+            // imported, so every decision the Watch makes is a `swift test`
+            // away on a Mac. WatchConnectivity itself, where a file needs it,
+            // sits behind `#if canImport(WatchConnectivity)`.
+            name: "IssaWatchCore",
+            dependencies: ["IssaCore", "IssaEPUB", "IssaPlayback"],
+            path: "Packages/IssaWatchCore/Sources/IssaWatchCore",
+        ),
         .testTarget(
             name: "IssaCoreTests",
             dependencies: ["IssaCore"],
@@ -93,6 +109,12 @@ let package = Package(
             name: "IssaUITests",
             dependencies: ["IssaUI"],
             path: "Packages/IssaUI/Tests",
+        ),
+        .testTarget(
+            name: "IssaWatchCoreTests",
+            dependencies: ["IssaWatchCore"],
+            path: "Packages/IssaWatchCore/Tests",
+            resources: [.copy("Fixtures")],
         ),
         .testTarget(
             // IssaEPUB and IssaRender directly, because the offset tests parse

@@ -109,11 +109,13 @@ internal class AppMediaHost(private val graph: AppGraph, override val carPresenc
         get() = access(app.phase)
 
     override val catalogue: CarCatalogue
-        get() = AutoBrowseTree.catalogue(app.books, app.downloadedUuids, app.localBookUuids())
+        get() = AutoBrowseTree.catalogue(app.books, app.downloadedAudioUuids, app.localBookUuids())
 
     override fun observeLibrary(onChange: () -> Unit): AutoCloseable {
         val job = graph.mainScope.launch {
-            snapshotFlow { Triple(app.books, app.downloadedUuids, access(app.phase)) }
+            // The books whose audio is on the phone, not the books with any
+            // download: an ebook arriving changes nothing a car can play.
+            snapshotFlow { Triple(app.books, app.downloadedAudioUuids, access(app.phase)) }
                 .distinctUntilChanged()
                 .drop(1)
                 .collect { onChange() }

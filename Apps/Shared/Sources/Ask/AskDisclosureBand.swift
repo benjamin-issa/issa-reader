@@ -8,8 +8,9 @@ import SwiftUI
 /// Every screen that names a destination — the cards in Settings, the
 /// consent screens, the key pages, the manage pages and the Ask sheet —
 /// says it with this band: a heading ("Sent to Apple when you ask with it")
-/// and, where anything leaves, the same two labels, *Your question* and *The
-/// book so far*. One component, so the same fact never reads two ways.
+/// and, where anything leaves, the same labels, *Your question*, *The book so
+/// far* and *Earlier books, if you ask across the series*. One component, so
+/// the same fact never reads two ways.
 struct AskDisclosure: Hashable {
     enum Kind: Hashable {
         /// Nothing leaves the device.
@@ -22,10 +23,41 @@ struct AskDisclosure: Hashable {
         case warning
     }
 
+    /// One thing a place is sent, as the band names it in a label.
+    enum Sent: Hashable, CaseIterable {
+        case question
+        case book
+        /// Passages from the earlier books of a series, and only for a
+        /// question asked across it (1.11.0). Until build 79 no band named
+        /// it: the one sentence about it was the caption under the Ask
+        /// sheet's send buttons.
+        case earlierBooks
+
+        @MainActor var title: String {
+            switch self {
+            case .question: AskAICopy.labelQuestion
+            case .book: AskAICopy.labelBook
+            case .earlierBooks: AskAICopy.labelEarlierBooks
+            }
+        }
+
+        var symbol: String {
+            switch self {
+            case .question: "text.bubble"
+            case .book: "book.closed"
+            case .earlierBooks: "books.vertical"
+            }
+        }
+    }
+
     var kind: Kind
     var heading: String
-    /// Whether the two labels are drawn: whenever something is sent.
-    var showsLabels: Bool
+    /// What the labels under the heading name, in order. Empty where nothing
+    /// leaves, and then no label is drawn.
+    var sent: [Sent]
+
+    /// Whether any label is drawn: whenever something is sent.
+    var showsLabels: Bool { !sent.isEmpty }
 
     var tone: BandTone {
         switch kind {
@@ -45,45 +77,55 @@ struct AskDisclosure: Hashable {
     }
 
     @MainActor static var device: AskDisclosure {
-        AskDisclosure(kind: .device, heading: AskAICopy.bandDevice, showsLabels: false)
+        AskDisclosure(kind: .device, heading: AskAICopy.bandDevice, sent: [])
     }
 
     @MainActor static var apple: AskDisclosure {
-        AskDisclosure(kind: .apple, heading: AskAICopy.bandApple, showsLabels: true)
+        AskDisclosure(kind: .apple, heading: AskAICopy.bandApple, sent: Sent.allCases)
     }
 
     @MainActor static var accounts: AskDisclosure {
-        AskDisclosure(kind: .provider, heading: AskAICopy.bandAccounts, showsLabels: true)
+        AskDisclosure(kind: .provider, heading: AskAICopy.bandAccounts, sent: Sent.allCases)
     }
 
     @MainActor static func provider(_ kind: ProviderKind) -> AskDisclosure {
-        AskDisclosure(kind: .provider, heading: AskAICopy.bandProvider(kind), showsLabels: true)
+        AskDisclosure(kind: .provider, heading: AskAICopy.bandProvider(kind), sent: Sent.allCases)
     }
 
     @MainActor static var chatGPT: AskDisclosure {
-        AskDisclosure(kind: .provider, heading: AskAICopy.bandChatGPT, showsLabels: true)
+        AskDisclosure(kind: .provider, heading: AskAICopy.bandChatGPT, sent: Sent.allCases)
     }
 
     @MainActor static func key(_ kind: ProviderKind) -> AskDisclosure {
-        AskDisclosure(kind: .provider, heading: AskAICopy.bandKey(kind), showsLabels: true)
+        AskDisclosure(kind: .provider, heading: AskAICopy.bandKey(kind), sent: Sent.allCases)
     }
 
     static func warning(_ sentence: String) -> AskDisclosure {
-        AskDisclosure(kind: .warning, heading: sentence, showsLabels: false)
+        AskDisclosure(kind: .warning, heading: sentence, sent: [])
     }
 
     /// The Ask sheet's caption for the place a question is going.
-    @MainActor static func caption(for answerer: AskAnswerer, authMethod: AIKeys.AuthMethod) -> AskDisclosure {
+    ///
+    /// - Parameter offersSeries: whether the sheet is offering to ask this
+    ///   question across the series. The sheet speaks for one book, so where
+    ///   it has no earlier book to send it does not name any; Settings,
+    ///   which speaks for every book, always does.
+    @MainActor static func caption(
+        for answerer: AskAnswerer, authMethod: AIKeys.AuthMethod, offersSeries: Bool,
+    ) -> AskDisclosure {
+        let sent = offersSeries ? Sent.allCases : [.question, .book]
         switch answerer {
-        case .device: .device
-        case .cloud: .apple
+        case .device:
+            return .device
+        case .cloud:
+            return AskDisclosure(kind: .apple, heading: AskAICopy.bandApple, sent: sent)
         case .anthropic, .openAI:
-            AskDisclosure(
+            return AskDisclosure(
                 kind: .provider,
                 heading: authMethod == .chatGPTOAuth
                     ? AskAICopy.sheetCaptionChatGPT
                     : AskAICopy.sheetCaptionKey(answerer.provider ?? .anthropic),
-                showsLabels: true,
+                sent: sent,
             )
         }
     }
@@ -106,9 +148,14 @@ struct AskDisclosureBand: View {
             }
             .foregroundStyle(ink)
             if disclosure.showsLabels {
+                // Wrapped, and a label wider than the band wraps inside its
+                // own chip: the third is a clause, not two words, and on a
+                // 375-point phone or at the larger text sizes it does not fit
+                // on a line.
                 FlowRow(spacing: 6) {
-                    AskDisclosureLabel(symbol: "text.bubble", title: AskAICopy.labelQuestion)
-                    AskDisclosureLabel(symbol: "book.closed", title: AskAICopy.labelBook)
+                    ForEach(disclosure.sent, id: \.self) { sent in
+                        AskDisclosureLabel(symbol: sent.symbol, title: sent.title)
+                    }
                 }
             }
         }
@@ -117,36 +164,48 @@ struct AskDisclosureBand: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(disclosure.tone.fill.color, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         // One element, read as one sentence: "Sent to Apple when you ask with
-        // it: Your question, The book so far."
+        // it: Your question, The book so far, Earlier books, if you ask
+        // across the series."
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(accessibilityText)
-    }
-
-    private var accessibilityText: String {
-        guard disclosure.showsLabels else { return disclosure.heading }
-        return "\(disclosure.heading): \(AskAICopy.labelQuestion), \(AskAICopy.labelBook)"
+        .accessibilityLabel(disclosure.spoken)
     }
 }
 
-/// One of the two things that are sent, drawn as a small chip in the band.
+extension AskDisclosure {
+    /// The band as VoiceOver reads it: the heading, then everything it names
+    /// as sent.
+    @MainActor var spoken: String {
+        guard showsLabels else { return heading }
+        return "\(heading): \(sent.map(\.title).joined(separator: ", "))"
+    }
+}
+
+/// One of the things that are sent, drawn as a small chip in the band.
 private struct AskDisclosureLabel: View {
     let symbol: String
     let title: String
+    /// A capsule while the label is on one line, at any text size: a corner
+    /// wider than half the chip is drawn as half of it. A label that has
+    /// wrapped keeps this corner, where a capsule two lines tall would be all
+    /// curve.
+    @ScaledMetric(relativeTo: .footnote) private var corner: CGFloat = 14
 
     var body: some View {
-        HStack(spacing: 5) {
+        let shape = RoundedRectangle(cornerRadius: corner)
+        HStack(alignment: .firstTextBaseline, spacing: 5) {
             Image(systemName: symbol)
                 .font(.caption)
                 .foregroundStyle(Palette.inkSecondary)
             Text(title)
                 .font(.footnote)
                 .foregroundStyle(Palette.ink)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.leading, 8)
         .padding(.trailing, 10)
         .padding(.vertical, 4)
-        .background(Palette.surface, in: Capsule())
-        .overlay(Capsule().strokeBorder(Palette.border, lineWidth: 1))
+        .background(Palette.surface, in: shape)
+        .overlay(shape.strokeBorder(Palette.border, lineWidth: 1))
     }
 }
 

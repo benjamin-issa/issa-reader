@@ -242,6 +242,39 @@ class DownloadsInventoryTest {
         assertTrue(DownloadsInventory.departed(setOf("a"), setOf("a", "b")).isEmpty())
     }
 
+    // What can be played with no signal
+
+    /**
+     * The car's reading of the disk. An ebook on its own is a download and
+     * plays nothing, which is the whole of the bug: the Ask sheet fetches a
+     * series' ebooks in one tap, and each then stood on the car's Downloaded
+     * shelf.
+     */
+    @Test
+    fun booksWithAudioLeavesEbooksOut() {
+        val editions = mapOf(
+            "ebook-only" to setOf(Format.EBOOK),
+            "readaloud-only" to setOf(Format.READALOUD),
+            "audiobook-only" to setOf(Format.AUDIOBOOK),
+            "ebook-and-readaloud" to setOf(Format.EBOOK, Format.READALOUD),
+            "ebook-and-audiobook" to setOf(Format.EBOOK, Format.AUDIOBOOK),
+            "everything" to setOf(Format.EBOOK, Format.AUDIOBOOK, Format.READALOUD),
+        )
+        assertEquals(
+            setOf("readaloud-only", "audiobook-only", "ebook-and-readaloud", "ebook-and-audiobook", "everything"),
+            DownloadsInventory.booksWithAudio(editions),
+        )
+        assertTrue(DownloadsInventory.booksWithAudio(emptyMap()).isEmpty())
+    }
+
+    /** Which editions carry audio. */
+    @Test
+    fun carriesAudio() {
+        for ((format, expected) in listOf(Format.EBOOK to false, Format.AUDIOBOOK to true, Format.READALOUD to true)) {
+            assertEquals("$format", expected, format.carriesAudio)
+        }
+    }
+
     // The reader-facing name
 
     /** An edition is named the way the app names it, never the way the server does. */

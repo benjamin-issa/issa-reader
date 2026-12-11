@@ -95,7 +95,7 @@ public final class RemoteCommandCenter {
     /// its buttons keep resolving against the phone surface, as they always
     /// have. The headphones tab is for the things worn on a head.
     private var headphonesRouted: Bool {
-        #if os(iOS) || os(tvOS)
+        #if os(iOS) || os(tvOS) || os(watchOS)
         return AVAudioSession.sharedInstance().currentRoute.outputs.contains {
             Self.headphonePorts.contains($0.portType)
         }
@@ -104,7 +104,7 @@ public final class RemoteCommandCenter {
         #endif
     }
 
-    #if os(iOS) || os(tvOS)
+    #if os(iOS) || os(tvOS) || os(watchOS)
     private static let headphonePorts: Set<AVAudioSession.Port> = [
         .headphones, .bluetoothA2DP, .bluetoothHFP, .bluetoothLE,
     ]
@@ -118,7 +118,7 @@ public final class RemoteCommandCenter {
     /// the wheel resolves against — and therefore whether the track commands
     /// exist at all — depends on it, exactly as it does for the car.
     private func observeRoute() {
-        #if os(iOS) || os(tvOS)
+        #if os(iOS) || os(tvOS) || os(watchOS)
         routeObserver.token = NotificationCenter.default.addObserver(
             forName: AVAudioSession.routeChangeNotification,
             object: AVAudioSession.sharedInstance(), queue: .main,

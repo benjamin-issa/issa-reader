@@ -20,9 +20,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.benjaminissa.issareader.app.ask.AskAICopy
 import com.benjaminissa.issareader.app.ask.AskCopy
 import com.benjaminissa.issareader.app.ask.AskDefaults
 import com.benjaminissa.issareader.app.ask.AskJob
+import com.benjaminissa.issareader.app.ask.AskSeriesDownloadPhase
+import com.benjaminissa.issareader.app.ask.AskVoiceFailure
+import com.benjaminissa.issareader.app.ask.AskVoiceSession
+import com.benjaminissa.issareader.ask.AskVoiceAlternative
 import com.benjaminissa.issareader.ask.AskAnswer
 import com.benjaminissa.issareader.app.ask.AskHarness
 import com.benjaminissa.issareader.ask.ScriptedAnswerModel
@@ -271,7 +276,7 @@ class AskScreenshotTest {
             AskSheetContent(
                 notice = null, isReady = true, job = job, chips = emptyList(), question = "", onQuestionChange = {}, isStillOpening = false,
                 actions = AskSheetActions(sourceTitle = { "Chapter I. Down the Rabbit-Hole" }), height = large, focusesField = false,
-                answererChoice = providerChoice, providerModel = "GPT-6.2 Sol",
+                answererChoice = providerChoice, providerModel = "GPT-6.1 Terra",
             )
         }
     }
@@ -287,7 +292,7 @@ class AskScreenshotTest {
         OverPage {
             AskSheetContent(
                 notice = null, isReady = true, job = job, chips = emptyList(), question = "", onQuestionChange = {}, isStillOpening = false,
-                actions = AskSheetActions(), height = large, focusesField = false, answererChoice = providerChoice, providerModel = "GPT-6.2 Sol",
+                actions = AskSheetActions(), height = large, focusesField = false, answererChoice = providerChoice, providerModel = "GPT-6.1 Terra",
             )
         }
     }
@@ -312,7 +317,7 @@ class AskScreenshotTest {
         choices = listOf(AskAnswerer.OPENAI, AskAnswerer.DEVICE),
         chosen = AskAnswerer.OPENAI,
         default = AskAnswerer.OPENAI,
-        title = { AskDefaults.choiceTitle(it, if (it == AskAnswerer.OPENAI) "GPT-6.2 Sol" else null, noun = "phone") },
+        title = { AskDefaults.choiceTitle(it, if (it == AskAnswerer.OPENAI) "GPT-6.1 Terra" else null, noun = "phone") },
         band = AskDisclosure.caption(AskAnswerer.OPENAI, noun = "phone"),
         onChoose = {},
         noun = "phone",
@@ -343,14 +348,189 @@ class AskScreenshotTest {
                     choices = places,
                     chosen = AskAnswerer.OPENAI,
                     default = AskAnswerer.OPENAI,
-                    title = { AskDefaults.choiceTitle(it, if (it == AskAnswerer.OPENAI) "GPT-6.2 Sol" else null, noun = "phone") },
+                    title = { AskDefaults.choiceTitle(it, if (it == AskAnswerer.OPENAI) "GPT-6.1 Terra" else null, noun = "phone") },
                     band = AskDisclosure.caption(AskAnswerer.OPENAI, chatGptPlan = true, noun = "phone"),
                     onChoose = {},
                     noun = "phone",
                 ),
-                providerModel = "GPT-6.2 Sol",
+                providerModel = "GPT-6.1 Terra",
                 chatGptPlan = true,
             )
+        }
+    }
+
+    // The series and the voice (1.11.0)
+
+    /** One of the reader's accounts chosen: where the series and its card are offered. */
+    private val provider = AskAnswererChoice(
+        choices = listOf(AskAnswerer.OPENAI, AskAnswerer.DEVICE),
+        chosen = AskAnswerer.OPENAI,
+        default = AskAnswerer.OPENAI,
+        title = { AskDefaults.choiceTitle(it, if (it == AskAnswerer.OPENAI) "GPT-6.1 Terra" else null, noun = "phone") },
+        band = AskDisclosure.caption(AskAnswerer.OPENAI, chatGptPlan = true, noun = "phone"),
+        onChoose = {},
+        noun = "phone",
+    )
+
+    @Composable
+    private fun ComposeSheet(question: String = "", series: AskSeriesView? = null, voice: AskVoiceView? = AskVoiceView(noun = "phone"), height: Dp = large) {
+        OverPage {
+            AskSheetContent(
+                notice = null,
+                isReady = true,
+                job = null,
+                chips = AskSuggestions.chips(listOf("Alice", "White Rabbit")),
+                question = question,
+                onQuestionChange = {},
+                isStillOpening = false,
+                actions = AskSheetActions(),
+                height = height,
+                focusesField = false,
+                answererChoice = provider,
+                series = series,
+                voice = voice,
+            )
+        }
+    }
+
+    private val seriesCaption = "Series searches Books 1–2 and sends excerpts from them alongside this book up to here."
+
+    /** The two send buttons with what the series one takes, the microphone at rest, and the card for the book not here. */
+    @Test
+    fun seriesSend() = shot("sheet-30-series-send") {
+        ComposeSheet(
+            question = "What does the Queen want?",
+            series = AskSeriesView(
+                buttonTitle = "Ask series",
+                caption = seriesCaption,
+                card = AskSeriesCardView(
+                    AskSeriesDownloadPhase.Offer(
+                        title = AskAICopy.seriesDownloadPartialTitle("Book 3"),
+                        detail = "${AskAICopy.SERIES_DOWNLOAD_NOT_DOWNLOADED} · 1.2 MB",
+                        a11yLabel = AskAICopy.seriesDownloadPartial("Book 3", count = 1),
+                    ),
+                ),
+            ),
+        )
+    }
+
+    @Test
+    fun seriesOffer() = shot("sheet-31-series-offer") {
+        ComposeSheet(
+            series = AskSeriesView(
+                card = AskSeriesCardView(
+                    AskSeriesDownloadPhase.Offer(AskAICopy.SERIES_DOWNLOAD_ALL_TITLE, "Books 1–3 · 4.1 MB", AskAICopy.seriesDownloadAll("Books 1–3")),
+                ),
+            ),
+        )
+    }
+
+    @Test
+    fun seriesDownloading() = shot("sheet-32-series-downloading") {
+        ComposeSheet(
+            series = AskSeriesView(
+                buttonTitle = "Ask Books 1–4",
+                caption = seriesCaption,
+                card = AskSeriesCardView(
+                    AskSeriesDownloadPhase.Downloading(AskAICopy.seriesDownloading("Books 1–3"), AskAICopy.SERIES_DOWNLOADING_DETAIL, fraction = 0.3),
+                ),
+            ),
+        )
+    }
+
+    @Test
+    fun seriesFailed() = shot("sheet-33-series-failed") {
+        ComposeSheet(
+            series = AskSeriesView(
+                card = AskSeriesCardView(
+                    AskSeriesDownloadPhase.Failed(AskAICopy.seriesDownloadFailed("Books 1–2"), reason = "Not enough space on this device."),
+                    refusal = "Waiting for Wi-Fi to download this.",
+                ),
+            ),
+        )
+    }
+
+    /** The microphone at rest, beside Send. */
+    @Test
+    fun voiceAtRest() = shot("sheet-34-voice-rest") { ComposeSheet(height = medium) }
+
+    private val hearing = AskVoiceView(
+        phase = AskVoiceSession.Phase.Listening,
+        isListening = true,
+        stableText = "Who is the White Rabbit",
+        volatileText = "and why",
+        level = { 0.7f },
+        noun = "phone",
+    )
+
+    @Test
+    fun voiceListening() = shot("sheet-35-voice-listening") { ComposeSheet(question = "Who is the White Rabbit and why", voice = hearing, height = medium) }
+
+    @Test
+    fun voiceListeningWithSeries() = shot("sheet-36-voice-listening-series") {
+        ComposeSheet(
+            question = "Who is the White Rabbit and why",
+            series = AskSeriesView(buttonTitle = "Ask Books 1–3", caption = seriesCaption),
+            voice = hearing,
+        )
+    }
+
+    @Test
+    fun voiceStarting() = shot("sheet-37-voice-starting") {
+        ComposeSheet(voice = AskVoiceView(phase = AskVoiceSession.Phase.Preparing, isListening = true, noun = "phone"), height = medium)
+    }
+
+    @Test
+    fun voiceChip() = shot("sheet-38-voice-chip") {
+        ComposeSheet(
+            question = "Who is the white rabbet?",
+            voice = AskVoiceView(alternatives = listOf(AskVoiceAlternative("white rabbet", "White Rabbit", 11..22)), noun = "phone"),
+            height = medium,
+        )
+    }
+
+    @Test
+    fun voiceRefused() = shot("sheet-39-voice-refused") {
+        ComposeSheet(
+            voice = AskVoiceView(
+                banner = AskVoiceView.Banner.of(AskVoiceSession.Phase.Unavailable(AskVoiceFailure.MICROPHONE_PERMISSION_DENIED), noun = "phone"),
+                noun = "phone",
+            ),
+            height = medium,
+        )
+    }
+
+    @Test
+    fun voiceNothingHeard() = shot("sheet-40-voice-nothing-heard") {
+        ComposeSheet(
+            voice = AskVoiceView(banner = AskVoiceView.Banner.of(AskVoiceSession.Phase.Notice(AskAICopy.VOICE_DIDNT_CATCH_THAT)), noun = "phone"),
+            height = medium,
+        )
+    }
+
+    /** The card's three states and the voice's on night, where a tint is the only thing that tells them apart. */
+    @Test
+    fun seriesAndVoiceDark() {
+        captureRoboImage("build/ask-shots/sheet-41-series-voice-dark.png") {
+            CompositionLocalProvider(LocalAskMotion provides false) {
+                IssaTheme(darkTheme = true) {
+                    Column(Modifier.size(402.dp, 620.dp).background(Palette.paper).padding(Metrics.spacing16), verticalArrangement = Arrangement.spacedBy(Metrics.spacing12)) {
+                        AskSeriesDownloadCard(
+                            AskSeriesDownloadPhase.Offer(AskAICopy.SERIES_DOWNLOAD_ALL_TITLE, "Books 1–3 · 4.1 MB", AskAICopy.seriesDownloadAll("Books 1–3")),
+                            {}, {}, {}, {},
+                        )
+                        AskSeriesDownloadCard(
+                            AskSeriesDownloadPhase.Downloading(AskAICopy.seriesDownloading("Books 1–3"), AskAICopy.SERIES_DOWNLOADING_DETAIL, fraction = 0.3),
+                            {}, {}, {}, {},
+                        )
+                        AskSeriesDownloadCard(
+                            AskSeriesDownloadPhase.Failed(AskAICopy.seriesDownloadFailed("Books 1–2"), reason = "Not enough space on this device."),
+                            {}, {}, {}, {},
+                            refusal = "Waiting for Wi-Fi to download this.",
+                        )
+                    }
+                }
+            }
         }
     }
 

@@ -323,6 +323,7 @@ object EvidenceFinder {
             end = retrieved.passage.start + local.end,
             words = PassageChunker.wordCount(window),
             text = window,
+            bookUuid = retrieved.passage.bookUuid,
         )
         return Evidence(
             excerpt = excerpt,

@@ -91,6 +91,13 @@ public struct SettingsView: View {
             }
             .paperRowBackground()
 
+            #if os(iOS)
+            // The Apple Watch's settings, on an iPhone that has a Watch with
+            // Issa Reader on it. The section draws itself or nothing: with no
+            // such Watch, and on every iPad, Settings is as it always was.
+            WatchSettingsSection()
+            #endif
+
             #if !os(tvOS)
             // Between reading and the machinery, because that is what it is: a
             // reading feature, on by default where the device can run it. One
@@ -448,7 +455,8 @@ struct AdvancedSettingsRows: View {
     }
 
     #if !os(tvOS)
-    /// The way to the books added from Files while a server is signed in.
+    /// The way to the books added from Files, and to the reader's OPDS
+    /// catalogs, while a server is signed in.
     ///
     /// Always here, also at zero books, so a signed-in reader can add one
     /// without signing out; the count is shown only when there is one. Its
@@ -471,7 +479,7 @@ struct AdvancedSettingsRows: View {
             }
             .accessibilityIdentifier("settings.localBooks")
             #endif
-            Text("Books you add from \(LocalBooksCopy.originalsPlace) stay on this \(LocalDevice.noun). They aren’t sent to your server and don’t appear in Library.")
+            Text("Books you add from \(LocalBooksCopy.originalsPlace) or an OPDS catalog stay on this \(LocalDevice.noun). They aren’t sent to your server and don’t appear in Library.")
                 .font(Typography.footnote)
                 .foregroundStyle(Palette.inkTertiary)
         }

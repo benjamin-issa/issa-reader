@@ -114,12 +114,17 @@ final class AskCoordinator {
     /// session, so opening the sheet a second time costs nothing.
     private var prepared: Set<String> = []
     private var preparing: [String: Task<Void, Never>] = [:]
+    /// The one background warm-up of earlier series volumes' indexes, and the
+    /// books it is working through. Started while a sheet is open; cancelled
+    /// when the sheet closes, a book is deleted, or the app enters the
+    /// background.
+    private var earlierWarmUp: (uuids: [String], task: Task<Void, Never>)?
 
     /// Optional on-device CoreML embedding model (nil in unit tests that script
     /// `model` without passing an explicit `embeddingModel`).
     private let coreMLEmbedder: CoreMLEmbeddingModel?
     private let injectedEmbedder: (any EmbeddingModel)?
-    /// Whether this device meets the hardware floor (6 GB+ RAM and 16-core+
+    /// Whether this device meets the hardware floor (4 GB+ RAM and 16-core+
     /// Apple Neural Engine) to run the on-device search model cleanly.
     let isEmbeddingModelHardwareSupported: Bool
     /// Observable installation state of the optional on-device search model.
@@ -154,8 +159,10 @@ final class AskCoordinator {
     private var embeddingDownloadTask: Task<Void, Never>?
     private var embeddingDownloadToken: UUID?
     private var pendingModelRemoval: Task<Void, Never>?
-    /// Single-loop, three-tier foreground scheduler for on-device book embeddings.
+    /// Single-loop foreground scheduler for on-device book embeddings.
     private var embeddingScheduler: EmbeddingScheduler!
+    /// Single-instance voice-input session shared across windows/scenes.
+    let voice: AskVoiceSession
 
     /// The observer token, in a box `deinit` can reach.
     ///
@@ -191,6 +198,7 @@ final class AskCoordinator {
         embeddingModel: (any EmbeddingModel)? = nil,
         embeddingHardwareSupported: Bool? = nil,
         downloadWake: (@MainActor (Bool) -> Void)? = nil,
+        voice: AskVoiceSession? = nil,
         // Injectable for the same reason `PlaybackSettings`'s is: this observer
         // registers with `object: nil`, so a sign-out posted by any suite in a
         // parallel test run purged the index of every coordinator alive
@@ -227,6 +235,7 @@ final class AskCoordinator {
         self.catalog = catalog ?? { kind, key in try await ProviderCatalog.models(kind, key: key) }
         deviceAvailabilityProvider = deviceAvailability ?? { AskAvailability.current() }
         self.downloadWake = downloadWake ?? DownloadWake().hold
+        self.voice = voice ?? AskVoiceSession()
 
         let hardwareSupported = embeddingHardwareSupported
             ?? (embeddingModel != nil ? true : CoreMLEmbeddingModel.isSupportedOnCurrentDevice())
@@ -474,6 +483,46 @@ final class AskCoordinator {
         prepare(source: source)
     }
 
+    /// Quietly builds SQLite indexes for earlier downloaded series volumes one
+    /// at a time while the Ask sheet is open, so the first series question
+    /// does not wait for them, and registers them with the embedding scheduler
+    /// so an installed search model goes on embedding them while this book
+    /// stays open. Passing an empty list cancels the warm-up and clears the
+    /// scheduler's queue.
+    ///
+    /// Newest first in both, so Book N-1 — the one a series question most
+    /// often turns on — is ready first, and the two never work from opposite
+    /// ends of the series. The question itself still prepares every index it
+    /// reads (`AskEngine`), and the scheduler the one it is about to embed;
+    /// both cost nothing once this has built it.
+    ///
+    /// - Parameter sources: the earlier volumes, oldest first.
+    func prepareEarlierVolumes(_ sources: [BookSource], for currentBookUUID: String) {
+        let newestFirst = Array(sources.reversed())
+        embeddingScheduler.setEarlierVolumes(newestFirst, for: currentBookUUID)
+        let uuids = newestFirst.map(\.bookUUID)
+        guard earlierWarmUp?.uuids != uuids else { return }
+        cancelEarlierWarmUp()
+        guard !newestFirst.isEmpty else { return }
+        let task = Task(priority: .utility) { [weak self, preparer] in
+            for source in newestFirst {
+                guard !Task.isCancelled else { return }
+                _ = try? await preparer.prepareIndex(source: source)
+            }
+            // Still this warm-up's to clear: one that was replaced was
+            // cancelled first, and nothing suspends between this check and
+            // the line after it.
+            guard !Task.isCancelled else { return }
+            self?.earlierWarmUp = nil
+        }
+        earlierWarmUp = (uuids, task)
+    }
+
+    private func cancelEarlierWarmUp() {
+        earlierWarmUp?.task.cancel()
+        earlierWarmUp = nil
+    }
+
     func prepare(source: BookSource) {
         // Prewarm `embed_512` and boost Tier 1 catch-up while the reader is in
         // the Ask sheet (even when this book's SQLite index is already prepared).
@@ -627,9 +676,9 @@ final class AskCoordinator {
         }
     }
 
-    /// Quietly indexes semantic spans via the three-tier foreground scheduler
-    /// (full-speed catch-up up to `chapterIndex`, then cool look-ahead through
-    /// the rest of the book).
+    /// Quietly indexes semantic spans via the foreground scheduler (full-speed
+    /// catch-up up to `chapterIndex`, then cool look-ahead through the rest of
+    /// the book).
     func indexEmbeddingsInBackground(for model: ReaderModel) {
         guard model.phase == .ready, let source = model.askSource() else { return }
         indexEmbeddingsInBackground(source: source, upToSpine: model.chapterIndex)
@@ -658,11 +707,36 @@ final class AskCoordinator {
     }
 
     private func handleMemoryWarning() {
+        voice.stop()
         embeddingScheduler.handleMemoryWarning(hasWorkingJob: hasWorkingJob)
     }
 
+    /// The spoiler-bounded names one voice turn works from, read once when
+    /// the turn starts: hints for Apple's on-device recogniser, and every name
+    /// the reader has met for matching its alternatives when the turn ends.
+    ///
+    /// From whichever indexes are on disk right now (~2 ms). An earlier
+    /// volume still being indexed is left out and nothing is waited for: the
+    /// microphone is already open, and its opening words are not worth a hint.
+    func voiceVocabulary(
+        for source: BookSource,
+        boundary: ReadingBoundary,
+        seriesScope: AskScope? = nil,
+    ) async -> (hints: [String], allReadNames: [String]) {
+        await store.speechHintNames(
+            in: seriesScope ?? AskScope(current: AskScope.Volume(source: source, boundary: boundary)),
+        )
+    }
+
     private var hasWorkingOnDeviceEmbeddingJob: Bool {
-        jobs.values.contains { $0.state.isWorking && ($0.answeredBy == .device || $0.answeredBy == .cloud) }
+        jobs.values.contains { job in
+            guard case let .working(phase) = job.state else { return false }
+            if job.answeredBy == .device || job.answeredBy == .cloud { return true }
+            switch phase {
+            case .preparingIndex, .retrieving: return true
+            case .thinking, .answering: return false
+            }
+        }
     }
 
     private func syncEmbeddingAskState() {
@@ -736,12 +810,23 @@ final class AskCoordinator {
         return ask(trimmed, source: source, boundary: boundary, answerer: answerer)
     }
 
+    /// - Parameter seriesScope: the earlier books a series question takes with
+    ///   it, built by the caller from this same `source` and `boundary`. Only
+    ///   a scope with an earlier volume in it, asked of Apple's servers or a
+    ///   reader's provider, is asked as a series.
     @discardableResult
     func ask(
         _ question: String, source: BookSource, boundary: ReadingBoundary,
         answerer requested: AskAnswerer = .device,
+        seriesScope: AskScope? = nil,
     ) -> AskJob? {
         let uuid = source.bookUUID
+        voice.cancel(forBookUUID: uuid, restoreText: false)
+        // Series Ask stays off for the on-device 3B model (measured to produce
+        // wrong/stale multi-book answers); cloud and user providers use it.
+        let activeScope: AskScope? = (requested != .device && seriesScope?.isSeries == true)
+            ? seriesScope
+            : nil
         // A second question replaces the first, and the first is cancelled
         // rather than left to finish into a job nothing is showing.
         jobs[uuid]?.task?.cancel()
@@ -751,6 +836,7 @@ final class AskCoordinator {
         let job = AskJob(
             bookUUID: uuid, question: question, boundary: boundary,
             bookTitle: source.package.metadata.title, answerer: requested,
+            seriesScope: activeScope,
         )
         jobs[uuid] = job
         if requested == .cloud, cloud == nil {
@@ -770,6 +856,7 @@ final class AskCoordinator {
             IssaLog.info("ask sent to the device instead", ["reason": "cloud unavailable"])
             job.fallback = .unreachable
             job.answeredBy = .device
+            job.seriesScope = nil
         }
         let answerer = job.answeredBy
 
@@ -806,11 +893,18 @@ final class AskCoordinator {
             model: model, store: store, bookUUID: uuid, boundary: boundary, turnstile: turnstile,
             profile: deviceProfile, embedder: embedder,
         )
-        var engine = cloud.map {
-            AskEngine.forQuestion(
-                model: $0, store: store, bookUUID: uuid, boundary: boundary,
-                turnstile: cloudTurnstile, profile: cloudProfile, embedder: embedder,
-            )
+        var engine = cloud.map { cloudModel in
+            if let activeScope {
+                AskEngine.forQuestion(
+                    model: cloudModel, store: store, scope: activeScope,
+                    turnstile: cloudTurnstile, profile: cloudProfile, embedder: embedder,
+                )
+            } else {
+                AskEngine.forQuestion(
+                    model: cloudModel, store: store, bookUUID: uuid, boundary: boundary,
+                    turnstile: cloudTurnstile, profile: cloudProfile, embedder: embedder,
+                )
+            }
         } ?? deviceEngine
         if answerer == .cloud {
             // Never the question or the book: that a question went, and nothing else.
@@ -819,6 +913,12 @@ final class AskCoordinator {
             // (`AskProfile.FollowUpOptions`). Dropped below if the device ends
             // up answering instead: the device takes no follow-ups.
             job.engine = engine
+        }
+        if let activeScope, answerer != .device {
+            IssaLog.info("ask series scope", [
+                "volumes": String(activeScope.earlier.count),
+                "missing": String(activeScope.missingNumbers.count),
+            ])
         }
         // The reader's own key. Never fallen back from: a failure says why,
         // and the sheet offers the device where it can answer.
@@ -844,12 +944,20 @@ final class AskCoordinator {
             let providerProfile = embedder != nil
                 ? baseProviderProfile.withSemantic(.provider)
                 : baseProviderProfile
-            engine = AskEngine.forQuestion(
-                model: provider.model, store: store, bookUUID: uuid, boundary: boundary,
-                turnstile: providerTurnstile(for: kind), profile: providerProfile,
-                package: source.package, embedder: embedder,
-                threadCacheKey: bookCacheKey(for: uuid),
-            )
+            if let activeScope {
+                engine = AskEngine.forQuestion(
+                    model: provider.model, store: store, scope: activeScope,
+                    turnstile: providerTurnstile(for: kind), profile: providerProfile,
+                    embedder: embedder, threadCacheKey: bookCacheKey(for: uuid),
+                )
+            } else {
+                engine = AskEngine.forQuestion(
+                    model: provider.model, store: store, bookUUID: uuid, boundary: boundary,
+                    turnstile: providerTurnstile(for: kind), profile: providerProfile,
+                    package: source.package, embedder: embedder,
+                    threadCacheKey: bookCacheKey(for: uuid),
+                )
+            }
             job.engine = engine
             job.providerModelName = provider.entry.displayName
         }
@@ -865,8 +973,13 @@ final class AskCoordinator {
             var answered = false
             do {
                 answered = try await Self.drive(
-                    engine.ask(question: question, source: source, boundary: boundary), into: job,
+                    engine.ask(question: question, source: source, boundary: boundary),
+                    into: job,
+                    onPhase: { self?.syncEmbeddingAskState() },
                 )
+                // What was searched, once any earlier book that could not be
+                // read has been dropped: the footer and the sources name that.
+                job.seriesScope = await engine.effectiveScope()
             } catch let failure as AskFailure
                 where job.answeredBy == .cloud && !Task.isCancelled
                 && (failure == .cloudUnreachable || failure == .declined) {
@@ -885,6 +998,7 @@ final class AskCoordinator {
                 job.fallback = reason
                 job.answeredBy = .device
                 job.engine = nil
+                job.seriesScope = nil
                 job.partial = ""
                 do {
                     answered = try await Self.drive(
@@ -897,6 +1011,7 @@ final class AskCoordinator {
                     return
                 }
             } catch {
+                job.seriesScope = await engine.effectiveScope()
                 job.state = .failed(AskCoordinator.failure(for: error))
                 self?.finished(job)
                 return
@@ -921,6 +1036,7 @@ final class AskCoordinator {
     /// says so and the sheet offers the device as a new question.
     @discardableResult
     func followUp(_ question: String, bookUUID uuid: String) -> AskJob? {
+        voice.cancel(forBookUUID: uuid, restoreText: false)
         let trimmed = question.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,
               let last = jobs[uuid], !last.state.isWorking,
@@ -958,8 +1074,14 @@ final class AskCoordinator {
             await cloud?.prepare()
             let answered: Bool
             do {
-                answered = try await Self.drive(engine.followUp(question: trimmed), into: job)
+                answered = try await Self.drive(
+                    engine.followUp(question: trimmed),
+                    into: job,
+                    onPhase: { self?.syncEmbeddingAskState() },
+                )
+                job.seriesScope = await engine.effectiveScope()
             } catch {
+                job.seriesScope = await engine.effectiveScope()
                 job.state = .failed(AskCoordinator.failure(for: error))
                 self?.finished(job)
                 return
@@ -1006,13 +1128,16 @@ final class AskCoordinator {
 
     /// Runs one engine's events into the job. True when an answer arrived.
     private static func drive(
-        _ events: AsyncThrowingStream<AskEvent, any Error>, into job: AskJob,
+        _ events: AsyncThrowingStream<AskEvent, any Error>,
+        into job: AskJob,
+        onPhase: (@MainActor () -> Void)? = nil,
     ) async throws -> Bool {
         var answered = false
         for try await event in events {
             switch event {
             case let .phase(phase):
                 job.state = .working(phase)
+                onPhase?()
             case let .partial(text):
                 job.partial = text
             case let .answered(answer):
@@ -1039,15 +1164,28 @@ final class AskCoordinator {
     /// Throws the answer and conversation away. What Done and "Ask another"
     /// do — nothing about a question or an answer is ever persisted.
     func discard(bookUUID: String) {
+        voice.cancel(forBookUUID: bookUUID, restoreText: false)
         jobs[bookUUID]?.task?.cancel()
         jobs.removeValue(forKey: bookUUID)
         syncEmbeddingAskState()
+        if !hasWorkingJob {
+            Task { [store] in await store.trimSpanCache() }
+        }
         releaseAssertionIfIdle()
     }
 
-    /// The sheet closed. A working job carries on.
-    func sheetDismissed(bookUUID: String) {
+    /// The sheet closed. A working job carries on; a voice turn does not, and
+    /// narration it paused starts again.
+    ///
+    /// - Parameter sheetID: the presentation that closed, so that a voice turn
+    ///   another window of the same book owns is left alone.
+    func sheetDismissed(bookUUID: String, sheetID: UUID? = nil) {
+        voice.sheetClosed(bookUUID: bookUUID, sheetID: sheetID, resumingPlayback: true)
         embeddingScheduler.askSheetClosed(bookUUID: bookUUID)
+        if !hasWorkingJob {
+            cancelEarlierWarmUp()
+            Task { [store] in await store.trimSpanCache() }
+        }
         guard let job = jobs[bookUUID] else { return }
         guard job.state.isWorking else {
             // An answer nobody is looking at is not worth keeping: it exists
@@ -1092,6 +1230,9 @@ final class AskCoordinator {
             ])
         }
         syncEmbeddingAskState()
+        if !hasWorkingJob {
+            Task { [store] in await store.trimSpanCache() }
+        }
         releaseAssertionIfIdle()
     }
 
@@ -1137,7 +1278,11 @@ final class AskCoordinator {
         // other, and nothing started them again: that window never became
         // active, because it never stopped being.
         if !isAnyWindowInFront() {
+            cancelEarlierWarmUp()
             embeddingScheduler.appDidEnterBackground(hasWorkingJob: hasWorkingJob)
+            if !hasWorkingJob {
+                Task { [store] in await store.trimSpanCache() }
+            }
         }
         #if os(iOS)
         guard hasWorkingJob else { return }
@@ -1213,9 +1358,10 @@ final class AskCoordinator {
 
     /// One book's index, when its download goes.
     func remove(bookUUID: String) {
+        cancelEarlierWarmUp()
         discard(bookUUID: bookUUID)
         bookCacheKeys.removeValue(forKey: bookUUID)
-        stopBackgroundEmbeddings(for: bookUUID)
+        embeddingScheduler.removeBook(bookUUID)
         prepared.remove(bookUUID)
         preparing.removeValue(forKey: bookUUID)?.cancel()
         Task { [store] in await store.remove(bookUUID: bookUUID) }
@@ -1232,6 +1378,7 @@ final class AskCoordinator {
         for (uuid, job) in jobs where !kept.contains(uuid) { job.task?.cancel() }
         jobs = jobs.filter { kept.contains($0.key) }
         prepared = prepared.filter { kept.contains($0) }
+        cancelEarlierWarmUp()
         for (uuid, task) in preparing where !kept.contains(uuid) { task.cancel() }
         preparing = preparing.filter { kept.contains($0.key) }
         embeddingScheduler.purgeBooks(keeping: kept)

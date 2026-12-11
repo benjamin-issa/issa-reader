@@ -84,6 +84,10 @@ class AskContrastTest {
                 "alert on paper" to (colors.alert to colors.paper),
                 // The Recommended chip.
                 "inkSecondary on neutralTint" to (colors.inkSecondary to colors.neutralTint),
+                // The series' download card when a download failed: its
+                // reason, and its close button, on the warning's tint.
+                "inkSecondary on bandWarning" to (colors.inkSecondary to colors.bandWarning),
+                "bandWarningInk on bandWarning" to (colors.bandWarningInk to colors.bandWarning),
             )
             for ((pair, colours) in pairs) {
                 val ratio = contrast(colours.first, colours.second)

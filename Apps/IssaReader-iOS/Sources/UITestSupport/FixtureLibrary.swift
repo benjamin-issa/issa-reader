@@ -50,6 +50,12 @@ enum FixtureLibrary {
         /// server response send `null` — and the case where the line has to
         /// vanish without leaving a gap under the title.
         var subtitle: String? = nil
+        /// When the book's place was written, in milliseconds. The same for
+        /// every book but one: Pride and Prejudice, a minute earlier, so that
+        /// the two read-alongs being read stand on Add books in the order of
+        /// when they were read, and not by a tie their titles settle. A
+        /// minute moves no date the app shows to another day.
+        var positionTimestamp: Double = 1_756_000_000_000
     }
 
     private static let rows: [Row] = [
@@ -95,7 +101,8 @@ enum FixtureLibrary {
             progress: 0.33,
             formats: ["ebook", "readaloud"],
             status: "Reading",
-            createdAt: "2026-08-15T09:00:00.000Z"),
+            createdAt: "2026-08-15T09:00:00.000Z",
+            positionTimestamp: 1_755_999_940_000),
         Row(uuid: "66666666-6666-4666-8666-666666666666",
             title: "The Ballad of Songbirds and Snakes",
             author: "Suzanne Collins",
@@ -148,6 +155,7 @@ enum FixtureLibrary {
                 IssaLog.failure("plant fixture download", error, ["book": row.title])
             }
         }
+        ReadAlongOfferFixture.prepareDownloads()
         IssaLog.info("planted fixture downloads", ["count": String(planted)])
     }
 
@@ -159,7 +167,7 @@ enum FixtureLibrary {
     }
 
     static var booksJSON: Data {
-        let objects = rows.map { row -> [String: Any] in
+        var objects = rows.map { row -> [String: Any] in
             var book: [String: Any] = [
                 "uuid": row.uuid,
                 "title": row.title,
@@ -225,11 +233,17 @@ enum FixtureLibrary {
                         "type": "application/xhtml+xml",
                         "locations": ["totalProgression": progress, "progression": progress],
                     ],
-                    "timestamp": 1_756_000_000_000,
+                    "timestamp": row.positionTimestamp,
                 ]
             }
             return book
         }
+        // And the book whose read-along is still on the server, on a launch
+        // that asked for it (`ReadAlongOfferFixture`).
+        if let offered = ReadAlongOfferFixture.catalogueRow { objects.append(offered) }
+        // And, beside a stand-in for a paired Watch, the read-alongs its Add
+        // books page needs (`WatchFixture.catalogueRows`).
+        if WatchFixture.isRequested { objects += WatchFixture.catalogueRows }
         return (try? JSONSerialization.data(withJSONObject: objects)) ?? Data("[]".utf8)
     }
 

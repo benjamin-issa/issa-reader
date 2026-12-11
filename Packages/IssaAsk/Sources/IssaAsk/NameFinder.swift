@@ -1,4 +1,5 @@
 import Foundation
+import IssaCore
 import NaturalLanguage
 
 /// Finds the people in a passage.
@@ -61,13 +62,81 @@ public enum NameFinder {
         "st", "saint", "captain", "capt", "colonel", "major", "aunt", "uncle",
     ]
 
+    public enum Availability: Sendable, Equatable {
+        case ready
+        case unsupported
+        case unavailable
+    }
+
+    /// Ensures Apple's on-device `.nameType` asset is awake for `language`.
+    /// Fast (<1 ms) when already listed in `availableTagSchemes`; requests the
+    /// on-demand asset before constructing an `NLTagger` when cold.
+    public static func prepare(language: String? = nil) async -> Availability {
+        let target = nlLanguage(for: language) ?? .english
+        if isReady(for: target) { return .ready }
+
+        let (result, errorCode): (NLTagger.AssetsResult, String?) = await withCheckedContinuation { continuation in
+            NLTagger.requestAssets(for: target, tagScheme: .nameType) { result, error in
+                let code = error.map { err -> String in
+                    let ns = err as NSError
+                    return "\(ns.domain):\(ns.code)"
+                }
+                continuation.resume(returning: (result, code))
+            }
+        }
+        if result == .available || isReady(for: target) {
+            return .ready
+        }
+        var fields = [
+            "language": target.rawValue,
+            "result": assetResultName(result),
+        ]
+        if let errorCode { fields["error"] = errorCode }
+        IssaLog.warning("ask name tagger unavailable", fields)
+        return result == .notAvailable ? .unsupported : .unavailable
+    }
+
+    private static func assetResultName(_ result: NLTagger.AssetsResult) -> String {
+        switch result {
+        case .available: "available"
+        case .notAvailable: "notAvailable"
+        case .error: "error"
+        @unknown default: "unknown"
+        }
+    }
+
+    static func isReady(for language: NLLanguage) -> Bool {
+        #if targetEnvironment(simulator)
+        // Simulator has no MobileAsset daemon (`requestAssets` hangs for 5 min
+        // and fails with error 7), while `NLTagger` works directly on the host.
+        return true
+        #else
+        return NLTagger.availableTagSchemes(for: .word, language: language).contains(.nameType)
+        #endif
+    }
+
+    static func nlLanguage(for bcp47: String?) -> NLLanguage? {
+        guard let raw = bcp47?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return nil
+        }
+        if let alpha2 = Locale.Language(identifier: raw).languageCode?.identifier(.alpha2), !alpha2.isEmpty {
+            return NLLanguage(alpha2.lowercased())
+        }
+        let primary = raw.split(whereSeparator: { $0 == "-" || $0 == "_" }).first.map(String.init) ?? raw
+        guard !primary.isEmpty else { return nil }
+        return NLLanguage(primary.lowercased())
+    }
+
     /// Personal names in one chapter's rendered text, counted and located.
     ///
     /// - Parameter spineIndex: stamped onto the results; no I/O happens here.
-    public static func names(in text: String, spineIndex: Int) -> [Name] {
+    public static func names(in text: String, spineIndex: Int, language: String? = nil) -> [Name] {
         guard !text.isEmpty else { return [] }
         let tagger = NLTagger(tagSchemes: [.nameType])
         tagger.string = text
+        if let lang = nlLanguage(for: language) {
+            tagger.setLanguage(lang, range: text.startIndex ..< text.endIndex)
+        }
 
         var found: [String: Name] = [:]
         tagger.enumerateTags(
@@ -88,6 +157,9 @@ public enum NameFinder {
             // has not met and revealing them.
             let start = NSRange(range, in: text).location
             if var existing = found[cleaned.key] {
+                if Self.isAllCaps(existing.name), !Self.isAllCaps(cleaned.display) {
+                    existing.name = cleaned.display
+                }
                 existing.mentions += 1
                 existing.firstOffset = min(existing.firstOffset, start)
                 found[cleaned.key] = existing
@@ -195,16 +267,15 @@ public enum NameFinder {
 
     /// Which of two spellings of one name to show.
     ///
-    /// Whichever the book prints more often; on a tie the one that is not
-    /// shouted, because an all-capitals spelling is a chapter heading and the
-    /// ordinary one is the character.
+    /// Never a shouted all-capitals chapter heading over an ordinary spelling;
+    /// otherwise whichever the book prints more often, then alphabetical.
     public static func prefers(
         _ candidate: String, over incumbent: String, mentions: Int, against existing: Int,
     ) -> Bool {
-        if mentions != existing { return mentions > existing }
         let candidateShouts = isAllCaps(candidate)
         let incumbentShouts = isAllCaps(incumbent)
         if candidateShouts != incumbentShouts { return incumbentShouts }
+        if mentions != existing { return mentions > existing }
         return candidate < incumbent
     }
 

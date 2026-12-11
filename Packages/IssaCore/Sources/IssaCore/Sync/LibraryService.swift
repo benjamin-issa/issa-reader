@@ -174,7 +174,10 @@ public struct LibraryService: Sendable {
         if let pixelWidth { query.append(URLQueryItem(name: "w", value: String(pixelWidth))) }
         if let pixelHeight { query.append(URLQueryItem(name: "h", value: String(pixelHeight))) }
         if let version {
-            query.append(URLQueryItem(name: "v", value: String(Int(version.timeIntervalSince1970 * 1000))))
+            // Milliseconds since 1970 have not fitted a 32-bit `Int` since
+            // January 1970, and the Watch has one: `Int(_:)` here trapped on
+            // every versioned cover request an `arm64_32` build made.
+            query.append(URLQueryItem(name: "v", value: String(Int64(version.timeIntervalSince1970 * 1000))))
         }
 
         do {

@@ -82,11 +82,11 @@ class SemanticRetriever(
      * chapter is embedded, or within [Limits.inlineEmbeddingCap] of it, which
      * is finished here first.
      *
-     * @return null when more spans than that remain, when the book has none,
-     *   when the question's own vector is not one (not finite, all zeros, or
-     *   not the spans' dimension), or when nothing came of it — the caller
-     *   then falls back to the keyword retrieval, and a half-embedded book is
-     *   never searched.
+     * @return null when the model is not in memory, when more spans than that
+     *   remain, when the book has none, when the question's own vector is not
+     *   one (not finite, all zeros, or not the spans' dimension), or when
+     *   nothing came of it — the caller then falls back to the keyword
+     *   retrieval, and a half-embedded book is never searched.
      */
     suspend fun retrieveIfReady(
         sanitisedQuestion: String,
@@ -95,31 +95,7 @@ class SemanticRetriever(
         options: AskProfile.SemanticOptions,
         fallbackLimit: Int,
     ): List<PassageRanker.Ranked>? {
-        val progress = store.embeddingProgress(
-            bookUuid, embedder.modelId, upToSpine = boundary.spineIndex, ensureSpans = true,
-        )
-        val missing = maxOf(0, progress.total - progress.embedded)
-        if (progress.total <= 0) return null
-        if (missing > Limits.inlineEmbeddingCap) {
-            IssaLog.info(
-                "ask semantic skipped",
-                mapOf(
-                    "book" to bookUuid,
-                    "embedded" to progress.embedded.toString(),
-                    "total" to progress.total.toString(),
-                    "missing" to missing.toString(),
-                ),
-            )
-            return null
-        }
-        var catchUpMs = 0L
-        if (missing > 0) {
-            val catchUpStart = System.nanoTime()
-            store.ensureEmbeddings(
-                bookUuid, embedder, upToSpine = boundary.spineIndex, batchSize = Limits.indexingBatchSize,
-            )
-            catchUpMs = millisecondsSince(catchUpStart)
-        }
+        val catchUp = catchUpForQuery() ?: return null
         currentCoroutineContext().ensureActive()
 
         val queryStart = System.nanoTime()
@@ -175,8 +151,8 @@ class SemanticRetriever(
                 "book" to bookUuid,
                 "candidates" to admittedSpans.size.toString(),
                 "returned" to reconstructed.size.toString(),
-                "catchUpSpans" to missing.toString(),
-                "catchUpMs" to catchUpMs.toString(),
+                "catchUpSpans" to catchUp.spans.toString(),
+                "catchUpMs" to catchUp.milliseconds.toString(),
                 "queryMs" to queryMs.toString(),
                 "scoreMs" to millisecondsSince(scoreStart).toString(),
             ),
@@ -184,13 +160,69 @@ class SemanticRetriever(
         return reconstructed
     }
 
+    /**
+     * Whether a live question can search this book's read chapters by meaning
+     * right now, finishing a short tail of unembedded spans on the way.
+     *
+     * The one gate for the open book, whether it is asked about alone or as
+     * the last volume of a series: the model has to be in memory, and the
+     * spans up to the boundary embedded or few enough to finish here
+     * ([Limits.inlineEmbeddingCap]).
+     *
+     * @return how many spans were finished inline and how long that took, or
+     *   null when the caller should fall back to the keyword search.
+     */
+    internal suspend fun catchUpForQuery(): CatchUp? {
+        // A live question never waits for the model to be loaded: it is
+        // answered from the keyword search, or everything read, and the model
+        // that is being warmed meanwhile serves the next one.
+        if (!embedder.isReadyForImmediateQuery()) return null
+        val progress = store.embeddingProgress(
+            bookUuid, embedder.modelId, upToSpine = boundary.spineIndex, ensureSpans = true,
+        )
+        val missing = maxOf(0, progress.total - progress.embedded)
+        if (progress.total <= 0) return null
+        if (missing > Limits.inlineEmbeddingCap) {
+            IssaLog.info(
+                "ask semantic skipped",
+                mapOf(
+                    "book" to bookUuid,
+                    "embedded" to progress.embedded.toString(),
+                    "total" to progress.total.toString(),
+                    "missing" to missing.toString(),
+                ),
+            )
+            return null
+        }
+        if (missing == 0) return CatchUp(0, 0)
+        val catchUpStart = System.nanoTime()
+        store.ensureEmbeddings(
+            bookUuid, embedder, upToSpine = boundary.spineIndex, batchSize = Limits.indexingBatchSize,
+        )
+        return CatchUp(missing, millisecondsSince(catchUpStart))
+    }
+
     /** A span chosen for the prompt, and how badly the question wants it (zero is best). */
     data class Selected(val span: EmbeddedSpan, val priority: Int)
+
+    /** One book's embedded span among several books': which volume of the scope it is from. */
+    internal class PooledSpan(val volumeIndex: Int, val span: EmbeddedSpan)
+
+    /** One volume's keyword hits, best first. */
+    internal class VolumeHits(val volumeIndex: Int, val hits: List<RetrievedPassage>)
+
+    /** A span chosen from several books', its volume, and its priority. */
+    internal data class PooledSelected(val volumeIndex: Int, val span: EmbeddedSpan, val priority: Int)
+
+    /** What [catchUpForQuery] finished on the way: how many spans, and how long it took. */
+    internal data class CatchUp(val spans: Int, val milliseconds: Long)
 
     companion object {
         private fun millisecondsSince(start: Long): Long = (System.nanoTime() - start) / 1_000_000
 
-        private data class SpanKey(val spineIndex: Int, val spanOrdinal: Int)
+        private data class SpanKey(val volumeIndex: Int, val spineIndex: Int, val spanOrdinal: Int)
+
+        private data class SpineKey(val volumeIndex: Int, val spineIndex: Int)
 
         private class OrdinalRange(val startOrdinal: Int, val endOrdinal: Int, val key: SpanKey)
 
@@ -214,48 +246,106 @@ class SemanticRetriever(
             neighbourTopK: Int = Limits.neighbourTopK,
             recencySpans: Int = 3,
             rrfK: Double = Limits.rrfK,
-        ): List<Selected> {
+        ): List<Selected> = selectPooledSpans(
+            queryVector = queryVector,
+            admittedSpans = admittedSpans.map { PooledSpan(0, it) },
+            ftsHitsByVolume = if (ftsHits.isEmpty()) emptyList() else listOf(VolumeHits(0, ftsHits)),
+            currentVolumeIndex = 0,
+            currentBoundary = boundary,
+            limit = limit,
+            currentFloor = 0,
+            neighbourRadius = neighbourRadius,
+            neighbourTopK = neighbourTopK,
+            recencySpans = recencySpans,
+            rrfK = rrfK,
+        ).map { Selected(it.span, it.priority) }
+
+        /**
+         * The same selection over the spans of one book or of several: one
+         * book is volume 0 with no floor. Each volume's keyword hits are
+         * taken turn about by rank, never compared by `bm25()`, which is
+         * relative to each book's own index.
+         *
+         * @param currentVolumeIndex which volume is the open book.
+         * @param currentBoundary the reader's place in it, for the spans of
+         *   their own chapter.
+         * @param currentFloor how many of the [limit] slots the open book's
+         *   best hits are guaranteed. The ones the pooled ranking would not
+         *   have reached are promoted into it.
+         * @return the chosen spans in series order, each with its priority.
+         */
+        internal fun selectPooledSpans(
+            queryVector: FloatArray,
+            admittedSpans: List<PooledSpan>,
+            ftsHitsByVolume: List<VolumeHits>,
+            currentVolumeIndex: Int,
+            currentBoundary: ReadingBoundary,
+            limit: Int,
+            currentFloor: Int,
+            neighbourRadius: Int = Limits.neighbourRadius,
+            neighbourTopK: Int = Limits.neighbourTopK,
+            recencySpans: Int = 3,
+            rrfK: Double = Limits.rrfK,
+        ): List<PooledSelected> {
             if (admittedSpans.isEmpty() || limit <= 0) return emptyList()
 
+            fun key(item: PooledSpan, offsetBy: Int = 0) =
+                SpanKey(item.volumeIndex, item.span.spineIndex, item.span.spanOrdinal + offsetBy)
+
             val scoredDense = admittedSpans
-                .map { it to EmbeddingMath.cosine(queryVector, it.vector) }
+                .map { it to EmbeddingMath.cosine(queryVector, it.span.vector) }
                 .sortedByDescending { it.second }
 
-            val rangesBySpine = HashMap<Int, MutableList<OrdinalRange>>()
-            val spanByKey = HashMap<SpanKey, EmbeddedSpan>(admittedSpans.size * 2)
-            for (span in admittedSpans) {
-                val key = SpanKey(span.spineIndex, span.spanOrdinal)
-                spanByKey[key] = span
-                rangesBySpine.getOrPut(span.spineIndex) { ArrayList() }
-                    .add(OrdinalRange(span.startOrdinal, span.endOrdinal, key))
+            val ordinalRanges = HashMap<SpineKey, MutableList<OrdinalRange>>()
+            val spanByKey = HashMap<SpanKey, PooledSpan>(admittedSpans.size * 2)
+            for (item in admittedSpans) {
+                spanByKey[key(item)] = item
+                ordinalRanges.getOrPut(SpineKey(item.volumeIndex, item.span.spineIndex)) { ArrayList() }
+                    .add(OrdinalRange(item.span.startOrdinal, item.span.endOrdinal, key(item)))
             }
 
             // A keyword hit is a passage; its rank goes to the span that holds
-            // it, and a span is ranked once, by its best passage.
+            // it, and a span is ranked once, by its best passage. The volumes'
+            // hits are taken turn about — one book's are simply its own, in
+            // their order — so one index's scores never outweigh another's.
             val ftsRanks = HashMap<SpanKey, Int>()
-            var nextRank = 1
-            for (hit in ftsHits) {
-                val ordinal = hit.passage.ordinal
-                val match = rangesBySpine[hit.passage.spineIndex]
+            val ftsHits = interleave(ftsHitsByVolume.map { group -> group.hits.map { group.volumeIndex to it.passage } })
+            for ((volumeIndex, passage) in ftsHits) {
+                val ordinal = passage.ordinal
+                val match = ordinalRanges[SpineKey(volumeIndex, passage.spineIndex)]
                     ?.firstOrNull { ordinal >= it.startOrdinal && ordinal <= it.endOrdinal }
                     ?: continue
-                if (match.key !in ftsRanks) {
-                    ftsRanks[match.key] = nextRank
-                    nextRank += 1
-                }
+                if (match.key !in ftsRanks) ftsRanks[match.key] = ftsRanks.size + 1
             }
-            val orderedSpans = if (ftsRanks.isEmpty()) {
+            val ordered: List<PooledSpan> = if (ftsRanks.isEmpty()) {
                 scoredDense.map { it.first }
             } else {
                 scoredDense
-                    .mapIndexed { index, item ->
-                        val key = SpanKey(item.first.spineIndex, item.first.spanOrdinal)
+                    .mapIndexed { index, scored ->
                         val denseScore = 1.0 / (rrfK + (index + 1).toDouble())
-                        val ftsScore = ftsRanks[key]?.let { 1.0 / (rrfK + it.toDouble()) } ?: 0.0
-                        item.first to denseScore + ftsScore
+                        val ftsScore = ftsRanks[key(scored.first)]?.let { 1.0 / (rrfK + it.toDouble()) } ?: 0.0
+                        scored.first to denseScore + ftsScore
                     }
                     .sortedByDescending { it.second }
                     .map { it.first }
+            }
+
+            // The primaries, best first. With a floor, the open book's best
+            // hits that the pooled ranking would have left out of its share
+            // are promoted and taken turn about with the pooled ones, so
+            // neither band outranks the other wholesale; everything else
+            // follows in pooled order.
+            var primaries = ordered
+            val promoted = HashSet<SpanKey>()
+            val floor = minOf(maxOf(0, currentFloor), limit)
+            if (floor > 0) {
+                val pooled = ordered.take(limit - floor)
+                val rest = ordered.drop(limit - floor)
+                val owed = floor - pooled.count { it.volumeIndex == currentVolumeIndex }
+                val promotedHits = rest.filter { it.volumeIndex == currentVolumeIndex }.take(maxOf(0, owed))
+                promoted.addAll(promotedHits.map { key(it) })
+                val waiting = promoted.toSet()
+                primaries = interleave(listOf(pooled, promotedHits)) + rest.filter { key(it) !in waiting }
             }
 
             // The priorities are laid out for `PassageRanker.best`, which breaks
@@ -267,22 +357,29 @@ class SemanticRetriever(
             //                 `spanByKey` holds only the admitted spans)
             //   10,000+       the earlier spans of the reader's chapter, the
             //                 nearest to the reader lowest
+            //
+            // One pass, so a priority is given once and only ever grows.
             val selectedPriorities = LinkedHashMap<SpanKey, Int>()
             var rank = 0
-            for (span in orderedSpans) {
+            for (item in primaries) {
+                // A promoted hit keeps its place until it is taken: the hits
+                // ahead of it, and their neighbours, fill only the room left
+                // over.
+                promoted.remove(key(item))
+                val cap = limit - promoted.count { it !in selectedPriorities }
                 if (selectedPriorities.size >= limit) break
-                val key = SpanKey(span.spineIndex, span.spanOrdinal)
+                if (selectedPriorities.size >= cap) continue
                 val primaryPriority = if (rank == 0) 0 else rank * 2
                 val neighbourPriority = primaryPriority + 1 + (if (rank == 0) 2 else 0)
                 val currentRank = rank
                 rank += 1
 
-                if (key !in selectedPriorities) selectedPriorities[key] = primaryPriority
+                if (key(item) !in selectedPriorities) selectedPriorities[key(item)] = primaryPriority
                 if (currentRank < neighbourTopK && neighbourRadius > 0) {
                     for (delta in -neighbourRadius..neighbourRadius) {
                         if (delta == 0) continue
-                        if (selectedPriorities.size >= limit) break
-                        val neighbourKey = SpanKey(span.spineIndex, span.spanOrdinal + delta)
+                        if (selectedPriorities.size >= cap) break
+                        val neighbourKey = key(item, offsetBy = delta)
                         if (neighbourKey in spanByKey && neighbourKey !in selectedPriorities) {
                             selectedPriorities[neighbourKey] = neighbourPriority
                         }
@@ -291,24 +388,25 @@ class SemanticRetriever(
             }
 
             if (recencySpans > 0) {
-                val chapterSpans = admittedSpans.filter { it.spineIndex == boundary.spineIndex }.takeLast(recencySpans)
+                val chapterSpans = admittedSpans
+                    .filter { it.volumeIndex == currentVolumeIndex && it.span.spineIndex == currentBoundary.spineIndex }
+                    .takeLast(recencySpans)
                 val immediateCount = minOf(Limits.immediateRecencySpans, chapterSpans.size)
                 val immediateStart = chapterSpans.size - immediateCount
-                for ((index, span) in chapterSpans.withIndex()) {
-                    val key = SpanKey(span.spineIndex, span.spanOrdinal)
+                for ((index, item) in chapterSpans.withIndex()) {
                     if (index >= immediateStart) {
-                        selectedPriorities[key] = minOf(selectedPriorities[key] ?: 1, 1)
-                    } else if (key !in selectedPriorities) {
+                        selectedPriorities[key(item)] = minOf(selectedPriorities[key(item)] ?: 1, 1)
+                    } else if (key(item) !in selectedPriorities) {
                         // The lower number is kept longer: when a full prompt
                         // trims its tail, the oldest of these goes first.
-                        selectedPriorities[key] = 10_000 + (immediateStart - 1 - index)
+                        selectedPriorities[key(item)] = 10_000 + (immediateStart - 1 - index)
                     }
                 }
             }
 
             return selectedPriorities.entries
-                .sortedWith(compareBy({ it.key.spineIndex }, { it.key.spanOrdinal }))
-                .mapNotNull { (key, priority) -> spanByKey[key]?.let { Selected(it, priority) } }
+                .sortedWith(compareBy({ it.key.volumeIndex }, { it.key.spineIndex }, { it.key.spanOrdinal }))
+                .mapNotNull { (key, priority) -> spanByKey[key]?.let { PooledSelected(it.volumeIndex, it.span, priority) } }
         }
     }
 }

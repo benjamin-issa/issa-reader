@@ -15,6 +15,7 @@ import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -63,10 +64,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -99,7 +103,9 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import com.benjaminissa.issareader.app.ask.AskAICopy
 import com.benjaminissa.issareader.app.ask.AskCoordinator
+import com.benjaminissa.issareader.app.local.LocalLibrary
 import com.benjaminissa.issareader.app.model.AppModel
 import com.benjaminissa.issareader.app.model.Clipboard
 import com.benjaminissa.issareader.app.model.CustomFonts
@@ -170,6 +176,8 @@ class ReaderEnvironment(
     val nowPlaying: NowPlayingController? = null,
     val ask: AskCoordinator? = null,
     val fontImport: FontImport = FontImport(CustomFonts(fonts), contentResolver = null),
+    /** The reader's own books, which a series may run through as well as the server's. */
+    val local: LocalLibrary? = null,
 )
 
 /** The sheets the reader presents, one at a time. */
@@ -248,6 +256,8 @@ fun ReaderView(
     // Visibility is the whole screen's: the app learns which book is on screen
     // — which is what holds the display awake — while it is still opening.
     DisposableEffect(model) {
+        // Where the read-along tip's quiet hour is kept, beside the guide's flags.
+        model.readAlongTipStore = environment.defaults
         model.setReaderVisible(true)
         onDispose {
             model.setReaderVisible(false)
@@ -269,6 +279,16 @@ fun ReaderView(
 
     // The setting *and* the device: the sparkle shows only where Ask can run.
     val showsAsk = environment.ask?.isOffered == true
+
+    // Ask, opened already listening: what holding the sparkle does, where the
+    // phone has a recogniser of its own. The sheet takes the request up as it
+    // opens.
+    val askByVoice: (() -> Unit)? = environment.ask?.takeIf { showsAsk && it.voice.isAvailable }?.let { ask ->
+        {
+            ask.voice.requestLaunch(uuid)
+            sheet = ReaderSheetKind.ASK
+        }
+    }
 
     BoxWithConstraints(
         Modifier
@@ -384,6 +404,7 @@ fun ReaderView(
             indexing = showsAsk && ask != null && ask.isIndexing(uuid),
             onClose = onClose,
             onSheet = { sheet = it },
+            onAskByVoice = askByVoice,
             stopNarrationEnabled = model.hasNarrationMarker && environment.app?.isHandingOffToReader(model.book.uuid) != true,
             // On the app's scope, not the screen's: a stop that writes an
             // audiobook's position first must not be cut off halfway by the
@@ -493,7 +514,13 @@ fun ReaderView(
         ReaderSheetKind.ASK -> {
             val ask = environment.ask
             if (ask != null) {
-                AskSheet(model = model, coordinator = ask) { sheet = null }
+                AskSheet(
+                    model = model,
+                    coordinator = ask,
+                    app = environment.app,
+                    local = environment.local,
+                    appScope = environment.appScope,
+                ) { sheet = null }
             } else {
                 LaunchedEffect(Unit) { sheet = null }
             }
@@ -627,7 +654,14 @@ private fun PageContent(
             when (ReaderTapZone.of(at.x.toDouble(), pageWidth.value.toDouble(), margin.value.toDouble())) {
                 ReaderTapZone.BACK -> turner.requestTurn(forward = false)
                 ReaderTapZone.FORWARD -> turner.requestTurn(forward = true)
-                ReaderTapZone.MIDDLE -> model.toggleChrome()
+                // The third of a burst of taps on an ebook whose read-along
+                // is a download away is answered with the tip; every other
+                // tap here is the toggle it was.
+                ReaderTapZone.MIDDLE -> if (model.middleTapAsksForReadAlong(at.x.toDouble(), at.y.toDouble())) {
+                    model.presentReadAlongTip()
+                } else {
+                    model.toggleChrome()
+                }
             }
         }
 
@@ -936,6 +970,7 @@ private fun TopBar(
     indexing: Boolean,
     onClose: () -> Unit,
     onSheet: (ReaderSheetKind) -> Unit,
+    onAskByVoice: (() -> Unit)?,
     stopNarrationEnabled: Boolean,
     onStopNarration: () -> Unit,
     modifier: Modifier = Modifier,
@@ -951,7 +986,10 @@ private fun TopBar(
         LocalConfiguration.current.screenWidthDp.toFloat(), showsAsk,
         glyphDp = barGlyphWidth.value, paddingDp = 20f,
     )
-    val overflow = ReaderOverflow.of(foldsFind = !fit.showsFind, foldsMarks = !fit.showsMarks, hasNarration = model.hasNarration)
+    val overflow = ReaderOverflow.of(
+        foldsFind = !fit.showsFind, foldsMarks = !fit.showsMarks,
+        hasNarration = model.hasNarration, offersReadAlong = model.offersReadAlong,
+    )
     Row(
         modifier
             .fillMaxWidth()
@@ -971,6 +1009,9 @@ private fun TopBar(
             Box(contentAlignment = Alignment.CenterStart) {
                 // The sparkle says its state with the glyph: a pulse while an
                 // answer is being worked out, the accent's dot when one waits.
+                // A tap opens Ask to type; a long press opens it listening.
+                // To TalkBack the long press is an action by name, as the
+                // iPhone's is, and its hint is worded from that name.
                 BarGlyph(
                     Symbols.sparkles, askState.label, theme, enabled = visible, modifier = Modifier.testTag("reader.ask"),
                     glyph = {
@@ -978,6 +1019,8 @@ private fun TopBar(
                             AskSparkle(askState, tint = theme.text.color, dot = theme.accent.color)
                         }
                     },
+                    onLongClick = onAskByVoice,
+                    onLongClickLabel = AskAICopy.VOICE_ACTION_LABEL,
                 ) {
                     onSheet(ReaderSheetKind.ASK)
                 }
@@ -1020,7 +1063,7 @@ private fun TopBar(
                 modifier = Modifier.testTag("reader.contents"),
             ) { onSheet(ReaderSheetKind.CONTENTS) }
             is ReaderOverflow.Menu -> Box {
-                BarGlyph(Symbols.ellipsisCircle, "More", theme, enabled = visible, modifier = Modifier.testTag("reader.more")) { menu = true }
+                MoreGlyph(model, theme, enabled = visible) { menu = true }
                 PaperMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     for (row in overflow.rows) {
                         val (title, icon) = when (row) {
@@ -1028,6 +1071,12 @@ private fun TopBar(
                             ReaderOverflow.Row.MARKS -> "Marks" to Symbols.bookmarkSquare
                             ReaderOverflow.Row.CONTENTS -> "Contents" to Symbols.listBullet
                             ReaderOverflow.Row.STOP_NARRATION -> "Stop Narration" to Symbols.stopCircle
+                            // A composable of its own: its words follow a
+                            // download, and are its own to be recomposed for.
+                            ReaderOverflow.Row.READ_ALONG -> {
+                                ReadAlongMenuRow(model) { menu = false }
+                                continue
+                            }
                         }
                         // Stop Narration is always in a narrated book's menu,
                         // greyed while nothing is lit and during a hand-off.
@@ -1045,6 +1094,7 @@ private fun TopBar(
                                     ReaderOverflow.Row.MARKS -> onSheet(ReaderSheetKind.MARKS)
                                     ReaderOverflow.Row.CONTENTS -> onSheet(ReaderSheetKind.CONTENTS)
                                     ReaderOverflow.Row.STOP_NARRATION -> onStopNarration()
+                                    ReaderOverflow.Row.READ_ALONG -> Unit
                                 }
                             },
                         )
@@ -1052,6 +1102,30 @@ private fun TopBar(
                 }
             }
         }
+    }
+}
+
+/**
+ * The ellipsis button, with the ring around it while the read-along downloads
+ * and the tip hanging from it.
+ *
+ * Its own composable, so that the ring, and what TalkBack calls the button
+ * while the ring is drawn, are redrawn for the download's progress without
+ * the bar they stand in.
+ */
+@Composable
+private fun MoreGlyph(model: ReaderModel, theme: ReaderTheme, enabled: Boolean, onClick: () -> Unit) {
+    val offer = model.readAlongOffer
+    // Where the button stands in the window, for the tip that hangs from it.
+    var frame by remember { mutableStateOf<Rect?>(null) }
+    Box(Modifier.onGloballyPositioned { frame = it.boundsInWindow() }) {
+        BarGlyph(
+            // The glyph's own name, and the ring's in words while it is drawn.
+            Symbols.ellipsisCircle, offer.spokenProgress?.let { "More. $it" } ?: "More", theme,
+            enabled = enabled, modifier = Modifier.testTag("reader.more"), onClick = onClick,
+        )
+        offer.ringFraction?.let { ReadAlongRing(it, theme, Modifier.matchParentSize()) }
+        frame?.let { if (model.showsReadAlongTip) ReadAlongTip(model, it) }
     }
 }
 
@@ -1077,19 +1151,34 @@ private fun BarGlyph(
     iconSize: Dp = 24.dp,
     modifier: Modifier = Modifier,
     glyph: (@Composable () -> Unit)? = null,
+    onLongClick: (() -> Unit)? = null,
+    onLongClickLabel: String? = null,
     onClick: () -> Unit,
 ) {
     Box(
         modifier
             .size(width = barGlyphWidth, height = readerBarHeight)
-            .clickable(
+            .combinedClickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = glyphIndication(20.dp),
                 enabled = enabled,
                 role = Role.Button,
+                onLongClickLabel = onLongClickLabel.takeIf { onLongClick != null },
+                onLongClick = onLongClick,
                 onClick = onClick,
             )
-            .semantics { contentDescription = label },
+            .semantics {
+                contentDescription = label
+                // A screen reader's own menu of actions, where a press cannot be held.
+                if (onLongClick != null && onLongClickLabel != null && enabled) {
+                    customActions = listOf(
+                        CustomAccessibilityAction(onLongClickLabel) {
+                            onLongClick()
+                            true
+                        },
+                    )
+                }
+            },
         contentAlignment = Alignment.Center,
     ) {
         if (glyph != null) {

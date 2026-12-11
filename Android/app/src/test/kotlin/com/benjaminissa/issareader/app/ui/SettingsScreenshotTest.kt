@@ -138,7 +138,7 @@ class SettingsScreenshotTest {
             ask.registerSignIn(
                 ProviderKind.OPENAI,
                 OpenAiOAuthSession("at_1", "rt_1", Instant.now().plusSeconds(3600), "oaiapp_issued", "urn:uuid:host-1", "reader@example.com"),
-                ProviderModel("gpt-6.2-sol", "GPT-6.2 Sol", 1_050_000),
+                ProviderModel("gpt-6.1-terra", "GPT-6.1 Terra", 1_050_000),
                 makeDefault = true,
             )
             shot("settings-ask-ai-402") {

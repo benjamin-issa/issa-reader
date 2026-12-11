@@ -331,5 +331,29 @@
   "arrow.down.to.line": [
     "download",
     false
+  ],
+  "mic.fill": [
+    "mic",
+    true
+  ],
+  "stop.fill": [
+    "stop",
+    true
+  ],
+  "globe": [
+    "language",
+    false
+  ],
+  "folder": [
+    "folder",
+    false
+  ],
+  "pencil": [
+    "edit",
+    false
+  ],
+  "exclamationmark.circle": [
+    "error",
+    false
   ]
 }

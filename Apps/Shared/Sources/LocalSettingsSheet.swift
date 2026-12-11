@@ -48,7 +48,7 @@ struct LocalSettingsSheet: View {
                 Section {
                     Button {
                         dismiss()
-                        route?.showsListSignedOut = false
+                        route?.showSignIn()
                     } label: {
                         Text("Connect to a Storyteller server")
                             .foregroundStyle(Palette.tangerinePressed)

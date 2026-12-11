@@ -48,6 +48,7 @@ import com.benjaminissa.issareader.app.ui.ask.PillStyle
 import com.benjaminissa.issareader.app.ask.LinkedSentence
 import com.benjaminissa.issareader.ask.ProviderKind
 import com.benjaminissa.issareader.ask.ProviderModel
+import com.benjaminissa.issareader.ask.modelGroups
 import com.benjaminissa.issareader.core.diagnostics.IssaLog
 import com.benjaminissa.issareader.ui.EInk
 import com.benjaminissa.issareader.ui.Metrics
@@ -113,6 +114,9 @@ internal fun ProviderKeyEntry(kind: ProviderKind, coordinator: AskCoordinator, o
     // outlined in the alert colour for that one.
     var refused by remember(kind) { mutableStateOf(false) }
     var chosen by remember(kind) { mutableStateOf<ProviderModel?>(null) }
+    // Whether "Other models" is unfolded: decided as the list arrives, and
+    // the reader's from then on.
+    var othersOpen by remember(kind) { mutableStateOf(false) }
     // A new account starts as the default; a key that replaces one — a new
     // key, one entered again, a key in place of a sign-in — starts where the
     // reader left the default, and keeps its switch as it was.
@@ -132,7 +136,9 @@ internal fun ProviderKeyEntry(kind: ProviderKind, coordinator: AskCoordinator, o
             try {
                 val models = coordinator.models(kind, candidate)
                 checked = candidate
-                chosen = models.preferred(kind)
+                // A reader already connected keeps the model they chose.
+                chosen = coordinator.modelToTick(kind, models)
+                othersOpen = kind.modelGroups(models, chosen).othersStartOpen
                 step = KeyStep.Choose(models)
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -148,27 +154,43 @@ internal fun ProviderKeyEntry(kind: ProviderKind, coordinator: AskCoordinator, o
         is KeyStep.Choose -> {
             // Back from the models is back to the key, which is still there.
             BackHandler { step = KeyStep.Enter }
-            SettingsPage(title = AskAICopy.MODEL_TITLE, onBack = { step = KeyStep.Enter }, largeTitle = false, listTag = "screen.aiKey") {
-                modelChoices(kind, current.models, chosen, onChoose = { chosen = it })
-                makeDefaultSection(kind.displayName, makeDefault) { makeDefault = it }
-                agreeFooter(
-                    consent = AskAICopy.keyConsent(kind),
-                    title = AskAICopy.KEY_AGREE,
-                    enabled = chosen != null,
-                    onClick = {
-                        val model = chosen ?: return@agreeFooter
-                        // Stored only now.
-                        if (checked.isNotEmpty() && coordinator.registerKey(kind, checked, model, makeDefault)) {
-                            key = ""
-                            checked = ""
-                            onDone()
-                        } else {
-                            problem = KEY_NOT_SAVED
-                            refused = false
-                            step = KeyStep.Enter
-                        }
-                    },
-                )
+            SettingsPage(
+                title = AskAICopy.MODEL_TITLE,
+                onBack = { step = KeyStep.Enter },
+                largeTitle = false,
+                listTag = "screen.aiKey",
+                // Everything that finishes the page, fixed under the list
+                // rather than at the end of it.
+                bottomBar = {
+                    AskPinnedBar(
+                        details = {
+                            MakeDefaultSwitch(kind.displayName, makeDefault) { makeDefault = it }
+                            KeyConsent(AskAICopy.keyConsent(kind))
+                        },
+                    ) {
+                        AskPill(
+                            AskAICopy.KEY_AGREE,
+                            onClick = {
+                                val model = chosen ?: return@AskPill
+                                // Stored only now.
+                                if (checked.isNotEmpty() && coordinator.registerKey(kind, checked, model, makeDefault)) {
+                                    key = ""
+                                    checked = ""
+                                    onDone()
+                                } else {
+                                    problem = KEY_NOT_SAVED
+                                    refused = false
+                                    step = KeyStep.Enter
+                                }
+                            },
+                            enabled = chosen != null,
+                            fillWidth = true,
+                            modifier = Modifier.testTag("aiKey.agree"),
+                        )
+                    }
+                },
+            ) {
+                modelChoices(kind, current.models, chosen, onChoose = { chosen = it }, othersOpen, onOthersOpen = { othersOpen = it })
             }
         }
         KeyStep.Enter, KeyStep.Checking -> {

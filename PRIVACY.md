@@ -1,6 +1,6 @@
 # Privacy Policy — Issa Reader
 
-**Effective 3 December 2026.**
+**Effective 8 December 2026.**
 
 ## The short version
 
@@ -13,23 +13,33 @@ sign-in all travel between your device and *that* server. The developer of Issa
 Reader operates no server, receives no copy of any of it, and has no technical
 means of obtaining it.
 
-Issa Reader can also open EPUB books you choose from your own files, with no
-server at all. Those books, and your place in them, stay on your device.
+Issa Reader can also open EPUB books you choose from your own files, or
+download from a book catalog (OPDS) whose address you add, with no Storyteller
+server at all. Those books, and your place in them, stay on your device, unless
+you choose to send a question about one to an AI service, as described below. A
+catalog you add is contacted only when you add it, browse it or download from
+it.
+
+On Apple Watch, the app talks to the same Storyteller server and to your own
+iPhone, and to no one else.
 
 "Ask AI about your books" answers on your device unless you choose otherwise. If
 you turn on Apple's servers in Settings › Ask AI, a question you send there goes
-to Apple's Private Cloud Compute, with the book you are reading up to your place.
-If you connect your own Anthropic or OpenAI account in Settings › Ask AI, a
-question you send to that provider goes there, with the book you are reading up
-to your place, under your account with them. Nothing changes unless you turn one
-of these on.
+to Apple's Private Cloud Compute, with passages from the book you are reading,
+up to your place (and, when you choose to ask across a series, excerpts from
+earlier downloaded whole-number books in that series).
+If you connect your own Anthropic or OpenAI account in Settings › Ask AI (an API
+key, or your ChatGPT sign-in), a question you send to that provider goes there,
+with the book you are reading up to your place (and, when you choose to ask across a series, excerpts from
+earlier downloaded whole-number books in that series), under your account with
+them. Nothing changes unless you turn one of these on.
 
 The rest of this document says exactly what that means, because Apple's
 [App Store Review Guideline 5.1.1(i)](https://developer.apple.com/app-store/review/guidelines/#privacy)
 requires a policy to identify what is collected, name every third party that
 receives data, and explain retention and deletion. All three are answered below.
 
-## Three parties, and which is which
+## The parties, and which is which
 
 Confusing these is the single easiest mistake to make about an app of this shape,
 so they are named up front.
@@ -39,11 +49,12 @@ so they are named up front.
 | **Issa Reader** (this app) | Software that runs on your Apple devices. Published by the developer named at the end of this policy. Collects nothing. |
 | **Your Storyteller server** | A computer you or somebody you know operates, at an address you type into the app. It holds your library and your reading position. **It is not operated by the developer of Issa Reader.** |
 | **Apple** | Distributes the app, and provides system features the app uses. Apple's own privacy policy governs anything Apple receives. |
-| **An AI provider you choose** (optional) | Anthropic or OpenAI, only if you add your own API key in Settings › Ask AI. Their privacy policy governs what they receive, under your account with them. |
+| **An AI provider you choose** (optional) | Anthropic or OpenAI, only if you add your own API key in Settings › Ask AI, or sign in there with your ChatGPT account. Their privacy policy governs what they receive, under your account with them. |
+| **A catalog you add** (optional) | A book catalog (OPDS) at an address you type into the app, run by whoever publishes it. **It is not operated by the developer of Issa Reader.** Its operator's own policy governs what it receives. |
 
 This policy covers the first only. What your server does with your data is
 governed by whoever runs it — which, for most people using Issa Reader, is
-themselves.
+themselves. The same goes for a catalog and whoever runs that.
 
 ## What the app collects
 
@@ -64,7 +75,9 @@ The app stores the following locally. None of it leaves your device except as
 described in the next section.
 
 - **A sign-in token for your server**, held in the iOS/macOS Keychain. This is a
-  credential for your server, not an account with the developer.
+  credential for your server, not an account with the developer. If you use the
+  Apple Watch app, the Watch holds a copy of the same token in its own Keychain
+  (see *On your Apple Watch*, below).
 - **Your own AI keys or ChatGPT sign-in session, if you add any**, held in the
   iOS/macOS Keychain on this device only — never synced to your other devices,
   never restored to a different one from a backup, and never written to the log
@@ -92,15 +105,25 @@ described in the next section.
   below).
 - **A text index of a book you ask questions about** — one small database per
   book, holding that book's own words so the app can search what you have
-  already read. It is built on your device the first time you ask a question
-  about that book, is excluded from iCloud backup, and is deleted when you
-  delete the download, remove a book you added from your files, or sign out
-  (books from your server). Your questions and the answers are never written
-  down: they exist while the sheet is open and are gone when you close it.
+  already read. It is built on your device when you open Ask for a book (and for
+  earlier downloaded whole-number books in the same series when Apple's servers
+  or a connected AI account is available), is excluded from iCloud backup, and
+  is deleted when you delete the download, remove a book you added from your
+  files, or sign out (books from your server). Your questions and the answers
+  are never written down: they exist while the sheet is open and are gone when
+  you close it.
+- **Ask by voice stays on your device.** If you hold the Ask button or tap the
+  microphone in the Ask sheet, Issa Reader transcribes your spoken question
+  locally using Apple's on-device Speech framework (downloading Apple's on-device
+  language model from Apple once if your device does not already have it). Audio
+  is processed in memory, is never written to disk, and never leaves your device.
+  Transcribed text stays in the Ask box until you choose to send it, at which
+  point it follows whichever answerer you selected below.
 - **An optional on-device search model**, if you choose to download it in
   Settings › Ask AI about this book (~307 MB, excluded from iCloud backup). It
-  indexes the book locally on your device; only what you have already read is
-  ever searched, and the download can be removed at any time from Settings.
+  indexes the book locally on your device; only what you have already read in
+  the current book (plus earlier downloaded books if you ask across a series)
+  is ever searched, and the download can be removed at any time from Settings.
 - **Books you add from your files** — a copy of each EPUB you choose, its cover
   and any narration extracted from it, kept in the app's own container and
   excluded from iCloud backup (the original stays where you chose it from). Your
@@ -108,15 +131,27 @@ described in the next section.
   app's local database, which is backed up like the rest of it. Removing a book
   deletes the copy, its position and its highlights; the original file is not
   touched. Signing out of a server does not remove them.
+- **Catalogs you add, and the books you download from them** (from version
+  1.11.0). For each catalog: the name you gave it, its address, the date you
+  added it, and, if it asks for a sign-in, your username and the kind of sign-in
+  it uses. These are kept in a file in the app's container, which is included in
+  device backups. A catalog's password is held in the iOS/macOS Keychain on this
+  device only, and is deleted when you remove the catalog. A book you download
+  from a catalog is kept exactly as a book from your files is, with a note of
+  which catalog it came from. The pages of a catalog and its covers are held in
+  memory while you browse and are not kept.
 
 Deleting the app deletes all of the above. One exception on the Mac: macOS keeps
 Keychain items after an app is deleted, so remove your AI keys or ChatGPT
-sign-in in Settings › Ask AI before deleting the app from a Mac.
+sign-in in Settings › Ask AI, and any catalog you signed in to, before deleting
+the app from a Mac.
 
 ## What the app sends, and to whom
 
-Exactly two destinations, and up to two more only if you add them. There are no
-others.
+Two destinations, and others only if you add them or turn them on: Apple's
+servers for a question, an AI provider, the one-time download of the optional
+search model, a catalog, and your own Apple Watch. Each is described below.
+There are no others.
 
 **1. The Storyteller server you configured.** The app sends your sign-in, and
 thereafter an authentication token, in order to list your library, download books
@@ -131,9 +166,13 @@ Apple between devices signed into your Apple Account, is governed by
 [Apple's Privacy Policy](https://www.apple.com/legal/privacy/), and can be turned
 off in system settings. The developer receives nothing from it.
 
-**Books you add from your files are never sent anywhere** — not to your server,
-not to Handoff, Spotlight or the widget. They are read from the copy on your
-device, and nothing about them leaves it.
+**Books you add from your files, or download from a catalog, are not sent to
+your server, to Handoff, Spotlight or the widget.** They are read from the copy
+on your device. One thing can send part of such a book, and it is yours to
+choose: a question about it that you send to Apple's servers or to an AI account
+carries passages from it, exactly as it would for a book from your server (see
+below), and so does a question across a series that such a book belongs to.
+Asked on your device, nothing about the book leaves it.
 
 **"Ask AI about your books" keeps everything on your device unless you choose
 otherwise, one question at a time.** By default it is answered by Apple's
@@ -149,8 +188,17 @@ own AI key (below), which is then what answers.
 Settings › Ask AI, after a screen that says what they are sent; from then on
 they are one of the places the Ask screen offers for a question, and you can
 make them the starting point for new questions. A question you send there goes
-to Apple's Private Cloud Compute servers with the book you are reading, up to
-your place, and the answer comes back. Nothing from after your place is sent.
+to Apple's Private Cloud Compute servers with passages from the book you are
+reading, chosen from what you have read up to your place, and the answer comes
+back. When you choose to ask across a series, excerpts from earlier
+whole-number books of that series already downloaded on your device are sent
+too, from anywhere in those books, with book numbers: the number of the book you
+are reading, the numbers of the earlier books, and the numbers of any earlier
+books that could not be searched. Nothing from after your place in the current
+book is sent. Once you have turned Apple's servers on, opening the Ask screen
+with them chosen may contact them once before you ask anything, to get the
+model ready; that request carries the app's fixed instructions for answering
+and nothing from any book.
 Governed by [Apple's privacy policy](https://www.apple.com/legal/privacy/).
 Requests count against a daily allowance tied to your Apple Account. The
 developer receives nothing, either way. Each request to Apple's servers stands
@@ -177,7 +225,15 @@ your ChatGPT account (`auth.openai.com`) to use your ChatGPT plan. Nothing about
 Ask changes until you do. Adding one shows what will be sent and to whom, and
 saves nothing until you agree. After that, a question goes to that provider only
 when you choose it in the Ask screen, or make it your default in Settings: the
-question and the book you are reading, up to your place. If you ask follow-up
+question and the book you are reading, up to your place (plus, when you choose
+to ask across a series, excerpts from anywhere in earlier whole-number books of
+that series already downloaded on your device, with the number of the book you
+are reading, the numbers of the earlier books, and the numbers of any that
+could not be searched). With an API key, when the question and the book text
+together come close to what the model can take — in practice, a long book, however
+short the question — they may first be sent to the same provider's
+token-counting service, to measure whether they fit; that request carries the
+same question and book text, to the same company, under the same key. If you ask follow-up
 questions while that Ask screen stays open, earlier questions and answers from
 that screen are sent again to the same provider so it can keep the thread
 together. Everything in the conversation stays in memory only and is gone when
@@ -200,11 +256,136 @@ Intelligence, a key or ChatGPT account you connect is what answers. If the
 provider cannot answer, the app says why; it never sends the question somewhere
 else on its own. The developer receives nothing.
 
+**4. A catalog, only if you add one (from version 1.11.0).** On the sign-in
+screen and under **On this iPhone** (**On this iPad**, **Books on This Mac**)
+you can add a book catalog (OPDS) by typing its address. The app then asks that
+address, and the addresses its pages name, for what you open: the catalog's
+pages, a search you type (the words go in the request), cover images, and a book
+you choose to download. A cover or a book may be served by a different host
+than the catalog itself, if the catalog's pages say so. These are ordinary web
+requests: the catalog, and any such host, sees your IP address, the page or file
+asked for, and the standard details a web request carries (such as the app's
+name and version and your device's language). The app keeps no cookies from a catalog and
+sends it no identifier, and nothing about your library, your reading position,
+your highlights or your Storyteller server. If a catalog asks for a sign-in, the
+username and password you type are sent only after you press the button, and
+only to the address the form shows when you press it: never to another host,
+including one that address later redirects to. The app tries HTTPS first. If you type an `http://`
+address, or a bare address that answers only over HTTP, that traffic is
+unencrypted, a password included; the form warns you and the button names the
+address before anything is sent. What a catalog logs or retains is determined
+by its operator. The developer receives nothing.
+
+**5. Your own Apple Watch, if you install the Watch app (from version 1.11.0).**
+See *On your Apple Watch*, below.
+
 **If you choose to share a diagnostics log**, the export goes wherever *you* send
 it — mail, messages, a file. Credentials are redacted before they are written, but
 the log does describe your activity in the app and may contain your server's
 address and book titles. Read it before sending it to anyone, including the
 developer.
+
+## On your Apple Watch
+
+From version 1.11.0, Issa Reader has an Apple Watch app. It downloads read-along
+books to the Watch so you can listen without your iPhone nearby. It is part of
+the same app and held to the same rule: nothing goes to the developer. It has no
+"Ask AI" and no catalogs, so nothing in those sections applies to it.
+
+**What the Watch keeps.** None of it leaves the Watch except as described under
+the next heading.
+
+- A sign-in token for your server, in the Watch's own Keychain, on the Watch
+  only; and, in the app's preferences, your server's address, the name you
+  are signed in under, and your account's identifier on that server, which is
+  how the Watch can tell that a different account has signed in.
+- A cached copy of your library's list — titles, authors and covers, with each
+  book's reading status and saved place as your server last gave them — so the
+  list draws offline. It is emptied when the Watch signs out; the covers of
+  books still on the Watch stay with those books.
+- The read-along books you download to the Watch.
+- For each of those books: its size, your place in it, and when you last opened
+  it and finished it. Your place is kept after a book is removed, so you can
+  pick it up again.
+- Places not yet sent to your server, which wait on the Watch until it can
+  reach the server. If the Watch signs out first, it tries for a few seconds
+  to send them and then deletes any it could not; they are never sent under
+  another account.
+- Which books the iPhone asked it to remove while one of them was playing, so
+  the removal still happens after the app is closed, and a counter that puts
+  the iPhone's requests in order.
+- The Watch's settings: speed, the speaker rule, how finished books are cleared,
+  how much room books may take, what a double tap and the Action button do,
+  whether your current book is kept on the Watch, and whether your iPhone
+  offers to continue from it. With them, a note that the speaker has been used
+  and one that a sign-out notice has been read.
+- A small snapshot of the current book — title, author, chapter, progress and a
+  small cover — for the complications and the Smart Stack card, in a container
+  readable only by Issa Reader on the Watch and its own widgets.
+- From build 80, a record of the last time you pressed Play and the Watch was
+  asked for its sound: when, whether the Watch gave it, the error code if not,
+  the kinds and names of the outputs it listed (for example "AirPods Pro"),
+  whether it was charging and your speaker setting. It is shown in Settings ›
+  Sound check, so that a problem with headphones can be described; it stays on
+  the Watch, and the app's diagnostics log records only the kinds of outputs,
+  never their names.
+
+**What the Watch sends, and to whom.** Two destinations.
+
+*Your Storyteller server*, directly from the Watch. It sends the sign-in token
+in order to list your library and its covers, download a book (over Wi-Fi), and
+record how far through it you are: the same requests your iPhone makes, to the
+same address.
+
+*Your own iPhone*, over Apple's link between an iPhone and the Watch paired with
+it. That link is Apple's, runs only between your two devices, and is governed by
+[Apple's Privacy Policy](https://www.apple.com/legal/privacy/). Over it:
+
+- the iPhone gives the Watch your server's address and the name you are signed
+  in under, and, when the Watch asks, the sign-in token itself. The token is
+  handed over only in the direct answer to that request; it is never left in
+  the link's own storage;
+- the two keep the Watch's settings the same on both;
+- the iPhone tells the Watch which books you chose to keep on it, and when you
+  remove one or sign the Watch out from the iPhone. Each of these carries a
+  counter and nothing else about you, so a message that arrives late is not
+  mistaken for a new one;
+- the Watch tells the iPhone which books are on it, by title, how large each
+  is, how far each download has got, and how much room they take together. It
+  does not report how much free space the Watch has;
+- each tells the other when it last saved a place in a book, so "Picked up from
+  iPhone" and "Listened on Apple Watch" can be shown;
+- a bookmark you make on the Watch is handed to the iPhone, because bookmarks
+  are kept on the device and not on your server;
+- "Play on iPhone" sends the book and your place to the iPhone.
+- From build 80, while a book is playing on the iPhone, the iPhone tells the
+  Watch which book it is (its identifier and title) and when it last confirmed
+  it, so the Watch can offer its Now Playing controls; it tells the Watch again
+  when the book stops.
+
+**What the iPhone keeps about the Watch.** In the app's preferences on the
+iPhone: which books you chose to keep on the Watch, the Watch's settings, and
+what the Watch last reported — the books on it, their sizes and progress, and
+where and when you last listened there. Signing out of your server on the
+iPhone leaves the list of what is on the Watch in place, because the books are
+still on the Watch and that list is how you remove them from the iPhone;
+deleting the app removes it.
+
+**Signing in.** The Watch normally uses your iPhone's sign-in: one token, held
+on both devices. "Sign out of this Watch" makes the Watch forget its copy.
+Signing out on the iPhone signs the Watch out as well. Either way the books
+already on the Watch stay and still play, each with its place. If a different
+account then signs in to the same library, the Watch clears those places
+first, so one reader's place is never written into another's library. Where there is no
+signed-in iPhone to ask, the Watch can sign in on its own: it shows a short code
+and an address, you approve the code on your server's own page in a browser, and
+your server gives the Watch a token of its own; signing that Watch out also asks
+your server to end that session. No password is ever typed on the Watch.
+
+**Removing things.** Removing a book on the Watch deletes its files from the
+Watch. A finished book is removed a day after you finish it unless you choose to
+keep it, and when books outgrow the room you allowed, the one opened longest ago
+goes first. Deleting the Watch app removes everything it kept.
 
 ## Third parties
 
@@ -212,17 +393,25 @@ Apple's guideline requires that any third party receiving user data offer
 equivalent protection. **No third party receives user data from this app**, so
 the requirement is satisfied by there being nothing to pass on. The exceptions
 are yours to make: a question you choose to send to Apple's servers, which
-Apple's privacy policy governs, and one you choose to send to an AI provider with
-your own key, which goes to your own account with them under their terms. For
+Apple's privacy policy governs; one you choose to send to an AI provider with
+your own key or ChatGPT sign-in, which goes to your own account with them under
+their terms; and the requests you make of a catalog you added. For
 completeness:
 
 - **GRDB** — a database library. Runs entirely on your device; sends nothing.
-- **Apple** — distributes the app and provides Handoff, Keychain, Spotlight and
-  the widget system. Governed by Apple's own privacy policy. If you turn on
+- **Apple** — distributes the app and provides Handoff, Keychain, Spotlight,
+  the widget system, on-device speech recognition and the link between an
+  iPhone and its Apple Watch. Governed by Apple's own privacy policy. If you turn on
   Apple's servers and send a question there, Apple's Private Cloud Compute
   answers it, as described above.
-- **Anthropic and OpenAI** — receive nothing unless you add your own key and
-  send a question to them, as described above.
+- **Anthropic and OpenAI** — receive nothing unless you add your own key, or
+  sign in with ChatGPT, and send a question to them, as described above.
+  Signing in with ChatGPT is itself a request to OpenAI.
+- **GitHub** — serves the optional search model's files if you choose to
+  download it and Apple cannot supply them, and receives nothing about you,
+  your books or your questions beyond that download request.
+- **A catalog you add, and any host its pages point to for a cover or a book** —
+  receives the requests described above because you directed the app to it.
 - **Your server operator** — receives the data described above because you
   directed the app to talk to them. If that is you, you are your own operator.
 - **The Storyteller project** — publishes the server software under the MIT
@@ -245,8 +434,13 @@ can:
 - sign out in **Settings**, which discards the stored token and, at your option,
   the books you have downloaded;
 - delete individual downloads under **Downloads & storage**;
-- remove a book you added from your files under **On this iPhone** (**On this
-  iPad**, **Books on This Mac**);
+- remove a book you added from your files or downloaded from a catalog under
+  **On this iPhone** (**On this iPad**, **Books on This Mac**);
+- remove a catalog in the same place, which deletes its saved address, username
+  and password; books you downloaded from it stay until you remove them;
+- remove an AI key, or sign out of ChatGPT, under **Settings › Ask AI**;
+- on Apple Watch, remove a book or choose **Sign out of this Watch** in the
+  Watch app, or delete the Watch app, which removes everything it kept;
 - delete the app, which removes the entire container — token, cache, downloads,
   preferences, widget snapshot and log;
 - the diagnostics log discards itself after six hours regardless.
@@ -255,8 +449,15 @@ can:
 operator and for Storyteller's own controls. The developer of Issa Reader cannot
 reach it.
 
-**Withdrawing consent** is therefore simply signing out or deleting the app; there
-is no separate consent held by the developer to withdraw.
+**At Apple, an AI provider or a catalog:** what each keeps of a question you
+sent it, or of the requests you made of it, is governed by its own policy; the
+developer holds none of it. Turning Apple's servers off, removing a key, signing
+out of ChatGPT or removing a catalog stops any more being sent.
+
+**Withdrawing consent** is therefore simply turning Apple's servers off,
+removing an AI key, signing out of ChatGPT, removing a catalog, signing out or
+deleting the app; there is no separate consent held by the developer to
+withdraw.
 
 ## Your rights under GDPR, UK GDPR and CCPA
 
@@ -268,22 +469,28 @@ The developer of Issa Reader is **not a data controller or data processor of any
 personal data** in connection with this app, holding none. Those rights are
 therefore exercised against the operator of the Storyteller server you use — which
 is very often yourself. If somebody else runs your server, direct your request to
-them.
+them. For a catalog you added, the same goes for whoever runs it; for a
+question you sent to Apple's servers or to an AI provider, that company.
 
 ## Children
 
 Issa Reader is not directed at children and knowingly collects no information
 from anyone, of any age. It contains no advertising, no in-app purchases, no
-social features and no messaging. The books shown are whatever the server you
-connect to provides; the app itself supplies none.
+social features and no messaging. The books shown are whatever the server or
+catalog you connect to provides, or you add from your own files; the app itself
+supplies none.
 
 ## Security
 
-Your sign-in token is stored in the system Keychain rather than in ordinary app
-storage. Network requests to your server use HTTPS wherever your server offers it;
+Your sign-in token, any AI key or ChatGPT sign-in you add, and any catalog
+password are stored in the system Keychain rather than in ordinary app storage.
+Network requests to your server use HTTPS wherever your server offers it;
 if you deliberately enter an `http://` address for a server on your own network,
-the app honours that choice, and that traffic is unencrypted. Data on your device
-is protected by your device passcode and Apple's file protection.
+the app honours that choice, and that traffic is unencrypted. The same holds for
+a catalog, where the app also warns you before a password would travel
+unencrypted. Requests to an AI provider and to OpenAI's sign-in use HTTPS only.
+Data on your device is protected by your device passcode and Apple's file
+protection.
 
 No system is perfectly secure, and no assurance of absolute security is given.
 
@@ -293,8 +500,8 @@ Issa Reader is free, open-source software published under the MIT licence and
 provided **"as is", without warranty of any kind**, as set out in the
 [LICENSE](LICENSE) file. To the fullest extent permitted by law, the developer
 accepts no liability for the practices, security, availability or content of any
-Storyteller server, for the Storyteller software itself, or for any loss arising
-from use of this app.
+Storyteller server or catalog, for the Storyteller software itself, or for any
+loss arising from use of this app.
 
 Nothing in this policy limits any right you have that cannot lawfully be limited.
 

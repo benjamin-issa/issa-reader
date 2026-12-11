@@ -311,7 +311,7 @@ object ProviderCatalog {
                 val planEntries = (listing["models"] as? JsonArray)?.takeIf { kind == ProviderKind.OPENAI } ?: throw Failure.Unreachable
                 val parsed = planEntries.mapNotNull { (it as? JsonObject)?.let(::parseOpenAiOAuthModel) }
                 if (parsed.isEmpty()) throw if (isOAuth) Failure.PlanHasNoModels else Failure.NoModels
-                return prioritised(parsed, kind.preferredModelId)
+                return prioritised(parsed, kind)
             }
             models += entries.mapNotNull { (it as? JsonObject)?.let { entry -> parse(entry, kind) } }
             if (kind != ProviderKind.ANTHROPIC || listing.boolean("has_more") != true) break
@@ -341,13 +341,19 @@ object ProviderCatalog {
     }
 
     /**
-     * The server's own order, each model once, with the preferred model moved
-     * to the top when it is there.
+     * The server's own order, each model once, with the preferred model
+     * ([ProviderKind.preferredModel]) moved to the top.
      */
-    internal fun prioritised(models: List<ProviderModel>, preferredId: String): List<ProviderModel> {
+    internal fun prioritised(models: List<ProviderModel>, kind: ProviderKind): List<ProviderModel> {
         val unique = models.distinctBy { it.id }
-        val preferred = unique.firstOrNull { it.id == preferredId } ?: return unique
-        return listOf(preferred) + unique.filter { it.id != preferredId }
+        return leading(kind.preferredModel(unique), unique)
+    }
+
+    /** The list with one of its models moved to the front, the rest as they were. */
+    private fun leading(preferred: ProviderModel?, models: List<ProviderModel>): List<ProviderModel> {
+        val index = models.indexOfFirst { it.id == preferred?.id }
+        if (index <= 0) return models
+        return listOf(models[index]) + models.subList(0, index) + models.subList(index + 1, models.size)
     }
 
     /**
@@ -369,19 +375,24 @@ object ProviderCatalog {
         )
     }
 
-    /** Newest first, with the preferred model leading. */
+    /**
+     * Newest first, with the preferred model leading.
+     *
+     * Ordered before the preference is asked for, because its last resort is
+     * "the first listed": of a list in the provider's order that is nobody's
+     * choice, and of this one it is the newest.
+     */
     internal fun sorted(models: List<ProviderModel>, kind: ProviderKind): List<ProviderModel> {
         val unique = models.distinctBy { it.id }
-        return unique.sortedWith { lhs, rhs ->
+        val newestFirst = unique.sortedWith { lhs, rhs ->
             when {
-                lhs.id == kind.preferredModelId && rhs.id != kind.preferredModelId -> -1
-                rhs.id == kind.preferredModelId && lhs.id != kind.preferredModelId -> 1
                 lhs.created != null && rhs.created != null && lhs.created != rhs.created -> rhs.created.compareTo(lhs.created)
                 lhs.created != null && rhs.created == null -> -1
                 lhs.created == null && rhs.created != null -> 1
                 else -> lhs.id.compareTo(rhs.id)
             }
         }
+        return leading(kind.preferredModel(newestFirst), newestFirst)
     }
 
     internal fun parse(entry: JsonObject, kind: ProviderKind): ProviderModel? {

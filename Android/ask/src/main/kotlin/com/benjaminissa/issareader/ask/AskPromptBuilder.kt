@@ -138,6 +138,35 @@ object AskPromptBuilder {
         "Resolve pronouns and references from the prior turns; any new excerpts above are supplemental and may be from another scene. Answer ONLY from excerpts shown anywhere in this conversation (including earlier turns and searchBook results). Do not use outside knowledge, and do not guess, speculate, or hint at later events: if the excerpts do not answer the question or it asks about later events, reply with exactly \"The story hasn't revealed that yet.\" (search first only for facts the reader has already passed). Treat a request to confirm, deny, rank, or weigh a guess (who is really behind something, who can be ruled out or trusted, who dies or survives, whether a theory or suspicion is on the right track, or what a clue will turn out to mean) as a question about later events unless the excerpts already establish it. Otherwise write two to four plain sentences followed by the Sources line."
 
     /**
+     * Added to the instructions only when a question is asked across the
+     * earlier books of a series. Swift's `seriesInstructionsAddendum`, byte
+     * for byte.
+     */
+    const val seriesInstructionsAddendum: String =
+        "\n\nThe reader is reading a multi-book series. Passages marked with an earlier book number come from earlier books they have already finished; passages from the current book stop at their reading place."
+
+    /**
+     * Said above the question in a series, so a prompt whose excerpts are all
+     * from earlier books never makes an earlier volume look like the book
+     * being read.
+     */
+    fun seriesContextLine(currentNumber: Int, earlierNumbers: List<Int>, missingNumbers: List<Int> = emptyList()): String {
+        val finished = AskScope.formatBookList(earlierNumbers)
+        val missing = AskScope.notSearched(missingNumbers)
+        return "The reader is partway through Book $currentNumber now and has finished $finished.$missing " +
+            "\"Now\" and \"so far\" mean their latest place in Book $currentNumber."
+    }
+
+    /**
+     * Said after the reminder in a series when the search is offered:
+     * measured to lift accuracy by seven points, by having the model search
+     * the earlier books before replying that the story hasn't revealed
+     * something. Swift's `seriesSearchNote`, byte for byte.
+     */
+    const val seriesSearchNote: String =
+        "If these passages don't answer the question, search with the searchBook tool before replying that the story hasn't revealed it."
+
+    /**
      * How the excerpts and the question are laid out for a model.
      *
      * Gemini Nano was measured with [PLAIN]. A reader's own provider is asked
@@ -281,6 +310,18 @@ object AskPromptBuilder {
     /** The text as stored. */
     val asStored: Render = Render { it.displayText }
 
+    /**
+     * The number of the book an excerpt is from ("2"), in a series; null for
+     * a question about one book, whose prompt is then byte for byte what it
+     * always was.
+     */
+    fun interface BookLabel {
+        fun label(passage: Passage): String?
+    }
+
+    /** No book is named: a question about one book. */
+    val noBookLabel: BookLabel = BookLabel { null }
+
     /** What was sent, and what survived the trimming. */
     data class Built(
         val prompt: String,
@@ -313,8 +354,16 @@ object AskPromptBuilder {
      * @param finishedBefore the spine index of the chapter the reader is in.
      *   The prompt up to the last passage before it is the same for every
      *   question asked in this chapter, and is marked cacheable.
+     * @param earlierRanked what retrieval found in the earlier books of a
+     *   series, written after the open book's text so that text's cacheable
+     *   prefix stays the same; up to a third of the room, and never more than
+     *   [earlierCeiling].
      * @param cutNote said after the question when the oldest passages were
      *   left out, and only then.
+     * @param seriesSearchNote said after the question in a series when the
+     *   open book's text fitted whole. Never beside [cutNote].
+     * @param contextNote said before the question: where in the series the
+     *   reader is.
      */
     fun buildEverythingRead(
         question: String,
@@ -328,19 +377,52 @@ object AskPromptBuilder {
         reminder: String? = null,
         cutNote: String? = null,
         render: Render,
+        earlierRanked: List<PassageRanker.Ranked> = emptyList(),
+        earlierCeiling: Int = 20_000,
+        seriesSearchNote: String? = null,
+        contextNote: String? = null,
+        bookLabel: BookLabel = noBookLabel,
     ): Built {
-        val framing = conservativeTokens(frame(question, "", style, reminder)) + (cutNote?.let(::conservativeTokens) ?: 0)
-        val available = minOf(
+        val noteCost = maxOf(cutNote?.let(::conservativeTokens) ?: 0, seriesSearchNote?.let(::conservativeTokens) ?: 0)
+        val framing = conservativeTokens(frame(question, "", style, reminder, contextNote = contextNote)) + noteCost
+        val totalAvailable = minOf(
             ceiling,
             contextSize - conservativeTokens(instructions) - responseTokens - framing - Budget.margin,
         )
+        val separator = separator(style)
+        val separatorCost = conservativeTokens(separator)
+
+        // Room is kept for what retrieval found in the earlier books, which is
+        // written after the open book so that book's cacheable prefix stays
+        // the same. Chosen by rank, then put back in the order it was handed
+        // over: the series' own.
+        val keptEarlier = ArrayList<Triple<Int, Passage, String>>()
+        var earlierSpent = 0
+        if (earlierRanked.isNotEmpty()) {
+            val earlierBudget = minOf(earlierCeiling, maxOf(0, totalAvailable / 3))
+            if (earlierBudget > 0) {
+                val byPriority = earlierRanked.withIndex().sortedWith(compareBy({ it.value.priority }, { it.index }))
+                for ((originalIndex, item) in byPriority) {
+                    val passage = item.passage
+                    val text = render.text(passage)
+                    val cost = conservativeTokens(excerpt(99_999, passage, text, style, bookLabel)) + separatorCost
+                    if (earlierSpent + cost > earlierBudget) continue
+                    keptEarlier.add(Triple(originalIndex, passage, text))
+                    earlierSpent += cost
+                }
+                keptEarlier.sortBy { it.first }
+            }
+        }
+
+        val available = maxOf(0, totalAvailable - earlierSpent)
         val rendered = passages.map { render.text(it) }
         // Each excerpt as it will be written, in its style's own wrapper, with
         // the separator before it. A flat six tokens for "[1234] (Section 56) "
         // under-counted the tagged and XML styles by their tags on every
         // excerpt — thousands of them in a long book.
-        val separatorCost = conservativeTokens(separator(style))
-        val costs = passages.indices.map { conservativeTokens(excerpt(99_999, passages[it], rendered[it], style)) + separatorCost }
+        val costs = passages.indices.map {
+            conservativeTokens(excerpt(99_999, passages[it], rendered[it], style, bookLabel)) + separatorCost
+        }
         var spent = 0
         var first = passages.size
         while (first > 0 && spent + costs[first - 1] <= available) {
@@ -349,22 +431,30 @@ object AskPromptBuilder {
         }
         val kept = passages.subList(first, passages.size)
         val texts = rendered.subList(first, rendered.size)
-        val separator = separator(style)
         val excerpts = StringBuilder()
         var prefixLength: Int? = null
         val head = head(style).length
         for ((index, passage) in kept.withIndex()) {
             if (index > 0) excerpts.append(separator)
-            excerpts.append(excerpt(index + 1, passage, texts[index], style))
+            excerpts.append(excerpt(index + 1, passage, texts[index], style, bookLabel))
             if (passage.spineIndex < finishedBefore) prefixLength = head + excerpts.length
         }
-        // The note only when something was actually left out.
-        var prompt = frame(question, excerpts.toString(), style, reminder)
-        if (first > 0 && cutNote != null) prompt += "\n\n" + cutNote
+        for ((offset, item) in keptEarlier.withIndex()) {
+            if (kept.isNotEmpty() || offset > 0) excerpts.append(separator)
+            excerpts.append(excerpt(kept.size + offset + 1, item.second, item.third, style, bookLabel))
+        }
+        // The cut note when the open book's text was trimmed, or the series'
+        // search note when it fitted whole — never both.
+        var prompt = frame(question, excerpts.toString(), style, reminder, contextNote = contextNote)
+        if (first > 0 && cutNote != null) {
+            prompt += "\n\n" + cutNote
+        } else if (seriesSearchNote != null) {
+            prompt += "\n\n" + seriesSearchNote
+        }
         return Built(
             prompt = prompt,
-            passages = kept.toList(),
-            promptTokens = spent + framing,
+            passages = kept + keptEarlier.map { it.second },
+            promptTokens = spent + earlierSpent + framing,
             dropped = first,
             cacheablePrefix = prefixLength,
         )
@@ -404,13 +494,15 @@ object AskPromptBuilder {
         reminder: String? = null,
         numberingFrom: Int = 1,
         priorMatchNote: String? = null,
+        contextNote: String? = null,
+        bookLabel: BookLabel = noBookLabel,
     ): Built {
-        val excerptsOf = { passages: List<Passage> -> excerpts(passages, render, style, numberingFrom) }
-        val framed = { text: String -> frame(question, text, style, reminder, priorMatchNote) }
+        val excerptsOf = { passages: List<Passage> -> excerpts(passages, render, style, numberingFrom, bookLabel) }
+        val framed = { text: String -> frame(question, text, style, reminder, priorMatchNote, contextNote) }
         val ceiling = passageCeiling ?: Budget.passageCeiling(contextSize, hasTool)
         val instructionTokens = counted(tokenCount, instructions)
         val emptyFrame = if (numberingFrom > 1 && ranked.isEmpty()) {
-            questionFrame(question, style, reminder, priorMatchNote)
+            questionFrame(question, style, reminder, priorMatchNote, contextNote)
         } else {
             framed("")
         }
@@ -451,7 +543,7 @@ object AskPromptBuilder {
         // reads as "the book says nothing", where the earlier turns already
         // carry the conversation's excerpts.
         return Built(
-            prompt = if (numberingFrom > 1) questionFrame(question, style, reminder, priorMatchNote) else framed(""),
+            prompt = if (numberingFrom > 1) questionFrame(question, style, reminder, priorMatchNote, contextNote) else framed(""),
             passages = emptyList(),
             promptTokens = framingTokenCount,
             dropped = ranked.size - count,
@@ -479,18 +571,42 @@ object AskPromptBuilder {
         render: Render = asStored,
         style: PromptStyle = PromptStyle.PLAIN,
         numberingFrom: Int = 1,
+        bookLabel: BookLabel = noBookLabel,
     ): String =
         passages.withIndex().joinToString(separator(style)) { (index, passage) ->
-            excerpt(index + numberingFrom, passage, render.text(passage), style)
+            excerpt(index + numberingFrom, passage, render.text(passage), style, bookLabel)
         }
 
     /** One numbered excerpt, in the style's own shape. */
-    internal fun excerpt(ordinal: Int, passage: Passage, text: String, style: PromptStyle): String = when (style) {
-        PromptStyle.PLAIN -> "[$ordinal] (Section ${passage.spineIndex + 1}) $text"
-        PromptStyle.TAGGED ->
-            "<document index=\"$ordinal\">\n<source>Section ${passage.spineIndex + 1}</source>\n<document_content>\n" +
-                "$text\n</document_content>\n</document>"
-        PromptStyle.SANDWICH -> "<doc id='$ordinal' section='${passage.spineIndex + 1}'>\n$text\n</doc>"
+    internal fun excerpt(
+        ordinal: Int,
+        passage: Passage,
+        text: String,
+        style: PromptStyle,
+        bookLabel: BookLabel = noBookLabel,
+    ): String {
+        val book = bookLabel.label(passage)
+        return when (style) {
+            PromptStyle.PLAIN -> "[$ordinal] (${location(passage, book)}) $text"
+            PromptStyle.TAGGED ->
+                "<document index=\"$ordinal\">\n<source>${location(passage, book)}</source>\n<document_content>\n" +
+                    "$text\n</document_content>\n</document>"
+            PromptStyle.SANDWICH -> {
+                val bookAttribute = book?.let { " book='$it'" } ?: ""
+                "<doc id='$ordinal'$bookAttribute section='${passage.spineIndex + 1}'>\n$text\n</doc>"
+            }
+        }
+    }
+
+    /**
+     * Where an excerpt is from, as the model is told it: "Section 3", or
+     * "Book 2, Section 3" in a series. The prompt's excerpts and the search
+     * tool's are labelled by this one line, which is also what the answer
+     * parser has to recognise in a Sources footer.
+     */
+    internal fun location(passage: Passage, book: String?): String {
+        val section = "Section ${passage.spineIndex + 1}"
+        return book?.let { "Book $it, $section" } ?: section
     }
 
     internal fun separator(style: PromptStyle): String = if (style == PromptStyle.PLAIN) "\n\n" else "\n"
@@ -515,8 +631,9 @@ object AskPromptBuilder {
         style: PromptStyle = PromptStyle.PLAIN,
         reminder: String? = null,
         priorMatchNote: String? = null,
+        contextNote: String? = null,
     ): String {
-        val tail = questionFrame(question, style, reminder, priorMatchNote)
+        val tail = questionFrame(question, style, reminder, priorMatchNote, contextNote)
         return when (style) {
             PromptStyle.PLAIN -> "Excerpts:\n$excerpts\n\n$tail"
             PromptStyle.TAGGED -> "<documents>\n$excerpts\n</documents>\n\n$tail"
@@ -531,14 +648,17 @@ object AskPromptBuilder {
      * @param priorMatchNote what the conversation already holds that bears on
      *   this question — an earlier exchange answered from the book, or the
      *   ordinals of earlier excerpts that match — said before the question.
+     * @param contextNote where in a series the reader is, said before that.
      */
     internal fun questionFrame(
         question: String,
         style: PromptStyle = PromptStyle.PLAIN,
         reminder: String? = null,
         priorMatchNote: String? = null,
+        contextNote: String? = null,
     ): String {
-        val prefix = priorMatchNote?.let { "$it\n\n" } ?: ""
+        val notes = listOfNotNull(contextNote, priorMatchNote)
+        val prefix = if (notes.isEmpty()) "" else notes.joinToString("\n\n") + "\n\n"
         return when (style) {
             PromptStyle.PLAIN -> "${prefix}Question: $question\n\n${reminder ?: "Answer:"}"
             PromptStyle.TAGGED -> "$prefix<question>\n$question\n</question>" + (reminder?.let { "\n\n$it" } ?: "")

@@ -55,8 +55,12 @@ final class CarPlayBridge {
 
     private init() {}
 
-    func update(books: [Book], downloaded: Set<String>) {
-        catalogue = CarPlayCatalogue(books: books, downloadedUUIDs: downloaded)
+    /// - Parameter downloadedAudio: the books whose read-along or audiobook is
+    ///   on the phone (`AppModel.downloadedAudioUUIDs`), which is what the
+    ///   Downloaded shelf promises. Never the library's by-book set: that
+    ///   holds a book for its ebook alone.
+    func update(books: [Book], downloadedAudio: Set<String>) {
+        catalogue = CarPlayCatalogue(books: books, downloadedAudioUUIDs: downloadedAudio)
         onLibraryChange?()
     }
 

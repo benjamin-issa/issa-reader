@@ -12,19 +12,28 @@ import Testing
 /// `LayoutSweepTests.assertEllipsisMenuHoldsContents`, which measures it.
 @Suite("Reader top-bar overflow")
 struct ReaderOverflowTests {
-    private static let combinations: [(foldsFind: Bool, foldsMarks: Bool, hasNarration: Bool)] =
+    private typealias Combination = (
+        foldsFind: Bool, foldsMarks: Bool, hasNarration: Bool, offersReadAlong: Bool)
+
+    private static let combinations: [Combination] =
         [false, true].flatMap { find in
             [false, true].flatMap { marks in
-                [false, true].map { (find, marks, $0) }
+                [false, true].flatMap { narration in
+                    [false, true].map { (find, marks, narration, $0) }
+                }
             }
         }
+
+    private static func overflow(_ c: Combination) -> ReaderOverflow {
+        ReaderOverflow(
+            foldsFind: c.foldsFind, foldsMarks: c.foldsMarks,
+            hasNarration: c.hasNarration, offersReadAlong: c.offersReadAlong)
+    }
 
     @Test("No combination makes a menu of one row")
     func neverOneRow() {
         for c in Self.combinations {
-            let overflow = ReaderOverflow(
-                foldsFind: c.foldsFind, foldsMarks: c.foldsMarks, hasNarration: c.hasNarration)
-            if case .menu(let rows) = overflow {
+            if case .menu(let rows) = Self.overflow(c) {
                 #expect(rows.count >= 2, "a one-row menu for \(c)")
             }
         }
@@ -32,10 +41,8 @@ struct ReaderOverflowTests {
 
     @Test("A narrated book's menu always lists Contents, then Stop Narration")
     func narratedBookKeepsTheMenu() {
-        for c in Self.combinations where c.hasNarration {
-            let overflow = ReaderOverflow(
-                foldsFind: c.foldsFind, foldsMarks: c.foldsMarks, hasNarration: true)
-            guard case .menu(let rows) = overflow else {
+        for c in Self.combinations where c.hasNarration && !c.offersReadAlong {
+            guard case .menu(let rows) = Self.overflow(c) else {
                 Issue.record("no menu for \(c)")
                 continue
             }
@@ -50,6 +57,9 @@ struct ReaderOverflowTests {
     func plainBookHasContentsButton() {
         #expect(ReaderOverflow(foldsFind: false, foldsMarks: false, hasNarration: false)
             == .contentsButton)
+        #expect(ReaderOverflow(
+            foldsFind: false, foldsMarks: false, hasNarration: false, offersReadAlong: false)
+            == .contentsButton)
     }
 
     @Test("Folded tools come first, in the bar's order")
@@ -58,5 +68,53 @@ struct ReaderOverflowTests {
             == .menu([.find, .contents]))
         #expect(ReaderOverflow(foldsFind: true, foldsMarks: true, hasNarration: true)
             == .menu([.find, .marks, .contents, .stopNarration]))
+    }
+
+    // MARK: - The read-along's row
+
+    /// The book that had only a Contents button: an ebook, nothing folded. An
+    /// offer gives it the menu, and the menu is two rows, so it opens below
+    /// the bar.
+    @Test("An ebook with a read-along on offer gets the menu: Contents, then the read-along")
+    func anOfferMakesTheMenu() {
+        #expect(ReaderOverflow(
+            foldsFind: false, foldsMarks: false, hasNarration: false, offersReadAlong: true)
+            == .menu([.contents, .readAlong]))
+    }
+
+    @Test("The read-along's row is directly after Contents, whatever else is in the menu")
+    func theRowFollowsContents() throws {
+        for c in Self.combinations where c.offersReadAlong {
+            guard case .menu(let rows) = Self.overflow(c) else {
+                Issue.record("no menu for \(c)")
+                continue
+            }
+            let contents = try #require(rows.firstIndex(of: .contents))
+            #expect(rows.indices.contains(contents + 1) && rows[contents + 1] == .readAlong,
+                    "the read-along's row is not under Contents for \(c): \(rows)")
+            #expect(rows.filter { $0 == .readAlong }.count == 1)
+        }
+        #expect(ReaderOverflow(
+            foldsFind: true, foldsMarks: true, hasNarration: false, offersReadAlong: true)
+            == .menu([.find, .marks, .contents, .readAlong]))
+    }
+
+    /// An ebook file that carries narration of its own and has a read-along
+    /// on the server besides: both rows, the offer in Stop Narration's old
+    /// place and Stop Narration after it.
+    @Test("With narration as well, the read-along's row stands between Contents and Stop Narration")
+    func theRowAndStopNarration() {
+        #expect(ReaderOverflow(
+            foldsFind: false, foldsMarks: false, hasNarration: true, offersReadAlong: true)
+            == .menu([.contents, .readAlong, .stopNarration]))
+    }
+
+    @Test("No offer, no row")
+    func noOfferNoRow() {
+        for c in Self.combinations where !c.offersReadAlong {
+            if case .menu(let rows) = Self.overflow(c) {
+                #expect(!rows.contains(.readAlong), "a read-along row with nothing on offer for \(c)")
+            }
+        }
     }
 }

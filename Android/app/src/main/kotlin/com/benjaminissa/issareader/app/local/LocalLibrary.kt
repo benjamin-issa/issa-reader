@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import androidx.sqlite.driver.bundled.SQLITE_OPEN_READONLY
+import com.benjaminissa.issareader.app.catalogs.CatalogLibrary
 import com.benjaminissa.issareader.app.model.AppModel
 import com.benjaminissa.issareader.app.model.rawValue
 import com.benjaminissa.issareader.app.model.runCatchingCancellable
@@ -21,6 +22,7 @@ import com.benjaminissa.issareader.core.model.LocalNotice
 import com.benjaminissa.issareader.core.model.ReadiumLocator
 import com.benjaminissa.issareader.core.model.StoredPosition
 import com.benjaminissa.issareader.core.model.isLocal
+import com.benjaminissa.issareader.core.opds.CatalogStore
 import com.benjaminissa.issareader.core.model.local
 import com.benjaminissa.issareader.core.store.LibraryStore
 import com.benjaminissa.issareader.core.sync.PositionGuard
@@ -73,7 +75,26 @@ class LocalLibrary(
     contentResolver: ContentResolver?,
     measurer: DurationMeasurer = AudioFileLength,
     private val io: CoroutineDispatcher = Dispatchers.IO,
+    catalogs: CatalogLibrary? = null,
 ) : ReaderPersistence {
+    /**
+     * The reader's OPDS catalogs: the other way a book reaches this list.
+     * Owned here so that every screen handed the library has them too, and a
+     * test's library has a catalog list of its own.
+     *
+     * The app's graph hands over its own, whose passwords the Keystore
+     * seals. A library given none, as a test's is, keeps its list beside its
+     * store and its passwords in memory, so no test reads or writes the
+     * reader's.
+     */
+    val catalogs: CatalogLibrary = catalogs ?: CatalogLibrary(
+        store = CatalogStore(
+            directory = storeDirectory?.let { File(it, "Catalogs") } ?: CatalogStore.defaultDirectory,
+            secrets = CatalogLibrary.MemorySecrets(),
+        ),
+        scope = scope,
+    )
+
     /** Every book, most recently opened first — then most recently added. */
     var books: List<Book> by mutableStateOf(emptyList())
         private set
@@ -94,8 +115,32 @@ class LocalLibrary(
     data class PendingRemoval(val books: List<Book>) {
         val titles: List<String> get() = books.map { it.title }
 
+        /**
+         * Whether every book in it was added from the reader's files, and so
+         * has an original still there. One downloaded from a catalog has not.
+         */
+        val originalsKept: Boolean get() = books.all { it.localCopy?.catalog == null }
+
         /** The toast's words. */
-        val message: String get() = LocalBooksCopy.removed(titles)
+        val message: String get() = LocalBooksCopy.removed(titles, originalsKept)
+
+        /** And what a screen reader says for it. */
+        val spoken: String get() = LocalBooksCopy.removedSpoken(titles, originalsKept)
+    }
+
+    /** How the import of a book downloaded from a catalog ended. */
+    sealed interface DownloadedImport {
+        /** Added, as this book. */
+        data class Added(val bookUuid: String) : DownloadedImport
+
+        /** The same book was here already, from the reader's files or from a catalog. */
+        data class AlreadyHere(val bookUuid: String) : DownloadedImport
+
+        /** Refused, and why. Its row stays on the list until dismissed. */
+        data class Failed(val error: LocalImportError) : DownloadedImport
+
+        /** Stopped by the reader before it finished. */
+        data object Cancelled : DownloadedImport
     }
 
     /** A removal the reader can still take back. */
@@ -150,6 +195,9 @@ class LocalLibrary(
     private var running: Pair<String, Job>? = null
     private var removalTask: Job? = null
 
+    /** Who is waiting to hear how a downloaded book's import ended, by row. */
+    private val downloadWaiters = HashMap<String, CompletableDeferred<DownloadedImport>>()
+
     /** Books whose folders [load] kept without a row it could read. */
     private var unreadable: Set<String> = emptySet()
 
@@ -158,6 +206,7 @@ class LocalLibrary(
 
     init {
         if (store == null) IssaLog.warning("local library store could not be opened")
+        this.catalogs.attach(this)
     }
 
     // Loading
@@ -227,8 +276,26 @@ class LocalLibrary(
         this.books = books
     }
 
-    /** Whether the list has anything on it at all: a book, a book waiting for its file, or a file on its way in. */
-    val hasAnything: Boolean get() = books.isNotEmpty() || missingFiles.isNotEmpty() || imports.isNotEmpty()
+    /**
+     * Whether the list has anything on it at all: a book, a book waiting for
+     * its file, a file on its way in, or a catalog to get one from. A catalog
+     * counts the way a book does: with either, this list is where the app
+     * opens when no server is connected.
+     */
+    val hasAnything: Boolean get() = hasBooks || catalogs.catalogs.isNotEmpty()
+
+    /** The same, of books alone: one here, one waiting for its file, or one on its way in. */
+    val hasBooks: Boolean get() = books.isNotEmpty() || missingFiles.isNotEmpty() || imports.isNotEmpty()
+
+    /**
+     * The book a catalog's entry was downloaded as, if it is still here with
+     * its file. One a backup restored without its file is the entry's to
+     * download again: the file that arrives goes back under its record.
+     */
+    fun book(fromCatalog: String, entry: String): Book? = books.firstOrNull { book ->
+        book.uuid !in missingFiles &&
+            book.localCopy?.catalog?.let { origin -> origin.catalogId == fromCatalog && origin.entryId == entry } == true
+    }
 
     // Importing
 
@@ -242,6 +309,44 @@ class LocalLibrary(
         imports = imports + sources.map { uri -> LocalImport(uri, importer.displayName(uri), reattaching) }
         IssaLog.info("local import queued", mapOf("files" to sources.size.toString()))
         startRunner()
+    }
+
+    /**
+     * Queues a book a catalog download has left in a file of the app's own,
+     * and says how it ended.
+     *
+     * The same queue, the same checks and the same row on the list as a file
+     * from the picker: a downloaded book is a book like any other from the
+     * moment its bytes are here. What differs is whose the file is. The
+     * reader's original is never touched; this one is the app's, and its
+     * folder is deleted once its row has left the list.
+     *
+     * @param file the download, named as the book should be: `Dracula.epub`.
+     * @param origin the catalog entry it is, kept on the book.
+     * @param scratch the folder holding [file], deleted with the row.
+     */
+    suspend fun importDownload(file: File, origin: LocalCopy.CatalogOrigin, scratch: File): DownloadedImport {
+        val item = LocalImport(Uri.fromFile(file), file.name, origin = origin, scratch = scratch)
+        val waiter = CompletableDeferred<DownloadedImport>()
+        downloadWaiters[item.id] = waiter
+        imports = imports + item
+        IssaLog.info("catalog download queued for import")
+        startRunner()
+        return waiter.await()
+    }
+
+    /**
+     * Tells whoever is waiting on a downloaded book how it ended. Once: a
+     * row that failed and is tried again later has nobody waiting.
+     */
+    private fun settle(id: String, outcome: DownloadedImport) {
+        downloadWaiters.remove(id)?.complete(outcome)
+    }
+
+    /** A row has left the list for good: what the app fetched for it goes. */
+    private fun left(item: LocalImport) {
+        settle(item.id, DownloadedImport.Cancelled)
+        item.scratch?.deleteRecursively()
     }
 
     /** Runs the same file again, after a problem whose action is Try Again. */
@@ -258,6 +363,7 @@ class LocalLibrary(
         if (!item.isUnfinished) return
         imports = imports.filter { it.id != id }
         if (running?.first == id) running?.second?.cancel()
+        left(item)
     }
 
     /** Stops every file still to finish. */
@@ -267,7 +373,9 @@ class LocalLibrary(
 
     /** Takes a problem row away. */
     fun dismissImport(id: String) {
-        imports = imports.filterNot { it.id == id && !it.isUnfinished }
+        val item = imports.firstOrNull { it.id == id && !it.isUnfinished } ?: return
+        imports = imports.filter { it.id != id }
+        left(item)
     }
 
     /** The toast about a duplicate has been seen. */
@@ -337,11 +445,19 @@ class LocalLibrary(
             val index = imports.indexOfFirst { it.id == item.id }
             val failure = error as? LocalImportError ?: LocalImportError.CopyFailed
             update(index) { it.copy(stage = LocalImport.Stage.Failed(failure)) }
+            settle(item.id, DownloadedImport.Failed(failure))
             IssaLog.info("local import refused", mapOf("reason" to failure.toString()))
             return
         }
         try {
-            val book = add(prepared, item.reattaching)
+            val book = add(prepared, item.reattaching, item.origin)
+            // Told before the row is looked for again: the book is on the
+            // list whether or not its row was cancelled in the meantime.
+            if (book != null) {
+                settle(item.id, DownloadedImport.Added(book.uuid))
+            } else {
+                duplicate?.let { settle(item.id, DownloadedImport.AlreadyHere(it.uuid)) }
+            }
             val row = imports.indexOfFirst { it.id == item.id }
             if (row < 0) return
             if (book != null) {
@@ -350,9 +466,11 @@ class LocalLibrary(
             } else {
                 // A duplicate: nothing added, and the toast says which.
                 imports = imports.filter { it.id != item.id }
+                left(item)
             }
         } catch (error: LocalImportError) {
             prepared.discard()
+            settle(item.id, DownloadedImport.Failed(error))
             val row = imports.indexOfFirst { it.id == item.id }
             if (row >= 0) update(row) { it.copy(stage = LocalImport.Stage.Failed(error)) }
         }
@@ -362,7 +480,9 @@ class LocalLibrary(
         val hold = addedHoldMillis
         scope.launch {
             delay(hold)
+            val item = imports.firstOrNull { it.id == id } ?: return@launch
             imports = imports.filter { it.id != id }
+            left(item)
         }
     }
 
@@ -376,7 +496,9 @@ class LocalLibrary(
      * @return the book added or restored, or null for a duplicate.
      * @throws LocalImportError
      */
-    private suspend fun add(prepared: LocalBookImporter.Prepared, reattaching: String?): Book? {
+    private suspend fun add(
+        prepared: LocalBookImporter.Prepared, reattaching: String?, origin: LocalCopy.CatalogOrigin? = null,
+    ): Book? {
         val match = books.firstOrNull { book ->
             val id = prepared.packageIdentifier
             !id.isNullOrEmpty() && book.localCopy?.packageIdentifier == id
@@ -388,7 +510,7 @@ class LocalLibrary(
             }
         }
         if (match != null) {
-            if (match.uuid in missingFiles) return reattach(prepared, match)
+            if (match.uuid in missingFiles) return reattach(prepared, match, origin)
             prepared.discard()
             duplicate = match
             IssaLog.info("local import already here", mapOf("book" to match.uuid))
@@ -422,6 +544,7 @@ class LocalLibrary(
             epubVersion = prepared.epubVersion,
             isFixedLayout = prepared.isFixedLayout,
             notices = prepared.notices,
+            catalog = origin,
         )
         val book = Book.local(uuid, prepared.metadata, prepared.narrationDuration, copy)
         // Last, so a crash before it leaves a folder `load()` removes, never a
@@ -448,7 +571,9 @@ class LocalLibrary(
     }
 
     /** Puts a file back under the record a backup restored without it. */
-    private suspend fun reattach(prepared: LocalBookImporter.Prepared, existing: Book): Book {
+    private suspend fun reattach(
+        prepared: LocalBookImporter.Prepared, existing: Book, origin: LocalCopy.CatalogOrigin? = null,
+    ): Book {
         val files = files(existing.uuid)
         withContext(io) {
             try {
@@ -483,6 +608,10 @@ class LocalLibrary(
             hasCover = files.cover.exists(),
             epubVersion = prepared.epubVersion,
             isFixedLayout = prepared.isFixedLayout,
+            // Put back by downloading it again: that entry is where it is from
+            // now. Put back from the reader's files, it keeps whatever it
+            // remembered.
+            catalog = origin ?: held.catalog,
         ).withNotices(prepared.notices)
         // The same book, perhaps a fresher copy: the reader's place kept.
         val restored = Book.local(existing.uuid, prepared.metadata, prepared.narrationDuration, copy)

@@ -222,7 +222,7 @@ public enum ProviderCatalog {
                 // in server order rather than the API-key `{ "data": [{ "id" }] }` list.
                 let parsed = entries.compactMap(parseOpenAIOAuthModel)
                 guard !parsed.isEmpty else { throw Failure.noModels }
-                return prioritised(parsed, preferredID: kind.preferredModelID)
+                return prioritised(parsed, kind: kind)
             } else {
                 throw Failure.unreachable
             }
@@ -236,16 +236,23 @@ public enum ProviderCatalog {
     }
 
     /// Preserves server-reported order while deduplicating and floating the
-    /// preferred model to the top when present.
-    static func prioritised(_ models: [ProviderModel], preferredID: String) -> [ProviderModel] {
+    /// preferred model (`ProviderKind.preferredModel(among:)`) to the top.
+    static func prioritised(_ models: [ProviderModel], kind: ProviderKind) -> [ProviderModel] {
         var seen: Set<String> = []
         let unique = models.filter { seen.insert($0.id).inserted }
-        guard let index = unique.firstIndex(where: { $0.id == preferredID }), index > 0 else {
-            return unique
-        }
-        var reordered = unique
-        let preferred = reordered.remove(at: index)
-        reordered.insert(preferred, at: 0)
+        return leading(with: kind.preferredModel(among: unique), unique)
+    }
+
+    /// The list with one of its models moved to the front, the rest as they
+    /// were.
+    private static func leading(
+        with preferred: ProviderModel?, _ models: [ProviderModel],
+    ) -> [ProviderModel] {
+        guard let preferred,
+              let index = models.firstIndex(where: { $0.id == preferred.id }), index > 0
+        else { return models }
+        var reordered = models
+        reordered.insert(reordered.remove(at: index), at: 0)
         return reordered
     }
 
@@ -274,12 +281,14 @@ public enum ProviderCatalog {
     }
 
     /// Newest first, with the preferred model leading.
+    ///
+    /// Ordered before the preference is asked for, because its last resort is
+    /// "the first listed": of a list in the provider's order that is nobody's
+    /// choice, and of this one it is the newest.
     static func sorted(_ models: [ProviderModel], kind: ProviderKind) -> [ProviderModel] {
         var seen: Set<String> = []
         let unique = models.filter { seen.insert($0.id).inserted }
-        return unique.sorted { lhs, rhs in
-            if lhs.id == kind.preferredModelID { return rhs.id != kind.preferredModelID }
-            if rhs.id == kind.preferredModelID { return false }
+        let newestFirst = unique.sorted { lhs, rhs in
             switch (lhs.created, rhs.created) {
             case let (l?, r?) where l != r: return l > r
             case (.some, nil): return true
@@ -287,6 +296,7 @@ public enum ProviderCatalog {
             default: return lhs.id < rhs.id
             }
         }
+        return leading(with: kind.preferredModel(among: newestFirst), newestFirst)
     }
 
     static func parse(_ entry: [String: Any], kind: ProviderKind) -> ProviderModel? {

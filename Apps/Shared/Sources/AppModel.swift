@@ -74,6 +74,18 @@ public final class AppModel {
     /// applied. The disk's own answer, kept so the window can be taken back
     /// without another read.
     private var downloadedOnDisk: Set<String> = []
+    /// Books whose read-along or audiobook is on the device and staying there.
+    ///
+    /// The car's set. `downloadedUUIDs` holds a book as soon as any edition is
+    /// here, and an ebook plays nothing: since the Ask sheet began fetching a
+    /// series' ebooks in one tap, CarPlay's Downloaded shelf listed books it
+    /// could only stream. From the same directory read as the set above, with
+    /// the undo window applied per edition: a book whose read-along is inside
+    /// the window leaves this set even while its ebook keeps it in that one.
+    public private(set) var downloadedAudioUUIDs: Set<String> = []
+    /// The disk's own answer behind `downloadedAudioUUIDs`, as
+    /// `downloadedOnDisk` is behind `downloadedUUIDs`.
+    private var downloadedAudioOnDisk: Set<String> = []
     /// Bumped every time the app has reason to think the Books directory has
     /// changed, for the screens that walk it themselves.
     ///
@@ -913,7 +925,9 @@ public final class AppModel {
             // broadcast purged — so the set is emptied to match rather than
             // re-read into a sweep with nothing left to do.
             downloadedOnDisk = []
+            downloadedAudioOnDisk = []
             downloadedUUIDs = []
+            downloadedAudioUUIDs = []
         }
         phase = .chooseServer
     }
@@ -1258,6 +1272,8 @@ public final class AppModel {
         // before the library — and therefore the reader — is reachable.
         ensureMutationQueue()
         await recordSignedInAccount()
+        // From here on the sign-in form says "Welcome back."
+        SignInHistory.noteSignedIn()
         phase = .ready
         await refreshLibrary()
     }
@@ -2146,12 +2162,15 @@ public final class AppModel {
     ///   so the sweep leaves that book's playback to it.
     private func refreshDownloadedSet(after removal: DownloadManager.Job?) {
         let previous = downloadedOnDisk
-        guard let current = try? BookContentService.downloadedBookUUIDs() else {
+        // By edition, so the one read answers both "which books are here" and
+        // "which of them can be played with no signal".
+        guard let editions = try? BookContentService.downloadedEditions() else {
             IssaLog.warning("could not read the downloads directory; keeping the last set",
                             ["kept": String(previous.count)])
             return
         }
-        downloadedOnDisk = current
+        downloadedOnDisk = Set(editions.keys)
+        downloadedAudioOnDisk = DownloadsInventory.booksWithAudio(in: editions)
         applyPendingRemovalToDownloadedSet()
         // After a successful read, so a screen does not re-scan a directory
         // this call could not read either.
@@ -2164,14 +2183,21 @@ public final class AppModel {
         reconcileDownloads(previouslyDownloaded: previous, after: removal)
     }
 
-    /// Recomputes `downloadedUUIDs` from the disk's answer and the open window.
+    /// Recomputes `downloadedUUIDs` and `downloadedAudioUUIDs` from the disk's
+    /// answer and the open window.
     ///
     /// Called whenever either changes. The pending removal costs at most three
     /// `stat`s and only while a toast is up, which is the price of the shelf and
     /// the car agreeing with the screen the reader is looking at.
+    ///
+    /// The same three answer for both sets. The book leaves the first when the
+    /// window holds its last edition, and the second when it holds its last
+    /// edition with audio: a read-along on its way out is off the car's shelf
+    /// at once, whether or not the ebook beside it is staying.
     private func applyPendingRemovalToDownloadedSet() {
         guard let pending = pendingRemoval else {
             downloadedUUIDs = downloadedOnDisk
+            setDownloadedAudio(downloadedAudioOnDisk)
             return
         }
         let remaining = BookContentService
@@ -2180,6 +2206,18 @@ public final class AppModel {
         downloadedUUIDs = remaining.isEmpty
             ? downloadedOnDisk.subtracting([pending.bookUUID])
             : downloadedOnDisk
+        setDownloadedAudio(remaining.contains(where: \.carriesAudio)
+            ? downloadedAudioOnDisk
+            : downloadedAudioOnDisk.subtracting([pending.bookUUID]))
+    }
+
+    /// Only a change is assigned. Nothing but the car watches this set, every
+    /// refresh arrives here, and nearly all of them find what was already
+    /// there: an assignment of the same set would still tell the car's lists
+    /// to reload, mid-drive, for nothing.
+    private func setDownloadedAudio(_ current: Set<String>) {
+        guard downloadedAudioUUIDs != current else { return }
+        downloadedAudioUUIDs = current
     }
 
     /// Whether this edition is on the device and staying there.
@@ -2215,8 +2253,9 @@ public final class AppModel {
     ///
     /// It is also what keeps a car honest. CarPlay is its own scene and can be
     /// alive while the phone app never goes active, and the offline shelf
-    /// filters on nothing but this set: the car offered a book whose file had
-    /// gone, playback fell back to streaming, and in a tunnel that is silence.
+    /// filters on nothing but `downloadedAudioUUIDs`, which the same read
+    /// fills: the car offered a book whose file had gone, playback fell back
+    /// to streaming, and in a tunnel that is silence.
     ///
     /// Takes the previous set rather than keeping one of its own, so there is
     /// exactly one definition of "what is downloaded" and it is the disk.
@@ -3634,10 +3673,30 @@ public final class AppModel {
     ///
     /// Through `isDownloaded`, not the disk: a read-along inside its undo
     /// window is on its way out, and choosing it would send the open down the
-    /// download path, which takes the removal back.
+    /// download path, which takes the removal back. The ebook the same: one
+    /// being removed is not a reason to pass over the read-along the server
+    /// would otherwise be asked for.
     public func readingFormat(for book: Book) -> BookContentService.Format? {
+        Self.readingFormat(
+            for: book,
+            onDevice: Set([BookContentService.Format.readaloud, .ebook].filter { isDownloaded(book, format: $0) }))
+    }
+
+    /// The same, from a caller's own record of the editions on the device,
+    /// taken through `isDownloaded`: the book screen keeps one, so that
+    /// saying what Read opens is not a disk read on every redraw.
+    ///
+    /// With the book's stored place, the one the reader lands on: a place on
+    /// the audio's clock is put on a sentence only by a read-along
+    /// (`BookContentService.preferredReadingFormat`).
+    static func readingFormat(
+        for book: Book, onDevice: Set<BookContentService.Format>,
+    ) -> BookContentService.Format? {
         BookContentService.preferredReadingFormat(
-            for: book, readaloudOnDevice: isDownloaded(book, format: .readaloud))
+            for: book,
+            readaloudOnDevice: onDevice.contains(.readaloud),
+            ebookOnDevice: BookContentService.opensDownloadedEbookFirst && onDevice.contains(.ebook),
+            placeIsAudioScaled: book.position?.locator.isAudioScaled ?? false)
     }
 
     public func startListening(
@@ -5418,6 +5477,13 @@ public final class AppModel {
         IssaLog.warning("position write refused", fields())
     }
 
+    /// Told each position this device has had accepted, by book and by the
+    /// timestamp the server will keep it under. The iPhone's side of the
+    /// Apple Watch link takes it (`WatchCompanion`): a position names no
+    /// device, so the Watch says a place came from this iPhone only where
+    /// its timestamp is one the iPhone published. Nil everywhere else.
+    @ObservationIgnored var positionWriteObserver: ((_ bookUUID: String, _ timestamp: Double) -> Void)?
+
     /// The single place a reading position is written.
     ///
     /// Both writers pass through here — the reader's own saves and the
@@ -5508,6 +5574,7 @@ public final class AppModel {
         // and then killed came back at the old percentage."
         await recordPosition(locator, timestamp: timestamp, for: bookUUID)
         guard catalogueGeneration == generation else { return false }
+        positionWriteObserver?(bookUUID, timestamp)
         await enqueue(
             .position, bookUUID: bookUUID,
             payload: MutationDrain.PositionPayload(locator: locator, timestamp: timestamp),

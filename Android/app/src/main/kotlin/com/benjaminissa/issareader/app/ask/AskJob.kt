@@ -8,6 +8,7 @@ import com.benjaminissa.issareader.ask.AskAnswerer
 import com.benjaminissa.issareader.ask.AskEngine
 import com.benjaminissa.issareader.ask.AskFailure
 import com.benjaminissa.issareader.ask.AskPhase
+import com.benjaminissa.issareader.ask.AskScope
 import com.benjaminissa.issareader.ask.BookSource
 import com.benjaminissa.issareader.ask.ReadingBoundary
 import kotlinx.coroutines.Job
@@ -57,7 +58,27 @@ class AskJob(
      * the moment the job is discarded.
      */
     engine: AskEngine? = null,
+    seriesScope: AskScope? = null,
 ) {
+    /**
+     * The series scope this conversation was asked in: captured by value with
+     * the first question, then replaced by what the engine actually searched
+     * once it has dropped any earlier volume it could not read — which may
+     * leave no earlier volume at all, only the books to say were not
+     * searched. Null for a question about one book, and for one Gemini Nano
+     * answered.
+     */
+    var seriesScope: AskScope? by mutableStateOf(seriesScope)
+        internal set
+
+    /**
+     * The footer under this job's answer: the earlier books searched (and any
+     * that were not) for a series question, or [ReadingBoundary.footer] for a
+     * question about one book. Derived, so it cannot say something the scope
+     * does not.
+     */
+    val scopeFooter: String get() = seriesScope?.footer ?: boundary.footer
+
     /**
      * One earlier question and answer in this open sheet, kept in memory so
      * the sheet can draw the conversation above the turn in progress.
@@ -68,8 +89,8 @@ class AskJob(
 
     /**
      * The next question of an open conversation, after [following]: its
-     * locked boundary, answerer, provider details and engine, with the
-     * previous exchange added to [earlier] when it was answered.
+     * locked boundary, series scope, answerer, provider details and engine,
+     * with the previous exchange added to [earlier] when it was answered.
      */
     constructor(following: AskJob, question: String) : this(
         bookUuid = following.bookUuid,
@@ -79,6 +100,7 @@ class AskJob(
         answerer = following.answerer,
         earlier = earlierThrough(following),
         engine = following.engine,
+        seriesScope = following.seriesScope,
     ) {
         copyProviderMetadata(following)
     }
@@ -166,6 +188,23 @@ class AskJob(
     internal var isResumption: Boolean = false
 
     /**
+     * Whether this conversation can take another question right now: the
+     * place it was asked is still offered, its engine takes follow-ups, and
+     * the conversation has room and turns left. A failed follow-up can be
+     * asked past — the failed question is simply not part of the
+     * conversation — but not a full one.
+     */
+    fun canContinue(offered: List<AskAnswerer>): Boolean {
+        if (answerer !in offered || engine?.canFollowUp != true) return false
+        return when (val state = state) {
+            is State.Working -> false
+            is State.Answered -> canFollowUp
+            is State.Failed ->
+                !isConversationFull && state.failure != AskFailure.TooMuchContext && earlier.size <= FOLLOW_UP_LIMIT
+        }
+    }
+
+    /**
      * The previous answered exchange, as a job again, for a working follow-up
      * that is cancelled: the conversation's locked boundary and provider kept,
      * so cancelling a slow second turn never wipes the first.
@@ -180,6 +219,7 @@ class AskJob(
             answerer = answerer,
             earlier = earlier.dropLast(1),
             engine = engine,
+            seriesScope = seriesScope,
         )
         restored.copyProviderMetadata(this)
         restored.state = State.Answered(last.answer)

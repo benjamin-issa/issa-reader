@@ -128,6 +128,37 @@ enum LayoutInvariants {
         }
     }
 
+    /// Whether a list's child is one of the empty elements UIKit puts under
+    /// an inset-grouped list on iOS 27, which hold nothing to lay out.
+    ///
+    /// One for each section of the Watch's Add books list, the first such list
+    /// this check met: no identifier, no label, no children, and wider than
+    /// the list by the list's own margin on each side: 16 points on the 17
+    /// Pro, 20 on the Pro Max, and on the Duo's outer display 20 leading and
+    /// 84 trailing, where the display's own unsafe edge is. Whatever UIKit
+    /// draws with them, it is not content refusing the list's width, which
+    /// has something in it. Narrow on purpose: only under a collection view,
+    /// only empty, and only as far over as a list's margin reaches on that
+    /// side (`backdropMargin`, and the window's unsafe inset there). A row is
+    /// a cell, a scroll view's over-wide child is still caught, and so is an
+    /// empty one that reaches further on either side.
+    static func isEmptyListBackdrop(
+        _ node: XCUIElementSnapshot, in container: XCUIElementSnapshot, reference: LayoutReference
+    ) -> Bool {
+        guard container.elementType == .collectionView, node.elementType == .other,
+              node.identifier.isEmpty, node.label.isEmpty, node.children.isEmpty
+        else { return false }
+        let leading = container.frame.minX - node.frame.minX
+        let trailing = node.frame.maxX - container.frame.maxX
+        let unsafeLeading = max(0, reference.safe.minX - reference.window.minX)
+        let unsafeTrailing = max(0, reference.window.maxX - reference.safe.maxX)
+        return leading <= backdropMargin + unsafeLeading && trailing <= backdropMargin + unsafeTrailing
+    }
+
+    /// The widest margin a list keeps on a phone, 20 points on the larger
+    /// ones (16 on the rest), and a point to spare.
+    static let backdropMargin: CGFloat = 21
+
     static func describe(_ node: XCUIElementSnapshot) -> String {
         let id = node.identifier.isEmpty ? "" : " #\(node.identifier)"
         let label = node.label.isEmpty ? "" : " “\(node.label.prefix(40))”"
@@ -346,6 +377,7 @@ extension XCTestCase {
             guard box.width > 1 else { return }
             guard LayoutInvariants.isOnScreen(box, in: reference.window) else { return }
             for child in node.children where !LayoutInvariants.isDeliberateBleed(child.identifier) {
+                guard !LayoutInvariants.isEmptyListBackdrop(child, in: node, reference: reference) else { continue }
                 let frame = child.frame
                 guard frame.width > box.width + tolerance else { continue }
                 failures.append("""

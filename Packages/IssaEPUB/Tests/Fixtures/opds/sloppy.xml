@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Everything a careless catalog gets wrong, in one feed: no feed id or
+     title, entries without ids, titles, types or relations, markup and
+     entities in text, links that are not web addresses, and an entry with
+     nothing to follow. The reader must keep what it can and never fail. -->
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <link rel="next" href="?page=2"/>
+  <link rel="search" href="javascript:alert(1)" type="application/opensearchdescription+xml"/>
+  <entry>
+    <title>  A   Folder
+      With   Spaces  </title>
+    <link href="folder/one"/>
+  </entry>
+  <entry>
+    <id></id>
+    <link rel="http://opds-spec.org/acquisition" href="books/untitled.epub" type="application/epub+zip"/>
+  </entry>
+  <entry>
+    <id>dup</id>
+    <title>Kept: first of two with one id</title>
+    <author><uri>people/nobody</uri></author>
+    <author><name>  </name></author>
+    <author><name>Mary &lt;i&gt;Shelley&lt;/i&gt;</name></author>
+    <summary type="html">&lt;script&gt;alert("x")&lt;/script&gt;Caf&amp;eacute; &amp;amp; cr&amp;#232;me &amp;mdash; 2 &lt; 3&lt;br/&gt;Second line&lt;style&gt;p{color:red}&lt;/style&gt;</summary>
+    <link rel="http://opds-spec.org/image" href="data:image/png;base64,iVBORw0KGgo="/>
+    <link rel="http://opds-spec.org/image/thumbnail" href="javascript:void(0)"/>
+    <link rel="http://opds-spec.org/acquisition" href="books/typed-by-name-only.epub"/>
+  </entry>
+  <entry>
+    <id>dup</id>
+    <title>Dropped: second of two with one id</title>
+    <link rel="http://opds-spec.org/acquisition" href="books/second.epub" type="application/epub+zip"/>
+  </entry>
+  <entry>
+    <id>no-links</id>
+    <title>Dropped: nothing to follow</title>
+  </entry>
+  <entry>
+    <id>web-page-only</id>
+    <title>Dropped: only a web page</title>
+    <link rel="alternate" href="https://www.example.org/about.html" type="text/html"/>
+  </entry>
+  <entry>
+    <id>bad-scheme</id>
+    <title>Kept as a book with no way to get it</title>
+    <link rel="http://opds-spec.org/acquisition/open-access" href="file:///etc/passwd" type="application/epub+zip"/>
+    <link rel="http://opds-spec.org/acquisition/open-access" href="ftp://ftp.example.org/book.epub" type="application/epub+zip"/>
+  </entry>
+  <entry>
+    <id>upper</id>
+    <title>Type in capitals</title>
+    <link rel="http://opds-spec.org/acquisition" href="HTTP://Books.Example.ORG/Upper.EPUB" type="Application/EPUB+ZIP"/>
+  </entry>
+</feed>

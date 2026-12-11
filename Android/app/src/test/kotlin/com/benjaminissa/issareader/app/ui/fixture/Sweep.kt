@@ -4,7 +4,10 @@ import com.benjaminissa.issareader.app.local.LocalBooksRoute
 import com.benjaminissa.issareader.app.local.LocalLibrary
 import androidx.test.core.app.ApplicationProvider
 import com.benjaminissa.issareader.app.ask.AskCoordinator
+import com.benjaminissa.issareader.app.ask.AskVoiceSession
 import com.benjaminissa.issareader.app.ask.CountingPlatform
+import com.benjaminissa.issareader.app.ask.RecordingMicrophone
+import com.benjaminissa.issareader.app.ask.ScriptedVoiceCapture
 import com.benjaminissa.issareader.app.model.AppModel
 import com.benjaminissa.issareader.app.model.BrowserSignInModel
 import com.benjaminissa.issareader.app.model.CoverCache
@@ -13,6 +16,7 @@ import com.benjaminissa.issareader.app.model.DeviceSignInModel
 import com.benjaminissa.issareader.app.model.FontImport
 import com.benjaminissa.issareader.app.model.NowPlayingController
 import com.benjaminissa.issareader.app.model.PlaybackSettings
+import com.benjaminissa.issareader.app.model.SignInHistory
 import com.benjaminissa.issareader.app.processStorageRoot
 import com.benjaminissa.issareader.app.reader.ReaderServices
 import com.benjaminissa.issareader.app.ui.reader.QuietBackend
@@ -24,6 +28,7 @@ import com.benjaminissa.issareader.core.Session
 import com.benjaminissa.issareader.core.StorageRoot
 import com.benjaminissa.issareader.core.auth.HttpDeviceGrantTransport
 import com.benjaminissa.issareader.core.networking.MonitoredReachability
+import com.benjaminissa.issareader.playback.MicrophoneSession
 import com.benjaminissa.issareader.render.android.ReaderFonts
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
@@ -72,6 +77,8 @@ object Sweep {
     /**
      * @param root this test's own files: its cover cache. The books on the
      *   device are the process's (see [useStorage]).
+     * @param signedInBefore whether anyone has signed in on this install,
+     *   which is what the sign-in form's greeting turns on.
      */
     fun environment(
         root: File,
@@ -79,10 +86,12 @@ object Sweep {
         local: LocalLibrary? = null,
         localRoute: LocalBooksRoute? = null,
         localBook: (String) -> com.benjaminissa.issareader.app.ui.reader.LocalReaderBook? = { null },
+        signedInBefore: Boolean = false,
     ): AppEnvironment {
         useStorage()
         val defaults = InMemoryKeyValueStore()
         if (signedIn) defaults.putString("issa.lastServer", FixtureServer.SERVER)
+        if (signedInBefore) SignInHistory.noteSignedIn(defaults)
         val tokens = InMemoryTokens(signedIn)
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
         val app = AppModel(
@@ -109,6 +118,9 @@ object Sweep {
             browserSignIn = { url -> BrowserSignInModel(url, scope, isSupported = { true }) { awaitCancellation() } },
             deviceSignIn = { url -> DeviceSignInModel(url, scope) { HttpDeviceGrantTransport(url, FixtureServer.client) } },
             isBrowserSupported = { true },
+            // The way in without Storyteller is offered wherever there is a
+            // library on the device to go to, as in the app.
+            localBooksAvailable = local != null,
             covers = { covers },
             readerEnvironment = { ReaderEnvironment(settings, fonts, defaults, scope, app, nowPlaying, fontImport = fontImport) },
             fontImport = fontImport,
@@ -118,7 +130,13 @@ object Sweep {
             versionText = "1.5.1 (52)",
             // Settings carries Ask's section, as the iPhone's sweep shows it:
             // off, so nothing is asked of the stand-in for Gemini Nano.
-            ask = AskCoordinator(settings, CountingPlatform(), defaults, scope, AskIndexStore(File(root, "Ask"))),
+            // On a phone with a speech recogniser of its own, as most the
+            // sheets are compared with are: Ask AI's page says what a spoken
+            // question sends only where one can be asked.
+            ask = AskCoordinator(
+                settings, CountingPlatform(), defaults, scope, AskIndexStore(File(root, "Ask")),
+                voice = AskVoiceSession(ScriptedVoiceCapture(scope), MicrophoneSession(RecordingMicrophone(), scope), scope),
+            ),
         )
     }
 }

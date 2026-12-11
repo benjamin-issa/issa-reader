@@ -193,12 +193,15 @@ struct BookPrimaryActionTests {
 /// regression here reintroduces the "Download · NNN MB" gate the change removed.
 @Suite("The book screen's reading control")
 struct BookReadingActionTests {
+    /// - Parameter readaloudBeingAligned: a read-along the server has, still
+    ///   being aligned.
     private func book(
         progress: Double? = nil,
         ebookMissing: Bool? = nil,
         hasEbook: Bool = true,
         audiobookOnly: Bool = false,
         alignedReadaloud: Bool = false,
+        readaloudBeingAligned: Bool = false,
     ) -> Book {
         var json: [String: Any] = [
             "uuid": "u", "title": "A Book",
@@ -212,9 +215,10 @@ struct BookReadingActionTests {
             if let ebookMissing { ebook["missing"] = ebookMissing }
             json["ebook"] = ebook
         }
-        if alignedReadaloud {
+        if alignedReadaloud || readaloudBeingAligned {
             json["readaloud"] = [
-                "uuid": "r", "filepath": "r.epub", "status": "ALIGNED", "identifiers": [],
+                "uuid": "r", "filepath": "r.epub", "identifiers": [],
+                "status": alignedReadaloud ? "ALIGNED" : "PROCESSING",
             ]
         }
         if let progress {
@@ -227,37 +231,47 @@ struct BookReadingActionTests {
         return try! JSONDecoder().decode(Book.self, from: data)
     }
 
+    /// The control as the book screen asks for it: with the edition Read
+    /// opens, by the rule the reader opens by, for what is on the device.
+    private func reading(
+        _ subject: Book, ebookOnDevice: Bool = false, readaloudOnDevice: Bool = false,
+    ) -> BookPrimaryAction? {
+        BookPrimaryAction.reading(book: subject, opening: BookContentService.preferredReadingFormat(
+            for: subject, readaloudOnDevice: readaloudOnDevice, ebookOnDevice: ebookOnDevice,
+            placeIsAudioScaled: subject.position?.locator.isAudioScaled ?? false))
+    }
+
     // MARK: - The gate is unchanged
 
     @Test("a book with nothing readable still gets no reading control")
     func audiobookOnlyGetsNoControl() {
-        #expect(BookPrimaryAction.reading(book: book(audiobookOnly: true)) == nil)
+        #expect(reading(book(audiobookOnly: true)) == nil)
     }
 
     @Test("a book whose only edition the server has lost gets no reading control")
     func missingEbookGetsNoControl() {
-        #expect(BookPrimaryAction.reading(book: book(ebookMissing: true)) == nil)
+        #expect(reading(book(ebookMissing: true)) == nil)
     }
 
     // MARK: - Always Read, never Download
 
     @Test("a book that is not on the device still leads with Read, not a download")
     func notDownloadedStillReads() throws {
-        let subject = try #require(BookPrimaryAction.reading(book: book()))
+        let subject = try #require(reading(book()))
         #expect(subject.title() == "Read")
         #expect(subject.intent == .openReader)
     }
 
     @Test("a book with a saved position resumes, on or off the device")
     func withProgressResumes() throws {
-        let subject = try #require(BookPrimaryAction.reading(book: book(progress: 0.42)))
+        let subject = try #require(reading(book(progress: 0.42)))
         #expect(subject.title() == "Resume · 42%")
         #expect(subject.intent == .openReader)
     }
 
     @Test("a barely-started book drops the percentage, like resolve does")
     func barelyStartedDropsThePercentage() throws {
-        let subject = try #require(BookPrimaryAction.reading(book: book(progress: 0.004)))
+        let subject = try #require(reading(book(progress: 0.004)))
         #expect(subject.title() == "Resume")
     }
 
@@ -265,15 +279,52 @@ struct BookReadingActionTests {
 
     @Test("an aligned book reads the read-along edition, so the screen can say narration is included")
     func alignedBookTargetsReadaloud() throws {
-        let subject = try #require(BookPrimaryAction.reading(book: book(alignedReadaloud: true)))
+        let subject = try #require(reading(book(alignedReadaloud: true)))
         #expect(subject.format == .readaloud)
         #expect(subject.intent == .openReader)
     }
 
     @Test("a plain text book reads the ebook edition")
     func plainBookTargetsEbook() throws {
-        let subject = try #require(BookPrimaryAction.reading(book: book()))
+        let subject = try #require(reading(book()))
         #expect(subject.format == .ebook)
+    }
+
+    // MARK: - What the screen says Read gives
+
+    /// The caption under the button followed the server's rule while Read
+    /// followed the device's: an ebook here (fetched by Series Ask, say)
+    /// beside an aligned read-along on the server only was promised
+    /// narration, and Read opened the silent ebook.
+    @Test("an ebook on the device is what Read opens, and the screen promises no narration over it")
+    func anEbookHereIsNotNarrated() throws {
+        let aligned = book(alignedReadaloud: true)
+        let subject = try #require(reading(aligned, ebookOnDevice: true))
+        #expect(subject.format == .ebook)
+        #expect(!subject.includesNarration(of: aligned))
+    }
+
+    @Test("an aligned read-along Read opens, here or to be fetched, is narration the screen can promise")
+    func anAlignedReadalongIsNarrated() throws {
+        let aligned = book(alignedReadaloud: true)
+        #expect(try #require(reading(aligned)).includesNarration(of: aligned))
+        #expect(try #require(reading(aligned, ebookOnDevice: true, readaloudOnDevice: true))
+            .includesNarration(of: aligned))
+        #expect(!(try #require(reading(book())).includesNarration(of: book())))
+    }
+
+    @Test("a read-along still being aligned promises nothing, even when it is what Read opens")
+    func aReadalongBeingAlignedIsNotPromised() throws {
+        let realigning = book(readaloudBeingAligned: true)
+        let subject = try #require(reading(realigning, readaloudOnDevice: true))
+        #expect(subject.format == .readaloud)
+        #expect(!subject.includesNarration(of: realigning))
+    }
+
+    @Test("the gate is still the server's, and nothing to open is no control")
+    func theGateStaysTheServers() {
+        #expect(BookPrimaryAction.reading(book: book(audiobookOnly: true), opening: .ebook) == nil)
+        #expect(BookPrimaryAction.reading(book: book(), opening: nil) == nil)
     }
 }
 

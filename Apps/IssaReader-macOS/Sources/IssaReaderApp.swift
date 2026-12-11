@@ -71,11 +71,14 @@ struct IssaReaderMacApp: App {
         .defaultSize(width: 760, height: 900)
 
         // The books the reader added from their own files, in a window of
-        // their own, reached from the sign-in link, Settings › Advanced and
-        // File › Add Book…. Kept out of the Window menu: the feature is
-        // deliberately quiet, and a reader who never looks never sees it.
+        // their own, reached from the sign-in screen's "Use Issa Reader
+        // without Storyteller", Settings › Advanced and File › Add Book….
+        // Kept out of the Window menu, as it has been since it was a quiet
+        // link: a reader who never looks never sees it.
         Window("Books on This Mac", id: "LocalBooks") {
-            LocalBooksScreen(placement: .window)
+            // In a stack since 1.11.0: a catalog's pages are pushed over the
+            // list, with the toolbar's own way back.
+            NavigationStack { LocalBooksScreen(placement: .window) }
                 .environment(services.app)
                 .environment(services.settings)
                 .environment(services.nowPlaying)
@@ -181,6 +184,8 @@ struct IssaCommands: Commands {
             // ⇧⌘A, not ⌘A, which is Select All in every text field on the page.
             Button("Ask About This Book…") { ReaderCommand.ask.post() }
                 .keyboardShortcut("a", modifiers: [.command, .shift])
+            Button("Ask by Voice…") { ReaderCommand.askByVoice.post() }
+                .keyboardShortcut("a", modifiers: [.command, .shift, .option])
             Divider()
             Button("Add Bookmark") { ReaderCommand.bookmark.post() }
                 .keyboardShortcut("d", modifiers: .command)
@@ -217,6 +222,7 @@ struct IssaCommands: Commands {
             .disabled(nowPlaying.coordinator == nil)
 
             StopNarrationCommand()
+            ReadAlongCommand()
 
             Divider()
             // Posted, not opened here: `openWindow` reads from the environment,
@@ -319,6 +325,22 @@ struct StopNarrationCommand: View {
     var body: some View {
         Button("Stop Narration") { ReaderCommand.stopNarration.post() }
             .disabled(!keyReader.keyReaderHasMarker)
+    }
+}
+
+/// Playback › Download Read-Along, Cancel Download or Switch to Read-Along:
+/// what the book in front offers about its read-along while its ebook is
+/// open, in the toolbar item's place for a reader at the keyboard.
+///
+/// A view for the reason `StopNarrationCommand` is one: its words and whether
+/// it is enabled follow the reader window that is key. Greyed out, under its
+/// first name, when that window has nothing to offer.
+struct ReadAlongCommand: View {
+    private let keyReader = KeyReaderReadAlong.shared
+
+    var body: some View {
+        Button(keyReader.title ?? KeyReaderReadAlong.idleTitle) { ReaderCommand.readAlong.post() }
+            .disabled(keyReader.title == nil)
     }
 }
 

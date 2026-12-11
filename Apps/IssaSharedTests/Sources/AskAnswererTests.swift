@@ -281,15 +281,15 @@ struct AskAnswererTests {
 
     @Test("the band under the menu says what leaves the device and where it goes")
     func captionSaysWhatLeaves() {
-        let apple = AskDisclosure.caption(for: .cloud, authMethod: .apiKey)
+        let apple = AskDisclosure.caption(for: .cloud, authMethod: .apiKey, offersSeries: false)
         #expect(apple.heading == "Sent to Apple when you ask with it")
         #expect(apple.showsLabels, "the question and the book so far are named")
-        let device = AskDisclosure.caption(for: .device, authMethod: .apiKey)
+        let device = AskDisclosure.caption(for: .device, authMethod: .apiKey, offersSeries: false)
         #expect(device.heading.hasPrefix("Nothing leaves your"))
         #expect(!device.showsLabels)
-        #expect(AskDisclosure.caption(for: .openAI, authMethod: .chatGPTOAuth).heading
+        #expect(AskDisclosure.caption(for: .openAI, authMethod: .chatGPTOAuth, offersSeries: false).heading
             == "Sent to OpenAI, using your ChatGPT plan")
-        #expect(AskDisclosure.caption(for: .anthropic, authMethod: .apiKey).heading
+        #expect(AskDisclosure.caption(for: .anthropic, authMethod: .apiKey, offersSeries: false).heading
             == "Sent to Anthropic, using your key")
     }
 

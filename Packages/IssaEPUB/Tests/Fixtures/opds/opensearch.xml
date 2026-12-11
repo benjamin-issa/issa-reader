@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- An OpenSearch description offering three kinds of result. Only the
+     catalog one is any use to a reader app; it is deliberately not first. -->
+<OpenSearchDescription xmlns="http://a9.com/-/spec/opensearch/1.1/">
+  <ShortName>Maple Street</ShortName>
+  <Description>Search the Maple Street Library</Description>
+  <InputEncoding>UTF-8</InputEncoding>
+  <OutputEncoding>UTF-8</OutputEncoding>
+  <Url type="text/html" template="/search.html?q={searchTerms}"/>
+  <Url type="application/x-suggestions+json" rel="suggestions" template="/opds/suggest?q={searchTerms}"/>
+  <Url type="application/atom+xml" template="/opds/search-plain?q={searchTerms}"/>
+  <Url type="application/atom+xml;profile=opds-catalog;kind=acquisition" template="/opds/search?q={searchTerms}&amp;page={startPage?}"/>
+</OpenSearchDescription>

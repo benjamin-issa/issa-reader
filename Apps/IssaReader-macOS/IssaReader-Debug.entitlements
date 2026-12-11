@@ -19,6 +19,8 @@
   <true/>
   <key>com.apple.security.files.user-selected.read-write</key>
   <true/>
+  <key>com.apple.security.device.audio-input</key>
+  <true/>
   <!-- Deliberately no App Group. That entitlement *does* need a profile, and a
        macOS development profile needs a registered Mac. `PlaybackSettings`
        falls back to standard defaults when the group container is missing, so

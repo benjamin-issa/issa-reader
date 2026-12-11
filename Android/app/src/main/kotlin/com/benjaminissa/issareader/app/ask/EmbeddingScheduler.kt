@@ -11,6 +11,7 @@ import androidx.core.content.ContextCompat
 import com.benjaminissa.issareader.ask.AskIndexStore
 import com.benjaminissa.issareader.ask.BookSource
 import com.benjaminissa.issareader.ask.EmbeddingModel
+import com.benjaminissa.issareader.ask.ParatextPolicy
 import com.benjaminissa.issareader.core.diagnostics.IssaLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -44,6 +45,13 @@ object EmbeddingPolicy {
     enum class Tier {
         /** The chapters up to and including the one the reader is in. */
         CATCH_UP,
+
+        /**
+         * The downloaded earlier books of the open book's series, finished
+         * newest first with their front and back matter left out, so a series
+         * question finds every one of them by meaning.
+         */
+        EARLIER_VOLUMES,
 
         /** The unread chapters after it. */
         LOOK_AHEAD,
@@ -194,7 +202,7 @@ object EmbeddingPolicy {
                 conditions.sustainedCatchUpSeconds >= SUSTAINED_BURST_LIMIT_SECONDS -> Pace(4, 200.milliseconds, Priority.UTILITY)
                 else -> Pace(8, Duration.ZERO, Priority.UTILITY)
             }
-            Tier.LOOK_AHEAD -> {
+            Tier.LOOK_AHEAD, Tier.EARLIER_VOLUMES -> {
                 if (conditions.inThermalHysteresis) return null
                 var cooldown = if (conditions.isCharging) 400.milliseconds else 2_500.milliseconds
                 if (conditions.slowdownFactor > 2.0) cooldown = minOf(15.seconds, cooldown * 2)
@@ -296,10 +304,27 @@ interface EmbeddingWork {
     /** Builds the book's index if it is missing or stale. */
     suspend fun prepare(source: BookSource)
 
-    suspend fun progress(bookUuid: String, modelId: String, upToSpine: Int?, ensureSpans: Boolean): AskIndexStore.EmbeddingProgress
+    /**
+     * @param paratext how the book's front and back matter is counted: the
+     *   reader's setting for the open book, always left out for an earlier
+     *   volume of its series.
+     */
+    suspend fun progress(
+        bookUuid: String,
+        modelId: String,
+        upToSpine: Int?,
+        ensureSpans: Boolean,
+        paratext: ParatextPolicy = ParatextPolicy.READER_SETTING,
+    ): AskIndexStore.EmbeddingProgress
 
     /** One batch: how many spans it finished. Throws when the model cannot embed. */
-    suspend fun embedNextBatch(bookUuid: String, embedder: EmbeddingModel, scope: AskIndexStore.EmbeddingScope, maxSpans: Int): Int
+    suspend fun embedNextBatch(
+        bookUuid: String,
+        embedder: EmbeddingModel,
+        scope: AskIndexStore.EmbeddingScope,
+        maxSpans: Int,
+        paratext: ParatextPolicy = ParatextPolicy.READER_SETTING,
+    ): Int
 
     /** Drops every decoded vector from memory. */
     suspend fun clearSpanCaches()
@@ -312,11 +337,21 @@ class StoreEmbeddingWork(
 ) : EmbeddingWork {
     override suspend fun prepare(source: BookSource) = prepareIndex(source)
 
-    override suspend fun progress(bookUuid: String, modelId: String, upToSpine: Int?, ensureSpans: Boolean): AskIndexStore.EmbeddingProgress =
-        store.embeddingProgress(bookUuid, modelId, upToSpine, ensureSpans)
+    override suspend fun progress(
+        bookUuid: String,
+        modelId: String,
+        upToSpine: Int?,
+        ensureSpans: Boolean,
+        paratext: ParatextPolicy,
+    ): AskIndexStore.EmbeddingProgress = store.embeddingProgress(bookUuid, modelId, upToSpine, ensureSpans, paratext)
 
-    override suspend fun embedNextBatch(bookUuid: String, embedder: EmbeddingModel, scope: AskIndexStore.EmbeddingScope, maxSpans: Int): Int =
-        store.embedNextBatch(bookUuid, embedder, scope, maxSpans)
+    override suspend fun embedNextBatch(
+        bookUuid: String,
+        embedder: EmbeddingModel,
+        scope: AskIndexStore.EmbeddingScope,
+        maxSpans: Int,
+        paratext: ParatextPolicy,
+    ): Int = store.embedNextBatch(bookUuid, embedder, scope, maxSpans, paratext)
 
     override suspend fun clearSpanCaches() = store.clearAllSpanCaches()
 }
@@ -328,6 +363,10 @@ class StoreEmbeddingWork(
  * - **Catch-up** runs hard through the chapters up to the reader's, with a
  *   debounced mark beside the reader's sparkle, stepping down after ten
  *   seconds on battery and speeding up when the Ask sheet opens.
+ * - **Earlier series volumes.** Once the chapters read are caught up, the
+ *   downloaded earlier books of the series are embedded quietly — newest
+ *   first, each to its end, with their front and back matter left out — at
+ *   look-ahead's pace and with no mark.
  * - **Look-ahead** then finishes the unread chapters quietly, in small bursts
  *   with long rests on battery and briskly on the charger, with no mark.
  * - **Memory.** The model is loaded as the Ask sheet opens, and unloaded a
@@ -376,6 +415,19 @@ class EmbeddingScheduler(
     private class ActiveBook(val source: BookSource, val currentSpine: Int, val preparation: Job?)
 
     private var activeBook: ActiveBook? = null
+
+    /**
+     * The downloaded earlier volumes of a series, by the uuid of the book
+     * that is open, newest first (Book N-1, N-2, … 1), so the most recent
+     * book is finished first.
+     */
+    private val earlierVolumesByBook = HashMap<String, List<BookSource>>()
+
+    /**
+     * The earlier volume being prepared or embedded, so that removing its
+     * download in the middle of a batch stops the loop at once.
+     */
+    private var embeddingEarlierUuid: String? = null
     private val openAskSheets = mutableSetOf<String>()
     private var isAppActive = true
     private var isOnDeviceAskRunning = false
@@ -444,14 +496,28 @@ class EmbeddingScheduler(
     }
 
     fun deactivateBook(bookUuid: String) {
-        if (activeBook?.source?.bookUuid == bookUuid) {
-            activeBook = null
-            sustainedCatchUpStart = null
-            stopDriver()
-            clearSpinner()
-            scheduleIdleUnloadIfIdle()
-        }
+        if (activeBook?.source?.bookUuid == bookUuid) clearActiveBook()
+        earlierVolumesByBook.remove(bookUuid)
         openAskSheets.remove(bookUuid)
+    }
+
+    private fun clearActiveBook() {
+        activeBook = null
+        sustainedCatchUpStart = null
+        stopDriver()
+        clearSpinner()
+        scheduleIdleUnloadIfIdle()
+    }
+
+    /**
+     * Starts the loop again when the earlier volume it was embedding is no
+     * longer one it may: stopping it is what takes the batch in flight with it.
+     */
+    private fun restartDriverIfEmbeddingEarlier(isGone: (String) -> Boolean) {
+        val earlier = embeddingEarlierUuid ?: return
+        if (!isGone(earlier)) return
+        stopDriver()
+        ensureDriverRunningOrWake()
     }
 
     /** The reader is about to ask: the model is loaded while they type, and catch-up is given priority. */
@@ -488,6 +554,9 @@ class EmbeddingScheduler(
 
     fun appDidBecomeActive() {
         isAppActive = true
+        // A sheet left open across the trip away: the model, unloaded as the
+        // app went, is loaded again before the reader's next question.
+        if (openAskSheets.isNotEmpty()) prewarmModel()
         ensureDriverRunningOrWake()
     }
 
@@ -538,18 +607,57 @@ class EmbeddingScheduler(
         clearSpinner()
     }
 
+    /**
+     * The downloaded earlier volumes of [currentBookUuid]'s series, newest
+     * first so Book N-1 is the first to be found by meaning. An empty list
+     * clears them, and stops a batch of one that is in flight.
+     */
+    fun setEarlierVolumes(sources: List<BookSource>, currentBookUuid: String) {
+        val seen = hashSetOf(currentBookUuid)
+        val unique = sources.filter { seen.add(it.bookUuid) }
+        val previousUuids = earlierVolumesByBook[currentBookUuid].orEmpty().map { it.bookUuid }
+        val nextUuids = unique.map { it.bookUuid }
+        if (previousUuids == nextUuids) return
+
+        if (unique.isEmpty()) earlierVolumesByBook.remove(currentBookUuid) else earlierVolumesByBook[currentBookUuid] = unique
+        if (activeBook?.source?.bookUuid != currentBookUuid) return
+        restartDriverIfEmbeddingEarlier { it !in nextUuids }
+        if (unique.isNotEmpty()) ensureDriverRunningOrWake()
+    }
+
+    /**
+     * Forgets [bookUuid] as the open book and as an earlier volume of any
+     * other, so deleting a download never builds its index again.
+     */
+    fun removeBook(bookUuid: String) {
+        indexingBooks = indexingBooks - bookUuid
+        keepEarlierVolumes { it != bookUuid }
+        deactivateBook(bookUuid)
+        restartDriverIfEmbeddingEarlier { it == bookUuid }
+    }
+
     /** An account left: only [kept] — the device's own books — may still be indexed. */
     fun purgeBooks(kept: Set<String>) {
         openAskSheets.retainAll(kept)
         indexingBooks = indexingBooks.filterTo(HashSet()) { it in kept }
-        val active = activeBook ?: return
-        if (active.source.bookUuid !in kept) {
-            activeBook = null
-            stopDriver()
-            clearSpinner()
-            scheduleIdleUnloadIfIdle()
-        }
+        keepEarlierVolumes { it in kept }
+        val active = activeBook
+        if (active != null && active.source.bookUuid !in kept) clearActiveBook()
+        restartDriverIfEmbeddingEarlier { it !in kept }
     }
+
+    /** Drops every earlier volume, and every open book's list of them, that [isKept] turns away. */
+    private fun keepEarlierVolumes(isKept: (String) -> Boolean) {
+        val remaining = earlierVolumesByBook
+            .filterKeys(isKept)
+            .mapValues { (_, volumes) -> volumes.filter { isKept(it.bookUuid) } }
+            .filterValues { it.isNotEmpty() }
+        earlierVolumesByBook.clear()
+        earlierVolumesByBook.putAll(remaining)
+    }
+
+    /** The earlier volumes registered for [bookUuid], newest first. For tests. */
+    internal fun earlierVolumes(bookUuid: String): List<String> = earlierVolumesByBook[bookUuid].orEmpty().map { it.bookUuid }
 
     // The loop
 
@@ -573,6 +681,7 @@ class EmbeddingScheduler(
         // to change any more.
         driver?.cancel()
         driver = null
+        embeddingEarlierUuid = null
     }
 
     private fun wakeSleep() {
@@ -585,11 +694,14 @@ class EmbeddingScheduler(
         var sessionBook: String? = null
         var sessionWritten = 0
         var sessionStart: Long? = null
+        // The earlier volumes this loop has finished, or passed over.
+        val completedEarlier = HashSet<String>()
         try {
             var zeroProgressBursts = 0
             while (true) {
                 // A loop over work that never suspends still lets the main thread go.
                 yield()
+                embeddingEarlierUuid = null
                 if (!isAppActive || !mayIndex()) break
                 val book = activeBook ?: break
                 val embedder = activeEmbedder() ?: break
@@ -601,6 +713,7 @@ class EmbeddingScheduler(
                     sessionWritten = 0
                     sessionStart = null
                     sustainedCatchUpStart = null
+                    completedEarlier.clear()
                 }
 
                 book.preparation?.join()
@@ -637,14 +750,20 @@ class EmbeddingScheduler(
 
                 val readMissing = maxOf(0, read.total - read.embedded)
                 val bookMissing = maxOf(0, whole.total - whole.embedded)
-                if (readMissing == 0 && bookMissing == 0) {
-                    clearSpinner()
-                    sustainedCatchUpStart = null
-                    break
-                }
+                val nextEarlier = earlierVolumesByBook[uuid].orEmpty().firstOrNull { it.bookUuid !in completedEarlier }
 
-                val tier = if (readMissing > 0) EmbeddingPolicy.Tier.CATCH_UP else EmbeddingPolicy.Tier.LOOK_AHEAD
-                if (tier == EmbeddingPolicy.Tier.LOOK_AHEAD) {
+                val tier = when {
+                    readMissing > 0 -> EmbeddingPolicy.Tier.CATCH_UP
+                    nextEarlier != null -> EmbeddingPolicy.Tier.EARLIER_VOLUMES
+                    bookMissing > 0 -> EmbeddingPolicy.Tier.LOOK_AHEAD
+                    else -> {
+                        // The book, and any earlier books of its series, are done.
+                        clearSpinner()
+                        sustainedCatchUpStart = null
+                        break
+                    }
+                }
+                if (tier != EmbeddingPolicy.Tier.CATCH_UP) {
                     clearSpinner()
                     sustainedCatchUpStart = null
                 } else if (sustainedCatchUpStart == null) {
@@ -675,20 +794,58 @@ class EmbeddingScheduler(
                 }
 
                 cancelIdleUnload()
-                if (tier == EmbeddingPolicy.Tier.CATCH_UP) scheduleSpinnerIfNeeded(uuid, readMissing)
 
-                val batch = if (tier == EmbeddingPolicy.Tier.CATCH_UP) {
-                    AskIndexStore.EmbeddingScope.UpToSpine(targetSpine)
+                val targetUuid: String
+                val batch: AskIndexStore.EmbeddingScope
+                val paratext: ParatextPolicy
+                if (tier == EmbeddingPolicy.Tier.EARLIER_VOLUMES && nextEarlier != null) {
+                    embeddingEarlierUuid = nextEarlier.bookUuid
+                    val isPending = try {
+                        work.prepare(nextEarlier)
+                        currentCoroutineContext().ensureActive()
+                        val progress = work.progress(
+                            nextEarlier.bookUuid, embedder.modelId, null, ensureSpans = true, paratext = ParatextPolicy.FORCED,
+                        )
+                        currentCoroutineContext().ensureActive()
+                        progress.embedded < progress.total
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Throwable) {
+                        logEarlierVolumeSkipped(error)
+                        false
+                    }
+                    if (!isPending) {
+                        completedEarlier.add(nextEarlier.bookUuid)
+                        continue
+                    }
+                    targetUuid = nextEarlier.bookUuid
+                    batch = AskIndexStore.EmbeddingScope.All
+                    paratext = ParatextPolicy.FORCED
                 } else {
-                    AskIndexStore.EmbeddingScope.AfterSpine(targetSpine)
+                    if (tier == EmbeddingPolicy.Tier.CATCH_UP) scheduleSpinnerIfNeeded(uuid, readMissing)
+                    targetUuid = uuid
+                    batch = if (tier == EmbeddingPolicy.Tier.CATCH_UP) {
+                        AskIndexStore.EmbeddingScope.UpToSpine(targetSpine)
+                    } else {
+                        AskIndexStore.EmbeddingScope.AfterSpine(targetSpine)
+                    }
+                    paratext = ParatextPolicy.READER_SETTING
                 }
 
                 val burstStart = nanoTime()
                 val written = try {
-                    runBurst(uuid, embedder, batch, pace)
+                    runBurst(targetUuid, embedder, batch, pace, paratext)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (error: Throwable) {
+                    if (targetUuid != uuid) {
+                        // One earlier volume that cannot be embedded is passed
+                        // over for this run; the open book and the others
+                        // carry on.
+                        logEarlierVolumeSkipped(error)
+                        completedEarlier.add(targetUuid)
+                        continue
+                    }
                     // A batch that throws is a model that cannot embed (a span
                     // it merely cannot embed is set aside by the store, and
                     // counted). Pause and leave: never the same batch again.
@@ -699,9 +856,16 @@ class EmbeddingScheduler(
 
                 if (written > 0) {
                     zeroProgressBursts = 0
-                    if (sessionStart == null) sessionStart = burstStart
-                    sessionWritten += written
+                    if (targetUuid == uuid) {
+                        if (sessionStart == null) sessionStart = burstStart
+                        sessionWritten += written
+                    }
                     updateThroughputBaseline(written, nanoTime() - burstStart)
+                } else if (tier == EmbeddingPolicy.Tier.EARLIER_VOLUMES) {
+                    // Counted as pending and nothing settled: this volume is
+                    // left for another run, and the next one is tried.
+                    completedEarlier.add(targetUuid)
+                    continue
                 } else if (tier == EmbeddingPolicy.Tier.LOOK_AHEAD) {
                     // Spans counted as pending and none of them settled: the
                     // index went or was replaced under the batch. Nothing
@@ -731,10 +895,15 @@ class EmbeddingScheduler(
             // loop that replaced it.
             if (driver === self) {
                 driver = null
+                embeddingEarlierUuid = null
                 clearSpinner()
                 scheduleIdleUnloadIfIdle()
             }
         }
+    }
+
+    private fun logEarlierVolumeSkipped(error: Throwable) {
+        IssaLog.info("ask earlier-volume embedding skipped", mapOf("kind" to error.javaClass.simpleName))
     }
 
     /**
@@ -742,8 +911,13 @@ class EmbeddingScheduler(
      * loop's own coroutine: a loop that is stopped takes its batch with it,
      * and a batch that was cancelled embeds nothing more.
      */
-    private suspend fun runBurst(bookUuid: String, embedder: EmbeddingModel, batch: AskIndexStore.EmbeddingScope, pace: EmbeddingPolicy.Pace): Int =
-        withContext(batchContext(pace.priority)) { work.embedNextBatch(bookUuid, embedder, batch, pace.batchSize) }
+    private suspend fun runBurst(
+        bookUuid: String,
+        embedder: EmbeddingModel,
+        batch: AskIndexStore.EmbeddingScope,
+        pace: EmbeddingPolicy.Pace,
+        paratext: ParatextPolicy,
+    ): Int = withContext(batchContext(pace.priority)) { work.embedNextBatch(bookUuid, embedder, batch, pace.batchSize, paratext) }
 
     /** Rests for [duration], or until [wakeSleep]. A loop that is stopped while resting leaves at once. */
     private suspend fun interruptibleSleep(duration: Duration) = coroutineScope {

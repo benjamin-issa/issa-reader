@@ -1,7 +1,7 @@
 import XCTest
 
 /// A session that ends while the app is in use, and the two ways out of the
-/// notice that says so: "Sign in again", and the books from Files.
+/// notice that says so: "Sign in again", and the books on this device.
 ///
 /// The fixture server answers the catalogue once and then refuses the token
 /// (`-IssaUITestFixtureRevokeAfterLoad`), which is a revoked device grant as
@@ -59,7 +59,9 @@ final class SignInAgainFlowTests: XCTestCase {
     /// it, but this button is the app's and only exists on that route.
     private func assertBrowserRoute(_ app: XCUIApplication, _ message: String) {
         XCTAssertTrue(app.buttons["Use a device code instead"].firstMatch.waitForExistence(timeout: 20), message)
-        XCTAssertFalse(app.staticTexts["Welcome back."].exists, "the reader was left on the address form")
+        XCTAssertFalse(
+            app.staticTexts["Welcome back."].exists || app.staticTexts["Welcome."].exists,
+            "the reader was left on the address form")
     }
 
     func testSignInAgainReachesTheBrowser() {
@@ -69,17 +71,22 @@ final class SignInAgainFlowTests: XCTestCase {
         assertBrowserRoute(app, "Sign in again did not open the browser sign-in")
     }
 
-    /// The notice's "Read a book from your files" opens the list there and
-    /// then — it used to set a flag nothing on that screen read, which then
-    /// took over the next sign-in instead. And the way back from the list
-    /// is to the same notice, whose Sign in again still works.
+    /// The notice's "Use Issa Reader without Storyteller" — a small link
+    /// there, where the form has a button — opens the list there and then.
+    /// As "Read a book from your files" it once set a flag nothing on that
+    /// screen read, which then took over the next sign-in instead. And the
+    /// way back from the list is to the same notice, whose Sign in again
+    /// still works.
     func testFilesLinkOnTheNoticeOpensTheListAndLeavesSignInAlone() {
         let app = launch(["-IssaUITestFixtureLocalImport", "local-import.epub"])
         expireTheSession(app)
         // The planted book is added as the app starts; with it on the device
         // the link opens the list rather than the picker.
         Thread.sleep(forTimeInterval: 3)
-        app.buttons["link.readFromFiles"].firstMatch.tap()
+        let link = app.buttons["link.withoutStoryteller"].firstMatch
+        XCTAssertTrue(link.exists, "the session-ended notice has no link to the books on this device")
+        XCTAssertEqual(link.label, "Use Issa Reader without Storyteller")
+        link.tap()
         XCTAssertTrue(app.descendants(matching: .any)["screen.localBooks"].waitForExistence(timeout: 15),
                       "the link on the session-ended notice did nothing")
 

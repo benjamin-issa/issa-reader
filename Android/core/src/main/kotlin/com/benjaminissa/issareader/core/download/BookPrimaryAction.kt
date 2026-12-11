@@ -73,6 +73,16 @@ data class BookPrimaryAction(
     /** The line beneath the button. Only a failure has one, so the reason is on screen and not only spoken. */
     val detail: String? get() = (kind as? Kind.Retry)?.reason
 
+    /**
+     * Whether the book screen says narration comes with Read ("Narration
+     * included — tap any line to hear it"): the edition it opens is the
+     * read-along, and an aligned one. The server hands back a read-along the
+     * moment alignment is requested, and a voice promised for a book still
+     * being aligned is a promise the reader finds broken by tapping.
+     */
+    fun includesNarration(book: Book): Boolean =
+        format == BookContentService.Format.READALOUD && book.readaloud?.isAligned == true
+
     val fraction: Double?
         get() = when (val kind = kind) {
             is Kind.Downloading -> kind.fraction
@@ -122,9 +132,14 @@ data class BookPrimaryAction(
          * a book not yet on disk still says "Read", and a transfer in flight
          * never hijacks the verb. Null on the same gate as [resolve]. The
          * [format] it carries is the edition Read will open.
+         *
+         * @param opens the edition Read or Resume opens: on the book screen,
+         *   the device's rule (`AppModel.readingFormat`), which Resume itself
+         *   goes by. The server's alone promised narration for a book whose
+         *   ebook on the device is what opens.
          */
-        fun reading(book: Book): BookPrimaryAction? {
-            val format = BookContentService.preferredReadingFormat(book) ?: return null
+        fun reading(book: Book, opens: BookContentService.Format? = BookContentService.preferredReadingFormat(book)): BookPrimaryAction? {
+            val format = opens ?: return null
             val progress = book.progress
             val kind = if (progress != null && progress > 0) Kind.Resume(progress) else Kind.Read
             return BookPrimaryAction(format, kind)

@@ -18,14 +18,30 @@ import com.benjaminissa.issareader.core.model.swiftMin
  */
 class CarCatalogue(
     val books: List<Book>,
-    val downloadedUuids: Set<String> = emptySet(),
+    /**
+     * The books whose read-along or audiobook is on the phone.
+     *
+     * Not the books with *a* download. This was `downloadedUuids`, the
+     * library's set, which holds a book as soon as any edition of it is on
+     * the device, and that was the same thing only while nobody downloaded an
+     * ebook by itself. The Ask sheet now fetches the ebooks of a whole series
+     * in one tap, and each of them stood on the Downloaded shelf marked as
+     * playable offline: a row that streams, or in a tunnel does nothing. The
+     * name says which set is wanted so the next caller cannot hand over the
+     * other one. The library's own Downloaded shelf stays by book, because it
+     * lists what is on the device rather than what can be played.
+     */
+    val downloadedAudioUuids: Set<String> = emptySet(),
 ) {
     /**
-     * The car's tabs.
+     * The car's tabs, in the order the car shows them.
      *
      * Three, deliberately. A car's lists are read at a glance at 70mph, and
-     * the useful questions are "what was I in the middle of", "what else is
-     * there", and "what will play without a signal".
+     * the useful questions are "what will play without a signal", "what was I
+     * in the middle of", and "what else is there". Downloaded comes first: it
+     * plays whatever the road does to the signal, and it is already in the
+     * order the books were last listened to. The order of the entries is the
+     * order of the tabs, and a car that draws only two keeps the first two.
      */
     enum class Shelf(
         val title: String,
@@ -41,9 +57,9 @@ class CarCatalogue(
          */
         val emptyMessage: String,
     ) {
+        DOWNLOADED("Downloaded", "arrow.down.circle", "No downloads on this phone"),
         RECENT("Recent", "clock", "Nothing started yet"),
         LIBRARY("Library", "books.vertical", "No audiobooks in your library"),
-        DOWNLOADED("Downloaded", "arrow.down.circle", "No downloads on this phone"),
         ;
 
         /** Swift's raw value: `recent`, `library`, `downloaded`. */
@@ -61,7 +77,8 @@ class CarCatalogue(
         val progress: Double?,
         /**
          * Whether it will play with no signal, which in a car is the
-         * difference between working and not.
+         * difference between working and not. True only when the audio is on
+         * the phone: the book's ebook being there plays nothing.
          */
         val isDownloaded: Boolean,
     )
@@ -102,7 +119,7 @@ class CarCatalogue(
             // never yet opened is precisely what this shelf exists to offer.
             // In-progress books come first, most recently positioned on top;
             // unstarted downloads follow in the library's own order.
-            Shelf.DOWNLOADED -> playable.filter { it.uuid in downloadedUuids }
+            Shelf.DOWNLOADED -> playable.filter { it.uuid in downloadedAudioUuids }
                 .sortedByDescending { it.position?.timestamp ?: 0.0 }
         }
         return selected.take(limit).map(::entry)
@@ -113,7 +130,7 @@ class CarCatalogue(
         title = book.title,
         subtitle = subtitle(book),
         progress = book.progress,
-        isDownloaded = book.uuid in downloadedUuids,
+        isDownloaded = book.uuid in downloadedAudioUuids,
     )
 
     /** Driving glanceability: author plus time remaining. */

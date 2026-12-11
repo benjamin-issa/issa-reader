@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.mutableStateOf
 import com.benjaminissa.issareader.app.model.PlaybackSettings
 import com.benjaminissa.issareader.app.reader.ReaderModel
+import com.benjaminissa.issareader.core.download.ReadAlongOffer
 import com.benjaminissa.issareader.core.model.Annotation
 import com.benjaminissa.issareader.core.InMemoryKeyValueStore
 import com.benjaminissa.issareader.render.ReaderChrome
@@ -205,6 +206,101 @@ class ReaderScreenshotTest {
     fun illustration() {
         show(alice()) { model -> model.go(0) }
         shot("reader-illustration")
+    }
+
+    // The read-along, offered from inside an ebook. The iPhone's are the
+    // sweep's `readerReadAlongRow`, `readerReadAlongTip`, `readerReadAlongRing`
+    // and `readerReadAlongCancel`. A menu and the tip are windows of their own,
+    // so those are pictures of the screen.
+
+    /** An ebook whose read-along is on the server: the offer staged, as the sweep's fixture stages it. */
+    private fun showOffer(
+        offer: ReadAlongOffer,
+        theme: ReaderTheme = ReaderTheme.PAPER,
+        eink: EInkNarrationMark? = null,
+        tip: Boolean = false,
+    ): Shown = show(alice(), theme = theme, eink = eink) { model ->
+        model.go(2)
+        model.stagedReadAlongOffer = offer
+        if (tip) model.presentReadAlongTip()
+    }
+
+    private val readAlongAvailable = ReadAlongOffer.Available(312_000_000)
+    private val readAlongDownloading = ReadAlongOffer.Downloading(0.42, 131_040_000, 312_000_000)
+
+    /** The menu's row, under Contents: "Download Read-Along", with the size under it. */
+    @Test
+    fun readAlongRow() {
+        showOffer(readAlongAvailable)
+        compose.onNodeWithTag("reader.more").performClick()
+        screen("reader-readalong-row")
+    }
+
+    /** The tip, hanging from the menu button: the headphones, the two sentences, "Download · 312 MB" and its close button. */
+    @Test
+    fun readAlongTip() {
+        showOffer(readAlongAvailable, tip = true)
+        screen("reader-readalong-tip")
+    }
+
+    /** The same on the narrowest phone the sweep draws, where the card has 12 dp either side to spare. */
+    @Test
+    @Config(qualifiers = "w360dp-h800dp-xxhdpi")
+    fun readAlongTipNarrow() {
+        showOffer(readAlongAvailable, tip = true)
+        screen("reader-readalong-tip-360")
+    }
+
+    /** On a dark page the tip takes the page's own surface and inks. */
+    @Test
+    fun readAlongTipNight() {
+        showOffer(readAlongAvailable, theme = ReaderTheme.NIGHT, tip = true)
+        screen("reader-readalong-tip-night")
+    }
+
+    /** E-Ink mode: outlines for the tints and the shadow, black for the button. */
+    @Test
+    fun readAlongTipEink() {
+        showOffer(readAlongAvailable, eink = EInkNarrationMark.UNDERLINE, tip = true)
+        screen("reader-readalong-tip-eink")
+    }
+
+    /** 42 % of a download: the ring around the menu button. */
+    @Test
+    fun readAlongRing() {
+        showOffer(readAlongDownloading)
+        shot("reader-readalong-ring")
+    }
+
+    @Test
+    fun readAlongRingEink() {
+        showOffer(readAlongDownloading, eink = EInkNarrationMark.UNDERLINE)
+        shot("reader-readalong-ring-eink")
+    }
+
+    /** And the row while it downloads: "Cancel Download", with how far it has got. */
+    @Test
+    fun readAlongCancel() {
+        showOffer(readAlongDownloading)
+        compose.onNodeWithTag("reader.more").performClick()
+        screen("reader-readalong-cancel")
+    }
+
+    /** The download finished with the ebook still open: the notice, and Listen beside its words. */
+    @Test
+    fun readAlongListenNotice() {
+        val shown = showOffer(readAlongDownloading)
+        // On the test's own clock, so the notice's eight seconds do not pass
+        // while the picture is being taken.
+        compose.mainClock.autoAdvance = false
+        compose.runOnIdle {
+            shown.model.stagedReadAlongOffer = ReadAlongOffer.Ready
+            Snapshot.sendApplyNotifications()
+        }
+        // Long enough for the notice to have faded in.
+        compose.mainClock.advanceTimeBy(600)
+        compose.onNodeWithTag("reader.notice.action").assertExists()
+        shot("reader-readalong-listen")
     }
 
     @Test

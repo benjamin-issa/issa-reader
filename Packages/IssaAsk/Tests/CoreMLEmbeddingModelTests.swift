@@ -85,16 +85,16 @@ struct CoreMLEmbeddingModelTests {
     }
 
     #if canImport(CoreML) && !os(tvOS)
-    @Test("CoreML hardware gate requires 6 GB+ RAM and 16-core+ Neural Engine")
+    @Test("CoreML hardware gate requires 4 GB+ RAM and 16-core+ Neural Engine")
     func coreMLHardwareEligibilityGate() {
+        #expect(CoreMLEmbeddingModel.isSupportedOnCurrentDevice(
+            physicalMemoryBytes: 3_700_000_000, neuralEngineCores: 16,
+        ))
         #expect(CoreMLEmbeddingModel.isSupportedOnCurrentDevice(
             physicalMemoryBytes: 5_800_000_000, neuralEngineCores: 16,
         ))
         #expect(CoreMLEmbeddingModel.isSupportedOnCurrentDevice(
             physicalMemoryBytes: 8_000_000_000, neuralEngineCores: 16,
-        ))
-        #expect(!CoreMLEmbeddingModel.isSupportedOnCurrentDevice(
-            physicalMemoryBytes: 4_000_000_000, neuralEngineCores: 16,
         ))
         #expect(!CoreMLEmbeddingModel.isSupportedOnCurrentDevice(
             physicalMemoryBytes: 3_000_000_000, neuralEngineCores: 16,

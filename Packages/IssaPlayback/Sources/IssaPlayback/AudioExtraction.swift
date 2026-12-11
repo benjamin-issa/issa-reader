@@ -205,6 +205,19 @@ public enum AudioExtraction {
             .appending(path: bookID.safePathComponent, directoryHint: .isDirectory)
     }
 
+    /// Where the file at an archive href is written when it is extracted into
+    /// `directory`, whether or not it has been yet.
+    ///
+    /// For a player that keeps only some of a book's narration on disk at a
+    /// time: the Apple Watch unpacks a few chunks around the place being
+    /// played and removes the rest, but a track list is handed every track's
+    /// file up front. This names each of them through the one rule the
+    /// extraction itself writes by, so a chunk unpacked later is found where
+    /// the track list said it would be.
+    public static func destination(for href: String, in directory: URL) -> URL {
+        directory.appending(path: filename(for: href))
+    }
+
     /// A filesystem-safe name that keeps two same-named tracks apart.
     static func filename(for href: String) -> String {
         let normalized = EPUBArchive.normalize(href)

@@ -624,15 +624,15 @@ class FrontMatterClassifierTest {
                 verify.close()
             }
 
-            // Off by default: the cast list is read until the setting is on.
+            // On by default: the cast list is hidden at once, with nothing rebuilt.
             val chapter1 = ReadingBoundary(spineIndex = 2, charOffset = 500)
-            assertTrue(upgraded.unmetWords(listOf("Zephryx", "Mira"), uuid, chapter1).isEmpty())
-
-            // On, it is hidden at once, with nothing rebuilt; off again, it is back.
-            upgraded.setParatextFilteringEnabled(true)
             assertEquals(listOf("Zephryx"), upgraded.unmetWords(listOf("Zephryx", "Mira"), uuid, chapter1))
+
+            // Off, it is read at once, with nothing rebuilt; on again, it is hidden again.
             upgraded.setParatextFilteringEnabled(false)
             assertTrue(upgraded.unmetWords(listOf("Zephryx", "Mira"), uuid, chapter1).isEmpty())
+            upgraded.setParatextFilteringEnabled(true)
+            assertEquals(listOf("Zephryx"), upgraded.unmetWords(listOf("Zephryx", "Mira"), uuid, chapter1))
         } finally {
             AskFixture.remove(directory)
         }

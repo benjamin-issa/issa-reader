@@ -29,10 +29,10 @@ final class AppServices {
     /// `ReaderModel` the moment its screen goes away and an answer has to
     /// outlive that — including all the way into the background.
     let ask: AskCoordinator
-    /// The books the reader added from their own files, for the whole process
-    /// like `ask`: every window's list and reader, and an account's exit, use
-    /// this one.
-    let local = LocalLibrary()
+    /// The books the reader added from their own files or downloaded from a
+    /// catalog, for the whole process like `ask`: every window's list and
+    /// reader, and an account's exit, use this one.
+    let local: LocalLibrary
 
     /// Held because `UNUserNotificationCenter` keeps its delegate weakly, and a
     /// delegate nobody owns is a notification tap that does nothing.
@@ -57,9 +57,12 @@ final class AppServices {
         if ProcessInfo.processInfo.arguments.contains("-IssaUITestFixture") {
             AskProviderFixture.resetSettings(settings)
         }
+        // Its own books and catalogs, and no network, when a test asks.
+        local = CatalogFixture.libraryIfRequested() ?? LocalLibrary()
         #else
         app = AppModel()
         ask = AskCoordinator()
+        local = LocalLibrary()
         #endif
     }
 
@@ -103,6 +106,7 @@ final class AppServices {
         UNUserNotificationCenter.current().delegate = delegate
         connectLocalBooks()
         connectCarPlay()
+        connectWatch()
         app.startRestore()
     }
 
@@ -123,7 +127,7 @@ final class AppServices {
     /// controls belong to.
     private func connectCarPlay() {
         let bridge = CarPlayBridge.shared
-        bridge.update(books: app.books, downloaded: app.downloadedUUIDs)
+        bridge.update(books: app.books, downloadedAudio: app.downloadedAudioUUIDs)
         // That first update ran before the async restore has produced any
         // books. The later ones cannot live in a view's `.onChange`: when the
         // car is what launched the app there is no window scene, no `RootView`
@@ -242,7 +246,9 @@ final class AppServices {
     private func observeLibraryForCarPlay() {
         withObservationTracking {
             _ = app.books
-            _ = app.downloadedUUIDs
+            // The books whose audio is on the phone, not the books with any
+            // download: an ebook arriving changes nothing a car can play.
+            _ = app.downloadedAudioUUIDs
         } onChange: { [weak self] in
             // `onChange` fires on willSet and off the main actor; the hop is
             // also what defers the read until the new values have landed.
@@ -250,7 +256,8 @@ final class AppServices {
             // make the inner one a formality.
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                CarPlayBridge.shared.update(books: app.books, downloaded: app.downloadedUUIDs)
+                CarPlayBridge.shared.update(
+                    books: app.books, downloadedAudio: app.downloadedAudioUUIDs)
                 observeLibraryForCarPlay()
             }
         }

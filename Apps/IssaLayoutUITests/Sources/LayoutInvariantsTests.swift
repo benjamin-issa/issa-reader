@@ -77,6 +77,74 @@ final class LayoutInvariantsTests: XCTestCase {
         }
     }
 
+    /// UIKit's empty elements under an inset-grouped list are not content…
+    func testAnEmptyElementUnderAListIsNotContent() {
+        let root = Fake.node(type: .collectionView, x: 0, width: 402, children: [
+            Fake.node(type: .other, x: -16, width: 434, children: []),
+            Fake.node(type: .cell, x: 16, width: 370, children: [Fake.text(x: 32, width: 300)]),
+        ])
+        assertScrollContentFits(root, reference())
+    }
+
+    /// …but one with a label is something to read, and is measured.
+    func testALabelledElementUnderAListFails() {
+        let root = Fake.node(type: .collectionView, x: 0, width: 402, children: [
+            Fake.node(type: .other, x: -16, width: 434, label: "Currently reading", children: []),
+        ])
+        expectingFailure(containing: "pt scroll view") {
+            assertScrollContentFits(root, reference())
+        }
+    }
+
+    /// …on every phone: the Pro Max's list keeps 20 points, and the Duo's
+    /// outer display reaches its unsafe trailing edge as well…
+    func testTheBackdropsOfEveryPhoneAreNotContent() {
+        let proMax = CGRect(x: 0, y: 0, width: 440, height: 956)
+        let wider = Fake.node(type: .collectionView, x: 0, width: 440, children: [
+            Fake.node(type: .other, x: -20, width: 480, children: []),
+        ])
+        assertScrollContentFits(wider, LayoutReference(window: proMax, safe: proMax, screenMargin: 16))
+        let duo = CGRect(x: 0, y: 0, width: 466, height: 678)
+        let duoSafe = CGRect(x: 0, y: 0, width: 466 - 84, height: 678 - 34)
+        let outer = Fake.node(type: .collectionView, x: 0, width: 466, children: [
+            Fake.node(type: .other, x: -20, width: 570, children: []),
+        ])
+        assertScrollContentFits(outer, LayoutReference(window: duo, safe: duoSafe, screenMargin: 16))
+    }
+
+    /// …and one that reaches further than a list's margin on either side is
+    /// not one of them.
+    func testAWideOrLopsidedEmptyElementUnderAListFails() {
+        let wide = Fake.node(type: .collectionView, x: 0, width: 402, children: [
+            Fake.node(type: .other, x: -40, width: 482, children: []),
+        ])
+        expectingFailure(containing: "pt scroll view") {
+            assertScrollContentFits(wide, reference())
+        }
+        let lopsided = Fake.node(type: .collectionView, x: 0, width: 402, children: [
+            Fake.node(type: .other, x: -2, width: 434, children: []),
+        ])
+        expectingFailure(containing: "pt scroll view") {
+            assertScrollContentFits(lopsided, reference())
+        }
+    }
+
+    /// …but the same element with something in it, or under a scroll view, is.
+    func testAnOverWideElementWithContentUnderAListFails() {
+        let filled = Fake.node(type: .collectionView, x: 0, width: 402, children: [
+            Fake.node(type: .other, x: -16, width: 434, children: [Fake.text(x: -8, width: 418)]),
+        ])
+        expectingFailure(containing: "pt scroll view") {
+            assertScrollContentFits(filled, reference())
+        }
+        let scrolled = Fake.node(type: .scrollView, x: 0, width: 402, children: [
+            Fake.node(type: .other, x: -16, width: 434, children: []),
+        ])
+        expectingFailure(containing: "pt scroll view") {
+            assertScrollContentFits(scrolled, reference())
+        }
+    }
+
     /// A rail put back inside the screen's padding, clipping 16 points short.
     func testRailShortOfTheEdgeFails() {
         let root = Fake.screen([
@@ -229,30 +297,34 @@ private enum Fake {
         x: CGFloat,
         width: CGFloat,
         identifier: String = "",
+        label: String = "",
         children: [XCUIElementSnapshot]
     ) -> XCUIElementSnapshot {
         Snapshot(
             elementType: type,
             identifier: identifier,
+            label: label,
             frame: CGRect(x: x, y: 100, width: width, height: 20),
             children: children)
     }
 
     // `XCUIElementSnapshot` is not Sendable and this project builds with strict
     // concurrency, so the initialiser has to promise what the type already is:
-    // three `let`s and an array of the same, built and read on one actor.
+    // four `let`s and an array of the same, built and read on one actor.
     private final class Snapshot: NSObject, XCUIElementSnapshot, @unchecked Sendable {
         let elementType: XCUIElement.ElementType
         let identifier: String
+        let label: String
         let frame: CGRect
         let children: [any XCUIElementSnapshot]
 
         init(
-            elementType: XCUIElement.ElementType, identifier: String,
+            elementType: XCUIElement.ElementType, identifier: String, label: String,
             frame: CGRect, children: [any XCUIElementSnapshot]
         ) {
             self.elementType = elementType
             self.identifier = identifier
+            self.label = label
             self.frame = frame
             self.children = children
         }
@@ -265,7 +337,6 @@ private enum Fake {
         var verticalSizeClass: XCUIElement.SizeClass { .unspecified }
         var value: Any? { nil }
         var placeholderValue: String? { nil }
-        var label: String { "" }
         var title: String { "" }
         var parent: XCUIElementSnapshot? { nil }
         var dictionaryRepresentation: [XCUIElement.AttributeName: Any] { [:] }

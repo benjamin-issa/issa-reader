@@ -1,0 +1,17 @@
+{
+  "id": "https://catalog.example.org/auth",
+  "title": "Maple Street Library",
+  "description": "Sign in with your library username and password.",
+  "authentication": [
+    {
+      "type": "http://opds-spec.org/auth/oauth/implicit",
+      "links": [
+        {"rel": "authenticate", "href": "https://catalog.example.org/oauth", "type": "text/html"}
+      ]
+    },
+    {
+      "type": "http://opds-spec.org/auth/basic",
+      "labels": {"login": "Username", "password": "Password"}
+    }
+  ]
+}

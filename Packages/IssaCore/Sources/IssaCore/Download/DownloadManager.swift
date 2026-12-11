@@ -6,13 +6,20 @@ import os
 ///
 /// `volumeAvailableCapacityForImportantUsage` — which reports space the system
 /// would free by purging caches, and is the honest number for a download the
-/// user asked for — does not exist on tvOS, where the plain capacity is all
-/// there is.
+/// user asked for — does not exist on tvOS or watchOS, where the plain
+/// capacity is all there is.
 public enum DiskSpace {
     public static func available(
         at url: URL = StorageRoot.url,
     ) -> Int64? {
-        #if os(tvOS)
+        #if os(watchOS)
+        // Not `volumeAvailableCapacity`, which is an `Int`: on an older Watch
+        // (arm64_32) that is 32 bits, and cannot hold the 2 GiB or more a
+        // Watch often has free. The file system's own number, read whole.
+        guard let attributes = try? FileManager.default.attributesOfFileSystem(forPath: url.path),
+              let free = attributes[.systemFreeSize] as? NSNumber else { return nil }
+        return free.int64Value
+        #elseif os(tvOS)
         guard let values = try? url.resourceValues(forKeys: [.volumeAvailableCapacityKey]),
               let capacity = values.volumeAvailableCapacity else { return nil }
         return Int64(capacity)
@@ -106,6 +113,7 @@ public final class DownloadManager: NSObject {
     /// the temporary file is deleted the instant the callback returns, so the
     /// move cannot wait for a hop to the main actor.
     private nonisolated let destinationFor: @Sendable (Job) -> URL
+    private let sessionConfiguration: URLSessionConfiguration?
     private var session: URLSession!
     private var tasks: [Job: URLSessionDownloadTask] = [:]
     private var resumeData: [Job: Data] = [:]
@@ -254,6 +262,9 @@ public final class DownloadManager: NSObject {
     /// nobody had touched it. `states[job]` being cleared to nil hid it from
     /// the Downloads screen, but the download itself kept going.
     private var cancelledBeforeStart: Set<Job> = []
+    /// Jobs `remake(_:)` is making again, from the moment it stops the old
+    /// transfer until the new one is made.
+    private var remaking: Set<Job> = []
 
     /// - Parameter fenceStore: where the fence is kept between launches. The
     ///   app's own defaults unless a caller — a test — wants it kept in
@@ -263,12 +274,14 @@ public final class DownloadManager: NSObject {
         tokens: any TokenProviding,
         identifier: String = "com.benjaminissa.issareader.downloads",
         fenceStore: UserDefaults? = .standard,
+        sessionConfiguration: URLSessionConfiguration? = nil,
         destinationFor: @escaping @Sendable (Job) -> URL,
     ) {
         self.baseURL = baseURL
         self.tokens = tokens
         self.identifier = identifier
         self.fenceStore = fenceStore
+        self.sessionConfiguration = sessionConfiguration
         self.destinationFor = destinationFor
         super.init()
 
@@ -283,6 +296,9 @@ public final class DownloadManager: NSObject {
     }
 
     private func makeSession() -> URLSession {
+        if let sessionConfiguration {
+            return URLSession(configuration: sessionConfiguration, delegate: self, delegateQueue: nil)
+        }
         let configuration = URLSessionConfiguration.background(withIdentifier: identifier)
         // A book is worth finishing even if the reader locks the phone.
         configuration.sessionSendsLaunchEvents = true
@@ -413,6 +429,19 @@ public final class DownloadManager: NSObject {
     }
 
     public func pause(_ job: Job) {
+        // `remake(_:)` is already stopping the transfer, for its resume data.
+        // Moving the fence tells it not to start the new one, and to keep
+        // the data for Resume.
+        if remaking.contains(job) {
+            generation.withLock {
+                $0.perJob[job, default: 0] += 1
+                $0.armed = true
+            }
+            keepFence()
+            pausing.remove(job)
+            if let state = states[job], state.isActive { states[job] = .paused(fractionCompleted: state.fraction) }
+            return
+        }
         guard let task = tasks[job] else {
             // A job is `.queued` from the moment it is asked for until its
             // first byte arrives — which for a request that 404s is never. With
@@ -552,6 +581,158 @@ public final class DownloadManager: NSObject {
         adopt(await session.tasks.2)
     }
 
+    /// Makes a job's transfer again, in this session as it is now, from
+    /// what it had received.
+    ///
+    /// A background transfer made while the app is in the background is
+    /// made at the system's discretion, whatever the session says, and one
+    /// made in a session that was discretionary stays so for as long as it
+    /// lives; in practice either waits for the charger. Made again while the
+    /// app is in front, it does not. The transfer is paused with its resume
+    /// data, as the wearer's Pause does, and that data is what the new one
+    /// starts from, as Resume does: nothing that had arrived is fetched
+    /// again.
+    ///
+    /// The job is this call's while the old transfer lets go. A cancel or a
+    /// stop meanwhile moves the job's fence and wins: nothing is started. A
+    /// pause meanwhile does the same, and the resume data is kept for its
+    /// Resume. A start meanwhile finds the job under way and leaves it here.
+    ///
+    /// - Returns: whether a new transfer was made. False for a job with no
+    ///   transfer, or with one that is not under way.
+    public func remake(_ job: Job) async -> Bool {
+        guard let task = tasks[job], states[job]?.isActive == true, !remaking.contains(job) else { return false }
+        remaking.insert(job)
+        defer { remaking.remove(job) }
+        let stamp = currentStamp(for: job)
+        // Its own cancellation, reported before the fence below moves, is a
+        // pause's and not a failure.
+        pausing.insert(job)
+        let data = await pauseForResumeData(task)
+        guard currentStamp(for: job) == stamp else {
+            // A cancel, a stop or a pause came first, and the old transfer is
+            // gone. A pause keeps what had arrived, for its Resume.
+            if tasks[job] === task { tasks[job] = nil }
+            if let data, case .paused = states[job], tasks[job] == nil, resumeData[job] == nil {
+                resumeData[job] = data
+            }
+            return false
+        }
+        // It finished, or failed, as it was stopped, and may have been asked
+        // for again since: there is nothing here to make again.
+        guard tasks[job] == nil || tasks[job] === task, let shown = states[job], shown.isActive else {
+            pausing.remove(job)
+            return false
+        }
+        // The old transfer's late callbacks are nobody's from here, as after
+        // a cancel: its cancellation, reported once the new transfer exists,
+        // would otherwise take the new one's handle away.
+        generation.withLock {
+            $0.perJob[job, default: 0] += 1
+            $0.armed = true
+        }
+        keepFence()
+        pausing.remove(job)
+        tasks[job] = nil
+        if let data { resumeData[job] = data }
+        states[job] = nil
+        await start(job)
+        // Carried on from where it was, and drawn so until its first byte
+        // says how far that is, rather than from nothing.
+        if data != nil, tasks[job] != nil, states[job] == .queued { states[job] = shown }
+        return tasks[job] != nil
+    }
+
+    /// How `remake(_:)` stops a transfer and has what it received. A
+    /// variable so a test can stand in for the system's answer, and hold
+    /// it back.
+    var pauseForResumeData: (URLSessionDownloadTask) async -> Data? = { task in
+        await withCheckedContinuation { continuation in
+            task.cancel { data in continuation.resume(returning: data) }
+        }
+    }
+
+    // MARK: - Woken for the session's events
+
+    /// When the session last said it had no more events to deliver, with
+    /// nobody yet waiting to hear it.
+    ///
+    /// Kept, because the two can come in either order. A launch for a
+    /// finished transfer builds this manager first, and the session may have
+    /// replayed everything and reported itself done before the code that was
+    /// woken gets as far as waiting.
+    private var backgroundEventsDeliveredAt: ContinuousClock.Instant?
+    /// How long such a report stands. It is one launch's: the wait it is
+    /// kept for begins moments after it, in the same wake. A report nobody
+    /// waited on, from a launch hours back, must not end the wait of a later
+    /// one before that launch's own transfers have been handed over. A
+    /// variable so a test can make one old.
+    var backgroundEventsReportLifetime: Duration = .seconds(30)
+    /// The clock that lifetime is read on: one that keeps counting while the
+    /// app is suspended, which is where a stale report's hours go. A
+    /// variable so a test can move it.
+    var backgroundEventsClock: () -> ContinuousClock.Instant = { ContinuousClock.now }
+    /// Whoever is waiting to hear it, by a number of their own so that a wait
+    /// cancelled early removes only itself.
+    private var backgroundEventsWaiters: [Int: CheckedContinuation<Void, Never>] = [:]
+    private var backgroundEventsWaiterID = 0
+
+    /// Returns once the session has delivered everything it had for this
+    /// launch: every finished transfer moved into place, every state written.
+    ///
+    /// For an app woken in the background because a transfer finished. On
+    /// watchOS that is `.backgroundTask(.urlSession(identifier))`, and the
+    /// system takes the closure's return to mean the app is done and may be
+    /// suspended again; returning before the session has handed over its
+    /// events leaves a finished book sitting in the system's staging folder
+    /// until the next launch. So that closure awaits this.
+    ///
+    /// Returns at once if the session reported itself done moments ago, with
+    /// nobody yet waiting. Returns, too, when the waiting task is cancelled,
+    /// which is how the system says the time it allowed has run out.
+    public func finishBackgroundEvents() async {
+        if let reported = backgroundEventsDeliveredAt {
+            // Spent either way: fresh, it ends this wait; stale, it is
+            // nobody's.
+            backgroundEventsDeliveredAt = nil
+            if backgroundEventsClock() - reported <= backgroundEventsReportLifetime { return }
+        }
+        backgroundEventsWaiterID &+= 1
+        let id = backgroundEventsWaiterID
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                // Cancelled before it could wait: there is nobody to resume it.
+                if Task.isCancelled {
+                    continuation.resume()
+                } else {
+                    backgroundEventsWaiters[id] = continuation
+                }
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                self?.backgroundEventsWaiters.removeValue(forKey: id)?.resume()
+            }
+        }
+    }
+
+    /// The session has delivered every event it was holding.
+    ///
+    /// Internal rather than private, so a test can say what the session
+    /// would: it reports this only to a process the system woke for it.
+    func backgroundEventsDidFinish() {
+        guard !backgroundEventsWaiters.isEmpty else {
+            backgroundEventsDeliveredAt = backgroundEventsClock()
+            return
+        }
+        let waiters = backgroundEventsWaiters
+        backgroundEventsWaiters = [:]
+        for waiter in waiters.values { waiter.resume() }
+    }
+
+    /// How many are waiting on `finishBackgroundEvents()`. Internal, for the
+    /// tests that have to know a wait has begun before they end it.
+    var backgroundEventsWaiterCount: Int { backgroundEventsWaiters.count }
+
     /// Takes on the transfers the system carried on with, and stops the ones
     /// this manager has let go of since they started.
     ///
@@ -681,6 +862,18 @@ extension DownloadManager: URLSessionDownloadDelegate {
         Task { @MainActor [weak self] in self?.sessionDidBecomeInvalid(error) }
     }
 
+    /// Every event the session held for a background launch has been handed
+    /// to the callbacks below.
+    ///
+    /// Hopped to the actor like each of them, and after them: this is called
+    /// last, on the same serial queue, and a task made for the main actor is
+    /// enqueued there as it is made. So by the time a waiter is resumed the
+    /// finished transfers before it have written their states and called
+    /// `onFinished`.
+    public nonisolated func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
+        Task { @MainActor [weak self] in self?.backgroundEventsDidFinish() }
+    }
+
     public nonisolated func urlSession(
         _ session: URLSession, downloadTask: URLSessionDownloadTask,
         didWriteData bytesWritten: Int64, totalBytesWritten: Int64,
@@ -691,7 +884,10 @@ extension DownloadManager: URLSessionDownloadDelegate {
             ? Double(totalBytesWritten) / Double(totalBytesExpectedToWrite)
             : 0
         Task { @MainActor [weak self] in
-            guard let self, !self.isShutDown else { return }
+            // Judged again on arriving: a cancel, a stop, or a pause or
+            // remake of the transfer can land between the report and here,
+            // and a row written then would be for a transfer let go.
+            guard let self, !self.isShutDown, self.liveJob(in: downloadTask) == job else { return }
             self.states[job] = DownloadManager.State.downloading(
                 fractionCompleted: fraction,
                 bytesWritten: totalBytesWritten,
@@ -777,7 +973,10 @@ extension DownloadManager: URLSessionDownloadDelegate {
         let cancelled = (error as NSError).code == NSURLErrorCancelled
 
         Task { @MainActor [weak self] in
-            guard let self, !self.isShutDown else { return }
+            // Judged again on arriving, as progress is. A remake's old
+            // transfer reporting its cancellation once the new one exists
+            // took the new one's handle away, and wrote it off as failed.
+            guard let self, !self.isShutDown, self.liveJob(in: task) == job else { return }
             self.tasks[job] = nil
             if cancelled {
                 // Only a cancellation we asked for is not a failure. Anything

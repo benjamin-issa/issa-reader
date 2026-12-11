@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>anchor</key>
+	<dict>
+		<key>audioHref</key>
+		<string>Audio/00012.mp4</string>
+		<key>offset</key>
+		<real>380.25</real>
+		<key>writtenAt</key>
+		<real>1796500000.1229999</real>
+	</dict>
+	<key>bookID</key>
+	<string>book-time-machine</string>
+	<key>bookTime</key>
+	<real>18120.5</real>
+	<key>t</key>
+	<string>handoff.play</string>
+	<key>timestamp</key>
+	<real>1796500000123</real>
+	<key>v</key>
+	<integer>1</integer>
+</dict>
+</plist>

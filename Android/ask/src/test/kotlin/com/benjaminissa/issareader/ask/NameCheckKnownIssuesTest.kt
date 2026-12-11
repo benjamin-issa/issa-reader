@@ -103,9 +103,11 @@ class NameCheckKnownIssuesTest {
         assertTrue("aldric" in answered("She called to him,Aldric came running."))
     }
 
+    /** Not a gap since 1.11.0: a question's words are split at a comma and a semicolon too. */
     @Test
-    fun `comma Aldric glued to a lower-case word is not probed in a question`() = expectKnownIssue(",Aldric, question") {
+    fun `comma Aldric glued to a lower-case word is probed in a question`() {
         assertTrue("aldric" in asked("What did she call him,Aldric?"))
+        assertTrue("aldric" in asked("What did she call him;Aldric?"))
     }
 
     @Test

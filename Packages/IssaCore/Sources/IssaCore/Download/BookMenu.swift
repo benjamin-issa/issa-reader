@@ -117,7 +117,7 @@ public struct BookMenu: Equatable, Sendable {
 
     public enum Item: Equatable, Sendable {
         case details
-        /// "Read" or "Resume": `BookPrimaryAction.reading(book:)`'s compact
+        /// "Read" or "Resume": `BookPrimaryAction.reading(book:opening:)`'s compact
         /// title, so the menu and the book page say the same word.
         case read(title: String)
         case listen
@@ -221,7 +221,10 @@ public struct BookMenu: Equatable, Sendable {
         // 1. Opening the book.
         var opening: [Item] = []
         if can.contains(.details) { opening.append(.details) }
-        if can.contains(.read), let reading = BookPrimaryAction.reading(book: book) {
+        // Only the word is the menu's, and no edition changes it.
+        if can.contains(.read), let reading = BookPrimaryAction.reading(
+            book: book, opening: BookContentService.preferredReadingFormat(for: book))
+        {
             opening.append(.read(title: reading.title(compact: true)))
         }
         let formats = book.servableFormats

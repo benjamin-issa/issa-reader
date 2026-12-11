@@ -1,5 +1,6 @@
 package com.benjaminissa.issareader.app.ui
 
+import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -12,26 +13,48 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
 import com.benjaminissa.issareader.app.NoMotion
+import com.benjaminissa.issareader.app.ask.AskAICopy
 import com.benjaminissa.issareader.app.ask.AskDefaults
+import com.benjaminissa.issareader.app.ask.AskSeriesDownloadPhase
+import com.benjaminissa.issareader.app.ask.AskVoiceFailure
+import com.benjaminissa.issareader.app.ask.AskVoiceSession
 import com.benjaminissa.issareader.app.ui.ask.AskAnswererChoice
 import com.benjaminissa.issareader.app.ui.ask.AskDisclosure
+import com.benjaminissa.issareader.app.ui.ask.AskSentFact
+import com.benjaminissa.issareader.app.ui.ask.AskSeriesCardView
+import com.benjaminissa.issareader.app.ui.ask.AskSeriesView
 import com.benjaminissa.issareader.app.ui.ask.AskSheetActions
 import com.benjaminissa.issareader.app.ui.ask.AskSheetContent
+import com.benjaminissa.issareader.app.ui.ask.AskVoiceView
 import com.benjaminissa.issareader.app.ui.ask.LocalAskMotion
 import com.benjaminissa.issareader.app.ui.ask.SetupNudge
 import com.benjaminissa.issareader.ask.AskAnswerer
 import com.benjaminissa.issareader.ask.AskSuggestions
+import com.benjaminissa.issareader.ask.AskVoiceAlternative
 import com.benjaminissa.issareader.ui.IssaTheme
 import com.benjaminissa.issareader.ui.Palette
 import com.benjaminissa.issareader.app.model.AppModel
+import com.benjaminissa.issareader.app.local.LocalBooksRoute
+import com.benjaminissa.issareader.app.local.LocalLibrary
 import com.benjaminissa.issareader.app.ui.fixture.AppDriver
+import com.benjaminissa.issareader.app.ui.fixture.CatalogFixture
+import com.benjaminissa.issareader.app.ui.reader.LocalReaderBook
+import com.benjaminissa.issareader.core.InMemoryKeyValueStore
+import com.benjaminissa.issareader.core.opds.OpdsProbe
+import com.benjaminissa.issareader.testing.Fixtures
 import com.benjaminissa.issareader.app.ui.fixture.FixtureServer
+import com.benjaminissa.issareader.app.ui.fixture.PageDrag
 import com.benjaminissa.issareader.app.ui.fixture.Sweep
 import com.benjaminissa.issareader.ui.Metrics
 import com.benjaminissa.issareader.app.ask.AskJob
@@ -44,8 +67,16 @@ import com.benjaminissa.issareader.ask.AskThread
 import com.benjaminissa.issareader.ask.AskIndexStore
 import com.benjaminissa.issareader.ask.AskEngine
 import com.github.takahirom.roborazzi.captureRoboImage
+import com.github.takahirom.roborazzi.captureScreenRoboImage
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import java.io.File
+import java.net.URI
 import kotlin.coroutines.EmptyCoroutineContext
+import org.junit.After
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -93,10 +124,253 @@ abstract class SweepScreenshotTest(private val device: Sweep.Device, private val
             .writeText("width=${"%.1f".format(java.util.Locale.ROOT, width)}\nmargin=${"%.1f".format(java.util.Locale.ROOT, margin)}\n")
     }
 
+    /**
+     * A window that is already showing a menu or a sheet, which are windows
+     * of their own: the whole screen, where [capture] takes the app's alone.
+     */
+    private fun captureScreen(screen: String) {
+        compose.mainClock.advanceTimeBy(1_000)
+        driver.waitFor { true }
+        captureScreenRoboImage("build/sweep/${device.width}/$screen${if (eink) "-eink" else ""}.png")
+    }
+
+    // Signed out, and without Storyteller (1.11.0)
+
+    private val deviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+
+    @After
+    fun closeDevice() = deviceScope.cancel()
+
+    /**
+     * The app signed out, with a library on this device of the test's own
+     * whose catalogs are [CatalogFixture]'s: the way in without Storyteller
+     * is on the sign-in form wherever there is such a library, as in the app.
+     *
+     * @param catalogs how many are on the list to begin with.
+     * @param book whether the fixture's read-along has been added from the reader's files.
+     */
+    private fun launchSignedOut(
+        catalogs: Int = 0,
+        book: Boolean = false,
+        signedInBefore: Boolean = false,
+        password: String = CatalogFixture.PASSWORD,
+    ): LocalLibrary {
+        val library = CatalogFixture.library(File(temp.root, "device"), deviceScope, planted = catalogs, password = password)
+        deviceScope.launch { library.load() }
+        driver.launch(
+            signedIn = false,
+            eink = eink,
+            local = library,
+            localRoute = LocalBooksRoute(InMemoryKeyValueStore()),
+            localBook = { uuid -> library.book(uuid)?.let { LocalReaderBook(it, library) } },
+            signedInBefore = signedInBefore,
+        )
+        driver.waitFor { library.isLoaded }
+        if (book) {
+            library.importBooks(listOf(Uri.fromFile(Fixtures.epub("readalong.epub"))))
+            driver.waitFor { library.books.size == 1 && library.imports.isEmpty() }
+        }
+        return library
+    }
+
+    private fun tap(tag: String) {
+        compose.onNodeWithTag(tag, useUnmergedTree = true).performClick()
+        driver.settle()
+    }
+
+    /** Types a catalog's address and waits out the pause before it is looked up. */
+    private fun lookUp(address: String) {
+        compose.onNodeWithTag("field.catalogAddress").performTextReplacement(address)
+        compose.mainClock.advanceTimeBy(1_000)
+    }
+
     @Test
     fun signIn() {
-        driver.launch(signedIn = false, eink = eink)
+        launchSignedOut()
         capture("signIn")
+    }
+
+    /** "Welcome back.", to an install somebody has signed in on. */
+    @Test
+    fun signInReturning() {
+        launchSignedOut(signedInBefore = true)
+        capture("signInReturning")
+    }
+
+    /** The session-ended notice, where the way in without Storyteller is a small link. */
+    @Test
+    fun sessionEnded() {
+        launchSignedOut(signedInBefore = true)
+        driver.app.serverAddress = FixtureServer.SERVER
+        driver.app.phase = AppModel.Phase.EXPIRED
+        driver.waitForNode(hasTestTag("link.withoutStoryteller"))
+        capture("sessionEnded")
+    }
+
+    /** "Add your books": the button's first stop, with nothing on the device yet. */
+    @Test
+    fun addBooks() {
+        launchSignedOut()
+        tap("button.withoutStoryteller")
+        driver.waitForNode(hasTestTag("screen.addBooks"))
+        capture("addBooks")
+    }
+
+    /** "Add a catalog", in its three forms: found, asking for a sign-in, and asking for one over plain HTTP. */
+    @Test
+    fun addCatalog() {
+        launchSignedOut()
+        tap("button.withoutStoryteller")
+        tap("addBooks.catalog")
+        driver.waitForNode(hasTestTag("screen.addCatalog"))
+
+        lookUp("catalog.issa-fixture.test/opds")
+        driver.waitForNode(hasText("No sign-in needed."))
+        capture("addCatalogFound")
+
+        lookUp("signin.issa-fixture.test/opds")
+        driver.waitForNode(hasTestTag("field.catalogUsername"))
+        compose.onNodeWithTag("field.catalogUsername").performTextReplacement(CatalogFixture.USERNAME)
+        capture("addCatalogSignIn")
+
+        lookUp("192.168.1.10:8080/opds")
+        driver.waitForNode(hasText("Sign in over http://192.168.1.10:8080 (not encrypted)"))
+        compose.onNodeWithTag("field.catalogUsername").performTextReplacement(CatalogFixture.USERNAME)
+        capture("addCatalogSignInHTTP")
+    }
+
+    /** "On this phone" with its catalogs, one of them in the clear, and its + menu. */
+    @Test
+    fun localBooksCatalogs() {
+        launchSignedOut(catalogs = 2, book = true)
+        driver.waitForNode(hasTestTag("localCatalog.row"))
+        driver.waitForNode(hasTestTag("localBook.row"))
+        capture("localBooksCatalogs")
+        tap("button.addLocalBook")
+        driver.waitForNode(hasTestTag("menu.addCatalog"))
+        captureScreen("localBooksAddMenu")
+    }
+
+    /** A catalog browsed: its folders, a page of books of every kind, and a book's own page. */
+    @Test
+    fun catalogBrowser() {
+        launchSignedOut(catalogs = 2)
+        driver.waitForNode(hasTestTag("localCatalog.row"))
+        compose.onAllNodesWithTag("localCatalog.row")[0].performClick()
+        driver.waitForNode(hasTestTag("catalog.folder"))
+        capture("catalogFolders")
+
+        compose.onAllNodesWithTag("catalog.folder")[0].performClick()
+        // The page is shorter than the screen, so its second page follows it.
+        driver.waitForNode(hasText("The Time Machine"))
+        capture("catalogBooks")
+
+        compose.onAllNodesWithTag("catalog.book")[0].performClick()
+        driver.waitForNode(hasTestTag("screen.catalogEntry"))
+        captureScreen("catalogEntry")
+    }
+
+    /**
+     * A book downloaded from the catalog's page, which then says where it is.
+     * On a launch of its own: a row whose page was opened and closed keeps
+     * the focus, and is drawn with it.
+     */
+    @Test
+    fun catalogDownloaded() {
+        launchSignedOut(catalogs = 2)
+        driver.waitForNode(hasTestTag("localCatalog.row"))
+        compose.onAllNodesWithTag("localCatalog.row")[0].performClick()
+        driver.waitForNode(hasTestTag("catalog.folder"))
+        compose.onAllNodesWithTag("catalog.folder")[0].performClick()
+        driver.waitForNode(hasText("The Time Machine"))
+        compose.onAllNodesWithTag("catalog.download")[0].performClick()
+        driver.waitForNode(hasTestTag("catalog.onDevice"))
+        capture("catalogDownloaded")
+    }
+
+    /** The catalog's books, by the page a row's own controls reach it from. */
+    private fun openAllBooks() {
+        launchSignedOut(catalogs = 2)
+        driver.waitForNode(hasTestTag("localCatalog.row"))
+        compose.onAllNodesWithTag("localCatalog.row")[0].performClick()
+        driver.waitForNode(hasTestTag("catalog.folder"))
+        compose.onAllNodesWithTag("catalog.folder")[0].performClick()
+        driver.waitForNode(hasText("The Time Machine"))
+    }
+
+    /**
+     * A download the catalog does not have after all: the row says why, in
+     * the alert colour, and offers it again. Only a picture can show the
+     * colour.
+     */
+    @Test
+    fun catalogDownloadFailed() {
+        openAllBooks()
+        // The second book that offers a download; the fixture has no file for it.
+        compose.onAllNodesWithTag("catalog.download")[1].performClick()
+        driver.waitForNode(hasTestTag("catalog.retryDownload"))
+        capture("catalogDownloadFailed")
+    }
+
+    /** A search of a catalog: its results are a page of their own, named for the words. */
+    @Test
+    fun catalogSearch() {
+        launchSignedOut(catalogs = 2)
+        driver.waitForNode(hasTestTag("localCatalog.row"))
+        compose.onAllNodesWithTag("localCatalog.row")[0].performClick()
+        driver.waitForNode(hasTestTag("field.catalogSearch"))
+        compose.onNodeWithTag("field.catalogSearch").performTextReplacement("the")
+        compose.onNodeWithTag("field.catalogSearch").performImeAction()
+        driver.waitForNode(hasText("The Time Machine"))
+        capture("catalogSearch")
+    }
+
+    /** A catalog whose address no longer answers as one: the page says so, and offers to try again. */
+    @Test
+    fun catalogFailure() {
+        val library = launchSignedOut(catalogs = 1)
+        checkNotNull(library.catalogs.add("Old Shelf", OpdsProbe(URI("https://notcatalog.issa-fixture.test/opds"), "Old Shelf", signIn = null)))
+        driver.waitFor { compose.onAllNodesWithTag("localCatalog.row").fetchSemanticsNodes().size == 2 }
+        compose.onAllNodesWithTag("localCatalog.row")[1].performClick()
+        driver.waitForNode(hasTestTag("catalog.failure"))
+        capture("catalogFailure")
+    }
+
+    /**
+     * The list with catalogs and no books yet, and what a catalog's row
+     * offers on a long press: its menu, the name to change, and the question
+     * asked before it is removed. The middle row of three, not the first.
+     */
+    @Test
+    fun localBooksCatalogDialogs() {
+        launchSignedOut(catalogs = 3)
+        driver.waitForNode(hasTestTag("localBooks.noBooks"))
+        capture("localBooksNoBooks")
+
+        compose.onAllNodesWithTag("localCatalog.row")[1].performTouchInput { longClick() }
+        driver.waitForNode(hasTestTag("menu.renameCatalog"))
+        captureScreen("catalogRowMenu")
+        tap("menu.renameCatalog")
+        driver.waitForNode(hasTestTag("field.renameCatalog"))
+        captureScreen("catalogRename")
+        compose.onNode(hasText("Cancel")).performClick()
+        driver.settle()
+
+        compose.onAllNodesWithTag("localCatalog.row")[1].performTouchInput { longClick() }
+        driver.waitForNode(hasTestTag("menu.removeCatalog"))
+        tap("menu.removeCatalog")
+        driver.waitForNode(hasTestTag("button.removeCatalog"))
+        captureScreen("catalogRemove")
+    }
+
+    /** A catalog whose saved sign-in no longer works asks again in place, and over plain HTTP says so. */
+    @Test
+    fun catalogSignInAgain() {
+        launchSignedOut(catalogs = 2, password = "forgotten")
+        driver.waitForNode(hasTestTag("localCatalog.row"))
+        compose.onAllNodesWithTag("localCatalog.row")[1].performClick()
+        driver.waitForNode(hasTestTag("catalog.signInAgain"))
+        capture("catalogSignInAgain")
     }
 
     @Test
@@ -181,6 +455,25 @@ abstract class SweepScreenshotTest(private val device: Sweep.Device, private val
         compose.onNodeWithTag("settings.ask.toggle").performClick()
         driver.waitFor { driver.environment.settings.askEnabled && driver.exists(hasTestTag("settings.ask.card.device")) }
         capture("askAI")
+
+        // What is sent, in one place, under the cards: from its heading, and
+        // again from its last row where one screen does not hold it all, as
+        // the iPhone's sweep photographs it (askSent, askSentEnd).
+        val page = PageDrag(compose, "screen.askAI", settle = driver::settle)
+        val heading = hasTestTag("settings.ask.sent.header")
+        val last = hasTestTag("settings.ask.sent.neverSent")
+        page.bringToTop(heading)
+        check(driver.exists(heading)) { "the section that says what is sent is missing" }
+        // The fixture's phone answers and hears, so the section opens on the
+        // row for it and has the one for a spoken question.
+        check(driver.exists(hasTestTag("settings.ask.sent.${AskSentFact.DEVICE.tag}"))) { "no row for the phone under What is sent" }
+        capture("askAISent")
+        if (!page.isInView(last)) {
+            page.bringIntoView(last)
+            capture("askAISentEnd")
+        }
+        check(driver.exists(hasTestTag("settings.ask.sent.${AskSentFact.VOICE.tag}"))) { "no row for a spoken question under What is sent" }
+        check(page.isInView(last)) { "the section does not end on what is never sent" }
     }
 
     /**
@@ -245,7 +538,7 @@ abstract class SweepScreenshotTest(private val device: Sweep.Device, private val
                                 choices = listOf(AskAnswerer.OPENAI, AskAnswerer.DEVICE),
                                 chosen = AskAnswerer.OPENAI,
                                 default = AskAnswerer.OPENAI,
-                                title = { AskDefaults.choiceTitle(it, if (it == AskAnswerer.OPENAI) "GPT-6.2 Sol" else null) },
+                                title = { AskDefaults.choiceTitle(it, if (it == AskAnswerer.OPENAI) "GPT-6.1 Terra" else null) },
                                 band = AskDisclosure.caption(AskAnswerer.OPENAI, chatGptPlan = true),
                                 onChoose = {},
                             ),
@@ -311,11 +604,11 @@ abstract class SweepScreenshotTest(private val device: Sweep.Device, private val
                                     choices = listOf(AskAnswerer.OPENAI, AskAnswerer.DEVICE),
                                     chosen = AskAnswerer.OPENAI,
                                     default = AskAnswerer.OPENAI,
-                                    title = { AskDefaults.choiceTitle(it, if (it == AskAnswerer.OPENAI) "GPT-6.2 Sol" else null) },
+                                    title = { AskDefaults.choiceTitle(it, if (it == AskAnswerer.OPENAI) "GPT-6.1 Terra" else null) },
                                     band = AskDisclosure.caption(AskAnswerer.OPENAI),
                                     onChoose = {},
                                 ),
-                                providerModel = "GPT-6.2 Sol",
+                                providerModel = "GPT-6.1 Terra",
                             )
                         }
                     }
@@ -326,6 +619,149 @@ abstract class SweepScreenshotTest(private val device: Sweep.Device, private val
             directory.deleteRecursively()
         }
     }
+
+    // 1.11.0: the series and the voice, each state drawn on its own as the sheets above are.
+
+    private val seriesCaption = "Series searches Books 1–2 and sends excerpts from them alongside this book up to here."
+
+    /** The compose state with one of the reader's accounts chosen, which is where the series and the card are offered. */
+    private fun askSheetState(name: String, question: String = "", series: AskSeriesView? = null, voice: AskVoiceView? = AskVoiceView()) {
+        compose.setContent {
+            IssaTheme(darkTheme = false, eink = eink) {
+                CompositionLocalProvider(LocalAskMotion provides false) {
+                    Column(Modifier.fillMaxSize().background(Palette.paper)) {
+                        Spacer(Modifier.height(AppDriver.STATUS_BAR))
+                        AskSheetContent(
+                            notice = null,
+                            isReady = true,
+                            job = null,
+                            chips = AskSuggestions.chips(listOf("Alice", "White Rabbit")),
+                            question = question,
+                            onQuestionChange = {},
+                            isStillOpening = false,
+                            actions = AskSheetActions(),
+                            focusesField = false,
+                            answererChoice = AskAnswererChoice(
+                                choices = listOf(AskAnswerer.OPENAI, AskAnswerer.DEVICE),
+                                chosen = AskAnswerer.OPENAI,
+                                default = AskAnswerer.OPENAI,
+                                title = { AskDefaults.choiceTitle(it, if (it == AskAnswerer.OPENAI) "GPT-6.1 Terra" else null) },
+                                band = AskDisclosure.caption(AskAnswerer.OPENAI, chatGptPlan = true),
+                                onChoose = {},
+                            ),
+                            series = series,
+                            voice = voice,
+                        )
+                    }
+                }
+            }
+        }
+        capture(name)
+    }
+
+    /**
+     * Two earlier books on the phone and a third that is not: the two send
+     * buttons with the caption that says what the series one takes, the
+     * microphone at rest in the field, and the card offering the missing book.
+     */
+    @Test
+    fun askSheetSeries() = askSheetState(
+        "askSheetSeries",
+        question = "What does the Queen want?",
+        series = AskSeriesView(
+            buttonTitle = "Ask series",
+            caption = seriesCaption,
+            card = AskSeriesCardView(
+                AskSeriesDownloadPhase.Offer(
+                    title = AskAICopy.seriesDownloadPartialTitle("Book 3"),
+                    detail = "${AskAICopy.SERIES_DOWNLOAD_NOT_DOWNLOADED} · 1.2 MB",
+                    a11yLabel = AskAICopy.seriesDownloadPartial("Book 3", count = 1),
+                ),
+            ),
+        ),
+    )
+
+    /** None of the earlier books here yet: the card offers them all, and Send is still one. */
+    @Test
+    fun askSheetSeriesOffer() = askSheetState(
+        "askSheetSeriesOffer",
+        series = AskSeriesView(
+            card = AskSeriesCardView(
+                AskSeriesDownloadPhase.Offer(
+                    title = AskAICopy.SERIES_DOWNLOAD_ALL_TITLE,
+                    detail = "Books 1–3 · 4.1 MB",
+                    a11yLabel = AskAICopy.seriesDownloadAll("Books 1–3"),
+                ),
+            ),
+        ),
+    )
+
+    @Test
+    fun askSheetSeriesDownloading() = askSheetState(
+        "askSheetSeriesDownloading",
+        series = AskSeriesView(
+            buttonTitle = "Ask Books 1–4",
+            caption = seriesCaption,
+            card = AskSeriesCardView(
+                AskSeriesDownloadPhase.Downloading(AskAICopy.seriesDownloading("Books 1–3"), AskAICopy.SERIES_DOWNLOADING_DETAIL, fraction = 0.3),
+            ),
+        ),
+    )
+
+    @Test
+    fun askSheetSeriesFailed() = askSheetState(
+        "askSheetSeriesFailed",
+        series = AskSeriesView(
+            card = AskSeriesCardView(
+                AskSeriesDownloadPhase.Failed(AskAICopy.seriesDownloadFailed("Books 1–2"), reason = "Not enough space on this device."),
+                refusal = "Waiting for Wi-Fi to download this.",
+            ),
+        ),
+    )
+
+    /** Listening: what has been settled on in ink, what is still being heard in the quiet ink, and the series' buttons under it. */
+    @Test
+    fun askSheetVoiceListening() = askSheetState(
+        "askSheetVoiceListening",
+        question = "Who is the White Rabbit and why",
+        series = AskSeriesView(buttonTitle = "Ask Books 1–3", caption = seriesCaption),
+        voice = AskVoiceView(
+            phase = AskVoiceSession.Phase.Listening,
+            isListening = true,
+            stableText = "Who is the White Rabbit",
+            volatileText = "and why",
+            level = { 0.7f },
+        ),
+    )
+
+    /** The same with one Send, as the phone's own model or a follow-up has it. */
+    @Test
+    fun askSheetVoiceListeningAlone() = askSheetState(
+        "askSheetVoiceListeningAlone",
+        question = "Who is the White Rabbit and why",
+        voice = AskVoiceView(
+            phase = AskVoiceSession.Phase.Listening,
+            isListening = true,
+            stableText = "Who is the White Rabbit",
+            volatileText = "and why",
+            level = { 0.7f },
+        ),
+    )
+
+    /** A dictation just ended, with a name the reader has met among what else was heard. */
+    @Test
+    fun askSheetVoiceChips() = askSheetState(
+        "askSheetVoiceChips",
+        question = "Who is the white rabbet?",
+        voice = AskVoiceView(alternatives = listOf(AskVoiceAlternative("white rabbet", "White Rabbit", 11..22))),
+    )
+
+    /** The microphone refused: the reason, and the way to the system's settings. */
+    @Test
+    fun askSheetVoiceBanner() = askSheetState(
+        "askSheetVoiceBanner",
+        voice = AskVoiceView(banner = AskVoiceView.Banner.of(AskVoiceSession.Phase.Unavailable(AskVoiceFailure.MICROPHONE_PERMISSION_DENIED))),
+    )
 
     @Test
     fun libraryDark() {

@@ -161,6 +161,9 @@ class AppModel(
 
     var phase: Phase by mutableStateOf(Phase.LAUNCHING)
     var serverAddress: String by mutableStateOf(defaults.getString(LAST_SERVER_KEY) ?: "")
+
+    /** Whether anyone has signed in on this install: what the sign-in form's greeting turns on ([SignInHistory]). */
+    val hasSignedInBefore: Boolean get() = SignInHistory.hasSignedInBefore(defaults)
     var session: Session? by mutableStateOf(null)
 
     /**
@@ -206,6 +209,27 @@ class AppModel(
 
     /** What the last directory read actually found, before the undo window is applied. */
     private var downloadedOnDisk: Set<String> = emptySet()
+
+    /**
+     * Books whose read-along or audiobook is on the device and staying there.
+     *
+     * The car's set. [downloadedUuids] holds a book as soon as any edition is
+     * here, and an ebook plays nothing: a book downloaded only to read — a
+     * whole series of them, in one tap from the Ask sheet — stood on Android
+     * Auto's Downloaded tab, where it could only stream. From the same
+     * directory read as the set above, with the undo window applied per
+     * edition: a book whose read-along is inside the window leaves this set
+     * even while its ebook keeps it in that one.
+     *
+     * Nothing but the car watches it, every refresh assigns it, and nearly
+     * all of them assign what was already there: the state compares the two
+     * sets and tells the car's lists to reload only for one that differs.
+     */
+    var downloadedAudioUuids: Set<String> by mutableStateOf(emptySet())
+        private set
+
+    /** The disk's own answer behind [downloadedAudioUuids], as [downloadedOnDisk] is behind [downloadedUuids]. */
+    private var downloadedAudioOnDisk: Set<String> = emptySet()
 
     /**
      * Bumped every time the app has reason to think the Books directory has
@@ -748,7 +772,9 @@ class AppModel(
             // so no extracted `Fonts/` survive a download to be swept here.)
             for (folder in listOf("Books", "Audio")) File(storageRoot, folder).deleteRecursively()
             downloadedOnDisk = emptySet()
+            downloadedAudioOnDisk = emptySet()
             downloadedUuids = emptySet()
+            downloadedAudioUuids = emptySet()
         }
         phase = Phase.CHOOSE_SERVER
     }
@@ -930,6 +956,8 @@ class AppModel(
         // Writes must be durable before the library — and so the reader — is reachable.
         ensureMutationQueue()
         recordSignedInAccount()
+        // From here on the sign-in form says "Welcome back."
+        SignInHistory.noteSignedIn(defaults)
         phase = Phase.READY
         refreshLibrary()
     }
@@ -1468,13 +1496,16 @@ class AppModel(
      */
     private fun refreshDownloadedSet(removal: DownloadManager.Job?) {
         val previous = downloadedOnDisk
-        val current = try {
-            BookContentService.downloadedBookUuids()
+        // By edition, so the one read answers both "which books are here" and
+        // "which of them can be played with no signal".
+        val editions = try {
+            BookContentService.downloadedEditions()
         } catch (_: Exception) {
             IssaLog.warning("could not read the downloads directory; keeping the last set", mapOf("kept" to previous.size.toString()))
             return
         }
-        downloadedOnDisk = current
+        downloadedOnDisk = editions.keys
+        downloadedAudioOnDisk = DownloadsInventory.booksWithAudio(editions)
         applyPendingRemovalToDownloadedSet()
         downloadsRevision += 1
         // Against the disk's own reading: a removal in its undo window has
@@ -1482,14 +1513,24 @@ class AppModel(
         reconcileDownloads(previous, removal)
     }
 
-    /** Recomputes [downloadedUuids] from the disk's answer and the open window. */
+    /**
+     * Recomputes [downloadedUuids] and [downloadedAudioUuids] from the disk's
+     * answer and the open window.
+     *
+     * The same three `stat`s answer for both sets. The book leaves the first
+     * when the window holds its last edition, and the second when it holds
+     * its last edition with audio: a read-along on its way out is off the
+     * car's shelf at once, whether or not the ebook beside it is staying.
+     */
     private fun applyPendingRemovalToDownloadedSet() {
         val pending = pendingRemoval ?: run {
             downloadedUuids = downloadedOnDisk
+            downloadedAudioUuids = downloadedAudioOnDisk
             return
         }
         val remaining = BookContentService.downloadedFormats(pending.bookUuid) - pending.format
         downloadedUuids = if (remaining.isEmpty()) downloadedOnDisk - pending.bookUuid else downloadedOnDisk
+        downloadedAudioUuids = if (remaining.any { it.carriesAudio }) downloadedAudioOnDisk else downloadedAudioOnDisk - pending.bookUuid
     }
 
     /**
@@ -1507,10 +1548,16 @@ class AppModel(
      *
      * Through [isDownloaded], not the disk: a read-along inside its undo
      * window is on its way out, and choosing it would send the open down the
-     * download path, which takes the removal back.
+     * download path, which takes the removal back. The ebook the same: one
+     * being removed is not a reason to pass over the read-along the server
+     * would otherwise be asked for. And a book last listened to opens where
+     * its audio place can be found exactly, which the ebook cannot do.
      */
     fun readingFormat(book: Book): BookContentService.Format? = BookContentService.preferredReadingFormat(
-        book, readaloudOnDevice = isDownloaded(book, BookContentService.Format.READALOUD),
+        book,
+        readaloudOnDevice = isDownloaded(book, BookContentService.Format.READALOUD),
+        ebookOnDevice = isDownloaded(book, BookContentService.Format.EBOOK),
+        placeIsAudioScaled = BookContentService.placeIsAudioScaled(book),
     )
 
     /**
@@ -1529,7 +1576,8 @@ class AppModel(
     /**
      * Runs the rest of a removal for every book whose files went behind the
      * app's back — a restore, a failed move, a file removed underneath us. It
-     * is also what keeps a car honest: the offline shelf filters on this set.
+     * is also what keeps a car honest: the offline shelf filters on
+     * [downloadedAudioUuids], which the same read fills.
      */
     internal fun reconcileDownloads(previouslyDownloaded: Set<String>, removal: DownloadManager.Job? = null) {
         val departed = DownloadsInventory.departed(previouslyDownloaded, downloadedOnDisk)
@@ -3092,7 +3140,7 @@ class AppModel(
                 is DownloadManager.State.Paused -> onProgress(lastWritten, lastTotal)
                 DownloadManager.State.Queued -> Unit
                 // Only the reader's Cancel clears a claimed job's state.
-                null -> throw StorytellerError.Download("Download cancelled.")
+                null -> throw StorytellerError.Download(DOWNLOAD_CANCELLED)
             }
             delay(250)
         }
@@ -3572,6 +3620,12 @@ class AppModel(
 
         /** How long the removal toast stands, in milliseconds. */
         const val REMOVAL_UNDO_WINDOW_MILLIS = 6_000L
+
+        /**
+         * What a wait for a download fails with when the reader cancelled it:
+         * the one failure an open does not look for another edition after.
+         */
+        const val DOWNLOAD_CANCELLED = "Download cancelled."
 
         /** A sentence a person can act on, with the recovery hint appended. */
         fun message(error: Throwable): String = describe(error)

@@ -16,8 +16,10 @@ import com.benjaminissa.issareader.ask.AskEvent
 import com.benjaminissa.issareader.ask.AskFailure
 import com.benjaminissa.issareader.ask.AskGenerationOptions
 import com.benjaminissa.issareader.ask.AskIndexStore
+import com.benjaminissa.issareader.ask.AskPhase
 import com.benjaminissa.issareader.ask.AskProfile
 import com.benjaminissa.issareader.ask.AskPromptBuilder
+import com.benjaminissa.issareader.ask.AskScope
 import com.benjaminissa.issareader.ask.AskSuggestions
 import com.benjaminissa.issareader.ask.AskTool
 import com.benjaminissa.issareader.ask.AskTurnstile
@@ -36,6 +38,7 @@ import com.benjaminissa.issareader.ask.android.EmbeddingModelState
 import com.benjaminissa.issareader.ask.android.ModelDownload
 import com.benjaminissa.issareader.core.KeyValueStore
 import com.benjaminissa.issareader.core.diagnostics.IssaLog
+import com.benjaminissa.issareader.playback.MicrophoneSession
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -161,6 +164,18 @@ class AskCoordinator(
     embeddingEnvironment: EmbeddingEnvironment = EmbeddingEnvironment.Steady,
     /** Where an indexing batch runs. Injectable so a test's batches stay on its own thread. */
     embeddingBatchContext: (EmbeddingPolicy.Priority) -> CoroutineContext = EmbeddingScheduler::lowPriorityContext,
+    /**
+     * Ask by voice: the one turn of the app, over the system's on-device
+     * recogniser. A coordinator built without it — every test that is not
+     * about it — has a turn that is offered nowhere.
+     */
+    voice: AskVoiceSession? = null,
+    /**
+     * The system's question about the microphone, which only a screen can
+     * put: the Ask sheet does, when the voice turn asks. Null where there is
+     * no voice.
+     */
+    val microphonePermission: MicrophonePermission? = null,
 ) : BookIndexes {
     /**
      * The caller's scope with a last line of defence: nothing thrown inside Ask
@@ -173,6 +188,9 @@ class AskCoordinator(
 
     /** The thread everything here runs on, for work that arrives on another to come back to. */
     private val home: CoroutineContext = scope.coroutineContext[ContinuationInterceptor] ?: EmptyCoroutineContext
+
+    /** The one voice turn, shared by every sheet. */
+    val voice: AskVoiceSession = voice ?: AskVoiceSession(NoVoice, MicrophoneSession(NoMicrophone, this.scope), this.scope)
 
     /**
      * One job per book. A second question about the same book replaces the
@@ -305,6 +323,15 @@ class AskCoordinator(
     /** Books whose index has been built and whose model has been warmed this session. */
     private val prepared = mutableSetOf<String>()
     private val preparing = mutableMapOf<String, Job>()
+
+    /**
+     * The one warm-up of the earlier series volumes' indexes, and the books it
+     * is working through. Started while a sheet is open; cancelled when the
+     * sheet closes, a book is deleted, or the app goes to the background.
+     */
+    private class EarlierWarmUp(val uuids: List<String>, val task: Job)
+
+    private var earlierWarmUp: EarlierWarmUp? = null
 
     private val signOutObservation: AutoCloseable = centre.observe { kept ->
         // The indexes are per book and the books are per account, so an
@@ -765,6 +792,59 @@ class AskCoordinator(
     fun warmUp(bookUuid: String): Job? = preparing[bookUuid]
 
     /**
+     * Quietly builds the indexes of the downloaded earlier volumes of a
+     * series, one at a time, while the Ask sheet is open, so the first series
+     * question does not wait for them; and hands them to the embedding
+     * scheduler, so an installed search model goes on embedding them while
+     * this book stays open. An empty list cancels the warm-up and clears the
+     * scheduler's list.
+     *
+     * Newest first in both, so Book N-1 — the one a series question most often
+     * turns on — is ready first, and the two never work from opposite ends of
+     * the series. The question itself still prepares every index it reads
+     * (`AskEngine`), and the scheduler the one it is about to embed; both
+     * cost nothing once this has built it. Through the index-only engine, as
+     * every build nothing has asked for is: a series is a provider's to
+     * answer, and getting ready sends nothing to one.
+     *
+     * @param sources the earlier volumes, oldest first.
+     */
+    fun prepareEarlierVolumes(sources: List<BookSource>, currentBookUuid: String) {
+        val newestFirst = sources.reversed()
+        embeddingScheduler.setEarlierVolumes(newestFirst, currentBookUuid)
+        val uuids = newestFirst.map { it.bookUuid }
+        if (earlierWarmUp?.uuids == uuids) return
+        cancelEarlierWarmUp()
+        if (newestFirst.isEmpty()) return
+        lateinit var task: Job
+        task = scope.launch(start = CoroutineStart.LAZY) {
+            for (source in newestFirst) {
+                currentCoroutineContext().ensureActive()
+                try {
+                    indexer.prepareIndex(source)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Throwable) {
+                    // The question builds it again, and says so if it cannot.
+                }
+            }
+            // Still this warm-up's to clear: one that was replaced was
+            // cancelled first.
+            if (earlierWarmUp?.task === task) earlierWarmUp = null
+        }
+        earlierWarmUp = EarlierWarmUp(uuids, task)
+        task.start()
+    }
+
+    /** The earlier volumes' warm-up in flight, if there is one — for a test to wait on. */
+    internal fun earlierWarmUpTask(): Job? = earlierWarmUp?.task
+
+    private fun cancelEarlierWarmUp() {
+        earlierWarmUp?.task?.cancel()
+        earlierWarmUp = null
+    }
+
+    /**
      * The reader is looking at this book's answer again, so the notification
      * that was standing in for it has done its job. Called when the sheet
      * opens rather than when a notification is tapped: a tap is only one of
@@ -1038,8 +1118,22 @@ class AskCoordinator(
      * go, and so does the loaded model unless a question is using it.
      */
     fun handleMemoryPressure() {
+        voice.stop()
         embeddingScheduler.handleMemoryWarning(hasWorkingJob)
     }
+
+    /**
+     * The names one voice turn works from, bounded as every other read of
+     * them is and read once as the turn starts: the ones to lean the system's
+     * recogniser towards, and every name the reader has met, for matching its
+     * other readings against when the turn ends.
+     *
+     * From whichever indexes are on disk right now. An earlier volume still
+     * being indexed is left out and nothing is waited for: the microphone is
+     * about to open, and its opening words are not worth a name.
+     */
+    suspend fun voiceVocabulary(source: BookSource, boundary: ReadingBoundary, seriesScope: AskScope? = null): AskIndexStore.SpeechHints =
+        store.speechHintNames(seriesScope ?: AskScope(AskScope.Volume(source, boundary)))
 
     // Indexing the open book
 
@@ -1105,12 +1199,15 @@ class AskCoordinator(
     /** Whether any book is being caught up just now: the search model's card says it is preparing one. */
     val isIndexingAnyBook: Boolean get() = indexingBooks.isNotEmpty()
 
-    private val hasWorkingOnDeviceJob: Boolean
-        get() = jobsState.values.any { it.state.isWorking && it.answerer == AskAnswerer.DEVICE }
+    private val hasWorkingOnDeviceEmbeddingJob: Boolean
+        get() = jobsState.values.any { isAtWorkOnThisPhone(it.answerer, it.state) }
 
-    /** Tells the scheduler whether Gemini Nano is working out an answer, which indexing waits for. */
+    /** The earlier volumes the scheduler has for [bookUuid], newest first. For tests: the warm-up is only worth anything if it reaches the scheduler. */
+    internal fun earlierVolumesBeingEmbedded(bookUuid: String): List<String> = embeddingScheduler.earlierVolumes(bookUuid)
+
+    /** Tells the scheduler whether a question is at work on this phone, which indexing waits for. */
     private fun syncEmbeddingAskState() {
-        embeddingScheduler.updateAskJobState(onDeviceRunning = hasWorkingOnDeviceJob, anyJobRunning = hasWorkingJob)
+        embeddingScheduler.updateAskJobState(onDeviceRunning = hasWorkingOnDeviceEmbeddingJob, anyJobRunning = hasWorkingJob)
     }
 
     /** Whether Ask skips a book's intros, character lists, glossaries and next-book previews. */
@@ -1153,13 +1250,28 @@ class AskCoordinator(
     /**
      * @param answerer where the reader sent it: Gemini Nano unless they chose
      *   one of their own providers, for this question or as the default.
+     * @param seriesScope the earlier books a series question takes with it,
+     *   built by the caller from this same [source] and [boundary]. Only a
+     *   scope with an earlier volume in it, asked of a reader's provider, is
+     *   asked as a series.
      */
-    fun ask(question: String, source: BookSource, boundary: ReadingBoundary, answerer: AskAnswerer = AskAnswerer.DEVICE): AskJob? {
+    fun ask(
+        question: String,
+        source: BookSource,
+        boundary: ReadingBoundary,
+        answerer: AskAnswerer = AskAnswerer.DEVICE,
+        seriesScope: AskScope? = null,
+    ): AskJob? {
         if (!settings.askEnabled) return null
+        voice.cancel(bookUuid = source.bookUuid, restoreText = false)
+        // Series Ask stays off for the phone's own model, which was measured
+        // to give wrong and stale answers across books; a reader's provider
+        // uses it.
+        val activeScope = seriesScope?.takeIf { answerer != AskAnswerer.DEVICE && it.isSeries }
         // The first question is the moment the reader has something to be
         // told about later: the one time the permission is asked for.
         requestNotificationsOnce()
-        return start(question, source, boundary, answerer, resumption = false, owesNotification = false)
+        return start(question, source, boundary, answerer, resumption = false, owesNotification = false, seriesScope = activeScope)
     }
 
     private fun start(
@@ -1169,6 +1281,7 @@ class AskCoordinator(
         answerer: AskAnswerer,
         resumption: Boolean,
         owesNotification: Boolean,
+        seriesScope: AskScope? = null,
     ): AskJob {
         val uuid = source.bookUuid
         // A second question replaces the first, and the first is cancelled
@@ -1180,6 +1293,7 @@ class AskCoordinator(
             boundary = boundary,
             bookTitle = source.epubPackage.metadata.title,
             answerer = answerer,
+            seriesScope = seriesScope,
         )
         job.source = source
         job.isResumption = resumption
@@ -1192,7 +1306,13 @@ class AskCoordinator(
 
         // Per question: the one factory the regression run asks the real
         // model through too.
-        val engine = engine(job, answerer, source, boundary) ?: return job
+        val engine = engine(job, answerer, source, boundary, seriesScope) ?: return job
+        if (seriesScope != null) {
+            IssaLog.info(
+                "ask series scope",
+                mapOf("volumes" to seriesScope.earlier.size.toString(), "missing" to seriesScope.missingNumbers.size.toString()),
+            )
+        }
 
         // A book is not indexed while Gemini Nano is working out an answer.
         syncEmbeddingAskState()
@@ -1200,7 +1320,12 @@ class AskCoordinator(
             try {
                 preparation?.join()
                 val answered = try {
-                    drive(engine.ask(question, source, boundary), job)
+                    drive(engine.ask(question, source, boundary), job, onPhase = ::syncEmbeddingAskState).also {
+                        // What was searched, once any earlier book that could
+                        // not be read has been dropped: the footer and the
+                        // sources name that.
+                        job.seriesScope = engine.effectiveScope()
+                    }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (error: Throwable) {
@@ -1209,6 +1334,7 @@ class AskCoordinator(
                         hold(job)
                         return@launch
                     }
+                    job.seriesScope = engine.effectiveScope()
                     job.state = AskJob.State.Failed(failure)
                     finished(job)
                     return@launch
@@ -1237,6 +1363,7 @@ class AskCoordinator(
      *   one that is full or at its limit.
      */
     fun followUp(question: String, bookUuid: String): AskJob? {
+        voice.cancel(bookUuid = bookUuid, restoreText = false)
         val trimmed = question.trim()
         if (trimmed.isEmpty()) return null
         val last = jobsState[bookUuid] ?: return null
@@ -1252,10 +1379,13 @@ class AskCoordinator(
         job.task = scope.launch {
             try {
                 val answered = try {
-                    drive(engine.followUp(trimmed), job)
+                    drive(engine.followUp(trimmed), job, onPhase = ::syncEmbeddingAskState).also {
+                        job.seriesScope = engine.effectiveScope()
+                    }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (error: Throwable) {
+                    job.seriesScope = engine.effectiveScope()
                     job.state = AskJob.State.Failed(failure(error))
                     finished(job)
                     return@launch
@@ -1268,12 +1398,20 @@ class AskCoordinator(
         return job
     }
 
-    /** Runs one engine's events into the job. True when an answer arrived. */
-    private suspend fun drive(events: Flow<AskEvent>, job: AskJob): Boolean {
+    /**
+     * Runs one engine's events into the job. True when an answer arrived.
+     *
+     * @param onPhase told each time the question moves on: indexing waits
+     *   while it reads the index and may go on once it is with the provider.
+     */
+    private suspend fun drive(events: Flow<AskEvent>, job: AskJob, onPhase: (() -> Unit)? = null): Boolean {
         var answered = false
         events.collect { event ->
             when (event) {
-                is AskEvent.Phase -> job.state = AskJob.State.Working(event.phase)
+                is AskEvent.Phase -> {
+                    job.state = AskJob.State.Working(event.phase)
+                    onPhase?.invoke()
+                }
                 is AskEvent.Partial -> job.partial = event.text
                 is AskEvent.Answered -> {
                     answered = true
@@ -1304,7 +1442,13 @@ class AskCoordinator(
      * failure later, is said, and the sheet offers Gemini Nano only where it
      * can answer.
      */
-    private fun engine(job: AskJob, answerer: AskAnswerer, source: BookSource, boundary: ReadingBoundary): AskEngine? {
+    private fun engine(
+        job: AskJob,
+        answerer: AskAnswerer,
+        source: BookSource,
+        boundary: ReadingBoundary,
+        seriesScope: AskScope?,
+    ): AskEngine? {
         val uuid = source.bookUuid
         val provider = answerer.provider
         if (provider != null) {
@@ -1331,16 +1475,25 @@ class AskCoordinator(
             // sent, every field as it was.
             val embedder = activeEmbedder
             val profile = AskProfile.provider(entry.registration.model, provider)
+            val providerProfile = if (embedder != null) profile.withSemantic(AskProfile.SemanticOptions.PROVIDER) else profile
             // The engine is kept on the job, so a follow-up continues its
             // conversation; it is named to the provider's cache by this book's
             // key, which says nothing about the book.
-            return AskEngine.forQuestion(
-                entry.model, store, uuid, boundary, providerTurnstile(provider),
-                if (embedder != null) profile.withSemantic(AskProfile.SemanticOptions.PROVIDER) else profile,
-                epubPackage = source.epubPackage,
-                embedder = embedder,
-                threadCacheKey = bookCacheKey(uuid),
-            ).also { job.engine = it }
+            val engine = if (seriesScope != null) {
+                AskEngine.forQuestion(
+                    entry.model, store, seriesScope, providerTurnstile(provider), providerProfile,
+                    embedder = embedder,
+                    threadCacheKey = bookCacheKey(uuid),
+                )
+            } else {
+                AskEngine.forQuestion(
+                    entry.model, store, uuid, boundary, providerTurnstile(provider), providerProfile,
+                    epubPackage = source.epubPackage,
+                    embedder = embedder,
+                    threadCacheKey = bookCacheKey(uuid),
+                )
+            }
+            return engine.also { job.engine = it }
         }
         // Never a call into ML Kit on a phone that has no Gemini Nano, or
         // whose checks never came back.
@@ -1458,6 +1611,12 @@ class AskCoordinator(
         settings.askSetupNudgeDismissed = true
     }
 
+    /** Whether the reader closed the Ask sheet's offer to download the earlier books of [bookUuid]'s series. */
+    fun isSeriesDownloadDismissed(bookUuid: String): Boolean = settings.isSeriesDownloadDismissed(bookUuid)
+
+    /** The reader closed that offer: it is not made for this book again. */
+    fun dismissSeriesDownload(bookUuid: String) = settings.dismissSeriesDownload(bookUuid)
+
     /** Whether the reader has [kind] switched on in Ask, connected or not. */
     fun isProviderOn(kind: ProviderKind): Boolean = kind.rawValue !in settings.askProvidersOff
 
@@ -1551,6 +1710,15 @@ class AskCoordinator(
      * readable — rather than connect it anew.
      */
     fun isReplacement(kind: ProviderKind): Boolean = keys.registration(kind) != null || kind in keys.unreadable
+
+    /**
+     * The model ticked as [kind]'s model page opens over [models], the list
+     * the new key or sign-in fetched: the one stored with the reader's
+     * account while the list has it, the preferred one otherwise
+     * ([ProviderKind.modelToTick]).
+     */
+    fun modelToTick(kind: ProviderKind, models: List<ProviderModel>): ProviderModel? =
+        kind.modelToTick(models, keys.storedModel(kind))
 
     /** Whether the reader's stored default names [kind], on or not. */
     fun isStoredDefault(kind: ProviderKind): Boolean = settings.askDefaultAnswerer == kind.rawValue
@@ -1824,7 +1992,10 @@ class AskCoordinator(
         if (jobsState[held.bookUuid] !== held || !settings.askEnabled) return
         // The reader is back; a "ready to answer" banner has done its job.
         notifier?.removeDelivered(held.bookUuid)
-        start(held.question, source, held.boundary, held.answerer, resumption = true, owesNotification = held.owesNotification)
+        start(
+            held.question, source, held.boundary, held.answerer,
+            resumption = true, owesNotification = held.owesNotification, seriesScope = held.seriesScope,
+        )
     }
 
     /**
@@ -1849,13 +2020,34 @@ class AskCoordinator(
      * another" do — nothing about a question or an answer is ever persisted.
      */
     fun discard(bookUuid: String) {
+        voice.cancel(bookUuid = bookUuid, restoreText = false)
         jobsState.remove(bookUuid)?.task?.cancel()
         syncEmbeddingAskState()
+        trimSpanCacheIfIdle()
     }
 
-    /** The sheet closed. A working — or held — job carries on. */
-    fun sheetDismissed(bookUuid: String) {
+    /**
+     * Back to two books' worth of search vectors in memory, once no question
+     * is using them: a series question keeps more.
+     */
+    private fun trimSpanCacheIfIdle() {
+        if (!hasWorkingJob) scope.launch { store.trimSpanCache() }
+    }
+
+    /**
+     * The sheet closed. A working — or held — job carries on; a voice turn
+     * does not, and narration it paused starts again.
+     *
+     * @param sheetId the presentation that closed, so that a voice turn
+     *   another sheet owns is left alone.
+     */
+    fun sheetDismissed(bookUuid: String, sheetId: UUID? = null) {
+        voice.sheetClosed(bookUuid, sheetId, resumingPlayback = true)
         embeddingScheduler.askSheetClosed(bookUuid)
+        if (!hasWorkingJob) {
+            cancelEarlierWarmUp()
+            scope.launch { store.trimSpanCache() }
+        }
         val job = jobsState[bookUuid] ?: return
         if (!job.isPending) {
             // An answer nobody is looking at is not worth keeping: it exists
@@ -1917,10 +2109,10 @@ class AskCoordinator(
 
     /** A job that has stopped: post the notification if one is owed. */
     private fun finished(job: AskJob) {
-        val notifier = notifier ?: return
-        if (job.owesNotification && job.state.isAnswered) {
+        val notifier = notifier
+        if (notifier != null && job.owesNotification && job.state.isAnswered) {
             notifier.postAnswerReady(job)
-        } else {
+        } else if (notifier != null) {
             // The other half of the notifier's own log line, so the two
             // together say why nothing arrived. Never the question.
             IssaLog.info(
@@ -1928,6 +2120,7 @@ class AskCoordinator(
                 mapOf("owed" to job.owesNotification.toString(), "answered" to job.state.isAnswered.toString()),
             )
         }
+        trimSpanCacheIfIdle()
     }
 
     // Leaving and coming back
@@ -1947,10 +2140,16 @@ class AskCoordinator(
     fun appDidEnterBackground() {
         isForeground = false
         for (job in jobsState.values) if (job.state.isWorking) job.owesNotification = true
+        // A reader who has left is not listened to. Narration the turn paused
+        // stays held: the sheet is still open behind them, and closing it is
+        // what starts the book again.
+        voice.cancel(restoreText = false)
+        cancelEarlierWarmUp()
         // Books are indexed in the foreground only, and the search model is
         // not left loaded behind a reader who has gone — unless a question
         // is still using it.
         embeddingScheduler.appDidEnterBackground(hasWorkingJob)
+        trimSpanCacheIfIdle()
     }
 
     /**
@@ -1981,11 +2180,15 @@ class AskCoordinator(
 
     /** One book's index, when its download goes. */
     override fun remove(bookUuid: String) {
+        cancelEarlierWarmUp()
         discard(bookUuid)
         bookCacheKeys.remove(bookUuid)
         prepared.remove(bookUuid)
         preparing.remove(bookUuid)?.cancel()
-        readerClosed(bookUuid)
+        if (openBook?.source?.bookUuid == bookUuid) openBook = null
+        // As the open book and as an earlier volume of another: a download
+        // that has gone must not have its index built again behind it.
+        embeddingScheduler.removeBook(bookUuid)
         scope.launch { store.remove(bookUuid) }
     }
 
@@ -2008,6 +2211,7 @@ class AskCoordinator(
         // conversation, with a new key. A working job is left to finish.
         for ((uuid, job) in jobsState) if (uuid in keeping && !job.state.isWorking) job.engine = null
         prepared.retainAll(keeping)
+        cancelEarlierWarmUp()
         for ((uuid, task) in preparing.toMap()) {
             if (uuid in keeping) continue
             task.cancel()
@@ -2074,9 +2278,46 @@ class AskCoordinator(
             }
         }
 
+        /**
+         * Whether a question is at work on this phone, which indexing waits
+         * for: Gemini Nano working out an answer, or a question to a provider
+         * still building its index or searching it, which uses the search
+         * model as indexing does. Once a provider has the question, the phone
+         * is free again.
+         */
+        fun isAtWorkOnThisPhone(answerer: AskAnswerer, state: AskJob.State): Boolean {
+            val working = state as? AskJob.State.Working ?: return false
+            if (answerer == AskAnswerer.DEVICE) return true
+            return when (working.phase) {
+                is AskPhase.PreparingIndex, AskPhase.Retrieving -> true
+                AskPhase.Thinking, AskPhase.Answering -> false
+            }
+        }
+
         /** Everything the engine can throw, as something the sheet can say. */
         fun failure(error: Throwable): AskFailure =
             error as? AskFailure ?: AskFailure.Other("Something went wrong answering that. Try again.")
+    }
+
+    /** Ask by voice for a coordinator built without it: offered nowhere, and unable to start. */
+    private object NoVoice : AskVoiceCapturing {
+        override val isAvailable: Boolean = false
+        override val hasRecordPermission: Boolean = false
+
+        override suspend fun requestPermission(): Boolean = false
+
+        override fun start(locale: java.util.Locale, hintsProvider: (suspend () -> List<String>)?): AskVoiceStream = AskVoiceStream(
+            events = flow { emit(AskVoiceEvent.Failed(AskVoiceFailure.SPEECH_UNSUPPORTED)) },
+            stop = {},
+            cancel = {},
+            stopEngineSync = {},
+        )
+    }
+
+    private object NoMicrophone : MicrophoneSession.SessionDriver {
+        override fun activateRecord() = Unit
+
+        override fun restorePlayback(deactivate: Boolean) = Unit
     }
 
     /**

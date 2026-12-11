@@ -462,6 +462,71 @@ public enum FrontMatterClassifier: Sendable {
         return swept
     }
 
+    // MARK: - Where the story ends
+
+    /// The first spine of a finished book's closing apparatus: everything from
+    /// here on is back matter, an appendix or notes. `package.spine.count` when
+    /// the story runs to the last spine.
+    static func storyEnd(
+        package: EPUBPackage, back: Set<Int>, openingText: [Int: String],
+    ) -> Int {
+        storyEnd(
+            spineHrefs: package.spine.map(\.href),
+            navigation: package.navigation.map { NavEntry(title: $0.title, href: $0.href) },
+            spineWeights: package.spineWeights,
+            back: back,
+            openingText: openingText,
+        )
+    }
+
+    /// The earliest of the classified back matter and, past the middle of the
+    /// book (`backScanStart`), the first spine that the contents — or, for a
+    /// spine the contents does not list, its own first line — heads as back
+    /// matter, an appendix or notes.
+    ///
+    /// Wider than `classifyBack`, and it hides nothing. An in-story appendix,
+    /// the book's own notes and an afterword nobody corroborated all stay
+    /// searchable; none of them is where the story ended, which is the only
+    /// thing this is asked ("How did the previous book end?").
+    ///
+    /// - Parameter openingText: the opening text of the spines from
+    ///   `backScanStart` on.
+    static func storyEnd(
+        spineHrefs: [String],
+        navigation: [NavEntry],
+        spineWeights: [Double],
+        back: Set<Int>,
+        openingText: [Int: String],
+    ) -> Int {
+        let classifiedEnd = min(back.min() ?? spineHrefs.count, spineHrefs.count)
+        let bySpine = groupNavigation(spineHrefs: spineHrefs, navigation: navigation)
+        let weights = resolvedWeights(spineWeights, count: spineHrefs.count)
+        let scanStart = min(backScanStart(weights: weights), classifiedEnd)
+        return (scanStart ..< classifiedEnd).first { spineIndex in
+            if let titles = bySpine[spineIndex], !titles.isEmpty {
+                return titles.map(BookIdentityScrubber.normalised).contains(where: isClosingHeading)
+            }
+            // A section the contents does not list is known by its own first
+            // line, when that is short enough to be a heading and not a
+            // paragraph of prose that opens on the same word.
+            let firstLine = foldQuotes(firstNonEmptyLine(of: openingText[spineIndex] ?? ""))
+            return firstLine.count <= 80 && isClosingHeading(firstLine)
+        } ?? classifiedEnd
+    }
+
+    /// Headings that close a book without being paratext `classifyBack` hides
+    /// on sight: reference sections printed after the last chapter.
+    private static let closingReferencePrefixes: [String] = [
+        "terminology", "discussion guide", "a guide for",
+    ]
+
+    private static func isClosingHeading(_ norm: String) -> Bool {
+        isAppendixHeading(norm) || isNotesHeading(norm)
+            || matchesPrefix(norm, in: singleBackPrefixes)
+            || matchesPrefix(norm, in: corroboratedBack)
+            || matchesPrefix(norm, in: closingReferencePrefixes)
+    }
+
     // MARK: - Persistence encoding
 
     /// Encodes a classification for SQLite `meta['frontMatterSpines']`,
@@ -738,7 +803,7 @@ public enum FrontMatterClassifier: Sendable {
     }
 
     /// First spine whose preceding cumulative weight reaches 50% of total book weight.
-    private static func backScanStart(weights: [Double]) -> Int {
+    static func backScanStart(weights: [Double]) -> Int {
         let total = weights.reduce(0, +)
         guard total > 0, weights.count > 2 else { return weights.count }
         let half = total * 0.50

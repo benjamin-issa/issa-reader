@@ -36,7 +36,7 @@ ROOT="$PWD"
 
 usage() { sed -n '5,8p' "$SELF" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 
-PACKAGE_SUITES=(IssaCoreTests IssaEPUBTests IssaRenderTests IssaPlaybackTests IssaUITests IssaAskTests)
+PACKAGE_SUITES=(IssaCoreTests IssaEPUBTests IssaRenderTests IssaPlaybackTests IssaUITests IssaAskTests IssaWatchCoreTests)
 RUNTIME="com.apple.CoreSimulator.SimRuntime.iOS-27-0"
 DEVICE_TYPE="iPhone 17 Pro"
 ONLY=all

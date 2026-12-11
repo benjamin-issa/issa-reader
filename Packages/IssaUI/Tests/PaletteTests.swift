@@ -84,4 +84,47 @@ struct PaletteTests {
         #expect(Self.luminance(Palette.ink, dark: false) < 0.3)
         #expect(Self.luminance(Palette.ink, dark: true) > 0.7)
     }
+
+    /// A palette colour as the number a contrast is measured from.
+    static func hex(_ color: Color, dark: Bool) -> UInt32 {
+        let (r, g, b) = srgb(color, dark: dark)
+        func channel(_ value: Double) -> UInt32 { UInt32((value * 255).rounded()) }
+        return channel(r) << 16 | channel(g) << 8 | channel(b)
+    }
+
+    /// The tokens the sign-in screen and the screens after it were given in
+    /// 1.11.0, each held to what it was chosen for: 4.5:1 for anything read
+    /// as a sentence, 3:1 for the edge of a control. Colour is the one thing
+    /// no layout test can see.
+    @Test("the sign-in screen's inks can be read on its grounds, light and dark",
+          arguments: [true, false])
+    func signInContrast(_ dark: Bool) {
+        let grounds = [Self.hex(Palette.paper, dark: dark), Self.hex(Palette.surface, dark: dark)]
+        func value(_ pair: ColorPair) -> UInt32 { dark ? pair.dark : pair.light }
+        for ground in grounds {
+            #expect(ColorPair.contrast(value(Palette.inkCaption), ground) >= 4.5, "captions")
+            #expect(ColorPair.contrast(value(Palette.tangerineText), ground) >= 4.5, "the eyebrow and links")
+            #expect(ColorPair.contrast(Self.hex(Palette.inkSecondary, dark: dark), ground) >= 4.5, "the sub-line")
+            #expect(ColorPair.contrast(Self.hex(Palette.alert, dark: dark), ground) >= 4.5, "the warning")
+            #expect(ColorPair.contrast(value(Palette.outline), ground) >= 3, "the outlined button's edge")
+        }
+        #expect(ColorPair.contrast(0xFFFFFF, value(Palette.tangerineButton)) >= 4.5, "the filled button's label")
+        #expect(ColorPair.contrast(value(Palette.foundMark), value(Palette.foundBadge)) >= 4.5, "the found tick")
+    }
+
+    /// The design's own values, so a later edit to a pair cannot drift from
+    /// the board without a test saying so.
+    @Test("the light halves are the design's")
+    func designValues() {
+        #expect(Palette.inkCaption.light == 0x6E6657)
+        #expect(Palette.outline.light == 0x8F8268)
+        #expect(Palette.foundBadge.light == 0xDDE3C8)
+        #expect(Palette.foundMark.light == 0x3E4A22)
+        #expect(Palette.tangerineButton.light == 0x9A4E14)
+        #expect(Self.hex(Palette.paper, dark: false) == 0xEFE8DC)
+        #expect(Self.hex(Palette.surface, dark: false) == 0xFFFDF8)
+        #expect(Self.hex(Palette.borderStrong, dark: false) == 0xD8CCB8)
+        #expect(Self.hex(Palette.border, dark: false) == 0xE7DED0)
+        #expect(Self.hex(Palette.alert, dark: false) == 0x7A2F2A)
+    }
 }

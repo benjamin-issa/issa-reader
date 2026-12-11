@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The first of two pages: `next` leads to the second, which has none. -->
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <id>urn:uuid:5c1c0f0e-6d0b-4c56-9a0e-000000000004</id>
+  <title>New Arrivals</title>
+  <updated>2026-12-01T09:00:00Z</updated>
+  <link rel="self" href="/opds/paged-1.xml" type="application/atom+xml;profile=opds-catalog;kind=acquisition"/>
+  <link rel="start" href="/opds/root.xml" type="application/atom+xml;profile=opds-catalog;kind=navigation"/>
+  <link rel="next" href="paged-2.xml" type="application/atom+xml;profile=opds-catalog;kind=acquisition"/>
+  <entry>
+    <id>urn:maple:book:alice</id>
+    <title>Alice's Adventures in Wonderland</title>
+    <author><name>Lewis Carroll</name></author>
+    <updated>2026-11-20T09:00:00Z</updated>
+    <link rel="http://opds-spec.org/image/thumbnail" href="covers/alice-thumb.png" type="image/png"/>
+    <link rel="http://opds-spec.org/acquisition/open-access" href="books/alice.epub" type="application/epub+zip"/>
+  </entry>
+  <entry>
+    <id>urn:maple:book:dracula</id>
+    <title>Dracula</title>
+    <author><name>Bram Stoker</name></author>
+    <updated>2026-11-22T09:00:00Z</updated>
+    <link rel="http://opds-spec.org/acquisition/open-access" href="books/dracula.pdf" type="application/pdf"/>
+  </entry>
+</feed>

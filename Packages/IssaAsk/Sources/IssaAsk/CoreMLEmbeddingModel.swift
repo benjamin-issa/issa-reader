@@ -183,11 +183,11 @@ public actor CoreMLEmbeddingModel: EmbeddingModel {
     }
 
     /// Minimum hardware floor for the on-device CoreML search model: a 16-core+
-    /// Apple Neural Engine (A14 / M1 or newer) and a 6 GB+ RAM device (5.0 GB
-    /// byte threshold, since iOS reports ~5.5–5.7 GB on 6 GB hardware and
-    /// ~3.7–3.8 GB on 4 GB hardware). Devices below this floor hide the search
+    /// Apple Neural Engine (A14 / M1 or newer) and a 4 GB+ RAM device (3.4 GB
+    /// byte threshold, since iOS reports ~3.7–3.8 GB on 4 GB hardware and
+    /// ~2.8–2.9 GB on 3 GB hardware). Devices below this floor hide the search
     /// helper and stay cleanly on upstream retrieval.
-    public static let minimumSupportedMemoryBytes: UInt64 = 5_000_000_000
+    public static let minimumSupportedMemoryBytes: UInt64 = 3_400_000_000
     public static let minimumNeuralEngineCores = 16
 
     /// Total cores on this device's Apple Neural Engine, or `nil` when none is
@@ -201,7 +201,7 @@ public actor CoreMLEmbeddingModel: EmbeddingModel {
         return nil
     }
 
-    /// True when the current device has enough memory (6 GB+ class) and a
+    /// True when the current device has enough memory (4 GB+ class) and a
     /// modern 16-core+ Apple Neural Engine to run the search model reliably.
     public nonisolated static func isSupportedOnCurrentDevice(
         physicalMemoryBytes: UInt64 = ProcessInfo.processInfo.physicalMemory,
@@ -705,6 +705,10 @@ public actor CoreMLEmbeddingModel: EmbeddingModel {
     /// all currently loaded in memory.
     public func isModelResident() -> Bool {
         tokenizer != nil && loadedWeights != nil
+    }
+
+    public func isReadyForImmediateQuery() async -> Bool {
+        isModelResident()
     }
 
     /// Asynchronously preloads the tokeniser, token table, and CoreML model

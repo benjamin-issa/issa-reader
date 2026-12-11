@@ -355,9 +355,10 @@ internal fun PaperSectionScope.advancedSettingsRows(
 }
 
 /**
- * The way to the books added from the reader's files while a server is signed
- * in. Always here, also at zero books, so a signed-in reader can add one
- * without signing out; the count is shown only when there is one.
+ * The way to the books added from the reader's files, and to their OPDS
+ * catalogs, while a server is signed in. Always here, also at zero books, so
+ * a signed-in reader can add one without signing out; the count is shown only
+ * when there is one.
  */
 private fun PaperSectionScope.localBooksRows(local: LocalLibrary, onOpenLocalBooks: () -> Unit) {
     row(dividerStart = IconRowDivider) {
@@ -372,7 +373,7 @@ private fun PaperSectionScope.localBooksRows(local: LocalLibrary, onOpenLocalBoo
     }
     row {
         FootnoteRow(
-            "Books you add from ${LocalBooksCopy.ORIGINALS_PLACE} stay on this ${LocalDevice.noun}. " +
+            "Books you add from ${LocalBooksCopy.ORIGINALS_PLACE} or an OPDS catalog stay on this ${LocalDevice.noun}. " +
                 "They aren’t sent to your server and don’t appear in Library.",
         )
     }

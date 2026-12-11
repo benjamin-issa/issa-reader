@@ -7,6 +7,7 @@ import com.benjaminissa.issareader.app.SharedFixtures
 import com.benjaminissa.issareader.app.StubServer
 import com.benjaminissa.issareader.app.TestTokens
 import com.benjaminissa.issareader.app.close
+import com.benjaminissa.issareader.app.media.AutoBrowseTree
 import com.benjaminissa.issareader.app.mainTest
 import com.benjaminissa.issareader.app.temporaryDirectory
 import com.benjaminissa.issareader.app.testApp
@@ -20,6 +21,7 @@ import com.benjaminissa.issareader.core.model.AudiobookManifest
 import com.benjaminissa.issareader.core.model.Book
 import com.benjaminissa.issareader.core.model.ReadiumLocator
 import com.benjaminissa.issareader.core.store.LibraryStore
+import com.benjaminissa.issareader.core.sync.CarCatalogue
 import com.benjaminissa.issareader.epub.SmilEntry
 import com.benjaminissa.issareader.epub.SmilTimeline
 import com.benjaminissa.issareader.playback.AudioExtraction
@@ -136,6 +138,54 @@ class DownloadRemovalTest : AppSuite() {
         app.removeDownload(uuid, BookContentService.Format.READALOUD, "Dracula", undoWindowMillis = 600_000)
         assertTrue("still in its undo window", file.exists())
         assertEquals(BookContentService.Format.EBOOK, app.readingFormat(book))
+    }
+
+    /**
+     * The ebook has the same rule, now that one on the device is opened ahead
+     * of a read-along that would have to be fetched: asked of the disk, an
+     * ebook on its way out was still there to choose, and the open read a
+     * file about to be deleted from under it.
+     */
+    @Test
+    fun anEbookBeingRemovedIsNotTheEditionReadOpensAndOneTakenBackIs() = run { app, _, _ ->
+        val uuid = freshUuid()
+        val book = aligned(uuid)
+        assertEquals(
+            "nothing on the device: the aligned read-along is fetched, as it always was",
+            BookContentService.Format.READALOUD, app.readingFormat(book),
+        )
+
+        val file = plant(uuid, BookContentService.Format.EBOOK)
+        assertEquals(
+            "the ebook is on the device, so it is opened and nothing is fetched",
+            BookContentService.Format.EBOOK, app.readingFormat(book),
+        )
+
+        app.removeDownload(uuid, BookContentService.Format.EBOOK, "Dracula", undoWindowMillis = 600_000)
+        assertTrue("still in its undo window", file.exists())
+        assertEquals(BookContentService.Format.READALOUD, app.readingFormat(book))
+
+        app.undoPendingRemoval()
+        assertEquals(BookContentService.Format.EBOOK, app.readingFormat(book))
+    }
+
+    /** Both editions on the device, and the read-along on its way out: the ebook is what is left to open, with no download. */
+    @Test
+    fun theEbookIsLeftWhenTheReadalongGoes() = run { app, _, _ ->
+        val uuid = freshUuid()
+        val book = aligned(uuid)
+        plant(uuid, BookContentService.Format.EBOOK)
+        plant(uuid, BookContentService.Format.READALOUD, 64)
+        assertEquals("the read-along on the device comes first", BookContentService.Format.READALOUD, app.readingFormat(book))
+
+        app.removeDownload(uuid, BookContentService.Format.READALOUD, "Dracula", undoWindowMillis = 600_000)
+        assertEquals(BookContentService.Format.EBOOK, app.readingFormat(book))
+    }
+
+    /** A book whose read-along the server has finished: the edition Read fetches when nothing is on the device. */
+    private fun aligned(uuid: String): Book {
+        val book = SharedFixtures.book("Dracula", uuid = uuid, readaloud = true)
+        return book.copy(readaloud = book.readaloud?.copy(status = "ALIGNED"))
     }
 
     /** A book whose read-along the server is doing over: its status says PROCESSING, and its file is still listed. */
@@ -610,6 +660,117 @@ class DownloadRemovalTest : AppSuite() {
         assertFalse("but this edition is going", app.isDownloaded(uuid, BookContentService.Format.EBOOK))
         assertTrue(app.isDownloaded(uuid, BookContentService.Format.READALOUD))
         app.commitPendingRemoval()
+    }
+
+    // What the car is told
+
+    /**
+     * The car's Downloaded tab was built from `downloadedUuids`, where a book
+     * counts as soon as any edition is here. The Ask sheet fetches a series'
+     * ebooks in one tap, and every one of them then stood on that tab with
+     * nothing on the phone to play.
+     *
+     * Three books, and the ebook-only one is the second planted, not the
+     * first: each is asked for by its own uuid.
+     */
+    @Test
+    fun theAudioSetLeavesEbookOnlyBooksOut() = run { app, _, _ ->
+        val readaloudOnly = freshUuid()
+        val ebookOnly = freshUuid()
+        val ebookAndAudiobook = freshUuid()
+        plant(readaloudOnly, BookContentService.Format.READALOUD)
+        plant(ebookOnly, BookContentService.Format.EBOOK)
+        plant(ebookAndAudiobook, BookContentService.Format.EBOOK)
+        plant(ebookAndAudiobook, BookContentService.Format.AUDIOBOOK)
+        app.refreshDownloadedSet()
+
+        for (uuid in listOf(readaloudOnly, ebookOnly, ebookAndAudiobook)) {
+            assertTrue("the library's shelf is by book", uuid in app.downloadedUuids)
+        }
+        assertTrue(readaloudOnly in app.downloadedAudioUuids)
+        assertFalse("an ebook plays nothing in a car", ebookOnly in app.downloadedAudioUuids)
+        assertTrue(ebookAndAudiobook in app.downloadedAudioUuids)
+
+        // And the catalogue the car is built from agrees, row by row.
+        val books = listOf(
+            SharedFixtures.book("Alice", uuid = readaloudOnly, readaloud = true),
+            SharedFixtures.book("Dracula", uuid = ebookOnly, readaloud = true),
+            SharedFixtures.book("Emma", uuid = ebookAndAudiobook, readaloud = true),
+        )
+        val catalogue = AutoBrowseTree.catalogue(books, app.downloadedAudioUuids)
+        assertEquals(
+            setOf(readaloudOnly, ebookAndAudiobook),
+            catalogue.entries(CarCatalogue.Shelf.DOWNLOADED, limit = 10).map { it.bookUuid }.toSet(),
+        )
+    }
+
+    /**
+     * The undo window, per edition. A book with a read-along and an ebook
+     * keeps its place on the library's shelf while the read-along waits out
+     * its six seconds, and that is right: the ebook is staying. The car must
+     * not go by that, because the file it would play is the one going.
+     */
+    @Test
+    fun theUndoWindowTakesAudioFromTheCarAtOnce() = run { app, _, _ ->
+        val other = freshUuid()
+        val uuid = freshUuid()
+        plant(other, BookContentService.Format.AUDIOBOOK)
+        plant(uuid, BookContentService.Format.EBOOK)
+        plant(uuid, BookContentService.Format.READALOUD, 64)
+        app.refreshDownloadedSet()
+        assertTrue(uuid in app.downloadedAudioUuids)
+
+        app.removeDownload(uuid, BookContentService.Format.READALOUD, "Dracula", undoWindowMillis = 600_000)
+
+        assertTrue("the ebook is still on the device", uuid in app.downloadedUuids)
+        assertFalse("the car was still being offered audio about to be deleted", uuid in app.downloadedAudioUuids)
+        assertTrue("and only that book's", other in app.downloadedAudioUuids)
+
+        // A refresh inside the window reads the file, which is still there,
+        // and must not put the book back.
+        app.refreshDownloadedSet()
+        assertFalse(uuid in app.downloadedAudioUuids)
+
+        app.undoPendingRemoval()
+        assertTrue("undo puts it back with no fetch", uuid in app.downloadedAudioUuids)
+
+        app.removeDownload(uuid, BookContentService.Format.READALOUD, "Dracula", undoWindowMillis = 600_000)
+        app.commitPendingRemoval()
+        assertTrue(uuid in app.downloadedUuids)
+        assertFalse(uuid in app.downloadedAudioUuids)
+        assertTrue(other in app.downloadedAudioUuids)
+    }
+
+    /** The other way round: the ebook going changes nothing a car can play. */
+    @Test
+    fun removingTheEbookLeavesTheAudioSetAlone() = run { app, _, _ ->
+        val uuid = freshUuid()
+        val ebookOnly = freshUuid()
+        plant(uuid, BookContentService.Format.EBOOK)
+        plant(uuid, BookContentService.Format.AUDIOBOOK)
+        plant(ebookOnly, BookContentService.Format.EBOOK)
+        app.refreshDownloadedSet()
+
+        app.removeDownload(uuid, BookContentService.Format.EBOOK, "Dracula", undoWindowMillis = 600_000)
+        assertTrue(uuid in app.downloadedAudioUuids)
+        assertFalse(ebookOnly in app.downloadedAudioUuids)
+        app.undoPendingRemoval()
+        assertTrue(uuid in app.downloadedAudioUuids)
+    }
+
+    /** "Sign out and delete my downloads" leaves the car nothing to offer, as it leaves the shelf nothing. */
+    @Test
+    fun signingOutAndDeletingEmptiesTheAudioSet() = run { app, _, _ ->
+        val uuid = freshUuid()
+        val file = plant(uuid, BookContentService.Format.AUDIOBOOK)
+        app.refreshDownloadedSet()
+        assertTrue(uuid in app.downloadedAudioUuids)
+
+        app.signOut(keepDownloads = false)
+
+        assertFalse(file.exists())
+        assertTrue(app.downloadedUuids.isEmpty())
+        assertTrue("the car was still offered a book whose file was deleted", app.downloadedAudioUuids.isEmpty())
     }
 
     /** Cancelling a transfer leaves the book's other edition untouched. */

@@ -238,6 +238,40 @@ class BookReadingActionTest {
     fun plainBookTargetsEbook() {
         assertEquals(BookContentService.Format.EBOOK, BookPrimaryAction.reading(actionBook())!!.format)
     }
+
+    // What the book screen says Read comes with
+
+    /**
+     * The book screen promised "Narration included" by the server's rule
+     * while Resume, by the device's, opened the silent ebook that is here.
+     * Given the edition that opens, the caption follows it.
+     */
+    @Test
+    fun narrationIsPromisedOnlyWhenTheReadAlongIsWhatOpens() {
+        val book = actionBook(alignedReadaloud = true)
+        fun opens(readaloudOnDevice: Boolean, ebookOnDevice: Boolean) =
+            BookContentService.preferredReadingFormat(book, readaloudOnDevice, ebookOnDevice, placeIsAudioScaled = false)
+
+        // The ebook here, the read-along on the server only: the ebook opens, and no voice is promised.
+        val ebookHere = BookPrimaryAction.reading(book, opens(readaloudOnDevice = false, ebookOnDevice = true))!!
+        assertEquals(BookContentService.Format.EBOOK, ebookHere.format)
+        assertFalse(ebookHere.includesNarration(book))
+        // The read-along here, or nothing here and the server's aligned read-along fetched: promised.
+        assertTrue(BookPrimaryAction.reading(book, opens(readaloudOnDevice = true, ebookOnDevice = true))!!.includesNarration(book))
+        assertTrue(BookPrimaryAction.reading(book, opens(readaloudOnDevice = false, ebookOnDevice = false))!!.includesNarration(book))
+        // A book with no read-along promises nothing, whatever it is handed.
+        val plain = actionBook()
+        assertFalse(BookPrimaryAction.reading(plain)!!.includesNarration(plain))
+        assertFalse(BookPrimaryAction(BookContentService.Format.READALOUD, BookPrimaryAction.Kind.Read).includesNarration(plain))
+    }
+
+    /** An ebook here is read even after the server has lost its own, so Read is offered for it. */
+    @Test
+    fun anEbookHereIsOfferedThoughTheServerLostItsOwn() {
+        val lost = actionBook(ebookMissing = true)
+        val opens = BookContentService.preferredReadingFormat(lost, readaloudOnDevice = false, ebookOnDevice = true, placeIsAudioScaled = false)
+        assertEquals(BookContentService.Format.EBOOK, BookPrimaryAction.reading(lost, opens)?.format)
+    }
 }
 
 /** What an edition row says. Ported from `DownloadStatusTextTests` in `BookPrimaryActionTests.swift`. */

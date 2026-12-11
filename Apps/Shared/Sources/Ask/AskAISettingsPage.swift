@@ -137,6 +137,10 @@ struct AskAISettingsPage: View {
                         if showsAppleCard { appleCard }
                         accountsCard
                     }
+                    AskSectionHeader(title: AskAICopy.sentHeader)
+                    AskWhatIsSentCard(facts: AskSentFact.shown(
+                        deviceAnswers: deviceSupported, appleServersShown: showsAppleCard,
+                    ))
                     AskSectionHeader(title: AskAICopy.skipParatextHeader)
                     HStack(spacing: 12) {
                         Text(AskAICopy.skipParatextTitle)
@@ -839,6 +843,12 @@ struct AskDefaultPicker: View {
 
 /// What turning Apple's servers on means, before it is on: the route, what is
 /// sent, what it costs and whose policy governs it. Only **Turn On** turns it on.
+///
+/// The two answers stand in a bar under the page, as a model page's button
+/// does (`askPinnedBar`). They were the page's last rows until 1.11.0 (79),
+/// when the sentence that says what is sent, and the band's third label, made
+/// the page longer than a small phone's sheet and the Mac's: a consent whose
+/// Turn On and Not Now had to be scrolled to.
 struct AskAppleServersConsent: View {
     let onTurnOn: () -> Void
     @Environment(\.dismiss) private var dismiss
@@ -854,27 +864,38 @@ struct AskAppleServersConsent: View {
                 Text(AskAICopy.appleConsentBody)
                     .foregroundStyle(Palette.inkSecondary)
                     .fixedSize(horizontal: false, vertical: true)
+                // What Turn On agrees to, in a sentence, above the band that
+                // lists it.
+                Text(AskAICopy.appleConsentSent)
+                    .foregroundStyle(Palette.inkSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("ask.appleServers.sent")
                 AskDisclosureBand(disclosure: .apple)
                 VStack(alignment: .leading, spacing: 8) {
                     AskFactRow(fact: AskFact(symbol: "creditcard", text: AskAICopy.appleFactCost))
                     AskFactRow(fact: AskFact(symbol: "arrow.counterclockwise", text: AskAICopy.appleFactFallback))
                 }
                 AskGovernedBy.apple
-                VStack(spacing: 8) {
-                    Button(AskAICopy.appleConsentOn) {
-                        onTurnOn()
-                        dismiss()
-                    }
-                    .buttonStyle(AskPrimaryButtonStyle())
-                    .accessibilityIdentifier("ask.appleServers.turnOn")
-                    Button(AskAICopy.appleConsentNotNow) { dismiss() }
-                        .buttonStyle(AskTextButtonStyle())
-                        .padding(.vertical, 10)
-                        .accessibilityIdentifier("ask.appleServers.notNow")
-                }
-                .padding(.top, 8)
             }
             .padding(24)
+        }
+        .askPinnedBar {
+            VStack(spacing: 8) {
+                Button(AskAICopy.appleConsentOn) {
+                    onTurnOn()
+                    dismiss()
+                }
+                .buttonStyle(AskPrimaryButtonStyle())
+                .accessibilityIdentifier("ask.appleServers.turnOn")
+                Button(AskAICopy.appleConsentNotNow) { dismiss() }
+                    .buttonStyle(AskTextButtonStyle())
+                    .padding(.vertical, 10)
+                    .accessibilityIdentifier("ask.appleServers.notNow")
+            }
+            .frame(maxWidth: .infinity)
+            // In from the bar's own margin to the page's, so the button is
+            // as wide as the text above it.
+            .padding(.horizontal, 8)
         }
         .background(Palette.paper)
         .presentationDetents([.large])

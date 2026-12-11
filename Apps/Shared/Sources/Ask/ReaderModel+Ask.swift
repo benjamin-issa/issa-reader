@@ -34,7 +34,13 @@ extension ReaderModel {
         // The voice, when it is in this chapter. A narrated entry from another
         // spine document has no range in this layout, and taking its offset
         // would bound the answer at an arbitrary point in the wrong chapter.
-        if isPlaying, let entry = readalong?.activeEntry,
+        //
+        // Still the voice while Ask by voice has it paused to listen: the
+        // reader has heard no further than the sentence it stopped on, and a
+        // question asked across that pause must not be bounded by the whole
+        // page instead.
+        let narrating = isPlaying || readalong?.player.lastStopReason == .voiceInput
+        if narrating, let entry = readalong?.activeEntry,
            let href = loadedSpineHref,
            ReadiumLocator(href: entry.textHref, type: "application/xhtml+xml").matchesHref(href),
            let range = layout.fragmentRange(for: entry.fragmentID) {

@@ -1,3 +1,7 @@
+// The whole gain stage stands on `MTAudioProcessingTap`, and watchOS has no
+// MediaToolbox: `audioTapProcessor` is unavailable there. The Watch gets the
+// stand-in at the foot of this file, which carries no gain.
+#if canImport(MediaToolbox)
 import Accelerate
 import AVFoundation
 import Foundation
@@ -432,3 +436,24 @@ private func tapProcess(
 func state(of tap: MTAudioProcessingTap) -> TapState {
     Unmanaged<TapState>.fromOpaque(MTAudioProcessingTapGetStorage(tap)).takeUnretainedValue()
 }
+
+#else
+import AVFoundation
+import Synchronization
+
+/// `GainTap` where there is no tap to make: the same surface, carrying nothing.
+///
+/// `makeAudioMix` answers nil, which `AudioPlayer` already takes for "this
+/// item's audio does not run through the tap" (a stream with no loadable
+/// tracks is the case the other platforms meet). So a book's volume trim does
+/// not reach the samples on the Watch: the quieter half still arrives through
+/// the player's own volume, the louder half plays as recorded, and
+/// `tapCarriesGain` reads false.
+final class GainTap: Sendable {
+    /// Stored, so `AudioPlayer.gain` has somewhere to write, and read by
+    /// nothing.
+    let gain = Atomic<Float>(1)
+
+    func makeAudioMix(for tracks: [AVAssetTrack]) -> AVAudioMix? { nil }
+}
+#endif

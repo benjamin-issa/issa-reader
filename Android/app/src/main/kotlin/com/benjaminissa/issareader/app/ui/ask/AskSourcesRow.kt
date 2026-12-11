@@ -57,6 +57,9 @@ import java.text.BreakIterator
  *
  * @param title the chapter each excerpt is in, resolved by the caller: only
  *   the reader can name a chapter, and only for a book it has open.
+ * @param canOpen whether "Open in the book" can go to this excerpt: true for
+ *   the open book, false for an earlier volume of its series, so a tap never
+ *   leaves the book that is open.
  */
 @Composable
 fun AskSourcesRow(
@@ -64,6 +67,7 @@ fun AskSourcesRow(
     title: (AskSource) -> String?,
     onOpen: (AskSource) -> Unit,
     modifier: Modifier = Modifier,
+    canOpen: (AskSource) -> Boolean = { true },
     /**
      * Where a new answer's row starts: its first excerpt open, for the latest
      * answer; closed, for an earlier turn of a conversation, whose opened card
@@ -98,7 +102,7 @@ fun AskSourcesRow(
             }
         }
         shown.firstOrNull { it.ordinal == openOrdinal }?.let { source ->
-            SourceCard(source, title(source), onOpen = { onOpen(source) })
+            SourceCard(source, title(source), onOpen = if (canOpen(source)) ({ onOpen(source) }) else null)
         }
     }
 }
@@ -125,7 +129,7 @@ private fun SourceChip(source: AskSource, isOpen: Boolean, onTap: () -> Unit, mo
 }
 
 @Composable
-private fun SourceCard(source: AskSource, title: String?, onOpen: () -> Unit) {
+private fun SourceCard(source: AskSource, title: String?, onOpen: (() -> Unit)?) {
     val shape = RoundedCornerShape(Metrics.radiusMedium)
     Column(
         Modifier
@@ -139,15 +143,17 @@ private fun SourceCard(source: AskSource, title: String?, onOpen: () -> Unit) {
         // Six lines: enough for the paragraph to be recognisable, and short of
         // a long passage pushing the answer itself off a half-height sheet.
         Text(source.passage.displayText, style = Typography.subhead, color = Palette.inkSecondary, maxLines = 6, overflow = TextOverflow.Ellipsis)
-        Row(
-            Modifier
-                .clickable(role = Role.Button, onClick = onOpen)
-                .testTag("ask.source.open"),
-            horizontalArrangement = Arrangement.spacedBy(Metrics.spacing4),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text("Open in the book", style = Typography.footnote.copy(fontWeight = FontWeight.SemiBold), color = Palette.tangerine)
-            Icon(painterResource(Symbols.arrowRight), contentDescription = null, tint = Palette.tangerine, modifier = Modifier.size(14.dp))
+        if (onOpen != null) {
+            Row(
+                Modifier
+                    .clickable(role = Role.Button, onClick = onOpen)
+                    .testTag("ask.source.open"),
+                horizontalArrangement = Arrangement.spacedBy(Metrics.spacing4),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Open in the book", style = Typography.footnote.copy(fontWeight = FontWeight.SemiBold), color = Palette.tangerine)
+                Icon(painterResource(Symbols.arrowRight), contentDescription = null, tint = Palette.tangerine, modifier = Modifier.size(14.dp))
+            }
         }
     }
 }

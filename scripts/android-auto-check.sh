@@ -255,13 +255,13 @@ check() {
 }
 
 check "tabs" \
-  "The car lists Issa Reader; opening it shows three tabs: Recent, Library, Downloaded."
+  "The car lists Issa Reader; opening it shows three tabs, Downloaded first: Downloaded, Recent, Library."
 check "recent" \
   "Recent lists the books in progress, most recent first, each \"author · Xh Ym left\" with a progress bar and a square cover. No book from the phone's own files appears in any tab."
 check "library" \
   "Library lists every book with audio, A to Z; text-only books are absent."
 check "downloaded" \
-  "Downloaded lists only books downloaded on this phone, marked as downloaded; with none, it says \"No downloads on this phone\"."
+  "Downloaded lists only books whose audiobook or read-along is downloaded on this phone, marked as downloaded; a book with only its ebook downloaded is not in it, and is not marked in Library. With none, it says \"No downloads on this phone\"."
 check "empty-messages" \
   "A tab with nothing in it says why (\"Nothing started yet\", \"No audiobooks in your library\", \"No downloads on this phone\") rather than showing a blank list. (Skip if no tab is empty.)"
 check "play-from-recent" \

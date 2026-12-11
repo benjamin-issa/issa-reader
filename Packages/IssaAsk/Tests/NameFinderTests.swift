@@ -87,13 +87,14 @@ struct NameFinderTests {
         return out
     }
 
-    @Test("a tie goes to the spelling that is not shouting")
+    @Test("a non-shouting spelling always beats an all-caps heading")
     func prefersTheQuietSpelling() {
         #expect(NameFinder.prefers("Ryn", over: "RYN", mentions: 10, against: 10))
         #expect(!NameFinder.prefers("RYN", over: "Ryn", mentions: 10, against: 10))
-        // Counts still come first: a book that really does print the capitals
-        // more often is printing the character's name.
-        #expect(NameFinder.prefers("RYN", over: "Ryn", mentions: 30, against: 10))
+        // Even when shouted headings outnumber prose mentions (POV chapter headers),
+        // the normal-case character spelling still wins.
+        #expect(NameFinder.prefers("Ryn", over: "RYN", mentions: 10, against: 30))
+        #expect(!NameFinder.prefers("RYN", over: "Ryn", mentions: 30, against: 10))
         #expect(!NameFinder.isAllCaps("Ryn"))
         #expect(NameFinder.isAllCaps("RYN"))
         // "I" is a word, not a shout, but it is also not a name that gets here.

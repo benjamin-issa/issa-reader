@@ -68,6 +68,16 @@ class BookContentService(private val client: ApiClient, cacheDirectory: File? = 
          */
         val carriesText: Boolean get() = this != AUDIOBOOK
 
+        /**
+         * Whether this edition can be listened to with nothing but itself.
+         *
+         * A read-along carries its narration inside the EPUB and an audiobook
+         * is nothing else; an ebook has none. So a book with only its ebook
+         * on the device is downloaded and still cannot be played without a
+         * signal, which is the one thing a car asks.
+         */
+        val carriesAudio: Boolean get() = this != EBOOK
+
         companion object {
             fun fromRawValue(raw: String): Format? = entries.firstOrNull { it.rawValue == raw }
         }
@@ -86,8 +96,12 @@ class BookContentService(private val client: ApiClient, cacheDirectory: File? = 
      * the ebook, a reader offline with no ebook downloaded could not open a
      * book they had with them.
      */
-    fun preferredReadingFormat(book: Book): Format? =
-        Companion.preferredReadingFormat(book, readaloudOnDevice = isDownloaded(book, Format.READALOUD))
+    fun preferredReadingFormat(book: Book): Format? = Companion.preferredReadingFormat(
+        book,
+        readaloudOnDevice = isDownloaded(book, Format.READALOUD),
+        ebookOnDevice = isDownloaded(book, Format.EBOOK),
+        placeIsAudioScaled = placeIsAudioScaled(book),
+    )
 
     /**
      * Downloads the file if it is not already cached, and returns its location.
@@ -222,22 +236,68 @@ class BookContentService(private val client: ApiClient, cacheDirectory: File? = 
          * and a book whose ebook the server had lost 404'd mid-download.
          */
         fun preferredReadingFormat(book: Book): Format? {
-            val readaloudUsable = book.readaloud?.filepath != null && book.readaloud.missing != true
+            val readaloudUsable = servesReadaloud(book)
             val ebookUsable = book.ebook != null && book.ebook.missing != true
-            if (readaloudUsable && book.readaloud.isAligned) return Format.READALOUD
+            if (readaloudUsable && book.readaloud?.isAligned == true) return Format.READALOUD
             if (ebookUsable) return Format.EBOOK
             if (readaloudUsable) return Format.READALOUD
             return null
         }
 
+        /** Whether the server has a read-along file to hand over: a path, and not one it has lost. */
+        private fun servesReadaloud(book: Book): Boolean =
+            book.readaloud?.filepath != null && book.readaloud.missing != true
+
+        /**
+         * Whether the server has a read-along worth fetching for its
+         * narration: a file it can hand over, and aligned.
+         *
+         * The read-along Read fetches when nothing of the book is on the
+         * device, and so the one the reader offers to a book opened as its
+         * ebook ([ReadAlongOffer]). One still being aligned is not it: the
+         * same megabytes, and no voice at the end of them.
+         */
+        fun servesAlignedReadaloud(book: Book): Boolean =
+            servesReadaloud(book) && book.readaloud?.isAligned == true
+
         /**
          * The same, for a caller with its own view of the disk: `AppModel`
          * counts an edition inside its undo window as gone.
+         *
+         * What is on the device comes first, the read-along ahead of the
+         * ebook, and only a book with neither goes by the server's word.
+         * Resume used to go by it whenever the read-along was not here, so a
+         * reader with the ebook downloaded waited out several hundred
+         * megabytes of an edition they had not asked for, or offline could
+         * not open the book at all.
+         *
+         * Except for a place that is an audio position — the book last
+         * listened to, in the car — when the server's own rule answers the
+         * read-along: then that answer, as before the ebook came first. Only
+         * the read-along's overlay places an audio position exactly; the
+         * ebook has none, so the reader landed on a guess from the whole
+         * book's progression, and the first page turn saved the guess over
+         * the real place.
+         *
+         * @param placeIsAudioScaled whether the place the reader would be
+         *   restored to ([placeIsAudioScaled]) is an audio position.
          */
-        fun preferredReadingFormat(book: Book, readaloudOnDevice: Boolean): Format? {
+        fun preferredReadingFormat(book: Book, readaloudOnDevice: Boolean, ebookOnDevice: Boolean, placeIsAudioScaled: Boolean): Format? {
             if (book.readaloud != null && readaloudOnDevice) return Format.READALOUD
-            return preferredReadingFormat(book)
+            val serverOnly = preferredReadingFormat(book)
+            if (placeIsAudioScaled && serverOnly == Format.READALOUD) return serverOnly
+            // The file here reads whatever the server has since done with its
+            // own copy, as the read-along's does.
+            if (book.ebook != null && ebookOnDevice) return Format.EBOOK
+            return serverOnly
         }
+
+        /**
+         * Whether the place a book opens at is an audio position: its stored
+         * locator, the one the reader's landing falls back to, is
+         * audio-scaled ([ReadiumLocator.isAudioScaled]).
+         */
+        fun placeIsAudioScaled(book: Book): Boolean = book.position?.locator?.isAudioScaled == true
 
         /**
          * Every book with at least one file on disk, from a single directory
@@ -251,14 +311,35 @@ class BookContentService(private val client: ApiClient, cacheDirectory: File? = 
          * "sign out and delete my downloads" — so it is answered.
          */
         @Throws(IOException::class)
-        fun downloadedBookUuids(directory: File? = null): Set<String> {
+        fun downloadedBookUuids(directory: File? = null): Set<String> = downloadedEditions(directory).keys
+
+        /**
+         * Every book with a file on disk and which of its editions they are,
+         * from the same single directory read.
+         *
+         * For a caller that has to tell the editions apart across a whole
+         * library: "is this book on the device" and "can this book be played
+         * with no signal" have different answers once an ebook can be
+         * downloaded on its own, and asking [downloadedFormats] of every book
+         * to find out is the per-book `stat`s the single read exists to avoid.
+         *
+         * Throws, and answers an absent directory with nothing, for the
+         * reasons [downloadedBookUuids] gives.
+         */
+        @Throws(IOException::class)
+        fun downloadedEditions(directory: File? = null): Map<String, Set<Format>> {
             val base = directory ?: preparedDefaultDirectory
             val names = try {
                 Files.newDirectoryStream(base.toPath()).use { stream -> stream.map { it.fileName.toString() } }
             } catch (_: NoSuchFileException) {
-                return emptySet()
+                return emptyMap()
             }
-            return names.mapNotNull(::bookUuid).toSet()
+            val editions = HashMap<String, MutableSet<Format>>()
+            for (name in names) {
+                val (bookUuid, format) = decodeFilename(name) ?: continue
+                editions.getOrPut(bookUuid) { mutableSetOf() }.add(format)
+            }
+            return editions
         }
 
         /** The uuid a download's filename encodes, or null if it is not one of ours. */

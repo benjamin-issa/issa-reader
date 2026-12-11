@@ -603,6 +603,33 @@ class AskProviderTest {
         }
     }
 
+    /**
+     * Replace Key, Sign in again and Use an API Key Instead open the model
+     * page on the model the reader chose, not on the newest default, which
+     * the page's button would otherwise store over it.
+     */
+    @Test
+    fun `entering a key again ticks the model the reader chose, and a new connection the preferred one`() = harness().use { harness ->
+        harness.run {
+            val listed = listOf(
+                ProviderModel(id = "gpt-6.2-sol", displayName = "GPT-6.2 Sol", contextSize = 1_050_000),
+                ProviderModel(id = "gpt-6.1-terra", displayName = "GPT-6.1 Terra", contextSize = 400_000),
+            )
+            assertEquals("a new connection", "gpt-6.1-terra", coordinator.modelToTick(ProviderKind.OPENAI, listed)?.id)
+
+            register(ProviderKind.OPENAI)
+            assertTrue(coordinator.isReplacement(ProviderKind.OPENAI))
+            assertEquals("the reader's own choice", gpt.id, coordinator.modelToTick(ProviderKind.OPENAI, listed)?.id)
+            // A model the new key cannot use is not kept.
+            assertEquals("gpt-6.1-terra", coordinator.modelToTick(ProviderKind.OPENAI, listed.drop(1))?.id)
+            // Another provider's account is not this one's.
+            val anthropic = listOf(ProviderModel(id = "claude-opus-5-5", displayName = "Claude Opus 5.5", contextSize = 200_000), claude)
+            assertEquals("claude-opus-5-5", coordinator.modelToTick(ProviderKind.ANTHROPIC, anthropic)?.id)
+            register(ProviderKind.ANTHROPIC)
+            assertEquals(claude.id, coordinator.modelToTick(ProviderKind.ANTHROPIC, anthropic)?.id)
+        }
+    }
+
     @Test
     fun `an account connected while Ask is off for want of Gemini Nano makes the switch the way on`() {
         val platform = CountingPlatform().apply { hasSystemService = false }

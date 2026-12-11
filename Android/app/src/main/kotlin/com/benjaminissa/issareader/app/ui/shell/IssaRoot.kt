@@ -28,6 +28,7 @@ import com.benjaminissa.issareader.app.ask.LocalBookRequests
 import com.benjaminissa.issareader.app.model.AppModel
 import com.benjaminissa.issareader.app.model.RootScreen
 import com.benjaminissa.issareader.app.reader.ReaderModel
+import com.benjaminissa.issareader.app.ui.catalogs.AddBooksScreen
 import com.benjaminissa.issareader.app.model.showLibrary
 import com.benjaminissa.issareader.app.ui.local.LocalBooksScreen
 import com.benjaminissa.issareader.app.ui.player.PlayerSheet
@@ -170,28 +171,36 @@ fun IssaRoot(environment: AppEnvironment) {
 private fun PhaseSwitch(state: RootState) {
     val environment = LocalAppEnvironment.current
     val app = environment.app
-    // This window's place in the books-from-your-files flow: the list is the
-    // root while signed out once the reader has chosen it — remembered by the
-    // route, so a reader with no server lands on their books every launch.
-    // A window without the route (a test's) keeps it for itself.
+    // This window's place in the flow of a reader without Storyteller: the
+    // list is the root while signed out once the reader has chosen it —
+    // remembered by the route, so a reader with no server lands on their books
+    // every launch — and "Add your books" stands before it the first time.
+    // A window without the route (a test's) keeps the list for itself.
     val route = environment.localRoute
     var ownShowsList by rememberSaveable { mutableStateOf(false) }
-    val showsListSignedOut = route?.showsListSignedOut ?: ownShowsList
-    fun showList(value: Boolean) {
-        if (route != null) route.showsListSignedOut = value else ownShowsList = value
+    fun useWithoutStoryteller() {
+        if (route != null) route.useWithoutStoryteller(hasAnything = environment.local?.hasAnything == true) else ownShowsList = true
+    }
+    // "Connect to a Storyteller server", Back on "Add your books", and a
+    // sign-in the reader started: the form, for now.
+    fun showSignIn() {
+        if (route != null) route.showSignIn() else ownShowsList = false
     }
     LaunchedEffect(app.phase) {
         if (route == null && app.phase == AppModel.Phase.READY) ownShowsList = false
     }
-    when (RootScreen.forPhase(app.phase, showsListSignedOut)) {
+    when (RootScreen.forPhase(app.phase, route?.showsList ?: ownShowsList, route?.showsAddBooks == true)) {
         // Deliberately no content, painted in the app's own ground: the
         // launch, this and the library are one continuous colour.
         RootScreen.LAUNCHING -> Box(Modifier.fillMaxSize().background(Palette.paper))
         RootScreen.SIGN_IN -> SignInScreen(
-            onReadFromFiles = if (environment.localBooksAvailable) ({ showList(true) }) else null,
-            onStartingSignIn = { showList(false) },
+            onWithoutStoryteller = if (environment.localBooksAvailable) ::useWithoutStoryteller else null,
+            onStartingSignIn = ::showSignIn,
         )
-        RootScreen.LOCAL_BOOKS -> LocalBooksScreen(standalone = true, onConnectServer = { showList(false) })
+        // The first time a reader chooses to do without Storyteller, with
+        // nothing here yet: the two ways to add a book.
+        RootScreen.ADD_BOOKS -> AddBooksScreen(onBack = ::showSignIn)
+        RootScreen.LOCAL_BOOKS -> LocalBooksScreen(standalone = true, onConnectServer = ::showSignIn)
         RootScreen.LIBRARY -> LibraryShell(state)
     }
 }

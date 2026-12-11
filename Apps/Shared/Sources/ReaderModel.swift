@@ -34,6 +34,13 @@ public final class ReaderModel {
     /// book" — is kept for `open`. Identified, so the same words a second time
     /// are a second notice rather than no change at all.
     public struct ChapterNotice: Equatable, Identifiable, Sendable {
+        /// Something a notice offers to do, as a button beside its words.
+        public enum Action: Equatable, Sendable {
+            /// "Listen": reopen this place in the read-along that has just
+            /// finished downloading, and start its narration.
+            case listenToReadAlong
+        }
+
         public let id = UUID()
         public let message: String
         /// Stays until it is tapped or narration next plays, rather than going
@@ -41,10 +48,14 @@ public final class ReaderModel {
         /// a reader who looked away from the page — or who had the phone in a
         /// pocket when the audio died — must still find out why it is silent.
         public let persists: Bool
+        /// What the notice offers, if anything. Left alone, the notice goes
+        /// as any other does and nothing is done.
+        public let action: Action?
 
-        public init(message: String, persists: Bool = false) {
+        public init(message: String, persists: Bool = false, action: Action? = nil) {
             self.message = message
             self.persists = persists
+            self.action = action
         }
     }
 
@@ -405,12 +416,67 @@ public final class ReaderModel {
 
     /// Whether this book may appear outside the app: the widget's snapshot
     /// and Handoff. A book from the reader's files never does — PRIVACY.md
-    /// promises they are never sent anywhere, and Handoff is a send.
+    /// promises they reach neither, and Handoff is a send. (A question the
+    /// reader sends to a cloud answerer about one is the one thing that
+    /// carries its text off the device, and the policy says so.)
     public var publishesToSystem: Bool { !isLocal }
 
     /// The EPUB this model opened, once `open` has found it: the download for a
     /// server book, the copy in its folder for a local one. What Ask indexes.
     public private(set) var fileURL: URL?
+
+    /// The edition this model has open: the ebook or the read-along of a
+    /// server book. Nil before the book has opened, and for a book from the
+    /// reader's own files, which has the one file.
+    ///
+    /// Remembered because the rule that chose it is asked again on every open
+    /// and can answer differently once a download lands; what is on screen is
+    /// whatever this says.
+    public private(set) var openedFormat: BookContentService.Format?
+
+    /// Whether the reader has anything to say about this book's read-along
+    /// while its ebook is open: a row in the menu, and on the Mac a toolbar
+    /// item.
+    ///
+    /// Stored, and written only when it turns, so that the reader's screen can
+    /// read it. `readAlongOffer` itself changes with every chunk of a download
+    /// that arrives, and read by the screen it would redraw the whole reader
+    /// several times a second; the row and the ring read it in small views of
+    /// their own, as `StopNarrationMenuItem` reads the narration's mark.
+    public private(set) var offersReadAlong = false
+
+    /// The offer as the watch last found it, to tell what a download came to
+    /// from one more tick of it. Nil until the first look, which announces
+    /// nothing: a failure left over from last week is not news on opening.
+    @ObservationIgnored private var lastReadAlongOffer: ReadAlongOffer?
+    /// Which watch on the offer is the current one; every open starts another.
+    @ObservationIgnored private var offerWatch = 0
+    /// The edition the last `open` set out to read, which is the one its
+    /// download screen's Cancel has to stop.
+    @ObservationIgnored private var openingFormat: BookContentService.Format?
+
+    /// Where a change of edition lands, in place of the stored position: the
+    /// place on screen when the reader asked for it.
+    ///
+    /// The stored position would be asked of the server, and the save made a
+    /// moment ago may still be in the queue — or the device offline, where
+    /// the answer is the copy this model was created with. The reader is
+    /// looking at the place; it does not need looking up. Kept until an open
+    /// arrives there, so a Try Again after a failure lands on it too.
+    @ObservationIgnored private var switchLanding: StoredPosition?
+    /// Whether the open in progress was asked for by Listen, and so starts
+    /// narration when it arrives. On the model and not in the caller, because
+    /// a layout pass can replace the open that was asked with another.
+    @ObservationIgnored private var listensWhenOpened = false
+
+    /// Stands in for the offer when set.
+    ///
+    /// A seam for the layout sweep and for tests, nil on every path a reader
+    /// can reach: a download in flight cannot be had from a stub server, and
+    /// the ring and the row that show one still have to be photographed.
+    var stagedReadAlongOffer: ReadAlongOffer? {
+        didSet { watchReadAlongOffer() }
+    }
 
     /// Where a book from the reader's files keeps its place. A server book's
     /// is fetched from the server instead, so this is nil for one.
@@ -453,6 +519,12 @@ public final class ReaderModel {
 
     public func toggleChrome() {
         chromeVisible.toggle()
+    }
+
+    /// Brings the chrome back if it was away, for something that points at it:
+    /// the read-along tip hangs from the menu button.
+    public func showChrome() {
+        if !chromeVisible { chromeVisible = true }
     }
 
     /// Where the reader gets its downloads from. Set by the view, so the model
@@ -712,27 +784,32 @@ public final class ReaderModel {
         let opening: Opening
         switch source {
         case let .server(session):
-            let content = BookContentService(client: session.client, cacheDirectory: booksDirectory)
-            guard let preferred = downloadHost?.readingFormat(for: book)
-                ?? content.preferredReadingFormat(for: book) else {
+            guard let preferred = readingFormat(in: session) else {
+                // Listen was for this attempt, on every way out of it that
+                // is not the book opening: see the `catch` at the end.
+                listensWhenOpened = false
                 phase = .failed("This book has no readable edition on the server.")
                 return
             }
+            openingFormat = preferred
             opening = .server(session, preferred)
         case let .local(files):
             guard FileManager.default.fileExists(atPath: files.epub.path) else {
                 IssaLog.warning("local book file missing", ["book": book.uuid])
+                listensWhenOpened = false
                 phase = .failed(Self.localFileMissing)
                 return
             }
             opening = .local(files)
         }
         do {
-            let url = try await resolveFile(opening)
+            let (url, edition) = try await resolveFile(opening)
             try checkStillOpening(generation)
             let package = try EPUBPackage.open(url: url)
             self.package = package
             fileURL = url
+            openedFormat = edition
+            watchReadAlongOffer()
             // A book the server calls ALIGNED can still carry no overlays, so
             // narration is offered only when the timeline actually has entries.
             // And a book from the reader's files narrates only when its import
@@ -783,7 +860,15 @@ public final class ReaderModel {
             // the server's answer then predates the one held locally. Adopting
             // the server's copy verbatim landed the reader back there, and the
             // first page turn saved that older place over the real one.
-            let stored = await resolveStoredPosition()
+            //
+            // Unless this open is a change of edition, which lands where the
+            // reader was looking when they asked for it: see `switchLanding`.
+            let stored: StoredPosition?
+            if let switchLanding {
+                stored = switchLanding
+            } else {
+                stored = await resolveStoredPosition()
+            }
             // The catch above is deliberately broad, and a cancelled fetch
             // throws `URLError.cancelled`, which the `CancellationError` catch
             // below would not match anyway. Checked explicitly, here and
@@ -882,6 +967,7 @@ public final class ReaderModel {
             }
 
             guard loaded else {
+                listensWhenOpened = false
                 // The other way out of `loadChapter` is its bounds guard — an
                 // empty spine, every itemref naming a missing manifest id —
                 // which sets nothing, and used to leave the reader on the
@@ -959,10 +1045,33 @@ public final class ReaderModel {
             // the phone down left the widget showing the previous session, or
             // the previous book.
             publishSnapshot(progress: bookProgress)
+            // A change of edition has arrived. Last, so that Listen starts
+            // the voice on a book that is open in every other respect.
+            //
+            // From the page, as `playFromVisiblePage` has it: the first
+            // sentence that begins on it. The play button's own start
+            // (`startNarration`) takes the sentence carried over from the page
+            // before when there is one, and following the voice then turns
+            // back to where that sentence began, which is not the place the
+            // reader asked to hear.
+            //
+            // Only while the reader is still open: closing it while this ran,
+            // with Back during a long extraction, withdraws Listen
+            // (`setReaderVisible`). The voice used to start regardless, with
+            // the library on screen.
+            switchLanding = nil
+            if listensWhenOpened {
+                listensWhenOpened = false
+                await playFromVisiblePage()
+            }
         } catch is CancellationError {
             // The view task was replaced, not the reader's intent. The transfer
             // is still running in the background session and the next pass
             // picks the wait back up, so leave the phase exactly as it is.
+            //
+            // Listen too (`listensWhenOpened`): the open that replaced this
+            // one answers it. Nothing replaces an open whose reader has
+            // closed, and closing has already withdrawn it.
             return
         } catch {
             let edition: String = if case let .server(_, format) = opening {
@@ -971,6 +1080,9 @@ public final class ReaderModel {
                 "local"
             }
             IssaLog.failure("open book", error, ["book": book.title, "format": edition])
+            // Listen was for this attempt. A Try Again that then succeeds
+            // opens the book, and does not start talking unasked.
+            listensWhenOpened = false
             switch opening {
             case let .server(session, format):
                 // Distinguish "the file never arrived" from "the server is down".
@@ -1010,10 +1122,16 @@ public final class ReaderModel {
 
     /// The EPUB to open: for a server book the download — fetched first when it
     /// is not on the device — and for a local book its copy.
-    private func resolveFile(_ opening: Opening) async throws -> URL {
+    ///
+    /// With the edition the file is, which is not always the one asked for:
+    /// a read-along that would not arrive falls back to an ebook on disk. Nil
+    /// for a local book, which has the one file.
+    private func resolveFile(
+        _ opening: Opening,
+    ) async throws -> (url: URL, edition: BookContentService.Format?) {
         switch opening {
         case let .local(files):
-            return files.epub
+            return (files.epub, nil)
         case let .server(session, format):
             let content = BookContentService(client: session.client, cacheDirectory: booksDirectory)
             // Through the model where there is one, so opening a book whose
@@ -1024,13 +1142,33 @@ public final class ReaderModel {
                 ?? content.isDownloaded(book, format: format)
             phase = alreadyOnDisk ? .loading("Opening…") : .downloading(received: 0, total: 0)
             if alreadyOnDisk {
-                return content.localURL(for: book, format: format)
-            } else if let app = downloadHost {
-                return try await app.downloadAndWait(book, format: format) { [weak self] written, total in
-                    self?.phase = .downloading(received: written, total: total)
+                return (content.localURL(for: book, format: format), format)
+            }
+            do {
+                if let app = downloadHost {
+                    let url = try await app.downloadAndWait(book, format: format) { [weak self] written, total in
+                        self?.phase = .downloading(received: written, total: total)
+                    }
+                    return (url, format)
+                } else {
+                    return (try await content.ensureDownloaded(book, format: format), format)
                 }
-            } else {
-                return try await content.ensureDownloaded(book, format: format)
+            } catch {
+                // Offline fallback: if a lightweight `.ebook` is already on disk
+                // (for example from Series Ask earlier-book download) and fetching
+                // the preferred `.readaloud` fails for a non-cancellation reason,
+                // open the local `.ebook` instead of stranding the reader offline.
+                let wasCancelled = Task.isCancelled
+                    || error is CancellationError
+                    || (error as? StorytellerError == .download("Download cancelled."))
+                if !wasCancelled, format == .readaloud {
+                    let ebookOnDisk = downloadHost?.isDownloaded(book, format: .ebook)
+                        ?? content.isDownloaded(book, format: .ebook)
+                    if ebookOnDisk {
+                        return (content.localURL(for: book, format: .ebook), .ebook)
+                    }
+                }
+                throw error
             }
         }
     }
@@ -1089,11 +1227,202 @@ public final class ReaderModel {
     /// Stops an in-progress download and closes the book.
     public func cancelDownload() {
         // A local book has nothing to download.
-        guard !isLocal,
-              let format = downloadHost?.readingFormat(for: book)
-              ?? BookContentService.preferredReadingFormat(for: book) else { return }
+        //
+        // The edition the open is waiting on, where there is one. The rule is
+        // asked of the device, and the device can change under a download: an
+        // ebook fetched meanwhile for Series Ask would turn the answer to the
+        // ebook, and Cancel would stop nothing while the read-along it was
+        // pressed for went on arriving.
+        guard case let .server(session) = source,
+              let format = openingFormat ?? readingFormat(in: session) else { return }
         downloadHost?.downloads?.cancel(.init(bookUUID: book.uuid, format: format))
         phase = .failed("Download cancelled.")
+    }
+
+    /// The edition `open` reads for a server book: the app's answer where
+    /// there is an app, which counts an edition inside its undo window as
+    /// gone, and otherwise the disk's. Either way an ebook that is on the
+    /// device is opened without a download.
+    private func readingFormat(in session: Session) -> BookContentService.Format? {
+        downloadHost?.readingFormat(for: book)
+            ?? BookContentService(client: session.client, cacheDirectory: booksDirectory)
+                .preferredReadingFormat(for: book)
+    }
+
+    // MARK: - The read-along, from the ebook
+
+    private var readAlongJob: DownloadManager.Job {
+        DownloadManager.Job(bookUUID: book.uuid, format: .readaloud)
+    }
+
+    /// What this reader can offer about the book's read-along, now.
+    ///
+    /// Computed from the app's own account of the download, so it cannot go
+    /// stale: reading it registers the transfer's state, the Wi-Fi rule's
+    /// refusals and a removal in its undo window with whoever is observing.
+    /// For exactly that reason it is read by small views and not by the
+    /// reader's screen; see `offersReadAlong`.
+    public var readAlongOffer: ReadAlongOffer {
+        #if os(tvOS)
+        // The television opens the read-along by the rule it always had and
+        // has nowhere to draw an offer; it is told nothing new.
+        return .none
+        #else
+        if let stagedReadAlongOffer { return stagedReadAlongOffer }
+        // Asked first, and of this model alone: with the read-along open, or
+        // nothing open yet, there is no offer whatever the app would say.
+        guard openedFormat == .ebook, !isLocal, let app = downloadHost else { return .none }
+        let job = readAlongJob
+        return ReadAlongOffer.resolve(
+            book: book,
+            isLocal: isLocal,
+            opened: openedFormat,
+            readaloudOnDevice: app.isDownloaded(book, format: .readaloud),
+            state: app.downloads?.state(for: job),
+            refusal: app.downloadRefusals[job],
+        )
+        #endif
+    }
+
+    /// Follows the offer for as long as this model lives, starting again from
+    /// whatever it is now.
+    ///
+    /// The watch is the model's and not a view's because what it has to catch
+    /// happens once: a download finishing or failing while the ebook is open.
+    /// A view that happened not to be drawn at that moment — the reader's
+    /// screen redrawn for a fold, a menu open over it — would miss it.
+    private func watchReadAlongOffer() {
+        offerWatch &+= 1
+        lookAtReadAlongOffer(offerWatch)
+    }
+
+    private func lookAtReadAlongOffer(_ watch: Int) {
+        guard watch == offerWatch else { return }
+        let offer = withObservationTracking {
+            readAlongOffer
+        } onChange: { [weak self] in
+            // Called before the change is made; the hop reads it after.
+            Task { @MainActor [weak self] in self?.lookAtReadAlongOffer(watch) }
+        }
+        readAlongOfferTurned(to: offer)
+    }
+
+    /// Records the offer, and says over the page what a download came to.
+    private func readAlongOfferTurned(to offer: ReadAlongOffer) {
+        let previous = lastReadAlongOffer
+        lastReadAlongOffer = offer
+        if offersReadAlong != (offer != .none) { offersReadAlong = offer != .none }
+        // Said to a reader who is here to be told. One who closed the book
+        // finds the read-along open the next time, or the row as it stands.
+        guard let previous, previous != offer, isReaderVisible else { return }
+        switch offer {
+        case .ready:
+            // Only for a download seen arriving. The read-along turning up by
+            // any other route — a removal taken back in Downloads — is not
+            // the answer to something asked for here.
+            guard case .downloading = previous else { return }
+            IssaLog.info("read-along ready in reader", ["book": book.uuid])
+            postNotice(ChapterNotice(
+                message: ReadAlongOffer.readyNotice, action: .listenToReadAlong))
+        case .failed, .waitingForWiFi:
+            announceReadAlongSetback(offer)
+        case .none, .available, .downloading, .paused:
+            break
+        }
+    }
+
+    /// Says why the read-along is not arriving: the transfer's own reason, or
+    /// the Wi-Fi rule's sentence.
+    private func announceReadAlongSetback(_ offer: ReadAlongOffer) {
+        switch offer {
+        case let .waitingForWiFi(sentence, _):
+            postNotice(ChapterNotice(message: sentence))
+        case .failed:
+            IssaLog.warning("read-along download failed in reader", ["book": book.uuid])
+            if let words = offer.failureNotice { postNotice(ChapterNotice(message: words)) }
+        case .none, .available, .downloading, .paused, .ready:
+            break
+        }
+    }
+
+    /// Does what the read-along's row said it would when it was drawn.
+    ///
+    /// The row's own intent, not the offer's at the moment of the tap: a
+    /// system menu does not redraw while it is open, so a row reading "Cancel
+    /// Download" can be chosen after the download has finished. Each action
+    /// then declines for itself, since the offer no longer matches it, and a
+    /// read-along that has just arrived is not thrown away by a stale row.
+    public func performReadAlong(_ intent: ReadAlongOffer.Intent) async {
+        switch intent {
+        case .download: await downloadReadAlong()
+        case .cancel: cancelReadAlongDownload()
+        case .switchToReadAlong: await switchToReadAlong()
+        }
+    }
+
+    /// Asks for the read-along, through the app's one download engine, so the
+    /// Wi-Fi rule, the free-space check and the Downloads screen all apply.
+    ///
+    /// The transfer is the app's from here: it carries on if this book is
+    /// closed, and nothing in the reader cancels it but its own row.
+    public func downloadReadAlong() async {
+        guard let app = downloadHost else { return }
+        let before = readAlongOffer
+        guard before.intent == .download else { return }
+        IssaLog.info("read-along asked for in reader", ["book": book.uuid])
+        await app.download(book, format: .readaloud)
+        // Refused or failed in exactly the words it was before, the ask
+        // changed nothing the watch can see, and a tap that is heard has to
+        // say so: the same thing again, over the page.
+        let after = readAlongOffer
+        if after == before {
+            lastReadAlongOffer = after
+            announceReadAlongSetback(after)
+        }
+    }
+
+    /// Stops the read-along's download and discards what had arrived.
+    public func cancelReadAlongDownload() {
+        guard let app = downloadHost, readAlongOffer.intent == .cancel else { return }
+        IssaLog.info("read-along download cancelled in reader", ["book": book.uuid])
+        app.cancelDownload(readAlongJob)
+    }
+
+    /// Reopens this place in the read-along, once it is on the device, and
+    /// starts its narration from the page: what Listen does, and the menu's
+    /// "Switch to Read-Along".
+    ///
+    /// The open is `open` itself, which asks the edition rule again and is
+    /// now answered with the read-along; nothing here chooses a file. The
+    /// place is saved first, for every other device, and handed to the open
+    /// directly, for this one (`switchLanding`).
+    ///
+    /// Narration starts from the page on screen, by the reader's own
+    /// `playFromVisiblePage`. A read-along that turns out to have no
+    /// narration to play is still the edition left open.
+    public func switchToReadAlong() async {
+        guard readAlongOffer.intent == .switchToReadAlong, phase == .ready,
+              pageSize != .zero, placeOnScreen() != nil
+        else { return }
+        IssaLog.info("switching to read-along", ["book": book.uuid])
+        await saveProgress()
+        // Asked again after the save, which waits on the queue: the reader
+        // can have turned a page meanwhile, and a second press of Listen can
+        // have got here first.
+        guard phase == .ready, let place = placeOnScreen() else { return }
+        switchLanding = StoredPosition(locator: place.locator, timestamp: ProgressService.now())
+        listensWhenOpened = true
+        // The ebook's chapter is let go of before the read-along's package
+        // replaces its own: a save or a reflow arriving between the two would
+        // pair one edition's spine with the other's laid-out text.
+        saveTask?.cancel()
+        saveTask = nil
+        firstUnsavedChangeAt = nil
+        clearSelection()
+        dropNeighbours()
+        layout = nil
+        phase = .loading("Opening…")
+        await open(pageSize: pageSize)
     }
 
     /// The first spine item with actual prose.
@@ -2293,10 +2622,15 @@ public final class ReaderModel {
     /// Leaving also notes the sentence the voice is on, so that coming back
     /// can tell a voice that carried on from one that stayed paused — see
     /// `syncToNarration`.
+    ///
+    /// And leaving withdraws a Listen whose open has not yet arrived. That
+    /// open runs on past the screen, and ended by starting the voice with the
+    /// library in front of the reader.
     public func setReaderVisible(_ visible: Bool) {
         isReaderVisible = visible
         if !visible { dropNeighbours() }
         if !visible { entryWhenHidden = readalong?.activeEntry }
+        if !visible { listensWhenOpened = false }
         readalong?.player.setHighFrequencyUpdates(visible)
         onVisibilityChanged?(visible)
     }
@@ -3575,16 +3909,24 @@ public final class ReaderModel {
         firstUnsavedChangeAt = nil
     }
 
-    public func saveProgress() async {
+    /// The page on screen as a position: what a save writes, and what a
+    /// change of edition lands on.
+    private struct PlaceOnScreen {
+        var locator: ReadiumLocator
+        var href: String
+        var layout: ChapterLayout
+        var page: RenderedPage
+        /// How far through the whole book the page is.
+        var overall: Double
+    }
+
+    private func placeOnScreen() -> PlaceOnScreen? {
         // `spine.indices` alongside the rest, like every other reader of this
         // pair: `chapterIndex` and `package` are set independently, and a bare
         // subscript here is the one place that would trap rather than log.
         guard let package, let layout, let page = currentPage,
               package.spine.indices.contains(chapterIndex)
-        else {
-            IssaLog.info("position not saved", ["book": book.title, "reason": "noPage"])
-            return
-        }
+        else { return nil }
         let href = package.spine[chapterIndex].href
 
         // Anchor on the first fragment that begins on this page when there is
@@ -3615,6 +3957,17 @@ public final class ReaderModel {
             ),
             text: LocatorAnchoring.quote(from: layout.attributedText.string, at: offset),
         )
+        return PlaceOnScreen(locator: locator, href: href, layout: layout, page: page, overall: overall)
+    }
+
+    public func saveProgress() async {
+        guard let shown = placeOnScreen() else {
+            IssaLog.info("position not saved", ["book": book.title, "reason": "noPage"])
+            return
+        }
+        let (locator, href, layout, page, overall) = (
+            shown.locator, shown.href, shown.layout, shown.page, shown.overall)
+        let offset = page.characterRange.location
         // Decided now, against the page being saved, rather than after the
         // write below: the reader can turn the page while it is in flight, and
         // the anchor has to be judged against the place this save is about.

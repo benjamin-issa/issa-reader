@@ -55,15 +55,52 @@ enum class ProviderKind(val rawValue: String) {
         }
 
     /**
-     * The model preselected when a key is registered, if the key can use it:
-     * each provider's best in the 1.8.0 study (Claude Opus 5.5 94%, GPT-6.2 Sol
-     * 97%, on 144 questions from the reader's library).
+     * The model a new connection starts on, out of those the account lists.
+     *
+     * Anthropic's is its best in the 1.8.0 study (Claude Opus 5.5, 94% on 144
+     * questions from the reader's library), when the key can use it.
+     *
+     * OpenAI's was that study's best too (GPT-6.2 Sol, 97%), and is now the
+     * newest Terra the account lists. Testers found Terra answers nearly as
+     * well as Sol at a fraction of the cost, and the cost is the reader's:
+     * questions are billed to their own account or counted against their
+     * plan. "The newest" rather than one id, so the default moves with the
+     * family instead of waiting for a release of the app; an account with no
+     * Terra keeps the old preference, Sol.
+     *
+     * The first model listed when none of those is there. One rule for a
+     * ChatGPT plan and an API key, and one place for it: the list is ordered
+     * by this ([ProviderCatalog]) and the screen preselects by it, and the
+     * two disagreeing is a row at the top that is not the one ticked.
+     *
+     * Only for a connection being made. A reader already connected keeps the
+     * model stored with their account ([modelToTick]).
+     *
+     * @return null only when [among] is empty.
      */
-    val preferredModelId: String
-        get() = when (this) {
-            ANTHROPIC -> "claude-opus-5-5"
-            OPENAI -> "gpt-6.2-sol"
-        }
+    fun preferredModel(among: List<ProviderModel>): ProviderModel? = when (this) {
+        ANTHROPIC -> among.firstOrNull { it.id == "claude-opus-5-5" } ?: among.firstOrNull()
+        OPENAI -> newestTerra(among) ?: among.firstOrNull { it.id == "gpt-6.2-sol" } ?: among.firstOrNull()
+    }
+
+    /**
+     * The model ticked as the page that connects an account opens, out of
+     * the list just fetched.
+     *
+     * Readers who are already connected keep the model they chose: a key
+     * replaced or entered again, a ChatGPT sign-in made again, or a key in
+     * place of one, starts on the model stored with the account, as long as
+     * the new list has it. Ticking [preferredModel] there moved a reader onto
+     * the newest default without a word, because the page's button stores
+     * whatever is ticked.
+     *
+     * @param stored the model stored with this provider's account, readable
+     *   or not; null when there is no account to keep.
+     * @return the list's own entry for the stored model, or [preferredModel]
+     *   for a new connection and for a stored model no longer listed.
+     */
+    fun modelToTick(among: List<ProviderModel>, stored: ProviderModel?): ProviderModel? =
+        stored?.let { kept -> among.firstOrNull { it.id == kept.id } } ?: preferredModel(among)
 
     /**
      * Models the provider study measured with the app's prompts, marked
@@ -75,9 +112,153 @@ enum class ProviderKind(val rawValue: String) {
             OPENAI -> setOf("gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-6-luna")
         }
 
+    /** The version a Terra's id names, and whether the id is the family's own or a variant of it. */
+    internal data class TerraVersion(val version: List<Long>, val isVariant: Boolean)
+
     companion object {
         /** The provider a stored name stands for, or null for one this build does not know. */
         fun fromRawValue(raw: String?): ProviderKind? = entries.firstOrNull { it.rawValue == raw }
+
+        /**
+         * The newest of OpenAI's Terra models in a list, or null when it has
+         * none.
+         *
+         * By the version in the id first, compared as numbers: 6.10 is newer
+         * than 6.9, and as text it is older. Then the family's own id before
+         * a variant of it (a dated snapshot, a preview), since that id is the
+         * one the study ran. Then the release date where the list gives one,
+         * which a ChatGPT plan's does not. Then the order listed, so the same
+         * list always gives the same answer.
+         */
+        internal fun newestTerra(among: List<ProviderModel>): ProviderModel? {
+            class Candidate(val offset: Int, val model: ProviderModel, val terra: TerraVersion)
+
+            fun precedes(lhs: Candidate, rhs: Candidate): Boolean {
+                if (isNewer(lhs.terra.version, rhs.terra.version)) return true
+                if (isNewer(rhs.terra.version, lhs.terra.version)) return false
+                if (lhs.terra.isVariant != rhs.terra.isVariant) return rhs.terra.isVariant
+                val left = lhs.model.created
+                val right = rhs.model.created
+                return if (left != null && right != null && left != right) left > right else lhs.offset < rhs.offset
+            }
+
+            var newest: Candidate? = null
+            among.forEachIndexed { offset, model ->
+                val terra = terraVersion(model.id) ?: return@forEachIndexed
+                val candidate = Candidate(offset, model, terra)
+                val best = newest
+                if (best == null || precedes(candidate, best)) newest = candidate
+            }
+            return newest?.model
+        }
+
+        /**
+         * The version a Terra's id names, or null when the id is not a
+         * Terra's.
+         *
+         * `gpt-6.1-terra` is 6.1; `gpt-7-terra` is 7;
+         * `gpt-6.1-terra-2026-08-07` is 6.1 and a variant. Strict about the
+         * shape: a reader's fine-tune (`ft:gpt-6.1-terra:…`) names the family
+         * and is not a model to choose for them, and an id with the word
+         * somewhere else in it is some other model.
+         */
+        internal fun terraVersion(id: String): TerraVersion? {
+            val lower = id.lowercase()
+            if (!lower.startsWith("gpt-")) return null
+            val parts = lower.removePrefix("gpt-").split("-")
+            if (parts.size < 2 || parts[1] != "terra") return null
+            val version = parts[0].split(".").map { number ->
+                if (number.isEmpty() || !number.all { it in '0'..'9' }) return null
+                number.toLongOrNull() ?: return null
+            }
+            return TerraVersion(version, isVariant = parts.size > 2)
+        }
+
+        /**
+         * Major, then minor, then whatever follows, each as a number; a part
+         * one id leaves out counts as zero, so 7 and 7.0 are the same version.
+         */
+        private fun isNewer(lhs: List<Long>, rhs: List<Long>): Boolean {
+            for (index in 0 until maxOf(lhs.size, rhs.size)) {
+                val left = lhs.getOrElse(index) { 0 }
+                val right = rhs.getOrElse(index) { 0 }
+                if (left != right) return left > right
+            }
+            return false
+        }
+    }
+}
+
+/**
+ * The list a reader chooses a model from, laid out for this provider: see
+ * [ProviderModelGroups].
+ *
+ * @param models what the account lists, in the catalogue's order.
+ * @param chosen the model ticked as the page opens: the one preselected for
+ *   a new connection, or the one stored with an account.
+ */
+fun ProviderKind.modelGroups(models: List<ProviderModel>, chosen: ProviderModel?): ProviderModelGroups = ProviderModelGroups(
+    models = models,
+    tested = testedModelIds,
+    preselectedId = preferredModel(models)?.id,
+    chosenId = chosen?.id,
+)
+
+/**
+ * How the list a reader chooses a model from is laid out.
+ *
+ * An account lists every model it may use, and for OpenAI that is dozens. The
+ * list filled the page and read as the whole of it: testers ticked a model
+ * and left, never reaching the button below that connects. So the models the
+ * app was tested with are the list, and the rest are one row, "Other models",
+ * that opens.
+ *
+ * A value rather than a screen's `filter`, because the three rules below are
+ * each a way for a reader to lose sight of their own choice.
+ */
+data class ProviderModelGroups(
+    /**
+     * The rows always in view: the tested models in the catalogue's order,
+     * the preselected one leading. Every model, when none is a tested one.
+     */
+    val shown: List<ProviderModel>,
+    /**
+     * The rows under "Other models", in the catalogue's order. Empty when
+     * there is nothing to fold, and then the row is not drawn.
+     */
+    val others: List<ProviderModel>,
+    /**
+     * Whether "Other models" opens already unfolded: only when the ticked
+     * model is inside it, which a closed row would hide.
+     */
+    val othersStartOpen: Boolean,
+) {
+    /**
+     * Whether this model is one of the folded ones, for the closed row to
+     * name it: a reader who folds the list over their choice still sees it.
+     */
+    fun isAmongOthers(model: ProviderModel?): Boolean = model != null && others.any { it.id == model.id }
+
+    companion object {
+        /**
+         * @param models what the account lists, in the catalogue's order.
+         * @param tested the ids the provider study ran ([ProviderKind.testedModelIds]).
+         * @param preselectedId the model a new connection starts on.
+         * @param chosenId the model ticked as the page opens.
+         */
+        operator fun invoke(models: List<ProviderModel>, tested: Set<String>, preselectedId: String?, chosenId: String?): ProviderModelGroups {
+            val shown = models.filter { it.id in tested }
+            // An account with none of the tested models has no short list to
+            // offer: everything it has, as before, and no row that opens.
+            if (shown.isEmpty()) return ProviderModelGroups(shown = models, others = emptyList(), othersStartOpen = false)
+            val index = shown.indexOfFirst { it.id == preselectedId }
+            val others = models.filter { it.id !in tested }
+            return ProviderModelGroups(
+                shown = if (index > 0) listOf(shown[index]) + shown.subList(0, index) + shown.subList(index + 1, shown.size) else shown,
+                others = others,
+                othersStartOpen = others.any { it.id == chosenId },
+            )
+        }
     }
 }
 

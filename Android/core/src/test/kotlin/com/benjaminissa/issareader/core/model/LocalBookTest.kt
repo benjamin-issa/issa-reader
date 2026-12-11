@@ -214,6 +214,39 @@ class LocalBookTest {
         }
     }
 
+    // Where a downloaded book came from
+
+    /**
+     * Every book added before 1.11.0 was stored without the field, and has
+     * to keep decoding: the row is the reader's place and highlights.
+     */
+    @Test
+    fun `a copy stored before catalogs existed decodes as a book from the reader's files`() {
+        val stored = IssaJson.encodeToJsonElement(LocalCopy.serializer(), copy()).jsonObject
+        assertFalse("a book from the reader's files writes no origin at all", "catalog" in stored)
+        val decoded = IssaJson.decodeFromJsonElement(LocalCopy.serializer(), JsonObject(stored - "catalog"))
+        assertNull(decoded.catalog)
+        assertEquals(copy(), decoded)
+    }
+
+    @Test
+    fun `a downloaded book remembers its catalog and its entry there`() {
+        val copy = copy().copy(
+            catalog = LocalCopy.CatalogOrigin(
+                catalogId = "c-1", entryId = "urn:maple:book:alice", catalogName = "Maple Street Library",
+            ),
+        )
+        val written = IssaJson.encodeToString(LocalCopy.serializer(), copy)
+        val decoded = IssaJson.decodeFromString(LocalCopy.serializer(), written)
+        assertEquals("c-1", decoded.catalog?.catalogId)
+        assertEquals("urn:maple:book:alice", decoded.catalog?.entryId)
+        assertEquals("Maple Street Library", decoded.catalog?.catalogName)
+        assertEquals(copy, decoded)
+        // Under the names the Swift client writes them by.
+        assertTrue(written, written.contains("\"catalogID\":\"c-1\""))
+        assertTrue(written, written.contains("\"entryID\":\"urn:maple:book:alice\""))
+    }
+
     // Files
 
     /** A book's files are all inside its own folder. */

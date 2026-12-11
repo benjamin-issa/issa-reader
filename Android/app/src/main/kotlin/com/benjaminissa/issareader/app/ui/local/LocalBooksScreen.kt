@@ -18,16 +18,22 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalIconButton
@@ -41,7 +47,9 @@ import androidx.compose.material3.TopAppBarScrollBehavior
 import androidx.compose.material3.rememberTopAppBarState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -52,6 +60,7 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isCtrlPressed
@@ -60,15 +69,19 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
+import com.benjaminissa.issareader.app.catalogs.CatalogCopy
 import com.benjaminissa.issareader.app.local.LocalBookFacts
 import com.benjaminissa.issareader.app.local.LocalBooksCopy
 import com.benjaminissa.issareader.app.local.LocalBooksKeyboard
@@ -77,6 +90,16 @@ import com.benjaminissa.issareader.app.local.LocalImport
 import com.benjaminissa.issareader.app.local.LocalImportError
 import com.benjaminissa.issareader.app.local.LocalLibrary
 import com.benjaminissa.issareader.app.local.LocalRowNotice
+import com.benjaminissa.issareader.app.ui.catalogs.BoardDivider
+import com.benjaminissa.issareader.app.ui.catalogs.BoardField
+import com.benjaminissa.issareader.app.ui.catalogs.BoardLabel
+import com.benjaminissa.issareader.app.ui.catalogs.BoardLink
+import com.benjaminissa.issareader.app.ui.catalogs.BoardType
+import com.benjaminissa.issareader.app.ui.catalogs.CatalogPage
+import com.benjaminissa.issareader.app.ui.catalogs.CatalogPagesHost
+import com.benjaminissa.issareader.app.ui.catalogs.LOCAL_BOOK_TYPES
+import com.benjaminissa.issareader.app.ui.catalogs.boardCard
+import com.benjaminissa.issareader.app.ui.catalogs.rememberCatalogPages
 import com.benjaminissa.issareader.app.ui.player.BookCoverImage
 import com.benjaminissa.issareader.app.ui.player.PlayerSheet
 import com.benjaminissa.issareader.app.ui.reader.rememberReduceMotion
@@ -87,16 +110,19 @@ import com.benjaminissa.issareader.app.ui.settings.observe
 import com.benjaminissa.issareader.core.download.DiskSpace
 import com.benjaminissa.issareader.core.model.Book
 import com.benjaminissa.issareader.core.model.ByteCountText
+import com.benjaminissa.issareader.core.opds.OpdsCatalog
 import com.benjaminissa.issareader.core.sync.LibraryService
 import com.benjaminissa.issareader.playback.PlaybackAction
 import com.benjaminissa.issareader.playback.PlaybackProgress
 import com.benjaminissa.issareader.ui.BackButton
+import com.benjaminissa.issareader.ui.DialogTextButton
 import com.benjaminissa.issareader.ui.LargeTitleBar
 import com.benjaminissa.issareader.ui.LocalPlayerBand
 import com.benjaminissa.issareader.ui.Metrics
 import com.benjaminissa.issareader.ui.MiniPlayerBar
 import com.benjaminissa.issareader.ui.Overline
 import com.benjaminissa.issareader.ui.Palette
+import com.benjaminissa.issareader.ui.PaperAlertDialog
 import com.benjaminissa.issareader.ui.PaperMenu
 import com.benjaminissa.issareader.ui.SwipeToRemove
 import com.benjaminissa.issareader.ui.Symbols
@@ -108,35 +134,38 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * "On this phone": the books the reader added from their own files.
- * `LocalBooksScreen.swift`.
+ * "On this phone": the books the reader added from their own files or
+ * downloaded from a catalog, and the catalogs. `LocalBooksScreen.swift`.
  *
- * The one new screen of the feature, kept deliberately quiet. Two placements
- * here: the app's root while no server is connected ([standalone]), with a
- * settings button, the way back to sign-in and a mini player of its own; and
- * pushed from Settings › Advanced while one is. Everything on it is the
- * library's ([LocalLibrary]); the screen only lays it out and turns taps into
- * calls. A book opens through the window's `LocalBooksRoute`, whose open book
- * the root presents the reader over.
+ * Two placements here: the app's root while no server is connected
+ * ([standalone]), with a settings button, the way back to sign-in and a mini
+ * player of its own; and pushed from Settings › Advanced while one is.
+ * Everything on it is the library's ([LocalLibrary], and its `catalogs`); the
+ * screen only lays it out and turns taps into calls. A book opens through the
+ * window's `LocalBooksRoute`, whose open book the root presents the reader
+ * over; "Add a catalog" and a catalog's pages are pushed over the list itself
+ * ([CatalogPagesHost]), the same in both placements.
  *
  * @param onConnectServer the way back to sign-in, from the standalone list.
+ *   Books here stay on the device either way.
  */
 @Composable
 fun LocalBooksScreen(standalone: Boolean, onConnectServer: () -> Unit) {
     val environment = LocalAppEnvironment.current
     val library = environment.local ?: return
     val dispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
-    LocalBooksContent(
-        environment = environment,
-        library = library,
-        standalone = standalone,
-        onConnectServer = {
-            // Books here stay on the device either way.
-            environment.localRoute?.showsListSignedOut = false
-            onConnectServer()
-        },
-        onBack = if (standalone) null else ({ dispatcher?.onBackPressed() }),
-    )
+    val pages = rememberCatalogPages()
+    CatalogPagesHost(pages, library, environment.app.scope) {
+        LocalBooksContent(
+            environment = environment,
+            library = library,
+            standalone = standalone,
+            onConnectServer = onConnectServer,
+            onBack = if (standalone) null else ({ dispatcher?.onBackPressed() }),
+            onAddCatalog = { pages.push(CatalogPage.AddCatalog()) },
+            onBrowse = { catalog -> pages.push(CatalogPage.Browser(catalog.id, catalog.url.toString(), catalog.name)) },
+        )
+    }
 }
 
 /**
@@ -155,6 +184,9 @@ internal fun LocalBooksContent(
     sizes: Map<String, Long>? = null,
     freeSpace: Long? = null,
     initialInfo: String? = null,
+    onAddCatalog: () -> Unit = {},
+    onBrowse: (OpdsCatalog) -> Unit = {},
+    initialAddMenu: Boolean = false,
 ) {
     val app = environment.app
     val context = LocalContext.current
@@ -172,11 +204,16 @@ internal fun LocalBooksContent(
     // it, Ctrl+Delete removes it and Ctrl+I shows its Book info.
     var focusedRow by remember { mutableStateOf<String?>(null) }
     val listState = rememberLazyListState()
+    // The + menu, the catalog being renamed with the name being typed for
+    // it, and the catalog the reader has asked to remove, until they confirm.
+    var showsAddMenu by remember { mutableStateOf(initialAddMenu) }
+    var renaming by remember { mutableStateOf<OpdsCatalog?>(null) }
+    var removing by remember { mutableStateOf<OpdsCatalog?>(null) }
 
     // The picker. EPUBs, and anything a provider only knows as bytes: a cloud
     // drive often hands an .epub over as `application/octet-stream`, and the
     // importer reads the file itself to decide what it is.
-    val types = arrayOf("application/epub+zip", "application/octet-stream")
+    val types = LOCAL_BOOK_TYPES
     val chooseMany = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris: List<Uri> ->
         if (uris.isNotEmpty()) library.importBooks(uris)
     }
@@ -201,7 +238,7 @@ internal fun LocalBooksContent(
         if (uuids.isEmpty()) return
         openRow = null
         library.remove(uuids)
-        app.announce(LocalBooksCopy.removedSpoken(library.pendingRemoval?.titles ?: emptyList()))
+        library.pendingRemoval?.let { app.announce(it.spoken) }
     }
     fun tap(book: Book) {
         if (openRow != null) {
@@ -279,7 +316,10 @@ internal fun LocalBooksContent(
                 behavior = behavior,
                 onBack = onBack,
                 onSettings = if (standalone) ({ showsSettings = true }) else null,
-                onAdd = ::choose,
+                showsAddMenu = showsAddMenu,
+                onAddMenuChange = { showsAddMenu = it },
+                onAddCatalog = onAddCatalog,
+                onChooseFiles = ::choose,
             )
         },
         bottomBar = {
@@ -297,16 +337,33 @@ internal fun LocalBooksContent(
                     start = Metrics.screenMargin,
                     end = Metrics.screenMargin,
                     top = padding.calculateTopPadding() + Metrics.spacing16,
-                    bottom = padding.calculateBottomPadding() + Metrics.spacing16 + 72.dp + LocalPlayerBand.current,
+                    // Standing alone, the way back to a server ends the list,
+                    // 30 from the foot of the screen as the design draws it;
+                    // pushed, the last row clears the toast and the player.
+                    bottom = padding.calculateBottomPadding() +
+                        if (standalone) WAY_BACK_INSET else Metrics.spacing16 + 72.dp + LocalPlayerBand.current,
                 ),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                val empty = library.books.isEmpty() && library.imports.isEmpty()
+                // Nothing here at all: no book, no file on its way in, no catalog.
+                val hasNoBooks = library.books.isEmpty() && library.imports.isEmpty()
+                val empty = hasNoBooks && library.catalogs.catalogs.isEmpty()
                 if (empty) {
-                    item(key = "empty") { EmptyState(onChoose = ::choose) }
+                    item(key = "empty") { EmptyState(onChoose = ::choose, onAddCatalog = onAddCatalog) }
                 } else {
                     item(key = "header") { Header(library.books.size, measuredSizes.values.sum(), measuredFree) }
                     importGroups(library, reduceMotion, onChooseAgain = ::choose)
+                    catalogsGroup(
+                        catalogs = library.catalogs.catalogs,
+                        openRow = openRow,
+                        onOpenRowChange = { openRow = it },
+                        onBrowse = { catalog -> if (openRow != null) openRow = null else onBrowse(catalog) },
+                        onRename = { catalog -> renaming = catalog },
+                        onRemove = { catalog ->
+                            openRow = null
+                            removing = catalog
+                        },
+                    )
                     booksGroup(
                         library = library,
                         environment = environment,
@@ -324,7 +381,7 @@ internal fun LocalBooksContent(
                         onRemove = { remove(listOf(it.uuid)) },
                     )
                 }
-                if (standalone) item(key = "wayBack") { WayBack(onConnectServer) }
+                if (standalone) item(key = "wayBack") { WayBack(listState, onConnectServer) }
             }
 
             // The toasts, over the list's foot.
@@ -339,7 +396,7 @@ internal fun LocalBooksContent(
                     pending != null -> LocalToast(
                         message = pending.message,
                         action = "Undo",
-                        spoken = LocalBooksCopy.removedSpoken(pending.titles),
+                        spoken = pending.spoken,
                         onAction = { library.undoRemoval() },
                         modifier = Modifier.testTag("toast.localRemoval"),
                     )
@@ -365,6 +422,26 @@ internal fun LocalBooksContent(
             showsPlayer = false
             app.playbackBook?.let { environment.localRoute?.open(it.uuid) }
         })
+    }
+    renaming?.let { catalog ->
+        RenameCatalogDialog(
+            catalog = catalog,
+            onRename = { name ->
+                library.catalogs.rename(catalog.id, name)
+                renaming = null
+            },
+            onDismiss = { renaming = null },
+        )
+    }
+    removing?.let { catalog ->
+        RemoveCatalogDialog(
+            catalog = catalog,
+            onRemove = {
+                library.catalogs.remove(catalog.id)
+                removing = null
+            },
+            onDismiss = { removing = null },
+        )
     }
     info?.let { uuid ->
         val book = library.book(uuid)
@@ -392,7 +469,7 @@ internal fun LocalBooksContent(
 
 /** Where things sit in the list, for scrolling to a row. */
 internal object LocalBooksLayout {
-    /** The list item a book's row is, counting the header and the import groups before it. */
+    /** The list item a book's row is, counting the header, the import groups and the catalogs before it. */
     fun indexOfBook(library: LocalLibrary, uuid: String): Int? {
         val index = library.books.indexOfFirst { it.uuid == uuid }
         if (index < 0) return null
@@ -401,7 +478,8 @@ internal object LocalBooksLayout {
         var before = 1 // the header
         if (working > 0) before += 1 + working
         if (failed > 0) before += 1 + failed
-        if (library.imports.isNotEmpty()) before += 1 // "Books"
+        if (library.catalogs.catalogs.isNotEmpty()) before += 2 // "Catalogs", and their card
+        before += 1 // "Books"
         return before + index
     }
 }
@@ -409,11 +487,20 @@ internal object LocalBooksLayout {
 /**
  * The list's title bar: "On this phone", large, collapsing as it scrolls —
  * the design system's large title bar, with the standalone list's settings
- * button where the back button would be, and Add on the trailing side.
+ * button where the back button would be, and + on the trailing side: a menu
+ * of both ways to add, as "Add your books" has them.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun LocalBooksTitleBar(behavior: TopAppBarScrollBehavior, onBack: (() -> Unit)?, onSettings: (() -> Unit)?, onAdd: () -> Unit) {
+private fun LocalBooksTitleBar(
+    behavior: TopAppBarScrollBehavior,
+    onBack: (() -> Unit)?,
+    onSettings: (() -> Unit)?,
+    showsAddMenu: Boolean,
+    onAddMenuChange: (Boolean) -> Unit,
+    onAddCatalog: () -> Unit,
+    onChooseFiles: () -> Unit,
+) {
     LargeTitleBar(
         LocalBooksCopy.listTitle,
         behavior,
@@ -424,8 +511,29 @@ private fun LocalBooksTitleBar(behavior: TopAppBarScrollBehavior, onBack: (() ->
             }
         },
         actions = {
-            // "Add a book from Files" on the iPhone.
-            RoundToolbarButton(Symbols.plus, "Add a book from your files", onAdd, Modifier.padding(end = Metrics.spacing8).testTag("button.addLocalBook"))
+            Box(Modifier.padding(end = Metrics.spacing8)) {
+                RoundToolbarButton(Symbols.plus, "Add", { onAddMenuChange(true) }, Modifier.testTag("button.addLocalBook"))
+                PaperMenu(expanded = showsAddMenu, onDismissRequest = { onAddMenuChange(false) }) {
+                    DropdownMenuItem(
+                        text = { Text(CatalogCopy.CATALOG_CARD_TITLE, style = SystemText.body, color = Palette.ink) },
+                        leadingIcon = { Icon(painterResource(Symbols.globe), contentDescription = null, tint = Palette.ink) },
+                        onClick = {
+                            onAddMenuChange(false)
+                            onAddCatalog()
+                        },
+                        modifier = Modifier.testTag("menu.addCatalog"),
+                    )
+                    DropdownMenuItem(
+                        text = { Text(CatalogCopy.FILES_CARD_TITLE, style = SystemText.body, color = Palette.ink) },
+                        leadingIcon = { Icon(painterResource(Symbols.folder), contentDescription = null, tint = Palette.ink) },
+                        onClick = {
+                            onAddMenuChange(false)
+                            onChooseFiles()
+                        },
+                        modifier = Modifier.testTag("menu.chooseFiles"),
+                    )
+                }
+            }
         },
     )
 }
@@ -442,15 +550,15 @@ private fun RoundToolbarButton(icon: Int, description: String, onClick: () -> Un
     }
 }
 
-/** "Kept only on this phone…", and "3 books · 1.4 GB · 23 GB free". */
+/** "Books are kept only on this phone…", and "3 books · 1.4 GB · 23 GB free". */
 @Composable
 private fun Header(count: Int, bytes: Long, free: Long?) {
     Column(Modifier.fillMaxWidth().widthIn(max = 640.dp).padding(bottom = Metrics.spacing24), verticalArrangement = Arrangement.spacedBy(Metrics.spacing4)) {
-        Text(LocalBooksCopy.privacyLine, style = Typography.subhead, color = Palette.inkSecondary)
+        Text(LocalBooksCopy.privacyLine, style = BoardType.detail, color = Palette.inkSecondary)
         Text(
             LocalBooksText.storageLine(count, bytes, free),
-            style = Typography.footnote.copy(fontFeatureSettings = "tnum"),
-            color = Palette.inkTertiary,
+            style = BoardType.caption.copy(fontFeatureSettings = "tnum"),
+            color = Palette.inkCaption,
             modifier = Modifier.testTag("localBooks.storage"),
         )
     }
@@ -469,7 +577,7 @@ internal object LocalBooksText {
 }
 
 @Composable
-private fun EmptyState(onChoose: () -> Unit) {
+private fun EmptyState(onChoose: () -> Unit, onAddCatalog: () -> Unit) {
     Column(
         Modifier
             .fillMaxWidth()
@@ -491,7 +599,171 @@ private fun EmptyState(onChoose: () -> Unit) {
                 .testTag("localBooks.choose")
                 .padding(horizontal = Metrics.spacing8, vertical = 12.dp),
         )
+        // The other way a book gets here, since 1.11.0. "Add your books"
+        // does not come back once it has been used, so an emptied list
+        // offers both for itself.
+        Text(
+            CatalogCopy.CATALOG_CARD_TITLE,
+            style = Typography.callout.copy(fontWeight = FontWeight.SemiBold),
+            color = Palette.tangerinePressed,
+            modifier = Modifier
+                .heightIn(min = 44.dp)
+                .clickable(role = Role.Button, onClick = onAddCatalog)
+                .testTag("localBooks.addCatalog")
+                .padding(horizontal = Metrics.spacing8, vertical = 12.dp),
+        )
     }
+}
+
+/**
+ * What stands where the books would, for a reader who has a catalog and has
+ * not downloaded from it yet.
+ */
+@Composable
+private fun NoBooksHint(modifier: Modifier = Modifier) {
+    Column(
+        modifier
+            .fillMaxWidth()
+            .boardCard(radius = RowRadius)
+            .heightIn(min = 78.dp)
+            .padding(Metrics.spacing12)
+            .semantics(mergeDescendants = true) {}
+            .testTag("localBooks.noBooks"),
+        verticalArrangement = Arrangement.spacedBy(Metrics.spacing4, Alignment.CenterVertically),
+    ) {
+        Text(CatalogCopy.noBooksYet, style = BoardType.row, color = Palette.ink)
+        Text(CatalogCopy.NO_BOOKS_HINT, style = BoardType.caption, color = Palette.inkSecondary)
+    }
+}
+
+/** The radius of the list's cards: a book's, the catalogs', the hint's. */
+internal val RowRadius = 14.dp
+
+/** How far from the foot of the screen the way back to a server sits. */
+private val WAY_BACK_INSET = 30.dp
+
+/**
+ * The reader's catalogs, as one grouped card: a row each, with the address
+ * that tells two of one name apart.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+private fun LazyListScope.catalogsGroup(
+    catalogs: List<OpdsCatalog>,
+    openRow: String?,
+    onOpenRowChange: (String?) -> Unit,
+    onBrowse: (OpdsCatalog) -> Unit,
+    onRename: (OpdsCatalog) -> Unit,
+    onRemove: (OpdsCatalog) -> Unit,
+) {
+    if (catalogs.isEmpty()) return
+    item(key = "catalogsTitle") {
+        BoardLabel(
+            CatalogCopy.CATALOGS_HEADER,
+            Modifier.fillMaxWidth().widthIn(max = 640.dp).padding(bottom = Metrics.spacing8).semantics { heading() },
+        )
+    }
+    item(key = "catalogs") {
+        val shape = RoundedCornerShape(RowRadius)
+        Column(
+            Modifier
+                .widthIn(max = 640.dp)
+                .fillMaxWidth()
+                .padding(bottom = Metrics.spacing24)
+                .boardCard(radius = RowRadius)
+                .clip(shape),
+        ) {
+            catalogs.forEachIndexed { index, catalog ->
+                // By the catalog, not its place: a row that moves up when the
+                // one above it is removed keeps its own menu.
+                key(catalog.id) {
+                    if (index > 0) BoardDivider(Modifier.padding(start = 62.dp))
+                    var menu by remember { mutableStateOf(false) }
+                    Box {
+                        SwipeToRemove(
+                            id = "catalog.${catalog.id}",
+                            openRow = openRow,
+                            onOpenRowChange = onOpenRowChange,
+                            label = "Remove",
+                            onRemove = { onRemove(catalog) },
+                            onTap = { onBrowse(catalog) },
+                            onLongPress = { menu = true },
+                            // Square: the card around the rows is what is rounded.
+                            shape = RectangleShape,
+                        ) {
+                            LocalCatalogRow(
+                                catalog,
+                                Modifier.semantics {
+                                    customActions = listOf(
+                                        CustomAccessibilityAction("Rename") { onRename(catalog); true },
+                                        CustomAccessibilityAction("Remove Catalog") { onRemove(catalog); true },
+                                    )
+                                },
+                            )
+                        }
+                        // The row's menu, on a long press.
+                        PaperMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                            DropdownMenuItem(
+                                text = { Text("Rename…", style = SystemText.body, color = Palette.ink) },
+                                trailingIcon = { Icon(painterResource(Symbols.pencil), contentDescription = null, tint = Palette.ink) },
+                                onClick = { menu = false; onRename(catalog) },
+                                modifier = Modifier.testTag("menu.renameCatalog"),
+                            )
+                            HorizontalDivider(color = Palette.border)
+                            DropdownMenuItem(
+                                text = { Text("Remove Catalog", style = SystemText.body, color = Palette.alert) },
+                                trailingIcon = { Icon(painterResource(Symbols.trash), contentDescription = null, tint = Palette.alert) },
+                                onClick = { menu = false; onRemove(catalog) },
+                                modifier = Modifier.testTag("menu.removeCatalog"),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * "Rename Catalog": the name, beginning from the catalog's own, and Rename.
+ * An empty name is not a rename.
+ */
+@Composable
+private fun RenameCatalogDialog(catalog: OpdsCatalog, onRename: (String) -> Unit, onDismiss: () -> Unit) {
+    val name = rememberTextFieldState(initialText = catalog.name)
+    PaperAlertDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = {
+            DialogTextButton(onClick = { onRename(name.text.toString()) }) {
+                Text("Rename", style = SystemText.body.copy(fontWeight = FontWeight.SemiBold), color = Palette.accentText, modifier = Modifier.testTag("button.renameCatalog"))
+            }
+        },
+        dismissButton = { DialogTextButton(onClick = onDismiss) { Text("Cancel", style = SystemText.body, color = Palette.accentText) } },
+        title = { Text("Rename Catalog", style = SystemText.headline, color = Palette.ink) },
+        text = {
+            BoardField(
+                name,
+                label = CatalogCopy.NAME_LABEL,
+                modifier = Modifier.testTag("field.renameCatalog"),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                onKeyboardAction = { onRename(name.text.toString()) },
+            )
+        },
+    )
+}
+
+@Composable
+private fun RemoveCatalogDialog(catalog: OpdsCatalog, onRemove: () -> Unit, onDismiss: () -> Unit) {
+    PaperAlertDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = {
+            DialogTextButton(onClick = onRemove) {
+                Text("Remove Catalog", style = SystemText.body.copy(fontWeight = FontWeight.SemiBold), color = Palette.alert, modifier = Modifier.testTag("button.removeCatalog"))
+            }
+        },
+        dismissButton = { DialogTextButton(onClick = onDismiss) { Text("Cancel", style = SystemText.body, color = Palette.accentText) } },
+        title = { Text(CatalogCopy.removeTitle(catalog.name), style = SystemText.headline, color = Palette.ink) },
+        text = { Text(CatalogCopy.removeDetail, style = SystemText.subheadline, color = Palette.inkSecondary) },
+    )
 }
 
 /** Files on their way in, and the ones that could not be added. */
@@ -574,10 +846,14 @@ private fun LazyListScope.booksGroup(
     onAddAgain: (Book) -> Unit,
     onRemove: (Book) -> Unit,
 ) {
-    if (library.imports.isNotEmpty()) {
-        item(key = "booksTitle") {
-            Overline("Books", Modifier.fillMaxWidth().widthIn(max = 640.dp).padding(top = Metrics.spacing16, bottom = Metrics.spacing8))
-        }
+    item(key = "booksTitle") {
+        BoardLabel(
+            CatalogCopy.BOOKS_HEADER,
+            Modifier.fillMaxWidth().widthIn(max = 640.dp).padding(bottom = Metrics.spacing8).semantics { heading() },
+        )
+    }
+    if (library.books.isEmpty() && library.imports.isEmpty()) {
+        item(key = "noBooks") { NoBooksHint(Modifier.widthIn(max = 640.dp)) }
     }
     for (book in library.books) {
         item(key = book.uuid) {
@@ -594,6 +870,7 @@ private fun LazyListScope.booksGroup(
                     onOpenRowChange = onOpenRowChange,
                     label = "Remove",
                     onRemove = { onRemove(book) },
+                    shape = RoundedCornerShape(RowRadius),
                 ) {
                     LocalBookRow(
                         book = book,
@@ -634,7 +911,11 @@ private fun LazyListScope.booksGroup(
                         text = {
                             Column {
                                 Text(removeTitle, style = SystemText.body, color = Palette.alert)
-                                Text("The original in ${LocalBooksCopy.ORIGINALS_PLACE} stays", style = SystemText.footnote, color = Palette.inkTertiary)
+                                // Only of a book that has one: a downloaded
+                                // book's only copy is the one being removed.
+                                if (book.localCopy?.catalog == null) {
+                                    Text("The original in ${LocalBooksCopy.ORIGINALS_PLACE} stays", style = SystemText.footnote, color = Palette.inkTertiary)
+                                }
                             }
                         },
                         trailingIcon = { Icon(painterResource(Symbols.trash), contentDescription = null, tint = Palette.alert) },
@@ -655,23 +936,43 @@ private fun MenuItem(title: String, icon: Int, onClick: () -> Unit) {
     )
 }
 
-/** The quiet link after the last row, back to the server sign-in. */
+/**
+ * The quiet link after the last row, back to the server sign-in.
+ *
+ * It sits at the foot of the screen under a short list, as the design draws
+ * it, and after the last row of a long one: the room above it is whatever
+ * the rows leave of the screen, and none once they fill it.
+ */
 @Composable
-private fun WayBack(onConnectServer: () -> Unit) {
-    Text(
-        "Connect to a Storyteller server",
-        style = Typography.subhead.copy(fontWeight = FontWeight.Medium, textDecoration = TextDecoration.Underline),
-        color = Palette.inkTertiary,
-        textAlign = TextAlign.Center,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = Metrics.spacing24)
-            .heightIn(min = 44.dp)
-            .clickable(role = Role.Button, onClick = onConnectServer)
-            .testTag("link.connectToServer")
-            .padding(vertical = 12.dp),
-    )
+private fun WayBack(listState: LazyListState, onConnectServer: () -> Unit) {
+    val density = LocalDensity.current
+    val link = with(density) { WAY_BACK_HEIGHT.roundToPx() }
+    val room by remember(listState, link) {
+        derivedStateOf {
+            val layout = listState.layoutInfo
+            val first = layout.visibleItemsInfo.firstOrNull()
+            val last = layout.visibleItemsInfo.lastOrNull()
+            // Only while the whole list is on screen, top to this link.
+            if (first == null || last == null || first.index != 0 || last.index != layout.totalItemsCount - 1) {
+                0
+            } else {
+                val screen = layout.viewportSize.height - layout.beforeContentPadding - layout.afterContentPadding
+                (screen - (last.offset - first.offset) - link).coerceAtLeast(0)
+            }
+        }
+    }
+    Column(Modifier.fillMaxWidth()) {
+        Spacer(Modifier.height(with(density) { room.toDp() }))
+        BoardLink(
+            "Connect to a Storyteller server",
+            onClick = onConnectServer,
+            modifier = Modifier.heightIn(min = WAY_BACK_HEIGHT).testTag("link.connectToServer"),
+        )
+    }
 }
+
+/** The link's own height: a full-width target, 44 tall, 48 on a panel. */
+private val WAY_BACK_HEIGHT = 48.dp
 
 /** The standalone list's own mini player, in a card above the foot of the screen. */
 @Composable

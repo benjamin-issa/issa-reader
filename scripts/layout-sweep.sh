@@ -263,6 +263,10 @@ APP="$PRODUCTS/IssaReader-iOS.app"
 # failed sweep, not a plant quietly skipped.
 python3 Tools/scripts/make-readalong-fixture.py "$WORK/readalong.epub" > "$WORK/readalong.log" 2>&1 \
   || { echo "error: the reader's book could not be generated — $WORK/readalong.log" >&2; exit 1; }
+# And the same book as a plain ebook, for the screens of an ebook whose
+# read-along is still on the server (LayoutSweepTests.testReadAlongOffer).
+python3 Tools/scripts/make-readalong-fixture.py --plain "$WORK/ebook.epub" >> "$WORK/readalong.log" 2>&1 \
+  || { echo "error: the reader's ebook could not be generated — $WORK/readalong.log" >&2; exit 1; }
 
 FAILED=0
 RESULTS=()
@@ -300,6 +304,11 @@ for row in "${SELECTED[@]}"; do
   # -IssaUITestFixtureLocalImport: the system picker cannot be driven.
   mkdir -p "$DATA/tmp"
   cp "$WORK/readalong.epub" "$DATA/tmp/local-import.epub"
+  # And the plain ebook, which the app puts on the device itself under
+  # -IssaUITestFixtureReadAlongOffer and takes away again on every other
+  # launch: planted among the downloads here, it would be a download of a
+  # book the ordinary catalogue does not list.
+  cp "$WORK/ebook.epub" "$DATA/tmp/readalong-offer.epub"
 
   RESULT="$WORK/$slug.xcresult"
   rm -rf "$RESULT"

@@ -1,5 +1,8 @@
 name: IssaReader
 
+# The Apple Watch companion's targets, and what they add to IssaReader-iOS.
+include: project.watch.yml
+
 options:
   deploymentTarget:
     iOS: "26.0"
@@ -23,8 +26,8 @@ settings:
     CODE_SIGN_STYLE: Automatic
     ENABLE_USER_SCRIPT_SANDBOXING: YES
     ISSA_MACOS_DEBUG_ENTITLEMENTS: Apps/IssaReader-macOS/IssaReader-Debug.entitlements
-    MARKETING_VERSION: "1.10.0"
-    CURRENT_PROJECT_VERSION: "77"
+    MARKETING_VERSION: "1.11.0"
+    CURRENT_PROJECT_VERSION: "80"
 
 packages:
   IssaReaderKit:

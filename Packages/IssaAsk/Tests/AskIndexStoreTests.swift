@@ -572,6 +572,79 @@ struct AskIndexStoreTests {
             in: directory, bookUUID: "../../Library/Preferences/x",
         ))
     }
+
+    @Test("corrupt 0-name index self-heals in place on prepare while preserving stored embeddings")
+    func corruptZeroNameIndexSelfHealsInPlacePreservingEmbeddings() async throws {
+        #expect(await NameFinder.prepare(language: "en") == .ready)
+        let directory = try AskFixture.temporaryDirectory()
+        defer { AskFixture.remove(directory) }
+
+        let source = try AskFixture.source()
+        let boundary = try AskFixture.endOf(spine: AskFixture.Spine.chapterVI)
+        let store1 = AskIndexStore(directory: directory)
+        #expect(try await store1.prepare(source: source))
+        _ = try await store1.embeddingProgress(in: source.bookUUID, modelID: "test-model", upToSpine: 2, ensureSpans: true)
+
+        // Store a sentinel vector in `embed_span`, then wipe `name` and
+        // `namesState` directly in SQLite to mirror a silently empty tagger run.
+        let url = AskIndexStore.indexURL(in: directory, bookUUID: source.bookUUID)
+        let dbQueue = try DatabaseQueue(path: url.path)
+        try await dbQueue.write { db in
+            try db.execute(sql: "DELETE FROM name")
+            try db.execute(sql: "DELETE FROM meta WHERE key = 'namesState'")
+            try db.execute(
+                sql: "UPDATE embed_span SET vec = ? WHERE id = (SELECT MIN(id) FROM embed_span WHERE model = 'test-model')",
+                arguments: [EmbeddingMath.encodeFloat32([1, 0, 0, 0])],
+            )
+        }
+        try dbQueue.close()
+
+        // Fresh store sees matching indexKey, detects 0 names + missing verified
+        // stamp, and repairs names in place without discarding embeddings.
+        let store2 = AskIndexStore(directory: directory)
+        let rebuilt = try await store2.prepare(source: source)
+        #expect(!rebuilt)
+        let names = try await store2.topNames(in: source.bookUUID, before: boundary, limit: 10)
+        #expect(names.contains("Alice"))
+
+        let checkQueue = try DatabaseQueue(path: url.path)
+        let (state, spanCount) = try await checkQueue.read { db in
+            let s = try String.fetchOne(db, sql: "SELECT value FROM meta WHERE key = 'namesState'")
+            let c = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM embed_span WHERE model = 'test-model' AND vec IS NOT NULL") ?? 0
+            return (s, c)
+        }
+        #expect(state == "v1:verified")
+        #expect(spanCount == 1)
+    }
+
+    @Test("cold unready embedder returns nil immediately from SemanticRetriever without calling embed")
+    func coldEmbedderSkipsSemanticImmediately() async throws {
+        struct ColdEmbedder: EmbeddingModel {
+            let modelID = "cold-test"
+            func isReadyForImmediateQuery() async -> Bool { false }
+            func embed(_: [String], mode _: EmbeddingMode) async throws -> [[Float]] {
+                Issue.record("cold embedder must not be called on a live query")
+                return []
+            }
+        }
+        let directory = try AskFixture.temporaryDirectory()
+        defer { AskFixture.remove(directory) }
+        let source = try AskFixture.source()
+        let boundary = try AskFixture.endOf(spine: AskFixture.Spine.chapterVI)
+        let store = AskIndexStore(directory: directory)
+        _ = try await store.prepare(source: source)
+        let retriever = SemanticRetriever(
+            store: store, bookUUID: source.bookUUID, boundary: boundary, embedder: ColdEmbedder(),
+        )
+        let result = try await retriever.retrieveIfReady(
+            sanitisedQuestion: "Who is Alice?",
+            knownNames: ["Alice"],
+            bookNames: ["alice"],
+            options: .provider,
+            fallbackLimit: 15,
+        )
+        #expect(result == nil)
+    }
 }
 
 // MARK: -

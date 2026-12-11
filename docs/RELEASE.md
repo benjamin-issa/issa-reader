@@ -53,7 +53,8 @@ Every Apple-account-specific value is in **`Signing.xcconfig`**: the team, the
 bundle identifier, and the names of the App Store profiles that Release pins
 to. `project.yml` refers to them as `$(ISSA_TEAM_ID)`, `$(ISSA_BUNDLE_ID)` and
 `$(ISSA_…_PROFILE)`, one for each thing that is signed (the three apps, the
-iPhone widgets, and the asset downloader extension on iPhone and Mac), and
+iPhone widgets, the asset downloader extension on iPhone and Mac, and the
+Apple Watch app and its widgets), and
 `scripts/release.sh` reads the same file to fill in the export plists, which
 carry no identity of their own.
 
@@ -72,7 +73,8 @@ it is written. It is a literal string on both sides of a container lookup, so
 these are changed together or not at all:
 
 - the `.entitlements` files of the iPhone app, the widgets, the Mac app
-  (Release and Eval) and the asset downloader extension (iPhone and Mac);
+  (Release and Eval), the asset downloader extension (iPhone and Mac), and the
+  Apple Watch app and its widgets;
 - `CurrentBookSnapshot.appGroup`;
 - `BAAppGroupID` in the iPhone and Mac apps' `Info.plist`.
 
@@ -87,6 +89,7 @@ which is all a simulator needs.
 | Platform | Release signs | Profiles |
 | --- | --- | --- |
 | iOS | the app, the widgets, the asset downloader | `$(ISSA_IOS_PROFILE)`, `$(ISSA_IOS_WIDGETS_PROFILE)`, `$(ISSA_IOS_ASSETS_PROFILE)` |
+| watchOS (inside the iOS app) | the Watch app, its widgets | `$(ISSA_WATCH_PROFILE)`, `$(ISSA_WATCH_WIDGETS_PROFILE)` |
 | tvOS | the app | `$(ISSA_TVOS_PROFILE)` |
 | macOS | the app, the asset downloader | `$(ISSA_MACOS_PROFILE)`, `$(ISSA_MACOS_ASSETS_PROFILE)` |
 
@@ -105,6 +108,17 @@ Automatic signing is not used for a release because of what it needs:
 
 An extension has to be signed with the certificate its app is, so an app and
 its extensions change style together.
+
+The Apple Watch app has no upload of its own. It is embedded in the iPhone
+app's `Watch/` folder and reaches the store inside it, with the iPhone app's
+version and build number (`project.watch.yml` states neither). It has two App
+IDs of its own, the iPhone app's identifier with `.watchkitapp` and
+`.watchkitapp.widgets` appended, and one profile for each, both of the
+`IOS_APP_STORE` type. Both App IDs need the App Group, by the tick box under
+"The things no API can do". `scripts/release.sh` hands both profiles to the
+iOS export and reads the Watch app and its extension for the test fixture's
+marker, as it does the iPhone's. Each of the two bundles has its own
+`PrivacyInfo.xcprivacy`.
 
 macOS needs one thing the other two do not: **a Mac Installer Distribution
 certificate**, because a Mac App Store upload is a signed `.pkg` and the `.app`
@@ -187,6 +201,31 @@ The counter never restarts for a new marketing version, because a macOS
 `CFBundleVersion` must exceed every Mac build ever uploaded — iOS and tvOS would
 allow a reset (Apple TN2420), the Mac App Store would not, and one shared counter
 is the only way all three can carry the same number.
+
+## Release tags
+
+Every build submitted to App Review gets an annotated tag, `v<version>-<build>`
+(`v1.10.0-77`), pushed to GitHub when the submission goes in:
+
+```
+git tag -a v1.10.0-77 <commit> -m "1.10.0 (77): the build submitted to App Review …"
+git push origin v1.10.0-77
+```
+
+- The tag goes on the commit the build was **archived from**, usually
+  "Version X (N)", not on `main`'s merge commit or the branch tip. To check,
+  the archives `release.sh` leaves in `$TMPDIR/issa-release-<build>/` carry a
+  `CreationDate` that should fall after that commit and before any later app
+  change.
+- The message opens "<version> (<build>): the build submitted to App Review",
+  then says which platforms Apple received, when, and what the build carries.
+- When platforms ship different builds, tag each build's commit and name its
+  platform in the message.
+- The build number is in the name because a version App Review sends back ships
+  again as a new build, which gets its own tag. A pushed tag is never moved.
+- These are plain tags, not GitHub Releases, which this repository keeps for
+  the search model's files (`embeddinggemma-*`). TestFlight-only builds and
+  Android releases are not tagged.
 
 ## macOS App Store specifics
 
@@ -291,6 +330,65 @@ own tests against a loopback stub; they never reach App Store Connect:
 ```bash
 python3 scripts/tests/test_asc_api.py
 ```
+
+## Before a release: the Apple Watch
+
+```bash
+scripts/watch-ui-check.sh                  # 42 mm, 46 mm and the 49 mm Ultra
+scripts/watch-ui-check.sh --only WatchPlayerTests 46mm
+scripts/watch-ui-check.sh --purge          # after a hard kill
+```
+
+It builds the Watch app and `IssaWatchUITests` once, then for each size creates
+a Watch simulator, runs every test, keeps the screenshots and deletes the
+simulator. Every screen is opened from a fixture scene
+(`-IssaUITestFixture -IssaUITestScene <name>`, and `-IssaUITestOpenURL <link>`
+for a complication's tap); the books behind them are a real read-along bundled
+with Debug builds only, so a book opens in the real player. The record is
+`.build/watch-ui-check/summary.txt`. A whole run rewrites the three contact
+sheets in `docs/screenshots/watch/_sheets/`, which are read by eye: the 42 mm
+sheet is where a word is cut short. The sheets need a `python3` with Pillow.
+
+`IssaWatchCoreTests` runs with the other package suites, on the Mac.
+
+The simulators here are not paired with an iPhone, and a simulator has no
+Crown, speaker or Bluetooth. Before a build with Watch changes goes to the
+store, these are tried on a real Watch beside a real iPhone, and what was
+seen is recorded:
+
+- **Sign-in.** The Watch signs in from the iPhone with nothing typed; signing
+  out on the iPhone signs the Watch out; "Sign out of this Watch" leaves the
+  iPhone signed in; the code screen signs in a Watch whose iPhone is signed
+  out.
+- **Books.** "Add to Apple Watch" on the iPhone starts a download at once
+  with Issa Reader open on the Watch, on Wi-Fi, off the charger, and the
+  iPhone's ring follows it. With the Watch app closed, the book arrives when
+  watchOS allows. Remove takes it off; Remove and Add again in quick
+  succession leaves the book on the Watch. Off Wi-Fi the iPhone says
+  "Waiting for Wi-Fi". A book too large for the Watch ends in "Not enough
+  room" there, and in "Couldn't download" on the iPhone. A download that
+  1.11.0 (79) left part-fetched resumes within about 20 seconds of opening
+  the app, from where it had got to.
+- **Listening.** The speaker and headphones; headphones taken off in the
+  middle of a chapter; a phone call; the Crown's volume; double tap; the Now
+  Playing controls; a book played to its end with the screen off. AirPods
+  paired with the iPhone, chosen with the AirPlay button in the Watch's
+  Control Centre while "Connect headphones" is up: the book starts by itself.
+  After each try, Settings › Sound check says what the Watch answered; record
+  it with whatever was seen.
+- **Places.** A place saved on the Watch offline reaches the server later and
+  the iPhone opens there; "Picked up from iPhone" on the Watch; "Play on
+  iPhone" with the iPhone app open, closed and not running; a bookmark made on
+  the Watch appears on the iPhone.
+- **Glances.** Each complication on a face, the Smart Stack card, a tap on
+  each (it opens the player paused), and Always On.
+- **The Action button.** Only workout and dive apps can claim it, so the
+  wearer assigns the app's shortcut ("Play or Pause") to it once, in the
+  Watch's Settings › Action Button. Try it with the app not running.
+- **An older Watch.** A 32-bit Watch (`arm64_32`) runs the same build.
+
+The App Store asks for Apple Watch screenshots once an app has a Watch app.
+They are needed for an App Review submission, not for TestFlight.
 
 ## Before a release: the layout sweep
 

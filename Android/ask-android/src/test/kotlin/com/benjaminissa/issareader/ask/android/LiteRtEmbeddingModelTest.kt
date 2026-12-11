@@ -318,6 +318,18 @@ class EmbeddingResidencyTest {
         assertEquals(1, runtime.opens.get())
     }
 
+    /** Swift's `isReadyForImmediateQuery`, which 1.11.0 gave the Core ML model: asking never loads it. */
+    @Test
+    fun `a question is embedded at once only by a model that is loaded, and asking does not load it`() = runBlocking<Unit> {
+        assertFalse(model.isReadyForImmediateQuery())
+        assertEquals(0, runtime.opens.get())
+        assertTrue(model.prewarm())
+        assertTrue(model.isReadyForImmediateQuery())
+        model.unload()
+        assertFalse(model.isReadyForImmediateQuery())
+        assertEquals(1, runtime.opens.get())
+    }
+
     @Test
     fun `prewarm says no for a model that will not load, and does not throw`() = runBlocking<Unit> {
         runtime.openError = IllegalStateException("no")

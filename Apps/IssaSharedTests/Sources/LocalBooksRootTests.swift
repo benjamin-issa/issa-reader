@@ -23,12 +23,43 @@ struct LocalBooksRootTests {
         let route = LocalBooksRoute(defaults: defaults)
         route.showsListSignedOut = true
 
-        route.libraryLoaded(hasBooks: true)
+        route.libraryLoaded(hasAnything: true, hasServer: false)
         #expect(route.showsListSignedOut, "a reader with books lands on them")
         #expect(LocalBooksRoute(defaults: defaults).showsListSignedOut, "on every later launch too")
 
-        route.libraryLoaded(hasBooks: false)
+        route.libraryLoaded(hasAnything: false, hasServer: false)
         #expect(!route.showsListSignedOut, "an empty list is not the root on a later launch")
+    }
+
+    /// 1.11.0, 3.5: "This is where the app opens whenever no server is
+    /// connected, once the first catalog or book exists."
+    @Test("with something here and no server ever connected, a launch opens on the list whatever was remembered")
+    func launchWithoutAServer() {
+        let (defaults, suite) = SharedFixtures.scratchDefaults()
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let route = LocalBooksRoute(defaults: defaults)
+        #expect(!route.showsListSignedOut)
+
+        route.libraryLoaded(hasAnything: true, hasServer: false)
+        #expect(route.showsList)
+        #expect(RootScreen.for(phase: .chooseServer, showsListSignedOut: route.showsList) == .localBooks)
+    }
+
+    /// A reader whose session has ended is shown that, not their other books:
+    /// with a server remembered, only what was remembered decides.
+    @Test("with a server remembered, a launch leaves the root as it was remembered")
+    func launchWithAServer() {
+        let (defaults, suite) = SharedFixtures.scratchDefaults()
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let route = LocalBooksRoute(defaults: defaults)
+
+        route.libraryLoaded(hasAnything: true, hasServer: true)
+        #expect(!route.showsList, "books added from Settings must not take over the session-ended notice")
+        #expect(RootScreen.for(phase: .expired, showsListSignedOut: route.showsList) == .signIn)
+
+        route.showsListSignedOut = true
+        route.libraryLoaded(hasAnything: true, hasServer: true)
+        #expect(route.showsList, "a reader who signed out with books here still opens on them")
     }
 
     @Test("signing in hands the root back to the library; signing out returns to the books")
@@ -38,17 +69,139 @@ struct LocalBooksRootTests {
         let route = LocalBooksRoute(defaults: defaults)
         route.showsListSignedOut = true
 
-        route.phaseChanged(from: .signingIn, to: .ready, hasBooks: true)
+        route.phaseChanged(from: .signingIn, to: .ready, hasAnything: true)
         #expect(!route.showsListSignedOut)
-        route.phaseChanged(from: .ready, to: .chooseServer, hasBooks: true)
+        route.phaseChanged(from: .ready, to: .chooseServer, hasAnything: true)
         #expect(route.showsListSignedOut, "signed out with books here, the app opens on them")
-        route.phaseChanged(from: .ready, to: .chooseServer, hasBooks: false)
+        route.phaseChanged(from: .ready, to: .chooseServer, hasAnything: false)
         #expect(!route.showsListSignedOut, "and on sign-in when there are none")
         // A connect that fails goes from signing in back to the form: not a
         // sign-out, and nothing about the root changes.
         route.showsListSignedOut = true
-        route.phaseChanged(from: .signingIn, to: .chooseServer, hasBooks: false)
+        route.phaseChanged(from: .signingIn, to: .chooseServer, hasAnything: false)
         #expect(route.showsListSignedOut)
+    }
+
+    // MARK: - Without Storyteller (1.11.0)
+
+    /// 3.2: "Shown after the tap, the first time, with no catalogs or books
+    /// yet." 3.5: "'Add your books' does not come back."
+    @Test("the button leads to Add your books the first time, and to the list ever after")
+    func addBooksOnce() {
+        let (defaults, suite) = SharedFixtures.scratchDefaults()
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let route = LocalBooksRoute(defaults: defaults)
+
+        route.useWithoutStoryteller(hasAnything: false)
+        #expect(route.showsAddBooks)
+        #expect(!route.showsList)
+        #expect(RootScreen.for(
+            phase: .chooseServer, showsListSignedOut: route.showsList, showsAddBooks: route.showsAddBooks) == .addBooks)
+        #expect(!LocalBooksRoute(defaults: defaults).showsListSignedOut, "Add your books is not a place to open on")
+
+        // A catalog is added: the list, and for good.
+        route.contentsChanged(hasAnything: true, hasBookOrCatalog: true)
+        #expect(!route.showsAddBooks)
+        #expect(route.showsList)
+        #expect(route.hasAddedBefore)
+
+        // Everything removed again, on a later launch: the button leads to
+        // the list, empty as it is.
+        let later = LocalBooksRoute(defaults: defaults)
+        later.libraryLoaded(hasAnything: false, hasServer: false)
+        #expect(!later.showsList)
+        later.useWithoutStoryteller(hasAnything: false)
+        #expect(!later.showsAddBooks)
+        #expect(later.showsList)
+    }
+
+    @Test("a file still being checked shows the list, and settles nothing until it is a book")
+    func fileOnItsWayIn() {
+        let (defaults, suite) = SharedFixtures.scratchDefaults()
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let route = LocalBooksRoute(defaults: defaults)
+        route.useWithoutStoryteller(hasAnything: false)
+
+        // Chosen in the picker: its row is on the list, so the list shows.
+        route.contentsChanged(hasAnything: true, hasBookOrCatalog: false)
+        #expect(route.showsList)
+        #expect(!route.showsAddBooks)
+        #expect(!route.hasAddedBefore, "a file that may yet be refused is not a book")
+
+        // Refused and dismissed: the list stays for now, empty.
+        route.contentsChanged(hasAnything: false, hasBookOrCatalog: false)
+        #expect(route.showsList)
+        // And the next time the button is used with nothing here, the two
+        // ways to add are offered again.
+        let later = LocalBooksRoute(defaults: defaults)
+        later.libraryLoaded(hasAnything: false, hasServer: false)
+        later.useWithoutStoryteller(hasAnything: false)
+        #expect(later.showsAddBooks)
+    }
+
+    @Test("with books or a catalog here already, the button goes straight to the list")
+    func buttonWithSomethingHere() {
+        let (defaults, suite) = SharedFixtures.scratchDefaults()
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let route = LocalBooksRoute(defaults: defaults)
+        route.useWithoutStoryteller(hasAnything: true)
+        #expect(route.showsList)
+        #expect(!route.showsAddBooks)
+    }
+
+    @Test("Back on Add your books returns to the sign-in form")
+    func backFromAddBooks() {
+        let (defaults, suite) = SharedFixtures.scratchDefaults()
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let route = LocalBooksRoute(defaults: defaults)
+        route.useWithoutStoryteller(hasAnything: false)
+        route.showSignIn()
+        #expect(!route.showsAddBooks)
+        #expect(RootScreen.for(
+            phase: .chooseServer, showsListSignedOut: route.showsList, showsAddBooks: route.showsAddBooks) == .signIn)
+    }
+
+    /// The way back is for now, not for good: a reader who looks at the form
+    /// and leaves still opens on their books.
+    @Test("Connect to a Storyteller server shows the form for now, and the next launch still opens on the books")
+    func wayBackIsForNow() {
+        let (defaults, suite) = SharedFixtures.scratchDefaults()
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let route = LocalBooksRoute(defaults: defaults)
+        route.useWithoutStoryteller(hasAnything: true)
+
+        route.showSignIn()
+        #expect(!route.showsList)
+        #expect(route.isChoosingServer)
+        #expect(LocalBooksRoute(defaults: defaults).showsList, "the next launch opens on the books")
+
+        // The button on the form brings the list back.
+        route.useWithoutStoryteller(hasAnything: true)
+        #expect(route.showsList)
+
+        // And signing in ends all of it.
+        route.showSignIn()
+        route.phaseChanged(from: .signingIn, to: .ready, hasAnything: true)
+        #expect(!route.showsListSignedOut)
+        #expect(!route.isChoosingServer)
+        // Signed out again with books here: back on them.
+        route.phaseChanged(from: .ready, to: .chooseServer, hasAnything: true)
+        #expect(route.showsList)
+    }
+
+    @Test("a catalog counts the way a book does")
+    func catalogCounts() async throws {
+        let local = try LocalFixtures()
+        defer { local.tearDown() }
+        #expect(!local.library.hasAnything)
+        let probe = OPDSProbe(url: URL(string: "https://books.example.org/opds")!, title: "Maple Street Library", signIn: nil)
+        let catalog = try #require(local.library.catalogs.add(name: "Maple Street Library", found: probe))
+        #expect(local.library.hasAnything)
+        #expect(!local.library.hasBooks)
+        // And is still there on the next launch.
+        #expect(local.relaunched().hasAnything)
+        local.library.catalogs.remove(catalog.id)
+        #expect(!local.library.hasAnything)
     }
 
     @Test("a book, a missing file or an import in flight is something on the list")

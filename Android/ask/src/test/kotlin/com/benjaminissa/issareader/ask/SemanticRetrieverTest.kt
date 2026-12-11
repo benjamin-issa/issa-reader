@@ -2165,6 +2165,64 @@ class EmbedSpanStoreTest {
         }
     }
 
+    /**
+     * Android's own, for 1.11.0's cache: a series is given room for its
+     * books' vectors, and the room is taken back.
+     */
+    @Test
+    fun `a series keeps its volumes' vectors in memory, and gives the room back`() = runBlocking {
+        val directory = AskFixture.temporaryDirectory()
+        try {
+            val store = AskIndexStore(directory)
+            val chapters = listOf(
+                "Ryn waited at the bridge for her brother, Dask, who carried the lantern.",
+                "Marek kept the key to the garden door in a bottle on the table.",
+                "Halvi watched the cat chase a mouse into the pool behind the mill.",
+            )
+            val uuids = listOf(AskFixture.otherBookUuid, "3c3c3c3c-4444-4555-8666-777777777777", "4d4d4d4d-5555-4666-8777-888888888888")
+            val embedder = ScriptedEmbeddingModel()
+            for ((uuid, chapter) in uuids.zip(chapters)) {
+                AskFixture.writeSyntheticIndex(listOf(listOf(chapter)), bookUuid = uuid, directory = directory)
+                assertEquals(1, store.ensureEmbeddings(uuid, embedder))
+            }
+            val everything = ReadingBoundary(spineIndex = 9, charOffset = 0)
+            suspend fun readAll() {
+                for (uuid in uuids) assertEquals(1, store.embeddedSpans(uuid, embedder.modelId, everything).size)
+            }
+
+            // One book's questions keep two books' worth, as they always have.
+            readAll()
+            assertEquals(2, store.cachedSpanBooks())
+
+            // A series of three keeps all three, however often they are read.
+            store.reserveSpanCache(books = 3)
+            repeat(2) { readAll() }
+            assertEquals(3, store.cachedSpanBooks())
+
+            // The sheet closes: back to two, and a third read does not grow it.
+            store.trimSpanCache()
+            assertEquals(2, store.cachedSpanBooks())
+            readAll()
+            assertEquals(2, store.cachedSpanBooks())
+
+            // Memory is asked for back: nothing is kept, and the room a series
+            // was given goes with it.
+            store.reserveSpanCache(books = 3)
+            readAll()
+            store.clearAllSpanCaches()
+            assertEquals(0, store.cachedSpanBooks())
+            readAll()
+            assertEquals(2, store.cachedSpanBooks())
+
+            // Never fewer than two, whatever is asked for.
+            store.reserveSpanCache(books = 0)
+            readAll()
+            assertEquals(2, store.cachedSpanBooks())
+        } finally {
+            AskFixture.remove(directory)
+        }
+    }
+
     // Two passes at once
 
     @Test

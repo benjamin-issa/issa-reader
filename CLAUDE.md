@@ -30,9 +30,10 @@ bring them up is in the README, under "A local server to talk to".
 
 1. **The package suites and the app suite**, every one, through
    `scripts/release-tests.sh`: `swift test --filter` each of `IssaCoreTests`,
-   `IssaEPUBTests`, `IssaRenderTests`, `IssaPlaybackTests`, `IssaUITests` and
-   `IssaAskTests`, one at a time, then `IssaSharedTests` through `xcodebuild
-   test` on a simulator it creates and deletes. It sets `ISSA_RELEASE_RUN=1`,
+   `IssaEPUBTests`, `IssaRenderTests`, `IssaPlaybackTests`, `IssaUITests`,
+   `IssaAskTests` and `IssaWatchCoreTests`, one at a time, then
+   `IssaSharedTests` through `xcodebuild test` on a simulator it creates and
+   deletes. It sets `ISSA_RELEASE_RUN=1`,
    under which a suite whose input is absent records a failure instead of
    skipping, and it fails the run on any skipped test or any suite with no
    `Test run with` line; `.build/release-tests/summary.txt` is the record.
@@ -55,7 +56,17 @@ bring them up is in the README, under "A local server to talk to".
    beta.49's in `v3/beta49/`, beta.56's in `v3/beta56/`, beta.59's in
    `v3/beta59/` and beta.61's in `v3/beta61/`, and the
    read-along books `readalong.epub` (2.x) and `readalong-v3.epub` (3.x) in
-   the `Tests/Fixtures` of `IssaEPUB` and `IssaPlayback`.
+   the `Tests/Fixtures` of `IssaEPUB` and `IssaPlayback`. Two more sets of
+   fixtures are held to the same "beside, never in place of" rule:
+   - **The Watch's link.** Every message the iPhone and the Watch exchange is
+     a property list in `Packages/IssaWatchCore/Tests/Fixtures/link-v1/`. A
+     Watch app and an iPhone app of different builds can meet, so a changed
+     message gets a new file and the old one keeps decoding.
+   - **Catalogs.** The OPDS feeds in `Packages/IssaEPUB/Tests/Fixtures/opds/`
+     and `Packages/IssaCore/Tests/Fixtures/opds/` are hand-written, with
+     public-domain titles only. `Tools/opds-fixture-server.py` serves the same
+     files (open, HTTP Basic and HTTP Digest, each on its own port) for a live
+     pass of the catalog screens.
 2. **The real-alignment suites, with their files present.**
    `RealAlignmentTests` reads a read-along the 2.x server aligned
    (`/tmp/pw2.epub`); `RealAlignmentV3Tests` reads the ones the 3.x servers
@@ -133,6 +144,18 @@ bring them up is in the README, under "A local server to talk to".
    fails and then passes when rerun alone is recorded as a flaky failure to
    fix, not a reason to hold the release.
 
+5. **The Apple Watch's UI check** (`scripts/watch-ui-check.sh`), which opens
+   every screen from a fixture scene rather than a server. It builds once,
+   creates and deletes its own Watch simulators (42 mm, 46 mm and the 49 mm
+   Ultra) and runs all of `IssaWatchUITests` on each. A failure, a skip or a
+   size that ran no tests fails the run. `.build/watch-ui-check/summary.txt`
+   has a PASS or FAIL per size and is the record; the contact sheets in
+   `docs/screenshots/watch/_sheets/` are read by eye. It needs a `python3`
+   with Pillow for the sheets. No simulator is paired with an iPhone here, so
+   the link itself, the audio routes, the Crown, background downloads and
+   complications on a face are tried on a wrist: the list is in
+   `docs/RELEASE.md`, and what was tried is recorded.
+
 If either server cannot be brought up, the release waits. It does not ship on
 the strength of one generation.
 
@@ -203,7 +226,7 @@ tests" on Android means all of these:
    server's sign-in has to see one host throughout.
 4. **Android Auto, on the Desktop Head Unit, against each release pin.**
    `scripts/android-auto-check.sh <label>` walks the checklist:
-   - the Recent, Library and Downloaded tabs;
+   - the Downloaded, Recent and Library tabs, Downloaded first;
    - playing from Recent;
    - the chapter queue;
    - the rate button;

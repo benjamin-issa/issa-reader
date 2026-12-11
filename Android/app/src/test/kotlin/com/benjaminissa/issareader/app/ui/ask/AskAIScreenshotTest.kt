@@ -10,11 +10,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import com.benjaminissa.issareader.app.TestTokens
 import com.benjaminissa.issareader.app.ask.AIKeys
@@ -30,6 +33,7 @@ import com.benjaminissa.issareader.app.ask.SearchModelRow
 import com.benjaminissa.issareader.app.model.PlaybackSettings
 import com.benjaminissa.issareader.app.model.SignOutCentre
 import com.benjaminissa.issareader.app.ui.settings.AddAIAccountSheet
+import com.benjaminissa.issareader.app.ui.settings.ChangeProviderModelScreen
 import com.benjaminissa.issareader.app.ui.settings.ChatGPTConnect
 import com.benjaminissa.issareader.app.ui.settings.ProviderKeyEntry
 import com.benjaminissa.issareader.app.ui.settings.ProviderManagePage
@@ -68,7 +72,7 @@ import java.time.Instant
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(qualifiers = "w402dp-h2200dp-xxhdpi")
+@Config(qualifiers = "w402dp-h2700dp-xxhdpi")
 class AskAIScreenshotTest {
     @get:Rule val compose = createComposeRule()
 
@@ -79,10 +83,25 @@ class AskAIScreenshotTest {
     private val listed = CompletableDeferred<List<ProviderModel>>()
     private val browserAnswer = CompletableDeferred<OpenAiOAuthSession>()
 
+    private val terra = ProviderModel("gpt-6.1-terra", "GPT-6.1 Terra", 1_050_000, supportsEffort = true)
     private val sol = ProviderModel("gpt-6.2-sol", "GPT-6.2 Sol", 1_050_000, supportsEffort = true)
     private val astra = ProviderModel("gpt-6.2-astra", "GPT-6.2 Astra", 1_050_000)
-    private val terra = ProviderModel("gpt-6.1-terra", "GPT-6.1 Terra", 1_050_000)
     private val luna = ProviderModel("gpt-6-luna", "GPT-6 Luna", 400_000)
+
+    /** A ChatGPT plan's list as the catalogue orders it: the model a connection starts on, then the server's order. */
+    private val planModels = listOf(terra, sol, astra, luna)
+
+    /**
+     * A key's list, as the iPhone's fixture has it: the four the app was
+     * tested with, then models it was not, which the page folds under "Other
+     * models".
+     */
+    private val keyModels = planModels + listOf(
+        ProviderModel("gpt-5.6-terra", "GPT-5.6 Terra", 400_000),
+        ProviderModel("gpt-5.6-sol", "GPT-5.6 Sol", 400_000),
+        ProviderModel("gpt-4.1-mini", "GPT-4.1 Mini", 1_000_000),
+        ProviderModel("gpt-4o", "GPT-4o", 128_000),
+    )
     private val opus = ProviderModel("claude-opus-5-5", "Claude Opus 5.5", 1_000_000, supportsEffort = true)
     private val sonnet = ProviderModel("claude-sonnet-5-5", "Claude Sonnet 5.5", 1_000_000)
     private val haiku = ProviderModel("claude-haiku-5-5", "Claude Haiku 5.5", 200_000)
@@ -100,7 +119,7 @@ class AskAIScreenshotTest {
         centre = SignOutCentre(),
         keys = AIKeys(TestTokens(), defaults),
         catalog = { _, _ -> listed.await() },
-        chatGpt = ChatGptSignIn(browser = OpenAiSignInBrowser { _, _, _ -> browserAnswer.await() }, catalog = { listOf(sol, astra, terra, luna) }),
+        chatGpt = ChatGptSignIn(browser = OpenAiSignInBrowser { _, _, _ -> browserAnswer.await() }, catalog = { planModels }),
     )
 
     @After
@@ -146,7 +165,7 @@ class AskAIScreenshotTest {
         defaultPlace = "OpenAI",
         device = DeviceCardModel(available = true, isDefault = false),
         accounts = listOf(
-            AccountRowModel(AccountMethod.CHATGPT, AskAICopy.accountSubChatGpt("GPT-6.2 Sol"), connected = true, isDefault = true),
+            AccountRowModel(AccountMethod.CHATGPT, AskAICopy.accountSubChatGpt("GPT-6.1 Terra"), connected = true, isDefault = true),
             AccountRowModel(AccountMethod.OPENAI_KEY, AskAICopy.REPLACES_CHATGPT, connected = false),
             AccountRowModel(AccountMethod.ANTHROPIC_KEY, AskAICopy.accountSubKey("Claude Opus 5.5"), connected = true, isOn = false),
         ),
@@ -169,10 +188,10 @@ class AskAIScreenshotTest {
 
     @Test fun firstTime() = page(firstTime, "askai-02-first-time-402")
 
-    @Test @Config(qualifiers = "w360dp-h2400dp-xxhdpi")
+    @Test @Config(qualifiers = "w360dp-h2900dp-xxhdpi")
     fun firstTime360() = page(firstTime, "askai-02-first-time-360")
 
-    @Test @Config(qualifiers = "w440dp-h2200dp-xxhdpi")
+    @Test @Config(qualifiers = "w440dp-h2700dp-xxhdpi")
     fun firstTime440() = page(firstTime, "askai-02-first-time-440")
 
     @Test fun firstTimeEInk() = page(firstTime, "askai-02-first-time-eink-402", eink = true)
@@ -181,10 +200,10 @@ class AskAIScreenshotTest {
 
     @Test fun setUp() = page(setUp, "askai-03-set-up-402")
 
-    @Test @Config(qualifiers = "w360dp-h2400dp-xxhdpi")
+    @Test @Config(qualifiers = "w360dp-h2900dp-xxhdpi")
     fun setUp360() = page(setUp, "askai-03-set-up-360")
 
-    @Test @Config(qualifiers = "w440dp-h2200dp-xxhdpi")
+    @Test @Config(qualifiers = "w440dp-h2700dp-xxhdpi")
     fun setUp440() = page(setUp, "askai-03-set-up-440")
 
     @Test fun setUpEInk() = page(setUp, "askai-03-set-up-eink-402", eink = true)
@@ -196,7 +215,7 @@ class AskAIScreenshotTest {
 
     @Test fun noDeviceAI() = page(noDeviceAI, "askai-05-no-device-ai-402")
 
-    @Test @Config(qualifiers = "w360dp-h2400dp-xxhdpi")
+    @Test @Config(qualifiers = "w360dp-h2900dp-xxhdpi")
     fun noDeviceAI360() = page(noDeviceAI, "askai-05-no-device-ai-360")
 
     @Test fun noDeviceAIEInk() = page(noDeviceAI, "askai-05-no-device-ai-eink-402", eink = true)
@@ -216,7 +235,7 @@ class AskAIScreenshotTest {
                 offered = listOf(AskAnswerer.OPENAI, AskAnswerer.DEVICE),
                 switchedOff = listOf(ProviderKind.ANTHROPIC),
                 current = AskAnswerer.OPENAI,
-                title = { AskDefaults.choiceTitle(it, mapOf(AskAnswerer.OPENAI to "GPT-6.2 Sol", AskAnswerer.ANTHROPIC to "Claude Opus 5.5")[it], noun = "phone") },
+                title = { AskDefaults.choiceTitle(it, mapOf(AskAnswerer.OPENAI to "GPT-6.1 Terra", AskAnswerer.ANTHROPIC to "Claude Opus 5.5")[it], noun = "phone") },
                 onChoose = {},
                 onDismiss = {},
                 noun = "phone",
@@ -283,12 +302,15 @@ class AskAIScreenshotTest {
         capture("askai-10-chatgpt-signing-in-402")
     }
 
-    @Test @Config(qualifiers = "w402dp-h1200dp-xxhdpi")
+    // The model pages are drawn at a phone's own height: what they show is
+    // the bar at the foot of the screen, with the list scrolling above it.
+
+    @Test @Config(qualifiers = "w402dp-h874dp-xxhdpi")
     fun chatGptModel() {
         chatGpt()
         compose.onNodeWithTag("aiKey.signInWithChatGPT").performClick()
         browserAnswer.complete(session())
-        waitFor("aiKey.model.gpt-6.2-sol")
+        waitFor("aiKey.model.gpt-6.1-terra")
         capture("askai-11-chatgpt-model-402")
     }
 
@@ -300,14 +322,68 @@ class AskAIScreenshotTest {
         capture("askai-13-key-enter-402")
     }
 
-    @Test @Config(qualifiers = "w402dp-h1200dp-xxhdpi")
-    fun openAiKeyModel() {
-        key(ProviderKind.OPENAI)
+    private fun keyModel(kind: ProviderKind, models: List<ProviderModel>, eink: Boolean = false, fontScale: Float = 1f) {
+        show(eink = eink) {
+            val density = LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale)) {
+                ProviderKeyEntry(kind, coordinator, onBack = {}, onDone = {})
+            }
+        }
+        // At twice the text size the key's own page is longer than a small
+        // screen, and with the band's third label the field begins below it.
+        compose.onNodeWithTag("screen.aiKey").performScrollToNode(hasTestTag("aiKey.field"))
         compose.onNodeWithTag("aiKey.field").performTextInput("sk-proj-test-1")
+        compose.onNodeWithTag("screen.aiKey").performScrollToNode(hasTestTag("aiKey.check"))
         compose.onNodeWithTag("aiKey.check").performClick()
-        listed.complete(listOf(sol, astra, terra, luna))
+        listed.complete(models)
         waitFor("aiKey.agree")
+    }
+
+    /** The tested models, "Other models" folded under them, and the bar: the iPhone sweep's `askModel`. */
+    @Test @Config(qualifiers = "w402dp-h874dp-xxhdpi")
+    fun openAiKeyModel() {
+        keyModel(ProviderKind.OPENAI, keyModels)
         capture("askai-14-key-model-402")
+    }
+
+    @Test @Config(qualifiers = "w360dp-h640dp-xxhdpi")
+    fun openAiKeyModel360() {
+        keyModel(ProviderKind.OPENAI, keyModels)
+        capture("askai-14-key-model-360")
+    }
+
+    @Test @Config(qualifiers = "w402dp-h874dp-xxhdpi")
+    fun openAiKeyModelEInk() {
+        keyModel(ProviderKind.OPENAI, keyModels, eink = true)
+        capture("askai-14-key-model-eink-402")
+    }
+
+    /** At twice the text size on a small phone the bar stops at half the page, and opens on the sentence over its button. */
+    @Test @Config(qualifiers = "w360dp-h640dp-xxhdpi")
+    fun openAiKeyModelLargeText() {
+        keyModel(ProviderKind.OPENAI, keyModels, fontScale = 2f)
+        capture("askai-14-key-model-large-text-360")
+    }
+
+    /** "Other models" unfolded, with the choice inside it: the iPhone sweep's `askModelOthers`. */
+    @Test @Config(qualifiers = "w402dp-h874dp-xxhdpi")
+    fun openAiKeyModelOthers() {
+        keyModel(ProviderKind.OPENAI, keyModels)
+        compose.onNodeWithTag("aiKey.model.others").performClick()
+        compose.onNodeWithTag("screen.aiKey").performScrollToNode(hasTestTag("aiKey.model.gpt-4.1-mini"))
+        compose.onNodeWithTag("aiKey.model.gpt-4.1-mini").performClick()
+        capture("askai-14b-key-model-others-402")
+    }
+
+    /** Folded again over the reader's choice, the row names it. */
+    @Test @Config(qualifiers = "w402dp-h874dp-xxhdpi")
+    fun openAiKeyModelOthersFolded() {
+        keyModel(ProviderKind.OPENAI, keyModels)
+        compose.onNodeWithTag("aiKey.model.others").performClick()
+        compose.onNodeWithTag("screen.aiKey").performScrollToNode(hasTestTag("aiKey.model.gpt-4.1-mini"))
+        compose.onNodeWithTag("aiKey.model.gpt-4.1-mini").performClick()
+        compose.onNodeWithTag("aiKey.model.others").performClick()
+        capture("askai-14c-key-model-others-folded-402")
     }
 
     @Test @Config(qualifiers = "w402dp-h1300dp-xxhdpi")
@@ -338,13 +414,9 @@ class AskAIScreenshotTest {
         capture("askai-17-key-refused-402")
     }
 
-    @Test @Config(qualifiers = "w402dp-h1200dp-xxhdpi")
+    @Test @Config(qualifiers = "w402dp-h874dp-xxhdpi")
     fun anthropicKeyModel() {
-        key(ProviderKind.ANTHROPIC)
-        compose.onNodeWithTag("aiKey.field").performTextInput("sk-ant-test-1")
-        compose.onNodeWithTag("aiKey.check").performClick()
-        listed.complete(listOf(opus, sonnet, haiku))
-        waitFor("aiKey.agree")
+        keyModel(ProviderKind.ANTHROPIC, listOf(opus, sonnet, haiku))
         capture("askai-18-key-model-anthropic-402")
     }
 
@@ -352,14 +424,14 @@ class AskAIScreenshotTest {
 
     @Test @Config(qualifiers = "w402dp-h1300dp-xxhdpi")
     fun manageChatGpt() {
-        coordinator.registerSignIn(ProviderKind.OPENAI, session(), sol, makeDefault = true)
+        coordinator.registerSignIn(ProviderKind.OPENAI, session(), terra, makeDefault = true)
         show { ProviderManagePage(ProviderKind.OPENAI, coordinator, onBack = {}, onChangeModel = {}, onKey = {}) }
         capture("askai-20-manage-chatgpt-402")
     }
 
     @Test @Config(qualifiers = "w402dp-h874dp-xxhdpi")
     fun signOut() {
-        coordinator.registerSignIn(ProviderKind.OPENAI, session(), sol)
+        coordinator.registerSignIn(ProviderKind.OPENAI, session(), terra)
         show { ProviderManagePage(ProviderKind.OPENAI, coordinator, onBack = {}, onChangeModel = {}, onKey = {}) }
         compose.onNodeWithTag("aiKey.remove").performClick()
         capture("askai-21-sign-out-402")
@@ -379,6 +451,34 @@ class AskAIScreenshotTest {
         coordinator.registerKey(ProviderKind.ANTHROPIC, "sk-ant-api03-test-7Qx", opus)
         show(eink = true) { ProviderManagePage(ProviderKind.ANTHROPIC, coordinator, onBack = {}, onChangeModel = {}, onKey = {}) }
         capture("askai-22-manage-key-eink-402")
+    }
+
+    /** Manage › Model, with "Use This Model" in the bar: the iPhone sweep's `askManageModel`. */
+    private fun showManageModel(eink: Boolean = false) {
+        coordinator.registerKey(ProviderKind.OPENAI, "sk-proj-test-1", astra)
+        show(eink = eink) { ChangeProviderModelScreen(ProviderKind.OPENAI, coordinator, onBack = {}) }
+        listed.complete(keyModels)
+        waitFor("aiKey.useModel")
+    }
+
+    @Test @Config(qualifiers = "w402dp-h874dp-xxhdpi")
+    fun manageModel() {
+        showManageModel()
+        capture("askai-22b-manage-model-402")
+    }
+
+    @Test @Config(qualifiers = "w402dp-h874dp-xxhdpi")
+    fun manageModelEInk() {
+        showManageModel(eink = true)
+        capture("askai-22b-manage-model-eink-402")
+    }
+
+    /** With another model picked, the button can be pressed. */
+    @Test @Config(qualifiers = "w402dp-h874dp-xxhdpi")
+    fun manageModelChanged() {
+        showManageModel()
+        compose.onNodeWithTag("aiKey.model.gpt-6-luna").performClick()
+        capture("askai-22c-manage-model-changed-402")
     }
 
     // The search model
@@ -444,7 +544,7 @@ class AskAIScreenshotTest {
                     choices = listOf(AskAnswerer.OPENAI, AskAnswerer.DEVICE),
                     chosen = AskAnswerer.OPENAI,
                     default = AskAnswerer.OPENAI,
-                    title = { AskDefaults.choiceTitle(it, if (it == AskAnswerer.OPENAI) "GPT-6.2 Sol" else null, noun = "phone") },
+                    title = { AskDefaults.choiceTitle(it, if (it == AskAnswerer.OPENAI) "GPT-6.1 Terra" else null, noun = "phone") },
                     band = AskDisclosure.caption(AskAnswerer.OPENAI, chatGptPlan = true, noun = "phone"),
                     onChoose = {},
                     noun = "phone",

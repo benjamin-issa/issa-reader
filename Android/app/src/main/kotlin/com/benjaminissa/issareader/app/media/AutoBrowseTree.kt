@@ -17,8 +17,8 @@ import com.benjaminissa.issareader.playback.android.SessionMediaIds
  * media items.
  *
  * Android Auto draws a media app's root children as tabs and their children
- * as lists, so the shape is CarPlay's: **Recent**, **Library** and
- * **Downloaded**, each a list of playable books — the same contents, order,
+ * as lists, so the shape is CarPlay's: **Downloaded**, **Recent** and
+ * **Library**, in that order, each a list of playable books — the same contents, order,
  * limits and empty messages, because they come from the same
  * [CarCatalogue]. A row says the title, "author · Xh Ym left", how far through
  * it is and whether it will play without a signal, with the square cover.
@@ -51,12 +51,17 @@ object AutoBrowseTree {
     private const val CONTENT_STYLE_SUPPORTED = "android.media.browse.CONTENT_STYLE_SUPPORTED"
 
     /**
-     * The car's catalogue: the server's books and the downloaded set, never a
-     * book from the reader's own files — by its local copy, or by the local
-     * library's own list, whichever says so.
+     * The car's catalogue: the server's books and the ones whose audio is on
+     * the phone, never a book from the reader's own files — by its local
+     * copy, or by the local library's own list, whichever says so.
+     *
+     * @param downloadedAudioUuids the books whose read-along or audiobook is
+     *   on the phone (`AppModel.downloadedAudioUuids`), which is what the
+     *   Downloaded tab promises. Never the library's by-book set: that holds
+     *   a book for its ebook alone.
      */
-    fun catalogue(books: List<Book>, downloadedUuids: Set<String>, localUuids: Set<String> = emptySet()): CarCatalogue =
-        CarCatalogue(books.filter { it.localCopy == null && it.uuid !in localUuids }, downloadedUuids)
+    fun catalogue(books: List<Book>, downloadedAudioUuids: Set<String>, localUuids: Set<String> = emptySet()): CarCatalogue =
+        CarCatalogue(books.filter { it.localCopy == null && it.uuid !in localUuids }, downloadedAudioUuids)
 
     fun shelfId(shelf: CarCatalogue.Shelf): String = SHELF + shelf.rawValue
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Draws the Issa Reader app icon for iOS and macOS.
+"""Draws the Issa Reader app icon for iOS, macOS and the Apple Watch.
 
 Design 2d — "book & headphones" — from the design canvas's App Icon 2d
 Package. The drawing lives in `icon_mark.py` so tvOS draws the same mark;
@@ -22,6 +22,7 @@ OUT = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else "icons")
 REPO = pathlib.Path(__file__).resolve().parents[2]
 IOS = REPO / "Apps/IssaReader-iOS/Assets.xcassets/AppIcon.appiconset"
 MAC = REPO / "Apps/IssaReader-macOS/Assets.xcassets/AppIcon.appiconset"
+WATCH = REPO / "Apps/IssaReader-Watch/Assets.xcassets/AppIcon.appiconset"
 
 
 def square(size, variant):
@@ -47,6 +48,11 @@ if __name__ == "__main__":
             suffix = "@2x" if scale == 2 else ""
             square(points * scale, "default").save(MAC / f"icon_{points}x{points}{suffix}.png")
         print(f"installed into {IOS.name} and {MAC.name}")
+        # The Watch takes the same full-bleed square and cuts its own circle,
+        # which the mark sits wholly inside. The default appearance alone.
+        if WATCH.is_dir():
+            square(1024, "default").save(WATCH / "icon-1024.png")
+            print(f"installed into the Watch's {WATCH.name}")
         print("tvOS assets come from make-tvos-assets.py — run that too")
     else:
         print("asset catalogues not found; wrote to the output directory only")

@@ -70,37 +70,10 @@ public struct SemanticRetriever: Sendable {
         options: AskProfile.SemanticOptions,
         fallbackLimit: Int,
     ) async throws -> [PassageRanker.Ranked]? {
-        let progress = try await store.embeddingProgress(
-            in: bookUUID,
-            modelID: embedder.modelID,
-            upToSpine: boundary.spineIndex,
-            ensureSpans: true,
-        )
-        let missing = max(0, progress.total - progress.embedded)
-        guard progress.total > 0 else { return nil }
-        guard missing <= Limits.inlineEmbeddingCap else {
-            IssaLog.info("ask semantic skipped", [
-                "book": bookUUID,
-                "embedded": String(progress.embedded),
-                "total": String(progress.total),
-                "missing": String(missing),
-            ])
-            return nil
-        }
-        let clock = ContinuousClock()
-        var catchUpMs = 0
-        if missing > 0 {
-            let catchUpStart = clock.now
-            _ = try await store.ensureEmbeddings(
-                in: bookUUID,
-                embedder: embedder,
-                upToSpine: boundary.spineIndex,
-                batchSize: Limits.indexingBatchSize,
-            )
-            catchUpMs = EmbeddingMath.milliseconds(since: catchUpStart, on: clock)
-        }
+        guard let catchUp = try await catchUpForQuery() else { return nil }
         try Task.checkCancellation()
 
+        let clock = ContinuousClock()
         let queryStart = clock.now
         guard let queryVector = try await embedder.embed([sanitisedQuestion], mode: .query).first,
               !queryVector.isEmpty
@@ -152,12 +125,56 @@ public struct SemanticRetriever: Sendable {
             "book": bookUUID,
             "candidates": String(admittedSpans.count),
             "returned": String(reconstructed.count),
-            "catchUpSpans": String(missing),
-            "catchUpMs": String(catchUpMs),
+            "catchUpSpans": String(catchUp.spans),
+            "catchUpMs": String(catchUp.milliseconds),
             "queryMs": String(queryMs),
             "scoreMs": String(EmbeddingMath.milliseconds(since: scoreStart, on: clock)),
         ])
         return reconstructed
+    }
+
+    /// Whether a live question can search this book's read chapters by meaning
+    /// right now, finishing a short tail of unembedded spans on the way.
+    ///
+    /// The one gate for the open book, whether it is asked about alone or as
+    /// the last volume of a series: the model has to be resident, and the
+    /// spans up to the boundary embedded or few enough to finish here
+    /// (`Limits.inlineEmbeddingCap`).
+    ///
+    /// - Returns: how many spans were finished inline and how long that took,
+    ///   or nil when the caller should fall back to keyword search.
+    func catchUpForQuery() async throws -> (spans: Int, milliseconds: Int)? {
+        // Never stall a live question behind a 20–63s cold CoreML compile/load;
+        // fall back immediately to fast keyword/full-read retrieval while
+        // background prewarm finishes for the next question.
+        guard await embedder.isReadyForImmediateQuery() else { return nil }
+        let progress = try await store.embeddingProgress(
+            in: bookUUID,
+            modelID: embedder.modelID,
+            upToSpine: boundary.spineIndex,
+            ensureSpans: true,
+        )
+        let missing = max(0, progress.total - progress.embedded)
+        guard progress.total > 0 else { return nil }
+        guard missing <= Limits.inlineEmbeddingCap else {
+            IssaLog.info("ask semantic skipped", [
+                "book": bookUUID,
+                "embedded": String(progress.embedded),
+                "total": String(progress.total),
+                "missing": String(missing),
+            ])
+            return nil
+        }
+        guard missing > 0 else { return (0, 0) }
+        let clock = ContinuousClock()
+        let catchUpStart = clock.now
+        _ = try await store.ensureEmbeddings(
+            in: bookUUID,
+            embedder: embedder,
+            upToSpine: boundary.spineIndex,
+            batchSize: Limits.indexingBatchSize,
+        )
+        return (missing, EmbeddingMath.milliseconds(since: catchUpStart, on: clock))
     }
 
     /// Pure ranking & selection stage (tested directly without CoreML or SQLite).
@@ -172,59 +189,121 @@ public struct SemanticRetriever: Sendable {
         recencySpans: Int = 3,
         rrfK: Double = Limits.rrfK,
     ) -> [(span: EmbeddedSpan, priority: Int)] {
+        selectPooledSpans(
+            queryVector: queryVector,
+            admittedSpans: admittedSpans.map { (volumeIndex: 0, span: $0) },
+            ftsHitsByVolume: ftsHits.isEmpty ? [] : [(volumeIndex: 0, hits: ftsHits)],
+            currentVolumeIndex: 0,
+            currentBoundary: boundary,
+            limit: limit,
+            currentFloor: 0,
+            neighbourRadius: neighbourRadius,
+            neighbourTopK: neighbourTopK,
+            recencySpans: recencySpans,
+            rrfK: rrfK,
+        ).map { (span: $0.span, priority: $0.priority) }
+    }
+
+    /// Shared pure span selection across one or more volumes (single-book is
+    /// `volumeIndex = 0, currentFloor = 0`). Per-volume FTS hit lists are
+    /// rank-interleaved rather than compared by raw cross-database `bm25()`.
+    ///
+    /// - Parameter currentFloor: how many of the `limit` slots the open book's
+    ///   best hits are guaranteed. The ones the pooled ranking would not have
+    ///   reached are promoted into it.
+    static func selectPooledSpans(
+        queryVector: [Float],
+        admittedSpans: [(volumeIndex: Int, span: EmbeddedSpan)],
+        ftsHitsByVolume: [(volumeIndex: Int, hits: [RetrievedPassage])],
+        currentVolumeIndex: Int,
+        currentBoundary: ReadingBoundary,
+        limit: Int,
+        currentFloor: Int,
+        neighbourRadius: Int = Limits.neighbourRadius,
+        neighbourTopK: Int = Limits.neighbourTopK,
+        recencySpans: Int = 3,
+        rrfK: Double = Limits.rrfK,
+    ) -> [(volumeIndex: Int, span: EmbeddedSpan, priority: Int)] {
         guard !admittedSpans.isEmpty, limit > 0 else { return [] }
 
-        var scoredDense: [(span: EmbeddedSpan, score: Float)] = admittedSpans.map { span in
-            (span, EmbeddingMath.cosine(queryVector, span.vector))
-        }
-        scoredDense.sort { $0.score > $1.score }
+        typealias Candidate = (volumeIndex: Int, span: EmbeddedSpan)
 
         struct SpanKey: Hashable {
+            let volumeIndex: Int
             let spineIndex: Int
             let spanOrdinal: Int
         }
 
-        var ordinalRangesBySpine: [Int: [(startOrdinal: Int, endOrdinal: Int, key: SpanKey)]] = [:]
-        var spanByKey: [SpanKey: EmbeddedSpan] = [:]
-        spanByKey.reserveCapacity(admittedSpans.count)
-        for span in admittedSpans {
-            let key = SpanKey(spineIndex: span.spineIndex, spanOrdinal: span.spanOrdinal)
-            spanByKey[key] = span
-            ordinalRangesBySpine[span.spineIndex, default: []].append(
-                (span.startOrdinal, span.endOrdinal, key),
+        struct SpineKey: Hashable {
+            let volumeIndex: Int
+            let spineIndex: Int
+        }
+
+        func key(_ item: Candidate, offsetBy delta: Int = 0) -> SpanKey {
+            SpanKey(
+                volumeIndex: item.volumeIndex,
+                spineIndex: item.span.spineIndex,
+                spanOrdinal: item.span.spanOrdinal + delta,
             )
         }
 
-        let orderedSpans: [EmbeddedSpan]
-        if ftsHits.isEmpty {
-            orderedSpans = scoredDense.map(\.span)
+        var scoredDense = admittedSpans.map { item in
+            (item: item, score: EmbeddingMath.cosine(queryVector, item.span.vector))
+        }
+        scoredDense.sort { $0.score > $1.score }
+
+        var ordinalRanges: [SpineKey: [(startOrdinal: Int, endOrdinal: Int, key: SpanKey)]] = [:]
+        var spanByKey: [SpanKey: Candidate] = [:]
+        spanByKey.reserveCapacity(admittedSpans.count)
+        for item in admittedSpans {
+            spanByKey[key(item)] = item
+            ordinalRanges[SpineKey(volumeIndex: item.volumeIndex, spineIndex: item.span.spineIndex), default: []]
+                .append((item.span.startOrdinal, item.span.endOrdinal, key(item)))
+        }
+
+        // Rank-interleave FTS hits across volumes (preserving exact single-book
+        // order when `ftsHitsByVolume.count == 1`) so cross-DB IDF skew never
+        // distorts RRF ranks.
+        var ftsRanks: [SpanKey: Int] = [:]
+        let ftsHits = interleave(ftsHitsByVolume.map { group in
+            group.hits.map { (volumeIndex: group.volumeIndex, passage: $0.passage) }
+        })
+        for hit in ftsHits {
+            let ordinal = hit.passage.ordinal
+            let ranges = ordinalRanges[SpineKey(volumeIndex: hit.volumeIndex, spineIndex: hit.passage.spineIndex)]
+            if let match = ranges?.first(where: { ordinal >= $0.startOrdinal && ordinal <= $0.endOrdinal }),
+               ftsRanks[match.key] == nil {
+                ftsRanks[match.key] = ftsRanks.count + 1
+            }
+        }
+        let ordered: [Candidate]
+        if ftsRanks.isEmpty {
+            ordered = scoredDense.map(\.item)
         } else {
-            var ftsRanks: [SpanKey: Int] = [:]
-            var nextRank = 1
-            for hit in ftsHits {
-                let spineIndex = hit.passage.spineIndex
-                let ordinal = hit.passage.ordinal
-                if let ranges = ordinalRangesBySpine[spineIndex],
-                   let match = ranges.first(where: { ordinal >= $0.startOrdinal && ordinal <= $0.endOrdinal }),
-                   ftsRanks[match.key] == nil {
-                    ftsRanks[match.key] = nextRank
-                    nextRank += 1
-                }
+            var fused = scoredDense.enumerated().map { index, scored in
+                let denseScore = 1.0 / (rrfK + Double(index + 1))
+                let ftsScore = ftsRanks[key(scored.item)].map { 1.0 / (rrfK + Double($0)) } ?? 0.0
+                return (item: scored.item, score: denseScore + ftsScore)
             }
-            if ftsRanks.isEmpty {
-                orderedSpans = scoredDense.map(\.span)
-            } else {
-                var fused: [(span: EmbeddedSpan, score: Double)] = []
-                fused.reserveCapacity(scoredDense.count)
-                for (index, item) in scoredDense.enumerated() {
-                    let key = SpanKey(spineIndex: item.span.spineIndex, spanOrdinal: item.span.spanOrdinal)
-                    let denseScore = 1.0 / (rrfK + Double(index + 1))
-                    let ftsScore = ftsRanks[key].map { 1.0 / (rrfK + Double($0)) } ?? 0.0
-                    fused.append((item.span, denseScore + ftsScore))
-                }
-                fused.sort { $0.score > $1.score }
-                orderedSpans = fused.map(\.span)
-            }
+            fused.sort { $0.score > $1.score }
+            ordered = fused.map(\.item)
+        }
+
+        // The primaries, best first. With a floor, the open book's best hits
+        // that the pooled ranking would have left out of its share are
+        // promoted and taken turn about with the pooled ones, so neither band
+        // outranks the other wholesale; everything else follows in pooled order.
+        var primaries = ordered
+        var promoted: Set<SpanKey> = []
+        let floor = min(max(0, currentFloor), limit)
+        if floor > 0 {
+            let pooled = ordered.prefix(limit - floor)
+            let rest = ordered.dropFirst(limit - floor)
+            let owed = floor - pooled.count(where: { $0.volumeIndex == currentVolumeIndex })
+            let promotedHits = rest.filter { $0.volumeIndex == currentVolumeIndex }.prefix(max(0, owed))
+            promoted = Set(promotedHits.map { key($0) })
+            primaries = interleave([Array(pooled), Array(promotedHits)])
+                + rest.filter { !promoted.contains(key($0)) }
         }
 
         // Priority layout designed for `PassageRanker.best` (which breaks ties by
@@ -235,26 +314,29 @@ public struct SemanticRetriever: Sendable {
         //   3, 5, 7, ...  → ±1 neighbour spans (never crossing `boundary`, since
         //                    `spanByKey` holds only `admittedSpans`)
         //   10_000+       → earlier current-chapter recency spans
+        //
+        // One pass, so a priority is given once and only ever grows.
         var selectedPriorities: [SpanKey: Int] = [:]
         var rank = 0
-        for span in orderedSpans {
+        for item in primaries {
+            // A promoted hit keeps its place until it is taken: the hits ahead
+            // of it, and their neighbours, fill only the room left over.
+            promoted.remove(key(item))
+            let cap = limit - promoted.count(where: { selectedPriorities[$0] == nil })
             if selectedPriorities.count >= limit { break }
-            let key = SpanKey(spineIndex: span.spineIndex, spanOrdinal: span.spanOrdinal)
+            guard selectedPriorities.count < cap else { continue }
             let primaryPriority = rank == 0 ? 0 : (rank * 2)
             let neighbourPriority = primaryPriority + 1 + (rank == 0 ? 2 : 0)
             let currentRank = rank
             rank += 1
 
-            if selectedPriorities[key] == nil {
-                selectedPriorities[key] = primaryPriority
+            if selectedPriorities[key(item)] == nil {
+                selectedPriorities[key(item)] = primaryPriority
             }
             if currentRank < neighbourTopK, neighbourRadius > 0 {
                 for delta in -neighbourRadius ... neighbourRadius where delta != 0 {
-                    guard selectedPriorities.count < limit else { break }
-                    let neighbourKey = SpanKey(
-                        spineIndex: span.spineIndex,
-                        spanOrdinal: span.spanOrdinal + delta,
-                    )
+                    guard selectedPriorities.count < cap else { break }
+                    let neighbourKey = key(item, offsetBy: delta)
                     if spanByKey[neighbourKey] != nil, selectedPriorities[neighbourKey] == nil {
                         selectedPriorities[neighbourKey] = neighbourPriority
                     }
@@ -265,28 +347,30 @@ public struct SemanticRetriever: Sendable {
         if recencySpans > 0 {
             let chapterSpans = Array(
                 admittedSpans
-                    .filter { $0.spineIndex == boundary.spineIndex }
+                    .filter { $0.volumeIndex == currentVolumeIndex && $0.span.spineIndex == currentBoundary.spineIndex }
                     .suffix(recencySpans),
             )
             let immediateCount = min(Limits.immediateRecencySpans, chapterSpans.count)
             let immediateStart = chapterSpans.count - immediateCount
-            for (index, span) in chapterSpans.enumerated() {
-                let key = SpanKey(spineIndex: span.spineIndex, spanOrdinal: span.spanOrdinal)
+            for (index, item) in chapterSpans.enumerated() {
                 if index >= immediateStart {
-                    selectedPriorities[key] = min(selectedPriorities[key] ?? 1, 1)
-                } else if selectedPriorities[key] == nil {
+                    selectedPriorities[key(item)] = min(selectedPriorities[key(item)] ?? 1, 1)
+                } else if selectedPriorities[key(item)] == nil {
                     // Lower priority value is kept longer; drop oldest recency
                     // spans first when a full prompt trims its tail.
-                    selectedPriorities[key] = 10_000 + (immediateStart - 1 - index)
+                    selectedPriorities[key(item)] = 10_000 + (immediateStart - 1 - index)
                 }
             }
         }
 
         return selectedPriorities
-            .sorted { ($0.key.spineIndex, $0.key.spanOrdinal) < ($1.key.spineIndex, $1.key.spanOrdinal) }
+            .sorted {
+                ($0.key.volumeIndex, $0.key.spineIndex, $0.key.spanOrdinal)
+                    < ($1.key.volumeIndex, $1.key.spineIndex, $1.key.spanOrdinal)
+            }
             .compactMap { key, priority in
-                guard let span = spanByKey[key] else { return nil }
-                return (span: span, priority: priority)
+                guard let item = spanByKey[key] else { return nil }
+                return (volumeIndex: item.volumeIndex, span: item.span, priority: priority)
             }
     }
 }

@@ -8,6 +8,7 @@ import com.benjaminissa.issareader.core.model.LocalNotice
 import com.benjaminissa.issareader.core.model.ReadingProgress
 import com.benjaminissa.issareader.ui.HtmlText
 import com.benjaminissa.issareader.core.model.wholeSeconds
+import java.io.File
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -28,6 +29,17 @@ data class LocalImport(
     val fileName: String,
     /** Whose missing file this is meant to put back, for "Add Again…". */
     val reattaching: String? = null,
+    /**
+     * The catalog entry this file was downloaded for, when it came from a
+     * catalog rather than the picker.
+     */
+    val origin: LocalCopy.CatalogOrigin? = null,
+    /**
+     * A folder of the app's own that held the download, deleted once this
+     * row has left the list: a file the reader chose is theirs and is never
+     * touched, a file the app fetched is nobody's once it has been copied.
+     */
+    val scratch: File? = null,
     val id: String = UUID.randomUUID().toString(),
     val stage: Stage = Stage.Waiting,
 ) {
@@ -193,7 +205,8 @@ object LocalBooksCopy {
     /** The list's title: "On this phone". */
     val listTitle: String get() = "On this ${LocalDevice.noun}"
 
-    val privacyLine: String get() = "Kept only on this ${LocalDevice.noun}. Nothing is sent to a server."
+    val privacyLine: String
+        get() = "Books are kept only on this ${LocalDevice.noun}. Issa Reader contacts a catalog only to browse and download."
 
     fun notice(notice: LocalNotice): String = when (notice) {
         LocalNotice.NARRATION_UNPLAYABLE ->
@@ -204,24 +217,37 @@ object LocalBooksCopy {
 
     val restoredNotice: String get() = "Add it again from $ORIGINALS_PLACE to keep reading — your place and highlights are kept."
 
+    /**
+     * The same, for a book that was downloaded: there is no original in the
+     * reader's files to point at, and downloading it again puts it back.
+     */
+    fun restoredNotice(fromCatalog: String): String =
+        "Download it again from $fromCatalog, or add its file from $ORIGINALS_PLACE, to keep reading — your place and highlights are kept."
+
     val notOnDevice: String get() = "Not on ${LocalDevice.noun}"
 
     fun alreadyHere(title: String): String = "$title is already on this ${LocalDevice.noun}."
 
-    /** The undo toast: "Removed Dracula. Original kept in your files." */
-    fun removed(titles: List<String>): String =
+    /**
+     * The undo toast: "Removed Dracula. Original kept in your files."
+     *
+     * @param originalsKept whether every book removed was added from the
+     *   reader's files. A downloaded book has no original there, and the
+     *   toast must not say it has.
+     */
+    fun removed(titles: List<String>, originalsKept: Boolean = true): String =
         if (titles.size == 1) {
-            "Removed ${titles[0]}. Original kept in $ORIGINALS_PLACE."
+            "Removed ${titles[0]}." + if (originalsKept) " Original kept in $ORIGINALS_PLACE." else ""
         } else {
-            "Removed ${titles.size} books. Originals kept in $ORIGINALS_PLACE."
+            "Removed ${titles.size} books." + if (originalsKept) " Originals kept in $ORIGINALS_PLACE." else ""
         }
 
     /** What a screen reader says for the toast. */
-    fun removedSpoken(titles: List<String>): String =
+    fun removedSpoken(titles: List<String>, originalsKept: Boolean = true): String =
         if (titles.size == 1) {
-            "Removed ${titles[0]}. The original in $ORIGINALS_PLACE is kept. Undo available."
+            "Removed ${titles[0]}. " + (if (originalsKept) "The original in $ORIGINALS_PLACE is kept. " else "") + "Undo available."
         } else {
-            "Removed ${titles.size} books. The originals in $ORIGINALS_PLACE are kept. Undo available."
+            "Removed ${titles.size} books. " + (if (originalsKept) "The originals in $ORIGINALS_PLACE are kept. " else "") + "Undo available."
         }
 
     /**
@@ -302,9 +328,13 @@ data class LocalBookFacts(
         }
 
     companion object {
-        fun noticeText(notice: LocalRowNotice): String = when (notice) {
+        fun noticeText(notice: LocalRowNotice, book: Book): String = when (notice) {
             is LocalRowNotice.Imported -> LocalBooksCopy.notice(notice.notice)
-            LocalRowNotice.Missing -> LocalBooksCopy.restoredNotice
+            // A downloaded book has no original in the reader's files to send
+            // them back to; its catalog is where it comes from again.
+            LocalRowNotice.Missing ->
+                book.localCopy?.catalog?.let { LocalBooksCopy.restoredNotice(fromCatalog = it.catalogName) }
+                    ?: LocalBooksCopy.restoredNotice
         }
 
         fun noticeAction(notice: LocalRowNotice): String = when (notice) {
@@ -318,6 +348,18 @@ data class LocalBookFacts(
 object LocalBookInfo {
     /** "Added from": where the original is, as a value — "Files" on the iPhone. */
     const val ADDED_FROM = "Your files"
+
+    /** "Added from" for this book: the reader's files, or the catalog it was downloaded from. */
+    fun addedFrom(copy: LocalCopy?): String = copy?.catalog?.catalogName ?: ADDED_FROM
+
+    /**
+     * The line under the card. Only a book from the reader's files has an
+     * original anywhere: a downloaded one's copy here is the only one.
+     */
+    fun footnote(copy: LocalCopy?): String {
+        val catalog = copy?.catalog ?: return "A copy kept by Issa Reader. The original in ${LocalBooksCopy.ORIGINALS_PLACE} stays where it is."
+        return "A copy kept by Issa Reader, downloaded from ${catalog.catalogName}."
+    }
 
     /**
      * The description as text. Calibre and most tools write it as escaped
@@ -345,8 +387,12 @@ object LocalBookInfo {
         return length.replace("Narrated", "Narrated by ${narrators.joinToString(", ")}")
     }
 
-    /** Why a book whose file did not come back from a backup cannot open, and how to bring it back. */
+    /**
+     * Why a book whose file did not come back from a backup cannot open, and
+     * how to bring it back: for a downloaded one, the list's own words.
+     */
     fun missingReason(book: Book, copy: LocalCopy?): String {
+        copy?.catalog?.let { return LocalBooksCopy.restoredNotice(fromCatalog = it.catalogName) }
         val file = copy?.fileName ?: "the file"
         val place = book.progress?.let { " from ${ReadingProgress.percentText(it)}" } ?: ""
         return "Your place and highlights came back from the backup, but the EPUB didn’t. Choose $file again to keep reading$place."
