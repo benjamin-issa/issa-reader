@@ -64,11 +64,11 @@ final class AskCoordinator {
 
     /// The reader's own AI keys, from Settings › Ask AI.
     let keys: AIKeys
-    /// Builds the model for a reader's key. Injectable so a test can answer
-    /// from a script instead of a provider.
-    private let makeProviderModel: @MainActor (ProviderKind, ProviderModel, String) -> any AnswerModel
-    /// Lists the models a key can use. Injectable for the same reason.
-    private let catalog: @Sendable (ProviderKind, String) async throws -> [ProviderModel]
+    /// Builds the model for a reader's key or server. Injectable so a test can
+    /// answer from a script instead of a provider.
+    private let makeProviderModel: @MainActor (ProviderKind, ProviderModel, String, URL?) -> any AnswerModel
+    /// Lists the models a key or server can use. Injectable for the same reason.
+    private let catalog: @Sendable (ProviderKind, String, URL?) async throws -> [ProviderModel]
     /// One model per registered provider, rebuilt when its key or model changes.
     private var providerModels: [ProviderKind: (registration: AIKeys.Registration, credentialID: String, model: any AnswerModel, tokenProvider: OpenAITokenProvider?)] = [:]
     /// Ephemeral random per-book routing keys kept in memory only so separate
@@ -192,8 +192,8 @@ final class AskCoordinator {
         notifier: (any AskNotifying)? = AskNotifier(),
         defaults: UserDefaults = .standard,
         keys: AIKeys? = nil,
-        providerModel: (@MainActor (ProviderKind, ProviderModel, String) -> any AnswerModel)? = nil,
-        catalog: (@Sendable (ProviderKind, String) async throws -> [ProviderModel])? = nil,
+        providerModel: (@MainActor (ProviderKind, ProviderModel, String, URL?) -> any AnswerModel)? = nil,
+        catalog: (@Sendable (ProviderKind, String, URL?) async throws -> [ProviderModel])? = nil,
         deviceAvailability: (@MainActor () -> AskAvailability)? = nil,
         embeddingModel: (any EmbeddingModel)? = nil,
         embeddingHardwareSupported: Bool? = nil,
@@ -229,10 +229,12 @@ final class AskCoordinator {
         // A test that scripts the device model and hands over no keys gets a
         // key store with nothing in it, so nothing it does reads the Keychain.
         self.keys = keys ?? (model == nil ? AIKeys(defaults: defaults) : AIKeys(keychain: NoKeys(), defaults: defaults))
-        makeProviderModel = providerModel ?? { kind, model, key in
-            ProviderAnswerModel(kind: kind, model: model, key: key)
+        makeProviderModel = providerModel ?? { kind, model, key, baseURL in
+            ProviderAnswerModel(kind: kind, model: model, key: key, baseURL: baseURL)
         }
-        self.catalog = catalog ?? { kind, key in try await ProviderCatalog.models(kind, key: key) }
+        self.catalog = catalog ?? { kind, key, baseURL in
+            try await ProviderCatalog.models(kind, key: key, baseURL: baseURL)
+        }
         deviceAvailabilityProvider = deviceAvailability ?? { AskAvailability.current() }
         self.downloadWake = downloadWake ?? DownloadWake().hold
         self.voice = voice ?? AskVoiceSession()
@@ -377,8 +379,21 @@ final class AskCoordinator {
             if let cached = providerModels[kind], cached.registration == registration, cached.credentialID == key {
                 return (cached.model, registration.model)
             }
-            let model = makeProviderModel(kind, registration.model, key)
+            let model = makeProviderModel(kind, registration.model, key, registration.baseURL)
             providerModels[kind] = (registration, key, model, nil)
+            return (model, registration.model)
+        case .noKey:
+            guard let baseURL = registration.baseURL else {
+                providerModels[kind] = nil
+                return nil
+            }
+            let credentialID = "none:\(baseURL.absoluteString)"
+            if let cached = providerModels[kind], cached.registration == registration,
+               cached.credentialID == credentialID {
+                return (cached.model, registration.model)
+            }
+            let model = makeProviderModel(kind, registration.model, "", baseURL)
+            providerModels[kind] = (registration, credentialID, model, nil)
             return (model, registration.model)
         case .chatGPTOAuth:
             guard let oauth = keys.oauthSession(for: kind) else {
@@ -450,6 +465,8 @@ final class AskCoordinator {
         switch registration.authMethod {
         case .apiKey:
             return keys.key(for: kind)
+        case .noKey:
+            return ""
         case .chatGPTOAuth:
             _ = providerModel(for: kind)
             guard let tokenProvider = providerModels[kind]?.tokenProvider else { return nil }
@@ -457,9 +474,9 @@ final class AskCoordinator {
         }
     }
 
-    /// The models a key can use, newest first — which also checks the key.
-    func models(for kind: ProviderKind, key: String) async throws -> [ProviderModel] {
-        try await catalog(kind, key)
+    /// The models a key or server can use, newest first — which also checks the credential.
+    func models(for kind: ProviderKind, key: String, baseURL: URL? = nil) async throws -> [ProviderModel] {
+        try await catalog(kind, key, baseURL)
     }
 
     private func providerTurnstile(for kind: ProviderKind) -> AskTurnstile {
@@ -940,7 +957,11 @@ final class AskCoordinator {
             // model is not installed or read spans are still catching up
             // (> 16 missing), `AskEngine` falls straight back to upstream's
             // whole-book `everythingRead` path.
-            let baseProviderProfile = AskProfile.provider(for: provider.entry, kind: kind)
+            let baseProviderProfile = AskProfile.provider(
+                for: provider.entry,
+                kind: kind,
+                reasoningEffort: keys.registration(for: kind)?.thinking.wireValue,
+            )
             let providerProfile = embedder != nil
                 ? baseProviderProfile.withSemantic(.provider)
                 : baseProviderProfile
@@ -1251,7 +1272,10 @@ final class AskCoordinator {
     static func missingCredential(
         for kind: ProviderKind, chatGPTPlan: Bool, device: String = AskDevice.noun,
     ) -> String {
-        chatGPTPlan
+        if kind == .openAICompatible {
+            return "Add your AI server in Settings › Ask AI."
+        }
+        return chatGPTPlan
             ? "Your ChatGPT sign-in isn't on this \(device). Sign in again in Settings › Ask AI."
             : "Add your \(kind.displayName) key in Settings › Ask AI to ask \(kind.displayName)."
     }

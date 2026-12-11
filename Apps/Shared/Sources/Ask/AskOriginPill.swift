@@ -99,18 +99,18 @@ struct AskOriginLabel: Equatable {
         switch state {
         case let .unanswered(answerer) where answerer.provider != nil:
             let name = providerModel.map { "\(answerer.placeName) · \($0)" } ?? answerer.placeName
-            return AskOriginLabel(
-                glyph: "key",
-                phrase: name,
-                spoken: "Answers are worked out by \(answerer.placeName), with your key",
-            )
+            let glyph = answerer == .openAICompatible ? "server.rack" : "key"
+            let spoken = answerer == .openAICompatible
+                ? "Answers are worked out by your AI server"
+                : "Answers are worked out by \(answerer.placeName), with your key"
+            return AskOriginLabel(glyph: glyph, phrase: name, spoken: spoken)
         case let .answered(.model, answerer) where answerer.provider != nil:
             let name = providerModel.map { "\(answerer.placeName) · \($0)" } ?? answerer.placeName
-            return AskOriginLabel(
-                glyph: "key",
-                phrase: "Answered by \(name)",
-                spoken: "Answered by \(answerer.placeName), with your key",
-            )
+            let glyph = answerer == .openAICompatible ? "server.rack" : "key"
+            let spoken = answerer == .openAICompatible
+                ? "Answered by your AI server"
+                : "Answered by \(answerer.placeName), with your key"
+            return AskOriginLabel(glyph: glyph, phrase: "Answered by \(name)", spoken: spoken)
         case .unanswered(.cloud):
             // Where, in the reader's words, with Apple's own name for it after
             // the dot — the name Settings links to an explanation of.

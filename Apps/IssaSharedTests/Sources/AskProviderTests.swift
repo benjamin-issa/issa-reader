@@ -36,8 +36,8 @@ struct AskProviderTests {
         let device: ScriptedAnswerModel
         let cloud: ScriptedAnswerModel
         var providers: [ProviderKind: ScriptedAnswerModel] = [:]
-        /// Every model the coordinator built for a key, in order: (provider, model id, key).
-        var built: [(ProviderKind, String, String)] = []
+        /// Every model the coordinator built for a key, in order: (provider, model id, key, baseURL).
+        var built: [(ProviderKind, String, String, URL?)] = []
         let keychain: MemoryKeychain
         let directory: URL
         let suite: String
@@ -62,7 +62,7 @@ struct AskProviderTests {
                     contextSize: 200_000,
                 )
             }
-            var builder: ((ProviderKind, ProviderModel, String) -> any AnswerModel)!
+            var builder: ((ProviderKind, ProviderModel, String, URL?) -> any AnswerModel)!
             coordinator = AskCoordinator(
                 store: AskIndexStore(directory: directory),
                 model: device,
@@ -71,12 +71,12 @@ struct AskProviderTests {
                 notifier: nil,
                 defaults: defaults,
                 keys: keys,
-                providerModel: { kind, model, key in builder(kind, model, key) },
-                catalog: { _, _ in [] },
+                providerModel: { kind, model, key, baseURL in builder(kind, model, key, baseURL) },
+                catalog: { _, _, _ in [] },
                 deviceAvailability: { deviceReady ? .available : .unsupportedDevice },
             )
-            builder = { [unowned self] kind, model, key in
-                built.append((kind, model.id, key))
+            builder = { [unowned self] kind, model, key, baseURL in
+                built.append((kind, model.id, key, baseURL))
                 return providers[kind]!
             }
         }
@@ -578,6 +578,36 @@ struct AskProviderTests {
         #expect(before?.phrase == "Anthropic · Claude Sonnet 5.5")
         let after = AskOriginLabel.forState(.answered(.model, .openAI), providerModel: "GPT-6.2 Sol")
         #expect(after?.phrase == "Answered by OpenAI · GPT-6.2 Sol")
+        let custom = AskOriginLabel.forState(.answered(.model, .openAICompatible), providerModel: "qwen4")
+        #expect(custom?.phrase == "Answered by Your AI server · qwen4")
+        #expect(custom?.glyph == "server.rack")
         #expect(AskOriginLabel.forState(.answered(.withheld, .anthropic)) == nil)
+    }
+
+    @Test("an OpenAI-compatible server works without an API key and passes its base URL")
+    func openAICompatibleKeylessAndKeyed() async throws {
+        let rig = try Rig()
+        defer { rig.cleanUp() }
+        let url = URL(string: "http://127.0.0.1:11434/v1/")!
+        let model = ProviderModel(id: "qwen3:32b", displayName: "qwen3:32b", contextSize: 32_768)
+        #expect(rig.coordinator.keys.registerOpenAICompatible(baseURL: url, key: nil, model: model))
+        #expect(rig.coordinator.keys.registration(for: .openAICompatible)?.authMethod == .noKey)
+        #expect(rig.keychain.read(account: ProviderKind.openAICompatible.rawValue) == nil)
+
+        let job = try await rig.ask(.openAICompatible)
+        #expect(job.answeredBy == .openAICompatible)
+        #expect(rig.built.count == 1)
+        #expect(rig.built.first?.0 == .openAICompatible)
+        #expect(rig.built.first?.2 == "")
+        #expect(rig.built.first?.3 == url)
+
+        // Updating to a keyed remote server rebuilds with the new URL and key.
+        let remoteURL = URL(string: "https://openrouter.ai/api/v1/")!
+        #expect(rig.coordinator.keys.registerOpenAICompatible(baseURL: remoteURL, key: "or-key-123", model: model))
+        #expect(rig.coordinator.keys.registration(for: .openAICompatible)?.authMethod == .apiKey)
+        _ = try await rig.ask(.openAICompatible)
+        #expect(rig.built.count == 2)
+        #expect(rig.built[1].2 == "or-key-123")
+        #expect(rig.built[1].3 == remoteURL)
     }
 }

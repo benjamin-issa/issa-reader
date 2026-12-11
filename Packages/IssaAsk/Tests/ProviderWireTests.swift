@@ -805,7 +805,7 @@ struct ToolTurnTextTests {
     /// is in the short list and says "Tested with Issa Reader".
     @Test("each provider's preselected model is one the study marked Tested")
     func preferredIsTested() throws {
-        for kind in ProviderKind.allCases {
+        for kind in ProviderKind.allCases where !kind.testedModelIDs.isEmpty {
             let listed = kind.testedModelIDs.sorted().map {
                 ProviderModel(id: $0, displayName: $0, contextSize: 1_000_000)
             }
@@ -851,6 +851,501 @@ struct ToolTurnTextTests {
             instructions: String, prompt: String, tools: [any AskTool], options: AskGenerationOptions,
         ) -> AsyncThrowingStream<String, any Error> {
             base.answer(instructions: instructions, prompt: prompt, tools: tools, options: options)
+        }
+    }
+}
+
+@Suite("OpenAI-compatible wire")
+struct ChatCompletionsWireTests {
+    private static let localURL = URL(string: "http://127.0.0.1:11434/v1/")!
+    private static let qwen = ProviderModel(
+        id: "qwen4-35b", displayName: "Qwen4 35B", contextSize: 131_072, supportsEffort: false,
+    )
+
+    private static func sse(_ payloads: [String]) -> String {
+        payloads.map { "data: \($0)\n\n" }.joined()
+    }
+
+    private static func chunk(_ object: [String: Any]) -> String {
+        let data = try! JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    @Test("streams delta.content, ignores reasoning_content & empty keepalives, and omits Authorization when keyless")
+    func streamsAndIgnoresReasoning() async throws {
+        let body = Self.sse([
+            // Empty keepalive chunk (as oMLX emits during prefill/thinking)
+            Self.chunk(["choices": [["index": 0, "delta": ["role": "assistant", "content": ""]]]]),
+            // Reasoning chunks must never reach visible output
+            Self.chunk(["choices": [["index": 0, "delta": ["reasoning_content": "Let me think..."]]]]),
+            Self.chunk(["choices": [["index": 0, "delta": ["reasoning": "More hidden thought"]]]]),
+            // Visible answer
+            Self.chunk(["choices": [["index": 0, "delta": ["content": "Alice "]]]]),
+            Self.chunk(["choices": [["index": 0, "delta": ["content": "fell."], "finish_reason": "stop"]]]),
+            // Final usage-only chunk with empty choices array
+            Self.chunk([
+                "choices": [] as [[String: Any]],
+                "usage": [
+                    "prompt_tokens": 120,
+                    "completion_tokens": 14,
+                    "prompt_tokens_details": ["cached_tokens": 80],
+                    "completion_tokens_details": ["reasoning_tokens": 10],
+                ],
+            ]),
+            "[DONE]",
+        ])
+        let (session, id) = StubProvider.session([.init(body: body)])
+        let usageBox = UsageCapture()
+        let model = ProviderAnswerModel(
+            kind: .openAICompatible, model: Self.qwen, key: "", baseURL: Self.localURL,
+            session: session, onUsage: { usageBox.record($0) },
+        )
+        let snapshots = try await collect(model.answer(
+            instructions: "Rules.", prompt: "Question: q", tools: [], options: AskGenerationOptions(maximumResponseTokens: 4_000),
+        ))
+        #expect(snapshots == ["Alice ", "Alice fell."])
+        let sent = try #require(StubProvider.requests(id).first)
+        #expect(sent.url.absoluteString == "http://127.0.0.1:11434/v1/chat/completions")
+        #expect(sent.headers["Authorization"] == nil)
+        let reqBody = sent.body
+        #expect(reqBody["temperature"] == nil && reqBody["top_p"] == nil && reqBody["reasoning_effort"] == nil)
+        #expect(reqBody["max_tokens"] as? Int == 4_000)
+        let messages = try #require(reqBody["messages"] as? [[String: Any]])
+        #expect(messages.first?["role"] as? String == "system")
+        let recorded = try #require(usageBox.last)
+        #expect(recorded["input_tokens"] == "120")
+        #expect(recorded["output_tokens"] == "14")
+        #expect(recorded["cached_tokens"] == "80")
+        #expect(recorded["reasoning_tokens"] == "10")
+    }
+
+    @Test("strips leading <think>...</think> and implicit-open reasoning...</think> blocks")
+    func stripsInlineThinkBlock() async throws {
+        let body = Self.sse([
+            Self.chunk(["choices": [["index": 0, "delta": ["content": "<thi"]]]]),
+            Self.chunk(["choices": [["index": 0, "delta": ["content": "nk>secret chain"]]]]),
+            Self.chunk(["choices": [["index": 0, "delta": ["content": " of thought</th"]]]]),
+            Self.chunk(["choices": [["index": 0, "delta": ["content": "ink>\n\nThe rabbit "]]]]),
+            Self.chunk(["choices": [["index": 0, "delta": ["content": "ran."], "finish_reason": "stop"]]]),
+            "[DONE]",
+        ])
+        let (session, _) = StubProvider.session([.init(body: body)])
+        let model = ProviderAnswerModel(
+            kind: .openAICompatible, model: Self.qwen, key: "sk-local", baseURL: Self.localURL, session: session,
+        )
+        let snapshots = try await collect(model.answer(
+            instructions: "R", prompt: "P", tools: [], options: .init(),
+        ))
+        #expect(snapshots == ["The rabbit ", "The rabbit ran."])
+
+        // Template-injected opening <think>: server only streams `reasoning...</think>answer`.
+        let implicitBody = Self.sse([
+            Self.chunk(["choices": [["index": 0, "delta": ["content": "hidden chain of thought"]]]]),
+            Self.chunk(["choices": [["index": 0, "delta": ["content": "</think>\nThe rabbit ran."], "finish_reason": "stop"]]]),
+            "[DONE]",
+        ])
+        let (session2, _) = StubProvider.session([.init(body: implicitBody)])
+        let model2 = ProviderAnswerModel(
+            kind: .openAICompatible, model: Self.qwen, key: "sk-local", baseURL: Self.localURL, session: session2,
+        )
+        let snapshots2 = try await collect(model2.answer(
+            instructions: "R", prompt: "P", tools: [], options: .init(),
+        ))
+        #expect(snapshots2.last == "The rabbit ran.")
+    }
+
+    @Test("runs searchBook tool calls across char-by-char deltas and keeps tools defined when tool history exists")
+    func toolLoopAndKeepsToolsWithHistory() async throws {
+        let toolTurn = Self.sse([
+            Self.chunk(["choices": [["index": 0, "delta": ["tool_calls": [[
+                "index": 0, "id": "call_abc", "type": "function",
+                "function": ["name": "searchBo", "arguments": "{\"query\":"],
+            ]]]]]]),
+            // Repeated 'o' character must NOT be dropped ("searchBook", never "searchBok")!
+            Self.chunk(["choices": [["index": 0, "delta": ["tool_calls": [[
+                "index": 0, "function": ["name": "o", "arguments": "\"rabbit\"}"],
+            ]]]]]]),
+            Self.chunk(["choices": [["index": 0, "delta": ["tool_calls": [[
+                "index": 0, "function": ["name": "k"],
+            ]]], "finish_reason": "tool_calls"]]]),
+            "[DONE]",
+        ])
+        let answerTurn = Self.sse([
+            Self.chunk(["choices": [["index": 0, "delta": ["content": "It hurried.\nSources: 9"], "finish_reason": "stop"]]]),
+            "[DONE]",
+        ])
+        let (session, id) = StubProvider.session([.init(body: toolTurn), .init(body: answerTurn)])
+        let tool = OneCallTool()
+        let model = ProviderAnswerModel(
+            kind: .openAICompatible, model: Self.qwen, key: "secret-key", baseURL: Self.localURL, session: session,
+        )
+        let snapshots = try await collect(model.answer(
+            instructions: "R", prompt: "P", tools: [tool], options: .init(),
+        ))
+        #expect(snapshots.last == "It hurried.\nSources: 9")
+        #expect(tool.asked == ["rabbit"])
+
+        let requests = StubProvider.requests(id)
+        try #require(requests.count == 2)
+        #expect(requests[0].headers["Authorization"] == "Bearer secret-key")
+        #expect(requests[0].body["tools"] != nil)
+        // Strict servers require `tools` to stay defined whenever `messages` has tool history.
+        #expect(requests[1].body["tools"] != nil)
+        let messages = try #require(requests[1].body["messages"] as? [[String: Any]])
+        let assistant = messages[2]
+        #expect(assistant["role"] as? String == "assistant")
+        #expect(assistant["content"] as? String == "")
+        let toolReply = messages[3]
+        #expect(toolReply["role"] as? String == "tool")
+        #expect(toolReply["tool_call_id"] as? String == "call_abc")
+    }
+
+    @Test("retries without tools on 400 while preserving stream_options usage reporting")
+    func retriesWithoutToolsOn400() async throws {
+        let error400 = "{\"error\":\"This model does not support tools\"}"
+        let okTurn = Self.sse([
+            Self.chunk(["choices": [["index": 0, "delta": ["content": "Answered cleanly."], "finish_reason": "stop"]]]),
+            "[DONE]",
+        ])
+        let (session, id) = StubProvider.session([
+            .init(status: 400, body: error400, contentType: "application/json"),
+            .init(body: okTurn),
+        ])
+        let model = ProviderAnswerModel(
+            kind: .openAICompatible, model: Self.qwen, key: "", baseURL: Self.localURL, session: session,
+        )
+        let snapshots = try await collect(model.answer(
+            instructions: "R", prompt: "P", tools: [RecordingTool()], options: .init(),
+        ))
+        #expect(snapshots == ["Answered cleanly."])
+        let requests = StubProvider.requests(id)
+        try #require(requests.count == 2)
+        #expect(requests[0].body["tools"] != nil)
+        #expect(requests[1].body["tools"] == nil)
+        #expect(requests[1].body["stream_options"] != nil)
+    }
+
+    @Test("detects silent prompt truncation via usage.prompt_tokens without flashing text, and avoids CJK false positives")
+    func detectsSilentTruncation() async throws {
+        let hugePrompt = String(repeating: "The rabbit ran across the field. ", count: 1_200) // ~8K+ floor
+        let truncatedTurn = Self.sse([
+            Self.chunk(["choices": [["index": 0, "delta": ["content": "Half-blind answer."], "finish_reason": "stop"]]]),
+            Self.chunk(["choices": [], "usage": ["prompt_tokens": 4_096, "completion_tokens": 20]]),
+            "[DONE]",
+        ])
+        let (session, id) = StubProvider.session([.init(body: truncatedTurn)])
+        let unknownCtxModel = ProviderModel(
+            id: "ollama-llama", displayName: "ollama-llama",
+            contextSize: ProviderCatalog.defaultOpenAICompatibleContextSize,
+            hasReportedContextSize: false,
+        )
+        let model = ProviderAnswerModel(
+            kind: .openAICompatible, model: unknownCtxModel, key: "", baseURL: Self.localURL, session: session,
+        )
+        let thread = AskThread()
+        var emittedDuringTruncation: [String] = []
+        await #expect(throws: AskFailure.tooMuchContext) {
+            for try await snap in model.answer(
+                instructions: "R", prompt: hugePrompt, tools: [], options: .init(thread: thread),
+            ) {
+                emittedDuringTruncation.append(snap)
+            }
+        }
+        // Unreported-context Turn 1 buffers until usage passes, so nothing flashes live.
+        #expect(emittedDuringTruncation.isEmpty)
+        // Unknown-window servers omit max_tokens so reasoning models aren't cut off.
+        #expect(StubProvider.requests(id).first?.body["max_tokens"] == nil)
+        #expect(thread.isFull)
+        #expect(thread.items == nil)
+
+        // Healthy CJK book (~0.55 tokens/Han char) must NOT false-positive.
+        let cjkPrompt = String(repeating: "兔子跑过了田野。", count: 1_000) // 8,000 CJK chars
+        let healthyCJK = Self.sse([
+            Self.chunk(["choices": [["index": 0, "delta": ["content": "兔子跑了。"], "finish_reason": "stop"]]]),
+            Self.chunk(["choices": [], "usage": ["prompt_tokens": 4_400, "completion_tokens": 10]]),
+            "[DONE]",
+        ])
+        let (session2, _) = StubProvider.session([.init(body: healthyCJK)])
+        let model2 = ProviderAnswerModel(
+            kind: .openAICompatible, model: unknownCtxModel, key: "", baseURL: Self.localURL, session: session2,
+        )
+        let cjkSnapshots = try await collect(model2.answer(
+            instructions: "R", prompt: cjkPrompt, tools: [], options: .init(),
+        ))
+        #expect(cjkSnapshots == ["兔子跑了。"])
+    }
+
+    @Test("echoes reasoning_content and extra_content across tool calls, handles OpenRouter 404/402, EOF, and implicit </think>")
+    func reasoningToolEchoOpenRouterAndEOF() async throws {
+        // 1. DeepSeek reasoning_content + Gemini extra_content thought_signature echoed in tool loop,
+        //    and reasoning_content stripped from saved thread history.
+        let toolTurn = Self.sse([
+            Self.chunk(["choices": [["index": 0, "delta": ["reasoning_content": "Let me search."]]]]),
+            Self.chunk(["choices": [["index": 0, "delta": ["tool_calls": [[
+                "index": 0, "id": "call_sig", "type": "function",
+                "extra_content": ["google": ["thought_signature": "sig_xyz"]],
+                "function": ["name": "searchBook", "arguments": "{\"query\":\"rabbit\"}"],
+            ]]], "finish_reason": "tool_calls"]]]),
+            "[DONE]",
+        ])
+        let finalTurn = Self.sse([
+            Self.chunk(["choices": [["index": 0, "delta": ["content": "Found it."], "finish_reason": "stop"]]]),
+            "[DONE]",
+        ])
+        let (session1, id1) = StubProvider.session([.init(body: toolTurn), .init(body: finalTurn)])
+        let model1 = ProviderAnswerModel(
+            kind: .openAICompatible, model: Self.qwen, key: "k", baseURL: Self.localURL, session: session1,
+        )
+        let thread = AskThread()
+        let snaps = try await collect(model1.answer(
+            instructions: "R", prompt: "P", tools: [OneCallTool()], options: .init(thread: thread),
+        ))
+        #expect(snaps.last == "Found it.")
+        let secondReq = try #require(StubProvider.requests(id1).last)
+        let sentMsgs = try #require(secondReq.body["messages"] as? [[String: Any]])
+        let assistantMsg = sentMsgs[2]
+        #expect(assistantMsg["reasoning_content"] as? String == "Let me search.")
+        let sentCalls = try #require(assistantMsg["tool_calls"] as? [[String: Any]])
+        let extra = sentCalls.first?["extra_content"] as? [String: Any]
+        #expect((extra?["google"] as? [String: Any])?["thought_signature"] as? String == "sig_xyz")
+        thread.keep()
+        let savedMsgs = try #require(thread.decoded)
+        #expect(savedMsgs[1]["reasoning_content"] == nil)
+
+        // 2. OpenRouter 404 "No endpoints found that support tool use" retries without tools.
+        let err404 = "{\"error\":{\"code\":404,\"message\":\"No endpoints found that support tool use\"}}"
+        let (session2, id2) = StubProvider.session([
+            .init(status: 404, body: err404, contentType: "application/json"),
+            .init(body: finalTurn),
+        ])
+        let model2 = ProviderAnswerModel(
+            kind: .openAICompatible, model: Self.qwen, key: "k", baseURL: Self.localURL, session: session2,
+        )
+        let snaps2 = try await collect(model2.answer(
+            instructions: "R", prompt: "P", tools: [RecordingTool()], options: .init(),
+        ))
+        #expect(snaps2 == ["Found it."])
+        #expect(StubProvider.requests(id2).count == 2)
+        #expect(StubProvider.requests(id2)[1].body["tools"] == nil)
+
+        // 3. OpenRouter mid-stream SSE integer error.code 402 maps to outOfCredit.
+        let sse402 = Self.sse([
+            Self.chunk(["error": ["code": 402, "message": "Insufficient credits"]]),
+        ])
+        let (session3, _) = StubProvider.session([.init(body: sse402)])
+        let model3 = ProviderAnswerModel(
+            kind: .openAICompatible, model: Self.qwen, key: "k", baseURL: Self.localURL, session: session3,
+        )
+        await #expect(throws: AskFailure.outOfCredit) {
+            _ = try await collect(model3.answer(instructions: "R", prompt: "P", tools: [], options: .init()))
+        }
+
+        // 4. Mid-stream EOF after partial text (no finish_reason, no [DONE]) throws providerUnreachable.
+        let cutStream = Self.sse([
+            Self.chunk(["choices": [["index": 0, "delta": ["content": "Half a sent"]]]]),
+        ])
+        let (session4, _) = StubProvider.session([.init(body: cutStream)])
+        let model4 = ProviderAnswerModel(
+            kind: .openAICompatible, model: Self.qwen, key: "k", baseURL: Self.localURL, session: session4,
+        )
+        await #expect(throws: AskFailure.providerUnreachable) {
+            _ = try await collect(model4.answer(instructions: "R", prompt: "P", tools: [], options: .init()))
+        }
+
+        // 5. Explicit reasoning_effort is sent when set, and automatically dropped on 400 rejection.
+        let badEffort = "{\"error\":{\"message\":\"Unsupported parameter: reasoning_effort\"}}"
+        let (session5, id5) = StubProvider.session([
+            .init(status: 400, body: badEffort, contentType: "application/json"),
+            .init(body: finalTurn),
+        ])
+        let model5 = ProviderAnswerModel(
+            kind: .openAICompatible, model: Self.qwen, key: "k", baseURL: Self.localURL, session: session5,
+        )
+        let snaps5 = try await collect(model5.answer(
+            instructions: "R", prompt: "P", tools: [RecordingTool()],
+            options: .init(reasoningEffort: "xhigh"),
+        ))
+        #expect(snaps5 == ["Found it."])
+        let reqs5 = StubProvider.requests(id5)
+        try #require(reqs5.count == 2)
+        #expect(reqs5[0].body["reasoning_effort"] as? String == "xhigh")
+        #expect(reqs5[1].body["reasoning_effort"] == nil)
+        #expect(reqs5[1].body["tools"] != nil)
+        #expect(reqs5[1].body["stream_options"] != nil)
+    }
+
+    @Test("maps mid-stream SSE context overflow and excludes reasoning_tokens from committedTokens")
+    func sseOverflowAndReasoningAccounting() async throws {
+        let sseOverflow = Self.sse([
+            Self.chunk(["error": ["message": "request exceeds n_ctx", "code": 400, "type": "exceed_context_size_error"]]),
+        ])
+        let (session1, _) = StubProvider.session([.init(body: sseOverflow)])
+        let model1 = ProviderAnswerModel(
+            kind: .openAICompatible, model: Self.qwen, key: "", baseURL: Self.localURL, session: session1,
+        )
+        await #expect(throws: AskFailure.tooMuchContext) {
+            _ = try await collect(model1.answer(instructions: "R", prompt: "P", tools: [], options: .init()))
+        }
+
+        // Reasoning tokens (1500) must not inflate committedTokens beyond visible answer (20).
+        let thinkTurn = Self.sse([
+            Self.chunk(["choices": [["index": 0, "delta": ["reasoning_content": "lots of thinking"]]]]),
+            Self.chunk(["choices": [["index": 0, "delta": ["content": "Short answer."], "finish_reason": "stop"]]]),
+            Self.chunk(["choices": [], "usage": [
+                "prompt_tokens": 1_000,
+                "completion_tokens": 1_520,
+                "completion_tokens_details": ["reasoning_tokens": 1_500],
+            ]]),
+            "[DONE]",
+        ])
+        let (session2, _) = StubProvider.session([.init(body: thinkTurn)])
+        let model2 = ProviderAnswerModel(
+            kind: .openAICompatible, model: Self.qwen, key: "", baseURL: Self.localURL, session: session2,
+        )
+        let thread = AskThread()
+        _ = try await collect(model2.answer(instructions: "R", prompt: "P", tools: [], options: .init(thread: thread)))
+        thread.keep()
+        #expect(thread.committedTokens == 1_020)
+    }
+
+    @Test("replays plain messages[] across follow-ups via AskThread")
+    func threadReplay() async throws {
+        let first = Self.sse([
+            Self.chunk(["choices": [["index": 0, "delta": ["content": "First answer."], "finish_reason": "stop"]]]),
+            "[DONE]",
+        ])
+        let second = Self.sse([
+            Self.chunk(["choices": [["index": 0, "delta": ["content": "Second answer."], "finish_reason": "stop"]]]),
+            "[DONE]",
+        ])
+        let (session, id) = StubProvider.session([.init(body: first), .init(body: second)])
+        let model = ProviderAnswerModel(
+            kind: .openAICompatible, model: Self.qwen, key: "", baseURL: Self.localURL, session: session,
+        )
+        let thread = AskThread()
+        _ = try await collect(model.answer(instructions: "R", prompt: "Q1", tools: [], options: .init(thread: thread)))
+        thread.keep()
+        _ = try await collect(model.answer(instructions: "R", prompt: "Q2", tools: [], options: .init(thread: thread)))
+        let requests = StubProvider.requests(id)
+        try #require(requests.count == 2)
+        let secondMessages = try #require(requests[1].body["messages"] as? [[String: Any]])
+        #expect(secondMessages.map { $0["role"] as? String } == ["system", "user", "assistant", "user"])
+        #expect(secondMessages[1]["content"] as? String == "Q1")
+        #expect(secondMessages[2]["content"] as? String == "First answer.")
+        #expect(secondMessages[3]["content"] as? String == "Q2")
+    }
+
+    @Test("normalises OpenAI-compatible base URLs and rejects embedded credentials")
+    func urlNormalization() {
+        #expect(ProviderKind.normalizeOpenAICompatibleBaseURL("http://localhost:11434")?.absoluteString
+            == "http://localhost:11434/v1/")
+        #expect(ProviderKind.normalizeOpenAICompatibleBaseURL("http://127.0.0.1:8800/v1")?.absoluteString
+            == "http://127.0.0.1:8800/v1/")
+        #expect(ProviderKind.normalizeOpenAICompatibleBaseURL("https://openrouter.ai/api/v1/")?.absoluteString
+            == "https://openrouter.ai/api/v1/")
+        #expect(ProviderKind.normalizeOpenAICompatibleBaseURL("http://192.168.1.5:1234/v1/chat/completions")?.absoluteString
+            == "http://192.168.1.5:1234/v1/")
+        #expect(ProviderKind.normalizeOpenAICompatibleBaseURL("https://user:pass@example.com/v1") == nil)
+        #expect(ProviderKind.normalizeOpenAICompatibleBaseURL("ftp://example.com/v1") == nil)
+        #expect(ProviderKind.normalizeOpenAICompatibleBaseURL("not a url") == nil)
+        #expect(ProviderKind.isLoopbackHost(URL(string: "http://127.0.0.1:8800/v1/")!))
+        #expect(ProviderKind.isLoopbackHost(URL(string: "http://localhost:11434/v1/")!))
+        #expect(!ProviderKind.isLoopbackHost(URL(string: "http://192.168.1.20:11434/v1/")!))
+    }
+
+    @Test("parses /v1/models (object or bare array), ignores n_ctx_train, and sorts embeddings last")
+    func catalogAndErrors() async throws {
+        let json = """
+        {"data":[
+            {"id":"nomic-embed-text","context_length":8192},
+            {"id":"Qwen4-35B-A3B-oQ6e-mtp","max_model_len":524288},
+            {"id":"llama3.2:latest"},
+            {"id":"deepseek/deepseek-r1","context_length":131072},
+            {"id":"local-gguf","meta":{"n_ctx_train":131072}}
+        ]}
+        """
+        let (session, id) = StubProvider.session([.init(body: json, contentType: "application/json")])
+        let models = try await ProviderCatalog.models(.openAICompatible, key: "", baseURL: Self.localURL, session: session)
+        let byID = Dictionary(uniqueKeysWithValues: models.map { ($0.id, $0) })
+        #expect(models.last?.id == "nomic-embed-text")
+        #expect(byID["Qwen4-35B-A3B-oQ6e-mtp"]?.contextSize == 524_288)
+        #expect(byID["Qwen4-35B-A3B-oQ6e-mtp"]?.hasReportedContextSize == true)
+        #expect(byID["llama3.2:latest"]?.contextSize == ProviderCatalog.defaultOpenAICompatibleContextSize)
+        #expect(byID["llama3.2:latest"]?.hasReportedContextSize == false)
+        #expect(byID["deepseek/deepseek-r1"]?.contextSize == 131_072)
+        // n_ctx_train is training max, not runtime loaded window, so it must NOT be trusted.
+        #expect(byID["local-gguf"]?.hasReportedContextSize == false)
+        #expect(StubProvider.requests(id).first?.headers["Authorization"] == nil)
+
+        // Together AI bare-array `/v1/models`
+        let bareArray = """
+        [{"id":"meta-llama/Llama-3.3-70B-Instruct-Turbo","context_length":131072}]
+        """
+        let (session2, _) = StubProvider.session([.init(body: bareArray, contentType: "application/json")])
+        let togetherModels = try await ProviderCatalog.models(.openAICompatible, key: "tok", baseURL: Self.localURL, session: session2)
+        #expect(togetherModels.first?.id == "meta-llama/Llama-3.3-70B-Instruct-Turbo")
+        #expect(togetherModels.first?.contextSize == 131_072)
+
+        // llama-server overflow & LM Studio string error mapping
+        let overflow = ProviderHTTP.APIError(
+            status: 400,
+            body: Data("{\"error\":{\"code\":400,\"type\":\"exceed_context_size_error\",\"message\":\"request exceeds the available context size\"}}".utf8),
+        )
+        #expect(ProviderHTTP.failure(.openAICompatible, overflow) == .tooMuchContext)
+
+        let lmStudioErr = ProviderHTTP.APIError(
+            status: 400,
+            body: Data("{\"error\":\"The prompt exceeds context length\"}".utf8),
+        )
+        #expect(ProviderHTTP.failure(.openAICompatible, lmStudioErr) == .tooMuchContext)
+
+        let noLoadedModel = ProviderHTTP.APIError(
+            status: 400,
+            body: Data("{\"error\":\"No models loaded\"}".utf8),
+        )
+        #expect(ProviderHTTP.failure(.openAICompatible, noLoadedModel) == .modelUnavailable)
+    }
+
+    @Test("gives every OpenAI-compatible model full frontier passages retrieval without excerpt downgrades")
+    func fullFrontierOpenAICompatibleProfile() {
+        let small = ProviderModel(id: "llama-8b", displayName: "Llama 8B", contextSize: 32_768)
+        let smallProfile = AskProfile.provider(for: small, kind: .openAICompatible)
+        #expect(smallProfile.shape == .passages)
+        #expect(smallProfile.usesSearchTool)
+        #expect(smallProfile.excerptLimit == 60)
+        #expect(smallProfile.recencyPassages == 40)
+        #expect(smallProfile.passageCeiling == 20_000)
+        #expect(smallProfile.responseTokens == 8_000)
+
+        let large = ProviderModel(id: "qwen4", displayName: "Qwen4", contextSize: 524_288)
+        let largeProfile = AskProfile.provider(for: large, kind: .openAICompatible)
+        #expect(largeProfile.shape == .passages)
+        #expect(largeProfile.usesSearchTool)
+        #expect(largeProfile.excerptLimit == 60)
+        #expect(largeProfile.passageCeiling == 20_000)
+
+        let openAI = ProviderModel(id: "gpt-6.2-sol", displayName: "GPT-6.2 Sol", contextSize: 1_050_000)
+        #expect(AskProfile.provider(for: openAI, kind: .openAI).shape == .everythingRead)
+    }
+
+    private final class UsageCapture: @unchecked Sendable {
+        private let lock = NSLock()
+        private var latest: [String: String]?
+        var last: [String: String]? { lock.withLock { latest } }
+        func record(_ usage: [String: String]) { lock.withLock { latest = usage } }
+    }
+
+    private final class OneCallTool: AskTool, @unchecked Sendable {
+        let name = "searchBook"
+        let toolDescription = "Search the book."
+        let callLimit = 1
+        private let lock = NSLock()
+        private var queries: [String] = []
+        var asked: [String] { lock.withLock { queries } }
+        var parametersJSONSchema: String? { BookSearchTool.parametersJSONSchema }
+        func call(query: String) async -> String {
+            lock.withLock { queries.append(query) }
+            return "[9] (Section 3) The rabbit hurried by."
         }
     }
 }

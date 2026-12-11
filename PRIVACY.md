@@ -28,11 +28,12 @@ you turn on Apple's servers in Settings › Ask AI, a question you send there go
 to Apple's Private Cloud Compute, with passages from the book you are reading,
 up to your place (and, when you choose to ask across a series, excerpts from
 earlier downloaded whole-number books in that series).
-If you connect your own Anthropic or OpenAI account in Settings › Ask AI (an API
-key, or your ChatGPT sign-in), a question you send to that provider goes there,
-with the book you are reading up to your place (and, when you choose to ask across a series, excerpts from
-earlier downloaded whole-number books in that series), under your account with
-them. Nothing changes unless you turn one of these on.
+If you connect your own Anthropic or OpenAI account — or configure an
+OpenAI-compatible server by address — in Settings › Ask AI, a question you send
+there goes to that provider or server, with the book you are reading up to your
+place (and, when you choose to ask across a series, excerpts from earlier
+downloaded whole-number books in that series), under your account or server
+terms. Nothing changes unless you turn one of these on.
 
 The rest of this document says exactly what that means, because Apple's
 [App Store Review Guideline 5.1.1(i)](https://developer.apple.com/app-store/review/guidelines/#privacy)
@@ -49,7 +50,7 @@ so they are named up front.
 | **Issa Reader** (this app) | Software that runs on your Apple devices. Published by the developer named at the end of this policy. Collects nothing. |
 | **Your Storyteller server** | A computer you or somebody you know operates, at an address you type into the app. It holds your library and your reading position. **It is not operated by the developer of Issa Reader.** |
 | **Apple** | Distributes the app, and provides system features the app uses. Apple's own privacy policy governs anything Apple receives. |
-| **An AI provider you choose** (optional) | Anthropic or OpenAI, only if you add your own API key in Settings › Ask AI, or sign in there with your ChatGPT account. Their privacy policy governs what they receive, under your account with them. |
+| **An AI provider or server you choose** (optional) | Anthropic or OpenAI (with your own API key or ChatGPT sign-in), or an OpenAI-compatible server you configure by address in Settings › Ask AI. Its privacy policy — or whoever operates the server — governs what it receives. |
 | **A catalog you add** (optional) | A book catalog (OPDS) at an address you type into the app, run by whoever publishes it. **It is not operated by the developer of Issa Reader.** Its operator's own policy governs what it receives. |
 
 This policy covers the first only. What your server does with your data is
@@ -83,7 +84,10 @@ described in the next section.
   never restored to a different one from a backup, and never written to the log
   — with the provider and model you chose for each. If you connect with ChatGPT,
   a random per-device installation identifier is also kept in local preferences
-  for OpenAI's OAuth client registration.
+  for OpenAI's OAuth client registration. If you add an OpenAI-compatible
+  server, its address, chosen model and optional thinking setting are kept in
+  local preferences (and any API key you add is stored in the device-only
+  Keychain above).
 - **The address of your server**, as you typed it.
 - **A cached copy of your library** — titles, authors, cover images, chapters and
   reading progress — in a local database, so the app works offline.
@@ -219,42 +223,47 @@ against fixed SHA-256 checksums on your device before they are used. No book
 text, question or account data is sent to either, and once downloaded the model
 runs completely offline on your device.
 
-**3. An AI provider, only with your own key or ChatGPT account.** In Settings ›
-Ask AI you can add an Anthropic or OpenAI API key of your own, or sign in with
-your ChatGPT account (`auth.openai.com`) to use your ChatGPT plan. Nothing about
-Ask changes until you do. Adding one shows what will be sent and to whom, and
-saves nothing until you agree. After that, a question goes to that provider only
-when you choose it in the Ask screen, or make it your default in Settings: the
-question and the book you are reading, up to your place (plus, when you choose
-to ask across a series, excerpts from anywhere in earlier whole-number books of
-that series already downloaded on your device, with the number of the book you
-are reading, the numbers of the earlier books, and the numbers of any that
-could not be searched). With an API key, when the question and the book text
-together come close to what the model can take — in practice, a long book, however
-short the question — they may first be sent to the same provider's
-token-counting service, to measure whether they fit; that request carries the
-same question and book text, to the same company, under the same key. If you ask follow-up
-questions while that Ask screen stays open, earlier questions and answers from
-that screen are sent again to the same provider so it can keep the thread
-together. Everything in the conversation stays in memory only and is gone when
-you close the screen — or, if an answer is still on its way when you close it,
-once you have seen that answer. With OpenAI, every question about a book, the
-first as well as any follow-up, also carries a random caching identifier, so
-OpenAI can reuse work it has already done on the same book. It carries nothing
-about you or the book, but it stays the same for that book until you close the
-app, sign out, or remove your key or sign-in, so OpenAI can tell that those
-questions came from the same place. Anthropic is sent no identifier. It is sent under your
-account (billed to your API account or counted toward your ChatGPT plan). Each
-connected account has a switch in Settings › Ask AI that leaves it out of the
-Ask screen without disconnecting it. The
-app asks OpenAI not to store the conversation. What each provider keeps of what
-it receives, and for how long, is governed by its own privacy policy
+**3. An AI provider or server you choose, only with your own key, ChatGPT
+account, or server address.** In Settings › Ask AI you can add an Anthropic or
+OpenAI API key of your own, sign in with your ChatGPT account
+(`auth.openai.com`) to use your ChatGPT plan, or configure an OpenAI-compatible
+server by address (for example Ollama, LM Studio, `llama-server`, or
+OpenRouter). Nothing about Ask changes until you do. Adding one shows what will
+be sent and to whom, and saves nothing until you agree. After that, a question
+goes to that provider or server only when you choose it in the Ask screen, or
+make it your default in Settings: the question and the book you are reading, up
+to your place (plus, when you choose to ask across a series, excerpts from
+anywhere in earlier whole-number books of that series already downloaded on your
+device, with the number of the book you are reading, the numbers of the earlier
+books, and the numbers of any that could not be searched). With an API key, when
+the question and the book text together come close to what the model can take —
+in practice, a long book, however short the question — they may first be sent to
+the same provider's token-counting service, to measure whether they fit; that
+request carries the same question and book text, to the same company, under the
+same key. If you ask follow-up questions while that Ask screen stays open,
+earlier questions and answers from that screen are sent again to the same
+provider or server so it can keep the thread together. Everything in the
+conversation stays in memory only and is gone when you close the screen — or, if
+an answer is still on its way when you close it, once you have seen that answer.
+With OpenAI, every question about a book, the first as well as any follow-up,
+also carries a random caching identifier, so OpenAI can reuse work it has
+already done on the same book. It carries nothing about you or the book, but it
+stays the same for that book until you close the app, sign out, or remove your
+key or sign-in, so OpenAI can tell that those questions came from the same
+place. Anthropic and OpenAI-compatible servers are sent no identifier. It is
+sent under your account or server setup (billed to your API account, counted
+toward your ChatGPT plan, or run on the server you chose). Each connected account
+or server has a switch in Settings › Ask AI that leaves it out of the Ask screen
+without disconnecting it. The app asks OpenAI not to store the conversation.
+What each provider keeps of what it receives, and for how long, is governed by
+its own privacy policy
 ([Anthropic](https://www.anthropic.com/legal/privacy),
-[OpenAI](https://openai.com/policies/privacy-policy/)) and your account with
-it. On a device that cannot run Apple
-Intelligence, a key or ChatGPT account you connect is what answers. If the
-provider cannot answer, the app says why; it never sends the question somewhere
-else on its own. The developer receives nothing.
+[OpenAI](https://openai.com/policies/privacy-policy/)) and your account with it,
+or — for an OpenAI-compatible server you configure — by whoever operates that
+server. On a device that cannot run Apple Intelligence, an account or server you
+connect is what answers. If the provider or server cannot answer, the app says
+why; it never sends the question somewhere else on its own. The developer
+receives nothing.
 
 **4. A catalog, only if you add one (from version 1.11.0).** On the sign-in
 screen and under **On this iPhone** (**On this iPad**, **Books on This Mac**)
@@ -393,9 +402,9 @@ Apple's guideline requires that any third party receiving user data offer
 equivalent protection. **No third party receives user data from this app**, so
 the requirement is satisfied by there being nothing to pass on. The exceptions
 are yours to make: a question you choose to send to Apple's servers, which
-Apple's privacy policy governs; one you choose to send to an AI provider with
-your own key or ChatGPT sign-in, which goes to your own account with them under
-their terms; and the requests you make of a catalog you added. For
+Apple's privacy policy governs; one you choose to send to an AI provider or
+OpenAI-compatible server you configured, which goes there under your account or
+server operator's terms; and the requests you make of a catalog you added. For
 completeness:
 
 - **GRDB** — a database library. Runs entirely on your device; sends nothing.
@@ -407,6 +416,10 @@ completeness:
 - **Anthropic and OpenAI** — receive nothing unless you add your own key, or
   sign in with ChatGPT, and send a question to them, as described above.
   Signing in with ChatGPT is itself a request to OpenAI.
+- **An OpenAI-compatible AI server you configure** — receives nothing unless you
+  enter its address and send a question to it, as described above. What it does
+  with that data is governed by whoever operates it (which may be you, on your
+  own machine, or a hosted provider such as OpenRouter).
 - **GitHub** — serves the optional search model's files if you choose to
   download it and Apple cannot supply them, and receives nothing about you,
   your books or your questions beyond that download request.
@@ -484,11 +497,12 @@ supplies none.
 
 Your sign-in token, any AI key or ChatGPT sign-in you add, and any catalog
 password are stored in the system Keychain rather than in ordinary app storage.
-Network requests to your server use HTTPS wherever your server offers it;
-if you deliberately enter an `http://` address for a server on your own network,
-the app honours that choice, and that traffic is unencrypted. The same holds for
-a catalog, where the app also warns you before a password would travel
-unencrypted. Requests to an AI provider and to OpenAI's sign-in use HTTPS only.
+Network requests to your server or AI server use HTTPS wherever the server
+offers it; if you deliberately enter an `http://` address for a server on your
+own network, the app honours that choice (and warns when connecting to a
+non-local `http://` AI server), and that traffic is unencrypted. The same holds
+for a catalog, where the app also warns you before a password would travel
+unencrypted. Requests to Anthropic, OpenAI, and OpenAI's sign-in use HTTPS only.
 Data on your device is protected by your device passcode and Apple's file
 protection.
 

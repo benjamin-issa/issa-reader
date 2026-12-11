@@ -50,7 +50,7 @@
 		<true/>
 	</dict>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Issa Reader connects to a Storyteller server or an OPDS catalog on your local network.</string>
+	<string>Issa Reader connects to a Storyteller server, an OPDS catalog, or any local AI server you configure on your local network.</string>
 	<!-- Must match BookActivity.type: the system refuses to advertise or
 	     continue a custom activity the app has not declared, so without this
 	     Handoff was silently dead in both directions. -->

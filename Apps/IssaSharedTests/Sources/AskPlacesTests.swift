@@ -128,7 +128,9 @@ struct AskPlacesTests {
         Case(deviceSupported: true, serversOn: true, cloudOffered: false, registered: [], off: [], offered: [.device]),
         // A device that cannot run Apple Intelligence offers neither.
         Case(deviceSupported: false, serversOn: true, cloudOffered: true, registered: [], off: [], offered: []),
-        // Providers, always OpenAI before Anthropic whatever order they came in.
+        // Providers, always OpenAI before Anthropic before OpenAI-compatible whatever order they came in.
+        Case(deviceSupported: true, serversOn: true, cloudOffered: true, registered: [.openAICompatible, .anthropic, .openAI], off: [],
+             offered: [.device, .cloud, .openAI, .anthropic, .openAICompatible]),
         Case(deviceSupported: true, serversOn: true, cloudOffered: true, registered: [.anthropic, .openAI], off: [],
              offered: [.device, .cloud, .openAI, .anthropic]),
         Case(deviceSupported: true, serversOn: false, cloudOffered: true, registered: [.anthropic], off: [],

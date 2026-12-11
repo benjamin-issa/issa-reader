@@ -54,17 +54,26 @@ struct AskProviderManagePage: View {
 
     private func content(_ registration: AIKeys.Registration) -> some View {
         let isChatGPT = registration.authMethod == .chatGPTOAuth
+        let isCustomServer = kind == .openAICompatible
+        let serverHost = ProviderKind.serverDisplayHost(registration.baseURL)
         let on = Binding(
             get: { isOn },
             set: { AskDefaults.setProvider(kind, on: $0, settings: settings) },
         )
+        let subtitle = if isCustomServer {
+            serverHost
+        } else if isChatGPT {
+            AskAICopy.manageSubtitleChatGPT
+        } else {
+            AskAICopy.manageSubtitleKey
+        }
         return ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 12) {
-                    AskIconCircle(symbol: "person", tone: Palette.Band.provider, size: 44)
+                    AskIconCircle(symbol: isCustomServer ? "server.rack" : "person", tone: Palette.Band.provider, size: 44)
                     VStack(alignment: .leading, spacing: 2) {
                         AskTitleWithBadge(title: kind.displayName, isDefault: isDefault, font: .title3.weight(.semibold))
-                        Text(isChatGPT ? AskAICopy.manageSubtitleChatGPT : AskAICopy.manageSubtitleKey)
+                        Text(subtitle)
                             .font(.subheadline)
                             .foregroundStyle(Palette.inkSecondary)
                     }
@@ -111,7 +120,22 @@ struct AskProviderManagePage: View {
                 .padding(.top, 8)
 
                 VStack(spacing: 0) {
-                    if isChatGPT {
+                    if isCustomServer {
+                        LabeledContent(AskAICopy.manageServerAddress, value: serverHost)
+                            .foregroundStyle(Palette.ink)
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 14)
+                            .accessibilityIdentifier("aiServer.address")
+                        divider
+                        LabeledContent(
+                            AskAICopy.manageKey,
+                            value: registration.authMethod == .noKey ? AskAICopy.manageServerKeyNone : maskedKey,
+                        )
+                        .foregroundStyle(Palette.ink)
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 14)
+                        .accessibilityIdentifier("aiKey.key")
+                    } else if isChatGPT {
                         LabeledContent(
                             AskAICopy.manageAccount,
                             value: coordinator.keys.oauthAccountEmail(for: kind) ?? AskAICopy.chatGPTTitle,
@@ -147,15 +171,39 @@ struct AskProviderManagePage: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("aiKey.changeModel")
+                    if isCustomServer {
+                        divider
+                        HStack {
+                            Text(AskAICopy.manageThinking).foregroundStyle(Palette.ink)
+                            Spacer()
+                            Picker(
+                                AskAICopy.manageThinking,
+                                selection: Binding(
+                                    get: { registration.thinking },
+                                    set: { coordinator.keys.setThinking($0, for: kind) },
+                                ),
+                            ) {
+                                ForEach(OpenAICompatibleThinking.allCases, id: \.self) { level in
+                                    Text(AskAICopy.thinkingLabel(level)).tag(level)
+                                }
+                            }
+                            .pickerStyle(.menu)
+                            .labelsHidden()
+                            .tint(Palette.inkSecondary)
+                            .accessibilityIdentifier("aiServer.thinking")
+                        }
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 10)
+                    }
                 }
                 .askRowGroup()
                 .padding(.top, 20)
 
                 AskSectionHeader(title: AskAICopy.manageHeader)
                 VStack(alignment: .leading, spacing: 12) {
-                    AskDisclosureBand(disclosure: .provider(kind))
+                    AskDisclosureBand(disclosure: isCustomServer ? .server(serverHost) : .provider(kind))
                     AskFactRow(fact: AskFact(
-                        symbol: "creditcard",
+                        symbol: isCustomServer ? "server.rack" : "creditcard",
                         text: isChatGPT ? AskAICopy.chatGPTFactCost : AskAICopy.keyFactCost(kind),
                     ))
                     AskGovernedBy.provider(kind)
@@ -175,12 +223,12 @@ struct AskProviderManagePage: View {
                             .accessibilityIdentifier("aiKey.signInAgain")
                         divider
                     }
-                    Button(isChatGPT ? AskAICopy.useKeyInstead : AskAICopy.manageReplaceKey) {
-                        // Straight to the key page: the reader chose a key.
-                        // A ChatGPT sign-in in place of an OpenAI key is the
-                        // accounts card's ChatGPT row, which says it replaces
-                        // the key.
-                        replacing = .key(kind)
+                    Button(
+                        isCustomServer
+                            ? AskAICopy.manageEditServer
+                            : (isChatGPT ? AskAICopy.useKeyInstead : AskAICopy.manageReplaceKey),
+                    ) {
+                        replacing = isCustomServer ? .customServer : .key(kind)
                     }
                     .buttonStyle(AskTextButtonStyle())
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -188,7 +236,12 @@ struct AskProviderManagePage: View {
                     .padding(.vertical, 14)
                     .accessibilityIdentifier("aiKey.replace")
                     divider
-                    Button(isChatGPT ? AskAICopy.manageSignOut : AskAICopy.manageRemoveKey, role: .destructive) {
+                    Button(
+                        isCustomServer
+                            ? AskAICopy.manageRemoveServer
+                            : (isChatGPT ? AskAICopy.manageSignOut : AskAICopy.manageRemoveKey),
+                        role: .destructive,
+                    ) {
                         confirmingRemoval = true
                     }
                     .buttonStyle(AskTextButtonStyle(color: Palette.alert))
@@ -199,7 +252,11 @@ struct AskProviderManagePage: View {
                 }
                 .askRowGroup()
                 .padding(.top, 20)
-                AskSectionNote(text: isChatGPT ? AskAICopy.manageFooterSignIn : AskAICopy.manageFooterKey)
+                AskSectionNote(
+                    text: isCustomServer
+                        ? AskAICopy.manageFooterServer
+                        : (isChatGPT ? AskAICopy.manageFooterSignIn : AskAICopy.manageFooterKey),
+                )
             }
             .padding(.horizontal, 16)
             .padding(.bottom, 32)
@@ -211,7 +268,12 @@ struct AskProviderManagePage: View {
             isPresented: $confirmingRemoval,
         ) {
             Button(AskAICopy.cancel, role: .cancel) {}
-            Button(isChatGPT ? AskAICopy.signOutConfirm : AskAICopy.manageRemoveKey, role: .destructive) {
+            Button(
+                isCustomServer
+                    ? AskAICopy.manageRemoveServer
+                    : (isChatGPT ? AskAICopy.signOutConfirm : AskAICopy.manageRemoveKey),
+                role: .destructive,
+            ) {
                 coordinator.removeKey(kind)
                 AskDefaults.providerRemoved(kind, settings: settings)
                 dismiss()
@@ -229,10 +291,18 @@ struct AskProviderManagePage: View {
     /// "sk-ant-…7Qx": enough to tell which key it is, and no more. Read from
     /// the Keychain here and nowhere else but when a question is sent.
     private var maskedKey: String {
-        guard let key = coordinator.keys.key(for: kind), key.count > 6 else {
+        guard let key = coordinator.keys.key(for: kind) else {
             return AskAICopy.keyPlaceholder(kind)
         }
-        let prefix = kind == .anthropic ? "sk-ant-" : (key.hasPrefix("sk-proj-") ? "sk-proj-" : "sk-")
+        guard key.count > 6 else {
+            return kind == .openAICompatible ? "••••••" : AskAICopy.keyPlaceholder(kind)
+        }
+        let prefix: String
+        switch kind {
+        case .anthropic: prefix = "sk-ant-"
+        case .openAI: prefix = key.hasPrefix("sk-proj-") ? "sk-proj-" : "sk-"
+        case .openAICompatible: prefix = ""
+        }
         return "\(prefix)…\(key.suffix(3))"
     }
 }

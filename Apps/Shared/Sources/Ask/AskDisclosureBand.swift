@@ -100,6 +100,10 @@ struct AskDisclosure: Hashable {
         AskDisclosure(kind: .provider, heading: AskAICopy.bandKey(kind), sent: Sent.allCases)
     }
 
+    @MainActor static func server(_ host: String) -> AskDisclosure {
+        AskDisclosure(kind: .provider, heading: AskAICopy.bandServer(host), sent: Sent.allCases)
+    }
+
     static func warning(_ sentence: String) -> AskDisclosure {
         AskDisclosure(kind: .warning, heading: sentence, sent: [])
     }
@@ -111,7 +115,7 @@ struct AskDisclosure: Hashable {
     ///   it has no earlier book to send it does not name any; Settings,
     ///   which speaks for every book, always does.
     @MainActor static func caption(
-        for answerer: AskAnswerer, authMethod: AIKeys.AuthMethod, offersSeries: Bool,
+        for answerer: AskAnswerer, authMethod: AIKeys.AuthMethod, offersSeries: Bool, serverHost: String? = nil,
     ) -> AskDisclosure {
         let sent = offersSeries ? Sent.allCases : [.question, .book]
         switch answerer {
@@ -125,6 +129,12 @@ struct AskDisclosure: Hashable {
                 heading: authMethod == .chatGPTOAuth
                     ? AskAICopy.sheetCaptionChatGPT
                     : AskAICopy.sheetCaptionKey(answerer.provider ?? .anthropic),
+                sent: sent,
+            )
+        case .openAICompatible:
+            return AskDisclosure(
+                kind: .provider,
+                heading: serverHost.map(AskAICopy.sheetCaptionServer) ?? AskAICopy.sheetCaptionKey(.openAICompatible),
                 sent: sent,
             )
         }
@@ -220,6 +230,9 @@ struct AskGovernedBy: View {
     let policies: [Policy]
     /// The sentence's start: "Governed by" everywhere on Apple's platforms.
     var lead: String = AskAICopy.governedBy
+    /// Plain text used when no fixed third-party privacy policy URL exists
+    /// (for a reader's own OpenAI-compatible server).
+    var plainText: String? = nil
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -227,11 +240,17 @@ struct AskGovernedBy: View {
                 .font(.footnote)
                 .foregroundStyle(Palette.inkSecondary)
                 .accessibilityHidden(true)
-            Text(attributed)
-                .font(.footnote)
-                .foregroundStyle(Palette.inkSecondary)
-                .tint(Palette.tangerineText.color)
-                .fixedSize(horizontal: false, vertical: true)
+            Group {
+                if let plainText {
+                    Text(plainText)
+                } else {
+                    Text(attributed)
+                }
+            }
+            .font(.footnote)
+            .foregroundStyle(Palette.inkSecondary)
+            .tint(Palette.tangerineText.color)
+            .fixedSize(horizontal: false, vertical: true)
         }
         .accessibilityIdentifier("ask.governedBy")
     }
@@ -265,12 +284,15 @@ struct AskGovernedBy: View {
     }
 
     @MainActor static func provider(_ kind: ProviderKind) -> AskGovernedBy {
-        AskGovernedBy(policies: [Policy(name: AskAICopy.policyName(kind), url: kind.privacyPolicyURL)])
+        if let url = kind.privacyPolicyURL {
+            return AskGovernedBy(policies: [Policy(name: AskAICopy.policyName(kind), url: url)])
+        }
+        return AskGovernedBy(policies: [], plainText: AskAICopy.serverGovernedBy)
     }
 
     @MainActor static var accounts: AskGovernedBy {
-        AskGovernedBy(policies: AskDefaults.providerOrder.map {
-            Policy(name: AskAICopy.policyName($0), url: $0.privacyPolicyURL)
+        AskGovernedBy(policies: AskDefaults.providerOrder.compactMap { kind in
+            kind.privacyPolicyURL.map { Policy(name: AskAICopy.policyName(kind), url: $0) }
         })
     }
 }

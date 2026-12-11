@@ -196,6 +196,8 @@ public struct AskProfile: Sendable, Hashable, Codable {
     public var semantic: SemanticOptions?
     /// Restated follow-ups (nil = single-turn, or a provider's own thread).
     public var followUps: FollowUpOptions?
+    /// Optional `reasoning_effort` override for OpenAI-compatible servers.
+    public var reasoningEffort: String?
 
     public init(
         name: String,
@@ -206,6 +208,7 @@ public struct AskProfile: Sendable, Hashable, Codable {
         passageCeiling: Int? = nil,
         responseTokens: Int = AskPromptBuilder.Budget.responseTokens,
         reasoning: AskGenerationOptions.Reasoning? = nil,
+        reasoningEffort: String? = nil,
         shape: ContextShape = .passages,
         scrubsBookIdentity: Bool = false,
         everythingReadCeiling: Int = 0,
@@ -218,6 +221,7 @@ public struct AskProfile: Sendable, Hashable, Codable {
         self.reminder = reminder
         self.semantic = semantic
         self.followUps = followUps
+        self.reasoningEffort = reasoningEffort
         self.name = name
         self.instructions = instructions
         self.usesSearchTool = usesSearchTool
@@ -287,6 +291,7 @@ public struct AskProfile: Sendable, Hashable, Codable {
         kind: ProviderKind? = nil,
         shape: ContextShape = .passages, ceiling: Int = 150_000,
         usesSearchTool: Bool = true, reasoning: AskGenerationOptions.Reasoning = .light,
+        reasoningEffort: String? = nil,
     ) -> AskProfile {
         let instructions: String
         let style: AskPromptBuilder.PromptStyle
@@ -297,6 +302,10 @@ public struct AskProfile: Sendable, Hashable, Codable {
         case .openAI:
             (instructions, style, reminder) = (
                 AskPromptBuilder.openAIInstructions, .sandwich, AskPromptBuilder.openAIReminder,
+            )
+        case .openAICompatible:
+            (instructions, style, reminder) = (
+                AskPromptBuilder.openAIInstructions, .sandwich, AskPromptBuilder.openAICompatibleReminder,
             )
         case nil:
             (instructions, style, reminder) = (AskPromptBuilder.instructions, .plain, nil)
@@ -310,6 +319,7 @@ public struct AskProfile: Sendable, Hashable, Codable {
             passageCeiling: 20_000,
             responseTokens: 8_000,
             reasoning: reasoning,
+            reasoningEffort: reasoningEffort,
             shape: shape,
             scrubsBookIdentity: true,
             everythingReadCeiling: ceiling,
@@ -336,10 +346,24 @@ public struct AskProfile: Sendable, Hashable, Codable {
     /// search it (`AskEngine.generateEverythingRead`): a reader halfway through
     /// a long book asked how something at its start came about, and the model,
     /// shown only its later part, could only say the story hadn't revealed it.
-    public static func provider(for model: ProviderModel, kind: ProviderKind? = nil) -> AskProfile {
-        provider(
-            kind: kind, shape: .everythingRead, ceiling: model.contextSize, usesSearchTool: true,
+    ///
+    /// OpenAI-compatible servers always use `.passages` with full frontier
+    /// retrieval quality (never starving excerpts) rather than `.everythingRead`:
+    /// Chat Completions has no prompt-cache breakpoints, and dumping an entire
+    /// book uncached onto a local server stalls prefills and exhausts the window
+    /// before follow-ups can start.
+    public static func provider(
+        for model: ProviderModel,
+        kind: ProviderKind? = nil,
+        reasoningEffort: String? = nil,
+    ) -> AskProfile {
+        return provider(
+            kind: kind,
+            shape: kind == .openAICompatible ? .passages : .everythingRead,
+            ceiling: model.contextSize,
+            usesSearchTool: true,
             reasoning: .moderate,
+            reasoningEffort: reasoningEffort,
         )
     }
 
@@ -348,7 +372,7 @@ public struct AskProfile: Sendable, Hashable, Codable {
         switch answerer {
         case .device: device
         case .cloud: cloud
-        case .anthropic, .openAI: provider()
+        case .anthropic, .openAI, .openAICompatible: provider()
         }
     }
 }
