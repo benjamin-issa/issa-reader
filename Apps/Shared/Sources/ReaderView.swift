@@ -162,6 +162,8 @@ public struct ReaderView: View {
     @State private var showsAsk = false
     /// Fresh identifier per presentation so multi-window voice sessions stay isolated.
     @State private var askSheetID = UUID()
+    /// Text highlighted on the page to ask about when opened from `selectionMenu`.
+    @State private var askHighlight: AskHighlight?
     /// Whether the answer has outgrown the half sheet. Measured rather than
     /// guessed: a two-line answer and a nine-line one are different failures in
     /// a medium detent.
@@ -616,13 +618,14 @@ public struct ReaderView: View {
         // it, growing only when an answer genuinely needs the room. The Mac
         // gets a popover instead, anchored on its toolbar button.
         .sheet(isPresented: $showsAsk, onDismiss: {
+            askHighlight = nil
             ask.sheetDismissed(bookUUID: model.book.uuid, sheetID: askSheetID)
             // Back to half height for the next question. Without this one long
             // answer leaves every later sheet opening full-height over the page,
             // which is the thing the medium detent exists to avoid.
             askDetent = .medium
         }) {
-            AskSheet(model: model, sheetID: askSheetID) { height in
+            AskSheet(model: model, sheetID: askSheetID, highlight: $askHighlight) { height in
                 // A little slack: the detent is about whether the answer fits,
                 // not about the last two points of a footer.
                 if height > 300 { askDetent = .large }
@@ -860,7 +863,7 @@ public struct ReaderView: View {
                     .help("Indexing book for search…")
                     .accessibilityLabel("Indexing book for search")
             }
-            Button { presentAskSheet() } label: {
+            Button { presentAskSheet(about: idleSelectionHighlight) } label: {
                 Image(systemName: "sparkles")
                     .symbolEffect(
                         .pulse.byLayer, options: .repeating,
@@ -886,11 +889,14 @@ public struct ReaderView: View {
             // fixed frame around a view that reports its full height is how an
             // answer came to be cut off with no way to see the rest.
             .popover(isPresented: $showsAsk, arrowEdge: .top) {
-                AskPanel(model: model, sheetID: askSheetID)
+                AskPanel(model: model, sheetID: askSheetID, highlight: $askHighlight)
             }
             .onChange(of: showsAsk) { _, showing in
                 // A popover has no `onDismiss`, so the close is observed here.
-                if !showing { ask.sheetDismissed(bookUUID: model.book.uuid, sheetID: askSheetID) }
+                if !showing {
+                    askHighlight = nil
+                    ask.sheetDismissed(bookUUID: model.book.uuid, sheetID: askSheetID)
+                }
             }
         }
     }
@@ -928,7 +934,7 @@ public struct ReaderView: View {
         // nothing to play it at.
         case .ask:
             guard showsAskPill else { return }
-            presentAskSheet()
+            presentAskSheet(about: idleSelectionHighlight)
         case .askByVoice:
             guard showsAskPill else { return }
             openAskByVoice()
@@ -988,7 +994,19 @@ public struct ReaderView: View {
         return "Ask about this book"
     }
 
-    private func presentAskSheet() {
+    /// User-selected text to attach when opening Ask from the top bar, voice
+    /// launch, or keyboard shortcut — skipped whenever an answer is already
+    /// running or waiting unread so those buttons still open it cleanly.
+    private var idleSelectionHighlight: AskHighlight? {
+        ask.job(for: model.book.uuid) == nil ? model.askHighlight(userInitiatedOnly: true) : nil
+    }
+
+    private func presentAskSheet(about highlight: AskHighlight? = nil) {
+        if let highlight {
+            ask.discard(bookUUID: model.book.uuid)
+            askHighlight = highlight
+            model.clearSelection()
+        }
         if !showsAsk {
             askSheetID = UUID()
             showsAsk = true
@@ -998,7 +1016,7 @@ public struct ReaderView: View {
     private func openAskByVoice() {
         guard showsAskPill else { return }
         ask.voice.requestLaunch(for: model.book.uuid)
-        presentAskSheet()
+        presentAskSheet(about: idleSelectionHighlight)
     }
 
     /// Takes a tap in the middle of the page, and says whether it was the one
@@ -1174,7 +1192,7 @@ public struct ReaderView: View {
                 }
                 .topBarTarget()
                 .contentShape(Rectangle())
-                .onTapGesture { presentAskSheet() }
+                .onTapGesture { presentAskSheet(about: idleSelectionHighlight) }
                 .onLongPressGesture(minimumDuration: 0.35) { openAskByVoice() }
                 .accessibilityAddTraits(.isButton)
                 .accessibilityRemoveTraits(.isImage)
@@ -1859,6 +1877,15 @@ public struct ReaderView: View {
                 } label: {
                     Label("Play", systemImage: "play.circle")
                 }
+            }
+
+            if showsAskPill {
+                Button {
+                    presentAskSheet(about: model.askHighlight())
+                } label: {
+                    Label("Ask", systemImage: "sparkles")
+                }
+                .accessibilityIdentifier("reader.selection.ask")
             }
 
             Button {

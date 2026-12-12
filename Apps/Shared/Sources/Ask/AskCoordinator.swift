@@ -818,13 +818,16 @@ final class AskCoordinator {
     /// happened to turn to while it was being written would be bounded by
     /// nothing at all.
     @discardableResult
-    func ask(_ question: String, in model: ReaderModel, answerer: AskAnswerer = .device) -> AskJob? {
+    func ask(
+        _ question: String, in model: ReaderModel, answerer: AskAnswerer = .device,
+        highlight: AskHighlight? = nil,
+    ) -> AskJob? {
         let trimmed = question.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,
               let source = model.askSource(),
-              let boundary = model.readingBoundary()
+              let boundary = model.readingBoundary(reaching: highlight)
         else { return nil }
-        return ask(trimmed, source: source, boundary: boundary, answerer: answerer)
+        return ask(trimmed, source: source, boundary: boundary, answerer: answerer, highlight: highlight)
     }
 
     /// - Parameter seriesScope: the earlier books a series question takes with
@@ -836,6 +839,7 @@ final class AskCoordinator {
         _ question: String, source: BookSource, boundary: ReadingBoundary,
         answerer requested: AskAnswerer = .device,
         seriesScope: AskScope? = nil,
+        highlight: AskHighlight? = nil,
     ) -> AskJob? {
         let uuid = source.bookUUID
         voice.cancel(forBookUUID: uuid, restoreText: false)
@@ -853,7 +857,7 @@ final class AskCoordinator {
         let job = AskJob(
             bookUUID: uuid, question: question, boundary: boundary,
             bookTitle: source.package.metadata.title, answerer: requested,
-            seriesScope: activeScope,
+            seriesScope: activeScope, highlight: highlight,
         )
         jobs[uuid] = job
         if requested == .cloud, cloud == nil {
@@ -994,7 +998,7 @@ final class AskCoordinator {
             var answered = false
             do {
                 answered = try await Self.drive(
-                    engine.ask(question: question, source: source, boundary: boundary),
+                    engine.ask(question: question, source: source, boundary: boundary, highlight: highlight),
                     into: job,
                     onPhase: { self?.syncEmbeddingAskState() },
                 )
@@ -1023,7 +1027,7 @@ final class AskCoordinator {
                 job.partial = ""
                 do {
                     answered = try await Self.drive(
-                        deviceEngine.ask(question: question, source: source, boundary: boundary),
+                        deviceEngine.ask(question: question, source: source, boundary: boundary, highlight: highlight),
                         into: job,
                     )
                 } catch {

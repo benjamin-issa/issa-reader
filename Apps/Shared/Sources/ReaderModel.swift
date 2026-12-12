@@ -3411,6 +3411,7 @@ public final class ReaderModel {
         positionOrigin = .chosen
         pageIndex = page.index
         selection = NSRange(location: hit.charOffset, length: (query as NSString).length)
+        selectionAnchor = nil
         selectionChapter = chapterIndex
         scheduleSave()
     }
@@ -3440,6 +3441,7 @@ public final class ReaderModel {
         positionOrigin = .chosen
         pageIndex = page.index
         selection = NSRange(location: charOffset, length: length)
+        selectionAnchor = nil
         selectionChapter = chapterIndex
         scheduleSave()
     }
@@ -3453,7 +3455,7 @@ public final class ReaderModel {
     /// unrelated text — this lets the view drop a selection it has navigated
     /// away from instead of drawing a highlight (or, worse, saving a bookmark)
     /// over whatever now sits at those offsets in the new chapter.
-    private var selectionChapter: Int?
+    private(set) var selectionChapter: Int?
     /// Annotations for this book, drawn under the text and listed on demand.
     public private(set) var annotations: [Annotation] = [] {
         didSet {
@@ -3488,6 +3490,10 @@ public final class ReaderModel {
     /// chapter now has one newline.
     @ObservationIgnored private var anchoredRanges: [String: NSRange] = [:]
     private var selectionAnchor: Int?
+
+    /// Whether the active selection came from a direct user selection gesture
+    /// rather than a Find-in-Book or cited-passage jump.
+    var hasUserSelection: Bool { selection != nil && selectionAnchor != nil }
 
     public var selectedText: String? {
         guard let selection, let layout else { return nil }
