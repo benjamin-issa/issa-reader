@@ -395,6 +395,53 @@ class BookPagesTest {
         assertEquals("the moved page still shows itself", "iv", pages.display(3, 0, 400, 400, none())?.footerText)
     }
 
+    /**
+     * The Android review's finding 15: an omnibus whose second volume starts
+     * its numbering again at 1. The numbered stretch ended at the item that
+     * last set a new highest page, the first volume's end, so a screen of
+     * the second volume before its first page marker lost the page carried
+     * in and fell back to the percentage.
+     */
+    @Test
+    fun `an omnibus whose numbering starts again carries its pages through the second volume`() {
+        fun pages(prefix: String, range: IntRange) = range.joinToString("") { "<p><span id=\"$prefix$it\"/>${words(999)}</p>" }
+        val list = ((1..10).map { "v1a.xhtml#a$it" to it } + (11..20).map { "v1b.xhtml#a$it" to it } +
+            (1..10).map { "v2a.xhtml#b$it" to it } + (11..18).map { "v2b.xhtml#b$it" to it })
+            .joinToString("\n") { (href, n) -> "<li><a href=\"$href\">$n</a></li>" }
+        val pkg = makeEpub(
+            navExtra = "<nav epub:type=\"page-list\"><ol>$list</ol></nav>",
+            chapters = listOf(
+                Chapter("v1a", pages("a", 1..10)),
+                Chapter("v1b", pages("a", 11..20)),
+                Chapter("v2a", pages("b", 1..10)),
+                Chapter("v2b", "<p>${words(400)}</p>" + pages("b", 11..18)),
+            ),
+        )
+        val book = checkNotNull(BookPages.build(pkg))
+        assertEquals(BookPages.Source.REAL, book.source)
+        assertEquals(20, book.totalPages)
+        // The second volume's last document, above its first marker: its page carries in from the one before.
+        assertEquals("10 / 20", book.display(3, 0, 300, 8_400) { if (it == "b11") 400 else null }?.footerText)
+    }
+
+    /**
+     * The Android review's finding 16: a stray label below the run — prelims
+     * numbered 1–4 in a volume numbered 601–900 — shows bare, as one past
+     * the run's end does, not "1 / 900".
+     */
+    @Test
+    fun `a stray label below the run shows bare, and a page below it is not offered`() {
+        val pages = checkNotNull(BookPages.build(pageListBook((1..4).toList() + (601..900).toList())))
+        assertEquals(601, pages.firstPage)
+        assertEquals(900, pages.totalPages)
+        val stray = pages.display(0, 0, 10, 90_000) { if (it == "p2") 0 else null }
+        assertEquals("2", stray?.footerText)
+        assertEquals("Page 2", stray?.spokenText)
+        assertEquals("650 / 900", pages.display(0, 0, 10, 90_000) { if (it == "p650") 0 else null }?.footerText)
+        assertEquals("a stray's own label still goes to it", BookPages.Target.Fragment(0, "p3"), pages.target("3"))
+        assertNull("a page between the strays and the run is not there", pages.target("5"))
+    }
+
     private fun pageListBook(numbers: List<Int>): EpubPackage {
         val body = numbers.joinToString("") { "<p><span id=\"p$it\"/>${words(299)}</p>" }
         val list = numbers.joinToString("\n") { "<li><a href=\"ch1.xhtml#p$it\">$it</a></li>" }

@@ -25,6 +25,12 @@ class BookPages private constructor(
      */
     val totalPages: Int,
     private val backing: Backing,
+    /**
+     * The first page of the book's numbered run: 601 for a volume that
+     * continues another's numbering, and 1 for simulated pages. With
+     * [totalPages], the range Go to page offers.
+     */
+    val firstPage: Int = 1,
 ) {
     /** How the book's page numbers were derived. */
     enum class Source { REAL, SIMULATED }
@@ -170,12 +176,14 @@ class BookPages private constructor(
 
     /**
      * A marker's readout. The total goes only with a number inside the book's
-     * run: a Roman or titled page has none, and nor does a stray label past
-     * the run's end, which would otherwise read as "550 / 300".
+     * run: a Roman or titled page has none, and nor does a stray label on
+     * either side of it — past the run's end, which would otherwise read as
+     * "550 / 300", or before its start, as prelims numbered 1–4 in a volume
+     * numbered 601–900 would read "1 / 900" (the Android review's finding 16).
      */
     private fun makeDisplay(marker: Marker): Display {
         val number = marker.arabicNumber
-        return Display(label = marker.label, total = if (number != null && number <= totalPages) totalPages else null)
+        return Display(label = marker.label, total = if (number != null && number in firstPage..totalPages) totalPages else null)
     }
 
     private fun simulatedDisplay(
@@ -235,7 +243,7 @@ class BookPages private constructor(
                 // the print book only tagged 13 and 15), land on the nearest
                 // lower page.
                 val number = plainArabicNumber(cleaned) ?: return null
-                if (number > totalPages) return null
+                if (number > totalPages || number < firstPage) return null
                 backing.arabicTargets.lastOrNull { it.number <= number }?.let { Jump(it.target, makeDisplay(it.marker)) }
             }
             is Backing.Simulated -> {
@@ -427,19 +435,22 @@ class BookPages private constructor(
 
             val firstMarked = markersBySpine.keys.min()
             // The numbered stretch ends at the last spine item whose pages
-            // carry the run forward. Not simply the last item with a marker:
-            // a copyright page ("iv") or a dedication an ebook moves to the
-            // very end would otherwise make every unnumbered preview before
-            // it count as numbered, and carry the last body page into them
-            // (finding 9 of the review).
+            // carry their run forward: numbered pages higher than the
+            // numbered item before it. Not simply the last item with a
+            // marker: a copyright page ("iv"), or a single page an ebook
+            // moves to the very end, would otherwise make every unnumbered
+            // preview before it count as numbered, and carry the last body
+            // page into them (finding 9 of the review). Nor the item that
+            // last set a new highest page: an omnibus whose numbering starts
+            // again at 1 never passes the first volume's last page, and its
+            // second volume lost its carried page (the Android review's
+            // finding 15).
             var lastNumbered = firstMarked
-            var runningMax = 0
+            var previousBest: Int? = null
             for ((spineIndex, markers) in markersBySpine.entries.sortedBy { it.key }) {
                 val best = markers.mapNotNull { marker -> marker.arabicNumber?.takeIf { it in numberedSet } }.maxOrNull() ?: continue
-                if (best > runningMax) {
-                    runningMax = best
-                    lastNumbered = spineIndex
-                }
+                if (previousBest == null || best > previousBest) lastNumbered = spineIndex
+                previousBest = best
             }
 
             // What carries into each later document, and how much text lies
@@ -482,6 +493,7 @@ class BookPages private constructor(
             return BookPages(
                 source = Source.REAL,
                 totalPages = lastPage,
+                firstPage = firstPage,
                 backing = Backing.Real(
                     markersBySpine = markersBySpine,
                     carriedIn = carriedIn,

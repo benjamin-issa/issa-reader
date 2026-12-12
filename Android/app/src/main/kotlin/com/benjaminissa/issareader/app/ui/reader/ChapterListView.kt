@@ -114,7 +114,13 @@ object ChapterContents {
 
 /** The words of Contents' Go to page, Swift's where Swift has them. */
 object GoToPageCopy {
-    fun placeholder(totalPages: Int): String = "Go to page (1–$totalPages)"
+    /**
+     * The book's own range: a volume that continues another's numbering
+     * offers 601–900, not 1–900, where every page below 601 would be "No
+     * matching page" (the Android review's finding 17). Swift's always
+     * starts at 1.
+     */
+    fun placeholder(firstPage: Int, totalPages: Int): String = "Go to page ($firstPage–$totalPages)"
     const val GO = "Go"
     const val NO_MATCH = "No matching page in this book."
 
@@ -185,7 +191,7 @@ fun ChapterListView(
         LazyColumn(contentPadding = PaddingValues(start = Metrics.screenMargin, end = Metrics.screenMargin, bottom = Metrics.spacing32)) {
             if (pages != null) {
                 item(key = "goToPage") {
-                    GoToPageRow(query, pages.totalPages, simulated = pages.source == BookPages.Source.SIMULATED, onSubmit = submit)
+                    GoToPageRow(query, pages.firstPage, pages.totalPages, simulated = pages.source == BookPages.Source.SIMULATED, onSubmit = submit)
                 }
                 item(key = "goToPageFooter") {
                     val shown = failure?.takeIf { it.first == query.text.toString().trim() }?.second
@@ -254,8 +260,8 @@ fun ChapterListView(
  * a Robolectric test come to rest (see `BoardField`).
  */
 @Composable
-private fun GoToPageRow(query: TextFieldState, totalPages: Int, simulated: Boolean, onSubmit: () -> Unit) {
-    val placeholder = GoToPageCopy.placeholder(totalPages)
+private fun GoToPageRow(query: TextFieldState, firstPage: Int, totalPages: Int, simulated: Boolean, onSubmit: () -> Unit) {
+    val placeholder = GoToPageCopy.placeholder(firstPage, totalPages)
     val empty = query.text.isBlank()
     Row(
         Modifier

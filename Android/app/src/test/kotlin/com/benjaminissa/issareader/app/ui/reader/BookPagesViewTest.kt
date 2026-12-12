@@ -166,7 +166,7 @@ class BookPagesViewTest {
         val model = showContents(estimatedBook, said, dismissed)
         val total = checkNotNull(model.bookPages).totalPages
         compose.onNodeWithTag("contents.goToPage.field")
-            .assert(SemanticsMatcher.expectValue(SemanticsProperties.ContentDescription, listOf(GoToPageCopy.placeholder(total))))
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.ContentDescription, listOf(GoToPageCopy.placeholder(1, total))))
         compose.onNodeWithTag("contents.goToPage.footer").assertTextEquals(GoToPageCopy.ESTIMATED)
 
         compose.onNodeWithTag("contents.goToPage.field").performTextInput("999")
@@ -184,6 +184,33 @@ class BookPagesViewTest {
         compose.waitUntil(5_000) { dismissed[0] == 1 }
         assertEquals("nothing more was said", 1, said.size)
         assertTrue(model.progressText.isNotEmpty())
+    }
+
+    /** A book whose print pages are numbered 601 to 640, as a second volume's are. */
+    private val laterVolume: ByteArray
+        get() {
+            val body = (601..640).joinToString("") { "<p><span id=\"p$it\"/>Page $it of the later volume, long enough to take a line or two.</p>" }
+            val list = (601..640).joinToString("") { "<li><a href=\"one.xhtml#p$it\">$it</a></li>" }
+            return TestEpub.data(
+                chapters = listOf(TestEpub.Chapter("one", "One", body)),
+                navExtra = "<nav epub:type=\"page-list\"><ol>$list</ol></nav>",
+            )
+        }
+
+    /**
+     * The Android review's finding 17: a volume numbered from 601 offered
+     * "Go to page (1–640)", and every page it named below 601 was "No
+     * matching page". The field offers the book's own range.
+     */
+    @Test
+    fun `Go to page offers the book's own range`() {
+        val said = mutableListOf<String>()
+        val dismissed = intArrayOf(0)
+        val model = showContents(laterVolume, said, dismissed)
+        val pages = checkNotNull(model.bookPages)
+        assertEquals(601, pages.firstPage)
+        compose.onNodeWithTag("contents.goToPage.field")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.ContentDescription, listOf("Go to page (601–640)")))
     }
 
     @Test
