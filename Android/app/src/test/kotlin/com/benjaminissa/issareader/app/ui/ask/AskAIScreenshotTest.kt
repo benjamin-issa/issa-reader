@@ -118,7 +118,7 @@ class AskAIScreenshotTest {
         store = AskIndexStore(directory),
         centre = SignOutCentre(),
         keys = AIKeys(TestTokens(), defaults),
-        catalog = { _, _ -> listed.await() },
+        catalog = { _, _, _ -> listed.await() },
         chatGpt = ChatGptSignIn(browser = OpenAiSignInBrowser { _, _, _ -> browserAnswer.await() }, catalog = { planModels }),
     )
 

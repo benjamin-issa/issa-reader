@@ -23,6 +23,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.benjaminissa.issareader.app.ask.AIKeys
 import com.benjaminissa.issareader.app.ask.AskAICopy
 import com.benjaminissa.issareader.app.ask.AskCoordinator
 import com.benjaminissa.issareader.app.ui.ask.AskCircleIcon
@@ -32,6 +33,7 @@ import com.benjaminissa.issareader.app.ui.ask.CircleTints
 import com.benjaminissa.issareader.app.ui.ask.DefaultBadge
 import com.benjaminissa.issareader.app.ui.ask.Fact
 import com.benjaminissa.issareader.ask.AskAnswerer
+import com.benjaminissa.issareader.ask.OpenAiCompatibleThinking
 import com.benjaminissa.issareader.ask.ProviderKind
 import com.benjaminissa.issareader.ui.ButtonRow
 import com.benjaminissa.issareader.ui.DialogTextButton
@@ -41,6 +43,7 @@ import com.benjaminissa.issareader.ui.NavigationRow
 import com.benjaminissa.issareader.ui.Palette
 import com.benjaminissa.issareader.ui.PaperAlertDialog
 import com.benjaminissa.issareader.ui.PaperRowFrame
+import com.benjaminissa.issareader.ui.PickerRow
 import com.benjaminissa.issareader.ui.Symbols
 import com.benjaminissa.issareader.ui.SystemText
 import com.benjaminissa.issareader.ui.ToggleRow
@@ -50,7 +53,9 @@ import com.benjaminissa.issareader.ui.paperSection
  * One connected account: Swift's `ProviderManagePage.swift` (20, 21, 22).
  * Whether Ask offers it and whether it is where questions start; the account
  * or key and its model; what it is sent, again; and the way to replace it or
- * let it go, each behind a question.
+ * let it go, each behind a question. A reader's own server is managed here
+ * too: its address, its key or none, its model and its Thinking level, and
+ * Edit Server in place of Replace Key.
  */
 
 /**
@@ -82,6 +87,8 @@ internal fun ProviderManagePage(
         return
     }
     val chatGptPlan = registration.isChatGptSignIn
+    val isServer = kind == ProviderKind.OPENAI_COMPATIBLE
+    val serverHost = ProviderKind.serverDisplayHost(registration.baseUrl)
     var confirming by rememberSaveable(kind) { mutableStateOf(false) }
     val isOn = coordinator.isProviderOn(kind)
     val isDefault = coordinator.defaultAnswerer == AskAnswerer.of(kind)
@@ -106,13 +113,30 @@ internal fun ProviderManagePage(
                 horizontalArrangement = Arrangement.spacedBy(Metrics.spacing12),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                AskCircleIcon(if (chatGptPlan) Symbols.person else Symbols.key, CircleTints.accent, size = 44.dp, glyph = 24.dp)
+                AskCircleIcon(
+                    when {
+                        isServer -> Symbols.serverRack
+                        chatGptPlan -> Symbols.person
+                        else -> Symbols.key
+                    },
+                    CircleTints.accent,
+                    size = 44.dp,
+                    glyph = 24.dp,
+                )
                 Column(Modifier.weight(1f)) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(Metrics.spacing8), itemVerticalAlignment = Alignment.CenterVertically) {
                         Text(kind.displayName, style = SystemText.title3.copy(fontWeight = FontWeight.SemiBold), color = Palette.ink)
                         if (isDefault) DefaultBadge()
                     }
-                    Text(if (chatGptPlan) AskAICopy.MANAGE_SUB_CHATGPT else AskAICopy.MANAGE_SUB_KEY, style = SystemText.subheadline, color = Palette.inkSecondary)
+                    Text(
+                        when {
+                            isServer -> serverHost
+                            chatGptPlan -> AskAICopy.MANAGE_SUB_CHATGPT
+                            else -> AskAICopy.MANAGE_SUB_KEY
+                        },
+                        style = SystemText.subheadline,
+                        color = Palette.inkSecondary,
+                    )
                 }
             }
         }
@@ -145,40 +169,74 @@ internal fun ProviderManagePage(
             }
         }
         paperSection(key = "manage.account") {
+            if (isServer) {
+                row { LabeledRow(AskAICopy.MANAGE_SERVER_ADDRESS, serverHost, Modifier.testTag("aiServer.address")) }
+            }
             row {
-                if (chatGptPlan) {
-                    LabeledRow(AskAICopy.MANAGE_ACCOUNT, account ?: AskAICopy.CHATGPT_TITLE, Modifier.testTag("aiKey.account"))
-                } else {
-                    LabeledRow(AskAICopy.MANAGE_KEY, masked ?: "…", Modifier.testTag("aiKey.key"))
+                when {
+                    chatGptPlan -> LabeledRow(AskAICopy.MANAGE_ACCOUNT, account ?: AskAICopy.CHATGPT_TITLE, Modifier.testTag("aiKey.account"))
+                    isServer && registration.authMethod == AIKeys.AuthMethod.NO_KEY ->
+                        LabeledRow(AskAICopy.MANAGE_KEY, AskAICopy.MANAGE_SERVER_KEY_NONE, Modifier.testTag("aiKey.key"))
+                    else -> LabeledRow(AskAICopy.MANAGE_KEY, masked ?: "…", Modifier.testTag("aiKey.key"))
                 }
             }
             row {
                 NavigationRow(AskAICopy.MANAGE_MODEL, onChangeModel, modifier = Modifier.testTag("aiKey.changeModel"), value = registration.model.displayName)
             }
+            if (isServer) {
+                row {
+                    PickerRow(
+                        AskAICopy.MANAGE_THINKING,
+                        selection = registration.thinking,
+                        options = OpenAiCompatibleThinking.entries,
+                        label = AskAICopy::thinkingLabel,
+                        onSelect = coordinator::setThinking,
+                        modifier = Modifier.testTag("aiServer.thinking"),
+                    )
+                }
+            }
         }
         item(key = "manage.sends") {
             CardSection(AskAICopy.MANAGE_HEADER) {
                 SendsCard(
-                    band = AskDisclosure.provider(kind),
-                    facts = listOf(Fact(Symbols.creditcard, if (chatGptPlan) AskAICopy.CHATGPT_FACT_COST else AskAICopy.keyFactCost(kind))),
+                    band = if (isServer) AskDisclosure.server(serverHost) else AskDisclosure.provider(kind),
+                    facts = listOf(
+                        when {
+                            isServer -> Fact(Symbols.serverRack, AskAICopy.SERVER_FACT_COST)
+                            chatGptPlan -> Fact(Symbols.creditcard, AskAICopy.CHATGPT_FACT_COST)
+                            else -> Fact(Symbols.creditcard, AskAICopy.keyFactCost(kind))
+                        },
+                    ),
                     governed = AskAICopy.governedOne(kind),
                 )
             }
         }
         paperSection(
             key = "manage.change",
-            footer = if (chatGptPlan) AskAICopy.manageFooterSignIn() else AskAICopy.manageFooterKey(),
+            footer = when {
+                isServer -> AskAICopy.manageFooterServer()
+                chatGptPlan -> AskAICopy.manageFooterSignIn()
+                else -> AskAICopy.manageFooterKey()
+            },
         ) {
             row {
                 ButtonRow(
-                    if (chatGptPlan) AskAICopy.USE_KEY_INSTEAD else AskAICopy.REPLACE_KEY,
+                    when {
+                        isServer -> AskAICopy.MANAGE_EDIT_SERVER
+                        chatGptPlan -> AskAICopy.USE_KEY_INSTEAD
+                        else -> AskAICopy.REPLACE_KEY
+                    },
                     onClick = onKey,
                     modifier = Modifier.testTag("aiKey.replace"),
                 )
             }
             row {
                 ButtonRow(
-                    if (chatGptPlan) AskAICopy.SIGN_OUT_CHATGPT else AskAICopy.REMOVE_KEY,
+                    when {
+                        isServer -> AskAICopy.MANAGE_REMOVE_SERVER
+                        chatGptPlan -> AskAICopy.SIGN_OUT_CHATGPT
+                        else -> AskAICopy.REMOVE_KEY
+                    },
                     onClick = { confirming = true },
                     destructive = true,
                     modifier = Modifier.testTag("aiKey.remove"),
@@ -213,7 +271,11 @@ internal fun ProviderManagePage(
                     onBack()
                 }) {
                     Text(
-                        if (chatGptPlan) AskAICopy.SIGN_OUT_CONFIRM else AskAICopy.REMOVE_KEY,
+                        when {
+                            isServer -> AskAICopy.MANAGE_REMOVE_SERVER
+                            chatGptPlan -> AskAICopy.SIGN_OUT_CONFIRM
+                            else -> AskAICopy.REMOVE_KEY
+                        },
                         style = SystemText.subheadline.copy(fontWeight = FontWeight.SemiBold),
                         color = dialogButtonColor(destructive = true),
                         modifier = Modifier.testTag("aiKey.remove.confirm"),

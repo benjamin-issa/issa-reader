@@ -20,6 +20,15 @@
     authority a user or a device policy installed cannot read it. The same for
     auth.openai.com, which a ChatGPT sign-in's code and tokens are sent to.
 
+    A reader's own AI server (an OpenAI-compatible server, from 1.12.0) is the
+    exception, and comes under the base rule like a Storyteller server: it is
+    as often Ollama or LM Studio on a computer at home, at a plain http://
+    address, as a hosted service at https://, and behind a private CA as often
+    as not. Its address is the reader's to type; the server's page warns before
+    an http:// address that is not this phone itself, since that request
+    carries the question and passages of the book unencrypted, and any key the
+    reader gave the server.
+
     The sign-in's redirect to 127.0.0.1 is a request the browser makes of the
     app, not one the app makes, so nothing here is about it.
 

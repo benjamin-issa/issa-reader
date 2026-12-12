@@ -83,7 +83,7 @@ class AskSentScreenshotTest {
         store = AskIndexStore(directory),
         centre = SignOutCentre(),
         keys = AIKeys(TestTokens(), defaults),
-        catalog = { _, _ -> listed.await() },
+        catalog = { _, _, _ -> listed.await() },
     )
 
     @After

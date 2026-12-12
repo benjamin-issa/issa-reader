@@ -130,6 +130,15 @@ object AskPromptBuilder {
         "Answer from the passages above only: either exactly \"The story hasn't revealed that yet.\", or two to four plain sentences followed by the Sources line."
 
     /**
+     * The spoiler rules again, at the end of the prompt, for a reader's own
+     * server: one that silently cuts a long prompt from the front (Ollama)
+     * keeps the end, so the rules about outside knowledge and hinting
+     * survive. Swift's `openAICompatibleReminder`, byte for byte.
+     */
+    const val openAiCompatibleReminder: String =
+        "Answer ONLY from the passages above (and any searchBook results). Do not use outside knowledge, and do not guess, hint, confirm, or deny later events: if the passages do not answer the question or it asks about later events, reply with exactly \"The story hasn't revealed that yet.\". Otherwise write two to four plain sentences followed by the Sources line."
+
+    /**
      * The rules again, for a follow-up: the same spoiler contract, saying that
      * the excerpts of earlier turns still count and that a pronoun is read
      * from the conversation so far. Swift's `followUpReminder`, byte for byte.

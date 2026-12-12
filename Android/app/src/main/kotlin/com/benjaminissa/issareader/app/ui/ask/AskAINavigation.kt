@@ -17,6 +17,7 @@ import androidx.navigation.compose.rememberNavController
 import com.benjaminissa.issareader.app.ask.AskCoordinator
 import com.benjaminissa.issareader.app.ui.settings.ChangeProviderModelScreen
 import com.benjaminissa.issareader.app.ui.settings.ChatGPTConnect
+import com.benjaminissa.issareader.app.ui.settings.CustomServerEntry
 import com.benjaminissa.issareader.app.ui.settings.ProviderKeyEntry
 import com.benjaminissa.issareader.app.ui.settings.ProviderManagePage
 import com.benjaminissa.issareader.app.ui.settings.SettingsRoutes
@@ -52,8 +53,14 @@ internal fun NavGraphBuilder.askAIRoutes(navigation: NavHostController, ask: Ask
     }
     composable(SettingsRoutes.ASK_AI_KEY) { entry ->
         val kind = ProviderKind.fromRawValue(entry.arguments?.getString("provider"))
-        if (kind != null) ProviderKeyEntry(kind, ask, onBack = back, onDone = toPage)
+        // A server is not a key: its own page, whichever way it is reached.
+        if (kind == ProviderKind.OPENAI_COMPATIBLE) {
+            CustomServerEntry(ask, onBack = back, onDone = toPage)
+        } else if (kind != null) {
+            ProviderKeyEntry(kind, ask, onBack = back, onDone = toPage)
+        }
     }
+    composable(SettingsRoutes.ASK_AI_SERVER) { CustomServerEntry(ask, onBack = back, onDone = toPage) }
     composable(SettingsRoutes.ASK_AI_MANAGE) { entry ->
         val kind = ProviderKind.fromRawValue(entry.arguments?.getString("provider"))
         if (kind != null) {
@@ -63,8 +70,11 @@ internal fun NavGraphBuilder.askAIRoutes(navigation: NavHostController, ask: Ask
                 onBack = back,
                 onChangeModel = { navigation.navigate(SettingsRoutes.askAiModel(kind)) },
                 // From a sign-in, OpenAI's key, which replaces it once saved;
-                // from a key, the same provider's, to replace it.
-                onKey = { navigation.navigate(SettingsRoutes.askAiKey(kind)) },
+                // from a key, the same provider's, to replace it; from a
+                // server, the server's page, to edit it.
+                onKey = {
+                    navigation.navigate(if (kind == ProviderKind.OPENAI_COMPATIBLE) SettingsRoutes.ASK_AI_SERVER else SettingsRoutes.askAiKey(kind))
+                },
             )
         }
     }

@@ -20,6 +20,7 @@ import androidx.compose.ui.unit.dp
 import com.benjaminissa.issareader.ask.AskAnswer
 import com.benjaminissa.issareader.ask.AskAnswerer
 import com.benjaminissa.issareader.ask.AskFailure
+import com.benjaminissa.issareader.ask.ProviderKind
 import com.benjaminissa.issareader.ui.Metrics
 import com.benjaminissa.issareader.ui.Palette
 import com.benjaminissa.issareader.ui.Symbols
@@ -116,6 +117,7 @@ data class AskOriginLabel(
         get() = when (glyph) {
             TEXT_QUOTE -> Symbols.textQuote
             KEY -> Symbols.key
+            SERVER_RACK -> Symbols.serverRack
             else -> Symbols.sparkles
         }
 
@@ -123,7 +125,11 @@ data class AskOriginLabel(
         private const val SPARKLES = "sparkles"
         private const val TEXT_QUOTE = "text.quote"
         private const val KEY = "key"
+        private const val SERVER_RACK = "server.rack"
         private const val ASSISTANT = AskFailure.ASSISTANT
+
+        /** A reader's own server is drawn as a server, and asked with no account of theirs to speak of. */
+        private fun glyph(provider: ProviderKind): String = if (provider == ProviderKind.OPENAI_COMPATIBLE) SERVER_RACK else KEY
 
         /** Whose account the provider answers on. */
         private fun account(chatGptPlan: Boolean): String = if (chatGptPlan) "with your ChatGPT plan" else "with your key"
@@ -140,9 +146,13 @@ data class AskOriginLabel(
         fun forState(state: AskOriginState, providerModel: String? = null, chatGptPlan: Boolean = false): AskOriginLabel? = when (state) {
             is AskOriginState.Unanswered -> state.answerer.provider?.let { provider ->
                 AskOriginLabel(
-                    glyph = KEY,
+                    glyph = glyph(provider),
                     phrase = providerModel?.let { "${provider.displayName} · $it" } ?: provider.displayName,
-                    spoken = "Answers are worked out by ${provider.displayName}, ${account(chatGptPlan)}",
+                    spoken = if (provider == ProviderKind.OPENAI_COMPATIBLE) {
+                        "Answers are worked out by ${provider.nameInSentence}"
+                    } else {
+                        "Answers are worked out by ${provider.displayName}, ${account(chatGptPlan)}"
+                    },
                 )
             } ?: AskOriginLabel(
                 // No verb in the past tense anywhere in it: before there are any
@@ -153,11 +163,16 @@ data class AskOriginLabel(
             )
             is AskOriginState.Answered -> when (state.origin) {
                 AskAnswer.Origin.MODEL -> state.answerer.provider?.let { provider ->
-                    val name = providerModel?.let { "${provider.displayName} · $it" } ?: provider.displayName
+                    // "your AI server" inside the sentence (Swift capitalises it: the review's finding 15).
+                    val name = providerModel?.let { "${provider.nameInSentence} · $it" } ?: provider.nameInSentence
                     AskOriginLabel(
-                        glyph = KEY,
+                        glyph = glyph(provider),
                         phrase = "Answered by $name",
-                        spoken = "Answered by ${provider.displayName}, ${account(chatGptPlan)}",
+                        spoken = if (provider == ProviderKind.OPENAI_COMPATIBLE) {
+                            "Answered by ${provider.nameInSentence}"
+                        } else {
+                            "Answered by ${provider.displayName}, ${account(chatGptPlan)}"
+                        },
                     )
                 } ?: AskOriginLabel(
                     glyph = SPARKLES,

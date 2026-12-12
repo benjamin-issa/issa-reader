@@ -89,6 +89,22 @@ interface AnswerModel {
      * a large prompt, where the estimate's error could matter.
      */
     suspend fun exactTokenCount(instructions: String, prompt: String, tools: List<AskTool>): Int? = null
+
+    /**
+     * Whether [contextSize] is a limit the model or its provider reported,
+     * rather than an assumed window for a reader's own server whose model
+     * list says nothing of one. The engine budgets and stops follow-ups by a
+     * reported window only.
+     */
+    val hasFixedContextLimit: Boolean get() = true
+
+    /**
+     * Whether a first question that overflows is asked again with fewer
+     * passages. False for a reader's own server: one loaded with too little
+     * context says so plainly rather than answering from a handful of
+     * excerpts.
+     */
+    val retriesSmallerOnOverflow: Boolean get() = true
 }
 
 /**
@@ -165,6 +181,12 @@ data class AskGenerationOptions(
      * the model takes one.
      */
     val reasoning: Reasoning? = null,
+    /**
+     * The `reasoning_effort` a reader chose for their own server ("low",
+     * "medium", "high", "xhigh"). Null sends none, and the server uses its
+     * own default. Every other model ignores it.
+     */
+    val reasoningEffort: String? = null,
     /**
      * How much of the start of the prompt, in UTF-16 units, stays the same
      * from one question to the next at this place in the book — everything
@@ -260,11 +282,20 @@ class AskThread(val id: String = UUID.randomUUID().toString().uppercase()) {
         }
     }
 
-    /** Commits the proposed turn, once vetting has passed. */
+    /**
+     * Commits the proposed turn, once vetting has passed. The token count
+     * goes with the items it counts: a turn proposed without one (a provider
+     * that reported nothing) leaves no count, and the engine estimates from
+     * the items; nothing proposed (an answer straight from the book) leaves
+     * the last count with the items it was counted for. Swift keeps the old
+     * count in both cases, which outlives the items it was for.
+     */
     fun keep() {
         synchronized(lock) {
-            proposed?.let { kept = it }
-            keptTokens = proposedTokens
+            proposed?.let {
+                kept = it
+                keptTokens = proposedTokens
+            }
             proposed = null
             proposedTokens = null
         }
@@ -341,6 +372,13 @@ enum class AskAnswerer(val rawValue: String) {
 
     /** OpenAI, with the reader's own key, on the same terms. */
     OPENAI("openai"),
+
+    /**
+     * A server of the reader's own that speaks OpenAI's Chat Completions
+     * (Ollama, LM Studio, llama-server, OpenRouter and the like), at the
+     * address they typed, with a key only if it needs one.
+     */
+    OPENAI_COMPATIBLE("openai-compatible"),
     ;
 
     /** The name a reader knows each place by, for the sentences that say who could not answer. */
@@ -349,6 +387,7 @@ enum class AskAnswerer(val rawValue: String) {
             DEVICE -> AskFailure.ASSISTANT
             ANTHROPIC -> ProviderKind.ANTHROPIC.displayName
             OPENAI -> ProviderKind.OPENAI.displayName
+            OPENAI_COMPATIBLE -> ProviderKind.OPENAI_COMPATIBLE.displayName
         }
 
     /** The reader's own provider this answerer is, if it is one. */
@@ -357,12 +396,14 @@ enum class AskAnswerer(val rawValue: String) {
             DEVICE -> null
             ANTHROPIC -> ProviderKind.ANTHROPIC
             OPENAI -> ProviderKind.OPENAI
+            OPENAI_COMPATIBLE -> ProviderKind.OPENAI_COMPATIBLE
         }
 
     companion object {
         fun of(provider: ProviderKind): AskAnswerer = when (provider) {
             ProviderKind.ANTHROPIC -> ANTHROPIC
             ProviderKind.OPENAI -> OPENAI
+            ProviderKind.OPENAI_COMPATIBLE -> OPENAI_COMPATIBLE
         }
     }
 }
@@ -492,6 +533,7 @@ sealed class AskFailure(message: String) : Exception(message) {
      */
     fun message(deviceNoun: String, answerer: AskAnswerer = AskAnswerer.DEVICE): String {
         val place = answerer.placeName
+        if (answerer == AskAnswerer.OPENAI_COMPATIBLE) serverMessage()?.let { return it }
         return when (this) {
             Declined -> "$place declined to answer that one."
             Busy -> "$place is busy. Try again in a moment."
@@ -521,6 +563,21 @@ sealed class AskFailure(message: String) : Exception(message) {
             PlanModelUnavailable -> "The model you chose isn't part of your ChatGPT plan. Choose another in Settings › Ask AI."
             is Other -> sentence
         }
+    }
+
+    /**
+     * What a reader's own server's failures say where a key's sentence would
+     * be wrong: there is no account, no bill and often no key, and "your AI
+     * server" is said inside a sentence in lower case. Swift's words.
+     */
+    private fun serverMessage(): String? = when (this) {
+        TooMuchContext -> "Your AI server ran out of context for that question. Start a new question, or raise its context length (at least 32K)."
+        KeyRefused -> "Your AI server refused the API key. Check it in Settings › Ask AI."
+        OutOfCredit -> "Your AI server reported an account or quota limit."
+        RateLimited -> "Your AI server is limiting how often you can ask. Try again in a minute."
+        ModelUnavailable -> "The model you chose isn't available on your AI server. Choose another in Settings › Ask AI."
+        ProviderUnreachable -> "Couldn't reach your AI server. Check the address and your connection, then try again."
+        else -> null
     }
 
     companion object {

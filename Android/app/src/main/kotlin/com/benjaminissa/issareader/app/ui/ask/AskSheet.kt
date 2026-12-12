@@ -482,7 +482,11 @@ private fun AskSheetBody(
             chosen = chosen,
             default = default,
             title = { AskDefaults.choiceTitle(it, coordinator.providerModelName(it)) },
-            band = AskDisclosure.caption(chosen, chatGptPlan = coordinator.usesChatGptPlan(chosen)),
+            band = AskDisclosure.caption(
+                chosen,
+                chatGptPlan = coordinator.usesChatGptPlan(chosen),
+                serverHost = if (chosen == AskAnswerer.OPENAI_COMPATIBLE) coordinator.serverHost else null,
+            ),
             // Gemini Nano chosen while it cannot answer yet says why, rather
             // than the question going somewhere the reader did not pick.
             notice = if (chosen == AskAnswerer.DEVICE) coordinator.deviceNotice else null,

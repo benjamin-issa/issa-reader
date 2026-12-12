@@ -15,6 +15,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import com.benjaminissa.issareader.app.TestTokens
 import com.benjaminissa.issareader.app.ask.AIKeys
@@ -41,6 +42,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -137,7 +139,7 @@ class AskAISettingsPageTest {
         compose.onNodeWithText(AskAICopy.governedGoogle.text).assertExists()
         compose.onNodeWithText(AskAICopy.BAND_ACCOUNTS).assertExists()
         compose.onNodeWithText(AskAICopy.governedAccounts.text).assertExists()
-        // The three ways in, each its own row, with what it costs.
+        // The four ways in, each its own row, with what it costs.
         for (method in AccountMethod.entries) {
             compose.onNode(hasTestTag("settings.ask.add.${method.tag}") and hasText(method.title, substring = true)).assertExists()
             compose.onNode(hasTestTag("settings.ask.add.${method.tag}") and hasText(method.subtitle, substring = true)).assertExists()
@@ -323,7 +325,9 @@ class AskAISettingsPageTest {
         settings.askEnabled = true
         show(coordinator(CountingPlatform()))
 
-        // The last, the middle and the first, by where each leads.
+        // The last, a middle one and the first, by where each leads.
+        compose.onNodeWithTag("settings.ask.add.openAICompatible").performClick()
+        compose.waitForIdle()
         compose.onNodeWithTag("settings.ask.add.anthropicKey").performClick()
         compose.waitForIdle()
         compose.onNodeWithTag("settings.ask.add.openaiKey").performClick()
@@ -331,7 +335,12 @@ class AskAISettingsPageTest {
         compose.onNodeWithTag("settings.ask.add.chatgpt").performClick()
         compose.waitForIdle()
         assertEquals(
-            listOf(SettingsRoutes.askAiKey(ProviderKind.ANTHROPIC), SettingsRoutes.askAiKey(ProviderKind.OPENAI), SettingsRoutes.ASK_AI_CHATGPT),
+            listOf(
+                SettingsRoutes.ASK_AI_SERVER,
+                SettingsRoutes.askAiKey(ProviderKind.ANTHROPIC),
+                SettingsRoutes.askAiKey(ProviderKind.OPENAI),
+                SettingsRoutes.ASK_AI_CHATGPT,
+            ),
             navigated,
         )
         // None of them asked which way again (1.9.0 (73) did, from OpenAI's
@@ -341,7 +350,7 @@ class AskAISettingsPageTest {
     }
 
     @Test
-    fun `the add sheet, left for None yet, leads each of its three ways to its own page`() {
+    fun `the add sheet, left for None yet, leads each of its four ways to its own page`() {
         val chosen = mutableListOf<String>()
         compose.setContent {
             IssaTheme(darkTheme = false) {
@@ -349,14 +358,37 @@ class AskAISettingsPageTest {
                     onDismiss = { chosen += "dismiss" },
                     onChatGpt = { chosen += "chatgpt" },
                     onKey = { chosen += it.rawValue },
+                    onServer = { chosen += "server" },
                 )
             }
         }
-        // The last, the middle and the first, by identity.
-        compose.onNodeWithTag("addAccount.anthropicKey").performClick()
-        compose.onNodeWithTag("addAccount.openaiKey").performClick()
-        compose.onNodeWithTag("addAccount.chatgpt").performClick()
-        assertEquals(listOf("anthropic", "openai", "chatgpt"), chosen)
+        // The last, a middle one and the first, by identity.
+        compose.onNodeWithTag("addAccount.openAICompatible").performScrollTo().performClick()
+        compose.onNodeWithTag("addAccount.anthropicKey").performScrollTo().performClick()
+        compose.onNodeWithTag("addAccount.openaiKey").performScrollTo().performClick()
+        compose.onNodeWithTag("addAccount.chatgpt").performScrollTo().performClick()
+        assertEquals(listOf("server", "anthropic", "openai", "chatgpt"), chosen)
+    }
+
+    @Test
+    fun `a connected server is its row, named by its address and model, and opens its own Manage`() {
+        settings.askEnabled = true
+        val keys = AIKeys(TestTokens(), defaults)
+        assertTrue(
+            keys.registerOpenAiCompatible(
+                "http://192.168.1.20:11434/v1/".toHttpUrl(), key = null,
+                model = ProviderModel(id = "qwen3:32b", displayName = "qwen3:32b", contextSize = 32_768),
+            ),
+        )
+        show(coordinator(CountingPlatform(), keys))
+
+        assertFalse("the connected server is not offered again", exists("settings.ask.add.openAICompatible"))
+        compose.onNode(hasTestTag("settings.ask.account.openai-compatible.manage") and hasText("192.168.1.20:11434 · qwen3:32b", substring = true))
+            .assertExists()
+        compose.onNodeWithTag("settings.ask.account.openai-compatible.manage").performClick()
+        assertEquals(listOf(SettingsRoutes.askAiManage(ProviderKind.OPENAI_COMPATIBLE)), navigated)
+        // Its switch is named in lower case, inside the sentence.
+        compose.onNode(hasContentDescription("Use your AI server in Ask AI")).assertExists()
     }
 
     @Test

@@ -546,8 +546,9 @@ class AIKeysSignInTest {
     }
 
     /**
-     * What Ask AI's page says on each of its three rows — a ChatGPT account,
-     * an OpenAI key, an Anthropic key — and for a key it cannot read.
+     * What Ask AI's page says on each of its four rows — a ChatGPT account,
+     * an OpenAI key, an Anthropic key, a server of the reader's own — and for
+     * a key it cannot read.
      */
     @Test
     fun `the rows say what can be done there`() {
@@ -556,9 +557,10 @@ class AIKeysSignInTest {
         val keys = AIKeys(tokens, defaults)
         fun row(method: AccountMethod) = AskAIPageState.accountRow(method, keys)
         assertEquals(
-            listOf("ChatGPT account", "OpenAI API key", "Anthropic API key"),
+            listOf("ChatGPT account", "OpenAI API key", "Anthropic API key", "OpenAI-compatible server"),
             AccountMethod.entries.map { row(it).title },
         )
+        assertEquals("Ollama, LM Studio, llama.cpp, OpenRouter or your own server.", row(AccountMethod.OPENAI_COMPATIBLE).subtitle)
         assertEquals("Use your ChatGPT Plus or Pro plan. No key needed.", row(AccountMethod.CHATGPT).subtitle)
         assertEquals("Billed to your OpenAI account, per question.", row(AccountMethod.OPENAI_KEY).subtitle)
         assertEquals("Billed to your Anthropic account, per question.", row(AccountMethod.ANTHROPIC_KEY).subtitle)

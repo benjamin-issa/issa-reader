@@ -321,7 +321,7 @@ internal fun TextAction(title: String, onClick: () -> Unit, modifier: Modifier =
 }
 
 /**
- * One of the three ways to connect an account, as the accounts card lists
+ * One of the four ways to connect an account, as the accounts card lists
  * them (Swift's `AskAccountMethod`): each is its own row, and its Add opens
  * its own page.
  *
@@ -331,12 +331,28 @@ internal enum class AccountMethod(val kind: ProviderKind, val isChatGptSignIn: B
     CHATGPT(ProviderKind.OPENAI, isChatGptSignIn = true, tag = "chatgpt"),
     OPENAI_KEY(ProviderKind.OPENAI, isChatGptSignIn = false, tag = "openaiKey"),
     ANTHROPIC_KEY(ProviderKind.ANTHROPIC, isChatGptSignIn = false, tag = "anthropicKey"),
+
+    /** A reader's own server, with a key or without one. */
+    OPENAI_COMPATIBLE(ProviderKind.OPENAI_COMPATIBLE, isChatGptSignIn = false, tag = "openAICompatible"),
     ;
 
-    val title: String get() = if (isChatGptSignIn) AskAICopy.ADD_CHATGPT_TITLE else AskAICopy.addKeyTitle(kind)
+    val title: String
+        get() = when {
+            isChatGptSignIn -> AskAICopy.ADD_CHATGPT_TITLE
+            this == OPENAI_COMPATIBLE -> AskAICopy.ADD_SERVER_TITLE
+            else -> AskAICopy.addKeyTitle(kind)
+        }
 
     /** What it costs, as the Add an AI account sheet says it. */
-    val subtitle: String get() = if (isChatGptSignIn) AskAICopy.ADD_CHATGPT_SUB else AskAICopy.addKeySub(kind)
+    val subtitle: String
+        get() = when {
+            isChatGptSignIn -> AskAICopy.ADD_CHATGPT_SUB
+            this == OPENAI_COMPATIBLE -> AskAICopy.ADD_SERVER_SUB
+            else -> AskAICopy.addKeySub(kind)
+        }
+
+    /** The mark its rows are drawn with: a server for a reader's own, a key for a key. */
+    val symbol: Int get() = if (this == OPENAI_COMPATIBLE) Symbols.serverRack else Symbols.key
 }
 
 /**
@@ -424,7 +440,12 @@ private fun AccountRow(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            AskCircleIcon(if (row.needsAgain) Symbols.person else Symbols.key, if (row.needsAgain) CircleTints.accent else CircleTints.neutral, size = 32.dp, glyph = 17.dp)
+            AskCircleIcon(
+                if (row.needsAgain && row.method != AccountMethod.OPENAI_COMPATIBLE) Symbols.person else row.method.symbol,
+                if (row.needsAgain) CircleTints.accent else CircleTints.neutral,
+                size = 32.dp,
+                glyph = 17.dp,
+            )
             AccountName(row, Modifier.weight(1f))
             if (row.needsAgain) {
                 Icon(painterResource(Symbols.chevronRight), contentDescription = null, tint = Palette.symbolTertiary, modifier = Modifier.size(16.dp))
@@ -465,7 +486,7 @@ private fun AccountRow(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            AskCircleIcon(Symbols.person, CircleTints.accent, size = 32.dp, glyph = 17.dp)
+            AskCircleIcon(if (row.method == AccountMethod.OPENAI_COMPATIBLE) Symbols.serverRack else Symbols.person, CircleTints.accent, size = 32.dp, glyph = 17.dp)
             AccountName(row, Modifier.weight(1f))
             Icon(painterResource(Symbols.chevronRight), contentDescription = null, tint = Palette.symbolTertiary, modifier = Modifier.size(16.dp))
         }
