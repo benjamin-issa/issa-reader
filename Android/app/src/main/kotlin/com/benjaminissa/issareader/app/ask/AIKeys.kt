@@ -6,6 +6,7 @@ import androidx.compose.runtime.setValue
 import com.benjaminissa.issareader.app.model.PlaybackSettings
 import com.benjaminissa.issareader.ask.AskAnswerer
 import com.benjaminissa.issareader.ask.AskAvailability
+import com.benjaminissa.issareader.ask.OpenAiCompatibleThinking
 import com.benjaminissa.issareader.ask.OpenAiOAuth
 import com.benjaminissa.issareader.ask.OpenAiOAuthSession
 import com.benjaminissa.issareader.ask.ProviderKind
@@ -18,7 +19,12 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.util.UUID
 
 /**
@@ -44,6 +50,14 @@ import java.util.UUID
  *   which of the two a registration is and nothing of the session: the email
  *   address is read from the sealed session when Settings shows it, because
  *   the preferences travel in a backup.
+ * - **A reader's own server** (`ProviderKind.OPENAI_COMPATIBLE`, 1.12.0) is
+ *   kept by its address, model and Thinking level, with a key sealed as any
+ *   key is — or no key at all ([AuthMethod.NO_KEY]), and then nothing is
+ *   sealed and a restored backup brings it back connected, as it brings the
+ *   address. Its registration is kept under a preferences name of its own
+ *   ([SERVER_KEY]): an older build reads [REGISTRATIONS_KEY] whole, drops
+ *   what it does not know, and writes back what it kept, which would erase a
+ *   server kept beside the others (the 11 Dec 2026 review's finding 14).
  * - **A session is revoked only when none is kept.** It is not known whether
  *   OpenAI's revocation ends the one token it is sent or everything the
  *   reader granted this client, so a session is never revoked while another
@@ -66,10 +80,13 @@ class AIKeys(
      */
     private val revoker: (OpenAiOAuthSession) -> Unit = {},
 ) {
-    /** How a registered provider is asked: with the reader's key, or through their ChatGPT plan. */
+    /** How a registered provider is asked: with the reader's key, through their ChatGPT plan, or — a reader's own server — with no key. */
     enum class AuthMethod(val rawValue: String) {
         API_KEY("apiKey"),
         CHATGPT_SIGN_IN("chatGPTOAuth"),
+
+        /** A reader's own server that asks for no key: nothing is sealed, and no Authorization header is sent. */
+        NO_KEY("noKey"),
         ;
 
         companion object {
@@ -78,12 +95,20 @@ class AIKeys(
         }
     }
 
-    /** One registered provider: the model chosen for it, when it was added, and how it is asked. */
+    /**
+     * One registered provider: the model chosen for it, when it was added, and
+     * how it is asked — and, for a reader's own server, where it is and how
+     * hard it is asked to think.
+     */
     data class Registration(
         val kind: ProviderKind,
         val model: ProviderModel,
         val added: Long,
         val authMethod: AuthMethod = AuthMethod.API_KEY,
+        /** The server's API root, for [ProviderKind.OPENAI_COMPATIBLE]; null for a provider with a fixed one. */
+        val baseUrl: HttpUrl? = null,
+        /** The server's Thinking level, for [ProviderKind.OPENAI_COMPATIBLE]. */
+        val thinking: OpenAiCompatibleThinking = OpenAiCompatibleThinking.SERVER_DEFAULT,
     ) {
         val isChatGptSignIn: Boolean get() = authMethod == AuthMethod.CHATGPT_SIGN_IN
     }
@@ -91,10 +116,19 @@ class AIKeys(
     /**
      * A registration as the preferences hold it: the provider and the method
      * by their names, as Swift's `Codable` writes them. No method is a
-     * registration saved before sign-ins existed.
+     * registration saved before sign-ins existed. The address and Thinking
+     * level are a server's alone, and absent — not written — for the others,
+     * so what an older build reads under [REGISTRATIONS_KEY] is unchanged.
      */
     @Serializable
-    private data class Stored(val kind: String, val model: ProviderModel, val added: Long, val authMethod: String? = null)
+    private data class Stored(
+        val kind: String,
+        val model: ProviderModel,
+        val added: Long,
+        val authMethod: String? = null,
+        val baseUrl: String? = null,
+        val thinking: String? = null,
+    )
 
     /** Registered providers whose key or sign-in reads back, oldest first. */
     var registrations: List<Registration> by mutableStateOf(emptyList())
@@ -108,6 +142,13 @@ class AIKeys(
      */
     var unreadable: List<ProviderKind> by mutableStateOf(emptyList())
         private set
+
+    /**
+     * Entries of [REGISTRATIONS_KEY] for a provider this build does not know,
+     * a later build's: written back as they were, so this build's next save
+     * does not erase them as older builds' did.
+     */
+    private var foreign: List<JsonElement> = emptyList()
 
     /**
      * Every registration in the preferences, readable key or not. What is
@@ -138,8 +179,12 @@ class AIKeys(
     }
 
     private fun hasCredential(registration: Registration): Boolean = when (registration.authMethod) {
-        AuthMethod.API_KEY -> keyStore.read(registration.kind.rawValue) != null
+        AuthMethod.API_KEY ->
+            (registration.kind != ProviderKind.OPENAI_COMPATIBLE || registration.baseUrl != null) &&
+                keyStore.read(registration.kind.rawValue) != null
         AuthMethod.CHATGPT_SIGN_IN -> readSession(registration.kind) != null
+        // Nothing to read back: the address is the credential.
+        AuthMethod.NO_KEY -> registration.kind == ProviderKind.OPENAI_COMPATIBLE && registration.baseUrl != null
     }
 
     /** Whether the reader registered [kind] here with a key, and the key has to be entered again. */
@@ -169,6 +214,20 @@ class AIKeys(
     fun key(kind: ProviderKind): String? {
         if (registration(kind)?.authMethod != AuthMethod.API_KEY) return null
         return keyStore.read(kind.rawValue)
+    }
+
+    /**
+     * Whether the reader's own server's saved key may be sent to [url]: only
+     * to the scheme, host and port it was saved for (an omitted port read as
+     * the scheme's), so editing the address to another host never carries
+     * the key there unasked. `RedirectRewrite.sameOrigin`'s rule, which is
+     * internal to `:core`.
+     */
+    fun serverKeyApplies(url: HttpUrl): Boolean {
+        val registration = registration(ProviderKind.OPENAI_COMPATIBLE) ?: return false
+        if (registration.authMethod != AuthMethod.API_KEY) return false
+        val saved = registration.baseUrl ?: return false
+        return saved.scheme == url.scheme && saved.host.equals(url.host, ignoreCase = true) && saved.port == url.port
     }
 
     /**
@@ -274,6 +333,49 @@ class AIKeys(
     }
 
     /**
+     * Saves a reader's own server they have agreed to use, at [baseUrl], with
+     * the model they chose: Swift's `registerOpenAICompatible`. With a key
+     * when [key] has one, sealed as any key is; with none, and nothing
+     * sealed, when it is null or blank. False when the key could not be
+     * sealed, and nothing is registered then.
+     *
+     * The Thinking level and when it was first added stay as they were.
+     */
+    fun registerOpenAiCompatible(baseUrl: HttpUrl, key: String?, model: ProviderModel): Boolean {
+        val kind = ProviderKind.OPENAI_COMPATIBLE
+        val trimmed = key?.trim().orEmpty()
+        val method = if (trimmed.isEmpty()) {
+            keyStore.delete(kind.rawValue)
+            AuthMethod.NO_KEY
+        } else {
+            if (!keyStore.write(trimmed, kind.rawValue)) {
+                IssaLog.error("ask key could not be saved", mapOf("provider" to kind.rawValue))
+                return false
+            }
+            AuthMethod.API_KEY
+        }
+        keyStore.delete(sessionAccount(kind))
+        val existing = stored.firstOrNull { it.kind == kind }
+        replace(
+            Registration(
+                kind, model, addedFirst(kind), method, baseUrl,
+                thinking = existing?.thinking ?: OpenAiCompatibleThinking.SERVER_DEFAULT,
+            ),
+        )
+        IssaLog.info("ask server registered", mapOf("provider" to kind.rawValue, "model" to model.id))
+        return true
+    }
+
+    /** Another Thinking level for a reader's own server. */
+    fun setThinking(thinking: OpenAiCompatibleThinking, kind: ProviderKind) {
+        if (stored.none { it.kind == kind }) return
+        stored = stored.map { if (it.kind == kind) it.copy(thinking = thinking) else it }
+        save()
+        refresh()
+        IssaLog.info("ask server thinking changed", mapOf("provider" to kind.rawValue, "thinking" to thinking.rawValue))
+    }
+
+    /**
      * Saves a ChatGPT sign-in the reader has agreed to use, with the model
      * they chose. False when it could not be stored, and nothing is
      * registered then — whatever was registered before stays as it was.
@@ -368,25 +470,83 @@ class AIKeys(
         IssaLog.info("ask key removed", mapOf("provider" to kind.rawValue))
     }
 
+    /**
+     * Both preference names, each entry on its own: one this build cannot read
+     * costs that entry, never the rest. An entry naming a provider this build
+     * does not know is kept aside ([foreign]) to be written back.
+     */
     private fun load(): List<Registration> {
-        val text = defaults.getString(REGISTRATIONS_KEY) ?: return emptyList()
-        val decoded = runCatching { IssaJson.decodeFromString(ListSerializer(Stored.serializer()), text) }.getOrNull()
-            ?: return emptyList()
-        return decoded.mapNotNull { entry ->
-            val kind = ProviderKind.fromRawValue(entry.kind) ?: return@mapNotNull null
-            val method = AuthMethod.fromRawValue(entry.authMethod) ?: return@mapNotNull null
-            Registration(kind, entry.model, entry.added, method)
-        }.sortedBy { it.added }
+        val registrations = ArrayList<Registration>()
+        val kept = ArrayList<JsonElement>()
+        val entries = defaults.getString(REGISTRATIONS_KEY)
+            ?.let { text -> runCatching { IssaJson.parseToJsonElement(text) as? JsonArray }.getOrNull() }
+            .orEmpty()
+        for (element in entries) {
+            // A later build's provider is kept as it was written, whatever
+            // else its entry holds.
+            val kind = ((element as? JsonObject)?.get("kind") as? JsonPrimitive)?.takeIf { it.isString }?.content
+            if (ProviderKind.fromRawValue(kind) == null) {
+                kept += element
+                continue
+            }
+            val entry = runCatching { IssaJson.decodeFromJsonElement(Stored.serializer(), element) }.getOrNull() ?: continue
+            decoded(entry)?.let(registrations::add)
+        }
+        defaults.getString(SERVER_KEY)
+            ?.let { text -> runCatching { IssaJson.decodeFromString(Stored.serializer(), text) }.getOrNull() }
+            ?.let(::decoded)
+            ?.takeIf { it.kind == ProviderKind.OPENAI_COMPATIBLE }
+            ?.let { server ->
+                registrations.removeAll { it.kind == ProviderKind.OPENAI_COMPATIBLE }
+                registrations += server
+            }
+        foreign = kept
+        return registrations.sortedBy { it.added }
+    }
+
+    private fun decoded(entry: Stored): Registration? {
+        val kind = ProviderKind.fromRawValue(entry.kind) ?: return null
+        val method = AuthMethod.fromRawValue(entry.authMethod) ?: return null
+        if (kind == ProviderKind.OPENAI_COMPATIBLE) {
+            if (method == AuthMethod.CHATGPT_SIGN_IN) return null
+            return Registration(
+                kind, entry.model, entry.added, method,
+                baseUrl = entry.baseUrl?.toHttpUrlOrNull(),
+                thinking = OpenAiCompatibleThinking.fromRawValue(entry.thinking),
+            )
+        }
+        // A key or a sign-in, never "no key", for a provider with a fixed address.
+        if (method == AuthMethod.NO_KEY) return null
+        return Registration(kind, entry.model, entry.added, method)
     }
 
     private fun save() {
-        val entries = stored.map { Stored(it.kind.rawValue, it.model, it.added, it.authMethod.rawValue) }
-        defaults.putString(REGISTRATIONS_KEY, IssaJson.encodeToString(ListSerializer(Stored.serializer()), entries))
+        val (servers, providers) = stored.partition { it.kind == ProviderKind.OPENAI_COMPATIBLE }
+        val entries = providers.map { IssaJson.encodeToJsonElement(Stored.serializer(), Stored(it.kind.rawValue, it.model, it.added, it.authMethod.rawValue)) }
+        defaults.putString(REGISTRATIONS_KEY, JsonArray(entries + foreign).toString())
+        val server = servers.firstOrNull()
+        if (server == null) {
+            defaults.remove(SERVER_KEY)
+        } else {
+            val entry = Stored(
+                server.kind.rawValue, server.model, server.added, server.authMethod.rawValue,
+                baseUrl = server.baseUrl?.toString(),
+                thinking = server.thinking.rawValue,
+            )
+            defaults.putString(SERVER_KEY, IssaJson.encodeToString(Stored.serializer(), entry))
+        }
     }
 
     companion object {
         /** Where the registrations are kept: the backed-up preferences, never the keys. */
         const val REGISTRATIONS_KEY = "issa.ask.providerKeys"
+
+        /**
+         * Where a reader's own server is kept, beside them and apart from
+         * them, so a build that predates it never reads it and never writes
+         * over it.
+         */
+        const val SERVER_KEY = "issa.ask.providerServer"
 
         /** Where this device's name for OpenAI's sign-in is kept, beside the registrations. */
         const val OPENAI_HOST_ID_KEY = "issa.ask.openaiHostID"
@@ -470,13 +630,14 @@ object AskDefaults {
      * The order the reader's own providers are listed in, everywhere a list
      * shows them: OpenAI, which can be reached with a ChatGPT plan, first.
      */
-    val providerOrder: List<ProviderKind> = listOf(ProviderKind.OPENAI, ProviderKind.ANTHROPIC)
+    val providerOrder: List<ProviderKind> = listOf(ProviderKind.OPENAI, ProviderKind.ANTHROPIC, ProviderKind.OPENAI_COMPATIBLE)
 
     /** How a place is written in [PlaybackSettings.askDefaultAnswerer]. */
     fun settingsValue(answerer: AskAnswerer): String = when (answerer) {
         AskAnswerer.DEVICE -> "device"
         AskAnswerer.ANTHROPIC -> ProviderKind.ANTHROPIC.rawValue
         AskAnswerer.OPENAI -> ProviderKind.OPENAI.rawValue
+        AskAnswerer.OPENAI_COMPATIBLE -> ProviderKind.OPENAI_COMPATIBLE.rawValue
     }
 
     /** The place a stored value names, if it names one. */
@@ -607,6 +768,7 @@ object AskDefaults {
      */
     fun choiceTitle(answerer: AskAnswerer, model: String? = null, noun: String = AskDevice.noun): String = when (answerer) {
         AskAnswerer.DEVICE -> "This $noun"
-        AskAnswerer.ANTHROPIC, AskAnswerer.OPENAI -> model?.let { "${answerer.placeName} · $it" } ?: answerer.placeName
+        AskAnswerer.ANTHROPIC, AskAnswerer.OPENAI, AskAnswerer.OPENAI_COMPATIBLE ->
+            model?.let { "${answerer.placeName} · $it" } ?: answerer.placeName
     }
 }

@@ -93,8 +93,31 @@ class AskOriginLabelTest {
         }
         // Withheld is still nobody's.
         assertNull(AskOriginLabel.forState(AskOriginState.Answered(AskAnswer.Origin.WITHHELD, AskAnswerer.ANTHROPIC)))
+        assertNull(AskOriginLabel.forState(AskOriginState.Answered(AskAnswer.Origin.WITHHELD, AskAnswerer.OPENAI_COMPATIBLE)))
         // The book's own sentence is the book's, whoever was asked.
         assertEquals("From the book", AskOriginLabel.forState(AskOriginState.Answered(AskAnswer.Origin.BOOK, AskAnswerer.OPENAI))?.phrase)
+    }
+
+    /**
+     * A reader's own server, drawn as a server and named in lower case inside
+     * the sentence: Swift's pill says "Answered by Your AI server · qwen4"
+     * (the review's finding 15).
+     */
+    @Test
+    fun `the pill names a reader's own server as a server, in sentence case`() {
+        val before = assertNotNull(AskOriginLabel.forState(AskOriginState.Unanswered(AskAnswerer.OPENAI_COMPATIBLE), providerModel = "qwen4"))
+        assertEquals("Your AI server · qwen4", before.phrase)
+        assertEquals("server.rack", before.glyph)
+        assertEquals("Answers are worked out by your AI server", before.spoken)
+        val after = assertNotNull(AskOriginLabel.forState(AskOriginState.Answered(AskAnswer.Origin.MODEL, AskAnswerer.OPENAI_COMPATIBLE), providerModel = "qwen4"))
+        assertEquals("Answered by your AI server · qwen4", after.phrase)
+        assertEquals("server.rack", after.glyph)
+        assertEquals("Answered by your AI server", after.spoken)
+        assertEquals(com.benjaminissa.issareader.ui.Symbols.serverRack, after.icon)
+        for (label in listOf(before, after)) {
+            assertFalse("no key is claimed: ${label.spoken}", label.spoken.contains("key"))
+            assertFalse(label.spoken.contains("·"))
+        }
     }
 
     private fun <T : Any> assertNotNull(value: T?): T {

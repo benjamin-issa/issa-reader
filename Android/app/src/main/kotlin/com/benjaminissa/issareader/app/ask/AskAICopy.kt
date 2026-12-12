@@ -1,6 +1,7 @@
 package com.benjaminissa.issareader.app.ask
 
 import com.benjaminissa.issareader.ask.AskAnswerer
+import com.benjaminissa.issareader.ask.OpenAiCompatibleThinking
 import com.benjaminissa.issareader.ask.ProviderKind
 
 /**
@@ -33,9 +34,13 @@ object AskAICopy {
     /** The green band: nothing is sent from this phone. */
     fun bandDevice(noun: String = AskDevice.noun): String = "Answered on this $noun. Issa Reader sends nothing."
     const val BAND_ACCOUNTS = "Sent to the account you ask with"
-    fun bandProvider(kind: ProviderKind): String = "Sent to ${kind.displayName} when you ask with it"
+    fun bandProvider(kind: ProviderKind): String = "Sent to ${kind.nameInSentence} when you ask with it"
     const val BAND_CHATGPT = "Sent to OpenAI when you ask with ChatGPT"
-    fun bandKey(kind: ProviderKind): String = "Sent to ${kind.displayName} when you ask with this key"
+    fun bandKey(kind: ProviderKind): String =
+        if (kind == ProviderKind.OPENAI_COMPATIBLE) bandProvider(kind) else "Sent to ${kind.displayName} when you ask with this key"
+
+    /** A reader's own server, by its address once one is typed. */
+    fun bandServer(host: String): String = "Sent to $host when you ask with it"
     const val LABEL_QUESTION = "Your question"
     const val LABEL_BOOK = "The book so far"
 
@@ -46,23 +51,35 @@ object AskAICopy {
      */
     const val LABEL_EARLIER_BOOKS = "Earlier books, if you ask across the series"
 
-    /** "Governed by OpenAI’s privacy policy.", the policy linked. */
-    fun governedOne(kind: ProviderKind): LinkedSentence = LinkedSentence(
-        listOf(
-            LinkedSentence.Part("Governed by "),
-            LinkedSentence.Part("${kind.displayName}’s privacy policy", kind.privacyPolicyUrl),
-            LinkedSentence.Part("."),
-        ),
-    )
+    /**
+     * "Governed by OpenAI’s privacy policy.", the policy linked. A reader's
+     * own server has no policy the app can link: whoever runs it sets its
+     * terms.
+     */
+    fun governedOne(kind: ProviderKind): LinkedSentence {
+        val url = kind.privacyPolicyUrl ?: return LinkedSentence(listOf(LinkedSentence.Part(SERVER_GOVERNED_BY)))
+        return LinkedSentence(
+            listOf(
+                LinkedSentence.Part("Governed by "),
+                LinkedSentence.Part("${kind.displayName}’s privacy policy", url),
+                LinkedSentence.Part("."),
+            ),
+        )
+    }
 
-    /** The accounts card's: both policies, each linked by its company's name. */
+    /**
+     * The accounts card's: both policies, each linked by its company's name,
+     * and the reader's own server, which the card lists too. Swift's card
+     * names its server and leaves it out of this sentence (the review's
+     * finding 13).
+     */
     val governedAccounts: LinkedSentence = LinkedSentence(
         listOf(
             LinkedSentence.Part("Governed by "),
             LinkedSentence.Part("OpenAI’s", ProviderKind.OPENAI.privacyPolicyUrl),
             LinkedSentence.Part(" or "),
             LinkedSentence.Part("Anthropic’s", ProviderKind.ANTHROPIC.privacyPolicyUrl),
-            LinkedSentence.Part(" privacy policy."),
+            LinkedSentence.Part(" privacy policy, or by whoever operates your own server."),
         ),
     )
 
@@ -110,12 +127,15 @@ object AskAICopy {
     fun deviceUnavailableBand(noun: String = AskDevice.noun): String = "Gemini Nano isn’t available on this $noun."
     const val DEVICE_UNAVAILABLE_FACT = "You can still ask with your own AI account."
     const val ACCOUNTS_TITLE = "Your AI accounts"
-    const val ACCOUNTS_SUB = "ChatGPT, OpenAI or Anthropic"
-    const val ACCOUNTS_FACT_COST = "Uses your ChatGPT plan, or billed to your API key"
+    const val ACCOUNTS_SUB = "ChatGPT, OpenAI, Anthropic or your own server"
+
+    /** Swift's "…, your API key, or your own server" no longer says a key is billed; this one still does. */
+    const val ACCOUNTS_FACT_COST = "Uses your ChatGPT plan or your own server, or is billed to your API key"
     const val ACCOUNTS_FACT_FALLBACK = "If it can’t answer, you’re told. It’s never sent elsewhere."
     fun accountsNote(noun: String = AskDevice.noun): String = "Keys and sign-ins stay on this $noun. The switch decides which ones Ask offers."
     fun accountSubChatGpt(model: String): String = "ChatGPT account · $model"
     fun accountSubKey(model: String): String = "API key · $model"
+    fun accountSubServer(host: String, model: String): String = "$host · $model"
     /**
      * Which places take follow-up questions (1.10.0): the reader's own
      * accounts do; Gemini Nano answers one question at a time.
@@ -127,7 +147,7 @@ object AskAICopy {
     const val ACCOUNT_SIGN_IN_AGAIN = "Sign in again"
     const val ACCOUNT_KEY_AGAIN = "Enter key again"
     const val ACCOUNT_ADD = "Add"
-    fun accountSwitch(kind: ProviderKind): String = "Use ${kind.displayName} in Ask AI"
+    fun accountSwitch(kind: ProviderKind): String = "Use ${kind.nameInSentence} in Ask AI"
 
     // What is sent when you ask
     //
@@ -211,7 +231,8 @@ object AskAICopy {
     const val PICKER_TITLE = "Start questions with"
     const val PICKER_INTRO = "You can pick a different place each time you ask."
     fun pickerChipDevice(noun: String = AskDevice.noun): String = "Answered on this $noun"
-    fun pickerChipProvider(kind: ProviderKind): String = "Sent to ${kind.displayName}"
+    fun pickerChipProvider(kind: ProviderKind): String = "Sent to ${kind.nameInSentence}"
+    fun pickerChipServer(host: String): String = "Sent to $host"
     const val PICKER_OFF_SUB = "Turned off"
     const val CANCEL = "Cancel"
     const val OK = "OK"
@@ -222,8 +243,9 @@ object AskAICopy {
     const val ADD_INTRO = "Ask with a model from an account you already have."
     const val ADD_CHATGPT_TITLE = "ChatGPT account"
     const val ADD_CHATGPT_SUB = "Use your ChatGPT Plus or Pro plan. No key needed."
-    fun addKeyTitle(kind: ProviderKind): String = "${kind.displayName} API key"
-    fun addKeySub(kind: ProviderKind): String = "Billed to your ${kind.displayName} account, per question."
+    fun addKeyTitle(kind: ProviderKind): String = if (kind == ProviderKind.OPENAI_COMPATIBLE) ADD_SERVER_TITLE else "${kind.displayName} API key"
+    fun addKeySub(kind: ProviderKind): String =
+        if (kind == ProviderKind.OPENAI_COMPATIBLE) ADD_SERVER_SUB else "Billed to your ${kind.displayName} account, per question."
     const val ANTHROPIC_WHY = "Claude needs an API key. Anthropic doesn’t let other apps sign in with a Claude plan."
     const val WHY = "Why?"
     const val WHY_URL = "https://code.claude.com/docs/en/legal-and-compliance"
@@ -266,40 +288,118 @@ object AskAICopy {
 
     // 13–18 API keys
 
-    fun keyTitle(kind: ProviderKind): String = "${kind.displayName} API key"
-    fun keyFactCost(kind: ProviderKind): String = "Billed to your ${kind.displayName} account, per question"
+    fun keyTitle(kind: ProviderKind): String = if (kind == ProviderKind.OPENAI_COMPATIBLE) SERVER_TITLE else "${kind.displayName} API key"
+    fun keyFactCost(kind: ProviderKind): String =
+        if (kind == ProviderKind.OPENAI_COMPATIBLE) SERVER_FACT_COST else "Billed to your ${kind.displayName} account, per question"
     const val KEY_HEADER = "Your key"
     const val KEY_FIELD_LABEL = "API key"
     fun keyPlaceholder(kind: ProviderKind): String = when (kind) {
         ProviderKind.OPENAI -> "sk-proj-…"
         ProviderKind.ANTHROPIC -> "sk-ant-…"
+        ProviderKind.OPENAI_COMPATIBLE -> "Leave blank if not required"
     }
     const val PASTE = "Paste"
     const val CHECK_KEY = "Check Key"
 
-    /** Where to make a key, and that it stays here; "Get a key" linked to the provider's page. */
-    fun keyFooter(kind: ProviderKind, noun: String = AskDevice.noun): LinkedSentence = LinkedSentence(
-        listOf(
-            LinkedSentence.Part(
-                when (kind) {
-                    ProviderKind.OPENAI -> "Create a key on the OpenAI platform, under API keys. It stays on this $noun. "
-                    ProviderKind.ANTHROPIC -> "Create a key in the Claude Console, under API keys. It stays on this $noun. "
-                },
+    /** Where to make a key, and that it stays here; "Get a key" linked to the provider's page. A server's has no link. */
+    fun keyFooter(kind: ProviderKind, noun: String = AskDevice.noun): LinkedSentence {
+        val url = getKeyUrl(kind) ?: return LinkedSentence(listOf(LinkedSentence.Part(serverFooter(noun))))
+        return LinkedSentence(
+            listOf(
+                LinkedSentence.Part(
+                    when (kind) {
+                        ProviderKind.OPENAI -> "Create a key on the OpenAI platform, under API keys. It stays on this $noun. "
+                        else -> "Create a key in the Claude Console, under API keys. It stays on this $noun. "
+                    },
+                ),
+                LinkedSentence.Part(GET_KEY, url),
             ),
-            LinkedSentence.Part(GET_KEY, getKeyUrl(kind)),
-        ),
-    )
+        )
+    }
     const val GET_KEY = "Get a key"
-    fun getKeyUrl(kind: ProviderKind): String = when (kind) {
+    fun getKeyUrl(kind: ProviderKind): String? = when (kind) {
         ProviderKind.OPENAI -> "https://platform.openai.com/api-keys"
         ProviderKind.ANTHROPIC -> "https://platform.claude.com/docs/en/get-api-key"
+        ProviderKind.OPENAI_COMPATIBLE -> null
     }
     const val HOW_TO_GET_KEY = "How to get a key"
     const val MODEL_HEADER_KEY = "Models your key can use"
     const val MODEL_FOOTER_KEY = "Larger models answer better and cost more per question."
-    fun keyConsent(kind: ProviderKind, noun: String = AskDevice.noun): String =
+    fun keyConsent(kind: ProviderKind, noun: String = AskDevice.noun): String = if (kind == ProviderKind.OPENAI_COMPATIBLE) {
+        "When you ask with this server, your question and the book up to your place are sent to ${kind.nameInSentence}. ${consentSeries(noun)}"
+    } else {
         "When you ask with this key, your question and the book up to your place are sent to ${kind.displayName}. ${consentSeries(noun)}"
+    }
     const val KEY_AGREE = "Agree and Add Key"
+
+    // A reader's own OpenAI-compatible server (1.12.0)
+
+    const val ADD_SERVER_TITLE = "OpenAI-compatible server"
+    const val ADD_SERVER_SUB = "Ollama, LM Studio, llama.cpp, OpenRouter or your own server."
+    const val SERVER_TITLE = "OpenAI-compatible server"
+    const val SERVER_ADDRESS_HEADER = "Server"
+    const val SERVER_ADDRESS_FIELD = "Server address"
+
+    /**
+     * An address on the reader's network, not Swift's `localhost`: on a phone
+     * that is the phone itself, and a server on the reader's computer is
+     * reached by the computer's address.
+     */
+    const val SERVER_ADDRESS_PLACEHOLDER = "http://192.168.1.20:11434/v1"
+
+    /** Android's own: what to type, since `localhost` means the phone here. */
+    fun serverAddressHelp(noun: String = AskDevice.noun): String =
+        "Use your computer’s address on your network, such as http://192.168.1.20:11434/v1. On this $noun, localhost is the $noun itself."
+    const val SERVER_KEY_FIELD = "API key (optional)"
+    const val SERVER_CHECK = "Connect"
+    const val SERVER_MANUAL_PROCEED = "Enter Model ID Manually"
+    fun serverFooter(noun: String = AskDevice.noun): String =
+        "Works with Ollama, LM Studio, llama.cpp, OpenRouter and other Chat Completions servers. Any key you add stays on this $noun."
+    const val SERVER_INVALID_URL = "Enter a valid http:// or https:// server address without embedded credentials."
+    const val SERVER_HTTP_WARNING = "Plain http:// sends your question and book excerpts unencrypted across the network."
+    const val SERVER_FACT_COST = "Runs on the server you choose, under its operator’s terms"
+    const val SERVER_GOVERNED_BY = "Governed by whoever operates this server."
+    fun serverConsent(host: String, noun: String = AskDevice.noun): String =
+        "When you ask with this server, your question and the book up to your place are sent to $host. ${consentSeries(noun)}"
+    const val SERVER_AGREE = "Agree and Add Server"
+    const val SERVER_MANUAL_MODEL_HEADER = "Model ID"
+    const val SERVER_MANUAL_MODEL_PLACEHOLDER = "e.g. qwen3:32b"
+    const val SERVER_KEY_KEEP_PLACEHOLDER = "Leave blank to keep saved key"
+    const val SERVER_CLEAR_SAVED_KEY = "Remove saved key"
+    const val MODEL_HEADER_SERVER = "Models on this server"
+    const val MODEL_FOOTER_SERVER = "Larger models answer better and may take longer on local hardware."
+    const val MANAGE_SERVER_ADDRESS = "Server"
+    const val MANAGE_SERVER_KEY_NONE = "None"
+    const val MANAGE_THINKING = "Thinking"
+    fun thinkingLabel(level: OpenAiCompatibleThinking): String = when (level) {
+        OpenAiCompatibleThinking.SERVER_DEFAULT -> "Server default"
+        OpenAiCompatibleThinking.LOW -> "Low"
+        OpenAiCompatibleThinking.MEDIUM -> "Medium"
+        OpenAiCompatibleThinking.HIGH -> "High"
+        OpenAiCompatibleThinking.XHIGH -> "Extra high"
+    }
+    const val MANAGE_EDIT_SERVER = "Edit Server"
+    const val MANAGE_REMOVE_SERVER = "Remove Server"
+
+    /**
+     * Swift's says the server's settings stay on the device. Android's
+     * preferences go into the reader's backup, address and model with them;
+     * only a key is sealed on this phone alone.
+     */
+    fun manageFooterServer(noun: String = AskDevice.noun): String =
+        "Any key you add stays on this $noun only. The server’s address and model are included in this $noun’s backups."
+    fun removeServerTitle(noun: String = AskDevice.noun): String = "Remove your AI server from this $noun?"
+    const val REMOVE_SERVER_BODY = "Questions can't be sent there until you add it again."
+    fun serverNotSaved(noun: String = AskDevice.noun): String = "Your AI server settings couldn't be saved on this $noun. Try again."
+
+    /** What a question to a server that is not there any more says. */
+    const val SERVER_MISSING = "Add your AI server in Settings › Ask AI."
+
+    /** A server's key as Manage shows it: its last three characters, and no guess at a prefix. */
+    fun maskedServerKey(key: String): String {
+        val trimmed = key.trim()
+        return if (trimmed.length <= 6) "••••••" else "…${trimmed.takeLast(3)}"
+    }
 
     // 20–22 Manage
 
@@ -324,10 +424,12 @@ object AskAICopy {
     const val SIGN_OUT_CONFIRM = "Sign out"
 
     /** The removal's question, today's sentence: its first half the dialog's title. */
-    fun removeKeyTitle(kind: ProviderKind, noun: String = AskDevice.noun): String = "Remove the ${kind.displayName} key from this $noun?"
+    fun removeKeyTitle(kind: ProviderKind, noun: String = AskDevice.noun): String =
+        if (kind == ProviderKind.OPENAI_COMPATIBLE) removeServerTitle(noun) else "Remove the ${kind.displayName} key from this $noun?"
 
     /** And its second half, the dialog's body. */
-    fun removeKeyBody(kind: ProviderKind): String = "Questions can't be sent to ${kind.displayName} until you add one again."
+    fun removeKeyBody(kind: ProviderKind): String =
+        if (kind == ProviderKind.OPENAI_COMPATIBLE) REMOVE_SERVER_BODY else "Questions can't be sent to ${kind.displayName} until you add one again."
 
     /** A key as Manage shows it: its first characters and last three, never the whole. */
     fun maskedKey(key: String): String {
@@ -371,7 +473,9 @@ object AskAICopy {
     const val SHEET_TRY_AGAIN = "Try again"
     fun sheetYouAsked(question: String): String = "You asked: $question"
     const val CAPTION_CHATGPT = "Sent to OpenAI, using your ChatGPT plan"
-    fun captionKey(kind: ProviderKind): String = "Sent to ${kind.displayName}, using your key"
+    fun captionKey(kind: ProviderKind): String =
+        if (kind == ProviderKind.OPENAI_COMPATIBLE) "Sent to ${kind.nameInSentence}" else "Sent to ${kind.displayName}, using your key"
+    fun captionServer(host: String): String = "Sent to $host"
     const val NUDGE_TITLE = "Want stronger answers?"
     const val NUDGE_BODY = "Use your ChatGPT or Claude account."
     const val NUDGE_SET_UP = "Set Up"
@@ -438,6 +542,10 @@ object AskAICopy {
             SearchModelCopy.factLeaves(noun), SearchModelCopy.FACT_TOKENS, SearchModelCopy.pageLeaves(noun),
             SearchModelCopy.PAGE_TOKENS, SearchModelCopy.SOURCE, SearchModelCopy.MOBILE_DATA_NOTE,
             SKIP_PARATEXT_NOTE,
+            ADD_SERVER_SUB, bandServer("192.168.1.20:11434"), SERVER_GOVERNED_BY, serverFooter(noun), serverAddressHelp(noun),
+            SERVER_INVALID_URL, SERVER_HTTP_WARNING, SERVER_FACT_COST, serverConsent("192.168.1.20:11434", noun),
+            MODEL_FOOTER_SERVER, manageFooterServer(noun), removeServerTitle(noun), REMOVE_SERVER_BODY,
+            captionServer("192.168.1.20:11434"), pickerChipServer("192.168.1.20:11434"), SERVER_MISSING,
             SERIES_DOWNLOAD_ACTION, SERIES_DOWNLOAD_ALL_TITLE, seriesDownloadPartialTitle("Book 2"),
             SERIES_DOWNLOAD_NOT_DOWNLOADED, SERIES_DOWNLOADING_DETAIL, seriesDownloadAll("Books 1–3"),
             seriesDownloadPartial("Book 2", count = 1), seriesDownloadPartial("Books 1–2", count = 2),

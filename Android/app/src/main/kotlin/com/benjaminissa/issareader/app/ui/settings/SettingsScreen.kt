@@ -77,6 +77,9 @@ internal object SettingsRoutes {
     const val ASK_AI_SEARCH = "settings/askai/search"
     const val ASK_AI_CHATGPT = "settings/askai/chatgpt"
     const val ASK_AI_KEY = "settings/askai/key/{provider}"
+
+    /** A reader's own OpenAI-compatible server: added, or edited. */
+    const val ASK_AI_SERVER = "settings/askai/server"
     const val ASK_AI_MANAGE = "settings/askai/manage/{provider}"
     const val ASK_AI_MODEL = "settings/askai/manage/{provider}/model"
 

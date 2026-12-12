@@ -22,8 +22,10 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Text
@@ -43,6 +45,8 @@ import androidx.compose.ui.semantics.collapse
 import androidx.compose.ui.semantics.expand
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
@@ -59,6 +63,7 @@ import com.benjaminissa.issareader.ui.Metrics
 import com.benjaminissa.issareader.ui.Palette
 import com.benjaminissa.issareader.ui.PaperRowFrame
 import com.benjaminissa.issareader.ui.PaperSwitch
+import com.benjaminissa.issareader.ui.SectionHeaderText
 import com.benjaminissa.issareader.ui.Symbols
 import com.benjaminissa.issareader.ui.SystemText
 import com.benjaminissa.issareader.ui.TitleAndValue
@@ -103,10 +108,19 @@ internal fun LazyListScope.modelChoices(
     chatGptPlan: Boolean = false,
 ) {
     val groups = kind.modelGroups(models, chosen)
+    val isServer = kind == ProviderKind.OPENAI_COMPATIBLE
     paperSection(
         key = "aiKey.models.${kind.rawValue}",
-        header = if (chatGptPlan) AskAICopy.MODEL_HEADER_PLAN else AskAICopy.MODEL_HEADER_KEY,
-        footer = if (chatGptPlan) AskAICopy.MODEL_FOOTER_PLAN else AskAICopy.MODEL_FOOTER_KEY,
+        header = when {
+            isServer -> AskAICopy.MODEL_HEADER_SERVER
+            chatGptPlan -> AskAICopy.MODEL_HEADER_PLAN
+            else -> AskAICopy.MODEL_HEADER_KEY
+        },
+        footer = when {
+            isServer -> AskAICopy.MODEL_FOOTER_SERVER
+            chatGptPlan -> AskAICopy.MODEL_FOOTER_PLAN
+            else -> AskAICopy.MODEL_FOOTER_KEY
+        },
     ) {
         groups.shown.forEachIndexed { index, model ->
             // The hairline over "Other models" starts where its words do.
@@ -319,10 +333,61 @@ internal fun KeyConsent(sentence: String) {
     Text(sentence, style = SystemText.subheadline, color = Palette.inkSecondary, modifier = Modifier.testTag("ask.model.consent"))
 }
 
-/** The models the key, or the ChatGPT plan, can use, read again from the provider: Manage › Model. */
+/**
+ * The model a reader's own server's page would store: the id typed in,
+ * else the one ticked.
+ *
+ * An id that is the model already stored, or one the list has, is that model
+ * as it stands — not a new one with an assumed window — so "Use This Model"
+ * is offered only for a real change. Swift made an id typed in (or filled in
+ * for a server that could not be reached) a new model every time, which was
+ * never the stored one, and quietly swapped a reported window for an assumed
+ * 32K (the 11 Dec 2026 review's finding 8).
+ *
+ * @param current the model stored now, on Manage › Model; null while connecting.
+ */
+internal fun serverModelChoice(manualId: String, chosen: ProviderModel?, listed: List<ProviderModel>, current: ProviderModel?): ProviderModel? {
+    val id = manualId.trim()
+    if (id.isEmpty()) return chosen
+    listed.firstOrNull { it.id == id }?.let { return it }
+    if (current != null && current.id == id) return current
+    return ProviderModel(
+        id = id,
+        displayName = id,
+        contextSize = ProviderCatalog.DEFAULT_OPENAI_COMPATIBLE_CONTEXT_SIZE,
+        hasReportedContextSize = false,
+    )
+}
+
+/**
+ * A model's id, typed in: for a reader's own server that does not list its
+ * models, or lists them without the one they mean. Typing clears the ticked
+ * one, and ticking one clears what was typed.
+ */
+internal fun LazyListScope.manualModelField(value: String, onChange: (String) -> Unit) {
+    item(key = "aiServer.manualModel") {
+        Column(Modifier.fillMaxWidth().padding(horizontal = Metrics.screenMargin), verticalArrangement = Arrangement.spacedBy(Metrics.spacing8)) {
+            SectionHeaderText(AskAICopy.SERVER_MANUAL_MODEL_HEADER, Modifier.padding(start = 16.dp, top = Metrics.spacing16))
+            OutlinedTextField(
+                value = value,
+                onValueChange = onChange,
+                modifier = Modifier.fillMaxWidth().testTag("aiServer.manualModelField"),
+                singleLine = true,
+                placeholder = { Text(AskAICopy.SERVER_MANUAL_MODEL_PLACEHOLDER, color = Palette.inkSecondary) },
+                textStyle = SystemText.body.copy(color = Palette.ink),
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, keyboardType = KeyboardType.Ascii),
+                shape = keyFieldShape(),
+                colors = keyFieldColors(),
+            )
+        }
+    }
+}
+
+/** The models the key, or the ChatGPT plan, or the reader's own server, can use, read again: Manage › Model. */
 @Composable
 internal fun ChangeProviderModelScreen(kind: ProviderKind, coordinator: AskCoordinator, onBack: () -> Unit) {
     val current = coordinator.keys.registration(kind)?.model
+    val isServer = kind == ProviderKind.OPENAI_COMPATIBLE
     // As the screen opened: the list goes on saying whose models these are
     // if the sign-in goes while it is up.
     val chatGptPlan = remember(kind) {
@@ -332,6 +397,8 @@ internal fun ChangeProviderModelScreen(kind: ProviderKind, coordinator: AskCoord
     var problem by remember(kind) { mutableStateOf<String?>(null) }
     var chosen by remember(kind) { mutableStateOf<ProviderModel?>(null) }
     var othersOpen by remember(kind) { mutableStateOf(false) }
+    // A server's model can be named rather than picked.
+    var manualId by remember(kind) { mutableStateOf("") }
     LaunchedEffect(kind) {
         try {
             // A sign-in's list is read with the token every question shares.
@@ -340,11 +407,14 @@ internal fun ChangeProviderModelScreen(kind: ProviderKind, coordinator: AskCoord
                 problem = if (chatGptPlan) {
                     "Your ChatGPT sign-in isn't on this ${AskDevice.noun} any more."
                 } else {
-                    "The key for ${kind.displayName} isn't on this ${AskDevice.noun} any more."
+                    "The key for ${kind.nameInSentence} isn't on this ${AskDevice.noun} any more."
                 }
                 return@LaunchedEffect
             }
             chosen = list.firstOrNull { it.id == current?.id }
+            // A server that no longer lists the model in use: its id stands
+            // in the field, and is that model, unchanged.
+            if (isServer && chosen == null) manualId = current?.id.orEmpty()
             // The model in use can be one the app never tested: the fold
             // opens on it, or the page would open with nothing chosen in view.
             othersOpen = kind.modelGroups(list, chosen).othersStartOpen
@@ -352,18 +422,22 @@ internal fun ChangeProviderModelScreen(kind: ProviderKind, coordinator: AskCoord
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
+            if (isServer) manualId = current?.id.orEmpty()
             problem = failure.catalogMessage(kind)
         }
     }
     val list = models
+    val effective = if (isServer) serverModelChoice(manualId, chosen, list.orEmpty(), current) else chosen
     SettingsPage(
         title = AskAICopy.MANAGE_MODEL,
         onBack = onBack,
         largeTitle = false,
         listTag = "screen.aiKey.model",
         // The button was the list's last row, and a list of every model an
-        // account may use is long. No bar while there is no list to finish.
-        bottomBar = if (list == null) {
+        // account may use is long. No bar while there is no list to finish —
+        // but a server that could not be reached can still be given a model
+        // by its id.
+        bottomBar = if (list == null && !(isServer && problem != null)) {
             null
         } else {
             {
@@ -371,10 +445,10 @@ internal fun ChangeProviderModelScreen(kind: ProviderKind, coordinator: AskCoord
                     AskPill(
                         "Use This Model",
                         onClick = {
-                            chosen?.let { coordinator.chooseModel(kind, it) }
+                            effective?.let { coordinator.chooseModel(kind, it) }
                             onBack()
                         },
-                        enabled = chosen != null && chosen != current,
+                        enabled = effective != null && effective != current,
                         fillWidth = true,
                         modifier = Modifier.testTag("aiKey.useModel"),
                     )
@@ -382,6 +456,24 @@ internal fun ChangeProviderModelScreen(kind: ProviderKind, coordinator: AskCoord
             }
         },
     ) {
+        if (isServer && (list != null || problem != null)) {
+            if (problem != null) {
+                paperSection(key = "aiKey.problem") {
+                    row { PaperRowFrame { Text(problem.orEmpty(), style = SystemText.body, color = Palette.ink) } }
+                }
+            }
+            manualModelField(manualId) { typed ->
+                manualId = typed
+                if (typed.isNotBlank()) chosen = null
+            }
+            if (!list.isNullOrEmpty()) {
+                modelChoices(kind, list, chosen, onChoose = {
+                    chosen = it
+                    manualId = ""
+                }, othersOpen, onOthersOpen = { othersOpen = it })
+            }
+            return@SettingsPage
+        }
         when {
             list != null -> modelChoices(kind, list, chosen, onChoose = { chosen = it }, othersOpen, onOthersOpen = { othersOpen = it }, chatGptPlan = chatGptPlan)
             problem != null -> paperSection(key = "aiKey.problem") {
@@ -399,4 +491,4 @@ internal fun ChangeProviderModelScreen(kind: ProviderKind, coordinator: AskCoord
 /** What went wrong reading a key's models, in the reader's words. */
 internal fun Exception.catalogMessage(kind: ProviderKind): String =
     (this as? ProviderCatalog.Failure)?.message(kind)
-        ?: "Couldn't reach ${kind.displayName}. Check your connection and try again."
+        ?: "Couldn't reach ${kind.nameInSentence}. Check your connection and try again."

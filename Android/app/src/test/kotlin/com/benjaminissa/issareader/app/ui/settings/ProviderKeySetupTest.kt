@@ -28,6 +28,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -57,6 +58,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -98,6 +101,7 @@ class ProviderKeySetupTest {
     private val tokens = Sealed()
     private val listed = CompletableDeferred<List<ProviderModel>>()
     private val checked: MutableList<String> = Collections.synchronizedList(ArrayList())
+    private val checkedUrls: MutableList<HttpUrl?> = Collections.synchronizedList(ArrayList())
     private val opus = ProviderModel("claude-opus-5-5", "Claude Opus 5.5", 1_000_000, supportsEffort = true)
     private val sol = ProviderModel("gpt-6.2-sol", "GPT-6.2 Sol", 1_050_000, supportsEffort = true)
     private val terra = ProviderModel("gpt-6.1-terra", "GPT-6.1 Terra", 1_050_000, supportsEffort = true)
@@ -129,8 +133,9 @@ class ProviderKeySetupTest {
         store = AskIndexStore(directory),
         centre = SignOutCentre(),
         keys = AIKeys(tokens, defaults, revoker = { revoked += it }),
-        catalog = { _, key ->
+        catalog = { _, key, baseUrl ->
             checked += key
+            checkedUrls += baseUrl
             listed.await()
         },
         chatGpt = ChatGptSignIn(
@@ -1078,5 +1083,165 @@ class ProviderKeySetupTest {
         compose.waitUntil(5_000) {
             compose.onAllNodes(hasText("Your ChatGPT sign-in expired. Sign in again in Settings › Ask AI.")).fetchSemanticsNodes().isNotEmpty()
         }
+    }
+
+    // A reader's own server
+
+    private val served = ProviderModel("qwen3:32b", "qwen3:32b", 131_072)
+    private val embedder = ProviderModel("nomic-embed-text", "nomic-embed-text", 8_192)
+
+    private fun showServer() {
+        compose.setContent {
+            IssaTheme(darkTheme = false) { CustomServerEntry(coordinator, onBack = { backs += 1 }, onDone = { dones += 1 }) }
+        }
+    }
+
+    @Test
+    fun `a server says what it sends before its address, warns of plain http off this phone, and saves nothing before Agree`() {
+        showServer()
+        says(AskAICopy.bandKey(ProviderKind.OPENAI_COMPATIBLE))
+        says(AskAICopy.SERVER_FACT_COST)
+        says(AskAICopy.SERVER_GOVERNED_BY)
+        says(AskAICopy.serverAddressHelp())
+        assertFalse(exists("aiServer.httpWarning"))
+
+        compose.onNodeWithTag("aiServer.url").performTextInput("http://localhost:11434")
+        assertFalse("this phone itself: nothing crosses a network", exists("aiServer.httpWarning"))
+        compose.onNodeWithTag("aiServer.url").performTextClearance()
+        compose.onNodeWithTag("aiServer.url").performTextInput("http://192.168.1.20:11434")
+        compose.waitForIdle()
+        assertTrue(exists("aiServer.httpWarning"))
+        says(AskAICopy.SERVER_HTTP_WARNING)
+        // Named by its address now it has one.
+        says(AskAICopy.bandServer("192.168.1.20:11434"))
+
+        compose.onNodeWithTag("aiServer.connect").performClick()
+        compose.waitForIdle()
+        listed.complete(listOf(served, embedder))
+        compose.waitUntil(5_000) { exists("aiKey.agree") }
+        assertEquals(listOf(""), checked.toList())
+        assertEquals(listOf("http://192.168.1.20:11434/v1/".toHttpUrl()), checkedUrls.toList())
+        says(AskAICopy.MODEL_HEADER_SERVER)
+        says(AskAICopy.serverConsent("192.168.1.20:11434"))
+        says(AskAICopy.makeDefaultSub("192.168.1.20:11434"))
+        compose.onNodeWithTag("aiKey.model.qwen3:32b").assertIsSelected()
+        assertNull("nothing saved before Agree", coordinator.keys.registration(ProviderKind.OPENAI_COMPATIBLE))
+
+        compose.onNodeWithTag("aiKey.agree").performClick()
+        compose.waitForIdle()
+        val saved = coordinator.keys.registration(ProviderKind.OPENAI_COMPATIBLE)!!
+        assertEquals(AIKeys.AuthMethod.NO_KEY, saved.authMethod)
+        assertEquals("http://192.168.1.20:11434/v1/".toHttpUrl(), saved.baseUrl)
+        assertEquals(served, saved.model)
+        assertNull(tokens.read(ProviderKind.OPENAI_COMPATIBLE.rawValue))
+        assertEquals("openai-compatible", settings.askDefaultAnswerer)
+        assertEquals(1, dones)
+    }
+
+    @Test
+    fun `an address that is not one says so, and nothing is asked`() {
+        showServer()
+        compose.onNodeWithTag("aiServer.url").performTextInput("https://user:pass@example.com/v1")
+        compose.onNodeWithTag("aiServer.connect").performClick()
+        compose.waitForIdle()
+        says(AskAICopy.SERVER_INVALID_URL)
+        assertTrue(checked.isEmpty())
+        assertFalse(exists("aiServer.manualModel"))
+    }
+
+    @Test
+    fun `a saved key is offered again only at the address it was saved for`() {
+        assertTrue(coordinator.registerServer("https://openrouter.ai/api/v1/".toHttpUrl(), "or-key", served))
+        listed.complete(listOf(served))
+        showServer()
+        compose.onNode(hasTestTag("aiServer.url") and hasText("https://openrouter.ai/api/v1/")).assertExists()
+        says(AskAICopy.SERVER_KEY_KEEP_PLACEHOLDER)
+        compose.onNodeWithTag("aiServer.connect").performClick()
+        compose.waitUntil(5_000) { exists("aiKey.agree") }
+        assertEquals(listOf("or-key"), checked.toList())
+
+        // Back, and to another host: the key does not go with it.
+        compose.onNodeWithContentDescription("Back").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("aiServer.url").performTextClearance()
+        compose.onNodeWithTag("aiServer.url").performTextInput("https://example.com/v1")
+        compose.waitForIdle()
+        doesNotSay(AskAICopy.SERVER_KEY_KEEP_PLACEHOLDER)
+        compose.onNodeWithTag("aiServer.connect").performClick()
+        compose.waitUntil(5_000) { exists("aiKey.agree") }
+        assertEquals(listOf("or-key", ""), checked.toList())
+    }
+
+    @Test
+    fun `a server that lists no models can be given one by its id, but a refused key cannot`() {
+        listed.completeExceptionally(ProviderCatalog.Failure.CannotListModels)
+        showServer()
+        compose.onNodeWithTag("aiServer.url").performTextInput("http://192.168.1.20:8080")
+        compose.onNodeWithTag("aiServer.connect").performClick()
+        compose.waitUntil(5_000) { exists("aiServer.manualModel") }
+        says(ProviderCatalog.Failure.CannotListModels.message(ProviderKind.OPENAI_COMPATIBLE))
+        compose.onNodeWithTag("aiServer.manualModel").performClick()
+        compose.waitUntil(5_000) { exists("aiServer.manualModelField") }
+        compose.onNodeWithTag("aiKey.agree").assertIsNotEnabled()
+        compose.onNodeWithTag("aiServer.manualModelField").performTextInput("llama3.2")
+        compose.onNodeWithTag("aiKey.agree").assertIsEnabled()
+        compose.onNodeWithTag("aiKey.agree").performClick()
+        compose.waitForIdle()
+        val saved = coordinator.keys.registration(ProviderKind.OPENAI_COMPATIBLE)!!
+        assertEquals("llama3.2", saved.model.id)
+        assertFalse("an id typed in has no window it reported", saved.model.hasReportedContextSize)
+        assertEquals(ProviderCatalog.DEFAULT_OPENAI_COMPATIBLE_CONTEXT_SIZE, saved.model.contextSize)
+    }
+
+    /**
+     * Finding 8: with the server unreachable, Swift filled the field with the
+     * model in use and offered "Use This Model" with nothing changed, and
+     * tapping it swapped the reported window for an assumed 32K. Here the id
+     * of the model in use is that model, and the button waits for a change.
+     */
+    @Test
+    fun `with the server unreachable, Use This Model waits for a real change`() {
+        assertTrue(coordinator.registerServer("http://192.168.1.20:11434/v1/".toHttpUrl(), null, served))
+        listed.completeExceptionally(ProviderCatalog.Failure.Unreachable)
+        compose.setContent { IssaTheme(darkTheme = false) { ChangeProviderModelScreen(ProviderKind.OPENAI_COMPATIBLE, coordinator, onBack = { backs += 1 }) } }
+        compose.waitUntil(5_000) { exists("aiKey.useModel") }
+        says(ProviderCatalog.Failure.Unreachable.message(ProviderKind.OPENAI_COMPATIBLE))
+        compose.onNode(hasTestTag("aiServer.manualModelField") and hasText("qwen3:32b")).assertExists()
+        compose.onNodeWithTag("aiKey.useModel").assertIsNotEnabled()
+
+        compose.onNodeWithTag("aiServer.manualModelField").performTextInput("-q8")
+        compose.onNodeWithTag("aiKey.useModel").assertIsEnabled()
+        compose.onNodeWithTag("aiServer.manualModelField").performTextClearance()
+        compose.onNodeWithTag("aiServer.manualModelField").performTextInput("qwen3:32b")
+        compose.onNodeWithTag("aiKey.useModel").assertIsNotEnabled()
+        assertEquals("the reported window is kept", served, coordinator.keys.registration(ProviderKind.OPENAI_COMPATIBLE)?.model)
+    }
+
+    @Test
+    fun `the model a server's page would store is the one in use when its id is, and a new one only when it is new`() {
+        val listedEntry = served.copy(contextSize = 262_144)
+        assertEquals("nothing typed: the one ticked", served, serverModelChoice("", served, emptyList(), current = null))
+        assertNull(serverModelChoice("  ", null, emptyList(), current = null))
+        assertEquals("the id in use is the model in use", served, serverModelChoice(" qwen3:32b ", null, emptyList(), current = served))
+        assertEquals("a listed id is the list's entry", listedEntry, serverModelChoice("qwen3:32b", null, listOf(listedEntry), current = served))
+        val typed = serverModelChoice("mistral", null, listOf(listedEntry), current = served)!!
+        assertEquals("mistral", typed.id)
+        assertFalse(typed.hasReportedContextSize)
+    }
+
+    @Test
+    fun `a server's Manage shows its address, its key or none, its Thinking, and Edit Server`() {
+        assertTrue(coordinator.registerServer("http://192.168.1.20:11434/v1/".toHttpUrl(), null, served))
+        showManage(ProviderKind.OPENAI_COMPATIBLE)
+        compose.waitForIdle()
+        rowSays("aiServer.address", "192.168.1.20:11434")
+        rowSays("aiKey.key", AskAICopy.MANAGE_SERVER_KEY_NONE)
+        rowSays("aiServer.thinking", AskAICopy.thinkingLabel(com.benjaminissa.issareader.ask.OpenAiCompatibleThinking.SERVER_DEFAULT))
+        says(AskAICopy.MANAGE_EDIT_SERVER)
+        says(AskAICopy.MANAGE_REMOVE_SERVER)
+        says(AskAICopy.manageFooterServer())
+        says(AskAICopy.bandServer("192.168.1.20:11434"))
+        compose.onNodeWithTag("aiKey.replace").performClick()
+        assertEquals("Edit Server opens the server's page", 1, keyPages)
     }
 }

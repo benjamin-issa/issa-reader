@@ -194,10 +194,12 @@ internal data class AskAIPageState(
             return when {
                 registration != null && registration.isChatGptSignIn == method.isChatGptSignIn -> AccountRowModel(
                     method,
-                    if (registration.isChatGptSignIn) {
-                        AskAICopy.accountSubChatGpt(registration.model.displayName)
-                    } else {
-                        AskAICopy.accountSubKey(registration.model.displayName)
+                    when {
+                        // A server by its address, with a key or without one.
+                        method == AccountMethod.OPENAI_COMPATIBLE ->
+                            AskAICopy.accountSubServer(ProviderKind.serverDisplayHost(registration.baseUrl), registration.model.displayName)
+                        registration.isChatGptSignIn -> AskAICopy.accountSubChatGpt(registration.model.displayName)
+                        else -> AskAICopy.accountSubKey(registration.model.displayName)
                     },
                     connected = true,
                     isDefault = isDefault,
@@ -251,6 +253,8 @@ internal data class AskAIPageState(
             if (!coordinator.settingsState.isOn) return AskAICopy.SETTINGS_SUB_OFF
             val default = coordinator.defaultAnswerer ?: return AskAICopy.DEFAULT_NONE
             if (!coordinator.keys.hasAny) return AskAICopy.settingsSubNone(noun)
+            // Inside a sentence, a reader's own server is "your AI server".
+            if (default == AskAnswerer.OPENAI_COMPATIBLE) return AskAICopy.settingsSubDefault(ProviderKind.OPENAI_COMPATIBLE.nameInSentence)
             return AskAICopy.settingsSubDefault(placeName(default, noun))
         }
     }
@@ -294,7 +298,13 @@ internal fun AskAISettingsPage(coordinator: AskCoordinator, onBack: () -> Unit, 
     // asked to choose again. A key or sign-in this phone can no longer read
     // is entered again the same way.
     fun add(method: AccountMethod) {
-        onNavigate(if (method.isChatGptSignIn) SettingsRoutes.ASK_AI_CHATGPT else SettingsRoutes.askAiKey(method.kind))
+        onNavigate(
+            when {
+                method.isChatGptSignIn -> SettingsRoutes.ASK_AI_CHATGPT
+                method == AccountMethod.OPENAI_COMPATIBLE -> SettingsRoutes.ASK_AI_SERVER
+                else -> SettingsRoutes.askAiKey(method.kind)
+            },
+        )
     }
 
     AskAISettingsContent(
@@ -331,6 +341,10 @@ internal fun AskAISettingsPage(coordinator: AskCoordinator, onBack: () -> Unit, 
                 adding = false
                 onNavigate(SettingsRoutes.askAiKey(kind))
             },
+            onServer = {
+                adding = false
+                onNavigate(SettingsRoutes.ASK_AI_SERVER)
+            },
             replaces = AskAIPageState.openAiReplaces(coordinator.keys),
         )
     }
@@ -340,6 +354,7 @@ internal fun AskAISettingsPage(coordinator: AskCoordinator, onBack: () -> Unit, 
             switchedOff = coordinator.switchedOffProviders,
             current = coordinator.defaultAnswerer,
             title = { AskDefaults.choiceTitle(it, coordinator.providerModelName(it)) },
+            serverHost = coordinator.serverHost,
             onChoose = {
                 choosingDefault = false
                 coordinator.setDefaultAnswerer(it)
@@ -574,6 +589,8 @@ internal fun DefaultPlaceDialog(
     onChoose: (AskAnswerer) -> Unit,
     onDismiss: () -> Unit,
     noun: String = AskDevice.noun,
+    /** The reader's own server by its address, for its chip. */
+    serverHost: String = ProviderKind.OPENAI_COMPATIBLE.nameInSentence,
 ) {
     var chosen by rememberSaveable { mutableStateOf(current) }
     val eink = Palette.isEInk
@@ -604,10 +621,14 @@ internal fun DefaultPlaceDialog(
                             tag = "settings.ask.defaultPicker.${place.rawValue}",
                         ) {
                             val provider = place.provider
-                            if (provider == null) {
-                                SummaryChip(AskAICopy.pickerChipDevice(noun), Symbols.lock, Palette.bandDevice, Palette.bandDeviceInk)
-                            } else {
-                                SummaryChip(AskAICopy.pickerChipProvider(provider), Symbols.arrowUpRight, Palette.accentTint, Palette.accentDeep)
+                            when {
+                                provider == null ->
+                                    SummaryChip(AskAICopy.pickerChipDevice(noun), Symbols.lock, Palette.bandDevice, Palette.bandDeviceInk)
+                                // A reader's own server by its address, as everywhere else.
+                                provider == ProviderKind.OPENAI_COMPATIBLE ->
+                                    SummaryChip(AskAICopy.pickerChipServer(serverHost), Symbols.arrowUpRight, Palette.accentTint, Palette.accentDeep)
+                                else ->
+                                    SummaryChip(AskAICopy.pickerChipProvider(provider), Symbols.arrowUpRight, Palette.accentTint, Palette.accentDeep)
                             }
                             // Which places take follow-ups (1.10.0).
                             Text(

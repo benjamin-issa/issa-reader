@@ -110,7 +110,15 @@ class AskPlacesTest {
         Case(deviceSupported = true, registered = emptyList(), off = emptyList(), offered = listOf(AskAnswerer.DEVICE)),
         // A phone that cannot run Gemini Nano offers nothing of its own.
         Case(deviceSupported = false, registered = emptyList(), off = emptyList(), offered = emptyList()),
-        // Providers, always OpenAI before Anthropic whatever order they came in.
+        // Providers, always OpenAI before Anthropic before the reader's own server, whatever order they came in.
+        Case(
+            deviceSupported = true, registered = listOf(ProviderKind.OPENAI_COMPATIBLE, anthropic, openAi), off = emptyList(),
+            offered = listOf(AskAnswerer.DEVICE, AskAnswerer.OPENAI, AskAnswerer.ANTHROPIC, AskAnswerer.OPENAI_COMPATIBLE),
+        ),
+        Case(
+            deviceSupported = false, registered = listOf(ProviderKind.OPENAI_COMPATIBLE, openAi), off = listOf("openai"),
+            offered = listOf(AskAnswerer.OPENAI_COMPATIBLE),
+        ),
         Case(
             deviceSupported = true, registered = listOf(anthropic, openAi), off = emptyList(),
             offered = listOf(AskAnswerer.DEVICE, AskAnswerer.OPENAI, AskAnswerer.ANTHROPIC),
@@ -209,6 +217,7 @@ class AskPlacesTest {
             assertEquals(answerer, AskDefaults.answerer(AskDefaults.settingsValue(answerer)))
         }
         assertEquals(ProviderKind.OPENAI.rawValue, AskDefaults.settingsValue(AskAnswerer.OPENAI))
+        assertEquals("openai-compatible", AskDefaults.settingsValue(AskAnswerer.OPENAI_COMPATIBLE))
         assertNull(AskDefaults.answerer(null))
         assertNull("the provider's raw name, not the case's", AskDefaults.answerer("OPENAI"))
     }

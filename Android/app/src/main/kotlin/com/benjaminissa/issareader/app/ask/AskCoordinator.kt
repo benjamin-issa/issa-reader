@@ -25,6 +25,7 @@ import com.benjaminissa.issareader.ask.AskTool
 import com.benjaminissa.issareader.ask.AskTurnstile
 import com.benjaminissa.issareader.ask.BookSource
 import com.benjaminissa.issareader.ask.EmbeddingModel
+import com.benjaminissa.issareader.ask.OpenAiCompatibleThinking
 import com.benjaminissa.issareader.ask.OpenAiOAuth
 import com.benjaminissa.issareader.ask.OpenAiOAuthSession
 import com.benjaminissa.issareader.ask.OpenAiTokenProvider
@@ -54,6 +55,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.plus
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl
 import java.io.IOException
 import java.util.UUID
 import kotlin.coroutines.ContinuationInterceptor
@@ -142,12 +144,16 @@ class AskCoordinator(
      * nothing in it, which reads nothing.
      */
     val keys: AIKeys = AIKeys(NoKeys, defaults),
-    /** Builds the model for a reader's key. Injectable so a test can answer from a script instead of a provider. */
-    private val makeProviderModel: (ProviderKind, ProviderModel, String) -> AnswerModel =
-        { kind, model, key -> ProviderAnswerModel(kind, model, key) },
-    /** Lists the models a key can use, which also checks the key. Injectable for the same reason. */
-    private val catalog: suspend (ProviderKind, String) -> List<ProviderModel> =
-        { kind, key -> ProviderCatalog.models(kind, key) },
+    /**
+     * Builds the model for a reader's key or server: the key empty for a
+     * server that needs none, the address null for a provider with its own.
+     * Injectable so a test can answer from a script instead of a provider.
+     */
+    private val makeProviderModel: (ProviderKind, ProviderModel, String, HttpUrl?) -> AnswerModel =
+        { kind, model, key, baseUrl -> ProviderAnswerModel(kind, model, key, baseUrl = baseUrl ?: kind.baseUrl) },
+    /** Lists the models a key or server can use, which also checks it. Injectable for the same reason. */
+    private val catalog: suspend (ProviderKind, String, HttpUrl?) -> List<ProviderModel> =
+        { kind, key, baseUrl -> ProviderCatalog.models(kind, key, baseUrl = baseUrl ?: kind.baseUrl) },
     /** Sign in with ChatGPT: the browser, the tokens and the plan's models. Injectable for the same reason. */
     private val chatGpt: ChatGptSignIn = ChatGptSignIn(),
     /**
@@ -1457,10 +1463,10 @@ class AskCoordinator(
                 IssaLog.info("ask not sent: no key", mapOf("provider" to provider.rawValue))
                 job.state = AskJob.State.Failed(
                     // A reader who signed in is not told to add a key they never had.
-                    if (keys.needsSignInAgain(provider)) {
-                        AskFailure.Other(AskCopy.signInGone())
-                    } else {
-                        AskFailure.Other("Add your ${provider.displayName} key in Settings › Ask AI to ask ${provider.displayName}.")
+                    when {
+                        keys.needsSignInAgain(provider) -> AskFailure.Other(AskCopy.signInGone())
+                        provider == ProviderKind.OPENAI_COMPATIBLE -> AskFailure.Other(AskAICopy.SERVER_MISSING)
+                        else -> AskFailure.Other("Add your ${provider.displayName} key in Settings › Ask AI to ask ${provider.displayName}.")
                     },
                 )
                 finished(job)
@@ -1474,7 +1480,7 @@ class AskCoordinator(
             // book's index is catching up, the profile underneath is what is
             // sent, every field as it was.
             val embedder = activeEmbedder
-            val profile = AskProfile.provider(entry.registration.model, provider)
+            val profile = AskProfile.provider(entry.registration.model, provider, reasoningEffort = entry.registration.thinking.wireValue)
             val providerProfile = if (embedder != null) profile.withSemantic(AskProfile.SemanticOptions.PROVIDER) else profile
             // The engine is kept on the job, so a follow-up continues its
             // conversation; it is named to the provider's cache by this book's
@@ -1532,13 +1538,25 @@ class AskCoordinator(
             return ProviderEntry(registration, key = null, tokens, chatGpt.makeModel(registration.model, tokens::accessToken))
                 .also { providerModels[kind] = it }
         }
+        // A reader's own server with no key: its address is all it is
+        // asked with, and a changed address is a changed registration.
+        if (registration != null && registration.authMethod == AIKeys.AuthMethod.NO_KEY) {
+            val baseUrl = registration.baseUrl
+            if (baseUrl == null) {
+                providerModels.remove(kind)
+                return null
+            }
+            providerModels[kind]?.takeIf { it.registration == registration && it.key == "" }?.let { return it }
+            return ProviderEntry(registration, key = "", tokens = null, makeProviderModel(kind, registration.model, "", baseUrl))
+                .also { providerModels[kind] = it }
+        }
         val key = keys.key(kind)
         if (registration == null || key == null) {
             providerModels.remove(kind)
             return null
         }
         providerModels[kind]?.takeIf { it.registration == registration && it.key == key }?.let { return it }
-        return ProviderEntry(registration, key, tokens = null, makeProviderModel(kind, registration.model, key))
+        return ProviderEntry(registration, key, tokens = null, makeProviderModel(kind, registration.model, key, registration.baseUrl))
             .also { providerModels[kind] = it }
     }
 
@@ -1659,12 +1677,17 @@ class AskCoordinator(
      * and never kept or shown whole.
      */
     suspend fun maskedKey(kind: ProviderKind): String? {
-        if (keys.registration(kind)?.isChatGptSignIn != false) return null
-        return withContext(Dispatchers.IO) { keys.sealedKey(kind) }?.let(AskAICopy::maskedKey)
+        val registration = keys.registration(kind) ?: return null
+        if (registration.authMethod != AIKeys.AuthMethod.API_KEY) return null
+        val sealed = withContext(Dispatchers.IO) { keys.sealedKey(kind) } ?: return null
+        return if (kind == ProviderKind.OPENAI_COMPATIBLE) AskAICopy.maskedServerKey(sealed) else AskAICopy.maskedKey(sealed)
     }
 
-    /** The models a key can use, newest first — which also checks the key. */
-    suspend fun models(kind: ProviderKind, key: String): List<ProviderModel> = catalog(kind, key)
+    /**
+     * The models a key or server can use, newest first — which also checks
+     * it. [baseUrl] is the reader's server's, null for a provider with its own.
+     */
+    suspend fun models(kind: ProviderKind, key: String, baseUrl: HttpUrl? = null): List<ProviderModel> = catalog(kind, key, baseUrl)
 
     /**
      * The models the registered key, or the ChatGPT sign-in, can use — or
@@ -1677,8 +1700,9 @@ class AskCoordinator(
             val tokens = signInTokens(kind) ?: return null
             return chatGpt.catalog(tokens::accessToken)
         }
+        if (registration.authMethod == AIKeys.AuthMethod.NO_KEY) return catalog(kind, "", registration.baseUrl ?: return null)
         val key = keys.key(kind) ?: return null
-        return catalog(kind, key)
+        return catalog(kind, key, registration.baseUrl)
     }
 
     /**
@@ -1703,6 +1727,41 @@ class AskCoordinator(
         keysChanged()
         return saved
     }
+
+    /**
+     * Saves a reader's own server they agreed to use: Swift's
+     * `registerOpenAICompatible`, behind the same rules as [registerKey] for
+     * the switch and the default. False when its key could not be sealed,
+     * and nothing is registered then.
+     *
+     * Saved over a server already there — Edit Server — it ends every open
+     * conversation with that server: a follow-up would go on to the old
+     * address with the old key, the book's passages with it. The answers
+     * stay on screen; the next question starts afresh, at the new address
+     * (the review's finding 5).
+     *
+     * @param key null or blank for a server that needs none.
+     */
+    fun registerServer(baseUrl: HttpUrl, key: String?, model: ProviderModel, makeDefault: Boolean? = null): Boolean {
+        val kind = ProviderKind.OPENAI_COMPATIBLE
+        val replacing = isReplacement(kind)
+        val saved = keys.registerOpenAiCompatible(baseUrl, key, model)
+        if (saved) {
+            connected(kind, replacing, makeDefault)
+            for (job in jobsState.values) if (job.answerer.provider == kind) job.engine = null
+        }
+        keysChanged()
+        return saved
+    }
+
+    /** Another Thinking level for the reader's own server: new questions are asked with it. */
+    fun setThinking(thinking: OpenAiCompatibleThinking) {
+        keys.setThinking(thinking, ProviderKind.OPENAI_COMPATIBLE)
+        keysChanged()
+    }
+
+    /** The reader's own server as the app names it: its host and any port, or "your AI server". */
+    val serverHost: String get() = ProviderKind.serverDisplayHost(keys.registration(ProviderKind.OPENAI_COMPATIBLE)?.baseUrl)
 
     /**
      * Whether connecting [kind] now would replace a key or sign-in the
