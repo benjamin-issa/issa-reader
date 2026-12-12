@@ -134,12 +134,17 @@ class AskRetriever(
      * the same kinship fast path as ever, and only then — when a retriever and
      * its options are handed in — the semantic spans. [Retrieval] is unchanged
      * for every other caller.
+     *
+     * @param isBookText [question] is a passage the reader highlighted, read
+     *   as [QueryTerms.extract] reads book text: a plain search for its words,
+     *   with no question kind and no spoiler probe (the reader has read it).
      */
     suspend fun retrieveWithSemantic(
         question: String,
         limit: Int = Limits.excerpts,
         semanticRetriever: SemanticRetriever?,
         semanticOptions: AskProfile.SemanticOptions?,
+        isBookText: Boolean = false,
     ): SemanticRetrieval {
         // The book's own names, bounded by the position, so an invented one the
         // general-purpose finder misses ("Cheshire", "Ryn") is still recognised
@@ -152,7 +157,7 @@ class AskRetriever(
         // lower-case words the probe below checks, and an empty set would
         // quietly check fewer.
         val bookNames = store.nameWords(bookUuid)
-        val terms = QueryTerms.extract(question, knownNames = known, bookNames = bookNames)
+        val terms = QueryTerms.extract(question, knownNames = known, bookNames = bookNames, isBookText = isBookText)
 
         // Every question, a recap's included. "What has happened so far?" names
         // nobody and probes nothing — but "What has happened to the Cheshire
@@ -215,11 +220,12 @@ class AskRetriever(
             kinshipAnswer(terms, evidence = { evidence(terms, limit) }, known)?.let { return it }
             try {
                 val semantic = semanticRetriever.retrieveIfReady(
-                    sanitisedQuestion = QueryTerms.sanitise(question),
+                    sanitisedQuestion = if (isBookText) QueryTerms.collapsed(question) else QueryTerms.sanitise(question),
                     knownNames = known,
                     bookNames = bookNames,
                     options = semanticOptions,
                     fallbackLimit = limit,
+                    isBookText = isBookText,
                 )
                 if (!semantic.isNullOrEmpty()) {
                     // "Who is X?" keeps the earliest passages that introduce X
@@ -251,7 +257,20 @@ class AskRetriever(
         }
 
         val found = keywordEvidence(terms, limit)
-        if (found.isEmpty()) return SemanticRetrieval(Retrieval.NotYet(emptyList()), usedSemantic = false)
+        if (found.isEmpty()) {
+            if (!isBookText || recencyPassages <= 0) return SemanticRetrieval(Retrieval.NotYet(emptyList()), usedSemantic = false)
+            // A highlight none of whose words the search matched — all stop
+            // words, or a heading — still has the page it sits on around it:
+            // the passages just read, in the reader's own chapter and nowhere
+            // else. Swift fell back to the recent passages of any chapter when
+            // that left none, which on a book's first pages is its title and
+            // copyright pages (R-26; the 11 Dec review of PR #27, finding 3).
+            // With nothing in the chapter it is "not yet", as it was before a
+            // highlight could be asked about.
+            val nearby = inReadersChapter(store.recapPassages(bookUuid, boundary, recencyPassages, paratext), boundary)
+            if (nearby.isEmpty()) return SemanticRetrieval(Retrieval.NotYet(emptyList()), usedSemantic = false)
+            return SemanticRetrieval(Retrieval.Found(recapRanked(nearby), QuestionKind.General(null)), usedSemantic = false)
+        }
 
         kinshipAnswer(terms, evidence = { found }, known)?.let { return it }
 
@@ -537,18 +556,60 @@ class AskRetriever(
             reservesCurrentFloor: Boolean = true,
             embedder: EmbeddingModel?,
             semanticOptions: AskProfile.SemanticOptions?,
+            isBookText: Boolean = false,
         ): SemanticRetrieval {
             if (scope != null && scope.isSeries) {
                 return SeriesRetriever(store, scope, recencyPassages, reservesCurrentFloor)
-                    .retrieveWithSemantic(question, limit, embedder, semanticOptions)
+                    .retrieveWithSemantic(question, limit, embedder, semanticOptions, isBookText)
             }
             return AskRetriever(store, bookUuid, boundary, allowsFastPath, recencyPassages).retrieveWithSemantic(
                 question = question,
                 limit = limit,
                 semanticRetriever = embedder?.let { SemanticRetriever(store, bookUuid, boundary, it) },
                 semanticOptions = semanticOptions,
+                isBookText = isBookText,
             )
         }
+
+        /**
+         * A supplemental retrieval — the search for a highlighted passage —
+         * blended into a question's. It can only add excerpts: it never drops
+         * one, never overrides a refusal for a name the question asked about
+         * and the book has not reached, and never changes the question's kind.
+         *
+         * An excerpt that overlaps one the question already found is left
+         * out, as [withRecency] leaves out a recent passage that overlaps a
+         * found one: Swift's merge dropped only identical passages, and a
+         * sentence window or a semantic span is never identical to the whole
+         * passage around it, so the same text went to the model twice (the 11
+         * Dec review of PR #27, finding 2). The rest are taken turn about with
+         * the question's, best first, so neither crowds out the other; the
+         * prompt builder's budget then decides how many of them go.
+         */
+        internal fun adding(
+            supplemental: Retrieval,
+            primary: Retrieval,
+            volumeOrder: (String) -> Int = { 0 },
+        ): Retrieval {
+            val extra = (supplemental as? Retrieval.Found)?.ranked
+            if (extra.isNullOrEmpty()) return primary
+            return when (primary) {
+                is Retrieval.Answered -> primary
+                is Retrieval.NotYet -> if (primary.unmet.isEmpty()) Retrieval.Found(extra, QuestionKind.General(null)) else primary
+                is Retrieval.Found -> {
+                    val fresh = extra.filter { candidate -> primary.ranked.none { overlaps(it.passage, candidate.passage) } }
+                    Retrieval.Found(
+                        AskFollowUp.mergingRanked(primary.ranked, fresh, interleaving = true, volumeOrder = volumeOrder),
+                        primary.kind,
+                    )
+                }
+            }
+        }
+
+        /** The same book, the same spine item, and ranges that share at least one character. */
+        internal fun overlaps(first: Passage, second: Passage): Boolean =
+            first.bookUuid == second.bookUuid && first.spineIndex == second.spineIndex &&
+                first.start < second.end && second.start < first.end
 
         /**
          * The recent passages that are in the spine item the reader is in.
@@ -578,12 +639,7 @@ class AskRetriever(
         internal fun withRecency(found: List<PassageRanker.Ranked>, recent: List<RetrievedPassage>): List<PassageRanker.Ranked> {
             val offset = (found.maxOfOrNull { it.priority } ?: -1) + 1
             val extra = recapRanked(recent).filter { candidate ->
-                found.none {
-                    it.passage.bookUuid == candidate.passage.bookUuid &&
-                        it.passage.spineIndex == candidate.passage.spineIndex &&
-                        it.passage.start < candidate.passage.end &&
-                        candidate.passage.start < it.passage.end
-                }
+                found.none { overlaps(it.passage, candidate.passage) }
             }.map { PassageRanker.Ranked(it.retrieved, it.priority + offset) }
             return (found + extra).sortedWith(compareBy({ it.passage.spineIndex }, { it.passage.start }))
         }

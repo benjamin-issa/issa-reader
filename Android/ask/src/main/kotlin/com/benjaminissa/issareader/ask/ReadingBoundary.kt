@@ -67,6 +67,21 @@ data class ReadingBoundary(
         get() = "Answered based on content from the book up to this point. " +
             "The AI model can hallucinate or generate incorrect answers."
 
+    /**
+     * Lifts the boundary to the end of a visible highlight in the same
+     * chapter, for when narration is running behind where the reader
+     * highlighted on screen. A highlight in another chapter, or one that ends
+     * before the boundary, leaves it as it is.
+     *
+     * The app hands it only a highlight already clamped to the page on screen
+     * (`ReaderModel.askBoundary(reaching)`): one carried over from an earlier
+     * place must not lift the boundary past where the reader now is.
+     */
+    fun reaching(highlight: AskHighlight): ReadingBoundary {
+        if (highlight.spineIndex != spineIndex || highlight.end <= charOffset) return this
+        return copy(charOffset = highlight.end)
+    }
+
     companion object {
         /**
          * A finished earlier volume: [AskIndexStore.readClause] admits every
@@ -75,5 +90,50 @@ data class ReadingBoundary(
          * and back matter, a next book's preview at the back included.
          */
         val END_OF_BOOK = ReadingBoundary(spineIndex = Int.MAX_VALUE, charOffset = Int.MAX_VALUE)
+    }
+}
+
+/**
+ * Text the reader highlighted on the page they are reading, to ask about.
+ *
+ * Carried by value on the first question only — never stored as engine
+ * state — so a follow-up stays on its topic or moves on, while the first
+ * turn's quote stays in the conversation.
+ */
+@Serializable
+data class AskHighlight(
+    /** The highlighted excerpt, trimmed of outer whitespace. */
+    val text: String,
+    /** Index into `EpubPackage.spine` where the highlight lives. */
+    val spineIndex: Int,
+    /** UTF-16 end offset into the chapter's rendered string. */
+    val end: Int,
+) {
+    /**
+     * The highlight as far as [boundary] reaches, or null when none of it
+     * is before it: Android's own, with no Swift counterpart (the 11 Dec
+     * review of PR #27, finding 7).
+     *
+     * Applied on every send. A highlight attached at one place and sent
+     * from another — "Try again" after going back to an earlier chapter —
+     * otherwise put text past the reader's boundary into the prompt. A
+     * highlight in an earlier chapter is all read and is kept whole; one in
+     * a later chapter is dropped; one that runs past the boundary in its own
+     * chapter loses its end. The text ends at or before [end] (it was
+     * trimmed), so cutting the overrun's length from it cuts back to the
+     * boundary or a little before, never past it, and never through a
+     * surrogate pair.
+     */
+    fun clamped(boundary: ReadingBoundary): AskHighlight? {
+        if (spineIndex < boundary.spineIndex) return this
+        if (spineIndex > boundary.spineIndex) return null
+        if (end <= boundary.charOffset) return this
+        val overrun = end - maxOf(boundary.charOffset, 0)
+        var cut = text.length - overrun
+        if (cut <= 0) return null
+        if (Character.isLowSurrogate(text[cut]) && Character.isHighSurrogate(text[cut - 1])) cut -= 1
+        val kept = text.substring(0, cut).trim()
+        if (kept.isEmpty()) return null
+        return AskHighlight(kept, spineIndex, boundary.charOffset)
     }
 }

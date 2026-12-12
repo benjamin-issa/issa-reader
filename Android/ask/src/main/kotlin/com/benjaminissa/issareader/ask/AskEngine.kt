@@ -197,10 +197,15 @@ class AskEngine(
      * between chapters, the retrieval, and the generation between snapshots —
      * and the flow then ends without [AskEvent.Answered], which the sheet reads
      * as "cancelled". Any other way it ends early is an [AskFailure].
+     *
+     * @param highlight text the reader highlighted on the page to ask about:
+     *   searched for beside the question, and shown to the model above it.
+     *   The first question's alone; a follow-up never carries one.
      */
-    fun ask(question: String, source: BookSource, boundary: ReadingBoundary): Flow<AskEvent> = channelFlow {
-        perform { answer(question, source, boundary) { send(it) } }
-    }
+    fun ask(question: String, source: BookSource, boundary: ReadingBoundary, highlight: AskHighlight? = null): Flow<AskEvent> =
+        channelFlow {
+            perform { answer(question, source, boundary, highlight) { send(it) } }
+        }
 
     /**
      * Asks the next question of the same open sheet.
@@ -213,7 +218,7 @@ class AskEngine(
     fun followUp(question: String): Flow<AskEvent> = channelFlow {
         perform {
             val asked = asked ?: throw AskFailure.Other(AskFailure.couldNotAnswer)
-            answer(question, asked.source, asked.boundary) { send(it) }
+            answer(question, asked.source, asked.boundary, highlight = null) { send(it) }
         }
     }
 
@@ -251,6 +256,7 @@ class AskEngine(
         question: String,
         source: BookSource,
         boundary: ReadingBoundary,
+        highlight: AskHighlight?,
         emit: suspend (AskEvent) -> Unit,
     ) {
         currentCoroutineContext().ensureActive()
@@ -288,6 +294,13 @@ class AskEngine(
         thread?.drop()
         val followsUp = thread?.hasHistory == true
         val sanitised = QueryTerms.sanitise(question)
+        // The highlight as far as this question's boundary reaches — never a
+        // word past it, whoever handed it over (the 11 Dec review of PR #27,
+        // finding 7) — and fitted to a quarter of the window, counted as the
+        // prompt is.
+        val highlightText = highlight?.clamped(boundary)?.text?.trim()?.takeIf { it.isNotEmpty() }?.let {
+            AskPromptBuilder.fittedHighlight(it, contextSize = (model.contextSize / model.tokenScale).toInt())
+        }
         val isContinuation = followsUp && lastExchange != null && AskFollowUp.isContinuation(sanitised)
         val followUpLimit = AskFollowUp.retrievalLimit(isContinuation, shown.size)
         val followUpCeiling = AskFollowUp.passageCeiling(isContinuation)
@@ -300,15 +313,45 @@ class AskEngine(
         // already has the first turn's excerpts and recent pages in front of
         // the model, so it takes bounded hits with the span either side.
         val followUpSemantic = profile.semantic?.let { AskProfile.SemanticOptions.followUp(followUpLimit, followUpCeiling) }
-        val (retrieval, usedSemantic) = retrieve(
+        val retrievalLimit = if (followsUp) followUpLimit else profile.excerptLimit ?: AskRetriever.Limits.excerpts(model.contextSize)
+        val activeSemantic = if (followsUp) followUpSemantic else profile.semantic
+        // Where a book stands in the series, read once: the scope does not
+        // change again within a question.
+        val series = scope
+        val volumeOrder: (String) -> Int = { uuid -> series?.volumeOrder(uuid) ?: 0 }
+        // The question's own retrieval. Its kind, whether its excerpts are
+        // semantic spans and what it found decide how the model is asked,
+        // below, whatever the highlight's search adds.
+        val (ownRetrieval, usedSemantic) = retrieve(
             question = question,
             source = source,
             boundary = boundary,
-            limit = if (followsUp) followUpLimit else profile.excerptLimit ?: AskRetriever.Limits.excerpts(model.contextSize),
-            allowsFastPath = usesKinshipFastPath && !followsUp,
+            limit = retrievalLimit,
+            // Not with a highlight: the book's own sentence answers the
+            // question's words, and the reader asked about the passage.
+            allowsFastPath = usesKinshipFastPath && !followsUp && highlightText == null,
             recencyPassages = if (followsUp) 0 else profile.recencyPassages,
-            semanticOptions = if (followsUp) followUpSemantic else profile.semantic,
+            semanticOptions = activeSemantic,
         )
+        // A highlighted passage runs a plain search of its own, blended into
+        // the question's results: never glued onto the question, never
+        // changing what kind of question it is, and not run at all when the
+        // question named somebody the book has not reached.
+        val retrieval = if (highlightText != null && !(ownRetrieval is AskRetriever.Retrieval.NotYet && ownRetrieval.unmet.isNotEmpty())) {
+            val about = retrieve(
+                question = highlightText,
+                source = source,
+                boundary = boundary,
+                limit = retrievalLimit,
+                allowsFastPath = false,
+                recencyPassages = profile.recencyPassages,
+                semanticOptions = activeSemantic,
+                isBookText = true,
+            )
+            AskRetriever.adding(about.retrieval, ownRetrieval, volumeOrder)
+        } else {
+            ownRetrieval
+        }
 
         // Two ways the answer is "not yet", and both are settled here rather
         // than by the model. Nothing retrieved at all is the obvious one.
@@ -359,10 +402,6 @@ class AskEngine(
 
         val rawRanked = (retrieval as? AskRetriever.Retrieval.Found)?.ranked ?: emptyList()
         var ranked = rawRanked
-        // Where a book stands in the series, read once: the scope does not
-        // change again within a question.
-        val series = scope
-        val volumeOrder: (String) -> Int = { uuid -> series?.volumeOrder(uuid) ?: 0 }
         val prior = lastExchange
         if (isContinuation && prior != null) {
             val contextual = AskFollowUp.contextualQuery(sanitised, prior)
@@ -389,6 +428,13 @@ class AskEngine(
         }
         val seeded = seededExchange
         val activeScrubber = if (profile.scrubsBookIdentity) scrubber ?: BookIdentityScrubber.of(source.epubPackage) else null
+        // Above the question: where in the series the reader is, on a first
+        // question, and the highlighted passage, scrubbed as the excerpts are.
+        val scrubbedHighlight = highlightText?.let { (activeScrubber?.scrub(it) ?: it).trim() }?.takeIf { it.isNotEmpty() }
+        val turnContextNote = listOfNotNull(
+            if (followsUp) null else seriesContextNote,
+            scrubbedHighlight?.let(AskPromptBuilder::highlightNote),
+        ).takeIf { it.isNotEmpty() }?.joinToString("\n\n")
         val matchingPrior = if (followsUp && seeded == null) AskFollowUp.matchingPriorOrdinals(ranked, shown, limit = 4) else emptyList()
         val priorMatchNote = when {
             seeded != null ->
@@ -426,11 +472,18 @@ class AskEngine(
         // this is the profile exactly as it was. On a follow-up the read text
         // is already in the conversation. Nor for a recap of the previous
         // book, whose evidence is all in that book.
-        val isEarlierBookRecap = retrieval is AskRetriever.Retrieval.Found && retrieval.kind == QuestionKind.Recap &&
-            candidates.any { it.passage.bookUuid.isNotEmpty() && it.passage.bookUuid != source.bookUuid }
+        //
+        // All three read from the question's own retrieval, not from what a
+        // highlight's search added to it. Swift took the highlight's spans,
+        // or its hits in an earlier volume, as the question's, and moved a
+        // recap with a highlight off everything read onto the passages, which
+        // `AskProfile` measured as far less accurate (the 11 Dec review of PR
+        // #27, finding 5).
+        val isEarlierBookRecap = ownRetrieval is AskRetriever.Retrieval.Found && ownRetrieval.kind == QuestionKind.Recap &&
+            ownRetrieval.ranked.any { it.passage.bookUuid.isNotEmpty() && it.passage.bookUuid != source.bookUuid }
         if (!followsUp && !usedSemantic && !isEarlierBookRecap && profile.shape == AskProfile.ContextShape.EVERYTHING_READ) {
             try {
-                generated = generateEverythingRead(sanitised, candidates, options, source, boundary, render, emit)
+                generated = generateEverythingRead(sanitised, candidates, options, source, boundary, render, turnContextNote, emit)
             } catch (_: AskFailure.TooMuchContext) {
                 // The window was smaller than the estimate said. The
                 // passages shape fits where this did not.
@@ -452,6 +505,7 @@ class AskEngine(
             priorShown = if (restartsNumbering) emptyMap() else shown,
             followsUp = followsUp,
             priorMatchNote = priorMatchNote,
+            contextNote = turnContextNote,
             emit = emit,
         )
         currentCoroutineContext().ensureActive()
@@ -467,7 +521,7 @@ class AskEngine(
             } else {
                 shown = shown + answer.shown
             }
-            lastExchange = AskFollowUp.Exchange(sanitised, final.text)
+            lastExchange = AskFollowUp.Exchange(sanitised, final.text, highlightText)
             val committed = thread.committedTokens
             if (committed != null && !AskFollowUp.canContinue(committed, model.contextSize, profile.responseTokens)) {
                 thread.markFull()
@@ -485,6 +539,7 @@ class AskEngine(
         allowsFastPath: Boolean,
         recencyPassages: Int,
         semanticOptions: AskProfile.SemanticOptions?,
+        isBookText: Boolean = false,
     ): AskRetriever.SemanticRetrieval = AskRetriever.retrieve(
         question = question,
         store = store, bookUuid = source.bookUuid, boundary = boundary, scope = scope,
@@ -493,6 +548,7 @@ class AskEngine(
         recencyPassages = recencyPassages,
         embedder = embedder,
         semanticOptions = semanticOptions,
+        isBookText = isBookText,
     )
 
     /** The profile's instructions, with the series' paragraph after them when earlier books are read too. */
@@ -573,6 +629,7 @@ class AskEngine(
         source: BookSource,
         boundary: ReadingBoundary,
         render: AskPromptBuilder.Render,
+        contextNote: String?,
         emit: suspend (AskEvent) -> Unit,
     ): Generated {
         val start = BookIdentityScrubber.storyStart(source.epubPackage)
@@ -582,7 +639,6 @@ class AskEngine(
         val series = scope
         val earlierRanked = if (series != null && series.isSeries) ranked.filter { series.isEarlierBook(it.passage) } else emptyList()
         val instructions = activeInstructions
-        val contextNote = seriesContextNote
         val seriesNote = if (hasSeriesSearchTool) AskPromptBuilder.seriesSearchNote else null
         val bookLabel = bookLabeler
         return turnstile.withTurn {
@@ -709,11 +765,11 @@ class AskEngine(
         priorShown: Map<Int, Passage> = emptyMap(),
         followsUp: Boolean = false,
         priorMatchNote: String? = null,
+        contextNote: String? = null,
         emit: suspend (AskEvent) -> Unit,
     ): Generated {
         val reminder = seriesReminder(if (followsUp) AskPromptBuilder.followUpReminder else profile.reminder)
         val instructions = activeInstructions
-        val contextNote = if (followsUp) null else seriesContextNote
         val bookLabel = bookLabeler
         return turnstile.withTurn {
             var lastFailure: AskFailure = AskFailure.TooMuchContext
