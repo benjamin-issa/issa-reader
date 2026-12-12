@@ -52,9 +52,11 @@ import kotlin.math.min
  *   reports fewer prompt tokens than a strict lower bound of what was sent
  *   (Ollama and LM Studio on a small window) dropped part of the prompt; the
  *   answer is thrown away and the question fails as too much context — on
- *   every turn of a search, not only the first (finding 2). The first turn
- *   to a server whose window is unreported is not drawn until that check has
- *   passed.
+ *   every turn of a search, not only the first (finding 2). A count that fell
+ *   from the turn before is taken with what the server says it served from
+ *   its cache, so a server that counts only uncached tokens and says how many
+ *   it cached is not taken for one that cut. The first turn to a server whose
+ *   window is unreported is not drawn until that check has passed.
  * - **The search ends.** A cut-off turn's call is never run (finding 10); once
  *   the searches are spent the model is told to answer (`tool_choice: none`,
  *   and the refused call says so), and one that searches regardless is
@@ -417,18 +419,38 @@ internal object ChatCompletionsWire {
             // Every turn against its own floor: Swift skipped a turn that
             // reported fewer tokens than the one before, which is exactly
             // what Ollama's cut of a search's turn looks like (finding 2).
+            // A count that fell is the server's own word plus what it says
+            // it served from its cache: a server that counts only what it
+            // had not cached reports a search's second turn as a small
+            // fraction of the first, and is not taken for a cut when it says
+            // how much it cached. A cut that dropped the oldest messages
+            // breaks the cache just after the instructions, so its cached
+            // count stays small and it is still caught. A server that counts
+            // only uncached tokens and says nothing of the rest cannot be told
+            // from a cut, and fails as one (PORTING.md, #25).
             val reportedInput = turn.usage?.get("input_tokens")?.toIntOrNull()
             if (reportedInput != null && reportedInput > 0) {
+                val prior = reported
+                val dropped = prior != null && reportedInput < prior.promptTokens
+                val cached = turn.usage?.get("cached_tokens")?.toIntOrNull()?.takeIf { it > 0 } ?: 0
+                val counted = if (dropped) reportedInput + cached else reportedInput
                 val sentFloor = minimumExpectedPromptTokens(instructions, messages)
-                if (sentFloor >= TRUNCATION_FLOOR && reportedInput < sentFloor) {
+                if (sentFloor >= TRUNCATION_FLOOR && counted < sentFloor) {
                     IssaLog.warning(
                         "ask server truncated prompt",
-                        mapOf("sentFloor" to sentFloor.toString(), "reportedInput" to reportedInput.toString()),
+                        mapOf(
+                            "sentFloor" to sentFloor.toString(),
+                            "reportedInput" to reportedInput.toString(),
+                            "cached" to cached.toString(),
+                        ),
                     )
                     options.thread?.markFull()
                     throw AskFailure.TooMuchContext
                 }
-                reported = Reported(reportedInput, messages.size)
+                // The larger count stands: a smaller one that passed is a
+                // cache's share, not the conversation's size, and the cap
+                // and the room for a search are sized from it.
+                if (prior == null || counted >= prior.promptTokens) reported = Reported(counted, messages.size)
             }
 
             val finish = turn.finishReason
@@ -507,7 +529,8 @@ internal object ChatCompletionsWire {
                 // reasoning a server counted as output.
                 val visibleOut = ceil(AskPromptBuilder.conservativeTokens(text) * tokenScale).toInt()
                 val usage = turn.usage
-                val input = usage?.get("input_tokens")?.toIntOrNull()?.takeIf { it > 0 }
+                // As the server counted it, the larger count standing.
+                val input = usage?.get("input_tokens")?.toIntOrNull()?.takeIf { it > 0 }?.let { promptTokens(messages) }
                 val totalTokens = if (input != null) {
                     val out = usage["output_tokens"]?.toIntOrNull()
                     val thinking = usage["reasoning_tokens"]?.toIntOrNull()

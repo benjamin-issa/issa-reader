@@ -327,6 +327,61 @@ class ChatCompletionsWireTest {
         assertNull("the answer to a question the model never saw is not kept", thread.items)
     }
 
+    /** A search's two turns: the first calls searchBook and reports [first], the second answers and reports [second]. */
+    private fun searchedTwice(first: String, second: String, thread: AskThread): Throwable? {
+        val prompt = "The rabbit ran across the field. ".repeat(1_800)
+        stub.reply(
+            Sse.chat(
+                Sse.chatDelta(toolCall("call_1", "searchBook", "{\"query\":\"rabbit\"}"), finish = "tool_calls"),
+                first,
+                "[DONE]",
+            ),
+        )
+        stub.reply(Sse.chat(Sse.chatContent("A whole answer.", finish = "stop"), second, "[DONE]"))
+        return failure {
+            runBlocking { model(unreported).answer("R", prompt, listOf(OneCallTool()), AskGenerationOptions(thread = thread)).toList() }
+        }
+    }
+
+    /**
+     * Finding 1 of the Android review: a server that counts only what it had
+     * not cached reports a search's second turn as a small part of the first,
+     * and the guard of finding 2 took that for a cut. Where the server says
+     * how much it served from its cache, the two together are its count, and
+     * the larger count is the conversation's size from then on.
+     */
+    @Test
+    fun `a search's turn counted apart from its cache is not taken for a cut, and the larger count stands`() {
+        val thread = AskThread()
+        val error = searchedTwice(
+            first = Sse.chatUsage(prompt = 15_000, completion = 12),
+            second = Sse.chatUsage(prompt = 600, completion = 20, cached = 14_600),
+            thread = thread,
+        )
+        assertNull("$error", error)
+        assertFalse(thread.isFull)
+        thread.keep()
+        assertTrue(thread.items!!.isNotEmpty())
+        // The conversation is the size the two counts make, never the 600 left once the cache was taken out.
+        assertTrue("${thread.committedTokens}", thread.committedTokens!! >= 15_200)
+    }
+
+    /**
+     * A cut that dropped the oldest messages keeps only the instructions in
+     * the server's cache, so a small cached count does not hide it.
+     */
+    @Test
+    fun `a search's turn the server cut is caught though its cache kept the instructions`() {
+        val thread = AskThread()
+        val error = searchedTwice(
+            first = Sse.chatUsage(prompt = 15_000, completion = 12),
+            second = Sse.chatUsage(prompt = 3_800, completion = 20, cached = 300),
+            thread = thread,
+        )
+        assertEquals(AskFailure.TooMuchContext, error)
+        assertTrue(thread.isFull)
+    }
+
     @Test
     fun `sends back reasoning and thought signatures within a search, not in what a follow-up replays`() {
         stub.reply(

@@ -151,13 +151,14 @@ internal object Sse {
     }.toString()
 
     /** A usage-only chunk, as `stream_options.include_usage` brings at the end. */
-    fun chatUsage(prompt: Int, completion: Int, reasoning: Int? = null): String = buildJsonObject {
+    fun chatUsage(prompt: Int, completion: Int, reasoning: Int? = null, cached: Int? = null): String = buildJsonObject {
         put("choices", buildJsonArray {})
         put(
             "usage",
             buildJsonObject {
                 put("prompt_tokens", prompt)
                 put("completion_tokens", completion)
+                if (cached != null) put("prompt_tokens_details", buildJsonObject { put("cached_tokens", cached) })
                 if (reasoning != null) put("completion_tokens_details", buildJsonObject { put("reasoning_tokens", reasoning) })
             },
         )
