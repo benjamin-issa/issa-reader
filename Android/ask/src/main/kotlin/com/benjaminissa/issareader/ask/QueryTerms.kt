@@ -151,7 +151,10 @@ data class QueryTerms(
                         if (part.graphemeCount() > 1 && part !in stopWords && part !in nameParts) nameParts.add(part)
                     }
                 }
-                val rest = terms.filter { it !in nameParts }
+                // Nor among the other words: the promotion above added it to
+                // the terms already, where it took one of the search's slots
+                // and matched every passage (the Android review's finding 18).
+                val rest = terms.filter { it !in nameParts && it !in stopWords }
                 return QueryTerms(
                     question = sanitised,
                     names = names,

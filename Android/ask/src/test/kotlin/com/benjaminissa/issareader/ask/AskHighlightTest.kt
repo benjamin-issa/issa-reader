@@ -214,6 +214,25 @@ class AskHighlightTest {
         assertEquals("not clamped", QueryTerms.collapsed(dialogue), terms.question)
     }
 
+    /**
+     * The Android review's finding 18: "the" in "The Queen" is promoted by
+     * the book's name table, and was kept out of the names put first but
+     * left among the other words, where it took one of the search's slots
+     * and matched every passage.
+     */
+    @Test
+    fun `a stop word the name table promoted is not among book text's search words`() {
+        val terms = QueryTerms.extract(
+            "The Queen turned crimson with fury, and screamed at the croquet ground.",
+            knownNames = listOf("The Queen", "Alice"),
+            bookNames = setOf("the", "queen", "alice"),
+            isBookText = true,
+        )
+        assertFalse("${terms.terms}", "the" in terms.terms)
+        assertEquals("queen", terms.terms.first())
+        assertTrue(terms.terms.containsAll(listOf("crimson", "fury", "croquet")))
+    }
+
     // Two searches, one retrieval
 
     /**
