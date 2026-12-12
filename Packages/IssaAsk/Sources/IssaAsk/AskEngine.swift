@@ -700,13 +700,18 @@ public actor AskEngine {
                     shown.merge(generated!.shown) { _, latest in latest }
                 }
                 lastExchange = (sanitised, final.text)
-                if let committed = thread.committedTokens,
-                   !AskFollowUp.canContinue(
-                       committedTokens: committed,
-                       contextSize: model.contextSize,
-                       responseTokens: profile.responseTokens,
-                   ) {
-                    thread.markFull()
+                if model.hasFixedContextLimit {
+                    let committed = thread.committedTokens
+                        ?? Int((Double(thread.items?.count ?? 0)
+                            / AskPromptBuilder.Budget.charactersPerToken * model.tokenScale).rounded(.up))
+                    if !AskFollowUp.canContinue(
+                        committedTokens: committed,
+                        contextSize: model.contextSize,
+                        responseTokens: profile.responseTokens,
+                        tokenScale: model.tokenScale,
+                    ) {
+                        thread.markFull()
+                    }
                 }
             }
             continuation.yield(.answered(final))
@@ -960,6 +965,7 @@ public actor AskEngine {
             return AskGenerationOptions(
                 maximumResponseTokens: profile.responseTokens,
                 reasoning: profile.reasoning,
+                reasoningEffort: profile.reasoningEffort,
             )
         }
         return AskGenerationOptions(
@@ -970,6 +976,7 @@ public actor AskEngine {
                 seed: Self.seed(question: question, bookUUID: bookUUID, boundary: boundary),
             ),
             reasoning: profile.reasoning,
+            reasoningEffort: profile.reasoningEffort,
         )
     }
 
@@ -1196,20 +1203,33 @@ public actor AskEngine {
         return try await turnstile.withTurn { () async throws -> (answer: AskAnswer, shown: [Int: Passage]) in
             var lastFailure = AskFailure.tooMuchContext
             // Single-turn asks (4K on-device / 32K cloud) keep shrinking
-            // retries when the initial estimate overshoots; follow-ups never
-            // silently degrade retrieval quality — they run at full quality or
-            // stop cleanly as `.tooMuchContext`.
-            let plans = followsUp ? [ranked] : Self.attempts(for: ranked)
+            // retries when the initial estimate overshoots; follow-ups and
+            // custom servers never silently degrade retrieval quality — they
+            // run at full quality or stop cleanly as `.tooMuchContext`.
+            // Custom servers that report a tiny runtime window (e.g. 4K–16K on
+            // vLLM/llama-server/OpenRouter) cannot hold a frontier prompt without
+            // silently crushing retrieval down to 1 passage; fail cleanly instead.
+            if self.model.hasFixedContextLimit,
+               !self.model.retriesSmallerOnOverflow,
+               self.model.contextSize < 32_000 {
+                self.thread?.markFull()
+                throw AskFailure.tooMuchContext
+            }
+            let plans = (followsUp || !self.model.retriesSmallerOnOverflow) ? [ranked] : Self.attempts(for: ranked)
+            let builderContextSize = self.model.hasFixedContextLimit
+                ? Int(Double(self.model.contextSize) / self.model.tokenScale)
+                : 128_000
+            let builderResponseTokens = Int(Double(self.profile.responseTokens) / self.model.tokenScale)
             for attempt in plans {
                 try Task.checkCancellation()
                 let built = await AskPromptBuilder.build(
                     question: question,
                     ranked: attempt,
-                    contextSize: self.model.contextSize,
+                    contextSize: builderContextSize,
                     hasTool: !self.tools.isEmpty,
                     instructions: instructions,
                     passageCeiling: activeCeiling,
-                    responseTokens: self.profile.responseTokens,
+                    responseTokens: builderResponseTokens,
                     render: render,
                     style: self.profile.promptStyle,
                     reminder: activeReminder,
@@ -1221,10 +1241,10 @@ public actor AskEngine {
                         try await model.tokenCount(for: text)
                     },
                 )
-                if followsUp {
+                if followsUp, self.model.hasFixedContextLimit {
                     let priorTokens = self.thread?.committedTokens
-                        ?? Int(Double(self.thread?.items?.count ?? 0)
-                            / AskPromptBuilder.Budget.charactersPerToken)
+                        ?? Int((Double(self.thread?.items?.count ?? 0)
+                            / AskPromptBuilder.Budget.charactersPerToken * self.model.tokenScale).rounded(.up))
                     let addedTokens = Int((Double(built.promptTokens) * self.model.tokenScale).rounded(.up))
                     if !AskFollowUp.fitsPreflight(
                         priorTokens: priorTokens,
@@ -1377,6 +1397,12 @@ public actor AskEngine {
                     "previousLength": String(raw.utf16.count),
                     "snapshotLength": String(snapshot.utf16.count),
                 ])
+                // A reset snapshot (e.g. `emit("")` after a tool call or after
+                // stripping an implicit `</think>` prefix) replaces prior draft
+                // text, so clear any hold from discarded text and freshly vet
+                // the replacement below before emitting.
+                isHeld = false
+                shown = ""
             }
             raw = snapshot
             guard !isHeld else { continue }

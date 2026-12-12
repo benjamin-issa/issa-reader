@@ -82,6 +82,9 @@ enum AskProviderFixture {
             ProviderModel(id: "gpt-4.1-mini", displayName: "GPT-4.1 Mini", contextSize: 1_047_576),
             ProviderModel(id: "gpt-4o", displayName: "GPT-4o", contextSize: 128_000),
         ],
+        .openAICompatible: [
+            ProviderModel(id: "qwen3:32b", displayName: "qwen3:32b", contextSize: 32_768),
+        ],
     ]
 
     /// The coordinator the app runs with, when a launch argument asks.
@@ -108,13 +111,13 @@ enum AskProviderFixture {
         // Runs its own tool loop, as the real provider models do: only then
         // does the engine keep a conversation, and the sheet offer a
         // follow-up. Without it no sweep could ever draw one.
-        let answer: @MainActor (ProviderKind, ProviderModel, String) -> any AnswerModel = { _, _, _ in
+        let answer: @MainActor (ProviderKind, ProviderModel, String, URL?) -> any AnswerModel = { _, _, _, _ in
             ScriptedAnswerModel(
                 turns: [.answer("The rabbit hurried past, late for something.\nSources: 1")],
                 contextSize: 1_000_000, runsItsOwnToolLoop: true,
             )
         }
-        let list: @Sendable (ProviderKind, String) async throws -> [ProviderModel] = { kind, key in
+        let list: @Sendable (ProviderKind, String, URL?) async throws -> [ProviderModel] = { kind, key, _ in
             if key.hasPrefix("bad") { throw ProviderCatalog.Failure.keyRefused }
             return AskProviderFixture.models[kind] ?? []
         }

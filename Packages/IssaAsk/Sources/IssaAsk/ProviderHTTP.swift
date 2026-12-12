@@ -16,6 +16,9 @@ enum ProviderHTTP {
     /// it writes sends nothing while it thinks, and a long prompt takes a
     /// while to read. A minute of silence is not a model at work.
     static let silenceTimeout: TimeInterval = 120
+    /// Generous silence allowance for local / OpenAI-compatible servers whose
+    /// prompt prefill sends no SSE bytes until the first token is ready.
+    static let localSilenceTimeout: TimeInterval = 300
 
     /// The session every provider request goes through: ephemeral, so no
     /// cookie, cache entry or credential is written to disk.
@@ -23,6 +26,19 @@ enum ProviderHTTP {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = silenceTimeout
         configuration.timeoutIntervalForResource = 600
+        configuration.waitsForConnectivity = false
+        configuration.httpCookieStorage = nil
+        configuration.urlCache = nil
+        return URLSession(configuration: configuration, delegate: RefusesRedirects(), delegateQueue: nil)
+    }()
+
+    /// Ephemeral session for OpenAI-compatible servers: longer first-byte
+    /// prefill allowance and no 10-minute total wall-clock cap on slow local
+    /// hardware (cancellation and silence timeout still stop stalled requests).
+    static let localSession: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = localSilenceTimeout
+        configuration.timeoutIntervalForResource = 0
         configuration.waitsForConnectivity = false
         configuration.httpCookieStorage = nil
         configuration.urlCache = nil
@@ -45,9 +61,19 @@ enum ProviderHTTP {
         _ kind: ProviderKind, path: String, key: String, method: String = "GET",
         body: Data? = nil, betas: [String] = [],
     ) -> URLRequest {
-        var request = URLRequest(url: kind.baseURL.appending(path: path))
+        guard let root = kind.baseURL else {
+            preconditionFailure("ProviderKind.\(kind) requires an explicit root URL")
+        }
+        return request(root: root, kind: kind, path: path, key: key, method: method, body: body, betas: betas)
+    }
+
+    static func request(
+        root: URL, kind: ProviderKind, path: String, key: String, method: String = "GET",
+        body: Data? = nil, betas: [String] = [],
+    ) -> URLRequest {
+        var request = URLRequest(url: root.appending(path: path))
         request.httpMethod = method
-        request.timeoutInterval = silenceTimeout
+        request.timeoutInterval = kind == .openAICompatible ? localSilenceTimeout : silenceTimeout
         request.httpBody = body
         if body != nil { request.setValue("application/json", forHTTPHeaderField: "Content-Type") }
         switch kind {
@@ -59,15 +85,20 @@ enum ProviderHTTP {
             }
         case .openAI:
             request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        case .openAICompatible:
+            if !key.isEmpty {
+                request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+            }
         }
         return request
     }
 
     // MARK: - Errors
 
-    /// An error response, as both providers shape it: Anthropic's
+    /// An error response, as providers shape it: Anthropic's
     /// `{"type":"error","error":{"type","message"}}`, OpenAI's
-    /// `{"error":{"message","type","code","param"}}`.
+    /// `{"error":{"message","type","code","param"}}`, LM Studio's
+    /// `{"error":"..."}`, or FastAPI/vLLM's `{"detail":"..."}`.
     struct APIError: Sendable, Equatable {
         var status: Int
         var type: String?
@@ -85,13 +116,23 @@ enum ProviderHTTP {
 
         init(status: Int, body: Data) {
             self.status = status
-            guard let object = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
-                  let error = object["error"] as? [String: Any]
-            else { return }
-            type = error["type"] as? String
-            code = error["code"] as? String
-            param = error["param"] as? String
-            message = error["message"] as? String
+            guard let object = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else { return }
+            if let error = object["error"] as? [String: Any] {
+                type = error["type"] as? String
+                if let strCode = error["code"] as? String {
+                    code = strCode
+                } else if let intCode = error["code"] as? Int {
+                    code = String(intCode)
+                }
+                param = error["param"] as? String
+                message = error["message"] as? String
+            } else if let errorText = object["error"] as? String {
+                message = errorText
+            } else if let detail = object["detail"] as? String {
+                message = detail
+            } else if let topMessage = object["message"] as? String {
+                message = topMessage
+            }
         }
 
         /// The message, lowercased, for the few cases only it distinguishes.
@@ -159,24 +200,69 @@ enum ProviderHTTP {
             case 500...: return .providerUnreachable
             default: return .other(couldNotAsk(kind))
             }
+        case .openAICompatible:
+            if error.status == 402 || error.type == "insufficient_quota"
+                || (error.code.map { openAIOutOfCreditCodes.contains($0) } == true) {
+                return .outOfCredit
+            }
+            if error.status == 413
+                || isContextOverflow(code: error.code, type: error.type, message: error.message) {
+                return .tooMuchContext
+            }
+            if error.status == 429 || error.code == "rate_limit_exceeded" { return .rateLimited }
+            if error.code == "model_not_found"
+                || ((error.status == 400 || error.status == 422) && isModelNotFound(lowered)) {
+                return .modelUnavailable
+            }
+            switch error.status {
+            case 401, 403: return .keyRefused
+            case 404: return .modelUnavailable
+            case 503, 529: return .busy
+            case 500...: return .providerUnreachable
+            default: return .other(couldNotAsk(kind))
+            }
         }
     }
 
-    /// Single source of truth for context-window overflow signals across both
-    /// HTTP errors and mid-stream SSE errors on OpenAI and Anthropic.
-    static func isContextOverflow(code: String? = nil, message: String?) -> Bool {
-        if code == "context_length_exceeded" || code == "request_too_large" { return true }
+    /// Single source of truth for context-window overflow signals across HTTP
+    /// errors and mid-stream SSE errors on Anthropic, OpenAI, and
+    /// OpenAI-compatible servers (llama.cpp, Ollama, LM Studio, vLLM, oMLX).
+    static func isContextOverflow(code: String? = nil, type: String? = nil, message: String?) -> Bool {
+        let codes = [code, type].compactMap { $0 }
+        if codes.contains("context_length_exceeded")
+            || codes.contains("request_too_large")
+            || codes.contains("exceed_context_size_error") {
+            return true
+        }
         guard let lowered = message?.lowercased(), !lowered.isEmpty else { return false }
         return lowered.contains("prompt is too long")
             || lowered.contains("context length")
             || lowered.contains("context window")
             || lowered.contains("context limit")
+            || lowered.contains("context size")
+            || lowered.contains("context overflow")
+            || lowered.contains("n_ctx")
+            || lowered.contains("exceed_context_size")
+            || lowered.contains("exceeds the available context")
+            || lowered.contains("maximum context")
             || lowered.contains("too many tokens")
+            || lowered.contains("token limit")
             || lowered.contains("input tokens exceed")
     }
 
+    private static func isModelNotFound(_ lowered: String) -> Bool {
+        if lowered.contains("no models loaded") || lowered.contains("not a valid model") {
+            return true
+        }
+        return lowered.contains("model")
+            && (lowered.contains("not found") || lowered.contains("does not exist") || lowered.contains("unknown model"))
+    }
+
     static func couldNotAsk(_ kind: ProviderKind) -> String {
-        "\(kind.displayName) couldn't take that question. Try again, or choose another model in Settings › Ask AI."
+        if kind == .openAICompatible {
+            return "Your AI server couldn't take that question. Try again, or choose another model in Settings › Ask AI."
+        }
+        return "\(kind.displayName) couldn't take that question. Try again, or choose another model in Settings › Ask AI."
     }
 
     /// What a transport error means: a cancel is a cancel, silence is a

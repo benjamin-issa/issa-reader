@@ -15,8 +15,7 @@ extension Passage {
 /// `AskEngine` so single-turn asking stays compact and easy to read.
 enum AskFollowUp {
     /// Minimum tokens left after a committed turn to keep offering another
-    /// full-quality follow-up (enough for a continuation turn's excerpts plus
-    /// question/reminder framing without cutting off normal follow-ups early).
+    /// full-quality follow-up without silently shrinking excerpts.
     static let minimumHeadroom = 2_048
 
     static func retrievalLimit(isContinuation: Bool, shownCount: Int) -> Int {
@@ -30,8 +29,11 @@ enum AskFollowUp {
 
     /// Whether enough room remains after a committed turn to offer another
     /// full-quality follow-up without silently shrinking excerpts.
-    static func canContinue(committedTokens: Int, contextSize: Int, responseTokens: Int) -> Bool {
-        committedTokens + responseTokens + AskPromptBuilder.Budget.margin + minimumHeadroom <= contextSize
+    static func canContinue(
+        committedTokens: Int, contextSize: Int, responseTokens: Int, tokenScale: Double = 1,
+    ) -> Bool {
+        let headroom = Int((Double(minimumHeadroom) * tokenScale).rounded(.up))
+        return committedTokens + headroom + responseTokens + AskPromptBuilder.Budget.margin <= contextSize
     }
 
     /// Whether a built full-quality follow-up prompt fits inside the model's

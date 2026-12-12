@@ -275,6 +275,13 @@ public enum AskPromptBuilder {
     public static let openAIReminder =
         "Answer from the passages above only: either exactly \"The story hasn't revealed that yet.\", or two to four plain sentences followed by the Sources line."
 
+    /// The core anti-spoiler rules repeated at the end of the prompt for
+    /// OpenAI-compatible servers: servers that silently head-truncate a long
+    /// prompt (e.g. Ollama) keep the tail, so repeating the outside-knowledge
+    /// and no-hinting rules here ensures they survive.
+    public static let openAICompatibleReminder =
+        "Answer ONLY from the passages above (and any searchBook results). Do not use outside knowledge, and do not guess, hint, confirm, or deny later events: if the passages do not answer the question or it asks about later events, reply with exactly \"The story hasn't revealed that yet.\". Otherwise write two to four plain sentences followed by the Sources line."
+
     /// The rules again for a follow-up turn: keeps the exact same spoiler
     /// contract while clarifying that earlier turns' excerpts still count and
     /// pronouns stay anchored to the ongoing conversation.

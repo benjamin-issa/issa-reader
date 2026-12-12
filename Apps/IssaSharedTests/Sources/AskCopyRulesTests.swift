@@ -57,6 +57,12 @@ struct AskCopyRulesTests {
             AskAICopy.voiceHoldHint, AskAICopy.voiceStopLabel, AskAICopy.voiceCancelLabel,
             AskAICopy.voiceOpenSettings, AskAICopy.voiceOnDeviceNote, AskAICopy.voiceDidYouMean("Alice"),
             AskAICopy.sentHeader,
+            AskAICopy.addCustomServerSubtitle, AskAICopy.bandServer("localhost:11434"),
+            AskAICopy.serverGovernedBy, AskAICopy.serverFooter, AskAICopy.serverInvalidURL,
+            AskAICopy.serverHTTPWarning, AskAICopy.serverFactCost, AskAICopy.serverConsent("localhost:11434"),
+            AskAICopy.modelFooterServer, AskAICopy.manageFooterServer,
+            AskAICopy.removeServerBody, AskAICopy.sheetCaptionServer("localhost:11434"),
+            AskAICopy.chipServer("localhost:11434"),
         ]
         // Every row of "What is sent when you ask", whatever the device shows.
         all += AskSentFact.allCases.map(\.text)
@@ -72,12 +78,12 @@ struct AskCopyRulesTests {
             ]
         }
         for answerer in AskAnswerer.allCases {
-            for method in [AIKeys.AuthMethod.apiKey, .chatGPTOAuth] {
+            for method in [AIKeys.AuthMethod.apiKey, .chatGPTOAuth, .noKey] {
                 for offersSeries in [false, true] {
                     // As VoiceOver reads the band: the heading and every
                     // label under it.
                     all.append(AskDisclosure.caption(
-                        for: answerer, authMethod: method, offersSeries: offersSeries,
+                        for: answerer, authMethod: method, offersSeries: offersSeries, serverHost: "localhost:11434",
                     ).spoken)
                 }
             }
@@ -205,12 +211,16 @@ struct AskCopyRulesTests {
     /// second half said nowhere but under the Ask sheet's send buttons.
     @Test("every consent says what a question sends, and what a series question adds")
     func consentsNameTheSeries() {
-        var consents = [(AskAICopy.appleConsentSent, "Apple"), (AskAICopy.chatGPTConsent, "OpenAI")]
+        var consents = [
+            (AskAICopy.appleConsentSent, "Apple"),
+            (AskAICopy.chatGPTConsent, "OpenAI"),
+            (AskAICopy.serverConsent("localhost:11434"), "localhost:11434"),
+        ]
         for kind in ProviderKind.allCases { consents.append((AskAICopy.keyConsent(kind), kind.displayName)) }
         for (sentence, company) in consents {
             #expect(sentence.contains("your question"), "“\(sentence)”")
             #expect(sentence.contains("up to your place"), "“\(sentence)”")
-            #expect(sentence.contains("are sent to \(company)."), "“\(sentence)”")
+            #expect(sentence.lowercased().contains("are sent to \(company.lowercased())."), "“\(sentence)”")
             #expect(sentence.contains("If you ask across a series, passages from the earlier books"), "“\(sentence)”")
         }
         // A reader's own account is sent the book so far, not a selection of

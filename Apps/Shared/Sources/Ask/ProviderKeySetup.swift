@@ -24,13 +24,61 @@ struct ChangeProviderModel: View {
     @State private var models: [ProviderModel]?
     @State private var problem: String?
     @State private var chosen: ProviderModel?
+    @State private var manualModelID: String = ""
+
+    private var effectiveModel: ProviderModel? {
+        if kind == .openAICompatible {
+            let trimmed = manualModelID.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                return ProviderModel(
+                    id: trimmed,
+                    displayName: trimmed,
+                    contextSize: ProviderCatalog.defaultOpenAICompatibleContextSize,
+                    hasReportedContextSize: false,
+                )
+            }
+            return chosen
+        }
+        return chosen
+    }
+
+    @ViewBuilder
+    private var customServerManualSection: some View {
+        SettingsSection(note: nil) {
+            TextField(AskAICopy.serverManualModelPlaceholder, text: $manualModelID)
+                .autocorrectionDisabled()
+                #if os(iOS)
+                .textInputAutocapitalization(.never)
+                #endif
+                .accessibilityIdentifier("aiKey.manualModel")
+                .onChange(of: manualModelID) { _, newValue in
+                    if !newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        chosen = nil
+                    }
+                }
+        } header: {
+            Text(AskAICopy.serverManualModelHeader)
+        }
+    }
 
     var body: some View {
         Form {
             if let models {
-                ProviderModelList(kind: kind, models: models, chosen: $chosen, isChatGPTPlan: isChatGPTPlan)
+                if kind == .openAICompatible {
+                    customServerManualSection
+                }
+                if !models.isEmpty {
+                    ProviderModelList(kind: kind, models: models, chosen: $chosen, isChatGPTPlan: isChatGPTPlan)
+                        .onChange(of: chosen) { _, selected in
+                            guard kind == .openAICompatible, selected != nil else { return }
+                            manualModelID = ""
+                        }
+                }
             } else if let problem {
                 Text(problem)
+                if kind == .openAICompatible {
+                    customServerManualSection
+                }
             } else {
                 ProgressView()
             }
@@ -41,13 +89,13 @@ struct ChangeProviderModel: View {
         .paperListBackground()
         // The button below the list was the list's last row, and a list of
         // every model an account may use is long: see `AskPinnedBar`.
-        .askPinnedBar(isShown: models != nil) {
+        .askPinnedBar(isShown: models != nil || (kind == .openAICompatible && problem != nil)) {
             Button("Use This Model") {
-                if let chosen { coordinator.keys.choose(chosen, for: kind) }
+                if let effectiveModel { coordinator.keys.choose(effectiveModel, for: kind) }
                 dismiss()
             }
             .buttonStyle(AskPrimaryButtonStyle())
-            .disabled(chosen == nil || chosen == current)
+            .disabled(effectiveModel == nil || effectiveModel == current)
             .accessibilityIdentifier("aiKey.useModel")
         }
         .navigationTitle("Model")
@@ -59,12 +107,20 @@ struct ChangeProviderModel: View {
                         : "The key for \(kind.displayName) isn't on this \(AskDevice.noun) any more."
                     return
                 }
-                let list = try await coordinator.models(for: kind, key: token)
-                chosen = list.first { $0.id == current.id }
+                let baseURL = coordinator.keys.registration(for: kind)?.baseURL
+                let list = try await coordinator.models(for: kind, key: token, baseURL: baseURL)
+                if let match = list.first(where: { $0.id == current.id }) {
+                    chosen = match
+                } else if kind == .openAICompatible {
+                    manualModelID = current.id
+                }
                 models = list
             } catch let failure as OpenAIOAuth.Failure {
                 problem = failure.userMessage
             } catch {
+                if kind == .openAICompatible {
+                    manualModelID = current.id
+                }
                 problem = error.providerMessage(kind)
             }
         }
@@ -97,11 +153,21 @@ struct ProviderModelList: View {
             initialValue: kind.modelGroups(for: models, chosen: chosen.wrappedValue).othersStartOpen)
     }
 
+    private var headerText: String {
+        if kind == .openAICompatible { return AskAICopy.modelHeaderServer }
+        return isChatGPTPlan ? AskAICopy.modelHeaderPlan : AskAICopy.modelHeaderKey
+    }
+
+    private var footerText: String {
+        if kind == .openAICompatible { return AskAICopy.modelFooterServer }
+        return isChatGPTPlan ? AskAICopy.modelFooterPlan : AskAICopy.modelFooterKey
+    }
+
     var body: some View {
         let groups = kind.modelGroups(for: models, chosen: chosen)
         // Through `SettingsSection`, so the footer wraps on the Mac rather
         // than stopping at one line.
-        SettingsSection(note: isChatGPTPlan ? AskAICopy.modelFooterPlan : AskAICopy.modelFooterKey) {
+        SettingsSection(note: footerText) {
             ForEach(groups.shown) { row($0) }
             if !groups.others.isEmpty {
                 DisclosureGroup(isExpanded: $othersOpen) {
@@ -124,7 +190,7 @@ struct ProviderModelList: View {
                 .tint(Palette.inkSecondary)
             }
         } header: {
-            Text(isChatGPTPlan ? AskAICopy.modelHeaderPlan : AskAICopy.modelHeaderKey)
+            Text(headerText)
         }
     }
 

@@ -11,12 +11,14 @@ import Foundation
 public enum ProviderKind: String, Sendable, Hashable, Codable, CaseIterable {
     case anthropic
     case openAI = "openai"
+    case openAICompatible = "openai-compatible"
 
-    /// The company, as a reader knows it.
+    /// The company or server, as a reader knows it.
     public var displayName: String {
         switch self {
         case .anthropic: "Anthropic"
         case .openAI: "OpenAI"
+        case .openAICompatible: "Your AI server"
         }
     }
 
@@ -28,24 +30,30 @@ public enum ProviderKind: String, Sendable, Hashable, Codable, CaseIterable {
             "Create a key in the Claude Console, under API keys. Questions you ask are billed to that account."
         case .openAI:
             "Create a key on the OpenAI platform, under API keys. Questions you ask are billed to that account."
+        case .openAICompatible:
+            "Enter the address of an OpenAI-compatible server, such as Ollama, LM Studio, llama.cpp, or OpenRouter. Add an API key if your server requires one."
         }
     }
 
     /// The provider's privacy policy, linked from the consent screen. What the
     /// provider does with what it is sent is its own to say, so the app links
-    /// to the policy rather than restating it.
-    public var privacyPolicyURL: URL {
+    /// to the policy rather than restating it. Nil for a reader's own server,
+    /// whose operator sets its terms.
+    public var privacyPolicyURL: URL? {
         switch self {
         case .anthropic: URL(string: "https://www.anthropic.com/legal/privacy")!
         case .openAI: URL(string: "https://openai.com/policies/privacy-policy/")!
+        case .openAICompatible: nil
         }
     }
 
-    /// The API's root.
-    var baseURL: URL {
+    /// The API's fixed root, or nil when the reader enters their own server's
+    /// address.
+    var baseURL: URL? {
         switch self {
         case .anthropic: URL(string: "https://api.anthropic.com/v1/")!
         case .openAI: URL(string: "https://api.openai.com/v1/")!
+        case .openAICompatible: nil
         }
     }
 
@@ -79,6 +87,8 @@ public enum ProviderKind: String, Sendable, Hashable, Codable, CaseIterable {
             Self.newestTerra(among: models)
                 ?? models.first { $0.id == "gpt-6.2-sol" }
                 ?? models.first
+        case .openAICompatible:
+            models.first
         }
     }
 
@@ -145,6 +155,88 @@ public enum ProviderKind: String, Sendable, Hashable, Codable, CaseIterable {
         switch self {
         case .anthropic: ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]
         case .openAI: ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-6-luna"]
+        case .openAICompatible: []
+        }
+    }
+
+    /// Normalises a reader-supplied OpenAI-compatible base URL into an API root
+    /// ending with `/`.
+    ///
+    /// Accepts bare hosts (`http://localhost:11434` → `http://localhost:11434/v1/`),
+    /// explicit versioned prefixes (`https://openrouter.ai/api/v1` →
+    /// `https://openrouter.ai/api/v1/`), and pasted endpoint URLs ending in
+    /// `/chat/completions` or `/models`. Rejects non-HTTP schemes, empty hosts,
+    /// and URLs containing embedded username or password credentials.
+    public static func normalizeOpenAICompatibleBaseURL(_ raw: String) -> URL? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, var components = URLComponents(string: trimmed) else { return nil }
+        guard let scheme = components.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
+            return nil
+        }
+        guard let host = components.host, !host.isEmpty else { return nil }
+        guard components.user == nil, components.password == nil else { return nil }
+        components.scheme = scheme
+        components.query = nil
+        components.fragment = nil
+
+        var path = components.path
+        while path.hasSuffix("/") { path.removeLast() }
+        for suffix in ["/chat/completions", "/models"] {
+            if path.lowercased().hasSuffix(suffix) {
+                path.removeLast(suffix.count)
+                while path.hasSuffix("/") { path.removeLast() }
+            }
+        }
+        if path.isEmpty {
+            path = "/v1/"
+        } else {
+            path += "/"
+        }
+        components.path = path
+        return components.url
+    }
+
+    /// Whether `url` points at the local machine itself (`localhost`,
+    /// `127.0.0.1`, or `::1`), where plain `http://` never crosses a network.
+    public static func isLoopbackHost(_ url: URL) -> Bool {
+        guard let host = url.host?.lowercased() else { return false }
+        let bare = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        return bare == "localhost" || bare == "127.0.0.1" || bare == "::1"
+    }
+
+    /// Short display label for a custom server URL (`host` plus non-default
+    /// port), suitable for disclosure captions and settings subtitles.
+    public static func serverDisplayHost(_ url: URL?) -> String {
+        guard let url, let host = url.host, !host.isEmpty else {
+            return ProviderKind.openAICompatible.displayName
+        }
+        if let port = url.port {
+            let isDefault = (url.scheme?.lowercased() == "https" && port == 443)
+                || (url.scheme?.lowercased() == "http" && port == 80)
+            if !isDefault { return "\(host):\(port)" }
+        }
+        return host
+    }
+}
+
+/// Optional `reasoning_effort` override for OpenAI-compatible servers.
+/// `.serverDefault` omits the field so the server uses its own default.
+public enum OpenAICompatibleThinking: String, Sendable, Hashable, Codable, CaseIterable {
+    case serverDefault = "default"
+    case low
+    case medium
+    case high
+    case xhigh
+
+    /// Wire value for Chat Completions `reasoning_effort`, or `nil` to omit
+    /// the parameter and defer to the server's default.
+    public var wireValue: String? {
+        switch self {
+        case .serverDefault: nil
+        case .low: "low"
+        case .medium: "medium"
+        case .high: "high"
+        case .xhigh: "xhigh"
         }
     }
 }
@@ -232,6 +324,10 @@ public struct ProviderModel: Sendable, Hashable, Codable, Identifiable {
     public var displayName: String
     /// The whole window, as the provider reported it or as the app knows it.
     public var contextSize: Int
+    /// Whether `contextSize` was actually reported by the provider/catalog
+    /// (true for Anthropic, OpenAI, and servers like vLLM/OpenRouter/Groq) vs
+    /// assumed as a fallback when an OpenAI-compatible server omitted it.
+    public var hasReportedContextSize: Bool
     /// When the provider released it, for newest-first ordering.
     public var created: Date?
     /// Whether the model takes an effort (Anthropic) or reasoning effort
@@ -240,12 +336,27 @@ public struct ProviderModel: Sendable, Hashable, Codable, Identifiable {
 
     public init(
         id: String, displayName: String, contextSize: Int, created: Date? = nil,
-        supportsEffort: Bool = false,
+        supportsEffort: Bool = false, hasReportedContextSize: Bool = true,
     ) {
         self.id = id
         self.displayName = displayName
         self.contextSize = contextSize
+        self.hasReportedContextSize = hasReportedContextSize
         self.created = created
         self.supportsEffort = supportsEffort
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, displayName, contextSize, hasReportedContextSize, created, supportsEffort
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        displayName = try container.decode(String.self, forKey: .displayName)
+        contextSize = try container.decode(Int.self, forKey: .contextSize)
+        hasReportedContextSize = try container.decodeIfPresent(Bool.self, forKey: .hasReportedContextSize) ?? true
+        created = try container.decodeIfPresent(Date.self, forKey: .created)
+        supportsEffort = try container.decodeIfPresent(Bool.self, forKey: .supportsEffort) ?? false
     }
 }
