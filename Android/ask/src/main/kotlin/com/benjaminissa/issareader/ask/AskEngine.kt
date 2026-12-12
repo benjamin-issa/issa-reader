@@ -468,9 +468,14 @@ class AskEngine(
                 shown = shown + answer.shown
             }
             lastExchange = AskFollowUp.Exchange(sanitised, final.text)
-            val committed = thread.committedTokens
-            if (committed != null && !AskFollowUp.canContinue(committed, model.contextSize, profile.responseTokens)) {
-                thread.markFull()
+            // Only against a window the model reported: a reader's own
+            // server that said nothing of its window is not stopped by a
+            // guess, and says so itself when it runs out.
+            if (model.hasFixedContextLimit) {
+                val committed = thread.committedTokens ?: estimatedThreadTokens()
+                if (!AskFollowUp.canContinue(committed, model.contextSize, profile.responseTokens, model.tokenScale)) {
+                    thread.markFull()
+                }
             }
         }
         emit(AskEvent.Answered(final))
@@ -543,11 +548,16 @@ class AskEngine(
      */
     internal fun generationOptions(question: String, bookUuid: String, boundary: ReadingBoundary): AskGenerationOptions {
         if (!usesNucleusSampling) {
-            return AskGenerationOptions(maximumResponseTokens = profile.responseTokens, reasoning = profile.reasoning)
+            return AskGenerationOptions(
+                maximumResponseTokens = profile.responseTokens,
+                reasoning = profile.reasoning,
+                reasoningEffort = profile.reasoningEffort,
+            )
         }
         return AskGenerationOptions(
             maximumResponseTokens = profile.responseTokens,
             reasoning = profile.reasoning,
+            reasoningEffort = profile.reasoningEffort,
             temperature = nucleusTemperature,
             sampling = AskGenerationOptions.Sampling.Nucleus(
                 probabilityThreshold = nucleusThreshold,
@@ -717,21 +727,35 @@ class AskEngine(
         val bookLabel = bookLabeler
         return turnstile.withTurn {
             var lastFailure: AskFailure = AskFailure.TooMuchContext
+            // A server of the reader's own that reported a window too small
+            // for a full prompt (4K–16K on vLLM, llama-server, OpenRouter)
+            // would otherwise be packed down to a passage or two: it is told
+            // plainly instead.
+            if (model.hasFixedContextLimit && !model.retriesSmallerOnOverflow && model.contextSize < SMALLEST_SERVER_WINDOW) {
+                thread?.markFull()
+                throw AskFailure.TooMuchContext
+            }
             // A single question keeps its shrinking retries when the first
-            // estimate overshoots. A follow-up never quietly degrades its
-            // retrieval: it runs at full quality, or stops as too much context.
-            val plans = if (followsUp) listOf(ranked) else attempts(ranked)
+            // estimate overshoots. A follow-up, and a reader's own server,
+            // never quietly degrade retrieval: they run at full quality, or
+            // stop as too much context.
+            val plans = if (followsUp || !model.retriesSmallerOnOverflow) listOf(ranked) else attempts(ranked)
+            // The builder counts in estimated tokens, the window is the
+            // model's own; an unreported window is packed as a large one,
+            // since the passage ceiling bounds the prompt first.
+            val builderContextSize = if (model.hasFixedContextLimit) (model.contextSize / model.tokenScale).toInt() else UNREPORTED_WINDOW
+            val builderResponseTokens = (profile.responseTokens / model.tokenScale).toInt()
             for (attempt in plans) {
                 currentCoroutineContext().ensureActive()
                 val built = AskPromptBuilder.build(
                     question = question,
                     ranked = attempt,
-                    contextSize = model.contextSize,
+                    contextSize = builderContextSize,
                     hasTool = tools.isNotEmpty(),
                     tokenCount = { text -> model.tokenCount(text) },
                     instructions = instructions,
                     passageCeiling = passageCeilingOverride ?: profile.passageCeiling,
-                    responseTokens = profile.responseTokens,
+                    responseTokens = builderResponseTokens,
                     render = render,
                     style = profile.promptStyle,
                     reminder = reminder,
@@ -740,8 +764,8 @@ class AskEngine(
                     contextNote = contextNote,
                     bookLabel = bookLabel,
                 )
-                if (followsUp) {
-                    val priorTokens = thread?.committedTokens ?: (threadBytes() / AskPromptBuilder.Budget.charactersPerToken).toInt()
+                if (followsUp && model.hasFixedContextLimit) {
+                    val priorTokens = thread?.committedTokens ?: estimatedThreadTokens()
                     val addedTokens = ceil(built.promptTokens * model.tokenScale).toInt()
                     if (!AskFollowUp.fitsPreflight(priorTokens, addedTokens, model.contextSize, profile.responseTokens)) {
                         thread?.markFull()
@@ -799,6 +823,9 @@ class AskEngine(
      */
     private fun threadBytes(): Int = thread?.items?.let { JsonArray(it).toString().toByteArray(Charsets.UTF_8).size } ?: 0
 
+    /** The kept conversation in the model's own tokens, estimated from its bytes, for a provider that reported none. */
+    private fun estimatedThreadTokens(): Int = ceil(threadBytes() / AskPromptBuilder.Budget.charactersPerToken * model.tokenScale).toInt()
+
     /**
      * Streams one attempt, drawing only what has been vetted.
      *
@@ -841,6 +868,14 @@ class AskEngine(
                     "ask snapshot was not cumulative",
                     mapOf("previousLength" to raw.length.toString(), "snapshotLength" to snapshot.length.toString()),
                 )
+                // The wire took its text back — what a model wrote before it
+                // searched — and starts again. A hold the discarded text
+                // earned goes with it; what replaces it is vetted afresh.
+                // `shown` stays what the sheet has, so the empty snapshot
+                // below is drawn and the old words do not linger through the
+                // next request (Swift cleared `shown` too, and they did: the
+                // review's finding 4).
+                isHeld = false
             }
             raw = snapshot
             if (isHeld) return@collect
@@ -885,6 +920,16 @@ class AskEngine(
     }
 
     companion object {
+        /**
+         * The smallest reported window a reader's own server is asked with:
+         * below it a full prompt cannot fit, and the reader is told to raise
+         * the server's context length rather than given a starved answer.
+         */
+        internal const val SMALLEST_SERVER_WINDOW = 32_000
+
+        /** The window the builder packs to for a server that reported none. */
+        internal const val UNREPORTED_WINDOW = 128_000
+
         /**
          * Whether Gemini Nano is offered the `searchBook` tool — the device
          * profile's default. (A reader's own provider is offered it through

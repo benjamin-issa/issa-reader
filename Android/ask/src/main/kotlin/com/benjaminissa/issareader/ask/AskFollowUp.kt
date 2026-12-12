@@ -33,9 +33,14 @@ internal object AskFollowUp {
     /**
      * Whether enough room remains after a committed turn to offer another
      * full-quality follow-up without quietly shrinking its excerpts.
+     *
+     * @param tokenScale the model's tokens per estimated one: the headroom is
+     *   an estimate, and is counted in the model's own tokens.
      */
-    fun canContinue(committedTokens: Int, contextSize: Int, responseTokens: Int): Boolean =
-        committedTokens + responseTokens + AskPromptBuilder.Budget.margin + MINIMUM_HEADROOM <= contextSize
+    fun canContinue(committedTokens: Int, contextSize: Int, responseTokens: Int, tokenScale: Double = 1.0): Boolean {
+        val headroom = kotlin.math.ceil(MINIMUM_HEADROOM * tokenScale).toInt()
+        return committedTokens + headroom + responseTokens + AskPromptBuilder.Budget.margin <= contextSize
+    }
 
     /**
      * Whether a built full-quality follow-up prompt fits in the model's

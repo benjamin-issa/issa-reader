@@ -16,8 +16,8 @@ import okhttp3.OkHttpClient
 import java.time.OffsetDateTime
 
 /**
- * A reader's own Anthropic or OpenAI key — or their ChatGPT sign-in — behind
- * the engine's narrow interface.
+ * A reader's own Anthropic or OpenAI key — or their ChatGPT sign-in, or their
+ * own OpenAI-compatible server — behind the engine's narrow interface.
  *
  * Every spoiler defence is the engine's, not this type's: what reaches
  * [answer] has already been bounded by the reading boundary, cleared by the
@@ -47,19 +47,23 @@ class ProviderAnswerModel private constructor(
     private val tokenProvider: ProviderToken,
     private val isOAuth: Boolean,
     private val client: OkHttpClient,
-    private val baseUrl: HttpUrl,
+    /** The API's root: the provider's own, or the address of the reader's server. */
+    val baseUrl: HttpUrl?,
 ) : AnswerModel {
     /**
-     * A reader's own key.
+     * A reader's own key — or, for [ProviderKind.OPENAI_COMPATIBLE], their
+     * server at [baseUrl], with a key or with an empty one when it needs none.
      *
      * @param client and [baseUrl] are a test's to replace, with a local server.
+     *   A reader's own server is asked through the client that allows it a
+     *   longer silence ([ProviderHttp.localClient]).
      */
     constructor(
         kind: ProviderKind,
         model: ProviderModel,
         key: String,
-        client: OkHttpClient = ProviderHttp.client,
-        baseUrl: HttpUrl = kind.baseUrl,
+        client: OkHttpClient = if (kind == ProviderKind.OPENAI_COMPATIBLE) ProviderHttp.localClient else ProviderHttp.client,
+        baseUrl: HttpUrl? = kind.baseUrl,
     ) : this(kind, model, { key }, isOAuth = false, client, baseUrl)
 
     /**
@@ -74,7 +78,7 @@ class ProviderAnswerModel private constructor(
         model: ProviderModel,
         tokenProvider: ProviderToken,
         client: OkHttpClient = ProviderHttp.client,
-        baseUrl: HttpUrl = kind.baseUrl,
+        baseUrl: HttpUrl? = kind.baseUrl,
     ) : this(kind, model, tokenProvider, isOAuth = true, client, baseUrl)
 
     /**
@@ -83,12 +87,25 @@ class ProviderAnswerModel private constructor(
      */
     override val contextSize: Int get() = model.contextSize
 
+    /** False only for a reader's own server whose model list said nothing of its window. */
+    override val hasFixedContextLimit: Boolean get() = kind != ProviderKind.OPENAI_COMPATIBLE || model.hasReportedContextSize
+
+    /** A reader's own server is never asked again with fewer passages: it says it ran out. */
+    override val retriesSmallerOnOverflow: Boolean get() = kind != ProviderKind.OPENAI_COMPATIBLE
+
     /**
      * Measured on the reader's own books: Claude counted 1.48 tokens for every
      * estimated one; GPT about 1.1. Rounded up, because the estimate only
-     * decides how much to try — the provider's count decides what fits.
+     * decides how much to try — the provider's count decides what fits. A
+     * reader's own server may run any tokeniser (Qwen, Llama, Mistral,
+     * Gemma), so 1.25.
      */
-    override val tokenScale: Double get() = if (kind == ProviderKind.ANTHROPIC) 1.5 else 1.15
+    override val tokenScale: Double
+        get() = when (kind) {
+            ProviderKind.ANTHROPIC -> 1.5
+            ProviderKind.OPENAI -> 1.15
+            ProviderKind.OPENAI_COMPATIBLE -> 1.25
+        }
 
     override val runsItsOwnToolLoop: Boolean get() = true
 
@@ -99,20 +116,24 @@ class ProviderAnswerModel private constructor(
      * never the body.
      *
      * A ChatGPT plan has no `responses/input_tokens`, so a reader signed in
-     * with ChatGPT is never counted for, and the estimate stands.
+     * with ChatGPT is never counted for, and the estimate stands; nor has
+     * Chat Completions any counting endpoint, so a reader's own server is not
+     * counted for either.
      */
     override suspend fun exactTokenCount(instructions: String, prompt: String, tools: List<AskTool>): Int? {
-        if (kind == ProviderKind.OPENAI && isOAuth) return null
+        if (kind == ProviderKind.OPENAI_COMPATIBLE || (kind == ProviderKind.OPENAI && isOAuth)) return null
+        val root = baseUrl ?: return null
         val callable = tools.filter { it.parametersJsonSchema != null }
         val (status, count) = try {
             val key = tokenProvider(null)
             val request = when (kind) {
                 ProviderKind.ANTHROPIC -> ProviderHttp.request(
-                    kind, baseUrl, "messages/count_tokens", key, body = AnthropicWire.countBody(model, instructions, prompt, callable),
+                    kind, root, "messages/count_tokens", key, body = AnthropicWire.countBody(model, instructions, prompt, callable),
                 )
                 ProviderKind.OPENAI -> ProviderHttp.request(
-                    kind, baseUrl, "responses/input_tokens", key, body = OpenAiWire.countBody(model, instructions, prompt, callable),
+                    kind, root, "responses/input_tokens", key, body = OpenAiWire.countBody(model, instructions, prompt, callable),
                 )
+                ProviderKind.OPENAI_COMPATIBLE -> return null
             }
             ProviderHttp.exchange(client, request) { response ->
                 if (response.code != 200) return@exchange response.code to null
@@ -150,12 +171,16 @@ class ProviderAnswerModel private constructor(
     ): Flow<String> = channelFlow {
         IssaLog.info("ask sent to own provider", mapOf("provider" to kind.rawValue, "model" to model.id))
         try {
+            val root = baseUrl ?: throw AskFailure.ProviderUnreachable
             when (kind) {
                 ProviderKind.ANTHROPIC -> AnthropicWire.run(
-                    model, tokenProvider(null), client, baseUrl, instructions, prompt, tools, options, emit = { send(it) },
+                    model, tokenProvider(null), client, root, instructions, prompt, tools, options, emit = { send(it) },
                 )
                 ProviderKind.OPENAI -> OpenAiWire.run(
-                    model, tokenProvider, isOAuth, client, baseUrl, instructions, prompt, tools, options, emit = { send(it) },
+                    model, tokenProvider, isOAuth, client, root, instructions, prompt, tools, options, emit = { send(it) },
+                )
+                ProviderKind.OPENAI_COMPATIBLE -> ChatCompletionsWire.run(
+                    model, root, tokenProvider(null), client, instructions, prompt, tools, options, tokenScale, emit = { send(it) },
                 )
             }
         } catch (cancelled: CancellationException) {
@@ -183,6 +208,12 @@ class ProviderAnswerModel private constructor(
  * said in terms of a sign-in and a plan.
  */
 object ProviderCatalog {
+    /**
+     * The window assumed for a reader's own server whose model list does not
+     * say what its window is: Swift's `defaultOpenAICompatibleContextSize`.
+     */
+    const val DEFAULT_OPENAI_COMPATIBLE_CONTEXT_SIZE = 32_768
+
     /** What went wrong reading the list, in the reader's words. */
     sealed class Failure(name: String) : Exception(name) {
         data object KeyRefused : Failure("key refused")
@@ -203,9 +234,24 @@ object ProviderCatalog {
 
         /** [NoModels], for a reader signed in with ChatGPT. */
         data object PlanHasNoModels : Failure("plan has no models")
+
+        /**
+         * A reader's own server answered the model list with a redirect,
+         * which no request follows (it would carry the key elsewhere): the
+         * address is not the one to use. Android's own; Swift reported it as
+         * the server refusing the question (the review's finding 9).
+         */
+        data object Redirected : Failure("redirected")
         data class Other(val sentence: String) : Failure(sentence)
 
-        fun message(kind: ProviderKind): String = when (this) {
+        /**
+         * Whether the reader may go on to type a model's id in place of the
+         * list: not for a key the server refused, nor for an address that
+         * redirects, where every question would fail the same way.
+         */
+        val allowsManualModel: Boolean get() = this != KeyRefused && this != Redirected
+
+        fun message(kind: ProviderKind): String = if (kind == ProviderKind.OPENAI_COMPATIBLE) serverMessage() else when (this) {
             KeyRefused -> "${kind.displayName} didn't accept that key. Check it was copied whole."
             CannotListModels ->
                 "That key isn't allowed to list ${kind.displayName}'s models, so the app can't show which ones it can use. " +
@@ -216,6 +262,18 @@ object ProviderCatalog {
             PlanCannotListModels ->
                 "ChatGPT wouldn't list the models your plan can use, so the app can't show which ones it can ask. Try signing in again."
             PlanHasNoModels -> "Your ChatGPT plan doesn't include a model the app can ask with."
+            Redirected -> "Couldn't reach ${kind.displayName}. Check your connection and try again."
+            is Other -> sentence
+        }
+
+        /** What a reader's own server's list failing says: Swift's, with the address named where it may be at fault. */
+        private fun serverMessage(): String = when (this) {
+            KeyRefused, SignInExpired -> "Your AI server didn't accept that API key. Check it and try again."
+            CannotListModels, PlanCannotListModels ->
+                "Your AI server didn't list its models. Check the address (it often ends in /v1) and any API key, or enter a model ID instead."
+            Unreachable -> "Couldn't reach your AI server. Check the server address and your connection, then try again."
+            NoModels, PlanHasNoModels -> "Your AI server didn't list any models. Load a model on the server or enter a model ID."
+            Redirected -> "Your AI server's address redirects somewhere else. Enter the address it redirects to, including https:// and any path such as /v1."
             is Other -> sentence
         }
     }
@@ -223,16 +281,24 @@ object ProviderCatalog {
     /** How long reading the list may take before the reader is told the provider could not be reached. */
     private const val TIMEOUT_SECONDS = 20L
 
+    /** The same for a reader's own server, which may be waking up or loading a model on a laptop. */
+    private const val SERVER_TIMEOUT_SECONDS = 60L
+
     /** The most pages read, so a provider that kept saying "more" cannot keep the screen spinning. */
     private const val PAGE_LIMIT = 20
 
-    /** @throws Failure for anything but a list with a model in it. */
+    /**
+     * @param key the reader's key; empty for a server that needs none, which
+     *   is then sent no Authorization header.
+     * @param baseUrl the provider's own root, or the reader's server's.
+     * @throws Failure for anything but a list with a model in it.
+     */
     suspend fun models(
         kind: ProviderKind,
         key: String,
-        client: OkHttpClient = ProviderHttp.client,
-        baseUrl: HttpUrl = kind.baseUrl,
-    ): List<ProviderModel> = models(kind, { key }, isOAuth = false, client, baseUrl)
+        client: OkHttpClient = if (kind == ProviderKind.OPENAI_COMPATIBLE) ProviderHttp.localClient else ProviderHttp.client,
+        baseUrl: HttpUrl? = kind.baseUrl,
+    ): List<ProviderModel> = models(kind, { key }, isOAuth = false, client, baseUrl ?: throw Failure.Unreachable)
 
     /**
      * The models a reader signed in with ChatGPT can ask through their plan.
@@ -244,7 +310,7 @@ object ProviderCatalog {
     suspend fun models(
         tokenProvider: ProviderToken,
         client: OkHttpClient = ProviderHttp.client,
-        baseUrl: HttpUrl = ProviderKind.OPENAI.baseUrl,
+        baseUrl: HttpUrl = checkNotNull(ProviderKind.OPENAI.baseUrl),
     ): List<ProviderModel> = models(ProviderKind.OPENAI, tokenProvider, isOAuth = true, client, baseUrl)
 
     private suspend fun models(
@@ -254,7 +320,10 @@ object ProviderCatalog {
         client: OkHttpClient,
         baseUrl: HttpUrl,
     ): List<ProviderModel> {
-        val quick = client.newBuilder().callTimeout(TIMEOUT_SECONDS, java.util.concurrent.TimeUnit.SECONDS).build()
+        val isServer = kind == ProviderKind.OPENAI_COMPATIBLE
+        val quick = client.newBuilder()
+            .callTimeout(if (isServer) SERVER_TIMEOUT_SECONDS else TIMEOUT_SECONDS, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
         val models = ArrayList<ProviderModel>()
         var after: String? = null
         var key = token(tokenProvider, rejected = null)
@@ -295,15 +364,30 @@ object ProviderCatalog {
                     throw Failure.SignInExpired
                 }
                 status == 403 -> throw if (isOAuth) Failure.PlanCannotListModels else Failure.CannotListModels
+                // A server with no model list, or an address with no `/v1`
+                // under it: the reader may name the model instead.
+                isServer && status in setOf(404, 405, 501) -> throw Failure.CannotListModels
+                isServer && status in 300..399 -> throw Failure.Redirected
                 else -> {
                     val failure = ProviderHttp.failure(kind, ProviderHttp.ApiError.parse(status, body))
                         .let { if (isOAuth) ProviderHttp.signedIn(it) else it }
                     throw Failure.Other(failure.message(deviceNoun = "device", answerer = AskAnswerer.of(kind)))
                 }
             }
-            val listing = runCatching { IssaJson.parseToJsonElement(body) as? JsonObject }.getOrNull()
-                ?: throw Failure.Unreachable
+            val parsed = runCatching { IssaJson.parseToJsonElement(body) }.getOrNull()
+            if (isServer && parsed is JsonArray) {
+                // Together AI and others answer with a bare array.
+                models += parsed.mapNotNull { (it as? JsonObject)?.let { entry -> parse(entry, kind) } }
+                break
+            }
+            val listing = parsed as? JsonObject ?: throw Failure.Unreachable
             val entries = listing["data"] as? JsonArray
+            if (entries == null && isServer) {
+                // Ollama's own shape, from a server that answers with it.
+                val serverEntries = listing["models"] as? JsonArray ?: throw Failure.Unreachable
+                models += serverEntries.mapNotNull { (it as? JsonObject)?.let { entry -> parse(entry, kind) } }
+                break
+            }
             if (entries == null) {
                 // A ChatGPT sign-in's token is answered with
                 // `{"models": [{"slug", "display_name", "visibility"}]}`, in
@@ -385,7 +469,13 @@ object ProviderCatalog {
     internal fun sorted(models: List<ProviderModel>, kind: ProviderKind): List<ProviderModel> {
         val unique = models.distinctBy { it.id }
         val newestFirst = unique.sortedWith { lhs, rhs ->
+            // A reader's own server lists embedding, reranking and speech
+            // models beside its chat models: those last, so the one ticked
+            // as the page opens is one that can answer.
+            val lhsNonChat = kind == ProviderKind.OPENAI_COMPATIBLE && isLikelyNonChatModel(lhs.id)
+            val rhsNonChat = kind == ProviderKind.OPENAI_COMPATIBLE && isLikelyNonChatModel(rhs.id)
             when {
+                lhsNonChat != rhsNonChat -> if (lhsNonChat) 1 else -1
                 lhs.created != null && rhs.created != null && lhs.created != rhs.created -> rhs.created.compareTo(lhs.created)
                 lhs.created != null && rhs.created == null -> -1
                 lhs.created == null && rhs.created != null -> 1
@@ -393,6 +483,28 @@ object ProviderCatalog {
             }
         }
         return leading(kind.preferredModel(newestFirst), newestFirst)
+    }
+
+    private fun isLikelyNonChatModel(id: String): Boolean {
+        val lower = id.lowercasedSwift()
+        return listOf("embed", "rerank", "bge-", "e5-", "whisper", "tts", "dall-e", "flux", "moderation").any { it in lower }
+    }
+
+    /**
+     * A model's loaded window from the fields OpenAI-compatible servers put
+     * in their list (vLLM, OpenRouter, Together, Groq, Mistral, oMLX, and
+     * llama-server's `meta.n_ctx`), or null when the server says nothing of
+     * it. `meta.n_ctx_train` is deliberately not read: it is what the model
+     * was trained to, not what the server loaded. Swift's
+     * `openAICompatibleContextSize`.
+     */
+    internal fun openAiCompatibleContextSize(entry: JsonObject): Int? {
+        fun window(value: Int?): Int? = value?.takeIf { it >= 1_024 }
+        for (key in listOf("context_length", "max_model_len", "context_window", "max_input_tokens", "max_context_length")) {
+            window(entry.number(key))?.let { return it }
+        }
+        window((entry["meta"] as? JsonObject)?.number("n_ctx"))?.let { return it }
+        return window((entry["top_provider"] as? JsonObject)?.number("context_length"))
     }
 
     internal fun parse(entry: JsonObject, kind: ProviderKind): ProviderModel? {
@@ -418,6 +530,20 @@ object ProviderCatalog {
                     contextSize = openAiContextSize(id),
                     created = entry.int("created")?.toLong(),
                     supportsEffort = isOpenAiReasoningModel(id),
+                )
+            }
+            ProviderKind.OPENAI_COMPATIBLE -> {
+                if (id.isBlank()) return null
+                val reported = openAiCompatibleContextSize(entry)
+                ProviderModel(
+                    id = id,
+                    displayName = entry.string("display_name")?.takeIf { it.isNotEmpty() }
+                        ?: entry.string("name")?.takeIf { it.isNotEmpty() }
+                        ?: id,
+                    contextSize = reported ?: DEFAULT_OPENAI_COMPATIBLE_CONTEXT_SIZE,
+                    created = entry.number("created")?.toLong(),
+                    supportsEffort = false,
+                    hasReportedContextSize = reported != null,
                 )
             }
         }

@@ -3,27 +3,45 @@ package com.benjaminissa.issareader.ask
 import kotlinx.serialization.Serializable
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /**
  * An AI provider a reader can register their own key for, in Settings ›
- * Advanced.
+ * Advanced — or, since 1.12.0, a server of their own that speaks OpenAI's
+ * Chat Completions ([OPENAI_COMPATIBLE]: Ollama, LM Studio, llama.cpp,
+ * OpenRouter and the like), at an address they type.
  *
  * Never a default and never the mainstream path: a reader who adds a key has
  * chosen to send their questions, and the passages of the book needed to
  * answer them, to that company under their own account. Everything the app
  * says about it — the consent screen, the caption under the Ask field, the
  * origin pill — names the company, because that is who receives the text.
+ * A reader's own server is named by its address wherever one is known.
  */
 enum class ProviderKind(val rawValue: String) {
     ANTHROPIC("anthropic"),
     OPENAI("openai"),
+    OPENAI_COMPATIBLE("openai-compatible"),
     ;
 
-    /** The company, as a reader knows it. */
+    /** The company or server, as a reader knows it, at the start of a sentence. */
     val displayName: String
         get() = when (this) {
             ANTHROPIC -> "Anthropic"
             OPENAI -> "OpenAI"
+            OPENAI_COMPATIBLE -> "Your AI server"
+        }
+
+    /**
+     * The same name inside a sentence: a company keeps its capital, a
+     * reader's own server does not ("Answered by your AI server"). Android's
+     * own; Swift writes "Your AI server" mid-sentence in a few places (the
+     * 11 Dec 2026 review's finding 15).
+     */
+    val nameInSentence: String
+        get() = when (this) {
+            ANTHROPIC, OPENAI -> displayName
+            OPENAI_COMPATIBLE -> "your AI server"
         }
 
     /**
@@ -34,24 +52,29 @@ enum class ProviderKind(val rawValue: String) {
         get() = when (this) {
             ANTHROPIC -> "Create a key in the Claude Console, under API keys. Questions you ask are billed to that account."
             OPENAI -> "Create a key on the OpenAI platform, under API keys. Questions you ask are billed to that account."
+            OPENAI_COMPATIBLE ->
+                "Enter the address of an OpenAI-compatible server, such as Ollama, LM Studio, llama.cpp, or OpenRouter. Add an API key if your server requires one."
         }
 
     /**
      * The provider's privacy policy, linked from the consent screen. What the
      * provider does with what it is sent is its own to say, so the app links
-     * to the policy rather than restating it.
+     * to the policy rather than restating it. Null for a reader's own server,
+     * whose operator sets its terms.
      */
-    val privacyPolicyUrl: String
+    val privacyPolicyUrl: String?
         get() = when (this) {
             ANTHROPIC -> "https://www.anthropic.com/legal/privacy"
             OPENAI -> "https://openai.com/policies/privacy-policy/"
+            OPENAI_COMPATIBLE -> null
         }
 
-    /** The API's root. */
-    val baseUrl: HttpUrl
+    /** The API's fixed root, or null where the reader enters their own server's address. */
+    val baseUrl: HttpUrl?
         get() = when (this) {
             ANTHROPIC -> "https://api.anthropic.com/v1/".toHttpUrl()
             OPENAI -> "https://api.openai.com/v1/".toHttpUrl()
+            OPENAI_COMPATIBLE -> null
         }
 
     /**
@@ -81,6 +104,8 @@ enum class ProviderKind(val rawValue: String) {
     fun preferredModel(among: List<ProviderModel>): ProviderModel? = when (this) {
         ANTHROPIC -> among.firstOrNull { it.id == "claude-opus-5-5" } ?: among.firstOrNull()
         OPENAI -> newestTerra(among) ?: among.firstOrNull { it.id == "gpt-6.2-sol" } ?: among.firstOrNull()
+        // The catalogue's order, chat models first (`ProviderCatalog.sorted`).
+        OPENAI_COMPATIBLE -> among.firstOrNull()
     }
 
     /**
@@ -110,6 +135,8 @@ enum class ProviderKind(val rawValue: String) {
         get() = when (this) {
             ANTHROPIC -> setOf("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5")
             OPENAI -> setOf("gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-6-luna")
+            // Whatever the reader's server has loaded: nothing the study ran.
+            OPENAI_COMPATIBLE -> emptySet()
         }
 
     /** The version a Terra's id names, and whether the id is the family's own or a variant of it. */
@@ -118,6 +145,60 @@ enum class ProviderKind(val rawValue: String) {
     companion object {
         /** The provider a stored name stands for, or null for one this build does not know. */
         fun fromRawValue(raw: String?): ProviderKind? = entries.firstOrNull { it.rawValue == raw }
+
+        /**
+         * A reader-typed OpenAI-compatible address as an API root ending in
+         * `/`: Swift's `normalizeOpenAICompatibleBaseURL`.
+         *
+         * A bare host gains `/v1/` (`http://192.168.1.20:11434` →
+         * `http://192.168.1.20:11434/v1/`); a versioned prefix is kept
+         * (`https://openrouter.ai/api/v1`); a pasted endpoint ending in
+         * `/chat/completions` or `/models` is cut back to its root. Anything
+         * but `http` and `https`, an empty host, and an address with a user
+         * name or password in it are refused, as are a query and a fragment,
+         * which are dropped.
+         */
+        fun normalizeOpenAiCompatibleBaseUrl(raw: String): HttpUrl? {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return null
+            val parsed = trimmed.toHttpUrlOrNull() ?: return null
+            if (parsed.host.isEmpty()) return null
+            if (parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) return null
+            // Only what was typed: OkHttp reads "http:host" as "http://host",
+            // which nobody means by a server address.
+            if (!trimmed.substringAfter(':', "").startsWith("//")) return null
+            var path = parsed.encodedPath.trimEnd('/')
+            for (suffix in listOf("/chat/completions", "/models")) {
+                if (path.lowercase().endsWith(suffix)) path = path.dropLast(suffix.length).trimEnd('/')
+            }
+            val root = if (path.isEmpty()) "/v1/" else "$path/"
+            return parsed.newBuilder().encodedPath(root).query(null).fragment(null).build()
+        }
+
+        /**
+         * Whether [url] names this phone itself (`localhost`, `127.0.0.1` or
+         * `::1`), where a plain `http://` request never crosses a network. On
+         * a phone that is a server running on the phone, not the reader's
+         * computer: the address field's example is a LAN address for that
+         * reason.
+         */
+        fun isLoopbackHost(url: HttpUrl): Boolean {
+            val host = url.host.lowercase().trim('[', ']')
+            return host == "localhost" || host == "127.0.0.1" || host == "::1"
+        }
+
+        /**
+         * A reader's server as the app names it: its host, with the port
+         * where it is not the scheme's own. Swift's `serverDisplayHost`.
+         * With no address it is "your AI server", lower-case, because every
+         * place that says it says it inside a sentence ("Sent to …").
+         */
+        fun serverDisplayHost(url: HttpUrl?): String {
+            if (url == null || url.host.isEmpty()) return OPENAI_COMPATIBLE.nameInSentence
+            val host = url.host
+            val shown = if (':' in host) "[$host]" else host
+            return if (url.port == HttpUrl.defaultPort(url.scheme)) shown else "$shown:${url.port}"
+        }
 
         /**
          * The newest of OpenAI's Terra models in a list, or null when it has
@@ -263,6 +344,36 @@ data class ProviderModelGroups(
 }
 
 /**
+ * How hard a reader's own server is asked to think: Chat Completions'
+ * `reasoning_effort`, from Manage › Thinking. Swift's
+ * `OpenAICompatibleThinking`.
+ *
+ * [SERVER_DEFAULT] sends no `reasoning_effort` at all, so the server uses its
+ * own default; a server that refuses the field is asked again without it.
+ */
+enum class OpenAiCompatibleThinking(val rawValue: String) {
+    SERVER_DEFAULT("default"),
+    LOW("low"),
+    MEDIUM("medium"),
+    HIGH("high"),
+    XHIGH("xhigh"),
+    ;
+
+    /** What is sent as `reasoning_effort`, or null to send nothing. */
+    val wireValue: String? get() = if (this == SERVER_DEFAULT) null else rawValue
+
+    companion object {
+        /**
+         * The level a stored name stands for. A name this build does not know
+         * — a later build's — is the server's default rather than a failure,
+         * so the registration it is stored with still reads (finding 14's
+         * second half).
+         */
+        fun fromRawValue(raw: String?): OpenAiCompatibleThinking = entries.firstOrNull { it.rawValue == raw } ?: SERVER_DEFAULT
+    }
+}
+
+/**
  * One model a reader's key can use, as the provider listed it.
  *
  * Stored with the key's registration (not the key itself — that is in the
@@ -283,4 +394,11 @@ data class ProviderModel(
      * (OpenAI) setting. Sending one to a model that does not is a 400.
      */
     val supportsEffort: Boolean = false,
+    /**
+     * Whether [contextSize] is the window the provider reported (always, for
+     * Anthropic and OpenAI, and for servers such as vLLM, llama-server and
+     * OpenRouter), rather than an assumed one for a server whose model list
+     * says nothing of it. Absent in a registration saved before 1.12.0: true.
+     */
+    val hasReportedContextSize: Boolean = true,
 )
