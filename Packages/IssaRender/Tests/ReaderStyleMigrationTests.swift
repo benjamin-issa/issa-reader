@@ -147,6 +147,18 @@ struct ReaderStyleMigrationTests {
         #expect(style.progressDisplay == .book)
     }
 
+    @Test("bookPage round-trips, toggles cleanly, and does not change layoutProjection")
+    func bookPageToggleAndProjection() throws {
+        var style = ReaderStyle()
+        style.progressDisplay = .bookPage
+        let decoded = try JSONDecoder().decode(ReaderStyle.self, from: JSONEncoder().encode(style))
+        #expect(decoded.progressDisplay == .bookPage)
+        #expect(ReaderStyle.ProgressDisplay.book.toggled == .bookPage)
+        #expect(ReaderStyle.ProgressDisplay.bookPage.toggled == .book)
+        #expect(ReaderStyle.ProgressDisplay.chapterPage.toggled == .book)
+        #expect(style.layoutProjection == ReaderStyle().layoutProjection)
+    }
+
     // MARK: - A highlighter per page colour
 
     @Test("the highlighters round-trip, presets and mixed colours alike")

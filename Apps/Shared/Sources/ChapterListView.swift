@@ -21,6 +21,8 @@ public struct ChapterListView: View {
     /// walks the current page's attributes. On the main actor, while the list
     /// was trying to appear.
     @State private var entries: [Entry] = []
+    @State private var pageQuery = ""
+    @State private var pageNotFound = false
 
     public init(model: ReaderModel, onSelect: @escaping (Int, String?) -> Void) {
         self.model = model
@@ -98,29 +100,86 @@ public struct ChapterListView: View {
         return siblings.first?.id
     }
 
+    private func submitPageJump() {
+        let trimmed = pageQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        Task {
+            if await model.go(toPage: trimmed) {
+                pageNotFound = false
+                dismiss()
+            } else {
+                pageNotFound = true
+            }
+        }
+    }
+
     public var body: some View {
         let current = currentID
-        List(entries) { entry in
-            Button {
-                onSelect(entry.spineIndex, entry.fragment)
-                dismiss()
-            } label: {
-                HStack {
-                    Text(entry.title)
-                        .font(entry.depth == 0 ? Typography.callout : Typography.footnote)
-                        .foregroundStyle(entry.id == current ? Palette.tangerine : Palette.ink)
-                        .padding(.leading, CGFloat(entry.depth) * Metrics.spacing16)
-                        .lineLimit(2)
-                    Spacer()
-                    if entry.id == current {
-                        Image(systemName: "book.fill")
-                            .font(.system(size: 12))
-                            .foregroundStyle(Palette.tangerine)
+        List {
+            if let pages = model.bookPages {
+                Section {
+                    HStack(spacing: Metrics.spacing8) {
+                        TextField("Go to page (1–\(pages.totalPages))", text: $pageQuery)
+                            .font(Typography.callout)
+                            .foregroundStyle(Palette.ink)
+                            .submitLabel(.go)
+                            #if os(iOS)
+                            .keyboardType(pages.source == .simulated ? .numbersAndPunctuation : .default)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            #endif
+                            .onSubmit(submitPageJump)
+                            .onChange(of: pageQuery) { pageNotFound = false }
+                            .accessibilityIdentifier("contents.goToPage.field")
+                        Button("Go", action: submitPageJump)
+                            .font(Typography.callout.weight(.medium))
+                            .foregroundStyle(
+                                pageQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                    ? Palette.inkTertiary
+                                    : Palette.tangerine,
+                            )
+                            .disabled(pageQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("contents.goToPage.submit")
+                    }
+                    .listRowBackground(Palette.surface)
+                } footer: {
+                    if pageNotFound {
+                        Text("No matching page in this book.")
+                            .font(Typography.caption)
+                            .foregroundStyle(Palette.inkTertiary)
+                    } else if pages.source == .simulated {
+                        Text("Estimated pages")
+                            .font(Typography.caption)
+                            .foregroundStyle(Palette.inkTertiary)
                     }
                 }
             }
-            .buttonStyle(.plain)
-            .listRowBackground(Palette.surface)
+
+            Section {
+                ForEach(entries) { entry in
+                    Button {
+                        onSelect(entry.spineIndex, entry.fragment)
+                        dismiss()
+                    } label: {
+                        HStack {
+                            Text(entry.title)
+                                .font(entry.depth == 0 ? Typography.callout : Typography.footnote)
+                                .foregroundStyle(entry.id == current ? Palette.tangerine : Palette.ink)
+                                .padding(.leading, CGFloat(entry.depth) * Metrics.spacing16)
+                                .lineLimit(2)
+                            Spacer()
+                            if entry.id == current {
+                                Image(systemName: "book.fill")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(Palette.tangerine)
+                            }
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .listRowBackground(Palette.surface)
+                }
+            }
         }
         .paperListBackground()
         .navigationTitle("Contents")

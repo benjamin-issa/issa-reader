@@ -153,13 +153,21 @@ public struct ReaderStyle: Sendable, Hashable, Codable {
     /// What the always-visible progress readout shows.
     public enum ProgressDisplay: String, Codable, Sendable, CaseIterable {
         case book
+        case bookPage
         case chapterPage
 
         public var title: String {
             switch self {
             case .book: "Book percentage"
+            case .bookPage: "Book page"
             case .chapterPage: "Page in chapter"
             }
+        }
+
+        /// Tapping the footer readout flips between book percentage and book
+        /// page (and from page-in-chapter back to percentage).
+        public var toggled: ProgressDisplay {
+            self == .book ? .bookPage : .book
         }
     }
 
@@ -180,6 +188,15 @@ public struct ReaderStyle: Sendable, Hashable, Codable {
     /// Storing all four resolved would freeze today's defaults into everyone's
     /// settings and make a later change to the table reach nobody.
     public var highlighters: [ReaderTheme: HighlighterChoice]
+
+    /// Copy with display-only chrome fields normalised so `ReaderModel` can tell
+    /// whether a style change actually affects laid-out text or neighbour cache.
+    public var layoutProjection: ReaderStyle {
+        var copy = self
+        copy.highlighters = [:]
+        copy.progressDisplay = .book
+        return copy
+    }
 
     public init(
         typeface: Typeface = .bundled(Self.defaultFamily),

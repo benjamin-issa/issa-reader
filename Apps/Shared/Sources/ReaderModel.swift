@@ -24,7 +24,22 @@ public final class ReaderModel {
     }
 
     public private(set) var phase: Phase = .loading("Opening…")
-    public internal(set) var package: EPUBPackage?
+    public internal(set) var package: EPUBPackage? {
+        didSet {
+            bookPagesTask?.cancel()
+            bookPagesTask = nil
+            bookPages = nil
+            guard let package else { return }
+            let generation = openGeneration
+            bookPagesTask = Task { [weak self] in
+                let built = await Task.detached(priority: .utility) {
+                    BookPages.build(for: package)
+                }.value
+                guard !Task.isCancelled, let self, self.openGeneration == generation else { return }
+                self.bookPages = built
+            }
+        }
+    }
 
     /// A chapter that would not open, once the book already had.
     ///
@@ -299,6 +314,11 @@ public final class ReaderModel {
     /// wherever the last one to return had been aiming.
     private static let styleCoalesce = Duration.milliseconds(60)
 
+    /// Real print-page list or text-calibrated simulated pages for the open book.
+    /// Built off the main actor at open so opening large EPUBs never stalls.
+    public private(set) var bookPages: BookPages?
+    @ObservationIgnored private var bookPagesTask: Task<Void, Never>?
+
     /// The one in-flight response to a style change. Superseded, not stacked.
     private var styleTask: Task<Void, Never>?
 
@@ -332,11 +352,8 @@ public final class ReaderModel {
             guard style != oldValue else { return }
 
             // A neighbour laid out in the old type, or the old ink, is of no
-            // use — everything but the highlighter is in its text.
-            var laidOut = style, wasLaidOut = oldValue
-            laidOut.highlighters = [:]
-            wasLaidOut.highlighters = [:]
-            if laidOut != wasLaidOut { dropNeighbours() }
+            // use — everything but display-only chrome is in its text.
+            if style.layoutProjection != oldValue.layoutProjection { dropNeighbours() }
 
             // Synchronously, inside the mutation: the canvas re-renders because
             // `style` changed, and it has to find the repainted text when it
@@ -346,20 +363,19 @@ public final class ReaderModel {
             if style.theme != oldValue.theme {
                 layout?.recolour(to: style.textColor)
             }
-            // A change of colour on its own is now finished: the page repaints
-            // because `style` changed, and neither the glyphs nor where they
-            // sit have moved. The highlighter joins the theme here because the
-            // Mac's colour panel streams a new value on every drag of the
-            // eyedropper — re-flowing the chapter, let alone reparsing it, on
-            // each of those would make picking a colour stutter.
+            // A change of colour or footer display mode is now finished: the
+            // page repaints because `style` changed, and neither the glyphs nor
+            // where they sit have moved. The highlighter joins the theme here
+            // because the Mac's colour panel streams a new value on every drag
+            // of the eyedropper — re-flowing the chapter, let alone reparsing
+            // it, on each of those would make picking a colour stutter.
             //
             // Everything else falls through — including anything added to
             // `ReaderStyle` later, which is why this compares the whole value
             // rather than listing fields.
-            var withoutColour = style
-            withoutColour.theme = oldValue.theme
-            withoutColour.highlighters = oldValue.highlighters
-            guard withoutColour != oldValue else { return }
+            var withoutDisplayOnly = style.layoutProjection
+            withoutDisplayOnly.theme = oldValue.theme
+            guard withoutDisplayOnly != oldValue.layoutProjection else { return }
 
             // Typography lives in the attributed text, which is immutable once
             // built, so a font or spacing change needs the chapter parsed again
@@ -690,14 +706,49 @@ public final class ReaderModel {
         }
     }
 
+    /// The single real or simulated book page on screen, or `nil` on unnumbered
+    /// sections (cover, unpaginated back matter) or before pages finish loading.
+    public var currentBookPage: BookPages.Display? {
+        guard let bookPages, let layout,
+              let first = shownPages.first, let last = shownPages.last
+        else { return nil }
+        let paintedLast = layout.paintedCharacterRange(for: last)
+        let lastRange = paintedLast.length > 0 ? paintedLast : last.characterRange
+        let screenStart = first.characterRange.location
+        let screenEnd = max(screenStart, NSMaxRange(lastRange))
+        let chapterLength = (layout.attributedText.string as NSString).length
+        return bookPages.display(
+            spineIndex: chapterIndex,
+            screenStart: screenStart,
+            screenEnd: screenEnd,
+            chapterLength: chapterLength,
+            fragmentOffset: { layout.fragmentRange(for: $0)?.location },
+        )
+    }
+
     /// The footer's progress readout, in whichever form the reader chose.
     public var progressText: String {
         switch style.progressDisplay {
         case .book:
             return ReadingProgress.percentText(bookProgress)
+        case .bookPage:
+            return currentBookPage?.footerText ?? ReadingProgress.percentText(bookProgress)
         case .chapterPage:
             guard pageCount > 0 else { return "" }
             return PageNumbering.text(first: pageIndex + 1, shown: shownPages.count, count: pageCount)
+        }
+    }
+
+    /// VoiceOver label for the tappable footer progress readout.
+    public var spokenProgressToggle: String {
+        switch style.progressDisplay {
+        case .book:
+            return ReadingProgress.percentText(bookProgress)
+        case .bookPage:
+            return currentBookPage?.spokenText ?? ReadingProgress.percentText(bookProgress)
+        case .chapterPage:
+            guard pageCount > 0 else { return "" }
+            return "Page \(pageIndex + 1) of \(pageCount)"
         }
     }
 
@@ -705,6 +756,10 @@ public final class ReaderModel {
     /// is per chapter, so quoting it alone reads as though the book were twelve
     /// pages long.
     public var spokenPagePosition: String {
+        if style.progressDisplay == .bookPage, let page = currentBookPage {
+            let title = chapterTitle
+            return title.isEmpty ? page.spokenText : "\(page.spokenText) in \(title)"
+        }
         guard pageCount > 0 else { return chapterTitle }
         let place = facingPage == nil
             ? "Page \(pageIndex + 1) of \(pageCount)"
@@ -778,6 +833,9 @@ public final class ReaderModel {
     public func open(pageSize: CGSize) async {
         self.pageSize = pageSize
         openGeneration &+= 1
+        bookPagesTask?.cancel()
+        bookPagesTask = nil
+        bookPages = nil
         dropNeighbours()
         let generation = openGeneration
         // Which edition, for a server book; a local book has the one file.
@@ -2993,9 +3051,7 @@ public final class ReaderModel {
     }
 
     var neighbourKey: NeighbourKey {
-        var style = style
-        style.highlighters = [:]
-        return NeighbourKey(pageSize: pageSize, style: style, open: openGeneration)
+        NeighbourKey(pageSize: pageSize, style: style.layoutProjection, open: openGeneration)
     }
 
     /// The neighbour on one side, when it still belongs to the chapter on
@@ -3281,6 +3337,49 @@ public final class ReaderModel {
             pageIndex = page.index
         }
         scheduleSave()
+    }
+
+    /// Jumps to a real print page (`"50"`, `"iv"`) or simulated page (`"50"`).
+    /// Returns `false` if the input does not match any page in this book.
+    @discardableResult
+    public func go(toPage query: String) async -> Bool {
+        guard let target = bookPages?.target(for: query), let package else { return false }
+        switch target {
+        case let .fragment(spineIndex, fragment):
+            if spineIndex == chapterIndex, let layout {
+                positionOrigin = .chosen
+                if let fragment, let page = layout.page(containingFragment: fragment) {
+                    pageIndex = page.index
+                } else {
+                    pageIndex = 0
+                }
+                scheduleSave()
+                return true
+            }
+            await go(toChapter: spineIndex, fragment: fragment)
+            return true
+        case let .progression(spineIndex, progression):
+            guard package.spine.indices.contains(spineIndex) else { return false }
+            let locator = ReadiumLocator(
+                href: package.spine[spineIndex].href,
+                type: "application/xhtml+xml",
+                locations: .init(progression: progression),
+            )
+            if spineIndex == chapterIndex, let layout {
+                if let offset = LocatorAnchoring.characterOffset(
+                    for: locator, in: layout.attributedText.string, fragmentRanges: layout.fragmentRanges,
+                ), let page = layout.page(containingOffset: offset) {
+                    pageIndex = page.index
+                } else {
+                    pageIndex = 0
+                }
+            } else {
+                guard await loadChapter(spineIndex, restoring: locator) else { return false }
+            }
+            positionOrigin = .chosen
+            scheduleSave()
+            return true
+        }
     }
 
     /// Element ids appearing on the current page, for marking the contents list.
