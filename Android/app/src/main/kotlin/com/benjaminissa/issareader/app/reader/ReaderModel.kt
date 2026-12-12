@@ -25,6 +25,7 @@ import com.benjaminissa.issareader.core.model.asProgression
 import com.benjaminissa.issareader.core.networking.StorytellerError
 import com.benjaminissa.issareader.core.sync.PositionOrigin
 import com.benjaminissa.issareader.core.sync.ProgressService
+import com.benjaminissa.issareader.epub.BookPages
 import com.benjaminissa.issareader.epub.EpubFontResolver
 import com.benjaminissa.issareader.epub.EpubPackage
 import com.benjaminissa.issareader.epub.EpubStyleSheet
@@ -183,7 +184,15 @@ class ReaderModel(
         private set
     var chapterIndex: Int by mutableIntStateOf(0)
         private set
-    var pageIndex: Int by mutableIntStateOf(0)
+    private var pageIndexState by mutableIntStateOf(0)
+    var pageIndex: Int
+        get() = pageIndexState
+        set(value) {
+            // A turn lets go of the page a Go to page asked for: from here the
+            // screen is labelled by the usual rule (see `pageJumpLanding`).
+            if (value != pageIndexState) pageJumpLanding = null
+            pageIndexState = value
+        }
 
     /**
      * Bumped whenever the chapter on screen is replaced or re-paginated: a
@@ -337,13 +346,18 @@ class ReaderModel(
             if (value == oldValue) return
             styleState = value
             // A neighbour laid out in the old type, or the old ink, is of no
-            // use — everything but the highlighter is in its text.
-            if (value.copy(highlighters = emptyMap()) != oldValue.copy(highlighters = emptyMap())) dropNeighbours()
+            // use — everything but display-only chrome is in its text.
+            if (value.layoutProjection != oldValue.layoutProjection) dropNeighbours()
             // Synchronously, inside the mutation: the page redraws because the
             // style changed, and it has to find the repainted text when it does.
             if (value.theme != oldValue.theme) layout?.recolour(value.theme.text)
-            // A change of colour on its own is now finished.
-            if (value.copy(theme = oldValue.theme, highlighters = oldValue.highlighters) == oldValue) return
+            // A change of colour, or of what the footer's readout shows, is now
+            // finished: neither the glyphs nor where they sit have moved. A tap
+            // on the readout flips the second, and must not re-flow the
+            // chapter. Everything else falls through — including anything
+            // added to `ReaderStyle` later, which is why this compares the
+            // whole value rather than listing fields.
+            if (value.layoutProjection.copy(theme = oldValue.theme) == oldValue.layoutProjection) return
             // Typography lives in the parsed text, so a font or spacing change
             // needs the chapter parsed again; page size alone re-flows.
             val needsReparse = value.typeface != oldValue.typeface ||
@@ -540,17 +554,195 @@ class ReaderModel(
     val progressText: String
         get() = when (style.progressDisplay) {
             ReaderStyle.ProgressDisplay.BOOK -> ReadingProgress.percentText(bookProgress)
+            ReaderStyle.ProgressDisplay.BOOK_PAGE -> currentBookPage?.footerText ?: ReadingProgress.percentText(bookProgress)
             ReaderStyle.ProgressDisplay.CHAPTER_PAGE -> if (pageCount > 0) "${pageIndex + 1} / $pageCount" else ""
         }
 
-    /** Where the reader is, said the way the footer shows it. */
+    /** What TalkBack calls the readout, now that a tap on it does something. */
+    val spokenProgressToggle: String
+        get() = when (style.progressDisplay) {
+            ReaderStyle.ProgressDisplay.BOOK -> ReadingProgress.percentText(bookProgress)
+            ReaderStyle.ProgressDisplay.BOOK_PAGE -> currentBookPage?.spokenText ?: ReadingProgress.percentText(bookProgress)
+            ReaderStyle.ProgressDisplay.CHAPTER_PAGE -> if (pageCount > 0) "Page ${pageIndex + 1} of $pageCount" else ""
+        }
+
+    /**
+     * What a tap on the readout switches to, or null where it would change
+     * nothing on screen.
+     *
+     * Swift's readout always flipped the setting, so where no book page
+     * exists — a comic, an unnumbered cover, a book whose pages are still
+     * being worked out — a tap showed the same percentage, TalkBack said
+     * "Shows book page", and the next book opened in the other mode (finding 5
+     * of the PR #28 review). Page in chapter still goes to the percentage,
+     * which always reads differently.
+     */
+    val progressToggle: ReaderStyle.ProgressDisplay?
+        get() = when (val display = style.progressDisplay) {
+            ReaderStyle.ProgressDisplay.BOOK, ReaderStyle.ProgressDisplay.BOOK_PAGE -> if (currentBookPage != null) display.toggled else null
+            ReaderStyle.ProgressDisplay.CHAPTER_PAGE -> if (pageCount > 0) display.toggled else null
+        }
+
+    /**
+     * Where the reader is, said the way the footer shows it.
+     *
+     * In Book page mode the book's page leads, and the chapter's own page
+     * follows it. Swift said only the book page there, which stays the same
+     * across every screen on which no new page starts, so TalkBack announced
+     * one phrase turn after turn and a turn sounded as if it had failed
+     * (finding 4). The chapter's page changes on every turn, so each
+     * announcement differs.
+     */
     val spokenPagePosition: String
         get() {
-            if (pageCount <= 0) return chapterTitle
-            val place = "Page ${pageIndex + 1} of $pageCount"
             val title = chapterTitle
-            return if (title.isEmpty()) place else "$place in $title"
+            val chapterPlace = if (pageCount > 0) {
+                val place = "page ${pageIndex + 1} of $pageCount"
+                if (title.isEmpty()) place else "$place in $title"
+            } else {
+                null
+            }
+            if (style.progressDisplay == ReaderStyle.ProgressDisplay.BOOK_PAGE) {
+                currentBookPage?.let { page ->
+                    val bookPlace = spokenBookPage(page)
+                    return when {
+                        chapterPlace != null -> "$bookPlace, $chapterPlace"
+                        title.isEmpty() -> bookPlace
+                        else -> "$bookPlace in $title"
+                    }
+                }
+            }
+            return chapterPlace?.replaceFirstChar { it.uppercaseChar() } ?: title
         }
+
+    /** The book's page, said beside the chapter's: "Book page 50 of 300", "Book page iv", or a titled page by its name. */
+    private fun spokenBookPage(page: BookPages.Display): String = when {
+        page.total != null -> "Book page ${page.label} of ${page.total}"
+        page.isNumber -> "Book page ${page.label}"
+        else -> page.label
+    }
+
+    // Book pages
+
+    /**
+     * The book's real print pages, or text-calibrated simulated ones, for the
+     * open book: null until built, and for a book with neither (an image-only
+     * comic). Built off the main thread each time a book opens.
+     */
+    var bookPages: BookPages? by mutableStateOf(null)
+        private set
+    private var bookPagesTask: Job? = null
+
+    /**
+     * The page a Go to page asked for, held for the screen it landed on.
+     *
+     * The footer labels a screen by the first page that starts on it, and a
+     * jump lands on the screen holding the page's start: where a screen holds
+     * more than one book page, both of those starts are on it, and Swift's
+     * footer read N−1 after Go to page N, so page N was never shown (finding 1).
+     * Shown until the next turn ([pageIndex]'s setter lets it go), and only
+     * on the screen it landed on: the key carries the chapter and the layout
+     * revision, so a chapter turn or a reflow lets it go too.
+     */
+    private var pageJumpLanding: PageJumpLanding? by mutableStateOf(null)
+
+    private data class PageJumpLanding(val key: PageKey, val display: BookPages.Display)
+
+    /**
+     * The single real or simulated book page on screen, or null on unnumbered
+     * sections (cover, unpaginated back matter) or before pages finish
+     * building.
+     */
+    val currentBookPage: BookPages.Display?
+        get() {
+            val pages = bookPages ?: return null
+            val layout = layout ?: return null
+            val page = currentPage ?: return null
+            pageJumpLanding?.let { if (it.key == pageKey) return it.display }
+            val painted = layout.paintedCharacterRange(page)
+            val range = if (painted.length > 0) painted else page.characterRange
+            val screenStart = page.characterRange.location
+            return pages.display(
+                spineIndex = chapterIndex,
+                screenStart = screenStart,
+                screenEnd = maxOf(screenStart, range.end),
+                chapterLength = layout.text.length,
+                fragmentOffset = { layout.fragmentRange(it)?.location },
+            )
+        }
+
+    /**
+     * Builds the book's pages off the main thread, for the open that asked:
+     * superseded by the next open, and stopped between spine items when it is
+     * (Swift's detached build ran on after its book had closed — finding 12).
+     */
+    private fun buildBookPages(epubPackage: EpubPackage, generation: Int) {
+        bookPagesTask?.cancel()
+        bookPages = null
+        bookPagesTask = services.scope.launch {
+            val built = try {
+                withContext(services.io) { BookPages.build(epubPackage) { !isActive } }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                IssaLog.failure("build book pages", e, mapOf("book" to book.title))
+                null
+            }
+            if (generation != openGeneration || this@ReaderModel.epubPackage !== epubPackage) return@launch
+            bookPages = built
+        }
+    }
+
+    /** What a Go to page came to. */
+    enum class PageJump {
+        LANDED,
+
+        /** The book has no page by that name. */
+        NO_SUCH_PAGE,
+
+        /**
+         * The page exists and its chapter would not open. Swift answered
+         * `false` here, and Contents said the page did not exist (finding 7).
+         */
+        CHAPTER_UNREADABLE,
+    }
+
+    /**
+     * Jumps to a real print page (`"50"`, `"iv"`) or a simulated one (`"50"`),
+     * landing on the screen that holds the page's start, and saves it as a
+     * place the reader chose.
+     *
+     * A real page whose anchor the laid-out chapter has no place for — the
+     * page break that ends a chapter file, an id on a `<br>` — lands inside
+     * that page ([BookPages.landingOffset]), never at the top of the chapter,
+     * where Swift landed it, saved it and called it a success (finding 2).
+     * Within the chapter on screen nothing is opened again.
+     */
+    suspend fun go(toPage: String): PageJump {
+        val pages = bookPages ?: return PageJump.NO_SUCH_PAGE
+        val epubPackage = epubPackage ?: return PageJump.NO_SUCH_PAGE
+        val jump = pages.jump(toPage) ?: return PageJump.NO_SUCH_PAGE
+        val target = jump.target
+        val spineIndex = when (target) {
+            is BookPages.Target.Fragment -> target.spineIndex
+            is BookPages.Target.Progression -> target.spineIndex
+        }
+        if (spineIndex !in epubPackage.spine.indices) return PageJump.NO_SUCH_PAGE
+        if (spineIndex != chapterIndex || layout == null) {
+            if (!loadChapter(spineIndex)) return PageJump.CHAPTER_UNREADABLE
+        }
+        val layout = layout ?: return PageJump.CHAPTER_UNREADABLE
+        val length = layout.text.length
+        val offset = when (target) {
+            is BookPages.Target.Fragment -> pages.landingOffset(target, length) { layout.fragmentRange(it)?.location }
+            is BookPages.Target.Progression -> LocatorAnchoring.offset(target.progression, length)
+        } ?: 0
+        positionOrigin = PositionOrigin.CHOSEN
+        pageIndex = layout.pageContainingOffset(offset)?.index ?: 0
+        pageJumpLanding = PageJumpLanding(pageKey, jump.display)
+        scheduleSave()
+        return PageJump.LANDED
+    }
 
     val pageCount: Int get() = layout?.pages?.size ?: 0
     val currentPage: RenderedPage? get() = layout?.pages?.getOrNull(pageIndex)
@@ -571,6 +763,10 @@ class ReaderModel(
     suspend fun open(pageSize: PageSize) {
         this.pageSize = pageSize
         openGeneration += 1
+        bookPagesTask?.cancel()
+        bookPagesTask = null
+        bookPages = null
+        pageJumpLanding = null
         dropNeighbours()
         val generation = openGeneration
         val opening: Opening = when (val source = source) {
@@ -600,6 +796,7 @@ class ReaderModel(
             val epubPackage = withContext(services.io) { EpubPackage.open(file) }
             checkStillOpening(generation)
             this.epubPackage = epubPackage
+            buildBookPages(epubPackage, generation)
             fileUrl = file
             openedFormat = openedEdition(file, opening)
             watchReadAlongOffer()
@@ -2226,7 +2423,7 @@ class ReaderModel(
         data class Nowhere(val skipped: List<Int>) : NeighbourState
     }
 
-    /** Everything a laid-out chapter depends on, without the highlighters. */
+    /** Everything a laid-out chapter depends on: the style's [ReaderStyle.layoutProjection], without the display-only chrome. */
     internal data class NeighbourKey(val pageSize: PageSize, val style: ReaderStyle, val open: Int)
 
     internal data class Neighbour(
@@ -2241,7 +2438,7 @@ class ReaderModel(
     /** The chapter a commit replaced, and what it was laid out under. */
     private class LeftChapter(val layout: ChapterLayout, val chapter: Int, val key: NeighbourKey?, val ranges: Map<String, TextRange>)
 
-    internal val neighbourKey: NeighbourKey get() = NeighbourKey(pageSize, style.copy(highlighters = emptyMap()), openGeneration)
+    internal val neighbourKey: NeighbourKey get() = NeighbourKey(pageSize, style.layoutProjection, openGeneration)
 
     /** The neighbour on one side, when it still belongs to the chapter on screen and to the way it is set. */
     private fun usableNeighbour(forward: Boolean): Neighbour? {
@@ -2963,6 +3160,8 @@ class ReaderModel(
         readalong?.player?.pause()
         readalong?.player?.release()
         dropNeighbours()
+        bookPagesTask?.cancel()
+        bookPagesTask = null
     }
 
     // The publisher's font
