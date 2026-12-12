@@ -1,6 +1,6 @@
 # Privacy Policy — Issa Reader for Android
 
-**Effective 7 December 2026.**
+**Effective 12 December 2026.**
 
 ## The short version
 
@@ -25,12 +25,14 @@ on-device model that answers, sends Google diagnostics about its own use. It
 never sends your questions, the answers or your books. It is off unless you
 turn it on.
 
-If you add your own Anthropic or OpenAI API key in Settings › Ask AI, or (from
-version 1.9.0) sign in there with your ChatGPT account, a question you choose to
-send to that provider goes there, with the book you are reading up to your
-place (and, from version 1.11.0, when you choose to ask across a series,
-excerpts from earlier downloaded whole-number books in that series), under your
-account with them. Nothing changes unless you add a key or sign in.
+If you add your own Anthropic or OpenAI API key in Settings › Ask AI, (from
+version 1.9.0) sign in there with your ChatGPT account, or (from version 1.12.0)
+configure an OpenAI-compatible AI server there by its address, a question you
+choose to send to that provider or server goes there, with the book you are
+reading up to your place (and, from version 1.11.0, when you choose to ask
+across a series, excerpts from earlier downloaded whole-number books in that
+series), under your account with them or that server's terms. Nothing changes
+unless you add a key, sign in or add a server.
 
 From version 1.11.0 you can speak a question instead of typing it. Your phone's
 own on-device speech recognition turns it into text; the app itself never
@@ -57,7 +59,7 @@ so they are named up front.
 | **Issa Reader** (this app) | Software that runs on your Android device. Published by the developer named at the end of this policy. Collects nothing. |
 | **Your Storyteller server** | A computer you or somebody you know operates, at an address you type into the app. It holds your library and your reading position. **It is not operated by the developer of Issa Reader.** |
 | **Google** | Distributes the app through Google Play, and provides system features the app uses. Google's own privacy policy governs anything Google receives. |
-| **An AI provider you choose** (optional) | Anthropic or OpenAI, only if you add your own API key in Settings › Ask AI or, from version 1.9.0, sign in there with your ChatGPT account. Their privacy policy governs what they receive, under your account with them. |
+| **An AI provider or server you choose** (optional) | Anthropic or OpenAI, only if you add your own API key in Settings › Ask AI or, from version 1.9.0, sign in there with your ChatGPT account; or, from version 1.12.0, an OpenAI-compatible AI server you configure there by its address (for example Ollama or LM Studio on your own computer, or a hosted service such as OpenRouter). A provider's privacy policy governs what it receives, under your account with it; a server's is governed by whoever operates it. **A server you configure is not operated by the developer of Issa Reader.** |
 | **A catalog you add** (optional, from version 1.11.0) | A book catalog (OPDS) at an address you type into the app, run by whoever publishes it. **It is not operated by the developer of Issa Reader.** Its operator's own policy governs what it receives. |
 
 This policy covers the first only. What your server does with your data is
@@ -111,6 +113,14 @@ described in the next section.
   device brings those and not the key. Signing out of your server does not
   remove a key; removing it in Settings › Ask AI, or uninstalling the app,
   does.
+- **Your own AI server, if you add one** (from version 1.12.0): its address,
+  the model you chose and its Thinking setting are kept with your preferences,
+  which are backed up. Any API key you add for it is held as the AI keys above
+  are — encrypted with a key held in the Android Keystore, excluded from backup
+  and device transfer, never written to the log. A server added without a key
+  has nothing encrypted to lose, so a backup restored to another device brings
+  it back connected, at the address you typed; one with a key asks for the key
+  again there.
 - **Your ChatGPT sign-in, if you use one** (from version 1.9.0), held the same
   way and under the same rules — encrypted with a key held in the Android
   Keystore, in storage excluded from backup and device transfer: the access and
@@ -268,12 +278,20 @@ downloaded the model runs completely offline on your device. The download
 carries on if you leave the app, under a notification that says so; on mobile
 data the app asks before it starts.
 
-**3. An AI provider, only with your own key or sign-in.** In Settings › Ask AI you can add
-an Anthropic or OpenAI API key of your own. Nothing about Ask changes until you
-do. Adding one shows what will be sent and to whom, and saves nothing until you
-agree. After that, a question goes to that provider only when you choose it in
-the Ask screen, or make it your default in Settings: the question and the book
-you are reading, up to your place. From version 1.11.0, when you choose to ask
+**3. An AI provider or server you choose, only with your own key, sign-in or
+server address.** In Settings › Ask AI you can add an Anthropic or OpenAI API
+key of your own, sign in with your ChatGPT account (from version 1.9.0), or
+(from version 1.12.0) configure an OpenAI-compatible AI server by its address
+— for example Ollama, LM Studio or `llama-server` on your own computer, or a
+hosted service such as OpenRouter — with an API key only if it needs one.
+Nothing about Ask changes until you do. Adding one shows what will be sent and
+to whom, and saves nothing until you agree. To check a server's address, the
+app asks the server for its list of models, with any key you entered; that
+request carries nothing about you or your books. After that, a question goes
+to that provider or server only when you choose it in the Ask screen, or make
+it your default in Settings: the question and the book you are reading, up to
+your place (to a server you configured, the passages of it the question needs,
+as Ask finds them, rather than all of it). From version 1.11.0, when you choose to ask
 across a series, excerpts from anywhere in earlier whole-number books of that
 series already downloaded on your device are sent too, with book numbers: the
 number of the book you are reading, the numbers of the earlier books, and the
@@ -285,24 +303,32 @@ question — they may first be sent to the same provider's token-counting servic
 to measure whether they fit; that request carries the same question and book
 text, to the same company, under the same key. If you ask follow-up questions (from version
 1.10.0) while that Ask screen stays open, earlier questions and answers from
-that screen are sent again to the same provider so it can keep the thread
-together. Everything in the conversation stays in memory only and is gone when
+that screen are sent again to the same provider or server so it can keep the
+thread together. If you change a server's address or key, a conversation
+already open with it ends there: its next question starts afresh, at the new
+address. Everything in the conversation stays in memory only and is gone when
 you close the screen — or, if an answer is still on its way when you close it,
 once you have seen that answer. With OpenAI, every question about a book, the
 first as well as any follow-up, also carries a random caching identifier, so
 OpenAI can reuse work it has already done on the same book. It carries nothing
 about you or the book, but it stays the same for that book until the app is
 closed, you sign out, or you remove your key or sign-in, so OpenAI can tell
-that those questions came from the same place. Anthropic is sent no
-identifier. The app asks OpenAI not to store the conversation. It is sent over HTTPS, to Anthropic's or
-OpenAI's own API address and nowhere else, under your account and billed to it.
-Each connected account has a switch in Settings › Ask AI that leaves it out of
-the Ask screen without disconnecting it. Governed by each provider's privacy
-policy (see *Third parties*, below) and your account with it. Nothing is sent to a provider
-before you ask it something. On a device that cannot run Gemini Nano, a
-key you add is what answers. If the provider cannot answer, the app says why; it
-never sends the question somewhere else on its own. The developer receives
-nothing.
+that those questions came from the same place. Anthropic and an
+OpenAI-compatible server are sent no identifier. The app asks OpenAI not to
+store the conversation. A question to Anthropic or OpenAI is sent over HTTPS,
+to its own API address and nowhere else, under your account and billed to it.
+A question to a server you configured is sent to the address you typed and
+nowhere else, over `https://` or, if that is what you typed, `http://` — which
+travels unencrypted, and the app warns you of that before you connect to an
+`http://` server that is not this device itself; it is run on that server,
+under its operator's terms. Each connected account or server has a switch in
+Settings › Ask AI that leaves it out of the Ask screen without disconnecting
+it. Governed by each provider's privacy policy (see *Third parties*, below)
+and your account with it, or, for a server you configured, by whoever operates
+it. Nothing is sent to a provider or server before you ask it something. On a
+device that cannot run Gemini Nano, an account or server you add is what
+answers. If the provider or server cannot answer, the app says why; it never
+sends the question somewhere else on its own. The developer receives nothing.
 
 **Signing in with ChatGPT instead of a key (from version 1.9.0).** In the same
 place you can sign in with your ChatGPT account, so that questions use your
@@ -360,12 +386,13 @@ app on its own account is Google, and only the ML Kit diagnostics described
 above, once you turn on "Ask AI about your books".** Google's own privacy policy
 governs them. The others are yours to make: a question you choose to send to an AI
 provider with your own key or sign-in, which goes to your own account with them
-under their terms; the search model's download, if you ask for it; and the
+under their terms, or to an OpenAI-compatible server you configured, which goes
+there under its operator's terms; the search model's download, if you ask for it; and the
 requests you make of a catalog you added. For completeness:
 
 - **AndroidX, OkHttp, LiteRT-LM and LiteRT** — libraries that run on your
   device. OkHttp talks only to your server, to an AI provider you added your
-  own key for or signed in to, to GitHub for the search model's one
+  own key for or signed in to, to an AI server you configured, to GitHub for the search model's one
   download where Google Play does not deliver it, and to a catalog you added;
   the others send nothing.
 - **A catalog you add, and any host its pages point to for a cover or a book** —
@@ -376,6 +403,11 @@ requests you make of a catalog you added. For completeness:
   policies ([Anthropic](https://www.anthropic.com/legal/privacy),
   [OpenAI](https://openai.com/policies/privacy-policy/)) govern what they
   receive.
+- **An OpenAI-compatible AI server you configure** (from version 1.12.0) —
+  receives nothing unless you enter its address and send a question to it, as
+  described above; connecting it asks it for its list of models. What it does
+  with what it receives is governed by whoever operates it, which may be you,
+  on your own computer, or a hosted service such as OpenRouter.
 - **GitHub** — serves the optional search model's file if you choose to
   download it and Google Play does not deliver it, and receives nothing about
   you, your books or your questions beyond that download request.
@@ -468,14 +500,15 @@ supplies none.
 
 Your sign-in token, any AI key or ChatGPT sign-in you add, and any catalog
 password are encrypted with keys held in the Android Keystore rather than kept
-in ordinary app storage. Requests to an AI provider, to OpenAI's sign-in and to GitHub
+in ordinary app storage. Requests to Anthropic, to OpenAI, to OpenAI's sign-in and to GitHub
 use HTTPS only, and trust only the certificate authorities Android ships with;
 the search model's file is also checked against a fixed size and SHA-256
 before it is used, whether Google Play delivered it or the app downloaded it.
-Network requests to your server use HTTPS
-wherever your server offers it; if you deliberately enter an `http://` address
-for a server on your own network, the app honours that choice, and that traffic
-is unencrypted. The same holds for a catalog, where the app also warns you
+Network requests to your server, or to an AI server you configured, use HTTPS
+wherever the server offers it; if you deliberately enter an `http://` address
+for a server on your own network, the app honours that choice (warning you
+first, for an AI server that is not this device itself), and that traffic is
+unencrypted. The same holds for a catalog, where the app also warns you
 before a password would travel unencrypted. Data on your device is protected by
 your screen lock and
 Android's file-based encryption.
