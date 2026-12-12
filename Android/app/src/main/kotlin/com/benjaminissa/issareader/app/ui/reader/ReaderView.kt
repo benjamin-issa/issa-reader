@@ -498,7 +498,7 @@ fun ReaderView(
     }
 
     when (sheet) {
-        ReaderSheetKind.CONTENTS -> ReaderSheet(onDismiss = { sheet = null }, halfHeight = true) { dismiss ->
+        ReaderSheetKind.CONTENTS -> ReaderSheet(onDismiss = { sheet = null }, halfHeight = true, hasTextField = true) { dismiss ->
             ChapterListView(model, onSelect = { index, fragment -> scope.launch { model.go(index, fragment) } }, onDismiss = dismiss)
         }
         ReaderSheetKind.SEARCH -> ReaderSheet(onDismiss = { sheet = null }) { dismiss ->

@@ -1,7 +1,9 @@
 package com.benjaminissa.issareader.app.ui.reader
 
+import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
@@ -9,6 +11,7 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
@@ -32,6 +35,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
@@ -138,6 +142,61 @@ class BookPagesViewTest {
         readout.performClick()
         compose.waitForIdle()
         assertEquals(ReaderStyle.ProgressDisplay.BOOK_PAGE, settings.readerStyle.progressDisplay)
+    }
+
+    /**
+     * The Android review's finding 3: Contents opens at half height, and a
+     * keyboard rising for Go to page covered the field at the sheet's top.
+     * The sheet grows to its full height when the field takes the focus, so
+     * the field and Go sit at the top of the screen, above where a keyboard
+     * rises. The keyboard itself is not drawn here: that it clears it is for
+     * an emulator to show.
+     */
+    @Test
+    fun `Contents grows to its full height when Go to page takes the focus`() {
+        val chapters = (1..30).map { TestEpub.Chapter("c$it", "Chapter $it", paragraphs("c$it", 10)) }
+        val model = model(TestEpub.data(chapters = chapters))
+        val defaults = InMemoryKeyValueStore().apply {
+            putBoolean(SEEN_COACH_KEY, true)
+            putBoolean(SEEN_NARRATION_TIP_KEY, true)
+        }
+        // Asked for once the book is open, as `ReaderScreenshotTest` asks for its sheets.
+        val presented = mutableStateOf<ReaderSheetKind?>(null)
+        compose.setContent {
+            IssaTheme(darkTheme = false) {
+                ReaderView(
+                    model, ReaderEnvironment(PlaybackSettings(InMemoryKeyValueStore()), testFonts, defaults, appScope = scope),
+                    onClose = {},
+                    insets = ReaderInsets.Edges(40.dp, 24.dp),
+                    presentSheet = presented.value,
+                )
+            }
+        }
+        compose.waitUntil(30_000) { model.phase == ReaderModel.Phase.Ready && model.bookPages != null }
+        compose.waitForIdle()
+        presented.value = ReaderSheetKind.CONTENTS
+        // The sheet is a window of its own, attached as the main looper runs.
+        fun settle(condition: () -> Boolean = { true }) {
+            val deadline = System.currentTimeMillis() + 10_000
+            while (true) {
+                compose.mainClock.advanceTimeBy(500)
+                compose.waitForIdle()
+                shadowOf(Looper.getMainLooper()).idle()
+                if (condition() || System.currentTimeMillis() > deadline) break
+                Thread.sleep(25)
+            }
+        }
+        fun field() = compose.onAllNodesWithTag("contents.goToPage.field", useUnmergedTree = true)
+        settle { field().fetchSemanticsNodes().isNotEmpty() }
+        settle()
+        val screen = compose.activity.resources.displayMetrics.heightPixels.toFloat()
+        fun fieldTop(): Float = field().fetchSemanticsNodes().single().positionOnScreen.y
+        assertTrue("half height: the field starts below the middle (${fieldTop()} of $screen)", fieldTop() > screen / 2)
+
+        compose.onNodeWithTag("contents.goToPage.field", useUnmergedTree = true).performClick()
+        settle { fieldTop() < screen / 4 }
+        assertTrue("full height: the field is near the top (${fieldTop()} of $screen)", fieldTop() < screen / 4)
+        compose.onNodeWithTag("contents.goToPage.submit", useUnmergedTree = true).assertExists()
     }
 
     /** Contents' Go to page, with what TalkBack is told. */
