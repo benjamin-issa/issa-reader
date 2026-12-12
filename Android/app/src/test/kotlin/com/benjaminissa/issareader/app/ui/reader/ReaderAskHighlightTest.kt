@@ -119,7 +119,8 @@ class ReaderAskHighlightTest {
         assertTrue(model.hasUserSelection)
     }
 
-    private fun exists(tag: String): Boolean = compose.onAllNodes(hasTestTag(tag)).fetchSemanticsNodes().isNotEmpty()
+    /** Read from the unmerged tree: the question's bubble merges what is inside it, tags and all. */
+    private fun exists(tag: String): Boolean = compose.onAllNodes(hasTestTag(tag), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
 
     private fun waitFor(what: String, condition: () -> Boolean) {
         val deadline = System.nanoTime() + 60_000_000_000

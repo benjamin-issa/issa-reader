@@ -36,6 +36,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 /**
  * The sheet with a passage attached (PR #27): the strip over the field and
@@ -45,6 +46,9 @@ import org.robolectric.annotation.Config
  * tap whenever it is cut short, which Swift guessed at (finding 8).
  */
 @RunWith(RobolectricTestRunner::class)
+// Native graphics, so text is measured as a phone measures it: whether a
+// quote is cut short is what the quote's own test is about.
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(qualifiers = "w402dp-h874dp-xxhdpi")
 class AskSheetHighlightTest {
     @get:Rule val compose = createComposeRule()

@@ -15,7 +15,6 @@ import com.benjaminissa.issareader.ask.ReadingBoundary
 import com.benjaminissa.issareader.ask.ScriptedAnswerModel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -62,12 +61,12 @@ class AskHighlightCoordinatorTest {
         harness(scripted).use { harness ->
             harness.run {
                 registerOpenAi()
-                val first = assertNotNull(coordinator.ask("Who is this?", source(), boundary(), AskAnswerer.OPENAI, highlight = rabbit))
+                val first = checkNotNull(coordinator.ask("Who is this?", source(), boundary(), AskAnswerer.OPENAI, highlight = rabbit))
                 first.task?.join()
                 assertEquals(rabbit, first.highlight)
                 assertTrue("${first.state}", first.canFollowUp)
 
-                val second = assertNotNull(coordinator.followUp("Wait, who is Dinah?", "alice-uuid"))
+                val second = checkNotNull(coordinator.followUp("Wait, who is Dinah?", "alice-uuid"))
                 assertNull(second.highlight)
                 assertEquals(1, second.earlier.size)
                 assertEquals(rabbit, second.earlier[0].highlight)
@@ -76,7 +75,7 @@ class AskHighlightCoordinatorTest {
                 coordinator.cancel("alice-uuid")
                 second.task?.join()
 
-                val restored = assertNotNull(coordinator.job("alice-uuid"))
+                val restored = checkNotNull(coordinator.job("alice-uuid"))
                 assertEquals(rabbit, restored.highlight)
                 assertTrue(restored.earlier.isEmpty())
                 assertTrue(restored.state.isAnswered)
@@ -103,13 +102,13 @@ class AskHighlightCoordinatorTest {
         ),
     ).use { harness ->
         harness.run {
-            val held = assertNotNull(coordinator.ask("Who is this?", source(), boundary(), highlight = rabbit))
+            val held = checkNotNull(coordinator.ask("Who is this?", source(), boundary(), highlight = rabbit))
             coordinator.appDidEnterBackground()
             held.task?.join()
             assertTrue(held.isHeld)
 
             coordinator.appDidBecomeActive()
-            val resumed = assertNotNull(coordinator.job("alice-uuid"))
+            val resumed = checkNotNull(coordinator.job("alice-uuid"))
             assertNotSame(held, resumed)
             assertEquals(rabbit, resumed.highlight)
             resumed.task?.join()
@@ -138,7 +137,7 @@ class AskHighlightCoordinatorTest {
                 registerOpenAi()
                 // Asked from the end of Chapter I about a passage in Chapter V.
                 val later = AskHighlight("Who are you?", spineIndex = 6, end = 900)
-                val dropped = assertNotNull(coordinator.ask("Who is this?", source(), boundary(), AskAnswerer.OPENAI, highlight = later))
+                val dropped = checkNotNull(coordinator.ask("Who is this?", source(), boundary(), AskAnswerer.OPENAI, highlight = later))
                 dropped.task?.join()
                 assertNull(dropped.highlight)
                 assertFalse(scripted.received.last().prompt.contains("Who are you?"))
@@ -146,7 +145,7 @@ class AskHighlightCoordinatorTest {
                 // Its own chapter, running past the page the reader is back on.
                 val atPage = ReadingBoundary(spineIndex = 2, charOffset = 1_000)
                 val running = AskHighlight("The Rabbit ran", spineIndex = 2, end = 1_004)
-                val cut = assertNotNull(coordinator.ask("Who is this?", source(), atPage, AskAnswerer.OPENAI, highlight = running))
+                val cut = checkNotNull(coordinator.ask("Who is this?", source(), atPage, AskAnswerer.OPENAI, highlight = running))
                 cut.task?.join()
                 assertEquals(AskHighlight("The Rabbit", spineIndex = 2, end = 1_000), cut.highlight)
                 assertTrue(scripted.received.last().prompt.contains("<highlight>\nThe Rabbit\n</highlight>"))
