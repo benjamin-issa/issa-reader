@@ -224,6 +224,13 @@ class AIKeys(
     fun storedModel(kind: ProviderKind): ProviderModel? = stored.firstOrNull { it.kind == kind }?.model
 
     /**
+     * The address saved with a reader's own server, whether or not its key
+     * still reads back: the one the page that asks for the key again shows,
+     * so a restored phone is not asked to type the address it already has.
+     */
+    fun storedBaseUrl(kind: ProviderKind): HttpUrl? = stored.firstOrNull { it.kind == kind }?.baseUrl
+
+    /**
      * The key, read when a question is sent, and when Manage shows its first
      * and last few characters (`AskCoordinator.maskedKey`) — at no other time.
      * Null for a provider the reader signed in to.

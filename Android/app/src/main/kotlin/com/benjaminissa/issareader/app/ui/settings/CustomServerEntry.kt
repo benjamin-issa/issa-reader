@@ -47,7 +47,9 @@ import com.benjaminissa.issareader.ui.SectionHeaderText
 import com.benjaminissa.issareader.ui.Symbols
 import com.benjaminissa.issareader.ui.SystemText
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl
 
 /*
@@ -88,8 +90,9 @@ private sealed interface ServerStep {
 internal fun CustomServerEntry(coordinator: AskCoordinator, onBack: () -> Unit, onDone: () -> Unit) {
     val kind = ProviderKind.OPENAI_COMPATIBLE
     val keys = coordinator.keys
-    // The address it has now, when this edits one.
-    var address by remember { mutableStateOf(keys.registration(kind)?.baseUrl?.toString().orEmpty()) }
+    // The address it has now, when this edits one, or asks again for a key
+    // that no longer reads back (the Android review's finding 2).
+    var address by remember { mutableStateOf(keys.storedBaseUrl(kind)?.toString().orEmpty()) }
     // Held in this screen's memory only, as a key page's is.
     var key by remember { mutableStateOf("") }
     var clearSavedKey by remember { mutableStateOf(false) }
@@ -109,10 +112,15 @@ internal fun CustomServerEntry(coordinator: AskCoordinator, onBack: () -> Unit, 
     // and port.
     val hasSavedKey = !clearSavedKey && normalized != null && keys.serverKeyApplies(normalized)
 
-    fun resolvedKey(): String? {
+    // The key to check and save: what was typed, or the saved one, unsealed
+    // off the main thread as Manage's masked key is (the Android review's
+    // finding 7). Whether the saved one applies is decided here, on the main
+    // thread, before the read.
+    suspend fun resolvedKey(): String? {
         val entered = key.trim()
         if (entered.isNotEmpty()) return entered
-        return if (hasSavedKey) keys.key(kind) else null
+        if (!hasSavedKey) return null
+        return withContext(Dispatchers.IO) { keys.sealedKey(kind) }
     }
 
     fun check() {
@@ -123,13 +131,13 @@ internal fun CustomServerEntry(coordinator: AskCoordinator, onBack: () -> Unit, 
             canProceedManually = false
             return
         }
-        val candidate = resolvedKey()
         problem = null
         refused = false
         canProceedManually = false
         step = ServerStep.Checking
         scope.launch {
             try {
+                val candidate = resolvedKey()
                 val models = coordinator.models(kind, candidate.orEmpty(), url)
                 chosen = coordinator.modelToTick(kind, models)
                 manualId = ""
@@ -147,17 +155,25 @@ internal fun CustomServerEntry(coordinator: AskCoordinator, onBack: () -> Unit, 
     }
 
     fun proceedManually(url: HttpUrl) {
-        chosen = null
-        manualId = keys.storedModel(kind)?.id.orEmpty()
-        problem = null
-        step = ServerStep.Choose(url, resolvedKey(), emptyList())
+        scope.launch {
+            val candidate = resolvedKey()
+            chosen = null
+            manualId = keys.storedModel(kind)?.id.orEmpty()
+            problem = null
+            step = ServerStep.Choose(url, candidate, emptyList())
+        }
     }
 
     when (val current = step) {
         is ServerStep.Choose -> {
             BackHandler { step = ServerStep.Enter }
             val host = ProviderKind.serverDisplayHost(current.url)
-            val effective = serverModelChoice(manualId, chosen, current.models, current = null)
+            // The model saved with this server, while the address is still
+            // its own: an id typed in that names it keeps the window the
+            // server reported, as Change Model does, rather than becoming an
+            // assumed 32K (the Android review's finding 12).
+            val saved = keys.storedModel(kind)?.takeIf { keys.storedBaseUrl(kind) == current.url }
+            val effective = serverModelChoice(manualId, chosen, current.models, current = saved)
             SettingsPage(
                 title = AskAICopy.MODEL_TITLE,
                 onBack = { step = ServerStep.Enter },

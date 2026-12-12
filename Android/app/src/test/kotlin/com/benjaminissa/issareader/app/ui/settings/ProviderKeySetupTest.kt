@@ -1,5 +1,6 @@
 package com.benjaminissa.issareader.app.ui.settings
 
+import android.os.Looper
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -91,11 +92,19 @@ class ProviderKeySetupTest {
     private val defaults = InMemoryKeyValueStore()
     private val settings = PlaybackSettings(defaults, SignOutCentre())
 
-    /** Sealed storage that can be made to refuse a write. */
+    /** Sealed storage that can be made to refuse a write, and says which thread unsealed each key. */
     private class Sealed(private val inner: TestTokens = TestTokens()) : TokenPersisting by inner {
         var refuses = false
 
+        /** Each read, by account, and whether it was on the main thread. */
+        val reads: MutableList<Pair<String, Boolean>> = Collections.synchronizedList(ArrayList())
+
         override fun write(token: String, account: String): Boolean = !refuses && inner.write(token, account)
+
+        override fun read(account: String): String? {
+            reads += account to Looper.getMainLooper().isCurrentThread
+            return inner.read(account)
+        }
     }
 
     private val tokens = Sealed()
@@ -1170,6 +1179,73 @@ class ProviderKeySetupTest {
         compose.onNodeWithTag("aiServer.connect").performClick()
         compose.waitUntil(5_000) { exists("aiKey.agree") }
         assertEquals(listOf("or-key", ""), checked.toList())
+    }
+
+    /**
+     * Finding 2 of the Android review: a server whose key no longer reads
+     * back — a backup restored to another phone — opened the page that asks
+     * for the key with an empty address, though the app still had it.
+     */
+    @Test
+    fun `a server whose key no longer reads back is asked for the key at the address it has`() {
+        assertTrue(coordinator.registerServer("http://192.168.1.20:11434/v1/".toHttpUrl(), "local-key", served))
+        tokens.delete(ProviderKind.OPENAI_COMPATIBLE.rawValue)
+        coordinator.keys.refresh()
+        assertTrue(coordinator.keys.needsKeyAgain(ProviderKind.OPENAI_COMPATIBLE))
+        showServer()
+        compose.onNode(hasTestTag("aiServer.url") and hasText("http://192.168.1.20:11434/v1/")).assertExists()
+        says(keyUnreadable(ProviderKind.OPENAI_COMPATIBLE))
+        doesNotSay(AskAICopy.SERVER_KEY_KEEP_PLACEHOLDER)
+    }
+
+    /**
+     * Finding 7 of the Android review: Connect and Enter Model ID Manually
+     * unsealed the saved key on the main thread. It is unsealed off it, as
+     * Manage's masked key is.
+     */
+    @Test
+    fun `the saved key is unsealed off the main thread, for Connect and for a model typed in`() {
+        assertTrue(coordinator.registerServer("https://openrouter.ai/api/v1/".toHttpUrl(), "or-key", served))
+        listed.completeExceptionally(ProviderCatalog.Failure.CannotListModels)
+        showServer()
+        tokens.reads.clear()
+        compose.onNodeWithTag("aiServer.connect").performClick()
+        compose.waitUntil(5_000) { exists("aiServer.manualModel") }
+        assertEquals(listOf("or-key"), checked.toList())
+        compose.onNodeWithTag("aiServer.manualModel").performClick()
+        compose.waitUntil(5_000) { exists("aiServer.manualModelField") }
+        val keyReads = tokens.reads.filter { it.first == ProviderKind.OPENAI_COMPATIBLE.rawValue }
+        assertEquals("one for Connect and one for the model page", 2, keyReads.size)
+        assertTrue("unsealed on the main thread: $keyReads", keyReads.none { it.second })
+        compose.onNodeWithTag("aiServer.manualModelField").performTextClearance()
+        compose.onNodeWithTag("aiServer.manualModelField").performTextInput("other-model")
+        compose.onNodeWithTag("aiKey.agree").performClick()
+        compose.waitForIdle()
+        assertEquals("the saved key went with it", "or-key", coordinator.keys.key(ProviderKind.OPENAI_COMPATIBLE))
+    }
+
+    /**
+     * Finding 12 of the Android review, finding 8's swap on Edit Server: with
+     * the server down, the model typed in is filled with the one saved, and
+     * saving it kept its id but swapped the window the server had reported
+     * for an assumed 32K.
+     */
+    @Test
+    fun `editing a server that is down keeps the saved model's window when its id is kept`() {
+        val address = "http://192.168.1.20:11434/v1/".toHttpUrl()
+        assertTrue(coordinator.registerServer(address, null, served))
+        listed.completeExceptionally(ProviderCatalog.Failure.Unreachable)
+        showServer()
+        compose.onNodeWithTag("aiServer.connect").performClick()
+        compose.waitUntil(5_000) { exists("aiServer.manualModel") }
+        compose.onNodeWithTag("aiServer.manualModel").performClick()
+        compose.waitUntil(5_000) { exists("aiServer.manualModelField") }
+        compose.onNode(hasTestTag("aiServer.manualModelField") and hasText("qwen3:32b")).assertExists()
+        compose.onNodeWithTag("aiKey.agree").performClick()
+        compose.waitForIdle()
+        val saved = coordinator.keys.registration(ProviderKind.OPENAI_COMPATIBLE)!!
+        assertEquals("the reported window is kept", served, saved.model)
+        assertTrue(saved.model.hasReportedContextSize)
     }
 
     @Test
