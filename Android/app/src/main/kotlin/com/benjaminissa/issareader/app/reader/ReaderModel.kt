@@ -2516,6 +2516,10 @@ class ReaderModel(
         positionOrigin = PositionOrigin.CHOSEN
         pageIndex = page.index
         selection = TextRange(hit.charOffset, matching.length)
+        // A selection the jump made, not the reader's press: an anchor left
+        // from an earlier press would let a drag extend it, and would let Ask
+        // take it for one the reader made (Swift's fix in PR #27).
+        selectionAnchor = null
         selectionChapter = chapterIndex
         scheduleSave()
     }
@@ -2531,6 +2535,7 @@ class ReaderModel(
         positionOrigin = PositionOrigin.CHOSEN
         pageIndex = page.index
         selection = TextRange(charOffset, marking)
+        selectionAnchor = null
         selectionChapter = chapterIndex
         scheduleSave()
     }
@@ -2562,6 +2567,12 @@ class ReaderModel(
      */
     private var anchoredRanges: Map<String, TextRange> = emptyMap()
     private var selectionAnchor: Int? = null
+
+    /**
+     * Whether the selection on the page is one the reader made with their own
+     * press, rather than one a Find-in-Book or cited-passage jump left marked.
+     */
+    val hasUserSelection: Boolean get() = selection != null && selectionAnchor != null
 
     val selectedText: String?
         get() {
@@ -3048,6 +3059,44 @@ class ReaderModel(
         val painted = layout.paintedCharacterRange(page)
         val bounded = if (painted.length > 0) painted else page.characterRange
         return ReadingBoundary(chapterIndex, bounded.end, chapterTitle, pageIndex + 1, ReadingBoundary.Kind.PAGE_END)
+    }
+
+    /**
+     * Where what the page on screen paints ends, in this chapter: the furthest
+     * a selection on it can reach, and so the furthest a highlight may lift
+     * the Ask boundary. The page's own range when nothing is painted on it.
+     */
+    fun visiblePageEnd(): Int? {
+        val layout = layout ?: return null
+        val page = currentPage ?: return null
+        val painted = layout.paintedCharacterRange(page)
+        return (if (painted.length > 0) painted else page.characterRange).end
+    }
+
+    /**
+     * The text selected on screen, for Ask to be asked about it: clamped to
+     * what the page on screen paints, so a long-pressed sentence that runs
+     * onto the next page, or a cited passage that does, never brings words
+     * the reader has not seen. Null with no selection, one made in another
+     * chapter, or nothing left once clamped and trimmed.
+     *
+     * @param userInitiatedOnly only a selection the reader made with their
+     *   own press: the sparkle and the voice launch take one along, and not a
+     *   Find-in-Book hit the jump left marked.
+     */
+    fun askSelection(userInitiatedOnly: Boolean = false): AskSelection? {
+        if (userInitiatedOnly && !hasUserSelection) return null
+        val selection = selection ?: return null
+        val layout = layout ?: return null
+        if (selectionChapter != chapterIndex) return null
+        val pageEnd = visiblePageEnd() ?: return null
+        val text = layout.text
+        val start = maxOf(0, selection.location)
+        val end = minOf(selection.end, pageEnd, text.length)
+        if (end <= start) return null
+        val trimmed = text.substring(start, end).trim()
+        if (trimmed.isEmpty()) return null
+        return AskSelection(trimmed, chapterIndex, end)
     }
 
     /** The file the index is built from: the very edition the reader opened. */

@@ -7,6 +7,7 @@ import com.benjaminissa.issareader.ask.AskAnswer
 import com.benjaminissa.issareader.ask.AskAnswerer
 import com.benjaminissa.issareader.ask.AskEngine
 import com.benjaminissa.issareader.ask.AskFailure
+import com.benjaminissa.issareader.ask.AskHighlight
 import com.benjaminissa.issareader.ask.AskPhase
 import com.benjaminissa.issareader.ask.AskScope
 import com.benjaminissa.issareader.ask.BookSource
@@ -59,6 +60,12 @@ class AskJob(
      */
     engine: AskEngine? = null,
     seriesScope: AskScope? = null,
+    /**
+     * The text the reader highlighted on the page and asked this about, as
+     * far as the boundary reached: the first turn's alone. A follow-up has
+     * none, and keeps the first turn's in [earlier].
+     */
+    val highlight: AskHighlight? = null,
 ) {
     /**
      * The series scope this conversation was asked in: captured by value with
@@ -83,7 +90,7 @@ class AskJob(
      * One earlier question and answer in this open sheet, kept in memory so
      * the sheet can draw the conversation above the turn in progress.
      */
-    class Exchange(val question: String, val answer: AskAnswer) {
+    class Exchange(val question: String, val answer: AskAnswer, val highlight: AskHighlight? = null) {
         val id: String = UUID.randomUUID().toString()
     }
 
@@ -101,6 +108,7 @@ class AskJob(
         earlier = earlierThrough(following),
         engine = following.engine,
         seriesScope = following.seriesScope,
+        highlight = null,
     ) {
         copyProviderMetadata(following)
     }
@@ -220,6 +228,7 @@ class AskJob(
             earlier = earlier.dropLast(1),
             engine = engine,
             seriesScope = seriesScope,
+            highlight = last.highlight,
         )
         restored.copyProviderMetadata(this)
         restored.state = State.Answered(last.answer)
@@ -277,7 +286,7 @@ class AskJob(
         /** [previous]'s exchanges, with its own added when it was answered. */
         private fun earlierThrough(previous: AskJob): List<Exchange> {
             val answered = previous.state as? State.Answered ?: return previous.earlier
-            return previous.earlier + Exchange(previous.question, answered.answer)
+            return previous.earlier + Exchange(previous.question, answered.answer, previous.highlight)
         }
     }
 }

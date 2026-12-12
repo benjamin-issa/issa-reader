@@ -306,6 +306,14 @@ data class ReadingBoundary(
     }
 }
 
+/**
+ * Text selected on the page, as Ask takes it to be asked about: trimmed, in
+ * the chapter on screen, ending at [end] (a UTF-16 offset into its rendered
+ * string) and never past what the page paints. The reader's half of the
+ * engine's `AskHighlight`, which the Ask UI hands across.
+ */
+data class AskSelection(val text: String, val chapterIndex: Int, val end: Int)
+
 /** The file an Ask index is built from: the very edition the reader opened. */
 data class ReaderBookSource(
     val bookUuid: String,

@@ -495,6 +495,7 @@ class ReaderViewTest {
         compose.onRoot().performTouchInput { longClick(page(150f, 150f), durationMillis = 600) }
         compose.waitForIdle()
         assertNotNull("held over text, something is selected", model.selection)
+        assertTrue("no Ask in the menu where Ask is not offered", compose.onAllNodesWithTag("reader.selection.ask").fetchSemanticsNodes().isEmpty())
 
         val menu = compose.onNodeWithTag("reader.selectionMenu").fetchSemanticsNode().boundsInRoot
         val footer = compose.onNodeWithTag("reader.footer").fetchSemanticsNode().boundsInRoot

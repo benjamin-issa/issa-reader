@@ -15,6 +15,7 @@ import com.benjaminissa.issareader.ask.AskEngine
 import com.benjaminissa.issareader.ask.AskEvent
 import com.benjaminissa.issareader.ask.AskFailure
 import com.benjaminissa.issareader.ask.AskGenerationOptions
+import com.benjaminissa.issareader.ask.AskHighlight
 import com.benjaminissa.issareader.ask.AskIndexStore
 import com.benjaminissa.issareader.ask.AskPhase
 import com.benjaminissa.issareader.ask.AskProfile
@@ -1236,15 +1237,17 @@ class AskCoordinator(
      * anything suspends: they are main-thread state the reader is free to
      * change the moment this returns.
      *
+     * @param highlight text the reader highlighted to ask about: the
+     *   boundary is lifted to reach it on the page on screen, and no further.
      * @return the job, or null when there is nothing to ask yet — the book
      *   still laying out, an empty question, or Ask off.
      */
-    fun ask(question: String, model: ReaderModel, answerer: AskAnswerer = AskAnswerer.DEVICE): AskJob? {
+    fun ask(question: String, model: ReaderModel, answerer: AskAnswerer = AskAnswerer.DEVICE, highlight: AskHighlight? = null): AskJob? {
         val trimmed = question.trim()
         if (trimmed.isEmpty()) return null
         val source = model.askBookSource() ?: return null
-        val boundary = model.askBoundary() ?: return null
-        return ask(trimmed, source, boundary, answerer)
+        val boundary = model.askBoundary(reaching = highlight) ?: return null
+        return ask(trimmed, source, boundary, answerer, highlight = highlight)
     }
 
     /**
@@ -1254,6 +1257,10 @@ class AskCoordinator(
      *   built by the caller from this same [source] and [boundary]. Only a
      *   scope with an earlier volume in it, asked of a reader's provider, is
      *   asked as a series.
+     * @param highlight text the reader highlighted to ask about. Kept, and
+     *   sent, only as far as [boundary] reaches: a highlight carried from a
+     *   later place — "Try again" after going back a chapter — is cut there,
+     *   or dropped (the 11 Dec review of PR #27, finding 7).
      */
     fun ask(
         question: String,
@@ -1261,6 +1268,7 @@ class AskCoordinator(
         boundary: ReadingBoundary,
         answerer: AskAnswerer = AskAnswerer.DEVICE,
         seriesScope: AskScope? = null,
+        highlight: AskHighlight? = null,
     ): AskJob? {
         if (!settings.askEnabled) return null
         voice.cancel(bookUuid = source.bookUuid, restoreText = false)
@@ -1271,7 +1279,10 @@ class AskCoordinator(
         // The first question is the moment the reader has something to be
         // told about later: the one time the permission is asked for.
         requestNotificationsOnce()
-        return start(question, source, boundary, answerer, resumption = false, owesNotification = false, seriesScope = activeScope)
+        return start(
+            question, source, boundary, answerer, resumption = false, owesNotification = false, seriesScope = activeScope,
+            highlight = highlight?.clamped(boundary),
+        )
     }
 
     private fun start(
@@ -1282,6 +1293,7 @@ class AskCoordinator(
         resumption: Boolean,
         owesNotification: Boolean,
         seriesScope: AskScope? = null,
+        highlight: AskHighlight? = null,
     ): AskJob {
         val uuid = source.bookUuid
         // A second question replaces the first, and the first is cancelled
@@ -1294,6 +1306,7 @@ class AskCoordinator(
             bookTitle = source.epubPackage.metadata.title,
             answerer = answerer,
             seriesScope = seriesScope,
+            highlight = highlight,
         )
         job.source = source
         job.isResumption = resumption
@@ -1320,7 +1333,7 @@ class AskCoordinator(
             try {
                 preparation?.join()
                 val answered = try {
-                    drive(engine.ask(question, source, boundary), job, onPhase = ::syncEmbeddingAskState).also {
+                    drive(engine.ask(question, source, boundary, highlight), job, onPhase = ::syncEmbeddingAskState).also {
                         // What was searched, once any earlier book that could
                         // not be read has been dropped: the footer and the
                         // sources name that.
@@ -1986,7 +1999,11 @@ class AskCoordinator(
         if (!isForeground && job.owesNotification) notifier?.postReadyToAnswer(job)
     }
 
-    /** Asks a held question again, with the boundary and file it was first asked with. */
+    /**
+     * Asks a held question again, with the boundary, file and highlight it
+     * was first asked with: Android's own path, so the highlight that Swift's
+     * re-asks carry has to be handed on here too.
+     */
     private fun resume(held: AskJob) {
         val source = held.source ?: return
         if (jobsState[held.bookUuid] !== held || !settings.askEnabled) return
@@ -1995,6 +2012,7 @@ class AskCoordinator(
         start(
             held.question, source, held.boundary, held.answerer,
             resumption = true, owesNotification = held.owesNotification, seriesScope = held.seriesScope,
+            highlight = held.highlight,
         )
     }
 
