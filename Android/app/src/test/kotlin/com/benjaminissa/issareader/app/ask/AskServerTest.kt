@@ -17,6 +17,10 @@ import com.benjaminissa.issareader.core.IssaJson
 import com.benjaminissa.issareader.core.InMemoryKeyValueStore
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -134,18 +138,40 @@ class AskServerTest {
         assertEquals(local, server.baseUrl)
         assertEquals(OpenAiCompatibleThinking.MEDIUM, server.thinking)
         assertEquals("local-key", again.key(ProviderKind.OPENAI_COMPATIBLE))
+
+        // Finding 6 of the Android review: a later build's server, asked a way
+        // this build does not know, goes through an older build untouched, as
+        // this build's does — and this build's own saves write it back as it
+        // was, where they used to erase it.
+        val later = """{"kind":"openai-compatible","model":{"id":"qwen3:32b","displayName":"qwen3:32b","contextSize":32768},""" +
+            """"added":4000,"authMethod":"deviceCode","baseUrl":"http://192.168.1.20:11434/v1/","thinking":"medium"}"""
+        defaults.putString(AIKeys.SERVER_KEY, later)
+        olderBuildRoundTrip(defaults)
+        val thisBuild = AIKeys(tokens, defaults)
+        assertNull("a server this build cannot read is not offered", thisBuild.registration(ProviderKind.OPENAI_COMPATIBLE))
+        assertFalse("nor asked a key for", thisBuild.needsKeyAgain(ProviderKind.OPENAI_COMPATIBLE))
+        thisBuild.choose(claude.copy(id = "claude-test-2"), ProviderKind.ANTHROPIC)
+        assertEquals(later, defaults.getString(AIKeys.SERVER_KEY))
+        assertEquals(listOf("claude-test-2", "gpt-6.2-sol"), olderBuildRoundTrip(defaults).map { it.model.id })
+        assertEquals(later, defaults.getString(AIKeys.SERVER_KEY))
     }
+
+    /** The entries [AIKeys.REGISTRATIONS_KEY] holds, each as JSON. */
+    private fun InMemoryKeyValueStore.registrationEntries(): List<JsonElement> =
+        IssaJson.parseToJsonElement(getString(AIKeys.REGISTRATIONS_KEY)!!).jsonArray.toList()
 
     @Test
     fun `this build reads both names, one entry at a time, and keeps what a later build wrote`() {
         val defaults = InMemoryKeyValueStore()
         val tokens = TestTokens()
         tokens.write("sk-ant-test-1", "anthropic")
+        val gemini = """{"kind":"gemini","model":{"id":"g"},"added":2000,"authMethod":"apiKey"}"""
+        val brokenOpenAi = """{"kind":"openai","model":"not a model","added":3000}"""
+        val passkeyOpenAi = """{"kind":"openai","model":{"id":"gpt-7","displayName":"GPT-7","contextSize":2000000},"added":3500,"authMethod":"passkey"}"""
         defaults.putString(
             AIKeys.REGISTRATIONS_KEY,
             """[{"kind":"anthropic","model":{"id":"claude-test","displayName":"Claude Test","contextSize":200000},"added":1000,"authMethod":"apiKey"},""" +
-                """{"kind":"gemini","model":{"id":"g"},"added":2000,"authMethod":"apiKey"},""" +
-                """{"kind":"openai","model":"not a model","added":3000}]""",
+                "$gemini,$brokenOpenAi,$passkeyOpenAi]",
         )
         defaults.putString(
             AIKeys.SERVER_KEY,
@@ -159,15 +185,54 @@ class AskServerTest {
         assertFalse(server.model.hasReportedContextSize)
         assertEquals("a later build's level reads as the default", OpenAiCompatibleThinking.SERVER_DEFAULT, server.thinking)
 
-        // Saving keeps the later build's entry it could not read.
+        // Saving keeps every entry it could not read, as it was written: a
+        // later build's provider, and a provider it knows with a method or a
+        // field of a later build's (the Android review's finding 6), and the
+        // server's Thinking level a later build named (finding 14).
+        keys.choose(claude.copy(id = "claude-test-2"), ProviderKind.ANTHROPIC)
+        val kept = defaults.registrationEntries()
+        for (entry in listOf(gemini, brokenOpenAi, passkeyOpenAi)) {
+            assertTrue("$entry was not written back as it was", IssaJson.parseToJsonElement(entry) in kept)
+        }
+        assertEquals("ultra", IssaJson.parseToJsonElement(defaults.getString(AIKeys.SERVER_KEY)!!).jsonObject["thinking"]?.jsonPrimitive?.content)
+
+        // A level the reader chooses here is saved in its place.
         keys.setThinking(OpenAiCompatibleThinking.LOW, ProviderKind.OPENAI_COMPATIBLE)
-        assertTrue(defaults.getString(AIKeys.REGISTRATIONS_KEY)!!.contains("\"gemini\""))
         assertTrue(defaults.getString(AIKeys.SERVER_KEY)!!.contains("\"low\""))
+        keys.choose(claude, ProviderKind.ANTHROPIC)
+        assertTrue(defaults.getString(AIKeys.SERVER_KEY)!!.contains("\"low\""))
+
+        // OpenAI connected here: what the reader chose is its one entry, and the later build's go.
+        assertTrue(keys.register(ProviderKind.OPENAI, "sk-test-1", gpt))
+        val openAi = defaults.registrationEntries().filter { it.jsonObject["kind"]?.jsonPrimitive?.content == "openai" }
+        assertEquals(1, openAi.size)
+        assertEquals("gpt-6.2-sol", openAi.single().jsonObject["model"]?.jsonObject?.get("id")?.jsonPrimitive?.content)
+        assertTrue(IssaJson.parseToJsonElement(gemini) in defaults.registrationEntries())
 
         // Removed, its name goes.
         keys.remove(ProviderKind.OPENAI_COMPATIBLE)
         assertNull(defaults.getString(AIKeys.SERVER_KEY))
-        assertEquals(listOf(ProviderKind.ANTHROPIC), keys.registered)
+        assertEquals(listOf(ProviderKind.ANTHROPIC, ProviderKind.OPENAI), keys.registered)
+    }
+
+    /** Finding 6: a later build's server this build cannot read stays until the reader adds one here. */
+    @Test
+    fun `a later build's server is written back by every save, and replaced only by one added here`() {
+        val defaults = InMemoryKeyValueStore()
+        val tokens = TestTokens()
+        val later = """{"kind":"openai-compatible","model":{"id":"qwen3:32b","contextSize":"32K"},"added":4000,"authMethod":"apiKey",""" +
+            """"baseUrl":"http://192.168.1.20:11434/v1/"}"""
+        defaults.putString(AIKeys.SERVER_KEY, later)
+        val keys = AIKeys(tokens, defaults)
+        assertTrue(keys.registered.isEmpty())
+        assertTrue(keys.register(ProviderKind.OPENAI, "sk-test-1", gpt))
+        keys.choose(gpt.copy(id = "gpt-6.1-terra"), ProviderKind.OPENAI)
+        keys.remove(ProviderKind.OPENAI)
+        assertEquals(later, defaults.getString(AIKeys.SERVER_KEY))
+        assertEquals(later, AIKeys(tokens, defaults).let { again -> again.choose(gpt, ProviderKind.OPENAI); defaults.getString(AIKeys.SERVER_KEY) })
+
+        assertTrue(keys.registerOpenAiCompatible(remote, key = null, model = qwen))
+        assertEquals(remote, AIKeys(tokens, defaults).registration(ProviderKind.OPENAI_COMPATIBLE)?.baseUrl)
     }
 
     /**

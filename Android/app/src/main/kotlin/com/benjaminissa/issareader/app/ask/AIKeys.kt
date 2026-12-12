@@ -144,11 +144,28 @@ class AIKeys(
         private set
 
     /**
-     * Entries of [REGISTRATIONS_KEY] for a provider this build does not know,
-     * a later build's: written back as they were, so this build's next save
-     * does not erase them as older builds' did.
+     * Entries of [REGISTRATIONS_KEY] this build cannot read — a provider it
+     * does not know, a sign-in method it does not know, or a field of another
+     * shape: a later build's. Written back as they were, so this build's next
+     * save does not erase them as older builds' did (the Android review's
+     * finding 6). One for a provider the reader then connects here goes,
+     * replaced by what they chose.
      */
     private var foreign: List<JsonElement> = emptyList()
+
+    /**
+     * [SERVER_KEY] as it was written, when this build cannot read it: a later
+     * build's server, written back unchanged until the reader adds or removes
+     * a server here.
+     */
+    private var foreignServer: String? = null
+
+    /**
+     * The server's Thinking level as a later build wrote it, when this build
+     * does not know it: read as the server's default, and written back as it
+     * was until the reader chooses a level here.
+     */
+    private var foreignThinking: String? = null
 
     /**
      * Every registration in the preferences, readable key or not. What is
@@ -369,6 +386,7 @@ class AIKeys(
     /** Another Thinking level for a reader's own server. */
     fun setThinking(thinking: OpenAiCompatibleThinking, kind: ProviderKind) {
         if (stored.none { it.kind == kind }) return
+        if (kind == ProviderKind.OPENAI_COMPATIBLE) foreignThinking = null
         stored = stored.map { if (it.kind == kind) it.copy(thinking = thinking) else it }
         save()
         refresh()
@@ -442,9 +460,23 @@ class AIKeys(
 
     private fun replace(registration: Registration) {
         stored = (stored.filter { it.kind != registration.kind } + registration).sortedBy { it.added }
+        forgetForeign(registration.kind)
         save()
         refresh()
     }
+
+    /**
+     * Lets go of what a later build wrote for [kind], when the reader connects
+     * or removes it here: what they chose here is what is saved, and the
+     * preferences never hold two entries for one provider.
+     */
+    private fun forgetForeign(kind: ProviderKind) {
+        foreign = foreign.filter { storedKind(it) != kind.rawValue }
+        if (kind == ProviderKind.OPENAI_COMPATIBLE) foreignServer = null
+    }
+
+    private fun storedKind(element: JsonElement): String? =
+        ((element as? JsonObject)?.get("kind") as? JsonPrimitive)?.takeIf { it.isString }?.content
 
     /** Another model for a key or a sign-in already registered. */
     fun choose(model: ProviderModel, kind: ProviderKind) {
@@ -465,6 +497,8 @@ class AIKeys(
         keyStore.delete(sessionAccount(kind))
         displaced?.let(revoker)
         stored = stored.filter { it.kind != kind }
+        forgetForeign(kind)
+        if (kind == ProviderKind.OPENAI_COMPATIBLE) foreignThinking = null
         save()
         refresh()
         IssaLog.info("ask key removed", mapOf("provider" to kind.rawValue))
@@ -472,35 +506,40 @@ class AIKeys(
 
     /**
      * Both preference names, each entry on its own: one this build cannot read
-     * costs that entry, never the rest. An entry naming a provider this build
-     * does not know is kept aside ([foreign]) to be written back.
+     * costs that entry, never the rest. Every entry it cannot read is kept
+     * aside ([foreign], [foreignServer]) to be written back as it was.
+     *
+     * A server under [SERVER_KEY] outranks one in the list, read or not: one
+     * this build cannot read is a later build's, and the list's is then left
+     * as it was written too.
      */
     private fun load(): List<Registration> {
         val registrations = ArrayList<Registration>()
         val kept = ArrayList<JsonElement>()
+        val serverText = defaults.getString(SERVER_KEY)
+        val serverEntry = serverText?.let { text -> runCatching { IssaJson.decodeFromString(Stored.serializer(), text) }.getOrNull() }
+        val server = serverEntry?.let(::decoded)?.takeIf { it.kind == ProviderKind.OPENAI_COMPATIBLE }
+        var serverThinking = serverEntry?.thinking.takeIf { server != null }
         val entries = defaults.getString(REGISTRATIONS_KEY)
             ?.let { text -> runCatching { IssaJson.parseToJsonElement(text) as? JsonArray }.getOrNull() }
             .orEmpty()
         for (element in entries) {
-            // A later build's provider is kept as it was written, whatever
-            // else its entry holds.
-            val kind = ((element as? JsonObject)?.get("kind") as? JsonPrimitive)?.takeIf { it.isString }?.content
-            if (ProviderKind.fromRawValue(kind) == null) {
-                kept += element
-                continue
+            val entry = runCatching { IssaJson.decodeFromJsonElement(Stored.serializer(), element) }.getOrNull()
+            val registration = entry?.let(::decoded)
+            when {
+                // A later build's provider, method or shape, kept as it was written.
+                registration == null -> kept += element
+                registration.kind == ProviderKind.OPENAI_COMPATIBLE && serverText != null -> if (server == null) kept += element
+                else -> {
+                    registrations += registration
+                    if (registration.kind == ProviderKind.OPENAI_COMPATIBLE) serverThinking = entry?.thinking
+                }
             }
-            val entry = runCatching { IssaJson.decodeFromJsonElement(Stored.serializer(), element) }.getOrNull() ?: continue
-            decoded(entry)?.let(registrations::add)
         }
-        defaults.getString(SERVER_KEY)
-            ?.let { text -> runCatching { IssaJson.decodeFromString(Stored.serializer(), text) }.getOrNull() }
-            ?.let(::decoded)
-            ?.takeIf { it.kind == ProviderKind.OPENAI_COMPATIBLE }
-            ?.let { server ->
-                registrations.removeAll { it.kind == ProviderKind.OPENAI_COMPATIBLE }
-                registrations += server
-            }
+        server?.let(registrations::add)
         foreign = kept
+        foreignServer = serverText.takeIf { server == null }
+        foreignThinking = serverThinking?.takeIf { raw -> OpenAiCompatibleThinking.entries.none { it.rawValue == raw } }
         return registrations.sortedBy { it.added }
     }
 
@@ -525,13 +564,16 @@ class AIKeys(
         val entries = providers.map { IssaJson.encodeToJsonElement(Stored.serializer(), Stored(it.kind.rawValue, it.model, it.added, it.authMethod.rawValue)) }
         defaults.putString(REGISTRATIONS_KEY, JsonArray(entries + foreign).toString())
         val server = servers.firstOrNull()
-        if (server == null) {
+        val unread = foreignServer
+        if (server == null && unread != null) {
+            defaults.putString(SERVER_KEY, unread)
+        } else if (server == null) {
             defaults.remove(SERVER_KEY)
         } else {
             val entry = Stored(
                 server.kind.rawValue, server.model, server.added, server.authMethod.rawValue,
                 baseUrl = server.baseUrl?.toString(),
-                thinking = server.thinking.rawValue,
+                thinking = foreignThinking?.takeIf { server.thinking == OpenAiCompatibleThinking.SERVER_DEFAULT } ?: server.thinking.rawValue,
             )
             defaults.putString(SERVER_KEY, IssaJson.encodeToString(Stored.serializer(), entry))
         }
