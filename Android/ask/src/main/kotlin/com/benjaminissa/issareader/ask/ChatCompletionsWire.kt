@@ -331,9 +331,13 @@ internal object ChatCompletionsWire {
                 if (retries >= MAXIMUM_RETRIES) return false
                 val lowered = refused.lowered
                 val isRejection = refused.status == 400 || refused.status == 422
+                // From the message on any status but a rate limit's, and
+                // never from one that says it is a rate limit (finding 3, and
+                // the Android review's finding 11).
+                val isRateLimit = refused.status == 429 || "rate limit" in lowered
                 val isOverflow = refused.status == 413 ||
                     ProviderHttp.isContextOverflow(refused.code, type = refused.type) ||
-                    (isRejection && ProviderHttp.isContextOverflow(message = refused.message))
+                    (!isRateLimit && ProviderHttp.isContextOverflow(message = refused.message))
                 val asked = when {
                     // Too long with the cap, which may be what made it so: the
                     // prompt alone can fit. Asked once without it before the
@@ -643,7 +647,10 @@ internal object ChatCompletionsWire {
             }
             if (!delta.string("reasoning").isNullOrEmpty()) sawReasoningField = true
             (delta["reasoning_details"] as? JsonArray)?.let { details ->
-                sawReasoningField = true
+                // Reasoning only where a detail carries some: an empty list,
+                // which some servers send in every delta, says nothing of
+                // where the model thinks (the Android review's finding 13).
+                if (details.any { (it as? JsonObject)?.carriesReasoning() == true }) sawReasoningField = true
                 for (detail in details) (detail as? JsonObject)?.let(::mergeReasoningDetail)
             }
             (delta["tool_calls"] as? JsonArray)?.let { calls ->
@@ -724,6 +731,9 @@ internal object ChatCompletionsWire {
         }
 
         private fun JsonPrimitive.contentOrNullString(): String? = if (isString) content else null
+
+        /** Whether a reasoning detail holds any of the model's reasoning: its text, its summary, or its encrypted data. */
+        private fun JsonObject.carriesReasoning(): Boolean = listOf("text", "summary", "data").any { !string(it).isNullOrEmpty() }
     }
 }
 

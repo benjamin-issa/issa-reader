@@ -11,6 +11,8 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.HttpUrl
@@ -196,8 +198,27 @@ internal object ProviderHttp {
                         message = error.string("message"),
                     )
                 }
-                val message = root.string("error") ?: root.string("detail") ?: root.string("message")
+                val message = root.string("error") ?: root.string("detail") ?: validationDetail(root["detail"]) ?: root.string("message")
                 return ApiError(status, message = message)
+            }
+
+            /**
+             * FastAPI's 422, `{"detail": [{"loc": ["body", "max_tokens"], "msg": "…"}]}`,
+             * as one line per refusal, `body.max_tokens: …`, so the parameter
+             * it names can be asked again without (the Android review's
+             * finding 5; Swift's reads `detail` only as a string).
+             */
+            private fun validationDetail(detail: JsonElement?): String? {
+                val entries = (detail as? JsonArray)?.mapNotNull { it as? JsonObject }?.takeIf { it.isNotEmpty() } ?: return null
+                val lines = entries.mapNotNull { entry ->
+                    val location = (entry["loc"] as? JsonArray)
+                        ?.mapNotNull { (it as? JsonPrimitive)?.content }
+                        ?.joinToString(".")
+                        ?.takeIf { it.isNotEmpty() }
+                    val said = entry.string("msg")
+                    listOfNotNull(location, said).takeIf { it.isNotEmpty() }?.joinToString(": ")
+                }
+                return lines.takeIf { it.isNotEmpty() }?.joinToString("\n")
             }
         }
     }
@@ -270,8 +291,11 @@ internal object ProviderHttp {
                 // read the context first (the review's finding 3).
                 error.status == 429 || error.code == "rate_limit_exceeded" || error.code == "429" || "rate limit" in lowered ->
                     AskFailure.RateLimited
-                error.status == 413 || isContextOverflow(error.code, type = error.type) ||
-                    (error.status in setOf(400, 422) && isContextOverflow(message = error.message)) ->
+                // Read from the message whatever the status, as Swift does: an
+                // error inside the stream comes with none (500 here), and LM
+                // Studio says its window ran out as a bare string. A rate
+                // limit has been said above (the Android review's finding 11).
+                error.status == 413 || isContextOverflow(error.code, error.message, error.type) ->
                     AskFailure.TooMuchContext
                 error.code == "model_not_found" || (error.status in setOf(400, 422) && isModelNotFound(lowered)) ->
                     AskFailure.ModelUnavailable

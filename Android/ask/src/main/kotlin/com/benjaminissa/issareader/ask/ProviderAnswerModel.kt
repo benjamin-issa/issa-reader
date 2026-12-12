@@ -508,7 +508,11 @@ object ProviderCatalog {
     }
 
     internal fun parse(entry: JsonObject, kind: ProviderKind): ProviderModel? {
-        val id = entry.string("id") ?: return null
+        // Ollama's own list names a model by `model` and `name`, with no `id`
+        // (the Android review's finding 4; Swift's reads `id` alone).
+        val id = entry.string("id")
+            ?: (if (kind == ProviderKind.OPENAI_COMPATIBLE) entry.string("model") ?: entry.string("name") else null)
+            ?: return null
         return when (kind) {
             ProviderKind.ANTHROPIC -> {
                 if (!id.startsWith("claude")) return null

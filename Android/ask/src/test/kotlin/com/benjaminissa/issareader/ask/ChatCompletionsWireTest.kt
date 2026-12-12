@@ -212,6 +212,33 @@ class ChatCompletionsWireTest {
         assertEquals(listOf("Three.", "Three. Done."), snapshots(model(key = "sk-local")))
     }
 
+    /**
+     * Finding 13 of the Android review: an empty `reasoning_details` list,
+     * which some servers send with every delta, was taken for reasoning kept
+     * out of the answer, so a template's own think was drawn as it came and
+     * the server learned as one that does not think aloud.
+     */
+    @Test
+    fun `an empty reasoning_details list is not taken for reasoning kept apart`() {
+        val empty = buildJsonObject { put("reasoning_details", JsonArray(emptyList())) }
+        stub.reply(
+            Sse.chat(
+                Sse.chatDelta(empty),
+                Sse.chatContent("hidden chain "),
+                Sse.chatDelta(empty),
+                Sse.chatContent("of thought"),
+                Sse.chatContent("</think>\nThe rabbit "),
+                Sse.chatContent("ran.", finish = "stop"),
+                "[DONE]",
+            ),
+        )
+        assertEquals(listOf("The rabbit ", "The rabbit ran."), snapshots(model(key = "sk-local")))
+        assertEquals(
+            ChatCompletionsWire.ThinkShape.IMPLICIT,
+            ChatCompletionsWire.learnedShape(ChatCompletionsWire.shapeKey(stub.baseUrl, qwen.id, null)),
+        )
+    }
+
     @Test
     fun `an unknown server's first answer is held whole, and once it is known not to think aloud it streams`() {
         stub.reply(Sse.chat(Sse.chatContent("Alpha "), Sse.chatContent("beta.", finish = "stop"), "[DONE]"))
@@ -543,6 +570,23 @@ class ChatCompletionsWireTest {
     }
 
     /**
+     * Finding 4 of the Android review: Ollama's own list names each model by
+     * `name` and `model`, with no `id`. Swift's parse wants an `id`, dropped
+     * every entry, and said the server listed no models.
+     */
+    @Test
+    fun `reads Ollama's own list, whose models have a name and no id`() = runBlocking {
+        stub.reply(
+            """{"models":[{"name":"llama3:latest","model":"llama3:latest","size":4661224676},{"name":"qwen3:32b"}]}""",
+            contentType = "application/json",
+        )
+        val models = ProviderCatalog.models(ProviderKind.OPENAI_COMPATIBLE, "", stub.client, stub.baseUrl)
+        assertEquals(setOf("llama3:latest", "qwen3:32b"), models.map { it.id }.toSet())
+        assertEquals("llama3:latest", models.first { it.id == "llama3:latest" }.displayName)
+        assertFalse(models.first().hasReportedContextSize)
+    }
+
+    /**
      * Finding 9's part Android can fix without a paid request: a redirect at
      * the address is said to be one, and not offered a model typed in, since
      * every question would fail the same way. A missing list may be the wrong
@@ -589,6 +633,37 @@ class ChatCompletionsWireTest {
     }
 
     /**
+     * Finding 5 of the Android review: a FastAPI server's 422 names what it
+     * refused in a list under `detail`. Swift read `detail` only as a string,
+     * found no message, could not tell which parameter was refused, and asked
+     * again with everything dropped at once — the search and the cap with it.
+     * Here the one it names is dropped, and the rest are sent again.
+     */
+    @Test
+    fun `a FastAPI refusal of one parameter drops that one alone`() {
+        val parsed = ProviderHttp.ApiError.parse(
+            422,
+            """{"detail":[{"type":"extra_forbidden","loc":["body","reasoning_effort"],"msg":"Extra inputs are not permitted","input":"high"}]}""",
+        )
+        assertEquals("body.reasoning_effort: Extra inputs are not permitted", parsed.message)
+
+        stub.reply(
+            """{"detail":[{"type":"extra_forbidden","loc":["body","reasoning_effort"],"msg":"Extra inputs are not permitted","input":"high"}]}""",
+            status = 422,
+        )
+        stub.reply(Sse.chat(Sse.chatContent("Found it.", finish = "stop"), "[DONE]"))
+        val result = snapshots(model(), listOf(OneCallTool(callLimit = 2)), AskGenerationOptions(maximumResponseTokens = 4_000, reasoningEffort = "high"))
+        assertEquals(listOf("Found it."), result)
+        val requests = stub.requests()
+        assertEquals(2, requests.size)
+        assertEquals("high", requests[0].body.text("reasoning_effort"))
+        assertNull(requests[1].body["reasoning_effort"])
+        assertTrue("the search is still offered", requests[1].body.containsKey("tools"))
+        assertTrue("and the cap still sent", requests[1].body.containsKey("max_tokens"))
+        assertTrue(requests[1].body.containsKey("stream_options"))
+    }
+
+    /**
      * Finding 3: a rate limit whose message speaks of tokens is a rate limit,
      * on a reader's own server as on the other two. Swift read the context
      * first and told the reader to raise the server's context length — and
@@ -608,10 +683,42 @@ class ChatCompletionsWireTest {
         }
         assertEquals(AskFailure.RateLimited, failure { snapshots(model(), options = AskGenerationOptions(thread = thread)) })
         assertFalse("a rate limit does not end the conversation", thread.isFull)
-        // And a message alone about tokens, with no status to say it is about context, is not called an overflow.
+        assertEquals("not asked again without its cap either", 1, stub.requests().size)
+        // A message that says it is a rate limit is one whatever its status.
         assertEquals(
-            AskFailure.ProviderUnreachable,
-            ProviderHttp.failure(ProviderKind.OPENAI_COMPATIBLE, ProviderHttp.ApiError(500, message = "too many tokens in flight")),
+            AskFailure.RateLimited,
+            ProviderHttp.failure(ProviderKind.OPENAI_COMPATIBLE, ProviderHttp.ApiError(500, message = message)),
+        )
+    }
+
+    /**
+     * Finding 11 of the Android review: LM Studio says its window ran out as
+     * a bare string, in the stream or with a 500. Only a 400 or a 422 was read
+     * for it, so the reader was told the server could not be reached, the
+     * question was never asked again without its cap, and a follow-up's
+     * conversation was never closed. Swift read the message whatever the
+     * status; so does this, but for a rate limit's (finding 3).
+     */
+    @Test
+    fun `a window that ran out is too much context whatever the status, in the stream or not`() {
+        val said = "Trying to keep the first 9000 tokens when context the overflows. However, the model is loaded with context length of only 4096 tokens, which is not enough."
+        val streamed = Sse.chat("{\"error\":\"$said\"}")
+        stub.reply(streamed)
+        stub.reply(streamed)
+        assertEquals(AskFailure.TooMuchContext, failure { snapshots(model()) })
+        val requests = stub.requests()
+        assertEquals("asked once more without the cap (finding 11 of the Swift review)", 2, requests.size)
+        assertTrue(requests[0].body.containsKey("max_tokens"))
+        assertFalse(requests[1].body.containsKey("max_tokens"))
+
+        assertEquals(
+            AskFailure.TooMuchContext,
+            ProviderHttp.failure(ProviderKind.OPENAI_COMPATIBLE, ProviderHttp.ApiError.parse(500, "{\"error\":\"$said\"}")),
+        )
+        // A 429 that speaks of the window is still a rate limit.
+        assertEquals(
+            AskFailure.RateLimited,
+            ProviderHttp.failure(ProviderKind.OPENAI_COMPATIBLE, ProviderHttp.ApiError.parse(429, "{\"error\":\"$said\"}")),
         )
     }
 
