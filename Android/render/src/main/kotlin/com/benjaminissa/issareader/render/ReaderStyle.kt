@@ -103,6 +103,13 @@ data class ReaderStyle(
     /** The margin the text keeps from the top and bottom when it fills the screen. */
     val effectiveVerticalMargin: Double get() = verticalMargin ?: pageMargin
 
+    /**
+     * A copy with the display-only chrome normalised — the highlighters and
+     * what the progress readout shows — so the reader can tell whether a
+     * style change affects laid-out text or the chapters laid out beside it.
+     */
+    val layoutProjection: ReaderStyle get() = copy(highlighters = emptyMap(), progressDisplay = ProgressDisplay.BOOK)
+
     enum class LineSpacing(val rawValue: String) {
         TIGHT("tight"),
         NORMAL("normal"),
@@ -212,8 +219,19 @@ data class ReaderStyle(
 
     enum class ProgressDisplay(val rawValue: String, val title: String) {
         BOOK("book", "Book percentage"),
+
+        /** The book's own printed page, or an estimated one: see `BookPages` in `:epub`. */
+        BOOK_PAGE("bookPage", "Book page"),
         CHAPTER_PAGE("chapterPage", "Page in chapter"),
         ;
+
+        /**
+         * Tapping the footer readout flips between book percentage and book
+         * page (and from page-in-chapter back to percentage). Whether a tap
+         * is offered at all is the reader's to decide: where no book page
+         * exists, the two would read the same.
+         */
+        val toggled: ProgressDisplay get() = if (this == BOOK) BOOK_PAGE else BOOK
 
         companion object {
             fun fromRawValue(raw: String): ProgressDisplay? = entries.firstOrNull { it.rawValue == raw }

@@ -152,6 +152,37 @@ class ReaderStyleMigrationTest {
         assertEquals(ReaderStyle.ProgressDisplay.BOOK, style.progressDisplay)
     }
 
+    /** Swift's `bookPageToggleAndProjection`. */
+    @Test
+    fun `bookPage round-trips, toggles cleanly, and does not change layoutProjection`() {
+        val style = ReaderStyle(progressDisplay = ReaderStyle.ProgressDisplay.BOOK_PAGE)
+        val decoded = decodeStyle(encodeStyle(style))
+        assertEquals(ReaderStyle.ProgressDisplay.BOOK_PAGE, decoded.progressDisplay)
+        assertEquals(ReaderStyle.ProgressDisplay.BOOK_PAGE, ReaderStyle.ProgressDisplay.BOOK.toggled)
+        assertEquals(ReaderStyle.ProgressDisplay.BOOK, ReaderStyle.ProgressDisplay.BOOK_PAGE.toggled)
+        assertEquals(ReaderStyle.ProgressDisplay.BOOK, ReaderStyle.ProgressDisplay.CHAPTER_PAGE.toggled)
+        assertEquals(ReaderStyle().layoutProjection, style.layoutProjection)
+    }
+
+    /** The value Swift writes, read as Swift wrote it: the raw values are the shared format. */
+    @Test
+    fun `a Swift-written bookPage is read, and written back the same way`() {
+        assertEquals(ReaderStyle.ProgressDisplay.BOOK_PAGE, decodeStyle("""{"progressDisplay": "bookPage"}""").progressDisplay)
+        assertEquals(
+            "bookPage",
+            encodedObject(ReaderStyle(progressDisplay = ReaderStyle.ProgressDisplay.BOOK_PAGE))["progressDisplay"]?.jsonPrimitive?.content,
+        )
+    }
+
+    /** The projection keeps everything that is set into the text: only the chrome is normalised. */
+    @Test
+    fun `layoutProjection keeps every field that lays out text`() {
+        val style = ReaderStyle(fontSize = 22.0, pageMargin = 30.0, theme = ReaderTheme.SEPIA, progressDisplay = ReaderStyle.ProgressDisplay.CHAPTER_PAGE)
+        assertFalse(style.layoutProjection == ReaderStyle().layoutProjection)
+        assertEquals(22.0, style.layoutProjection.fontSize, 0.0)
+        assertEquals(ReaderTheme.SEPIA, style.layoutProjection.theme)
+    }
+
     // A highlighter per page colour
 
     @Test

@@ -89,6 +89,7 @@ import androidx.compose.ui.semantics.pageDown
 import androidx.compose.ui.semantics.pageLeft
 import androidx.compose.ui.semantics.pageRight
 import androidx.compose.ui.semantics.pageUp
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.scrollBy
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -135,6 +136,7 @@ import com.benjaminissa.issareader.playback.PlaybackAction
 import com.benjaminissa.issareader.render.PageTurn
 import com.benjaminissa.issareader.render.PageTurnStyle
 import com.benjaminissa.issareader.render.ReaderChrome
+import com.benjaminissa.issareader.render.ReaderStyle
 import com.benjaminissa.issareader.render.ReaderTapZone
 import com.benjaminissa.issareader.render.ReaderTheme
 import com.benjaminissa.issareader.render.android.ReaderFonts
@@ -1369,17 +1371,58 @@ private fun Footer(
         // Inside the chrome: hiding everything hides everything.
         val progress = model.progressText
         if (progress.isNotEmpty()) {
-            Text(
-                progress,
-                style = Typography.caption.copy(fontFeatureSettings = "tnum"),
-                color = theme.ink(0.55).color,
-                maxLines = 1,
-                // The page already says where the reader is, in words; this
-                // would follow it as "3 slash 12".
-                modifier = Modifier.clearAndSetSemantics {},
-            )
+            ProgressReadout(model, progress, onToggle = { display ->
+                settings.readerStyle = settings.readerStyle.copy(progressDisplay = display)
+            })
         }
     }
+}
+
+/**
+ * The footer's progress readout. A tap flips it between the book's percentage
+ * and its page (and from the chapter's page to the percentage) — where that
+ * would show something different: on a screen with no book page the two read
+ * the same, and the readout stays the plain text it was, with nothing to tap
+ * and nothing for TalkBack, since the page already says where the reader is.
+ */
+@Composable
+private fun ProgressReadout(model: ReaderModel, progress: String, onToggle: (ReaderStyle.ProgressDisplay) -> Unit) {
+    val theme = model.style.theme
+    val text: @Composable () -> Unit = {
+        Text(
+            progress,
+            style = Typography.caption.copy(fontFeatureSettings = "tnum"),
+            color = theme.ink(0.55).color,
+            maxLines = 1,
+        )
+    }
+    val toggle = model.progressToggle
+    if (toggle == null) {
+        // The page already says where the reader is, in words; this would
+        // follow it as "3 slash 12".
+        Box(Modifier.testTag("reader.progress").clearAndSetSemantics {}) { text() }
+        return
+    }
+    val hint = if (toggle == ReaderStyle.ProgressDisplay.BOOK_PAGE) "Shows book page" else "Shows book percentage"
+    Box(
+        Modifier
+            .testTag("reader.progress")
+            .clearAndSetSemantics {
+                contentDescription = model.spokenProgressToggle
+                role = Role.Button
+                onClick(label = hint) {
+                    onToggle(toggle)
+                    true
+                }
+            }
+            .heightIn(min = if (theme.isEInk) EInk.target else 0.dp)
+            // 48 wide, Android's minimum and E-Ink mode's target, where the
+            // iPhone's readout is 44: "0%" alone is narrower than a finger.
+            .widthIn(min = 48.dp)
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onToggle(toggle) }
+            .padding(vertical = Metrics.spacing8),
+        contentAlignment = Alignment.CenterEnd,
+    ) { text() }
 }
 
 @Composable

@@ -19,6 +19,13 @@ data class EpubPackage(
     val spine: List<SpineItem>,
     val navigation: List<NavPoint>,
     /**
+     * Print-edition page markers declared in the EPUB 3 navigation document or
+     * the EPUB 2 NCX `<pageList>`, in declared order. Empty when the book
+     * carries no page list. See `parsePageList` for where it is read from, and
+     * [BookPages] for what is made of it.
+     */
+    val pageList: List<NavPoint> = emptyList(),
+    /**
      * Archive paths of the documents the book itself names as apparatus rather
      * than story — the cover, the title page, the dedication, the copyright
      * notice, the contents. See `parseFrontMatter` for the rule.
@@ -242,11 +249,29 @@ data class EpubPackage(
                         null
                     }
                 }
-            val navigation = try {
-                parseNavigation(archive, manifest, navigationDocument)
-            } catch (_: EpubError) {
-                emptyList()
+            // The NCX is read at most once, shared between the contents'
+            // fallback and the page list: most paginated books, many EPUB 3
+            // ones among them, keep their `<pageList>` in the NCX even when the
+            // nav holds the contents. A broken NCX is no NCX, as a broken nav
+            // document is no nav document above.
+            var cachedNcx: NavigationDocument? = null
+            var didLoadNcx = false
+            val loadNcx: () -> NavigationDocument? = {
+                if (!didLoadNcx) {
+                    didLoadNcx = true
+                    val ncx = manifest.values.firstOrNull { it.mediaType == ncxMediaType }
+                    if (ncx != null) {
+                        cachedNcx = try {
+                            NavigationDocument(EpubXml.parse(archive.read(ncx.href), substitutingHtmlEntities = true), ncx.href)
+                        } catch (_: EpubError) {
+                            null
+                        }
+                    }
+                }
+                cachedNcx
             }
+            val navigation = parseNavigation(navigationDocument, loadNcx)
+            val pageList = parsePageList(navigationDocument, loadNcx)
             // From the central directory, which was already read when the
             // container was opened — no inflation, no parsing. Hoisted out of
             // the constructor because the front-matter rule weighs a document
@@ -260,6 +285,7 @@ data class EpubPackage(
                 manifest = manifest,
                 spine = spine,
                 navigation = navigation,
+                pageList = pageList,
                 frontMatter = parseFrontMatter(opf, opfPath, navigationDocument, spine, spineWeights),
                 spineWeights = spineWeights,
             )
@@ -512,12 +538,17 @@ data class EpubPackage(
 
         private fun hasType(token: String, node: EpubXmlNode): Boolean = token in types(node)
 
+        /** Whether a node's DPUB-ARIA `role` list holds this token, compared case-insensitively. */
+        private fun hasRole(token: String, node: EpubXmlNode): Boolean {
+            val role = node["role"] ?: return false
+            return role.swiftSplit { it.isSwiftWhitespace() }.any { it.lowercase() == token }
+        }
+
         private class NavigationDocument(val document: EpubXmlNode, val href: String)
 
         private fun parseNavigation(
-            archive: EpubArchive,
-            manifest: Map<String, ManifestItem>,
             navigationDocument: NavigationDocument?,
+            loadNcx: () -> NavigationDocument?,
         ): List<NavPoint> {
             // EPUB 3 navigation document first, NCX as the fallback for older
             // books.
@@ -547,20 +578,54 @@ data class EpubPackage(
                     if (points.isNotEmpty()) return points
                 }
             }
-            val ncx = manifest.values.firstOrNull { it.mediaType == ncxMediaType } ?: return emptyList()
-            // Substituted for the same reason as the nav document above.
-            val document = EpubXml.parse(archive.read(ncx.href), substitutingHtmlEntities = true)
-            return document.descendants("navPoint").mapNotNull { point ->
+            val ncx = loadNcx() ?: return emptyList()
+            return parseNcxPoints(ncx.document, ncx.href, element = "navPoint")
+        }
+
+        /**
+         * Reads the book's print-page list: EPUB 3 `<nav epub:type="page-list">`
+         * (or DPUB-ARIA `role="doc-pagelist"`, or a `<nav>` labelled or classed
+         * as a page list), falling back to EPUB 2 NCX `<pageList><pageTarget>`.
+         *
+         * Gutenberg's EPUB 3 conversions call theirs landmarks
+         * (`<nav epub:type="landmarks" aria-label="Page List">`), and it is
+         * read here all the same: the label is what `isExplicitPageList` goes
+         * by, as the front-matter rule's `isPageList` does.
+         */
+        private fun parsePageList(
+            navigationDocument: NavigationDocument?,
+            loadNcx: () -> NavigationDocument?,
+        ): List<NavPoint> {
+            if (navigationDocument != null) {
+                for (navElement in navigationDocument.document.descendants("nav")) {
+                    if (hasType("toc", navElement) || !isExplicitPageList(navElement)) continue
+                    val list = navElement.descendants("ol").firstOrNull() ?: navElement.descendants("ul").firstOrNull()
+                    val points = flatten(list, navigationDocument.href, depth = 0).filter { it.title.isNotEmpty() }
+                    if (points.isNotEmpty()) return points
+                }
+            }
+            val ncx = loadNcx() ?: return emptyList()
+            val pageList = ncx.document.descendants("pageList").firstOrNull() ?: return emptyList()
+            return parseNcxPoints(pageList, ncx.href, element = "pageTarget").filter { it.title.isNotEmpty() }
+        }
+
+        /**
+         * The shared reader for NCX `<navPoint>` and `<pageTarget>` elements,
+         * which carry the same `<navLabel><text>` and `<content src>` shape.
+         * A `<pageList>`'s own `<navLabel>` ("Pages") is the list's heading and
+         * sits outside every `<pageTarget>`, so it never becomes a page.
+         */
+        private fun parseNcxPoints(container: EpubXmlNode, base: String, element: String): List<NavPoint> =
+            container.descendants(element).mapNotNull { point ->
                 val label = point.descendants("text").firstOrNull()?.trimmedText ?: return@mapNotNull null
                 val href = point.descendants("content").firstOrNull()?.get("src") ?: return@mapNotNull null
                 NavPoint(
                     title = label,
-                    href = resolve(href, ncx.href),
+                    href = resolve(href, base),
                     fragment = fragmentIdentifier(href),
                     depth = 0,
                 )
             }
-        }
 
         // Front matter
 
@@ -746,8 +811,16 @@ data class EpubPackage(
          * before landmarks were read at all, never a deletion — and skipping the
          * nav hands the `<guide>` fallback back to a book that has one.
          */
-        private fun isPageList(nav: EpubXmlNode, anchors: List<EpubXmlNode>): Boolean {
-            if ("page-list" in types(nav)) return true
+        private fun isPageList(nav: EpubXmlNode, anchors: List<EpubXmlNode>): Boolean =
+            isExplicitPageList(nav) || anchors.size > landmarksCeiling
+
+        /**
+         * The declarations that make a `<nav>` a page list, without the length
+         * heuristic [isPageList] adds to keep an oversized list out of the
+         * landmarks: what the page list itself is read by.
+         */
+        private fun isExplicitPageList(nav: EpubXmlNode): Boolean {
+            if ("page-list" in types(nav) || hasRole("doc-pagelist", nav)) return true
             // Case-insensitively, and by containment: "Page List", "page-list"
             // and "List of Pages" are all in circulation.
             val label = nav["aria-label"]
@@ -757,14 +830,19 @@ data class EpubPackage(
                 val classes = (list["class"] ?: "").swiftSplit { it.isSwiftWhitespace() }.map { it.lowercase() }.toSet()
                 if ("pagelist" in classes || "page-list" in classes) return true
             }
-            return anchors.size > landmarksCeiling
+            return false
         }
 
         private fun flatten(list: EpubXmlNode?, base: String, depth: Int): List<NavPoint> {
             if (list == null) return emptyList()
             val points = ArrayList<NavPoint>()
             for (item in list.children("li")) {
-                val anchor = item.firstChild("a")
+                // The anchor is the item's own `<a>`, or else the first one
+                // inside the item's first child that is not a list:
+                // `<li><span><a>…</a></span>` is a common shape, and without
+                // this an item wrapped that way was no item at all.
+                val wrapper = if (item.firstChild("a") == null) item.children.firstOrNull { !isList(it) } else null
+                val anchor = item.firstChild("a") ?: wrapper?.let(::firstAnchorOutsideLists)
                 val href = anchor?.get("href")
                 if (anchor != null && href != null) {
                     // An anchor's label may be plain text or wrapped in a span.
@@ -778,9 +856,46 @@ data class EpubPackage(
                         ),
                     )
                 }
-                points.addAll(flatten(item.firstChild("ol"), base, depth + 1))
+                // The entries under this one: every list directly in the item,
+                // `<ul>` as well as `<ol>`, and any list the wrapper keeps
+                // beside its anchor. Swift's fallback (PR #28) found the
+                // wrapped anchor but still followed only a direct `<ol>`, so a
+                // nav of `<li><span><a>Part</a></span><ul>…</ul></li>` kept the
+                // parts and lost every chapter — and, no longer empty, never
+                // fell back to the NCX that had them all.
+                for (child in item.children) {
+                    if (isList(child)) points.addAll(flatten(child, base, depth + 1))
+                }
+                if (wrapper != null) {
+                    for (nested in outermostLists(wrapper)) points.addAll(flatten(nested, base, depth + 1))
+                }
             }
             return points
+        }
+
+        private fun isList(node: EpubXmlNode): Boolean = node.name == "ol" || node.name == "ul"
+
+        /**
+         * The first `<a>` beneath a node that is not inside a list there: an
+         * anchor inside a nested list is a child entry's, and taking it for
+         * the item's own listed that child twice.
+         */
+        private fun firstAnchorOutsideLists(node: EpubXmlNode): EpubXmlNode? {
+            if (node.name == "a") return node
+            for (child in node.children) {
+                if (isList(child)) continue
+                firstAnchorOutsideLists(child)?.let { return it }
+            }
+            return null
+        }
+
+        /** The lists beneath a node that are not themselves inside one of its lists. */
+        private fun outermostLists(node: EpubXmlNode): List<EpubXmlNode> {
+            val found = ArrayList<EpubXmlNode>()
+            for (child in node.children) {
+                if (isList(child)) found.add(child) else found.addAll(outermostLists(child))
+            }
+            return found
         }
     }
 }

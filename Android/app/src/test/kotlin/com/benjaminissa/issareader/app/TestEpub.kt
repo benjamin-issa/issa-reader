@@ -37,6 +37,7 @@ object TestEpub {
      * @param audioMediaType what the manifest declares that file to be.
      * @param metadata further `<metadata>` children, as markup.
      * @param extras further archive members — a DRM licence, say.
+     * @param navExtra further `<nav>` elements beside the contents — a page list, say.
      */
     fun data(
         title: String = "A Test Book",
@@ -45,6 +46,7 @@ object TestEpub {
         audioMediaType: String = "audio/wav",
         metadata: String = "",
         extras: List<Pair<String, ByteArray>> = emptyList(),
+        navExtra: String = "",
     ): ByteArray {
         val container = """
             <?xml version="1.0" encoding="utf-8"?>
@@ -82,7 +84,7 @@ object TestEpub {
             <?xml version="1.0" encoding="utf-8"?>
             <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
             <head><title>Contents</title></head>
-            <body><nav epub:type="toc"><ol>$entries</ol></nav></body>
+            <body><nav epub:type="toc"><ol>$entries</ol></nav>$navExtra</body>
             </html>
         """.trimIndent()
         val files = mutableListOf(
