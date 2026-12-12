@@ -1372,7 +1372,9 @@ private fun ProgressReadout(model: ReaderModel, progress: String, onToggle: (Rea
                 }
             }
             .heightIn(min = if (theme.isEInk) EInk.target else 0.dp)
-            .widthIn(min = 44.dp)
+            // 48 wide, Android's minimum and E-Ink mode's target, where the
+            // iPhone's readout is 44: "0%" alone is narrower than a finger.
+            .widthIn(min = 48.dp)
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onToggle(toggle) }
             .padding(vertical = Metrics.spacing8),
         contentAlignment = Alignment.CenterEnd,
