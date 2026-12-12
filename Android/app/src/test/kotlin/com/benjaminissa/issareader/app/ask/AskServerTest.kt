@@ -4,6 +4,7 @@ import com.benjaminissa.issareader.app.TestTokens
 import com.benjaminissa.issareader.app.ask.AskHarness.Companion.boundary
 import com.benjaminissa.issareader.app.ask.AskHarness.Companion.source
 import com.benjaminissa.issareader.app.ui.ask.AccountMethod
+import com.benjaminissa.issareader.app.ui.ask.AskRetry
 import com.benjaminissa.issareader.app.ui.ask.AskAIPageState
 import com.benjaminissa.issareader.ask.AskAnswerer
 import com.benjaminissa.issareader.ask.AskFailure
@@ -361,6 +362,57 @@ class AskServerTest {
         }
     }
 
+    /**
+     * Finding 10 of the Android review: a follow-up that failed, with the
+     * server edited after it, has no conversation to be asked again in. Try
+     * again asked `followUp`, which said no, and nothing happened. It asks
+     * the question afresh now, at the new address.
+     */
+    @Test
+    fun `Try again on a follow-up whose server was edited asks it afresh, at the new address`() {
+        val device = ScriptedAnswerModel()
+        val server = ScriptedAnswerModel(
+            listOf(
+                ScriptedAnswerModel.Turn.answer("Alice followed a white rabbit.\nSources: 1"),
+                ScriptedAnswerModel.Turn(failure = AskFailure.ProviderUnreachable),
+                ScriptedAnswerModel.Turn.answer("Down a rabbit-hole.\nSources: 1"),
+            ),
+            contextSize = 200_000,
+            runsItsOwnToolLoop = true,
+        )
+        AskHarness(
+            model = device, platform = CountingPlatform(model = device), keyStore = TestTokens(),
+            providers = mapOf(ProviderKind.OPENAI_COMPATIBLE to server),
+        ).use { harness ->
+            harness.run {
+                assertTrue(coordinator.registerServer(local, key = null, model = qwen))
+                assertTrue(ask().state.isAnswered)
+                val followed = coordinator.followUp("And then?", "alice-uuid")!!
+                followed.task?.join()
+                assertTrue("${followed.state}", followed.state is AskJob.State.Failed)
+                assertTrue(followed.earlier.isNotEmpty())
+
+                assertTrue(coordinator.registerServer(remote, key = "or-key-123", model = qwen))
+                var askedAgain = 0
+                AskRetry.tryAgain(
+                    followed,
+                    followUp = { asked -> coordinator.followUp(asked, "alice-uuid") },
+                    askAgain = { failed ->
+                        askedAgain += 1
+                        coordinator.ask(failed.question, source(), boundary(), failed.answerer)
+                    },
+                )
+                assertEquals("asked afresh, since the conversation could not go on", 1, askedAgain)
+                val again = coordinator.job("alice-uuid")!!
+                again.task?.join()
+                assertEquals("And then?", again.question)
+                assertTrue("${again.state}", again.state.isAnswered)
+                assertEquals(remote, builtBaseUrls.last())
+                assertEquals("or-key-123", built.last().third)
+            }
+        }
+    }
+
     @Test
     fun `a server edited while it is answering takes no follow-up once it has answered`() {
         val device = ScriptedAnswerModel()
@@ -393,6 +445,27 @@ class AskServerTest {
             val job = ask()
             val failure = (job.state as AskJob.State.Failed).failure
             assertEquals(AskFailure.Other("Add your AI server in Settings › Ask AI."), failure)
+            assertTrue(built.isEmpty())
+        }
+    }
+
+    /**
+     * Finding 8 of the Android review: a server still added, whose key this
+     * phone can no longer read — after a backup was restored — was answered
+     * "Add your AI server", while Settings listed it as needing its key.
+     */
+    @Test
+    fun `a question to a server whose key no longer reads back asks for the key, and is sent nowhere`() = harness().use { harness ->
+        harness.run {
+            assertTrue(coordinator.registerServer(remote, key = "or-key-123", model = qwen, makeDefault = true))
+            keyStore.delete(ProviderKind.OPENAI_COMPATIBLE.rawValue)
+            keys.refresh()
+            assertTrue(keys.needsKeyAgain(ProviderKind.OPENAI_COMPATIBLE))
+            val failure = (ask().state as AskJob.State.Failed).failure
+            assertEquals(
+                AskFailure.Other("The key for your AI server can't be read on this phone any more. Enter it again in Settings › Ask AI."),
+                failure,
+            )
             assertTrue(built.isEmpty())
         }
     }

@@ -649,7 +649,7 @@ private fun AskSheetBody(
         // the field, and so does what the field last said about the book
         // opening.
         tryAgain = { failed ->
-            if (failed.earlier.isNotEmpty()) coordinator.followUp(failed.question, uuid) else askAgain(failed)
+            AskRetry.tryAgain(failed, followUp = { asked -> coordinator.followUp(asked, uuid) }, askAgain = ::askAgain)
         },
         // A conversation too long to go on, asked afresh with the books it was asked with.
         newChat = { full ->
@@ -994,6 +994,20 @@ internal class AskSheetActions(
             ComposerMode.FOLLOW_UP -> if (highlighted) askAnew(asked) else followUp(asked)
             ComposerMode.ANOTHER -> askAnew(asked)
         }
+    }
+}
+
+/**
+ * Try again, on a question that failed: a follow-up asked again in its
+ * conversation where that conversation can still go on, and otherwise asked
+ * afresh. Edit Server ends a server's conversations (`registerServer`), so a
+ * follow-up that failed before or after it has no conversation left to ask
+ * in; Try again then asked nothing at all (the Android review's finding 10).
+ */
+internal object AskRetry {
+    fun tryAgain(failed: AskJob, followUp: (String) -> AskJob?, askAgain: (AskJob) -> Unit) {
+        if (failed.earlier.isNotEmpty() && followUp(failed.question) != null) return
+        askAgain(failed)
     }
 }
 

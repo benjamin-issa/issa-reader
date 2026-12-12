@@ -395,6 +395,15 @@ object AskAICopy {
     /** What a question to a server that is not there any more says. */
     const val SERVER_MISSING = "Add your AI server in Settings › Ask AI."
 
+    /**
+     * What a question to a server whose key this phone can no longer read
+     * says: the server is still added, so the reader is sent to enter its key
+     * again, as Settings asks (`keyUnreadable`). Android's own; Swift says
+     * [SERVER_MISSING] here.
+     */
+    fun serverKeyGone(noun: String = AskDevice.noun): String =
+        "The key for your AI server can't be read on this $noun any more. Enter it again in Settings › Ask AI."
+
     /** A server's key as Manage shows it: its last three characters, and no guess at a prefix. */
     fun maskedServerKey(key: String): String {
         val trimmed = key.trim()
@@ -562,7 +571,7 @@ object AskAICopy {
             ADD_SERVER_SUB, bandServer("192.168.1.20:11434"), SERVER_GOVERNED_BY, serverFooter(noun), serverAddressHelp(noun),
             SERVER_INVALID_URL, SERVER_HTTP_WARNING, SERVER_FACT_COST, serverConsent("192.168.1.20:11434", noun),
             MODEL_FOOTER_SERVER, manageFooterServer(noun), removeServerTitle(noun), REMOVE_SERVER_BODY,
-            captionServer("192.168.1.20:11434"), pickerChipServer("192.168.1.20:11434"), SERVER_MISSING,
+            captionServer("192.168.1.20:11434"), pickerChipServer("192.168.1.20:11434"), SERVER_MISSING, serverKeyGone(noun),
             SERIES_DOWNLOAD_ACTION, SERIES_DOWNLOAD_ALL_TITLE, seriesDownloadPartialTitle("Book 2"),
             SERIES_DOWNLOAD_NOT_DOWNLOADED, SERIES_DOWNLOADING_DETAIL, seriesDownloadAll("Books 1–3"),
             seriesDownloadPartial("Book 2", count = 1), seriesDownloadPartial("Books 1–2", count = 2),

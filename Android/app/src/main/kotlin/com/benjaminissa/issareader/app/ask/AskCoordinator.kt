@@ -1478,6 +1478,11 @@ class AskCoordinator(
                     // A reader who signed in is not told to add a key they never had.
                     when {
                         keys.needsSignInAgain(provider) -> AskFailure.Other(AskCopy.signInGone())
+                        // Added, with a key this phone can no longer read: not
+                        // told to add what Settings already lists (the Android
+                        // review's finding 8).
+                        provider == ProviderKind.OPENAI_COMPATIBLE && keys.needsKeyAgain(provider) ->
+                            AskFailure.Other(AskAICopy.serverKeyGone())
                         provider == ProviderKind.OPENAI_COMPATIBLE -> AskFailure.Other(AskAICopy.SERVER_MISSING)
                         else -> AskFailure.Other("Add your ${provider.displayName} key in Settings › Ask AI to ask ${provider.displayName}.")
                     },
