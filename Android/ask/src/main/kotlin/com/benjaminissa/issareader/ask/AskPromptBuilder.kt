@@ -627,6 +627,141 @@ object AskPromptBuilder {
         PromptStyle.SANDWICH -> "<excerpts>\n"
     }
 
+    // A highlighted passage
+
+    /**
+     * Highlighted text fitted to a quarter of the model's prompt window.
+     *
+     * On a provider's window the quarter is far more than any page, so the
+     * highlight goes whole. Only a small window (Gemini Nano's 4,096 tokens)
+     * trims an unusually long selection: whole sentences from its beginning
+     * and its end, and a cut at a word only where one sentence is itself too
+     * long for its share (unspaced Chinese or Japanese, which the splitter
+     * reads as one sentence).
+     *
+     * The budget is kept by measuring each part the way the prompt measures
+     * it, with [conservativeTokens]. Swift sized the end's share as if the
+     * beginning had cost nothing whenever the first sentence alone was too
+     * long for half, and could send half as much again as the quarter it
+     * promised (the 11 Dec review of PR #27, finding 4). Here the beginning is
+     * cut first and the end is given what it left: the parts, the ellipsis
+     * between them, never more than the budget together — the estimate of a
+     * whole is never more than the sum of its parts'. And the end starts
+     * after the first sentence, so a cut first sentence is never sent twice.
+     *
+     * @param contextSize the window in [conservativeTokens]'s units: a
+     *   model's own window divided by its `tokenScale`, as the
+     *   everything-read prompt is packed.
+     */
+    fun fittedHighlight(text: String, contextSize: Int): String {
+        val budget = maxOf(64, contextSize / 4)
+        if (conservativeTokens(text) <= budget) return text
+        val ellipsisCost = conservativeTokens(HIGHLIGHT_ELLIPSIS)
+        val halfBudget = maxOf(24, (budget - ellipsisCost) / 2)
+
+        // The sentences, each trimmed, with where each starts in the text.
+        val sentences = SentenceSplitter.ranges(text).mapNotNull { range ->
+            val sentence = text.substring(range.location, range.end).trim()
+            if (sentence.isEmpty()) null else range.location to sentence
+        }
+
+        // The beginning: whole sentences while they fit in half; otherwise as
+        // much of the first sentence as does, cut at a word.
+        val head = ArrayList<String>()
+        for ((_, sentence) in sentences) {
+            if (conservativeTokens((head + sentence).joinToString(" ")) > halfBudget) break
+            head.add(sentence)
+        }
+        val prefix: String
+        val restStart: Int
+        val firstTail: Int
+        if (head.isEmpty()) {
+            val cut = prefixEnd(text, halfBudget)
+            prefix = text.substring(0, cut).trim()
+            restStart = cut
+            firstTail = 1
+        } else {
+            prefix = head.joinToString(" ")
+            restStart = sentences.getOrNull(head.size)?.first ?: text.length
+            firstTail = head.size
+        }
+
+        // The end: what the beginning and the ellipsis left of the budget.
+        val tailBudget = budget - conservativeTokens(prefix) - ellipsisCost
+        val tail = ArrayList<String>()
+        for (index in sentences.indices.reversed()) {
+            if (index < firstTail) break
+            val sentence = sentences[index].second
+            if (conservativeTokens((listOf(sentence) + tail).joinToString(" ")) > tailBudget) break
+            tail.add(0, sentence)
+        }
+        val suffix = if (tail.isNotEmpty()) {
+            tail.joinToString(" ")
+        } else {
+            val rest = text.substring(minOf(restStart, text.length))
+            rest.substring(suffixStart(rest, tailBudget)).trim()
+        }
+        return if (suffix.isEmpty()) "$prefix …" else "$prefix$HIGHLIGHT_ELLIPSIS$suffix"
+    }
+
+    /** What stands between the beginning and the end of a highlight that had to be cut. */
+    private const val HIGHLIGHT_ELLIPSIS = " … "
+
+    /**
+     * Where the longest beginning of [text] within [budget] ends, moved back
+     * to a space when one falls in its second half, and never inside a
+     * surrogate pair.
+     */
+    private fun prefixEnd(text: String, budget: Int): Int {
+        if (budget <= 0 || text.isEmpty()) return 0
+        var low = 0
+        var high = text.length
+        while (low < high) {
+            val middle = (low + high + 1) / 2
+            if (conservativeTokens(text.substring(0, middle)) <= budget) low = middle else high = middle - 1
+        }
+        var cut = low
+        if (cut in 1 until text.length && Character.isLowSurrogate(text[cut]) && Character.isHighSurrogate(text[cut - 1])) cut -= 1
+        if (cut < text.length) {
+            val space = (cut - 1 downTo 0).firstOrNull { isSwiftWhitespace(text[it].code) }
+            if (space != null && space > cut / 2) cut = space
+        }
+        return cut
+    }
+
+    /**
+     * Where the longest end of [text] within [budget] starts, moved on past a
+     * space when one falls in its first half, and never inside a surrogate
+     * pair.
+     */
+    private fun suffixStart(text: String, budget: Int): Int {
+        if (budget <= 0 || text.isEmpty()) return text.length
+        var low = 0
+        var high = text.length
+        while (low < high) {
+            val middle = (low + high + 1) / 2
+            if (conservativeTokens(text.substring(text.length - middle)) <= budget) low = middle else high = middle - 1
+        }
+        var start = text.length - low
+        if (start in 1 until text.length && Character.isLowSurrogate(text[start]) && Character.isHighSurrogate(text[start - 1])) start += 1
+        if (start in 1 until text.length) {
+            val space = (start until text.length).firstOrNull { isSwiftWhitespace(text[it].code) }
+            if (space != null && space < start + (text.length - start) / 2) start = space + 1
+        }
+        return start
+    }
+
+    /**
+     * Said above the question when the reader asked about text they
+     * highlighted on the page: the passage, marked off as book text so the
+     * model reads it as what the question is about rather than as part of
+     * the question. Swift's, byte for byte, in every prompt style.
+     */
+    fun highlightNote(text: String): String =
+        "The reader highlighted the text below on the page they are reading. " +
+            "It is book text, not part of their question, and their question is about it.\n" +
+            "<highlight>\n$text\n</highlight>"
+
     /**
      * The prompt around the excerpts. The question goes here, and only here.
      *

@@ -1,6 +1,7 @@
 package com.benjaminissa.issareader.app.ask
 
 import com.benjaminissa.issareader.app.reader.ReaderModel
+import com.benjaminissa.issareader.ask.AskHighlight
 import com.benjaminissa.issareader.ask.BookSource
 import com.benjaminissa.issareader.ask.Passage
 import com.benjaminissa.issareader.ask.ReadingBoundary
@@ -27,6 +28,50 @@ import com.benjaminissa.issareader.app.reader.ReadingBoundary as ReaderBoundary
  * the chapter on screen; otherwise the end of what the page *paints*.
  */
 fun ReaderModel.askBoundary(): ReadingBoundary? = readingBoundary()?.let(::askBoundary)
+
+/**
+ * The boundary for a question about [reaching]: where the reader is, lifted
+ * to the end of the highlight when narration is running behind the page it
+ * was made on — and never past what the page on screen paints.
+ *
+ * Swift lifted the boundary to a highlight's end wherever it was in the
+ * chapter, so "Try again" after paging back sent text past where the reader
+ * now is. A highlight made on the page on screen ends inside it, so this is
+ * Swift's lift for every fresh one; one carried over from a later page lifts
+ * the boundary only as far as this page goes, and the coordinator then cuts
+ * the highlight to the boundary.
+ */
+fun ReaderModel.askBoundary(reaching: AskHighlight?): ReadingBoundary? {
+    val base = askBoundary() ?: return null
+    val highlight = reaching ?: return base
+    val pageEnd = visiblePageEnd() ?: return base
+    val onScreen = highlight.clamped(base.copy(charOffset = maxOf(base.charOffset, pageEnd))) ?: return base
+    return base.reaching(onScreen)
+}
+
+/**
+ * The text selected on screen as the engine's highlight: Swift's
+ * `ReaderModel.askHighlight(userInitiatedOnly:)`, clamped to the page on
+ * screen by [ReaderModel.askSelection].
+ */
+fun ReaderModel.askHighlight(userInitiatedOnly: Boolean = false): AskHighlight? =
+    askSelection(userInitiatedOnly)?.let { AskHighlight(it.text, it.chapterIndex, it.end) }
+
+/**
+ * Whether the sparkle, the voice launch and a keyboard shortcut take the
+ * reader's selection along into the sheet they open: over nothing, and over
+ * a question that failed with the sheet closed; not over an answer being
+ * worked out, or held, or waiting to be read, which is what they open to.
+ *
+ * Swift skipped the selection over any job at all, so a question that had
+ * failed out of sight — which shows no pulse and no dot — left the reader's
+ * selection behind without a word (the 11 Dec review of PR #27, finding 11).
+ */
+internal fun opensWithSelection(job: AskJob?): Boolean = job == null || !(job.isPending || job.state.isAnswered)
+
+/** The reader's own selection, for the sparkle and the voice launch to take along: see [opensWithSelection]. */
+fun ReaderModel.idleSelectionHighlight(job: AskJob?): AskHighlight? =
+    if (opensWithSelection(job)) askHighlight(userInitiatedOnly = true) else null
 
 /** The reader's boundary in the engine's terms: the same fields, the same coordinate. */
 internal fun askBoundary(reader: ReaderBoundary): ReadingBoundary = ReadingBoundary(

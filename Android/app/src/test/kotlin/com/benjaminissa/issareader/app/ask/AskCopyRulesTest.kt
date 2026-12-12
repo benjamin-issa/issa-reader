@@ -431,4 +431,22 @@ class AskCopyRulesTest {
         )
         assertTrue(words(AskCopy.promise("phone")).none { it == "diagnostics" })
     }
+
+    /**
+     * Highlight-to-Ask (PR #27): the field and the strip in the iPhone's
+     * words, and the bubble as TalkBack hears it in Android's — "selected",
+     * as the strip says, since Highlight is the selection menu's other
+     * button. None of them says anything the rules forbid.
+     */
+    @Test
+    fun `the Highlight-to-Ask sentences are the iPhone's, and held to the rules`() {
+        assertEquals("Ask about this selection…", AskAICopy.SHEET_FIELD_HIGHLIGHTED)
+        assertEquals("Remove selected text", AskAICopy.SHEET_CLEAR_HIGHLIGHT)
+        assertEquals("You asked: Why?", AskAICopy.sheetYouAsked("Why?", about = null))
+        assertEquals("Selected text: She did not.\nYou asked: Why?", AskAICopy.sheetYouAsked("Why?", about = "She did not."))
+        assertEquals("Selected text: She did not.", AskAICopy.sheetSelectedText("She did not."))
+        for (sentence in listOf(AskAICopy.SHEET_FIELD_HIGHLIGHTED, AskAICopy.SHEET_CLEAR_HIGHLIGHT, AskAICopy.sheetSelectedText(""))) {
+            assertTrue(sentence, words(sentence).none { it in forbidden })
+        }
+    }
 }

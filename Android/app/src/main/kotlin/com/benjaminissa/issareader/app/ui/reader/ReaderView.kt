@@ -105,6 +105,8 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.benjaminissa.issareader.app.ask.AskAICopy
 import com.benjaminissa.issareader.app.ask.AskCoordinator
+import com.benjaminissa.issareader.app.ask.askHighlight
+import com.benjaminissa.issareader.app.ask.idleSelectionHighlight
 import com.benjaminissa.issareader.app.local.LocalLibrary
 import com.benjaminissa.issareader.app.model.AppModel
 import com.benjaminissa.issareader.app.model.Clipboard
@@ -125,6 +127,7 @@ import com.benjaminissa.issareader.app.ui.ask.IndexingMarkSize
 import com.benjaminissa.issareader.app.ui.ask.pillState
 import com.benjaminissa.issareader.app.ui.ask.showsBadge
 import com.benjaminissa.issareader.app.ui.settings.ReadingSettings
+import com.benjaminissa.issareader.ask.AskHighlight
 import com.benjaminissa.issareader.core.KeyValueStore
 import com.benjaminissa.issareader.core.model.Annotation
 import com.benjaminissa.issareader.core.model.ByteCountText
@@ -219,11 +222,35 @@ fun ReaderView(
     val scope = rememberCoroutineScope()
     val turner = remember(model) { PageTurner(model, scope) }
     var sheet by remember { mutableStateOf<ReaderSheetKind?>(null) }
-    // A sheet asked for from outside: a keyboard shortcut, or a test.
-    LaunchedEffect(presentSheet) { presentSheet?.let { sheet = it } }
+    // Text selected on the page to ask about, held while the Ask sheet is up:
+    // attached to the next question sent from it, and gone with the sheet.
+    var attached by remember { mutableStateOf<AskHighlight?>(null) }
     val reduceMotion = rememberReduceMotion()
     val theme = model.style.theme
     val uuid = model.book.uuid
+
+    // Opens Ask, with [highlight] attached to the next question and taken
+    // off the page. Never at the cost of an answer: one being worked out, or
+    // one waiting to be read, is what the sheet opens on, and the passage
+    // waits for the reader's next question. Swift threw that answer away
+    // here (the 11 Dec review of PR #27, finding 1).
+    fun openAsk(highlight: AskHighlight?) {
+        if (highlight != null) {
+            attached = highlight
+            model.clearSelection()
+        }
+        sheet = ReaderSheetKind.ASK
+    }
+
+    // A sheet asked for. Ask, from the sparkle, the voice launch or a
+    // keyboard shortcut, takes the reader's own selection along unless an
+    // answer is being worked out or waiting to be read.
+    fun present(kind: ReaderSheetKind) {
+        if (kind == ReaderSheetKind.ASK) openAsk(environment.ask?.let { model.idleSelectionHighlight(it.job(uuid)) }) else sheet = kind
+    }
+
+    // A sheet asked for from outside: a keyboard shortcut, or a test.
+    LaunchedEffect(presentSheet) { presentSheet?.let(::present) }
     // Whether the Aa sheet's margin control is being adjusted; the page draws
     // its margins as bands while it is.
     val marginPreview = remember(model) { MarginPreview(scope) }
@@ -286,7 +313,7 @@ fun ReaderView(
     val askByVoice: (() -> Unit)? = environment.ask?.takeIf { showsAsk && it.voice.isAvailable }?.let { ask ->
         {
             ask.voice.requestLaunch(uuid)
-            sheet = ReaderSheetKind.ASK
+            present(ReaderSheetKind.ASK)
         }
     }
 
@@ -387,8 +414,11 @@ fun ReaderView(
                     verticalMargin = model.style.effectiveVerticalMargin.dp,
                     reduceMotion = reduceMotion,
                     marginPreview = marginPreview,
-                    onSheet = { sheet = it },
+                    onSheet = ::present,
                     onOpenPlayer = onOpenPlayer,
+                    // Ask in the selection menu: about the selection itself,
+                    // a Find-in-Book hit's included.
+                    onAskAbout = if (showsAsk) ({ openAsk(model.askHighlight()) }) else null,
                 )
             }
         }
@@ -403,7 +433,7 @@ fun ReaderView(
             askState = askState,
             indexing = showsAsk && ask != null && ask.isIndexing(uuid),
             onClose = onClose,
-            onSheet = { sheet = it },
+            onSheet = ::present,
             onAskByVoice = askByVoice,
             stopNarrationEnabled = model.hasNarrationMarker && environment.app?.isHandingOffToReader(model.book.uuid) != true,
             // On the app's scope, not the screen's: a stop that writes an
@@ -520,7 +550,12 @@ fun ReaderView(
                     app = environment.app,
                     local = environment.local,
                     appScope = environment.appScope,
-                ) { sheet = null }
+                    highlight = attached,
+                    onHighlightChange = { attached = it },
+                ) {
+                    sheet = null
+                    attached = null
+                }
             } else {
                 LaunchedEffect(Unit) { sheet = null }
             }
@@ -544,6 +579,7 @@ private fun PageContent(
     marginPreview: MarginPreview,
     onSheet: (ReaderSheetKind) -> Unit,
     onOpenPlayer: () -> Unit,
+    onAskAbout: (() -> Unit)? = null,
 ) {
     val settings = environment.settings
     val view = LocalView.current
@@ -703,7 +739,11 @@ private fun PageContent(
                     // With the page filling the screen the footer is drawn over its bottom: lift the
                     // menu clear of it, or the footer takes the menu's taps.
                     val clearOfFooter = if (fillsScreen && model.chromeVisible) readerBarHeight + footerLift else 0.dp
-                    SelectionMenu(model, Modifier.align(Alignment.BottomCenter).padding(bottom = Metrics.spacing24 + clearOfFooter).testTag("reader.selectionMenu"))
+                    SelectionMenu(
+                        model,
+                        Modifier.align(Alignment.BottomCenter).padding(bottom = Metrics.spacing24 + clearOfFooter).testTag("reader.selectionMenu"),
+                        onAsk = onAskAbout,
+                    )
                 }
             }
             if (!fillsScreen) Footer(model, environment, onSheet = onSheet, onOpenPlayer = onOpenPlayer)
@@ -876,9 +916,11 @@ private val EInkHighlightTint = Annotation.Tint.entries.first()
  * What to do with the selected text. Copy first, because that is what a
  * selection is usually for. On the page's own surface, not a system one: the
  * reader's theme has nothing to do with the device's.
+ *
+ * @param onAsk Ask about the selection (PR #27), where Ask is offered.
  */
 @Composable
-private fun SelectionMenu(model: ReaderModel, modifier: Modifier = Modifier) {
+private fun SelectionMenu(model: ReaderModel, modifier: Modifier = Modifier, onAsk: (() -> Unit)? = null) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val theme = model.style.theme
@@ -932,14 +974,16 @@ private fun SelectionMenu(model: ReaderModel, modifier: Modifier = Modifier) {
                 }
             }
         }
+        if (onAsk != null) MenuGlyph(Symbols.sparkles, "Ask", theme, tag = "reader.selection.ask", onClick = onAsk)
         MenuGlyph(Symbols.xmark, "Done", theme) { model.clearSelection() }
     }
 }
 
 @Composable
-private fun MenuGlyph(icon: Int, label: String, theme: ReaderTheme, onClick: () -> Unit) {
+private fun MenuGlyph(icon: Int, label: String, theme: ReaderTheme, tag: String? = null, onClick: () -> Unit) {
     Box(
         Modifier
+            .then(if (tag != null) Modifier.testTag(tag) else Modifier)
             .size(if (theme.isEInk) EInk.target else 40.dp)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },

@@ -452,8 +452,12 @@ object AskAICopy {
     // The messages-style sheet (1.10.0): one field pinned at the foot, whose
     // placeholder says what Send will do.
     const val SHEET_FIELD_NEW = "Ask about the story so far…"
+    /** Highlight-to-Ask (PR #27): the field with a passage from the page attached. */
+    const val SHEET_FIELD_HIGHLIGHTED = "Ask about this selection…"
     const val SHEET_FIELD_FOLLOW_UP = "Ask a follow-up…"
     const val SHEET_FIELD_ANOTHER = "Ask a new question…"
+    /** The strip's button that takes the attached passage off the question. */
+    const val SHEET_CLEAR_HIGHLIGHT = "Remove selected text"
     const val SHEET_SEND = "Send"
     const val SHEET_SEND_FOLLOW_UP = "Send follow-up"
     const val SHEET_ASK_ANOTHER = "Ask another"
@@ -472,6 +476,19 @@ object AskAICopy {
     const val SHEET_NEW_CHAT = "Ask in a new chat"
     const val SHEET_TRY_AGAIN = "Try again"
     fun sheetYouAsked(question: String): String = "You asked: $question"
+
+    /**
+     * A question asked about a passage, as TalkBack hears its bubble: the
+     * passage, then the question. Swift's bubble said "About highlighted
+     * text, you asked: …" and never the passage itself (the 11 Dec review of
+     * PR #27, finding 6). "Selected", as the strip's button says: "highlight"
+     * is the selection menu's other button, which keeps a mark on the page.
+     */
+    fun sheetYouAsked(question: String, about: String?): String =
+        if (about == null) sheetYouAsked(question) else "Selected text: $about\nYou asked: $question"
+
+    /** What TalkBack calls the passage attached to the question being written. */
+    fun sheetSelectedText(text: String): String = "Selected text: $text"
     const val CAPTION_CHATGPT = "Sent to OpenAI, using your ChatGPT plan"
     fun captionKey(kind: ProviderKind): String =
         if (kind == ProviderKind.OPENAI_COMPATIBLE) "Sent to ${kind.nameInSentence}" else "Sent to ${kind.displayName}, using your key"

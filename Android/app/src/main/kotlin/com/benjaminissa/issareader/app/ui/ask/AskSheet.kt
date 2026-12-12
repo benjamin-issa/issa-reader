@@ -69,6 +69,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -100,6 +101,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
@@ -126,6 +128,7 @@ import com.benjaminissa.issareader.app.ui.local.isAccessibilityTextSize
 import com.benjaminissa.issareader.ask.AskAnswer
 import com.benjaminissa.issareader.ask.AskAnswerer
 import com.benjaminissa.issareader.ask.AskFailure
+import com.benjaminissa.issareader.ask.AskHighlight
 import com.benjaminissa.issareader.ask.AskScope
 import com.benjaminissa.issareader.ask.AskSource
 import com.benjaminissa.issareader.ask.AskSuggestions
@@ -179,6 +182,10 @@ import kotlin.math.roundToInt
  * @param local the reader's own books, which a series may run through too.
  * @param appScope where a download the reader starts here runs, so closing
  *   the sheet does not stop it.
+ * @param highlight text the reader selected on the page and asked about,
+ *   held by the reader screen while the sheet is up: attached to the next
+ *   question sent from here, whatever is on screen, and shown above the field
+ *   until then. [onHighlightChange] takes it off, when it is sent or removed.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -188,6 +195,8 @@ fun AskSheet(
     app: AppModel? = null,
     local: LocalLibrary? = null,
     appScope: CoroutineScope? = null,
+    highlight: AskHighlight? = null,
+    onHighlightChange: (AskHighlight?) -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val uuid = model.book.uuid
@@ -273,6 +282,8 @@ fun AskSheet(
             app = app,
             local = local,
             appScope = appScope ?: scope,
+            highlight = highlight,
+            onHighlightChange = onHighlightChange,
             height = if (large) null else LocalConfiguration.current.screenHeightDp.dp * MEDIUM_FRACTION,
             onContentHeight = { height ->
                 // A little slack: the detent is about whether the answer fits,
@@ -309,6 +320,8 @@ private fun AskSheetBody(
     app: AppModel?,
     local: LocalLibrary?,
     appScope: CoroutineScope,
+    highlight: AskHighlight?,
+    onHighlightChange: (AskHighlight?) -> Unit,
     height: Dp?,
     onContentHeight: (Dp) -> Unit,
     onDone: () -> Unit,
@@ -385,7 +398,7 @@ private fun AskSheetBody(
         focusManager.clearFocus()
         voiceReadNames = emptyList()
         val source = model.askBookSource()
-        val boundary = model.askBoundary()
+        val boundary = model.askBoundary(reaching = highlight)
         voice.start(
             bookUuid = uuid,
             sheetId = sheetId,
@@ -397,7 +410,7 @@ private fun AskSheetBody(
                 // the sparkle both get the whole series' names.
                 seriesLoad[0]?.join()
                 val resolvedSource = source ?: model.askBookSource() ?: return@hints emptyList()
-                val resolvedBoundary = boundary ?: model.askBoundary() ?: return@hints emptyList()
+                val resolvedBoundary = boundary ?: model.askBoundary(reaching = highlight) ?: return@hints emptyList()
                 // The conversation's own scope once there is one; otherwise
                 // the one a series question asked now would have.
                 val conversation = coordinator.job(uuid)?.seriesScope?.takeIf { it.isSeries }
@@ -503,20 +516,26 @@ private fun AskSheetBody(
     // The place is read once, here, and the coordinator asks at exactly it: a
     // series question's scope is built from the same file and boundary the
     // answer will be bounded by.
+    //
+    // A passage attached from the page goes with it, whatever the question
+    // is — a first one, or one asked over an answer still on screen — and the
+    // boundary reaches it on the page on screen. Sent, it comes off the field.
     fun askAt(text: String, place: AskAnswerer, includeSeries: Boolean = false): Boolean {
         val asked = text.trim()
         if (asked.isEmpty()) return false
         // Gemini Nano, chosen while it cannot answer yet: the caption already
         // says why, and the question stays in the field.
         if (place == AskAnswerer.DEVICE && coordinator.deviceNotice != null) return false
+        val attached = highlight
         val source = model.askBookSource()
-        val boundary = model.askBoundary()
+        val boundary = model.askBoundary(reaching = attached)
         val sent = if (source == null || boundary == null) {
             null
         } else {
             coordinator.ask(
                 asked, source, boundary, place,
                 seriesScope = if (includeSeries) seriesResolution.scope(source, boundary, seriesVolumes) else null,
+                highlight = attached,
             )
         }
         if (sent == null) {
@@ -525,15 +544,20 @@ private fun AskSheetBody(
         }
         isStillOpening = false
         question = ""
+        if (attached != null) onHighlightChange(null)
         return true
     }
 
     // The job's question again, from where the reader is now and with the
-    // earlier books it was asked with.
+    // earlier books and the passage it was asked with — the passage only as
+    // far as where the reader is now reaches (the coordinator cuts it there).
     fun askAgain(failed: AskJob) {
         val source = model.askBookSource() ?: return
-        val boundary = model.askBoundary() ?: return
-        coordinator.ask(failed.question, source, boundary, failed.answerer, seriesScope = failed.seriesScope?.withCurrent(source, boundary))
+        val boundary = model.askBoundary(reaching = failed.highlight) ?: return
+        coordinator.ask(
+            failed.question, source, boundary, failed.answerer, seriesScope = failed.seriesScope?.withCurrent(source, boundary),
+            highlight = failed.highlight,
+        )
     }
 
     // The series half of a new question: its own send button where an earlier
@@ -632,7 +656,15 @@ private fun AskSheetBody(
             question = ""
             askAgain(full)
         },
-        cancel = { coordinator.cancel(uuid) },
+        // A first question cancelled gives its passage back to the field, as a
+        // cancelled follow-up gives the exchange before it back: the reader
+        // would otherwise have to find and select it on the page again (the
+        // 11 Dec review of PR #27, finding 10). Not over a passage the reader
+        // has attached since.
+        cancel = {
+            AskHighlightState.restoredOnCancel(coordinator.job(uuid), highlight)?.let(onHighlightChange)
+            coordinator.cancel(uuid)
+        },
         // The conversation goes, and the selector comes back at the default.
         askAnother = {
             coordinator.discard(uuid)
@@ -643,7 +675,13 @@ private fun AskSheetBody(
         // itself after two minutes is a Copy that sometimes does nothing.
         copy = { Clipboard.copy(context, it, lifetime = null) },
         // Only where Gemini Nano can answer, and only when the reader asks.
-        answerOnDevice = if (coordinator.isReady) ({ coordinator.ask(it, model, AskAnswerer.DEVICE) }) else null,
+        // A first question asked about a passage is asked about it on the
+        // phone too; a follow-up has none.
+        answerOnDevice = if (coordinator.isReady) {
+            ({ asked -> coordinator.ask(asked, model, AskAnswerer.DEVICE, highlight = coordinator.job(uuid)?.highlight) })
+        } else {
+            null
+        },
         done = onDone,
         sourceTitle = { model.title(it.passage.spineIndex, it.passage.start) },
         canOpenSource = { source, scope -> AskSourcePlace.canOpen(source, scope, uuid) },
@@ -682,7 +720,9 @@ private fun AskSheetBody(
             // fails or times out with nothing leaves the field as it is.
             onStopAndSend = { includeSeries ->
                 if (question.isNotBlank()) {
-                    voice.stop(sending = { actions.submit(question, ComposerMode.of(coordinator.job(uuid), choices), includeSeries) })
+                    voice.stop(sending = {
+                        actions.submit(question, ComposerMode.of(coordinator.job(uuid), choices), includeSeries, highlighted = highlight != null)
+                    })
                 }
             },
             // An edited transcript is no longer the one the alternatives were
@@ -715,6 +755,8 @@ private fun AskSheetBody(
         // Typing is what a reader who opened this means to do, unless they opened it to speak.
         focusesField = remember(uuid) { voice.pendingLaunchBookUuid != uuid },
         voice = voiceView,
+        highlight = highlight,
+        onClearHighlight = { onHighlightChange(null) },
     )
 
     if (showingSettings) {
@@ -937,17 +979,40 @@ internal class AskSheetActions(
      * fresh conversation. One place, so Send, the keyboard and a dictation
      * that is sent as it ends all go the same way.
      *
+     * @param highlighted whether a passage from the page is attached: the
+     *   question is then a new one about it, at the conversation's place, and
+     *   never a follow-up. A follow-up is bounded where its conversation
+     *   began, which a passage the reader has read to since may lie past.
      * @return whether it went.
      */
-    fun submit(text: String, mode: ComposerMode, includeSeries: Boolean = false): Boolean {
+    fun submit(text: String, mode: ComposerMode, includeSeries: Boolean = false, highlighted: Boolean = false): Boolean {
         val asked = text.trim()
         if (asked.isEmpty()) return false
         return when (mode) {
             ComposerMode.WAITING -> false
             ComposerMode.NEW_QUESTION -> if (includeSeries) sendSeries(asked) else send(asked)
-            ComposerMode.FOLLOW_UP -> followUp(asked)
+            ComposerMode.FOLLOW_UP -> if (highlighted) askAnew(asked) else followUp(asked)
             ComposerMode.ANOTHER -> askAnew(asked)
         }
+    }
+}
+
+/**
+ * The passage attached to the next question, as the sheet decides about it.
+ *
+ * Android's own, beside Swift's: the selection menu's Ask opens the sheet on
+ * whatever is there — an answer being worked out, or one waiting to be read —
+ * and attaches the passage to the next question, where Swift threw that
+ * answer away as the sheet opened (the 11 Dec review of PR #27, finding 1).
+ */
+internal object AskHighlightState {
+    /**
+     * The passage a Cancel gives back to the field: a working first
+     * question's own, unless another passage is attached already.
+     */
+    fun restoredOnCancel(job: AskJob?, attached: AskHighlight?): AskHighlight? {
+        if (attached != null || job == null || !job.state.isWorking || job.earlier.isNotEmpty()) return null
+        return job.highlight
     }
 }
 
@@ -1007,6 +1072,10 @@ internal enum class ComposerMode {
  *   caption and the card for the earlier books not on the phone.
  * @param voice Ask by voice, or null where the phone cannot listen: no
  *   microphone is drawn then.
+ * @param highlight the passage attached to the next question, shown above the
+ *   field with the way to take it off ([onClearHighlight]), whatever the
+ *   field will send. Swift drew it only with a new question while sending it
+ *   with any, so on an iPad a passage could go unseen.
  */
 @Composable
 internal fun AskSheetContent(
@@ -1027,6 +1096,8 @@ internal fun AskSheetContent(
     setupNudge: SetupNudge? = null,
     series: AskSeriesView? = null,
     voice: AskVoiceView? = null,
+    highlight: AskHighlight? = null,
+    onClearHighlight: () -> Unit = {},
 ) {
     // What the pill under the latest turn has to say, when it has anything:
     // nothing for a notice or a failure, which have nothing to disclose, and
@@ -1055,7 +1126,7 @@ internal fun AskSheetContent(
     val density = LocalDensity.current
 
     fun submit(includeSeries: Boolean) {
-        if (actions.submit(question, mode, includeSeries)) focusManager.clearFocus()
+        if (actions.submit(question, mode, includeSeries, highlighted = highlight != null)) focusManager.clearFocus()
     }
 
     // Ask another: the conversation goes, and the field is ready to type into.
@@ -1093,13 +1164,14 @@ internal fun AskSheetContent(
                     LatestTurn(job, offered, sheetActions, pill, latest)
                 }
                 else -> NewQuestion(
-                    chips, onQuestionChange, isStillOpening, sheetActions, focusesField, focus, answererChoice,
-                    setupNudge.takeIf { isReady }, series,
+                    // No chips over a passage: the question is about it.
+                    if (highlight == null) chips else emptyList(), onQuestionChange, isStillOpening, sheetActions, focusesField, focus,
+                    answererChoice, setupNudge.takeIf { isReady }, series,
                 )
             }
         }
         if (notice == null) {
-            Composer(question, onQuestionChange, mode, conversing = job?.engine != null, focus, ::submit, series, voice)
+            Composer(question, onQuestionChange, mode, conversing = job?.engine != null, focus, ::submit, series, voice, highlight, onClearHighlight)
         }
     }
 }
@@ -1231,29 +1303,139 @@ private fun Stack(modifier: Modifier = Modifier, content: @Composable ColumnScop
 
 /**
  * The reader's question, as a messages screen draws one: on the right, in a
- * bubble, said as "You asked:" to a screen reader.
+ * bubble, said as "You asked:" to a screen reader. A question about a passage
+ * quotes it above the question, inside the bubble, and is said with it.
  */
 @Composable
-private fun QuestionBubble(text: String) {
+private fun QuestionBubble(text: String, highlight: String? = null) {
     val shape = RoundedCornerShape(14.dp)
     Row(
         Modifier
             .fillMaxWidth()
-            .semantics(mergeDescendants = true) { contentDescription = AskAICopy.sheetYouAsked(text) },
+            .semantics(mergeDescendants = true) { contentDescription = AskAICopy.sheetYouAsked(text, about = highlight) },
         horizontalArrangement = Arrangement.End,
     ) {
         Spacer(Modifier.width(Metrics.spacing48))
-        SelectionContainer(Modifier.weight(1f, fill = false)) {
-            Text(
-                text,
-                style = Typography.body,
-                color = Palette.ink,
-                modifier = Modifier
+        if (highlight == null) {
+            SelectionContainer(Modifier.weight(1f, fill = false)) {
+                Text(
+                    text,
+                    style = Typography.body,
+                    color = Palette.ink,
+                    modifier = Modifier
+                        .widthIn(max = BUBBLE_WIDTH)
+                        .background(Palette.surface, shape)
+                        .border(1.dp, Palette.border, shape)
+                        .padding(vertical = Metrics.spacing8, horizontal = Metrics.spacing12),
+                )
+            }
+        } else {
+            Column(
+                Modifier
+                    .weight(1f, fill = false)
                     .widthIn(max = BUBBLE_WIDTH)
                     .background(Palette.surface, shape)
                     .border(1.dp, Palette.border, shape)
-                    .padding(vertical = Metrics.spacing8, horizontal = Metrics.spacing12),
+                    .padding(vertical = Metrics.spacing8, horizontal = Metrics.spacing12)
+                    .testTag("ask.question.highlighted"),
+                verticalArrangement = Arrangement.spacedBy(Metrics.spacing8),
+            ) {
+                HighlightQuote(highlight)
+                SelectionContainer {
+                    Text(text, style = Typography.body, color = Palette.ink)
+                }
+            }
+        }
+    }
+}
+
+/**
+ * A passage from the page, quoted: a tangerine rule and the text beside it,
+ * on two lines with its whitespace folded, and — when it does not fit them —
+ * a tap opens it whole in a small box that scrolls, so a long quote never
+ * takes over the sheet.
+ *
+ * Whether it fits is measured. Swift guessed from a character count (90),
+ * which left a quote cut short at a larger text size, or on a narrow phone,
+ * with no way to see the rest (the 11 Dec review of PR #27, finding 8). And
+ * cut at its end: Android draws a middle ellipsis on one line only, where
+ * Swift's two lines are cut in the middle.
+ */
+@Composable
+private fun HighlightQuote(text: String, modifier: Modifier = Modifier) {
+    val folded = remember(text) { text.split(Regex("\\s+")).filter { it.isNotEmpty() }.joinToString(" ") }
+    var expanded by remember(text) { mutableStateOf(false) }
+    var overflows by remember(text) { mutableStateOf(false) }
+    val rule = Palette.tangerine
+    Box(
+        modifier
+            .fillMaxWidth()
+            .drawBehind {
+                val width = 2.5.dp.toPx()
+                val inset = 2.dp.toPx()
+                drawRoundRect(rule, topLeft = Offset(0f, inset), size = Size(width, size.height - inset * 2), cornerRadius = CornerRadius(width / 2))
+            }
+            .padding(start = 2.5.dp + Metrics.spacing8)
+            .testTag("ask.highlight.quote"),
+    ) {
+        if (expanded) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = HIGHLIGHT_EXPANDED_HEIGHT)
+                    .verticalScroll(rememberScrollState())
+                    .clickable { expanded = false }
+                    .testTag("ask.highlight.expanded"),
+            ) {
+                Text(text, style = Typography.footnote, color = Palette.inkSecondary, modifier = Modifier.fillMaxWidth())
+            }
+        } else {
+            Text(
+                folded,
+                style = Typography.footnote,
+                color = Palette.inkSecondary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                onTextLayout = { overflows = it.hasVisualOverflow },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (overflows) Modifier.clickable { expanded = true } else Modifier),
             )
+        }
+    }
+}
+
+/** The tallest an opened quote grows before it scrolls: Swift's 96. */
+private val HIGHLIGHT_EXPANDED_HEIGHT = 96.dp
+
+/**
+ * The passage attached to the question being written, over the field, with
+ * the way to take it off.
+ */
+@Composable
+private fun HighlightStrip(text: String, onClear: () -> Unit) {
+    val shape = RoundedCornerShape(if (Palette.isEInk) EInk.radius else 10.dp)
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(Palette.surface, shape)
+            .border(if (Palette.isEInk) EInk.outline else 1.dp, if (Palette.isEInk) Palette.ink else Palette.border, shape)
+            .padding(start = Metrics.spacing12, end = Metrics.spacing4, top = Metrics.spacing8, bottom = Metrics.spacing8)
+            .testTag("ask.highlight.strip"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Metrics.spacing8),
+    ) {
+        HighlightQuote(text, Modifier.weight(1f).semantics(mergeDescendants = true) { contentDescription = AskAICopy.sheetSelectedText(text) })
+        Box(
+            Modifier
+                .size(if (Palette.isEInk) EInk.target else 40.dp)
+                .clip(CircleShape)
+                .clickable(role = Role.Button, onClick = onClear)
+                .semantics { contentDescription = AskAICopy.SHEET_CLEAR_HIGHLIGHT }
+                .testTag("ask.highlight.clear"),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(painterResource(Symbols.xmark), contentDescription = null, tint = Palette.inkTertiary, modifier = Modifier.size(14.dp))
         }
     }
 }
@@ -1277,7 +1459,7 @@ private fun AnswerText(text: String, modifier: Modifier = Modifier) {
 @Composable
 private fun EarlierTurn(exchange: AskJob.Exchange, scope: AskScope?, actions: AskSheetActions) {
     Stack(Modifier.testTag("ask.turn.earlier")) {
-        QuestionBubble(exchange.question)
+        QuestionBubble(exchange.question, exchange.highlight?.text)
         AnswerText(exchange.answer.text)
         AskSourcesRow(
             sources = exchange.answer.sources,
@@ -1293,7 +1475,7 @@ private fun EarlierTurn(exchange: AskJob.Exchange, scope: AskScope?, actions: As
 @Composable
 private fun LatestTurn(job: AskJob, offered: List<AskAnswerer>, actions: AskSheetActions, pill: @Composable () -> Unit, modifier: Modifier) {
     Stack(modifier.testTag("ask.turn.latest")) {
-        QuestionBubble(job.question)
+        QuestionBubble(job.question, job.highlight?.text)
         when (val state = job.state) {
             is AskJob.State.Working -> Working(job, actions, pill)
             // An answer with no prose in it is a failure that got this far:
@@ -1562,17 +1744,25 @@ private fun Composer(
     onSubmit: (includeSeries: Boolean) -> Unit,
     series: AskSeriesView?,
     voice: AskVoiceView?,
+    highlight: AskHighlight? = null,
+    onClearHighlight: () -> Unit = {},
 ) {
     val waiting = mode == ComposerMode.WAITING
     val canSend = question.isNotBlank() && !waiting
-    val placeholder = when (mode) {
-        ComposerMode.NEW_QUESTION -> AskAICopy.SHEET_FIELD_NEW
-        ComposerMode.FOLLOW_UP -> AskAICopy.SHEET_FIELD_FOLLOW_UP
-        ComposerMode.ANOTHER -> AskAICopy.SHEET_FIELD_ANOTHER
-        // Waiting, the field says what it will do once the answer is in: a
-        // follow-up only where there is a conversation to follow. Gemini
-        // Nano's answer never promises one.
-        ComposerMode.WAITING -> if (conversing) AskAICopy.SHEET_FIELD_FOLLOW_UP else AskAICopy.SHEET_FIELD_ANOTHER
+    // With a passage attached, Send asks about it — once the answer on screen
+    // is in, if one is being worked out — and is never a follow-up.
+    val followsUp = mode == ComposerMode.FOLLOW_UP && highlight == null
+    val placeholder = when {
+        highlight != null -> AskAICopy.SHEET_FIELD_HIGHLIGHTED
+        else -> when (mode) {
+            ComposerMode.NEW_QUESTION -> AskAICopy.SHEET_FIELD_NEW
+            ComposerMode.FOLLOW_UP -> AskAICopy.SHEET_FIELD_FOLLOW_UP
+            ComposerMode.ANOTHER -> AskAICopy.SHEET_FIELD_ANOTHER
+            // Waiting, the field says what it will do once the answer is in: a
+            // follow-up only where there is a conversation to follow. Gemini
+            // Nano's answer never promises one.
+            ComposerMode.WAITING -> if (conversing) AskAICopy.SHEET_FIELD_FOLLOW_UP else AskAICopy.SHEET_FIELD_ANOTHER
+        }
     }
     // The series is a new question's to take: a follow-up keeps the books its conversation began with.
     val seriesTitle = series?.buttonTitle?.takeIf { mode == ComposerMode.NEW_QUESTION }
@@ -1594,10 +1784,11 @@ private fun Composer(
                 .fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(Metrics.spacing8),
         ) {
+            if (highlight != null) HighlightStrip(highlight.text, onClearHighlight)
             if (voice != null && alternatives.isNotEmpty()) VoiceAlternativesBar(alternatives, voice.onApply)
             if (voice != null && banner != null) VoiceBanner(banner, voice.onOpenSettings)
             if (voice != null && listening) {
-                VoiceLiveField(voice, followUp = mode == ComposerMode.FOLLOW_UP, canSend = !waiting, showsSend = seriesTitle == null)
+                VoiceLiveField(voice, followUp = followsUp, canSend = !waiting, showsSend = seriesTitle == null)
             } else {
                 Row(
                     Modifier
@@ -1627,7 +1818,7 @@ private fun Composer(
                     )
                     if (voice != null) VoiceMicButton(enabled = !waiting, onClick = voice.onMic)
                     if (seriesTitle == null) {
-                        SendButton(enabled = canSend, followUp = mode == ComposerMode.FOLLOW_UP, onClick = { onSubmit(false) })
+                        SendButton(enabled = canSend, followUp = followsUp, onClick = { onSubmit(false) })
                     }
                 }
             }
