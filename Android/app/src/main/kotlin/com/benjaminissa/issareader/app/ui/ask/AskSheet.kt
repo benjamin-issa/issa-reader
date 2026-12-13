@@ -29,11 +29,13 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -51,6 +53,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -150,6 +153,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -173,8 +178,8 @@ import kotlin.math.roundToInt
  *
  * Material's bottom sheet in the palette, half the screen high first so the
  * page the question is about stays visible behind it, growing to the full
- * height only when an answer genuinely needs the room — the iPhone's medium
- * and large detents.
+ * height only when an answer genuinely needs the room or the keyboard is up —
+ * the iPhone's medium and large detents ([AskSheetDetent]).
  *
  * @param app the reader's library and its downloads, which the earlier books
  *   of a series are found in and fetched through; null in a screen built
@@ -187,7 +192,7 @@ import kotlin.math.roundToInt
  *   question sent from here, whatever is on screen, and shown above the field
  *   until then. [onHighlightChange] takes it off, when it is sent or removed.
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun AskSheet(
     model: ReaderModel,
@@ -202,7 +207,8 @@ fun AskSheet(
     val uuid = model.book.uuid
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
     val scope = rememberCoroutineScope()
-    var large by remember(uuid) { mutableStateOf(false) }
+    // Whether an answer has outgrown the half sheet: measured, as the iPhone's is.
+    var answerIsTall by remember(uuid) { mutableStateOf(false) }
     var closed by remember(uuid) { mutableStateOf(false) }
     // A name for this presentation, so a voice turn belongs to the sheet that started it.
     val sheetId = remember(uuid) { UUID.randomUUID() }
@@ -275,6 +281,24 @@ fun AskSheet(
         contentColor = Palette.ink,
         dragHandle = { SheetGrabber() },
     ) {
+        // Read here, inside the sheet: it is a window of its own, and the
+        // keyboard's insets arrive in it rather than in the reader's. A
+        // hardware keyboard raises nothing on the screen, and the half sheet
+        // stays as it is.
+        val detent = AskSheetDetent.of(answerIsTall = answerIsTall, keyboardIsUp = WindowInsets.isImeVisible)
+        // The iPhone's sheet goes to its large detent when asked. Material's
+        // does not: the October port only lifted the body's height cap, so
+        // the sheet stayed at half height, a long answer cut off at the foot
+        // of the screen and the field under the keyboard. Once for each
+        // change, so a reader who drags it back down is left there.
+        LaunchedEffect(detent) {
+            if (detent != AskSheetDetent.LARGE) return@LaunchedEffect
+            // At rest first: the sheet may still be rising as the keyboard does.
+            val resting = snapshotFlow { sheetState.currentValue.takeIf { it == sheetState.targetValue } }
+                .filterNotNull()
+                .first { it != SheetValue.Hidden }
+            if (detent.opens(resting)) sheetState.expand()
+        }
         AskSheetBody(
             model = model,
             coordinator = coordinator,
@@ -284,11 +308,11 @@ fun AskSheet(
             appScope = appScope ?: scope,
             highlight = highlight,
             onHighlightChange = onHighlightChange,
-            height = if (large) null else LocalConfiguration.current.screenHeightDp.dp * MEDIUM_FRACTION,
+            height = if (detent == AskSheetDetent.LARGE) null else LocalConfiguration.current.screenHeightDp.dp * MEDIUM_FRACTION,
             onContentHeight = { height ->
                 // A little slack: the detent is about whether the answer fits,
                 // not about the last two points of a footer.
-                if (height > LARGE_THRESHOLD) large = true
+                if (height > LARGE_THRESHOLD) answerIsTall = true
             },
             onDone = ::dismiss,
             onOpenSource = { passage ->
@@ -310,6 +334,46 @@ private const val MEDIUM_FRACTION = 0.5f
 
 /** Taller than this and an answer opens the sheet to its full height. */
 private val LARGE_THRESHOLD = 300.dp
+
+/**
+ * The sheet's height: the iPhone's medium and large detents.
+ *
+ * Android's own: on the iPhone the system takes a medium sheet to its large
+ * detent when the keyboard shows, and the reader screen asks for it when an
+ * answer is tall (`askDetent`). Material's sheet does neither by itself.
+ */
+internal enum class AskSheetDetent {
+    /** Half the screen, the page the question is about still in view above it. */
+    MEDIUM,
+
+    /** The whole height. */
+    LARGE,
+    ;
+
+    /**
+     * Whether a sheet at rest at [resting] is opened to its full height: from
+     * half height only. One already open is left, and one going away is not
+     * brought back.
+     */
+    @OptIn(ExperimentalMaterial3Api::class)
+    fun opens(resting: SheetValue): Boolean = this == LARGE && resting == SheetValue.PartiallyExpanded
+
+    companion object {
+        /**
+         * Large while the keyboard is up, since at half height it rises over
+         * the field and the passage above it, and once an answer has
+         * outgrown the half sheet, since it is otherwise cut off at the
+         * screen's foot. Back to half height when the keyboard goes, unless
+         * the answer needs the room: the page stays in view while one is
+         * worked out.
+         *
+         * @param keyboardIsUp whether a keyboard is on the screen. A hardware
+         *   keyboard is not, and leaves a half sheet at half height.
+         */
+        fun of(answerIsTall: Boolean, keyboardIsUp: Boolean): AskSheetDetent =
+            if (answerIsTall || keyboardIsUp) LARGE else MEDIUM
+    }
+}
 
 /** The sheet's own state, between the coordinator and the drawing. */
 @Composable
