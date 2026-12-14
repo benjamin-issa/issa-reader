@@ -6,11 +6,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DoubleState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -27,6 +27,7 @@ import com.benjaminissa.issareader.app.reader.PageSnapshot
 import com.benjaminissa.issareader.app.reader.ReaderModel
 import com.benjaminissa.issareader.render.EInkNarrationMark
 import com.benjaminissa.issareader.render.PageTurn
+import com.benjaminissa.issareader.render.PageTurnStyle
 import com.benjaminissa.issareader.render.android.PageDrawing
 import com.benjaminissa.issareader.ui.color
 import kotlinx.coroutines.isActive
@@ -46,6 +47,10 @@ data class PageInsets(val top: Dp, val leading: Dp, val bottom: Dp, val trailing
  * the model says: the page being turned to is the page the moment the turn is
  * made, and the one sliding away is not there at all.
  *
+ * Curl draws in a layer of its own, [PageCurlLayer], which folds the top page
+ * where the others slide it; the turner, the frame loop and the page at rest
+ * are the same for every style.
+ *
  * @param pageWidth the page's own width inside its margins, in dp; [pageHeight] likewise.
  */
 @Composable
@@ -60,15 +65,45 @@ fun PageTrackView(
     // Read here, so the track is told when the page is re-flowed in place —
     // the same chapter and page number, different lines.
     model.pageKey
-    PageTrackLayer(
-        turner = turner,
-        live = model.currentSnapshot(),
-        paper = model.style.theme.background.color,
-        pageWidth = pageWidth,
-        pageHeight = pageHeight,
-        insets = insets,
-        modifier = modifier,
-    )
+    if (turner.style == PageTurnStyle.CURL) {
+        PageCurlLayer(
+            turner = turner,
+            live = model.currentSnapshot(),
+            paper = model.style.theme.background.color,
+            pageWidth = pageWidth,
+            pageHeight = pageHeight,
+            insets = insets,
+            modifier = modifier,
+        )
+    } else {
+        PageTrackLayer(
+            turner = turner,
+            live = model.currentSnapshot(),
+            paper = model.style.theme.background.color,
+            pageWidth = pageWidth,
+            pageHeight = pageHeight,
+            insets = insets,
+            modifier = modifier,
+        )
+    }
+}
+
+/**
+ * The turner's clock, sampled once a frame while there is a motion to run:
+ * what moves a turning page, in every style. Nothing else animates it.
+ *
+ * Read it only inside drawing blocks, so that a frame redraws the page and
+ * recomposes nothing.
+ */
+@Composable
+internal fun rememberTurnClock(turner: PageTurner): DoubleState {
+    val time = remember { mutableDoubleStateOf(turner.now()) }
+    val motion = turner.motion
+    LaunchedEffect(motion) {
+        if (motion == null) return@LaunchedEffect
+        while (isActive) withFrameNanos { time.doubleValue = turner.now() }
+    }
+    return time
 }
 
 @Composable
@@ -84,14 +119,7 @@ private fun PageTrackLayer(
     val width = pageWidth + insets.leading + insets.trailing
     val height = pageHeight + insets.top + insets.bottom
 
-    // The turner moves the page by its own clock, sampled once a frame while
-    // there is a motion to run. Nothing else animates it.
-    var time by remember { mutableDoubleStateOf(turner.now()) }
-    val motion = turner.motion
-    LaunchedEffect(motion) {
-        if (motion == null) return@LaunchedEffect
-        while (isActive) withFrameNanos { time = turner.now() }
-    }
+    val time by rememberTurnClock(turner)
 
     val scene = turner.scene
     val style = turner.style

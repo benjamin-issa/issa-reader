@@ -2,6 +2,7 @@ package com.benjaminissa.issareader.app.ui.reader
 
 import com.benjaminissa.issareader.app.reader.PageSize
 import com.benjaminissa.issareader.app.reader.ReaderModel
+import com.benjaminissa.issareader.render.PageCurl
 import com.benjaminissa.issareader.render.PageTurn
 import com.benjaminissa.issareader.render.PageTurnStyle
 import kotlinx.coroutines.CoroutineScope
@@ -59,6 +60,7 @@ class PageTurnerTest {
     private fun turner(opened: Opened, clock: Clock, style: PageTurnStyle = PageTurnStyle.SLIDE): PageTurner {
         val turner = PageTurner(opened.model, opened.scope) { clock.now }
         turner.width = WIDTH
+        turner.height = HEIGHT
         turner.adopt(style)
         return turner
     }
@@ -424,7 +426,140 @@ class PageTurnerTest {
         opened.opening.tearDown()
     }
 
+    // Curl: Cover's turner, and the finger's height for the corner
+
+    /** The model commits once, on release, and the corner went where the finger did. */
+    @Test
+    fun `a curl dragged from the lower half lifts the bottom corner, and turns once when thrown`() = test {
+        val opened = opened()
+        val model = opened.model
+        val clock = Clock()
+        val turner = turner(opened, clock, PageTurnStyle.CURL)
+
+        assertTrue(turner.dragChanged(300.0, -110.0, startY = 500.0, translationY = -40.0))
+        assertEquals(PageCurl.Hold(PageCurl.Corner.BOTTOM, -40.0), turner.curlHold)
+        turner.dragChanged(300.0, -150.0, startY = 500.0, translationY = -70.0)
+        assertEquals("the corner follows the finger up", -70.0, turner.curlHold.lift, 0.0)
+        assertEquals(140 / WIDTH, turner.progress(clock.now), 1e-9)
+        val next = turner.scene?.other as? PageTurner.Other.Page ?: return@test fail("the next page should be beneath")
+        assertEquals(1, next.snapshot.page.index)
+        assertEquals("nothing is committed while the finger is down", 0, model.pageIndex)
+
+        turner.dragEnded(-500.0, translationY = -80.0)
+        assertEquals("let go where the finger lifted", PageCurl.Hold(PageCurl.Corner.BOTTOM, -80.0), turner.curlHold)
+        until { model.pageIndex == 1 }
+        assertEquals(true, turner.scene?.liveIsArriving)
+
+        clock.now += 1.0
+        until { turner.motion == null }
+        repeat(20) { runCurrent() }
+        assertNull("at rest on the new page", turner.scene)
+        assertEquals("and the model moved once", 1, model.pageIndex)
+        opened.opening.tearDown()
+    }
+
+    @Test
+    fun `a curl let go short of halfway goes back, and the model stays where it was`() = test {
+        val opened = opened()
+        val model = opened.model
+        val clock = Clock()
+        val turner = turner(opened, clock, PageTurnStyle.CURL)
+        val before = model.pageKey
+
+        turner.dragChanged(300.0, -60.0, startY = 100.0, translationY = 30.0)
+        assertEquals("a finger in the top half lifts the top corner", PageCurl.Hold(PageCurl.Corner.TOP, 30.0), turner.curlHold)
+        turner.dragEnded(0.0)
+        val spring = turner.motion as? PageTurn.Motion.Spring ?: return@test fail("settles back along the spring")
+        assertEquals(0.0, spring.to, 0.0)
+
+        clock.now += 1.0
+        until { turner.motion == null }
+        repeat(20) { runCurrent() }
+        assertNull(turner.scene)
+        assertEquals(before, model.pageKey)
+        opened.opening.tearDown()
+    }
+
+    /** Taps never wait for a curl to finish, and each is turned by the bottom corner whatever the last finger held. */
+    @Test
+    fun `curl taps chain, each by the bottom corner`() = test {
+        val opened = opened()
+        val clock = Clock()
+        val turner = turner(opened, clock, PageTurnStyle.CURL)
+        turner.dragChanged(300.0, -60.0, startY = 100.0, translationY = 30.0)
+        turner.dragEnded(0.0)
+        assertEquals(PageCurl.Corner.TOP, turner.curlHold.corner)
+        var committed = false
+
+        turner.requestTurn(true)
+        turner.requestTurn(true)
+        turner.requestTurn(true)
+        turner.requestTurn(false) { committed = true }
+        until { committed }
+
+        assertEquals(2, opened.model.pageIndex)
+        assertEquals(PageCurl.Hold.TAP, turner.curlHold)
+        val scene = turner.scene ?: return@test fail("the last turn is curling")
+        assertEquals(PageTurn.Direction.BACKWARD, scene.direction)
+        assertEquals(0.0, turner.progress(clock.now), 0.0)
+        opened.opening.tearDown()
+    }
+
+    @Test
+    fun `Curl keeps the neighbouring chapters, as Slide and Cover do`() = test {
+        val opened = opened()
+        val turner = turner(opened, Clock(), PageTurnStyle.INSTANT)
+        assertFalse(opened.model.keepsNeighbours)
+
+        turner.adopt(PageTurnStyle.CURL)
+        assertTrue("the page beneath a curl at a chapter's edge is the next chapter's", opened.model.keepsNeighbours)
+        turner.style = PageTurnStyle.INSTANT
+        assertFalse(opened.model.keepsNeighbours)
+        turner.style = PageTurnStyle.CURL
+        assertTrue(opened.model.keepsNeighbours)
+        opened.opening.tearDown()
+    }
+
+    /**
+     * A tap's curl caught by a finger halfway: the same page, at the same
+     * progress, folded at the same place — kept on the bottom corner the tap
+     * lifted, though the finger is in the top half, which from rest would
+     * lift the top one.
+     */
+    @Test
+    fun `a curl caught mid-turn is held where it was, by the corner it was turning by`() = test {
+        val opened = opened()
+        val clock = Clock()
+        val turner = turner(opened, clock, PageTurnStyle.CURL)
+        turn(turner)
+        clock.now += turner.timing.duration / 2
+        val drawn = PageCurl.shape(WIDTH, HEIGHT, turner.progress(clock.now), PageTurn.Direction.FORWARD, turner.curlHold.corner, turner.curlHold.lift)
+
+        turner.dragChanged(300.0, 10.0, startY = 50.0, translationY = 5.0)
+
+        val scene = turner.scene ?: return@test fail("held mid-turn")
+        assertEquals("the page that arrived is now the one leaving, back", PageTurn.Direction.BACKWARD, scene.direction)
+        assertFalse(scene.liveIsArriving)
+        assertEquals(PageCurl.Hold.TAP, turner.curlHold)
+        val held = PageCurl.shape(WIDTH, HEIGHT, turner.progress(clock.now), scene.direction, turner.curlHold.corner, turner.curlHold.lift)
+        assertEquals(drawn.progress, held.progress, 1e-9)
+        for ((before, after) in listOf(drawn.stay to held.stay, drawn.turned to held.turned, drawn.flap to held.flap, listOf(drawn.tip) to listOf(held.tip))) {
+            assertEquals(before.size, after.size)
+            for ((a, b) in before.zip(after)) {
+                assertTrue("$a moved to $b", kotlin.math.hypot(a.x - b.x, a.y - b.y) < 1e-6)
+            }
+        }
+
+        // And from there it goes with the finger.
+        turner.dragChanged(300.0, 40.0, startY = 50.0, translationY = -15.0)
+        assertEquals(PageCurl.Corner.BOTTOM, turner.curlHold.corner)
+        assertEquals(PageCurl.Hold.TAP.lift - 20.0, turner.curlHold.lift, 1e-9)
+        assertEquals(1, opened.model.pageIndex)
+        opened.opening.tearDown()
+    }
+
     private companion object {
         const val WIDTH = 400.0
+        const val HEIGHT = 600.0
     }
 }

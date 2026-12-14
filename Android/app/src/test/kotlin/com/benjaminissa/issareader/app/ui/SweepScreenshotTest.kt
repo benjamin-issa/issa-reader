@@ -85,7 +85,9 @@ import com.benjaminissa.issareader.app.ui.settings.CustomServerEntry
 import com.benjaminissa.issareader.app.reader.ReaderModel
 import com.benjaminissa.issareader.ask.AskHighlight
 import com.benjaminissa.issareader.epub.BookPages
+import com.benjaminissa.issareader.render.PageTurnStyle
 import com.benjaminissa.issareader.render.ReaderStyle
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.dp
 import com.github.takahirom.roborazzi.captureRoboImage
 import com.github.takahirom.roborazzi.captureScreenRoboImage
@@ -918,7 +920,11 @@ abstract class SweepScreenshotTest(private val device: Sweep.Device, private val
     }
 
     /** The reader on [printedPagesBook], with [style], and [sheet] shown over it. */
-    private fun showPrintedBook(style: ReaderStyle = ReaderStyle(), sheet: ReaderSheetKind? = null): ReaderOpening {
+    private fun showPrintedBook(
+        style: ReaderStyle = ReaderStyle(),
+        sheet: ReaderSheetKind? = null,
+        pageTurn: PageTurnStyle = PageTurnStyle.SLIDE,
+    ): ReaderOpening {
         val opening = ReaderOpening(printedPagesBook(), title = "The Stairs")
         val model = opening.model(deviceScope, Dispatchers.Main, style = style, scale = compose.density.density.toDouble())
         val defaults = InMemoryKeyValueStore().apply {
@@ -927,6 +933,7 @@ abstract class SweepScreenshotTest(private val device: Sweep.Device, private val
         }
         val settings = PlaybackSettings(InMemoryKeyValueStore()).apply {
             readerStyle = style
+            this.pageTurn = pageTurn
             if (eink) einkMode = true
         }
         compose.setContent {
@@ -964,6 +971,36 @@ abstract class SweepScreenshotTest(private val device: Sweep.Device, private val
         try {
             driver.waitForNode(hasText("1 / 12"))
             capture("readerBookPage")
+        } finally {
+            opening.tearDown()
+        }
+    }
+
+    /**
+     * A page curling under a finger held 40 % of the way across, having gone
+     * down in the lower half and moved up a little: the bottom corner lifted
+     * and folded over, the next page beneath, and the bars where they were —
+     * only the page curls. The iPhone's sweep has no such picture: its curl is
+     * UIKit's, and this one is drawn by the app.
+     */
+    @Test
+    fun readerCurl() {
+        // E-Ink mode never curls: its turns are all None.
+        if (eink) return
+        val opening = showPrintedBook(pageTurn = PageTurnStyle.CURL)
+        try {
+            val density = compose.density.density
+            val width = device.width.toFloat()
+            val y = device.height * 0.62f
+            val start = Offset((width - 30) * density, y * density)
+            // Past the ten points a drag waits for, then 40 % of the width.
+            val held = Offset((width - 30 - 10 - 0.4f * width) * density, (y - 40) * density)
+            compose.onRoot().performTouchInput {
+                down(start)
+                moveTo(held)
+            }
+            capture("readerCurl")
+            compose.onRoot().performTouchInput { up() }
         } finally {
             opening.tearDown()
         }

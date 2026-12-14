@@ -11,10 +11,14 @@ import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
 import com.benjaminissa.issareader.app.reader.PageSize
 import com.benjaminissa.issareader.render.EInkNarrationMark
+import com.benjaminissa.issareader.render.PageCurl
 import com.benjaminissa.issareader.render.PageTurnStyle
 import com.benjaminissa.issareader.ui.color
+import kotlin.math.abs
 import kotlin.math.floor
+import kotlin.math.hypot
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsMatcher
@@ -558,24 +562,68 @@ class ReaderScreenshotTest {
     }
 
     @Test
-    fun slideMidTurn() = midTurn(PageTurnStyle.SLIDE, "reader-turn-slide")
+    fun slideMidTurn() {
+        midTurn(PageTurnStyle.SLIDE, "reader-turn-slide")
+    }
 
     @Test
-    fun coverMidTurn() = midTurn(PageTurnStyle.COVER, "reader-turn-cover")
+    fun coverMidTurn() {
+        midTurn(PageTurnStyle.COVER, "reader-turn-cover")
+    }
 
     /**
-     * A tap's turn caught 40 % of the way through, on the turner's own clock:
-     * the page it left and the page it is turning to, both on screen.
+     * The curl Android draws, 40 % of the way through a tap's turn: the page
+     * folding over by its bottom corner, the next page beneath it. Colour is
+     * not in the accessibility tree, so the pixels are read: the back of the
+     * page is washed in the paper's colour, the page beneath shows its own
+     * paper, and the crease casts a shadow on it.
      */
-    private fun midTurn(style: PageTurnStyle, name: String) {
+    @Test
+    fun curlMidTurn() {
+        assertCurlDrawn(midTurn(PageTurnStyle.CURL, "reader-turn-curl"))
+    }
+
+    /** The same on a dark page: the wash is the night's paper, not a light sheet. */
+    @Test
+    fun curlMidTurnNight() {
+        assertCurlDrawn(midTurn(PageTurnStyle.CURL, "reader-turn-curl-night", ReaderTheme.NIGHT))
+    }
+
+    /** At rest a curl draws the page exactly as a slide or a cover does: the style shows only while a page turns. */
+    @Test
+    fun curlAtRestIsThePage() {
+        val track = showTrack()
+        fun drawn(style: PageTurnStyle): android.graphics.Bitmap {
+            compose.runOnIdle {
+                track.turner.width = 402.0
+                track.turner.adopt(style)
+            }
+            repeat(2) { compose.mainClock.advanceTimeByFrame() }
+            return compose.onRoot().captureToImage().asAndroidBitmap()
+        }
+        val curl = drawn(PageTurnStyle.CURL)
+        val slide = drawn(PageTurnStyle.SLIDE)
+        val cover = drawn(PageTurnStyle.COVER)
+        assertTrue("a curl at rest is not the page a slide shows", curl.sameAs(slide))
+        assertTrue(curl.sameAs(cover))
+    }
+
+    /** The page track on its own, with a turner on a clock the test holds. */
+    private class Track(
+        val model: ReaderModel,
+        val turner: PageTurner,
+        val clock: DoubleArray,
+        val theme: ReaderTheme,
+        val density: Float,
+    )
+
+    private fun showTrack(theme: ReaderTheme = ReaderTheme.PAPER): Track {
         val opening = ReaderOpening(alice().readBytes()).also { openings += it }
         val density = compose.activity.resources.displayMetrics.density
-        val model = opening.model(scope, Dispatchers.IO, scale = density.toDouble())
-        val margin = 24.dp
-        val pageWidth = 402.dp - margin * 2
-        val pageHeight = 600.dp
+        val model = opening.model(scope, Dispatchers.IO, style = ReaderStyle(theme = theme), scale = density.toDouble())
+        val pageWidth = 402.dp - TRACK_MARGIN * 2
         runBlocking {
-            model.open(PageSize(floor(pageWidth.value * density.toDouble()), floor(pageHeight.value * density.toDouble())))
+            model.open(PageSize(floor(pageWidth.value * density.toDouble()), floor(TRACK_PAGE_HEIGHT.value * density.toDouble())))
             model.go(2)
         }
         model.setReaderVisible(true)
@@ -586,25 +634,125 @@ class ReaderScreenshotTest {
             IssaTheme(darkTheme = false) {
                 val turnScope = rememberCoroutineScope()
                 turner = remember { PageTurner(model, turnScope) { clock[0] } }
-                Box(Modifier.fillMaxSize().background(ReaderTheme.PAPER.background.color)) {
+                Box(Modifier.fillMaxSize().background(theme.background.color)) {
                     PageTrackView(
-                        model, turner, pageWidth, pageHeight,
-                        PageInsets(0.dp, margin, margin, margin),
-                        Modifier.padding(top = 84.dp),
+                        model, turner, pageWidth, TRACK_PAGE_HEIGHT,
+                        PageInsets(0.dp, TRACK_MARGIN, TRACK_MARGIN, TRACK_MARGIN),
+                        Modifier.padding(top = TRACK_TOP),
                     )
                 }
             }
         }
         compose.mainClock.advanceTimeByFrame()
+        return Track(model, turner, clock, theme, density)
+    }
+
+    /**
+     * A tap's turn caught 40 % of the way through, on the turner's own clock:
+     * the page it left and the page it is turning to, both on screen.
+     */
+    private fun midTurn(style: PageTurnStyle, name: String, theme: ReaderTheme = ReaderTheme.PAPER): Track {
+        val track = showTrack(theme)
+        val turner = track.turner
         compose.runOnIdle {
             turner.width = 402.0
             turner.adopt(style)
             turner.requestTurn(forward = true)
         }
         repeat(3) { compose.mainClock.advanceTimeByFrame() }
-        check(model.pageIndex == 1) { "the turn was not made" }
-        clock[0] += turner.timing.duration * 0.4
+        check(track.model.pageIndex == 1) { "the turn was not made" }
+        track.clock[0] += turner.timing.duration * 0.4
         repeat(2) { compose.mainClock.advanceTimeByFrame() }
         compose.onRoot().captureRoboImage("build/reader-shots/$name.png")
+        return track
+    }
+
+    /**
+     * Reads the curl back off the screen where [PageCurl] says its parts are:
+     * the flap, the page beneath clear of the crease, and the page beneath
+     * just beside it.
+     */
+    private fun assertCurlDrawn(track: Track) {
+        val pixels = compose.onRoot().captureToImage().toPixelMap()
+        val density = track.density.toDouble()
+        val width = 402 * density
+        val pageHeight = TRACK_PAGE_HEIGHT.value * density
+        val height = (TRACK_PAGE_HEIGHT + TRACK_MARGIN).value * density
+        val margin = TRACK_MARGIN.value * density
+        val top = TRACK_TOP.value * density
+        val hold = track.turner.curlHold
+        val scene = checkNotNull(track.turner.scene) { "the page is not mid-turn" }
+        val shape = PageCurl.shape(width, height, track.turner.progress(track.clock[0]), scene.direction, hold.corner, hold.lift * density)
+        val fold = checkNotNull(shape.fold) { "nothing has folded" }
+        assertTrue("a tap's curl is 40 % of the way through: ${shape.progress}", shape.progress in 0.3..0.4)
+        val paper = track.theme.background.color
+        val ink = track.theme.text.color
+        fun at(point: PageCurl.Point) = pixels[point.x.toInt(), (point.y + top).toInt()]
+        fun distance(a: Color, b: Color) = maxOf(abs(a.red - b.red), abs(a.green - b.green), abs(a.blue - b.blue))
+        fun along(point: PageCurl.Point) = (point.x - fold.middle.x) * fold.normal.x + (point.y - fold.middle.y) * fold.normal.y
+
+        // The back of the page: every point of the flap whose front is in
+        // the text, well inside the flap's edges. Its ink shows through only
+        // faintly, so nothing there is near the ink's colour — and it is not
+        // bare paper either.
+        val inset = 6.0
+        val back = buildList {
+            var y = inset
+            while (y < height) {
+                var x = inset
+                while (x < width) {
+                    val point = PageCurl.Point(x, y)
+                    val front = shape.reflection.map(point)
+                    if (inside(shape.flap, point, inset) && front.x in margin + inset..width - margin - inset && front.y in inset..pageHeight - inset) add(point)
+                    x += 6
+                }
+                y += 6
+            }
+        }
+        assertTrue("the flap has room to read: ${back.size}", back.size > 200)
+        val inkStrength = distance(ink, paper)
+        val strongest = back.maxOf { distance(at(it), paper) }
+        assertTrue("the ink on the back of the page shows through at $strongest against the ink's $inkStrength", strongest < inkStrength / 2)
+        assertTrue("the back of the page is bare paper", back.any { distance(at(it), paper) > 2f / 255 })
+
+        // The page beneath, in its own margin and clear of the crease's
+        // shadow: its paper, untouched.
+        val clear = PageCurl.Point(width - margin / 2, height / 2)
+        assertTrue(inside(shape.turned, clear, 0.0))
+        assertTrue(along(clear) > (PageCurl.FOLD_SHADOW_WIDTH + 4) * density)
+        assertTrue("the page beneath shows ${at(clear)}, not its paper $paper", distance(at(clear), paper) <= 2f / 255)
+
+        // The page beneath just beside the crease, in the bottom margin where
+        // there is no text: in the crease's shadow.
+        val y = height - margin / 2
+        val crossing = fold.start.x + (y - fold.start.y) * (fold.end.x - fold.start.x) / (fold.end.y - fold.start.y)
+        val beside = PageCurl.Point(crossing + fold.normal.x * 4 * density, y + fold.normal.y * 4 * density)
+        assertTrue(inside(shape.turned, beside, 0.0))
+        val shaded = at(beside)
+        assertTrue(
+            "beside the crease the page beneath is $shaded, no darker than its paper $paper",
+            shaded.red < paper.red - 1.5f / 255 && shaded.green < paper.green - 1.5f / 255 && shaded.blue < paper.blue - 1.5f / 255,
+        )
+    }
+
+    /** Whether [point] is inside the convex [polygon], at least [by] from each of its edges. */
+    private fun inside(polygon: List<PageCurl.Point>, point: PageCurl.Point, by: Double): Boolean {
+        if (polygon.size < 3) return false
+        var sign = 0.0
+        for (i in polygon.indices) {
+            val a = polygon[i]
+            val b = polygon[(i + 1) % polygon.size]
+            val length = hypot(b.x - a.x, b.y - a.y)
+            val cross = ((b.x - a.x) * (point.y - a.y) - (b.y - a.y) * (point.x - a.x)) / length
+            if (sign == 0.0) sign = if (cross >= 0) 1.0 else -1.0
+            if (cross * sign < by) return false
+        }
+        return true
+    }
+
+    private companion object {
+        val TRACK_MARGIN = 24.dp
+        val TRACK_PAGE_HEIGHT = 600.dp
+        val TRACK_TOP = 84.dp
     }
 }
