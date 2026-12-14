@@ -142,13 +142,10 @@ final class PageTurner {
     ///     television and VoiceOver, where the page is the scrubber. See
     ///     `ReaderModel.narrationTargetOnVisiblePage()`.
     ///   - onCommitted: once the model has turned.
-    func requestTurn(
-        forward: Bool, carriesNarration: Bool = false, isEdgeTap: Bool = false, onCommitted: (() -> Void)? = nil
-    ) {
+    func requestTurn(forward: Bool, carriesNarration: Bool = false, onCommitted: (() -> Void)? = nil) {
         #if os(iOS)
         if style == .curl, let curl {
-            curl.requestTurn(forward: forward, carriesNarration: carriesNarration, isEdgeTap: isEdgeTap,
-                             onCommitted: onCommitted)
+            curl.requestTurn(forward: forward, carriesNarration: carriesNarration, onCommitted: onCommitted)
             return
         }
         #endif

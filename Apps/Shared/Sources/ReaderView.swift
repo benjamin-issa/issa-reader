@@ -725,7 +725,7 @@ public struct ReaderView: View {
                                 if model.selection != nil {
                                     model.clearSelection()
                                 } else {
-                                    turner.requestTurn(forward: side == .trailing, isEdgeTap: true)
+                                    turner.requestTurn(forward: side == .trailing)
                                 }
                             }
                             .accessibilityHidden(true)
@@ -1538,8 +1538,8 @@ public struct ReaderView: View {
                         pageWidth: layout.spread == nil ? size.width : width - model.style.pageMargin * 2,
                         margin: model.style.pageMargin,
                     ) {
-                    case .back: turner.requestTurn(forward: false, isEdgeTap: true)
-                    case .forward: turner.requestTurn(forward: true, isEdgeTap: true)
+                    case .back: turner.requestTurn(forward: false)
+                    case .forward: turner.requestTurn(forward: true)
                     case .middle:
                         // The third of a burst of taps on an ebook whose
                         // read-along is a download away is answered with the

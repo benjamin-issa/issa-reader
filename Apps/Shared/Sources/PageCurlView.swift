@@ -91,8 +91,6 @@ struct PageCurlView: UIViewControllerRepresentable {
         private struct Turn {
             let forward: Bool
             let carriesNarration: Bool
-            let edgeTapDirection: Bool?
-            let isRepeatedEdgeTap: Bool
             let onCommitted: (() -> Void)?
         }
 
@@ -103,7 +101,6 @@ struct PageCurlView: UIViewControllerRepresentable {
         private var interactiveOrigin: ReaderModel.PageKey?
         private var isTurning = false
         private var requests: [Turn] = []
-        private var activeEdgeTapDirection: Bool?
         private var navigationTask: Task<Void, Never>?
 
         init(_ reader: PageCurlView) {
@@ -128,7 +125,6 @@ struct PageCurlView: UIViewControllerRepresentable {
 
         func detach() {
             navigationTask?.cancel()
-            if let controller { ISSASetPageCurlPaper(controller.view, nil) }
             if reader.turner.curl === self {
                 let turner = reader.turner
                 turner.curl = nil
@@ -152,7 +148,6 @@ struct PageCurlView: UIViewControllerRepresentable {
             guard let controller else { return }
             let sheet = Sheet(page: page, toolbar: reader.toolbar, footer: reader.footer)
             let paper = UIColor(page.paper)
-            ISSASetPageCurlPaper(controller.view, paper)
             let destination: Page
             if let displayed, displayedKey == key {
                 destination = displayed
@@ -236,11 +231,8 @@ struct PageCurlView: UIViewControllerRepresentable {
             }
         }
 
-        func requestTurn(forward: Bool, carriesNarration: Bool, isEdgeTap: Bool, onCommitted: (() -> Void)?) {
-            let previousEdgeTap = requests.isEmpty ? activeEdgeTapDirection : requests.last?.edgeTapDirection
-            requests.append(Turn(forward: forward, carriesNarration: carriesNarration,
-                                 edgeTapDirection: isEdgeTap ? forward : nil,
-                                 isRepeatedEdgeTap: isEdgeTap && previousEdgeTap == forward, onCommitted: onCommitted))
+        func requestTurn(forward: Bool, carriesNarration: Bool, onCommitted: (() -> Void)?) {
+            requests.append(Turn(forward: forward, carriesNarration: carriesNarration, onCommitted: onCommitted))
             startNextTurn()
         }
 
@@ -248,7 +240,6 @@ struct PageCurlView: UIViewControllerRepresentable {
             guard !isTurning, controller != nil, !requests.isEmpty else { return }
             let request = requests.removeFirst()
             isTurning = true
-            activeEdgeTapDirection = request.edgeTapDirection
             updateGestures()
             navigationTask = Task { [weak self] in
                 guard let self, !Task.isCancelled else { return }
@@ -266,8 +257,7 @@ struct PageCurlView: UIViewControllerRepresentable {
                 displayed = destination
                 displayedKey = reader.model.pageKey
                 reader.turner.curlIsAnimating = true
-                // Keep UIKit transitions serial while letting a burst of edge taps catch up.
-                ISSASetPageCurlRepeatingEdgeTap(controller.view, request.isRepeatedEdgeTap)
+                // One UIKit transition at a time: a burst of taps waits its turn.
                 controller.setViewControllers([destination], direction: request.forward ? .forward : .reverse,
                                               animated: true) { [weak self] _ in
                     Task { @MainActor in self?.finishTurn() }
@@ -277,9 +267,7 @@ struct PageCurlView: UIViewControllerRepresentable {
 
         private func finishTurn() {
             guard let controller else { return }
-            ISSASetPageCurlRepeatingEdgeTap(controller.view, false)
             isTurning = false
-            activeEdgeTapDirection = nil
             reader.turner.curlIsAnimating = false
             show(reader.page.replacingSnapshot(with: reader.model.currentSnapshot()), at: reader.model.pageKey)
             updateGestures()
