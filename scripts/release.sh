@@ -460,7 +460,7 @@ for platform in "${REQUESTED[@]}"; do
             fi
             echo "  Watch app: present, with ${#watch_extensions[@]} extension$([ "${#watch_extensions[@]}" = 1 ] || echo s)"
         fi
-        echo "  fixture guard: $scanned binar$([ "$scanned" = 1 ] && echo y || echo ies) clean"
+        echo "  fixture and private-API guards: $scanned binar$([ "$scanned" = 1 ] && echo y || echo ies) clean"
 
         # Apple-hosted asset packs deliver Ask's search model on iPhone, iPad
         # and Mac, and they need three things in the archive that nothing else
