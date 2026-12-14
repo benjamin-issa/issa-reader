@@ -15,16 +15,28 @@ import Foundation
 public enum PageTurnStyle: String, CaseIterable, Sendable, Identifiable {
     case slide
     case cover
+    case curl
     /// Stored as "none". Not spelled `none` in Swift, where an optional style's
     /// `.none` would mean the other thing.
     case instant = "none"
 
     public var id: String { rawValue }
 
+    public static var availableStyles: [Self] { allCases.filter { $0 == $0.availableStyle } }
+
+    public var availableStyle: Self {
+        #if os(iOS)
+        self
+        #else
+        self == .curl ? .cover : self
+        #endif
+    }
+
     public var title: String {
         switch self {
         case .slide: "Slide"
         case .cover: "Cover"
+        case .curl: "Curl"
         case .instant: "None"
         }
     }
@@ -219,7 +231,7 @@ public enum PageTurn {
                             arrivingOnTop: false, shadowOpacity: 0, shadowX: 0)
                 : Placement(leavingX: p * width, arrivingX: -(1 - p) * width,
                             arrivingOnTop: false, shadowOpacity: 0, shadowX: 0)
-        case .cover:
+        case .cover, .curl:
             // Forward, the page on screen lifts away to the left and the next
             // one waits beneath it. Back, the previous page comes in from the
             // left over the one on screen. Either way the top page is the one

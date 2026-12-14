@@ -77,7 +77,7 @@ public struct ReadingSettingsView: View {
 
             SettingsSection(note: pagesNote) {
                 Picker("Page turn".settingsLabel(columns), selection: pageTurn) {
-                    ForEach(PageTurnStyle.allCases) { style in
+                    ForEach(PageTurnStyle.availableStyles) { style in
                         Text(style.title).tag(style)
                     }
                 }
@@ -143,7 +143,7 @@ public struct ReadingSettingsView: View {
     /// Reduce Motion is deciding for them.
     private var pageTurn: Binding<PageTurnStyle> {
         Binding(
-            get: { PageTurn.effectiveStyle(settings.pageTurn, reduceMotion: reduceMotion) },
+            get: { PageTurn.effectiveStyle(settings.pageTurn.availableStyle, reduceMotion: reduceMotion) },
             set: { settings.pageTurn = $0 },
         )
     }

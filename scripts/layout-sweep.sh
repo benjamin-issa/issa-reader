@@ -39,7 +39,7 @@ ROOT="$PWD"
 
 usage() { sed -n '6,13p' "$SELF" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 
-RUNTIME="com.apple.CoreSimulator.SimRuntime.iOS-27-0"
+RUNTIME="${ISSA_SWEEP_RUNTIME:-com.apple.CoreSimulator.SimRuntime.iOS-27-0}"
 SCHEME="IssaReader-iOS"
 # The same file the build reads, so the sweep launches the app it just built
 # rather than a bundle identifier that has drifted from it.

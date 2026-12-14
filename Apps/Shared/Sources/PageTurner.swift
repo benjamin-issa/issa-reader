@@ -3,7 +3,7 @@ import IssaRender
 import Observation
 import SwiftUI
 
-/// Turns the page the way the reader chose — Slide, Cover or None — and draws
+/// Turns the page the way the reader chose and draws
 /// nothing itself: `PageTrackView` asks it where the pages are.
 ///
 /// The model turns first and the page moves after. A tap commits the turn at
@@ -46,6 +46,7 @@ final class PageTurner {
             // that never comes.
             drag = nil
             dragProgress = 0
+            curlIsAnimating = false
             finish()
             model.keepsNeighbours = style != .instant
             runDeferred()
@@ -66,6 +67,10 @@ final class PageTurner {
 
     private let model: ReaderModel
     private let now: () -> TimeInterval
+    var curlIsAnimating = false
+    #if os(iOS)
+    @ObservationIgnored weak var curl: PageCurlView.Coordinator?
+    #endif
 
     /// The page this turner's own last commit landed on. Any other page
     /// arriving means something else moved it.
@@ -137,7 +142,16 @@ final class PageTurner {
     ///     television and VoiceOver, where the page is the scrubber. See
     ///     `ReaderModel.narrationTargetOnVisiblePage()`.
     ///   - onCommitted: once the model has turned.
-    func requestTurn(forward: Bool, carriesNarration: Bool = false, onCommitted: (() -> Void)? = nil) {
+    func requestTurn(
+        forward: Bool, carriesNarration: Bool = false, isEdgeTap: Bool = false, onCommitted: (() -> Void)? = nil
+    ) {
+        #if os(iOS)
+        if style == .curl, let curl {
+            curl.requestTurn(forward: forward, carriesNarration: carriesNarration, isEdgeTap: isEdgeTap,
+                             onCommitted: onCommitted)
+            return
+        }
+        #endif
         if drag?.tracking == true {
             deferred.append((forward, carriesNarration, onCommitted))
             return
@@ -153,7 +167,7 @@ final class PageTurner {
     private func turn(forward: Bool, carriesNarration: Bool) async {
         finish()
         let wasPlaying = model.isPlaying
-        guard style != .instant else {
+        guard style != .instant, style != .curl else {
             let before = model.pageKey
             if forward { await model.nextPage() } else { await model.previousPage() }
             if carriesNarration, wasPlaying, model.pageKey != before { carryNarration() }
@@ -184,6 +198,26 @@ final class PageTurner {
         start(.timed(from: 0, to: 1, start: now(), timing: timing))
         if carriesNarration, wasPlaying { carryNarration() }
     }
+
+    #if os(iOS)
+    /// UIKit has chosen the destination. The model still owns navigation,
+    /// including chapter boundaries, saved positions and narration seeks.
+    func commitCurl(from source: ReaderModel.PageKey, forward: Bool, carriesNarration: Bool) async -> Bool {
+        guard style == .curl, model.pageKey == source else { return false }
+        if model.neighbourIsPending(forward: forward) {
+            model.prefetchNeighbours()
+            await model.neighbourSettled(forward: forward)
+            guard !Task.isCancelled, style == .curl, model.pageKey == source else { return false }
+        }
+        let wasPlaying = model.isPlaying
+        if forward { await model.nextPage() } else { await model.previousPage() }
+        let advanced = model.pageKey != source
+        expectedKey = advanced ? model.pageKey : nil
+        scheduleIdle()
+        if carriesNarration, wasPlaying, advanced { carryNarration() }
+        return advanced
+    }
+    #endif
 
     // MARK: - A finger on the page
 

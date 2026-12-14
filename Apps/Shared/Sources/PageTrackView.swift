@@ -64,29 +64,72 @@ struct PageTrackView: View {
     /// so the whole width of the reader travels and no text is ever cut by a
     /// stationary edge.
     let insets: EdgeInsets
+    var allowsCurlGestures = true
+    var curlTopExtension: CGFloat = 0
+    var curlBottomExtension: CGFloat = 0
+    var curlToolbar: AnyView? = nil
+    var curlFooter: AnyView? = nil
 
     var body: some View {
         // Read in the body, not inside the renderer closure — observation tracks
         // what a body touches.
-        PageTrackLayer(
-            turner: turner,
-            live: model.currentSnapshot(),
-            paper: model.style.theme.background,
-            pageSize: pageSize,
-            insets: insets,
-        )
+        let page = PageTrackPage(snapshot: model.currentSnapshot(), paper: model.style.theme.background,
+                                 pageSize: pageSize, insets: insets)
+        #if os(iOS)
+        if turner.style == .curl {
+            // Include the chrome in the sheet without changing the frame
+            // used for pagination, selection coordinates or accessibility.
+            let sheet = PageTrackPage(
+                snapshot: page.snapshot, paper: page.paper, pageSize: page.pageSize,
+                insets: EdgeInsets(top: insets.top + curlTopExtension, leading: insets.leading,
+                                   bottom: insets.bottom + curlBottomExtension, trailing: insets.trailing))
+            PageCurlView(model: model, turner: turner, page: sheet, key: model.pageKey,
+                         allowsGestures: allowsCurlGestures, toolbar: curlToolbar, footer: curlFooter)
+                .frame(width: sheet.width, height: sheet.height)
+                .offset(y: -curlTopExtension)
+                .frame(width: page.width, height: page.height, alignment: .top)
+        } else {
+            PageTrackLayer(turner: turner, page: page)
+        }
+        #else
+        PageTrackLayer(turner: turner, page: page)
+        #endif
+    }
+}
+
+/// The same page artwork is hosted by SwiftUI for slides and UIKit for curls.
+struct PageTrackPage: View, Equatable {
+    var snapshot: PageSnapshot?
+    let paper: Color
+    let pageSize: CGSize
+    let insets: EdgeInsets
+
+    var width: CGFloat { pageSize.width + insets.leading + insets.trailing }
+    var height: CGFloat { pageSize.height + insets.top + insets.bottom }
+
+    var body: some View {
+        if let snapshot {
+            PageSurface(snapshot, size: pageSize)
+                .equatable()
+                .padding(insets)
+                .background(paper)
+                .environment(\.layoutDirection, .leftToRight)
+        } else {
+            paper.frame(width: width, height: height)
+        }
+    }
+
+    func replacingSnapshot(with snapshot: PageSnapshot?) -> Self {
+        PageTrackPage(snapshot: snapshot, paper: paper, pageSize: pageSize, insets: insets)
     }
 }
 
 private struct PageTrackLayer: View {
     let turner: PageTurner
-    let live: PageSnapshot?
-    let paper: Color
-    let pageSize: CGSize
-    let insets: EdgeInsets
+    let page: PageTrackPage
 
-    private var width: CGFloat { pageSize.width + insets.leading + insets.trailing }
-    private var height: CGFloat { pageSize.height + insets.top + insets.bottom }
+    private var width: CGFloat { page.width }
+    private var height: CGFloat { page.height }
 
     var body: some View {
         TimelineView(.animation(paused: turner.motion == nil)) { context in
@@ -106,13 +149,13 @@ private struct PageTrackLayer: View {
                 // Always here, and always first: the page on screen keeps one
                 // identity from rest, through the turn, to rest again, so its
                 // canvas is never torn down and redrawn when a turn ends.
-                slot(live)
+                page
                     .offset(x: liveX)
                     .zIndex(liveOnTop ? 2 : 0)
                 if let scene {
                     switch scene.other {
-                    case let .page(snapshot): slot(snapshot).offset(x: otherX).zIndex(liveOnTop ? 0 : 2)
-                    case .blank: blank.offset(x: otherX).zIndex(liveOnTop ? 0 : 2)
+                    case let .page(snapshot): page.replacingSnapshot(with: snapshot).offset(x: otherX).zIndex(liveOnTop ? 0 : 2)
+                    case .blank: page.replacingSnapshot(with: nil).offset(x: otherX).zIndex(liveOnTop ? 0 : 2)
                     }
                 }
                 if let placement, placement.shadowOpacity > 0 {
@@ -135,24 +178,5 @@ private struct PageTrackLayer: View {
         // The turner moves the page by its own clock. Nothing above — the
         // chrome's fade, the chapter notice — may animate it as well.
         .transaction { $0.animation = nil }
-    }
-
-    @ViewBuilder
-    private func slot(_ snapshot: PageSnapshot?) -> some View {
-        if let snapshot {
-            PageSurface(snapshot, size: pageSize)
-                .equatable()
-                .padding(insets)
-                .background(paper)
-        } else {
-            // The chapter is still being laid out. Holding the page's exact
-            // size means nothing above or below it moves when the glyphs
-            // arrive, which is the whole reason the reserve exists.
-            blank
-        }
-    }
-
-    private var blank: some View {
-        paper.frame(width: width, height: height)
     }
 }

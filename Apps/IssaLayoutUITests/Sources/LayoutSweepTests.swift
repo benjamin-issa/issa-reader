@@ -938,6 +938,31 @@ final class LayoutSweepTests: XCTestCase {
         XCTAssertTrue(app.buttons["Back to the book"].firstMatch.waitForExistence(timeout: 5))
     }
 
+    func testCurlTapAndSwipeUpdateTheSameReadingPosition() throws {
+        let app = launch(["-issa.library.mode", "all", "-issa.pageTurn", "curl"])
+        guard let (_, page) = try openReader(app) else { return }
+        let original = try XCTUnwrap(page.value as? String)
+        let right = page.coordinate(withNormalizedOffset: CGVector(dx: 0.96, dy: 0.60))
+        let left = page.coordinate(withNormalizedOffset: CGVector(dx: 0.10, dy: 0.60))
+
+        right.tap()
+        let advanced = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value != %@", original), object: page)
+        XCTAssertEqual(XCTWaiter.wait(for: [advanced], timeout: 5), .completed)
+        let next = try XCTUnwrap(page.value as? String)
+
+        left.press(forDuration: 0.02, thenDragTo: right, withVelocity: .slow, thenHoldForDuration: 0.7)
+        let returned = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", original), object: page)
+        XCTAssertEqual(XCTWaiter.wait(for: [returned], timeout: 5), .completed)
+
+        let nearRight = page.coordinate(withNormalizedOffset: CGVector(dx: 0.88, dy: 0.60))
+        right.press(forDuration: 0.02, thenDragTo: nearRight, withVelocity: .slow, thenHoldForDuration: 0.7)
+        XCTAssertEqual(page.value as? String, original, "A curl that settles back keeps the reading position")
+
+        right.press(forDuration: 0.02, thenDragTo: left, withVelocity: .slow, thenHoldForDuration: 0.7)
+        let turned = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", next), object: page)
+        XCTAssertEqual(XCTWaiter.wait(for: [turned], timeout: 5), .completed)
+    }
+
     /// The Ask sheet for a reader with nothing set up: the device's band under
     /// the field, no menu (one place), no "Use Apple's servers" switch, and the
     /// prompt to connect an account, which closes for good.

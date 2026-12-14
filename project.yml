@@ -70,6 +70,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: "$(ISSA_BUNDLE_ID)"
         INFOPLIST_FILE: Apps/IssaReader-iOS/Info.plist
         TARGETED_DEVICE_FAMILY: "1,2"
+        SWIFT_OBJC_BRIDGING_HEADER: Apps/IssaReader-iOS/Sources/PageCurlTuning.h
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         CODE_SIGN_ENTITLEMENTS: Apps/IssaReader-iOS/IssaReader.entitlements
