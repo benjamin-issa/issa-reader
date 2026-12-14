@@ -69,6 +69,20 @@ class EInkSettingsTest {
         assertEquals(ReaderTheme.NIGHT, settings.pageTheme)
     }
 
+    /**
+     * Curl is drawn by a frame loop that the mode's zero animation scale does
+     * not reach, so the mode has to take it away as it does every other turn.
+     */
+    @Test
+    fun `a Curl choice turns no page in motion while it is on, and is back when it is off`() {
+        settings.pageTurn = PageTurnStyle.CURL
+        settings.einkMode = true
+        assertEquals(PageTurnStyle.INSTANT, PageTurn.effectiveStyle(settings.pageTurn, reduceMotion = settings.einkMode))
+        assertEquals(PageTurnStyle.CURL, PlaybackSettings(defaults).pageTurn)
+        settings.einkMode = false
+        assertEquals(PageTurnStyle.CURL, PageTurn.effectiveStyle(PlaybackSettings(defaults).pageTurn, reduceMotion = false))
+    }
+
     /** What the handoff's acceptance list asks of turning it off, with a change made while it was on. */
     @Test
     fun `turning it off restores the page colour, the highlighter and the page turn`() {

@@ -197,9 +197,9 @@ class PlaybackSettings(
         }
 
     /**
-     * How a turned page moves: Slide, Cover, or None. Slide unless the reader
-     * chose otherwise — including a value this build cannot read, which a
-     * later build might one day write.
+     * How a turned page moves: Slide, Cover, Curl or None. Slide unless the
+     * reader chose otherwise — including a value this build cannot read,
+     * which a later build might one day write.
      */
     private var pageTurnState by mutableStateOf(
         defaults.getString(PAGE_TURN_KEY)?.let(PageTurnStyle::fromRawValue) ?: PageTurnStyle.SLIDE,

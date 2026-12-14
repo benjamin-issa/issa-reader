@@ -594,7 +594,10 @@ private fun PageContent(
     // width of the reader across rather than being cut by a margin that stays
     // put. No top margin: the top bar's reserve stands in for it.
     val pageInsets = PageInsets(top = 0.dp, leading = margin, bottom = if (fillsScreen) verticalMargin else margin, trailing = margin)
-    SideEffect { turner.width = (pageWidth + margin * 2).value.toDouble() }
+    SideEffect {
+        turner.width = (pageWidth + margin * 2).value.toDouble()
+        turner.height = (pageHeight + pageInsets.top + pageInsets.bottom).value.toDouble()
+    }
 
     // Anything but the turner's own turn moving the page — narration, a
     // jump — shows it where it now is, at once.
@@ -632,10 +635,10 @@ private fun PageContent(
             touch.movedPage = false
         }
 
-        override fun moved(startX: Float, translationX: Float): Boolean {
+        override fun moved(startX: Float, translationX: Float, startY: Float, translationY: Float): Boolean {
             // Starting to move the page lets go of a selection, as a swipe
             // always has.
-            if (turner.dragChanged(startX.toDouble(), translationX.toDouble())) {
+            if (turner.dragChanged(startX.toDouble(), translationX.toDouble(), startY.toDouble(), translationY.toDouble())) {
                 touch.movedPage = true
                 if (model.selection != null) model.clearSelection()
                 return true
@@ -661,15 +664,15 @@ private fun PageContent(
             model.extendSelection(x, y)
         }
 
-        override fun lifted(startX: Float, translationX: Float, velocityX: Float, selecting: Boolean) {
+        override fun lifted(startX: Float, translationX: Float, startY: Float, translationY: Float, velocityX: Float, selecting: Boolean) {
             // A press-and-drag that was adjusting a selection is not a turn.
             if (selecting) {
                 turner.dragCancelled()
                 return
             }
-            // Slide and Cover: where the page lands is the turner's.
+            // Slide, Cover and Curl: where the page lands is the turner's.
             if (turner.style != PageTurnStyle.INSTANT) {
-                turner.dragEnded(velocityX.toDouble())
+                turner.dragEnded(velocityX.toDouble(), translationY.toDouble())
                 return
             }
             val direction = PageTurn.liftOffSwipe(startX.toDouble(), translationX.toDouble()) ?: return

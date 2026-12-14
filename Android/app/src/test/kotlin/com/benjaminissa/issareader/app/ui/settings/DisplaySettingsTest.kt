@@ -142,12 +142,65 @@ class DisplaySettingsTest {
         assertEquals("the choice stays stored", PageTurnStyle.COVER, settings.pageTurn)
     }
 
+    /** Curl, the 1.12.0 style, is fixed at None the same way, and kept underneath. */
+    @Test
+    fun `E-Ink mode shows a Curl choice as None and keeps it`() {
+        settings.pageTurn = PageTurnStyle.CURL
+        settings.einkMode = true
+        showReading()
+        compose.onNodeWithText("None").performScrollTo().performClick()
+        assertFalse("no menu opens to change it", exists("Curl"))
+        assertEquals(PageTurnStyle.CURL, settings.pageTurn)
+    }
+
+    @Test
+    fun `Remove animations shows a Curl choice as None and keeps it`() {
+        settings.pageTurn = PageTurnStyle.CURL
+        compose.setContent {
+            IssaTheme(darkTheme = false) {
+                CompositionLocalProvider(LocalAppEnvironment provides fixture.environment) {
+                    ReadingSettingsScreen(settings, onBack = {}, onOpenLicences = {}, reduceMotion = true)
+                }
+            }
+        }
+        compose.onNodeWithText("Remove animations is on, so pages change instantly.", substring = true).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("None").performScrollTo().performClick()
+        assertFalse(exists("Curl"))
+        assertEquals(PageTurnStyle.CURL, settings.pageTurn)
+    }
+
+    /** By identity, and not the first option: the picker lists Curl, and choosing it chooses Curl. */
+    @Test
+    fun `the picker offers Curl between Cover and None, and choosing it keeps it`() {
+        showReading()
+        compose.onNodeWithText("Slide").performScrollTo().performClick()
+        fun top(text: String) = compose.onNodeWithText(text).fetchSemanticsNode().boundsInRoot.top
+        assertTrue(top("Cover") < top("Curl"))
+        assertTrue(top("Curl") < top("None"))
+        compose.onNodeWithText("Curl").performClick()
+        assertEquals(PageTurnStyle.CURL, settings.pageTurn)
+    }
+
     @Test
     fun `off, they are all still there`() {
         showReading()
         assertTrue(exists("Highlighter"))
         assertTrue(exists("Page colour", substring = true))
         assertFalse(exists("E-Ink mode is on", substring = true))
+    }
+
+    /** Each style in a sentence, in the picker's order. */
+    @Test
+    fun `the note names every style, Curl among them`() {
+        val styles = "Slide moves the next page in beside the current one. Cover slides the page away over the next. " +
+            "Curl turns the page over like paper. None changes the page instantly."
+        assertEquals(styles, ReadingSettings.pagesNote(animationsRemoved = false))
+        assertTrue(ReadingSettings.pagesNote(animationsRemoved = true).endsWith(styles))
+        assertTrue(ReadingSettings.pagesNote(animationsRemoved = false, einkMode = true).endsWith(styles))
+        assertEquals(
+            "$styles ${ReadingSettings.BOOK_TITLE_NOTE}",
+            ReadingSettings.pagesNote(animationsRemoved = false, showsBookTitleSwitch = true),
+        )
     }
 
     @Test

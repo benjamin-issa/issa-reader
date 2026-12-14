@@ -7,6 +7,7 @@ import androidx.compose.runtime.setValue
 import com.benjaminissa.issareader.app.reader.NeighbourPreview
 import com.benjaminissa.issareader.app.reader.PageSnapshot
 import com.benjaminissa.issareader.app.reader.ReaderModel
+import com.benjaminissa.issareader.render.PageCurl
 import com.benjaminissa.issareader.render.PageTurn
 import com.benjaminissa.issareader.render.PageTurnStyle
 import kotlinx.coroutines.CoroutineScope
@@ -18,8 +19,14 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Turns the page the way the reader chose — Slide, Cover or None — and draws
- * nothing itself: [PageTrackView] asks it where the pages are.
+ * Turns the page the way the reader chose — Slide, Cover, Curl or None — and
+ * draws nothing itself: [PageTrackView] asks it where the pages are.
+ *
+ * Curl is turned exactly as Cover is — the same commits, chains, drags,
+ * throws and catches — and differs only in how [PageTrackView] draws it,
+ * which is why it also keeps [curlHold], the finger's height, which only the
+ * curl reads. The iPhone hands its curl to UIKit and commits through
+ * `PageTurner.commitCurl`; Android has no curl to hand it to.
  *
  * The model turns first and the page moves after. A tap commits the turn at
  * once and the page it left slides away as a snapshot; a drag commits when the
@@ -93,6 +100,26 @@ class PageTurner(
     var width: Double = 0.0
 
     /**
+     * The page track's height, in dp: which half of it a finger went down in
+     * says which corner a curl lifts.
+     */
+    var height: Double = 0.0
+
+    /**
+     * Which corner a curl lifts, and how far the finger holding it has carried
+     * it up or down. Snapshot state, read only by the curl as it draws, so a
+     * finger moving the corner redraws the page and recomposes nothing; Slide
+     * and Cover never look at it.
+     *
+     * A turn no finger made holds it by [PageCurl.Hold.TAP]. A drag sets it
+     * from where the finger went down and how far it has gone since, and one
+     * that catches a page mid-turn keeps the corner and lift that page was
+     * turning by, so the page does not jump to the other corner.
+     */
+    var curlHold: PageCurl.Hold by mutableStateOf(PageCurl.Hold.TAP)
+        private set
+
+    /**
      * The page this turner's own last commit landed on. Any other page
      * arriving means something else moved it.
      */
@@ -104,6 +131,10 @@ class PageTurner(
         /** Where the page was when the finger caught it, in dp. */
         var base = 0.0
         var offset = 0.0
+
+        /** The corner a curl lifts for this finger, and its lift before the finger's own travel. */
+        var corner = PageCurl.Corner.BOTTOM
+        var liftBase = 0.0
 
         /** Given up on: the page moved under the finger. */
         var abandoned = false
@@ -207,6 +238,9 @@ class PageTurner(
             return
         }
         val direction = if (forward) PageTurn.Direction.FORWARD else PageTurn.Direction.BACKWARD
+        // No finger says which corner or how high: a curl lifts the bottom
+        // one, a little, as a hand turning a page does.
+        curlHold = PageCurl.Hold.TAP
         // Set before the commit and drawn identically to the page at rest, so
         // no frame can show the new page anywhere but sliding in.
         scene = Scene(direction, liveIsArriving = false, other = Other.Page(leaving))
@@ -229,10 +263,15 @@ class PageTurner(
     /**
      * The finger moved.
      *
+     * Only its sideways travel turns the page. Its height — where it went
+     * down, [startY], and how far it has gone up or down since,
+     * [translationY], both in dp — goes to [curlHold], for a curl to lift its
+     * corner by.
+     *
      * @return true the moment the drag becomes a page turn, so the view can
      *   let go of any selection — a swipe clears one, as it always has.
      */
-    fun dragChanged(startX: Double, translation: Double): Boolean {
+    fun dragChanged(startX: Double, translation: Double, startY: Double = 0.0, translationY: Double = 0.0): Boolean {
         if (style == PageTurnStyle.INSTANT || !(width > 0)) return false
         if (drag == null) drag = Drag()
         val current = drag ?: return false
@@ -241,9 +280,22 @@ class PageTurner(
         if (!current.tracking) {
             if (!PageTurn.beginsTracking(startX, translation)) return false
             current.tracking = true
+            // Read before the catch below lets go of the turn under way.
+            val caught = scene != null && motion != null
             current.base = caughtOffset()
+            if (caught) {
+                // The page under the finger is the one that was curling, at
+                // the same progress: it keeps the corner and the height it
+                // had, and moves on from there.
+                current.corner = curlHold.corner
+                current.liftBase = curlHold.lift - translationY
+            } else {
+                current.corner = PageCurl.Corner.of(startY, height)
+                current.liftBase = 0.0
+            }
             began = true
         }
+        curlHold = PageCurl.Hold(current.corner, current.liftBase + translationY)
         val canBack = preview(current, forward = false) != NeighbourPreview.None
         val canForward = preview(current, forward = true) != NeighbourPreview.None
         current.offset = PageTurn.trackedOffset(
@@ -271,8 +323,10 @@ class PageTurner(
      * The finger lifted.
      *
      * @param velocity dp per second, negative moving left.
+     * @param translationY how far the finger had gone up or down when it
+     *   lifted, in dp: where a curl's corner is let go of, when known.
      */
-    fun dragEnded(velocity: Double) {
+    fun dragEnded(velocity: Double, translationY: Double? = null) {
         val ended = drag ?: return
         drag = null
         dragProgress = 0.0
@@ -281,6 +335,7 @@ class PageTurner(
                 scheduleIdle()
                 return
             }
+            if (translationY != null) curlHold = PageCurl.Hold(ended.corner, ended.liftBase + translationY)
             val canBack = ended.previews[false] != NeighbourPreview.None
             val canForward = ended.previews[true] != NeighbourPreview.None
             val direction = PageTurn.settle(ended.offset, velocity, width, canBack, canForward)
@@ -373,6 +428,11 @@ class PageTurner(
      * under the finger and the one sliding away becomes its neighbour, at the
      * same place on screen — a forward turn at `p` is drawn exactly as a
      * backward one at `1 − p` — so nothing jumps.
+     *
+     * A curl is caught by the same rule: it is drawn by progress and
+     * direction alone ([PageCurl.shape] holds a backward turn at `p` to a
+     * forward one at `1 − p`), and this offset is only that progress, measured
+     * in dp. Its corner and lift are [dragChanged]'s to keep.
      */
     private fun caughtOffset(): Double {
         val scene = scene ?: return 0.0
