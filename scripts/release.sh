@@ -186,6 +186,50 @@ fixture_guard_selftest() {
     return 0
 }
 
+# Private UIKit names a shipping binary must never carry. App Store Review
+# Guideline 2.5.1 allows public APIs only. These are the ones a contributed
+# page curl reached for in Debug builds (1.12.0): its swizzle of UIKit's own
+# curl was removed before it shipped, and this keeps it from coming back
+# quietly. Add a name here if another private API is ever found and removed.
+PRIVATE_API_MARKERS=(
+    '_UIPageCurl'
+    '_newCurlFilter'
+    '_newAnimationForState:withKeyPath:duration:fromValue:'
+)
+
+# The first private name found in this binary, printed; none, and it fails.
+# Read whole with `grep -c`, for the reason `fixture_present` gives.
+private_api_in() {
+    local binary="$1" marker hits
+    for marker in "${PRIVATE_API_MARKERS[@]}"; do
+        hits=$(strings -a "$binary" 2>/dev/null | grep -cF -- "$marker" || true)
+        if [ "${hits:-0}" -gt 0 ]; then
+            echo "$marker"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# The same proof as the fixture guard's: it finds every name in a file that
+# holds it, before it is trusted to find none in a shipping binary.
+private_api_guard_selftest() {
+    local probe marker found
+    for marker in "${PRIVATE_API_MARKERS[@]}"; do
+        probe="$(mktemp "${TMPDIR:-/tmp}/issa-private-api-probe.XXXXXX")"
+        printf 'padding %s padding\n' "$marker" > "$probe"
+        head -c 200000 /dev/zero | tr '\0' 'a' >> "$probe"
+        found=$(private_api_in "$probe" || true)
+        rm -f "$probe"
+        if [ "$found" != "$marker" ]; then
+            echo "error: the private-API guard failed its own self-test: it cannot find $marker" >&2
+            echo "       in a file that contains it, so it cannot be trusted with a shipping binary." >&2
+            return 1
+        fi
+    done
+    return 0
+}
+
 # The build-number bump edits a tracked file. A failure anywhere downstream used
 # to leave it bumped on disk, so a failed archive silently consumed a build
 # number and the next run started from the wrong one.
@@ -282,6 +326,7 @@ if [ "$DESTINATION" = upload ] && [ "$ARCHIVE_ONLY" = 0 ]; then
 fi
 
 fixture_guard_selftest || exit 1
+private_api_guard_selftest || exit 1
 
 if [ "$BUILD" != "$CURRENT" ]; then
     # The build number is one value for every target, on purpose: App Store
@@ -367,6 +412,13 @@ for platform in "${REQUESTED[@]}"; do
             if fixture_present "$binary"; then
                 echo "  ERROR: the UI-test fixture is present in $binary"
                 RESULTS+=("$platform: fixture leaked into the Release binary")
+                FAILED=1
+                shopt -u nullglob
+                continue 2
+            fi
+            if private_name=$(private_api_in "$binary"); then
+                echo "  ERROR: $binary names the private API $private_name"
+                RESULTS+=("$platform: private API $private_name in the Release binary")
                 FAILED=1
                 shopt -u nullglob
                 continue 2
