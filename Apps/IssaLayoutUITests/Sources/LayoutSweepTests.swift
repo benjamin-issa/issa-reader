@@ -941,9 +941,18 @@ final class LayoutSweepTests: XCTestCase {
     func testCurlTapAndSwipeUpdateTheSameReadingPosition() throws {
         let app = launch(["-issa.library.mode", "all", "-issa.pageTurn", "curl"])
         guard let (_, page) = try openReader(app) else { return }
-        let original = try XCTUnwrap(page.value as? String)
         let right = page.coordinate(withNormalizedOffset: CGVector(dx: 0.96, dy: 0.60))
         let left = page.coordinate(withNormalizedOffset: CGVector(dx: 0.10, dy: 0.60))
+        // The book opens where an earlier test on this device left it, which
+        // on iPhone Duo is its last page, with nothing to turn forward to.
+        // A turn back first, which does nothing on the first page, leaves
+        // the page with one after it.
+        let opened = try XCTUnwrap(page.value as? String)
+        left.tap()
+        let steppedBack = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value != %@", opened), object: page)
+        _ = XCTWaiter.wait(for: [steppedBack], timeout: 2)
+        let original = try XCTUnwrap(page.value as? String)
 
         right.tap()
         let advanced = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value != %@", original), object: page)

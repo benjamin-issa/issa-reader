@@ -703,12 +703,7 @@ public struct ReaderView: View {
         // band the page already keeps clear of.
         .overlay { tablePose }
         .overlay(alignment: .top) {
-            if Self.drawsTopBar(in: readerLayout) {
-                topBar
-                    .opacity(turner.curlIsAnimating ? 0 : 1)
-                    .allowsHitTesting(!turner.curlIsAnimating)
-                    .accessibilityHidden(turner.curlIsAnimating)
-            }
+            if Self.drawsTopBar(in: readerLayout) { topBar }
         }
         .overlay {
             if case let .rail(side, width, top) = readerLayout.tools {
@@ -1348,10 +1343,18 @@ public struct ReaderView: View {
         // occupies exactly `safeAreaTop ..< topReserve`, which is where the page
         // now starts.
         .ignoresSafeArea(edges: .top)
-        .opacity(model.chromeVisible ? 1 : 0)
+        // Also out of sight while UIKit curls a page: the sheet carries a still
+        // copy of the bar (`curlToolbar`), which turns with the page.
+        //
+        // One opacity and one hit-testing modifier, each with every condition
+        // in it. The curl's first draft wrapped the bar in a second set of its
+        // own (`allowsHitTesting`, `accessibilityHidden`), and with those
+        // round it the faded bar's buttons stayed hittable once the chrome was
+        // hidden: XCUITest found Back on a page that showed none.
+        .opacity(model.chromeVisible && !turner.curlIsAnimating ? 1 : 0)
         // Untappable when invisible, so a tap in the top strip turns the page
         // like anywhere else rather than hitting a control that is not there.
-        .allowsHitTesting(model.chromeVisible && chromeTakesTouches)
+        .allowsHitTesting(model.chromeVisible && chromeTakesTouches && !turner.curlIsAnimating)
         .animation(.easeInOut(duration: 0.2), value: model.chromeVisible)
     }
 
@@ -2132,11 +2135,21 @@ public struct ReaderView: View {
             model.style.fillsScreen && model.chromeVisible ? 0.94 : 0))
     }
 
+    /// The footer the reader touches. While UIKit curls a page it steps
+    /// aside for the still copy on the sheet (`curlFooter`); otherwise it
+    /// takes touches as it always has (`footerTakesTouches`).
     private var liveFooter: some View {
         footerOnPaper
             .opacity(turner.curlIsAnimating ? 0 : 1)
-            .allowsHitTesting(model.chromeVisible && chromeTakesTouches && !turner.curlIsAnimating)
-            .accessibilityHidden(turner.curlIsAnimating)
+            .allowsHitTesting(footerTakesTouches && !turner.curlIsAnimating)
+    }
+
+    /// The footer's touch rule from before the curl: in the band below the
+    /// page, whenever no sheet is holding the chrome's touches (its controls
+    /// are only there while the chrome is); drawn over the page (Fill the
+    /// screen), only while the chrome shows.
+    private var footerTakesTouches: Bool {
+        model.style.fillsScreen ? model.chromeVisible && chromeTakesTouches : chromeTakesTouches
     }
 
     /// The strip below the page.
