@@ -39,7 +39,6 @@ tests.
 | | |
 | --- | --- |
 | iPhone, iPad, Mac and Apple TV | **[Issa Reader on the App Store](https://apps.apple.com/app/issa-reader/id6806803431)**. One listing covers all four; it is free, with nothing to buy inside |
-| The next version, in beta | **[Join the TestFlight beta](https://testflight.apple.com/join/UgbTqbT4)** for iPhone, iPad and Mac. As of December 2026 the beta is 1.11.0, and three things in the table below are in it and not yet in the App Store's version: the Apple Watch app, catalogs, and questions across a series or by voice |
 | Apple Watch | Part of the iPhone app from 1.11.0, so for now it comes with the TestFlight beta: install the beta on the iPhone and the Watch app is offered on the paired Watch |
 | Android | **[Issa Reader on Google Play](https://play.google.com/store/apps/details?id=com.benjaminissa.issareader)**, for Android phones, with Android Auto. It is free, with nothing to buy inside. To build it from source instead, see [Android](#android) |
 
