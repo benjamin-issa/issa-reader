@@ -146,6 +146,8 @@ object Symbols {
     @DrawableRes val plus: Int = R.drawable.ms_add
     /** `plus.circle` */
     @DrawableRes val plusCircle: Int = R.drawable.ms_add_circle
+    /** `server.rack` */
+    @DrawableRes val serverRack: Int = R.drawable.ms_dns
     /** `slider.horizontal.3` */
     @DrawableRes val sliderHorizontal3: Int = R.drawable.ms_tune
     /** `sparkles` */

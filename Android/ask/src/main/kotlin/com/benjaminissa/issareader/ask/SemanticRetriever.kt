@@ -87,6 +87,8 @@ class SemanticRetriever(
      *   one (not finite, all zeros, or not the spans' dimension), or when
      *   nothing came of it — the caller then falls back to the keyword
      *   retrieval, and a half-embedded book is never searched.
+     * @param isBookText the text is a highlighted passage, not a question:
+     *   its keyword half reads it as [QueryTerms.extract] reads book text.
      */
     suspend fun retrieveIfReady(
         sanitisedQuestion: String,
@@ -94,6 +96,7 @@ class SemanticRetriever(
         bookNames: Set<String>,
         options: AskProfile.SemanticOptions,
         fallbackLimit: Int,
+        isBookText: Boolean = false,
     ): List<PassageRanker.Ranked>? {
         val catchUp = catchUpForQuery() ?: return null
         currentCoroutineContext().ensureActive()
@@ -124,7 +127,7 @@ class SemanticRetriever(
         val limit = options.excerptLimit ?: fallbackLimit
         var ftsHits: List<RetrievedPassage> = emptyList()
         if (sanitisedQuestion.trimmingWhitespaceAndNewlines().isNotEmpty()) {
-            val terms = QueryTerms.extract(sanitisedQuestion, knownNames = knownNames, bookNames = bookNames)
+            val terms = QueryTerms.extract(sanitisedQuestion, knownNames = knownNames, bookNames = bookNames, isBookText = isBookText)
             val pattern = FtsQuery.any(terms.searchTokens)
             if (pattern != null) {
                 ftsHits = store.passages(pattern, bookUuid, boundary, PassageOrder.RELEVANCE, Limits.ftsCandidatePool)

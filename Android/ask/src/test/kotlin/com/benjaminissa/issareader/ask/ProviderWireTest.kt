@@ -893,7 +893,8 @@ class ProviderWireTest {
     @Test
     fun `each provider's preselected model is one the study marked Tested`() {
         fun listed(kind: ProviderKind) = kind.testedModelIds.sorted().map { ProviderModel(id = it, displayName = it, contextSize = 1_000_000) }
-        for (kind in ProviderKind.entries) {
+        // A reader's own server has no tested models to start on.
+        for (kind in ProviderKind.entries.filter { it.testedModelIds.isNotEmpty() }) {
             val preferred = checkNotNull(kind.preferredModel(listed(kind)))
             assertTrue("$kind", preferred.id in kind.testedModelIds)
         }

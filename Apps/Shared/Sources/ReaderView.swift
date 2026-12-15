@@ -162,6 +162,8 @@ public struct ReaderView: View {
     @State private var showsAsk = false
     /// Fresh identifier per presentation so multi-window voice sessions stay isolated.
     @State private var askSheetID = UUID()
+    /// Text highlighted on the page to ask about when opened from `selectionMenu`.
+    @State private var askHighlight: AskHighlight?
     /// Whether the answer has outgrown the half sheet. Measured rather than
     /// guessed: a two-line answer and a nine-line one are different failures in
     /// a medium detent.
@@ -616,13 +618,14 @@ public struct ReaderView: View {
         // it, growing only when an answer genuinely needs the room. The Mac
         // gets a popover instead, anchored on its toolbar button.
         .sheet(isPresented: $showsAsk, onDismiss: {
+            askHighlight = nil
             ask.sheetDismissed(bookUUID: model.book.uuid, sheetID: askSheetID)
             // Back to half height for the next question. Without this one long
             // answer leaves every later sheet opening full-height over the page,
             // which is the thing the medium detent exists to avoid.
             askDetent = .medium
         }) {
-            AskSheet(model: model, sheetID: askSheetID) { height in
+            AskSheet(model: model, sheetID: askSheetID, highlight: $askHighlight) { height in
                 // A little slack: the detent is about whether the answer fits,
                 // not about the last two points of a footer.
                 if height > 300 { askDetent = .large }
@@ -860,7 +863,7 @@ public struct ReaderView: View {
                     .help("Indexing book for search…")
                     .accessibilityLabel("Indexing book for search")
             }
-            Button { presentAskSheet() } label: {
+            Button { presentAskSheet(about: idleSelectionHighlight) } label: {
                 Image(systemName: "sparkles")
                     .symbolEffect(
                         .pulse.byLayer, options: .repeating,
@@ -886,11 +889,14 @@ public struct ReaderView: View {
             // fixed frame around a view that reports its full height is how an
             // answer came to be cut off with no way to see the rest.
             .popover(isPresented: $showsAsk, arrowEdge: .top) {
-                AskPanel(model: model, sheetID: askSheetID)
+                AskPanel(model: model, sheetID: askSheetID, highlight: $askHighlight)
             }
             .onChange(of: showsAsk) { _, showing in
                 // A popover has no `onDismiss`, so the close is observed here.
-                if !showing { ask.sheetDismissed(bookUUID: model.book.uuid, sheetID: askSheetID) }
+                if !showing {
+                    askHighlight = nil
+                    ask.sheetDismissed(bookUUID: model.book.uuid, sheetID: askSheetID)
+                }
             }
         }
     }
@@ -928,7 +934,7 @@ public struct ReaderView: View {
         // nothing to play it at.
         case .ask:
             guard showsAskPill else { return }
-            presentAskSheet()
+            presentAskSheet(about: idleSelectionHighlight)
         case .askByVoice:
             guard showsAskPill else { return }
             openAskByVoice()
@@ -988,7 +994,19 @@ public struct ReaderView: View {
         return "Ask about this book"
     }
 
-    private func presentAskSheet() {
+    /// User-selected text to attach when opening Ask from the top bar, voice
+    /// launch, or keyboard shortcut — skipped whenever an answer is already
+    /// running or waiting unread so those buttons still open it cleanly.
+    private var idleSelectionHighlight: AskHighlight? {
+        ask.job(for: model.book.uuid) == nil ? model.askHighlight(userInitiatedOnly: true) : nil
+    }
+
+    private func presentAskSheet(about highlight: AskHighlight? = nil) {
+        if let highlight {
+            ask.discard(bookUUID: model.book.uuid)
+            askHighlight = highlight
+            model.clearSelection()
+        }
         if !showsAsk {
             askSheetID = UUID()
             showsAsk = true
@@ -998,7 +1016,7 @@ public struct ReaderView: View {
     private func openAskByVoice() {
         guard showsAskPill else { return }
         ask.voice.requestLaunch(for: model.book.uuid)
-        presentAskSheet()
+        presentAskSheet(about: idleSelectionHighlight)
     }
 
     /// Takes a tap in the middle of the page, and says whether it was the one
@@ -1143,7 +1161,7 @@ public struct ReaderView: View {
     /// Find and Marks are the Mac toolbar's own glyphs and words, so the same
     /// two actions look the same on every platform that has room to show them.
     @ViewBuilder
-    private func readerActions(_ fit: TopBarFit) -> some View {
+    private func readerActions(_ fit: TopBarFit, interactive: Bool = true) -> some View {
         let askJob = ask.job(for: model.book.uuid)
         if showsAskPill {
             if ask.isIndexingEmbeddings(for: model.book.uuid) {
@@ -1162,7 +1180,7 @@ public struct ReaderView: View {
             Image(systemName: "sparkles")
                 .symbolEffect(
                     .pulse.byLayer, options: .repeating,
-                    isActive: askJob?.state.isWorking ?? false,
+                    isActive: interactive && (askJob?.state.isWorking ?? false),
                 )
                 .overlay(alignment: .topTrailing) {
                     if askJob?.state.isAnswered == true {
@@ -1174,7 +1192,7 @@ public struct ReaderView: View {
                 }
                 .topBarTarget()
                 .contentShape(Rectangle())
-                .onTapGesture { presentAskSheet() }
+                .onTapGesture { presentAskSheet(about: idleSelectionHighlight) }
                 .onLongPressGesture(minimumDuration: 0.35) { openAskByVoice() }
                 .accessibilityAddTraits(.isButton)
                 .accessibilityRemoveTraits(.isImage)
@@ -1185,27 +1203,27 @@ public struct ReaderView: View {
         }
 
         if fit.showsFind {
-            Button { showsSearch = true } label: {
+            topBarItem(interactive, action: { showsSearch = true }) {
                 Image(systemName: "magnifyingglass").topBarTarget()
             }
             .accessibilityIdentifier("reader.find")
             .accessibilityLabel("Find in book")
         }
 
-        Button { showsTypography = true } label: {
+        topBarItem(interactive, action: { showsTypography = true }) {
             Image(systemName: "textformat.size").topBarTarget()
         }
         .accessibilityLabel("Text options for this book")
 
         if fit.showsMarks {
-            Button { showsAnnotations = true } label: {
+            topBarItem(interactive, action: { showsAnnotations = true }) {
                 Image(systemName: "bookmark.square").topBarTarget()
             }
             .accessibilityIdentifier("reader.marks")
             .accessibilityLabel("Bookmarks and highlights")
         }
 
-        Button { model.toggleBookmark() } label: {
+        topBarItem(interactive, action: { model.toggleBookmark() }) {
             Image(systemName: model.isPageBookmarked ? "bookmark.fill" : "bookmark")
                 .topBarTarget()
         }
@@ -1216,39 +1234,57 @@ public struct ReaderView: View {
             hasNarration: model.hasNarration, offersReadAlong: model.offersReadAlong,
         ) {
         case .contentsButton:
-            Button { showsContents = true } label: {
+            topBarItem(interactive, action: { showsContents = true }) {
                 Image(systemName: "list.bullet").topBarTarget()
             }
             .accessibilityIdentifier("reader.contents")
             .accessibilityLabel("Contents")
         case .menu(let rows):
-            ReaderMoreMenu(model: model) {
-                ForEach(rows, id: \.self) { row in
-                    switch row {
-                    case .find:
-                        Button("Find in book", systemImage: "magnifyingglass") { showsSearch = true }
-                    case .marks:
-                        Button("Marks", systemImage: "bookmark.square") { showsAnnotations = true }
-                    case .contents:
-                        Button("Contents", systemImage: "list.bullet") { showsContents = true }
-                    case .readAlong:
-                        // A view of its own, as the item below is: its words
-                        // follow a download, and are its own to be redrawn for.
-                        ReadAlongMenuRow(model: model)
-                    case .stopNarration:
-                        // A view of its own, so that what it reads is its own
-                        // to be redrawn for. Whether narration has left a
-                        // sentence lit changes with every sentence while it
-                        // plays, and read here it made this whole screen —
-                        // three top-bar rows, the footer, the overlays —
-                        // recompute every few seconds for a menu item that is
-                        // almost always closed.
-                        StopNarrationMenuItem(model: model) {
-                            Task { await stopNarrationForThisBook() }
+            if interactive {
+                ReaderMoreMenu(model: model) {
+                    ForEach(rows, id: \.self) { row in
+                        switch row {
+                        case .find:
+                            Button("Find in book", systemImage: "magnifyingglass") { showsSearch = true }
+                        case .marks:
+                            Button("Marks", systemImage: "bookmark.square") { showsAnnotations = true }
+                        case .contents:
+                            Button("Contents", systemImage: "list.bullet") { showsContents = true }
+                        case .readAlong:
+                            // A view of its own, as the item below is: its words
+                            // follow a download, and are its own to be redrawn for.
+                            ReadAlongMenuRow(model: model)
+                        case .stopNarration:
+                            // A view of its own, so that what it reads is its own
+                            // to be redrawn for. Whether narration has left a
+                            // sentence lit changes with every sentence while it
+                            // plays, and read here it made this whole screen —
+                            // three top-bar rows, the footer, the overlays —
+                            // recompute every few seconds for a menu item that is
+                            // almost always closed.
+                            StopNarrationMenuItem(model: model) {
+                                Task { await stopNarrationForThisBook() }
+                            }
                         }
                     }
                 }
+            } else {
+                // The curling sheet's still copy of the bar: the menu's
+                // face alone, with no menu behind it and no anchor for
+                // the read-along tip.
+                ReaderMoreLabel(model: model)
             }
+        }
+    }
+
+    @ViewBuilder
+    private func topBarItem<Label: View>(
+        _ interactive: Bool, action: @escaping () -> Void, @ViewBuilder label: () -> Label,
+    ) -> some View {
+        if interactive {
+            Button(action: action, label: label)
+        } else {
+            label()
         }
     }
 
@@ -1258,14 +1294,14 @@ public struct ReaderView: View {
     /// 44-point square (`topBarTarget`), which is as far apart as two targets
     /// need to be, and the first row has to fit a 375-point phone with Ask
     /// showing: seven squares and the bar's margins are 316 points of it.
-    private func topBarRow(_ fit: TopBarFit) -> some View {
+    private func topBarRow(_ fit: TopBarFit, interactive: Bool) -> some View {
         HStack(spacing: 0) {
-            Button { dismiss() } label: {
+            topBarItem(interactive, action: { dismiss() }) {
                 Image(systemName: "chevron.left").topBarTarget()
             }
             .accessibilityLabel("Back to the book")
             Spacer(minLength: 0)
-            readerActions(fit)
+            readerActions(fit, interactive: interactive)
         }
     }
 
@@ -1273,11 +1309,11 @@ public struct ReaderView: View {
     ///
     /// The fullest row that fits, by `ViewThatFits`: on any phone that is all
     /// of them, and the folded rows are for a narrow iPad window.
-    private var topBar: some View {
+    private func topBarArtwork(interactive: Bool) -> some View {
         ViewThatFits(in: .horizontal) {
-            topBarRow(.full)
-            topBarRow(.findInMenu)
-            topBarRow(.findAndMarksInMenu)
+            topBarRow(.full, interactive: interactive)
+            topBarRow(.findInMenu, interactive: interactive)
+            topBarRow(.findAndMarksInMenu, interactive: interactive)
         }
         .font(.system(size: 17, weight: .semibold))
         .foregroundStyle(model.style.theme.text)
@@ -1293,6 +1329,10 @@ public struct ReaderView: View {
             // goes dark over a light page.
             model.style.theme.background.opacity(0.94)
         }
+    }
+
+    private var topBar: some View {
+        topBarArtwork(interactive: true)
         // The bar, not just its background, reaches the top of the window.
         //
         // Without this the overlay is laid out inside the live safe area and
@@ -1303,10 +1343,18 @@ public struct ReaderView: View {
         // occupies exactly `safeAreaTop ..< topReserve`, which is where the page
         // now starts.
         .ignoresSafeArea(edges: .top)
-        .opacity(model.chromeVisible ? 1 : 0)
+        // Also out of sight while UIKit curls a page: the sheet carries a still
+        // copy of the bar (`curlToolbar`), which turns with the page.
+        //
+        // One opacity and one hit-testing modifier, each with every condition
+        // in it. The curl's first draft wrapped the bar in a second set of its
+        // own (`allowsHitTesting`, `accessibilityHidden`), and with those
+        // round it the faded bar's buttons stayed hittable once the chrome was
+        // hidden: XCUITest found Back on a page that showed none.
+        .opacity(model.chromeVisible && !turner.curlIsAnimating ? 1 : 0)
         // Untappable when invisible, so a tap in the top strip turns the page
         // like anywhere else rather than hitting a control that is not there.
-        .allowsHitTesting(model.chromeVisible && chromeTakesTouches)
+        .allowsHitTesting(model.chromeVisible && chromeTakesTouches && !turner.curlIsAnimating)
         .animation(.easeInOut(duration: 0.2), value: model.chromeVisible)
     }
 
@@ -1410,6 +1458,13 @@ public struct ReaderView: View {
                         insets: EdgeInsets(
                             top: pageTopMargin(in: layout), leading: model.style.pageMargin,
                             bottom: pageBottomMargin, trailing: model.style.pageMargin),
+                        allowsCurlGestures: !selecting || !fingerDown,
+                        curlTopExtension: Self.drawsTopBar(in: layout)
+                            ? chrome.hardwareTop + (model.style.fillsScreen ? 0 : ReaderChrome.barHeight) : 0,
+                        curlBottomExtension: chrome.hardwareBottom
+                            + (model.style.fillsScreen ? 0 : ReaderChrome.barHeight),
+                        curlToolbar: curlToolbar(in: layout),
+                        curlFooter: curlFooter(in: chrome),
                     )
                 }
             }
@@ -1527,6 +1582,14 @@ public struct ReaderView: View {
                             }
                             touchPoint = value.location
                             guard selecting else {
+                                if turner.style == .curl {
+                                    if abs(value.translation.width) > abs(value.translation.height),
+                                       PageTurn.beginsTracking(startX: value.startLocation.x,
+                                                               translation: value.translation.width) {
+                                        touchMovedPage = true
+                                    }
+                                    return
+                                }
                                 // The page follows the finger, once it has
                                 // moved far enough to be a drag. Starting to
                                 // move it lets go of a selection, as a swipe
@@ -1544,6 +1607,7 @@ public struct ReaderView: View {
                         }
                         .onEnded { value in
                             touching = false
+                            guard turner.style != .curl else { return }
                             // A press-and-drag that was adjusting a selection is
                             // not a page turn.
                             if selecting {
@@ -1575,6 +1639,7 @@ public struct ReaderView: View {
                 .simultaneousGesture(
                     LongPressGesture(minimumDuration: 0.35)
                         .onEnded { _ in
+                            guard !touchMovedPage else { return }
                             // Selecting on a page still sliding would select
                             // what is under the finger now, which is not where
                             // the words will be.
@@ -1615,8 +1680,7 @@ public struct ReaderView: View {
             // Filling the screen takes the footer out of the stack, so the page
             // runs to the bottom and the footer is drawn over it below.
             if !model.style.fillsScreen {
-                footer
-                    .allowsHitTesting(chromeTakesTouches)
+                liveFooter
             }
         }
         // The footer over the page, at the position the stack would have given
@@ -1626,10 +1690,8 @@ public struct ReaderView: View {
         // of the page are owed.
         .overlay(alignment: .bottom) {
             if model.style.fillsScreen {
-                footer
-                    .background(model.style.theme.background.opacity(model.chromeVisible ? 0.94 : 0))
+                liveFooter
                     .animation(.easeInOut(duration: 0.2), value: model.chromeVisible)
-                    .allowsHitTesting(model.chromeVisible && chromeTakesTouches)
                     #if ISSA_UITEST_FIXTURE
                     .background {
                         Color.clear
@@ -1678,7 +1740,7 @@ public struct ReaderView: View {
         .onChange(of: model.pageKey) { _, key in turner.modelKeyChanged(key) }
         .onChange(
             of: PageTurn.effectiveStyle(
-                settings.pageTurn, reduceMotion: reduceMotion, spread: layout.spread != nil),
+                settings.pageTurn.availableStyle, reduceMotion: reduceMotion, spread: layout.spread != nil),
             initial: true,
         ) {
             _, style in turner.adopt(style: style)
@@ -1861,6 +1923,15 @@ public struct ReaderView: View {
                 }
             }
 
+            if showsAskPill {
+                Button {
+                    presentAskSheet(about: model.askHighlight())
+                } label: {
+                    Label("Ask", systemImage: "sparkles")
+                }
+                .accessibilityIdentifier("reader.selection.ask")
+            }
+
             Button {
                 model.clearSelection()
             } label: {
@@ -1932,6 +2003,24 @@ public struct ReaderView: View {
     /// rail down the side (iPhone Duo).
     static func drawsTopBar(in layout: ReaderLayout) -> Bool {
         drawsOwnTopBar && layout.tools == .topBar
+    }
+
+    private func curlToolbar(in layout: ReaderLayout) -> AnyView? {
+        #if os(iOS)
+        if turner.style == .curl, model.chromeVisible, Self.drawsTopBar(in: layout) {
+            return AnyView(topBarArtwork(interactive: false))
+        }
+        #endif
+        return nil
+    }
+
+    private func curlFooter(in chrome: ReaderChrome) -> AnyView? {
+        #if os(iOS)
+        if turner.style == .curl, model.chromeVisible {
+            return AnyView(footerOnPaper.padding(.bottom, chrome.safeAreaBottom))
+        }
+        #endif
+        return nil
     }
 
     /// The page's top margin, drawn only where nothing else is standing in for
@@ -2041,6 +2130,28 @@ public struct ReaderView: View {
         model.clearNarration()
     }
 
+    private var footerOnPaper: some View {
+        footer.background(model.style.theme.background.opacity(
+            model.style.fillsScreen && model.chromeVisible ? 0.94 : 0))
+    }
+
+    /// The footer the reader touches. While UIKit curls a page it steps
+    /// aside for the still copy on the sheet (`curlFooter`); otherwise it
+    /// takes touches as it always has (`footerTakesTouches`).
+    private var liveFooter: some View {
+        footerOnPaper
+            .opacity(turner.curlIsAnimating ? 0 : 1)
+            .allowsHitTesting(footerTakesTouches && !turner.curlIsAnimating)
+    }
+
+    /// The footer's touch rule from before the curl: in the band below the
+    /// page, whenever no sheet is holding the chrome's touches (its controls
+    /// are only there while the chrome is); drawn over the page (Fill the
+    /// screen), only while the chrome shows.
+    private var footerTakesTouches: Bool {
+        model.style.fillsScreen ? model.chromeVisible && chromeTakesTouches : chromeTakesTouches
+    }
+
     /// The strip below the page.
     ///
     /// Its `ReaderChrome.barHeight` is reserved whether or not the controls are
@@ -2139,13 +2250,24 @@ public struct ReaderView: View {
                 // it is what a reader who has cleared the screen still wants —
                 // which turned out not to be true of the reader.
                 if !model.progressText.isEmpty {
-                    Text(model.progressText)
-                        .font(Typography.caption.monospacedDigit())
-                        .foregroundStyle(model.style.theme.text.opacity(0.55))
-                        .contentTransition(.numericText())
-                        // The page element already says where the reader is, in
-                        // words. Left visible, this would follow it as "3 slash 12".
-                        .accessibilityHidden(true)
+                    Button {
+                        settings.readerStyle.progressDisplay = settings.readerStyle.progressDisplay.toggled
+                    } label: {
+                        Text(model.progressText)
+                            .font(Typography.caption.monospacedDigit())
+                            .foregroundStyle(model.style.theme.text.opacity(0.55))
+                            .contentTransition(.numericText())
+                            .frame(minWidth: 44, maxHeight: .infinity, alignment: .trailing)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(model.spokenProgressToggle)
+                    .accessibilityHint(
+                        settings.readerStyle.progressDisplay == .book
+                            ? "Shows book page"
+                            : "Shows book percentage",
+                    )
+                    .accessibilityIdentifier("reader.progress")
                 }
             }
         }

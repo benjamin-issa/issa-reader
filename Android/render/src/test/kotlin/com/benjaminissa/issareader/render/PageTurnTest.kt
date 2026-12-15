@@ -25,7 +25,11 @@ class PageTurnTest {
         assertEquals(PageTurnStyle.INSTANT, PageTurnStyle.fromRawValue("none"))
         assertEquals(PageTurnStyle.SLIDE, PageTurnStyle.fromRawValue("slide"))
         assertEquals(PageTurnStyle.COVER, PageTurnStyle.fromRawValue("cover"))
-        assertEquals(listOf("Slide", "Cover", "None"), PageTurnStyle.entries.map { it.title })
+        // The Swift client's raw value, so a choice made on either is the other's.
+        assertEquals(PageTurnStyle.CURL, PageTurnStyle.fromRawValue("curl"))
+        assertEquals("curl", PageTurnStyle.CURL.rawValue)
+        // In the iPhone's order, which is the picker's.
+        assertEquals(listOf("Slide", "Cover", "Curl", "None"), PageTurnStyle.entries.map { it.title })
     }
 
     @Test
@@ -34,6 +38,9 @@ class PageTurnTest {
             assertEquals(PageTurnStyle.INSTANT, PageTurn.effectiveStyle(style, reduceMotion = true))
             assertEquals(style, PageTurn.effectiveStyle(style, reduceMotion = false))
         }
+        // Named, because a curl is moved by a frame loop that E-Ink mode's
+        // zero animation scale does not stop: this is all that keeps it off a panel.
+        assertEquals(PageTurnStyle.INSTANT, PageTurn.effectiveStyle(PageTurnStyle.CURL, reduceMotion = true))
     }
 
     // The 1.4.1 swipe
@@ -177,10 +184,34 @@ class PageTurnTest {
         }
     }
 
+    /** Curl folds the top page where it lies; [PageCurl] draws it, and the placement only says which page that is. */
+    @Test
+    fun `Curl moves no page sideways, and the page on top is Cover's`() {
+        for (p in progressSteps) {
+            val forward = PageTurn.placement(PageTurnStyle.CURL, Direction.FORWARD, p, width)
+            assertEquals(0.0, forward.leavingX, 0.0)
+            assertEquals(0.0, forward.arrivingX, 0.0)
+            assertFalse("forward, the page on screen curls away over the next", forward.arrivingOnTop)
+            assertEquals("no sideways shadow: the curl casts its own along the crease", 0.0, forward.shadowOpacity, 0.0)
+            val back = PageTurn.placement(PageTurnStyle.CURL, Direction.BACKWARD, p, width)
+            assertEquals(0.0, back.leavingX, 0.0)
+            assertEquals(0.0, back.arrivingX, 0.0)
+            assertTrue("back, the page arriving uncurls over the one on screen", back.arrivingOnTop)
+            assertEquals(0.0, back.shadowOpacity, 0.0)
+            for (direction in Direction.entries) {
+                assertEquals(
+                    "the same page on top as Cover's",
+                    PageTurn.placement(PageTurnStyle.COVER, direction, p, width).arrivingOnTop,
+                    PageTurn.placement(PageTurnStyle.CURL, direction, p, width).arrivingOnTop,
+                )
+            }
+        }
+    }
+
     /** The property that lets a finger catch a page mid-slide and carry it back without a jump. */
     @Test
     fun `a forward turn at p is drawn as a backward one at 1 − p`() {
-        for (style in listOf(PageTurnStyle.SLIDE, PageTurnStyle.COVER)) {
+        for (style in listOf(PageTurnStyle.SLIDE, PageTurnStyle.COVER, PageTurnStyle.CURL)) {
             for (p in progressSteps) {
                 val forward = PageTurn.placement(style, Direction.FORWARD, p, width)
                 val back = PageTurn.placement(style, Direction.BACKWARD, 1 - p, width)

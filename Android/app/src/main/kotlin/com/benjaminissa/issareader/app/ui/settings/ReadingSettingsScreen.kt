@@ -205,7 +205,9 @@ internal object ReadingSettings {
      * when it cannot — a disabled control with no reason given reads as broken.
      */
     fun pagesNote(animationsRemoved: Boolean, showsBookTitleSwitch: Boolean = false, einkMode: Boolean = false): String {
-        val styles = "Slide moves the next page in beside the current one. Cover slides the page away over the next. None changes the page instantly."
+        // In the picker's order. The iPhone's note names three: Curl's sentence is Android's own.
+        val styles = "Slide moves the next page in beside the current one. Cover slides the page away over the next. " +
+            "Curl turns the page over like paper. None changes the page instantly."
         // Named only where the switch is, so the note never describes a control that is not there.
         val title = if (showsBookTitleSwitch) " $BOOK_TITLE_NOTE" else ""
         // First, because it is the reason the picker can do something about.

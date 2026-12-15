@@ -150,7 +150,7 @@ struct AskEvalRunner {
                         break questions
                     }
                     model = variant.wraps(cloud)
-                case .anthropic, .openAI:
+                case .anthropic, .openAI, .openAICompatible:
                     // A reader's own provider is measured by `ProviderStudy`
                     // (IssaAskTests), not here.
                     Issue.record("variant \(variant.name) names a provider; use ProviderStudy")

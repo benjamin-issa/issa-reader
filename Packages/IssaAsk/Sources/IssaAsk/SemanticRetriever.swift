@@ -69,6 +69,7 @@ public struct SemanticRetriever: Sendable {
         bookNames: Set<String>,
         options: AskProfile.SemanticOptions,
         fallbackLimit: Int,
+        isBookText: Bool = false,
     ) async throws -> [PassageRanker.Ranked]? {
         guard let catchUp = try await catchUpForQuery() else { return nil }
         try Task.checkCancellation()
@@ -95,6 +96,7 @@ public struct SemanticRetriever: Sendable {
         if !sanitisedQuestion.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             let terms = QueryTerms.extract(
                 from: sanitisedQuestion, knownNames: knownNames, bookNames: bookNames,
+                isBookText: isBookText,
             )
             if let pattern = FTSQuery.any(terms.searchTokens) {
                 ftsHits = try await store.passages(

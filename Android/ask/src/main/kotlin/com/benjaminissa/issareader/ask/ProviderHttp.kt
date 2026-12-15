@@ -11,6 +11,8 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.HttpUrl
@@ -59,6 +61,13 @@ internal object ProviderHttp {
     private const val RESOURCE_TIMEOUT_SECONDS = 600L
 
     /**
+     * The silence a reader's own server may keep: Swift's
+     * `localSilenceTimeout`. A local model reading a long prompt sends no
+     * byte until its first token, and on a laptop that takes minutes.
+     */
+    const val LOCAL_SILENCE_TIMEOUT_SECONDS = 300L
+
+    /**
      * The client every provider request goes through: the app's own transport
      * — its connection pool and threads — with no redirects followed, so the
      * key in its header is never carried to another host, and no cookies or
@@ -70,6 +79,20 @@ internal object ProviderHttp {
             .callTimeout(RESOURCE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
             .followRedirects(false)
             .followSslRedirects(false)
+            .build()
+    }
+
+    /**
+     * The client a reader's own server is asked through: [client]'s pool,
+     * threads and refused redirects, with a longer silence allowed and no cap
+     * on the whole answer — Swift's `localSession`. Slow local hardware can
+     * take longer than ten minutes over a long answer; a reader's Cancel and
+     * the silence timeout still stop a request that has stalled.
+     */
+    val localClient: OkHttpClient by lazy {
+        client.newBuilder()
+            .readTimeout(LOCAL_SILENCE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            .callTimeout(0, TimeUnit.SECONDS)
             .build()
     }
 
@@ -94,6 +117,9 @@ internal object ProviderHttp {
                 builder.header("anthropic-version", AnthropicWire.API_VERSION)
             }
             ProviderKind.OPENAI -> builder.header("Authorization", "Bearer $key")
+            // A server that needs no key is sent no Authorization header at
+            // all, not an empty one.
+            ProviderKind.OPENAI_COMPATIBLE -> if (key.isNotEmpty()) builder.header("Authorization", "Bearer $key")
         }
         return builder.build()
     }
@@ -138,9 +164,12 @@ internal object ProviderHttp {
     // Errors
 
     /**
-     * An error response, as both providers shape it: Anthropic's
+     * An error response, as providers shape it: Anthropic's
      * `{"type":"error","error":{"type","message"}}`, OpenAI's
-     * `{"error":{"message","type","code","param"}}`.
+     * `{"error":{"message","type","code","param"}}` (a server's code may be a
+     * number, as llama-server's and OpenRouter's are), LM Studio's
+     * `{"error":"…"}`, FastAPI and vLLM's `{"detail":"…"}`, or a bare
+     * `{"message":"…"}`.
      */
     data class ApiError(
         val status: Int,
@@ -158,15 +187,38 @@ internal object ProviderHttp {
 
         companion object {
             fun parse(status: Int, body: String): ApiError {
-                val error = runCatching { (IssaJson.parseToJsonElement(body) as? JsonObject)?.get("error") as? JsonObject }
-                    .getOrNull() ?: return ApiError(status)
-                return ApiError(
-                    status = status,
-                    type = error.string("type"),
-                    code = error.string("code"),
-                    param = error.string("param"),
-                    message = error.string("message"),
-                )
+                val root = runCatching { IssaJson.parseToJsonElement(body) as? JsonObject }.getOrNull() ?: return ApiError(status)
+                val error = root["error"] as? JsonObject
+                if (error != null) {
+                    return ApiError(
+                        status = status,
+                        type = error.string("type"),
+                        code = error.string("code") ?: error.int("code")?.toString(),
+                        param = error.string("param"),
+                        message = error.string("message"),
+                    )
+                }
+                val message = root.string("error") ?: root.string("detail") ?: validationDetail(root["detail"]) ?: root.string("message")
+                return ApiError(status, message = message)
+            }
+
+            /**
+             * FastAPI's 422, `{"detail": [{"loc": ["body", "max_tokens"], "msg": "…"}]}`,
+             * as one line per refusal, `body.max_tokens: …`, so the parameter
+             * it names can be asked again without (the Android review's
+             * finding 5; Swift's reads `detail` only as a string).
+             */
+            private fun validationDetail(detail: JsonElement?): String? {
+                val entries = (detail as? JsonArray)?.mapNotNull { it as? JsonObject }?.takeIf { it.isNotEmpty() } ?: return null
+                val lines = entries.mapNotNull { entry ->
+                    val location = (entry["loc"] as? JsonArray)
+                        ?.mapNotNull { (it as? JsonPrimitive)?.content }
+                        ?.joinToString(".")
+                        ?.takeIf { it.isNotEmpty() }
+                    val said = entry.string("msg")
+                    listOfNotNull(location, said).takeIf { it.isNotEmpty() }?.joinToString(": ")
+                }
+                return lines.takeIf { it.isNotEmpty() }?.joinToString("\n")
             }
         }
     }
@@ -230,23 +282,59 @@ internal object ProviderHttp {
                 error.status >= 500 -> AskFailure.ProviderUnreachable
                 else -> AskFailure.Other(couldNotAsk(kind))
             }
+            ProviderKind.OPENAI_COMPATIBLE -> when {
+                error.status == 402 || error.type == "insufficient_quota" || (error.code != null && error.code in openAiOutOfCreditCodes) ->
+                    AskFailure.OutOfCredit
+                // A rate limit before the context check, as on the other two:
+                // "too many tokens per minute" is not a prompt too long, and a
+                // follow-up told so would latch its conversation full. Swift
+                // read the context first (the review's finding 3).
+                error.status == 429 || error.code == "rate_limit_exceeded" || error.code == "429" || "rate limit" in lowered ->
+                    AskFailure.RateLimited
+                // Read from the message whatever the status, as Swift does: an
+                // error inside the stream comes with none (500 here), and LM
+                // Studio says its window ran out as a bare string. A rate
+                // limit has been said above (the Android review's finding 11).
+                error.status == 413 || isContextOverflow(error.code, error.message, error.type) ->
+                    AskFailure.TooMuchContext
+                error.code == "model_not_found" || (error.status in setOf(400, 422) && isModelNotFound(lowered)) ->
+                    AskFailure.ModelUnavailable
+                error.status == 401 || error.status == 403 -> AskFailure.KeyRefused
+                error.status == 404 -> AskFailure.ModelUnavailable
+                error.status == 503 || error.status == 529 -> AskFailure.Busy
+                error.status >= 500 -> AskFailure.ProviderUnreachable
+                else -> AskFailure.Other(couldNotAsk(kind))
+            }
         }
     }
 
     /**
-     * Single source of truth for context-window overflow signals, across both
-     * HTTP errors and mid-stream errors, on OpenAI and Anthropic. The message
-     * is read here and never logged.
+     * Single source of truth for context-window overflow signals, across HTTP
+     * errors and mid-stream errors, on Anthropic, OpenAI and the
+     * OpenAI-compatible servers (llama.cpp, Ollama, LM Studio, vLLM, oMLX).
+     * The message is read here and never logged.
+     *
+     * @param type the error's type, which llama-server uses for its own code
+     *   (`exceed_context_size_error`). Last, so the two-argument calls read as
+     *   they did.
      */
-    fun isContextOverflow(code: String? = null, message: String?): Boolean {
-        if (code == "context_length_exceeded" || code == "request_too_large") return true
+    fun isContextOverflow(code: String? = null, message: String? = null, type: String? = null): Boolean {
+        val codes = listOfNotNull(code, type)
+        if (codes.any { it == "context_length_exceeded" || it == "request_too_large" || it == "exceed_context_size_error" }) return true
         val lowered = message?.lowercasedSwift()?.takeIf { it.isNotEmpty() } ?: return false
-        return "prompt is too long" in lowered ||
-            "context length" in lowered ||
-            "context window" in lowered ||
-            "context limit" in lowered ||
-            "too many tokens" in lowered ||
-            "input tokens exceed" in lowered
+        return OVERFLOW_PHRASES.any { it in lowered }
+    }
+
+    private val OVERFLOW_PHRASES = listOf(
+        "prompt is too long", "context length", "context window", "context limit", "context size", "context overflow",
+        "n_ctx", "exceed_context_size", "exceeds the available context", "maximum context", "too many tokens", "token limit",
+        "input tokens exceed",
+    )
+
+    /** A server's way of saying the model asked for is not there, from its message. */
+    private fun isModelNotFound(lowered: String): Boolean {
+        if ("no models loaded" in lowered || "not a valid model" in lowered) return true
+        return "model" in lowered && ("not found" in lowered || "does not exist" in lowered || "unknown model" in lowered)
     }
 
     /**

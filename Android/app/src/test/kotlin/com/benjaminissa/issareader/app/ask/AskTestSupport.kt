@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.transformWhile
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import okhttp3.HttpUrl
 import java.io.File
 import java.nio.file.Files
 import java.util.Collections
@@ -157,8 +158,8 @@ class AskHarness(
             contextSize = 200_000,
         )
     },
-    /** What a key's model list is, for the screens that read it. */
-    val catalog: suspend (ProviderKind, String) -> List<ProviderModel> = { _, _ -> emptyList() },
+    /** What a key's or server's model list is, for the screens that read it. */
+    val catalog: suspend (ProviderKind, String, HttpUrl?) -> List<ProviderModel> = { _, _, _ -> emptyList() },
     /** Sign in with ChatGPT's parts: the real ones, with no browser, unless a test is about it. */
     val chatGpt: ChatGptSignIn = ChatGptSignIn(),
     /** What is told a ChatGPT session is over: nobody, unless a test is about it. */
@@ -185,6 +186,9 @@ class AskHarness(
     /** Every provider model the coordinator built, as (provider, model id, key) — the only way a key reaches one. */
     val built: MutableList<Triple<ProviderKind, String, String>> = Collections.synchronizedList(ArrayList())
 
+    /** The address each of [built] was made for, in the same order: null for a provider with its own. */
+    val builtBaseUrls: MutableList<HttpUrl?> = Collections.synchronizedList(ArrayList())
+
     val coordinator = AskCoordinator(
         settings = settings,
         platform = platform,
@@ -196,8 +200,9 @@ class AskHarness(
         installState = installState ?: defaults,
         isInPlaceUpgrade = { inPlaceUpgrade },
         keys = keys,
-        makeProviderModel = { kind, model, key ->
+        makeProviderModel = { kind, model, key, baseUrl ->
             built += Triple(kind, model.id, key)
+            builtBaseUrls += baseUrl
             providers.getValue(kind)
         },
         catalog = catalog,

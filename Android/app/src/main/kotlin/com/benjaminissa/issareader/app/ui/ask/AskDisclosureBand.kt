@@ -116,6 +116,9 @@ data class AskDisclosure(val kind: Kind, val heading: String, val sent: List<Sen
 
         fun key(kind: ProviderKind) = AskDisclosure(Kind.PROVIDER, AskAICopy.bandKey(kind), Sent.entries)
 
+        /** A reader's own server, named by its address: Swift's `AskDisclosure.server`. */
+        fun server(host: String) = AskDisclosure(Kind.PROVIDER, AskAICopy.bandServer(host), Sent.entries)
+
         fun warning(sentence: String) = AskDisclosure(Kind.WARNING, sentence, sent = emptyList())
 
         /**
@@ -126,14 +129,17 @@ data class AskDisclosure(val kind: Kind, val heading: String, val sent: List<Sen
          *
          * @param chatGptPlan whether the reader asks the provider through a
          *   ChatGPT sign-in rather than a key.
+         * @param serverHost the reader's own server by its address, for that
+         *   answerer; without one the caption says "your AI server".
          */
-        fun caption(answerer: AskAnswerer, chatGptPlan: Boolean = false, noun: String = AskDevice.noun): AskDisclosure {
+        fun caption(answerer: AskAnswerer, chatGptPlan: Boolean = false, noun: String = AskDevice.noun, serverHost: String? = null): AskDisclosure {
             val provider = answerer.provider ?: return device(noun)
-            return AskDisclosure(
-                Kind.PROVIDER,
-                if (chatGptPlan) AskAICopy.CAPTION_CHATGPT else AskAICopy.captionKey(provider),
-                sent = listOf(Sent.QUESTION, Sent.BOOK),
-            )
+            val heading = when {
+                provider == ProviderKind.OPENAI_COMPATIBLE -> serverHost?.let(AskAICopy::captionServer) ?: AskAICopy.captionKey(provider)
+                chatGptPlan -> AskAICopy.CAPTION_CHATGPT
+                else -> AskAICopy.captionKey(provider)
+            }
+            return AskDisclosure(Kind.PROVIDER, heading, sent = listOf(Sent.QUESTION, Sent.BOOK))
         }
     }
 }

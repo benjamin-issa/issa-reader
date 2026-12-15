@@ -114,19 +114,33 @@ struct ReaderMoreMenu<Rows: View>: View {
         Menu {
             rows
         } label: {
-            Image(systemName: "ellipsis.circle")
-                .frame(width: ReaderChrome.barHeight, height: ReaderChrome.barHeight)
-                .contentShape(Rectangle())
-                .overlay {
-                    if let fraction = offer.ringFraction {
-                        ReadAlongRing(fraction: fraction, theme: model.style.theme)
-                    }
-                }
+            ReaderMoreLabel(model: model)
         }
         // The glyph's own name, and the ring's in words while it is drawn.
         .accessibilityLabel(offer.spokenProgress.map { "More. \($0)" } ?? "More")
         .accessibilityIdentifier("reader.more")
         .anchorPreference(key: ReaderMoreAnchorKey.self, value: .bounds) { $0 }
+    }
+}
+
+/// The ellipsis menu's face: the glyph, and the ring while the read-along
+/// downloads.
+///
+/// `ReaderMoreMenu` puts the menu behind it. The page curl draws it alone,
+/// on the still copy of the top bar that turns with the page, where a live
+/// menu, or a second anchor for the read-along tip, would be wrong.
+struct ReaderMoreLabel: View {
+    let model: ReaderModel
+
+    var body: some View {
+        Image(systemName: "ellipsis.circle")
+            .frame(width: ReaderChrome.barHeight, height: ReaderChrome.barHeight)
+            .contentShape(Rectangle())
+            .overlay {
+                if let fraction = model.readAlongOffer.ringFraction {
+                    ReadAlongRing(fraction: fraction, theme: model.style.theme)
+                }
+            }
     }
 }
 #endif

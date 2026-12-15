@@ -131,8 +131,10 @@ class ReaderViewTest {
     }
 
     @Test
-    fun `the right edge turns forward and the left edge back`() {
-        val model = show { it.go(2) }
+    fun `the right edge turns forward and the left edge back`() = edgesTurnBothWays(PageTurnStyle.SLIDE)
+
+    private fun edgesTurnBothWays(turn: PageTurnStyle) {
+        val model = show(turn = turn) { it.go(2) }
         tap(390f)
         compose.waitUntil(5_000) { model.pageIndex == 1 }
         tap(12f)
@@ -194,11 +196,19 @@ class ReaderViewTest {
 
     /** The leading strip is the system's: a swipe from there is the back gesture, not a turn. */
     @Test
-    fun `a swipe from the very edge does not turn back`() {
-        val model = show(turn = PageTurnStyle.INSTANT) { it.go(2); it.nextPage() }
+    fun `a swipe from the very edge does not turn back`() = edgeSwipeDoesNotTurn(PageTurnStyle.INSTANT)
+
+    private fun edgeSwipeDoesNotTurn(turn: PageTurnStyle) {
+        val model = show(turn = turn) { it.go(2); it.nextPage() }
         compose.onRoot().performTouchInput { swipe(page(4f), page(300f), durationMillis = 200) }
         compose.waitForIdle()
         assertEquals(1, model.pageIndex)
+        assertEquals("the swipe itself closes nothing: the back gesture is the system's", 0, closed)
+        // Which the strip is kept for, and which still closes the book.
+        compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        compose.waitForIdle()
+        assertEquals(1, closed)
+        assertEquals("with no page turned on the way out", 1, model.pageIndex)
     }
 
     @Test
@@ -264,9 +274,11 @@ class ReaderViewTest {
     }
 
     @Test
+    fun `the page turns from TalkBack's actions too`() = talkBackTurns(PageTurnStyle.SLIDE)
+
     @OptIn(androidx.compose.ui.test.ExperimentalTestApi::class)
-    fun `the page turns from TalkBack's actions too`() {
-        val model = show { it.go(2) }
+    private fun talkBackTurns(turn: PageTurnStyle) {
+        val model = show(turn = turn) { it.go(2) }
         val page = compose.onNode(SemanticsMatcher("the page") { node ->
             node.config.getOrNull(SemanticsProperties.StateDescription)?.startsWith("Page ") == true
         })
@@ -495,6 +507,7 @@ class ReaderViewTest {
         compose.onRoot().performTouchInput { longClick(page(150f, 150f), durationMillis = 600) }
         compose.waitForIdle()
         assertNotNull("held over text, something is selected", model.selection)
+        assertTrue("no Ask in the menu where Ask is not offered", compose.onAllNodesWithTag("reader.selection.ask").fetchSemanticsNodes().isEmpty())
 
         val menu = compose.onNodeWithTag("reader.selectionMenu").fetchSemanticsNode().boundsInRoot
         val footer = compose.onNodeWithTag("reader.footer").fetchSemanticsNode().boundsInRoot
@@ -503,6 +516,75 @@ class ReaderViewTest {
         compose.onNodeWithContentDescription("Done").performClick()
         compose.waitForIdle()
         assertNull("the tap reached the menu's button", model.selection)
+    }
+
+    // Curl: the same gestures and the same places, the page folding over
+    // rather than sliding.
+
+    @Test
+    fun `with Curl the right edge turns forward and the left edge back`() = edgesTurnBothWays(PageTurnStyle.CURL)
+
+    /** From the lower half, lifting the bottom corner, and back from the upper half by the top one. */
+    @Test
+    fun `with Curl a swipe turns the page, and back`() {
+        val model = show(turn = PageTurnStyle.CURL) { it.go(2) }
+        compose.onRoot().performTouchInput { swipe(page(320f, 500f), page(60f, 420f), durationMillis = 200) }
+        compose.waitUntil(5_000) { model.pageIndex == 1 }
+        compose.onRoot().performTouchInput { swipe(page(60f, 80f), page(320f, 140f), durationMillis = 200) }
+        compose.waitUntil(5_000) { model.pageIndex == 0 }
+    }
+
+    /**
+     * The iPhone's `testCurlTapAndSwipeUpdateTheSameReadingPosition`, at the
+     * same places across the page: a tap and a swipe move the reading
+     * position between the same two pages, and a curl let go of short puts the
+     * page back with the position where it was.
+     */
+    @Test
+    fun `with Curl a tap and a swipe reach the same places, and a curl let go of short keeps the place`() {
+        val model = show(turn = PageTurnStyle.CURL) { it.go(2) }
+        val original = model.pageKey
+        val y = 0.6f * pageHeightDp(model).toFloat()
+        val right = page(0.96f * 402, y)
+        val left = page(0.10f * 402, y)
+
+        compose.onRoot().performTouchInput { click(right) }
+        compose.mainClock.advanceTimeBy(400)
+        compose.waitUntil(5_000) { model.pageKey != original }
+        val next = model.pageKey
+
+        slowDrag(left, right)
+        compose.waitUntil(5_000) { model.pageKey == original }
+
+        slowDrag(right, page(0.88f * 402, y))
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.waitForIdle()
+        assertEquals("a curl that settles back keeps the reading position", original, model.pageKey)
+
+        slowDrag(right, left)
+        compose.waitUntil(5_000) { model.pageKey == next }
+    }
+
+    @Test
+    fun `with Curl a swipe from the very edge does not turn back`() = edgeSwipeDoesNotTurn(PageTurnStyle.CURL)
+
+    @Test
+    fun `with Curl the page turns from TalkBack's actions too`() = talkBackTurns(PageTurnStyle.CURL)
+
+    /**
+     * A finger pressed, moved slowly and held still before it lifts, as the
+     * iPhone's test drags (`press(forDuration:thenDragTo:withVelocity:
+     * .slow, thenHoldForDuration: 0.7)`): it lifts with no speed, so where the
+     * page lands is decided by how far it went.
+     */
+    private fun slowDrag(from: Offset, to: Offset) {
+        compose.onRoot().performTouchInput {
+            down(from)
+            for (step in 1..20) moveTo(from + (to - from) * (step / 20f), delayMillis = 25)
+            advanceEventTime(700)
+            up()
+        }
+        compose.waitForIdle()
     }
 
     private companion object {

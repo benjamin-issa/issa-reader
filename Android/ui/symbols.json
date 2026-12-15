@@ -355,5 +355,9 @@
   "exclamationmark.circle": [
     "error",
     false
+  ],
+  "server.rack": [
+    "dns",
+    false
   ]
 }

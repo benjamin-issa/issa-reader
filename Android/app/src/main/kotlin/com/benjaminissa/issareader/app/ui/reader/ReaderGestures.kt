@@ -26,10 +26,15 @@ interface PageGestures {
     fun touchBegan()
 
     /**
-     * The finger is at [x], having started at [startX]: the page follows it
-     * once it is a drag. True when this is the moment it became one.
+     * The finger has travelled [translationX] across and [translationY] down
+     * since it went down at [startX], [startY]: the page follows it once it is
+     * a drag. True when this is the moment it became one.
+     *
+     * Only the sideways travel turns the page; the height is for Curl, which
+     * lifts the corner nearer where the finger went down and follows it up or
+     * down.
      */
-    fun moved(startX: Float, translationX: Float): Boolean
+    fun moved(startX: Float, translationX: Float, startY: Float, translationY: Float): Boolean
 
     /** Held for the long-press time without moving: select there. True when something was selected. */
     fun longPressed(at: Offset): Boolean
@@ -37,8 +42,12 @@ interface PageGestures {
     /** A held finger moving, extending its selection. */
     fun selectionMoved(to: Offset)
 
-    /** The finger lifted, having started at [startX] and travelled [translationX] at [velocityX] dp a second. */
-    fun lifted(startX: Float, translationX: Float, velocityX: Float, selecting: Boolean)
+    /**
+     * The finger lifted, having started at [startX], [startY] and travelled
+     * [translationX] across, at [velocityX] dp a second, and [translationY]
+     * down.
+     */
+    fun lifted(startX: Float, translationX: Float, startY: Float, translationY: Float, velocityX: Float, selecting: Boolean)
 
     /** The system took the touch away. */
     fun cancelled()
@@ -86,7 +95,7 @@ fun Modifier.pageGestures(handler: PageGestures): Modifier {
             var selecting = false
             var lifted: PointerInputChange? = null
             // With minimum distance zero, a drag begins with the touch.
-            current.moved(dp(start.x), 0f)
+            current.moved(dp(start.x), 0f, dp(start.y), 0f)
 
             fun follow(change: PointerInputChange) {
                 position = change.position
@@ -94,7 +103,7 @@ fun Modifier.pageGestures(handler: PageGestures): Modifier {
                 if (selecting) {
                     current.selectionMoved(dp(position))
                     change.consume()
-                } else if (current.moved(dp(start.x), dp(position.x - start.x))) {
+                } else if (current.moved(dp(start.x), dp(position.x - start.x), dp(start.y), dp(position.y - start.y))) {
                     change.consume()
                 }
             }
@@ -152,7 +161,7 @@ fun Modifier.pageGestures(handler: PageGestures): Modifier {
             }
             tracker.addPointerInputChange(up)
             val velocity = tracker.calculateVelocity()
-            current.lifted(dp(start.x), dp(up.position.x - start.x), dp(velocity.x), selecting)
+            current.lifted(dp(start.x), dp(up.position.x - start.x), dp(start.y), dp(up.position.y - start.y), dp(velocity.x), selecting)
             if (selecting) up.consume()
             return if (!moved && !longPressed) dp(up.position) else null
         }

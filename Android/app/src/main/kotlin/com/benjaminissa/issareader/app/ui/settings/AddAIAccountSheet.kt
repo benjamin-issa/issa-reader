@@ -53,13 +53,15 @@ internal enum class AddAccountReplaces { CHATGPT, KEY }
 
 /**
  * Add an AI account: Swift's `AddAIAccountSheet.swift`, as a modal bottom
- * sheet with its drag handle. Three ways in — a ChatGPT plan, an OpenAI key,
- * an Anthropic key — and Anthropic's says why it needs a key. Each leads to a
- * page that shows what it sends before anything is connected.
+ * sheet with its drag handle. Four ways in — a ChatGPT plan, an OpenAI key,
+ * an Anthropic key, a server of the reader's own — and Anthropic's says why
+ * it needs a key. Each leads to a page that shows what it sends before
+ * anything is connected.
  *
  * @param replaces the OpenAI connection already there, if there is one: the
  *   other OpenAI option then says it replaces it, since a key and a sign-in
  *   are never both kept.
+ * @param onServer the OpenAI-compatible server's page.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -68,6 +70,7 @@ internal fun AddAIAccountSheet(
     onChatGpt: () -> Unit,
     onKey: (ProviderKind) -> Unit,
     replaces: AddAccountReplaces? = null,
+    onServer: () -> Unit = {},
 ) {
     PaperSheet(
         onDismissRequest = onDismiss,
@@ -76,7 +79,7 @@ internal fun AddAIAccountSheet(
         dragHandle = {},
         contentColor = Palette.ink,
     ) {
-        AddAIAccountContent(onDismiss, onChatGpt, onKey, replaces)
+        AddAIAccountContent(onDismiss, onChatGpt, onKey, replaces, onServer = onServer)
     }
 }
 
@@ -88,6 +91,7 @@ internal fun AddAIAccountContent(
     onKey: (ProviderKind) -> Unit,
     replaces: AddAccountReplaces? = null,
     modifier: Modifier = Modifier,
+    onServer: () -> Unit = {},
 ) {
     val uriHandler = LocalUriHandler.current
     Column(
@@ -138,6 +142,13 @@ internal fun AddAIAccountContent(
         ) {
             WhyAKeyNote(links = listOf(AskAICopy.WHY to AskAICopy.WHY_URL), onOpen = uriHandler::openUri)
         }
+        AccountOption(
+            icon = Symbols.serverRack,
+            title = AskAICopy.ADD_SERVER_TITLE,
+            subtitle = AskAICopy.ADD_SERVER_SUB,
+            onClick = onServer,
+            tag = "addAccount.openAICompatible",
+        )
         Row(Modifier.padding(top = Metrics.spacing4), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Top) {
             Icon(painterResource(Symbols.arrowUpRight), contentDescription = null, tint = Palette.inkSecondary, modifier = Modifier.padding(top = 2.dp).size(16.dp))
             Text(AskAICopy.ADD_FOOTER, style = SystemText.subheadline, color = Palette.inkSecondary)

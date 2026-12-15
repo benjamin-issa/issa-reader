@@ -50,16 +50,21 @@ class SeriesRetriever(
      * The series' guard, the recap and ending routes, and the pooled
      * retrieval: by meaning and by keyword when the embeddings are ready, by
      * keyword otherwise.
+     *
+     * @param isBookText [question] is a passage the reader highlighted: a
+     *   plain search for its words, never the route to the previous book's
+     *   ending, however its words read.
      */
     suspend fun retrieveWithSemantic(
         question: String,
         limit: Int = AskRetriever.Limits.excerpts,
         embedder: EmbeddingModel? = null,
         semanticOptions: AskProfile.SemanticOptions? = null,
+        isBookText: Boolean = false,
     ): AskRetriever.SemanticRetrieval {
         val known = store.topNames(scope, AskRetriever.Limits.knownNames)
         val bookNames = store.nameWords(scope)
-        val terms = QueryTerms.extract(question, knownNames = known, bookNames = bookNames)
+        val terms = QueryTerms.extract(question, knownNames = known, bookNames = bookNames, isBookText = isBookText)
 
         // The store's one guard for the series, over every name the question
         // may be asking about.
@@ -72,7 +77,8 @@ class SeriesRetriever(
         // "What happened to the ring in the last book?" is still a search of
         // that book.
         val previousNumber = scope.current.bookNumber?.let { it - 1 }
-        if (terms.names.none { it.lowercasedSwift() !in QueryTerms.stopWords } &&
+        if (!isBookText &&
+            terms.names.none { it.lowercasedSwift() !in QueryTerms.stopWords } &&
             asksAboutPreviousBook(question, terms, previousNumber)
         ) {
             val previous = scope.earlier.lastOrNull()
@@ -111,7 +117,7 @@ class SeriesRetriever(
             val semanticFloor = currentFloor(targetLimit, currentHasAskedNames)
             try {
                 val semantic = retrieveSemanticMixed(
-                    sanitisedQuestion = QueryTerms.sanitise(question),
+                    sanitisedQuestion = if (isBookText) QueryTerms.collapsed(question) else QueryTerms.sanitise(question),
                     terms = terms,
                     matchingVolumes = matchingVolumes,
                     embedder = embedder,

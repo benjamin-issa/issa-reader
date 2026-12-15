@@ -89,6 +89,7 @@ import androidx.compose.ui.semantics.pageDown
 import androidx.compose.ui.semantics.pageLeft
 import androidx.compose.ui.semantics.pageRight
 import androidx.compose.ui.semantics.pageUp
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.scrollBy
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -105,6 +106,8 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.benjaminissa.issareader.app.ask.AskAICopy
 import com.benjaminissa.issareader.app.ask.AskCoordinator
+import com.benjaminissa.issareader.app.ask.askHighlight
+import com.benjaminissa.issareader.app.ask.idleSelectionHighlight
 import com.benjaminissa.issareader.app.local.LocalLibrary
 import com.benjaminissa.issareader.app.model.AppModel
 import com.benjaminissa.issareader.app.model.Clipboard
@@ -125,6 +128,7 @@ import com.benjaminissa.issareader.app.ui.ask.IndexingMarkSize
 import com.benjaminissa.issareader.app.ui.ask.pillState
 import com.benjaminissa.issareader.app.ui.ask.showsBadge
 import com.benjaminissa.issareader.app.ui.settings.ReadingSettings
+import com.benjaminissa.issareader.ask.AskHighlight
 import com.benjaminissa.issareader.core.KeyValueStore
 import com.benjaminissa.issareader.core.model.Annotation
 import com.benjaminissa.issareader.core.model.ByteCountText
@@ -132,6 +136,7 @@ import com.benjaminissa.issareader.playback.PlaybackAction
 import com.benjaminissa.issareader.render.PageTurn
 import com.benjaminissa.issareader.render.PageTurnStyle
 import com.benjaminissa.issareader.render.ReaderChrome
+import com.benjaminissa.issareader.render.ReaderStyle
 import com.benjaminissa.issareader.render.ReaderTapZone
 import com.benjaminissa.issareader.render.ReaderTheme
 import com.benjaminissa.issareader.render.android.ReaderFonts
@@ -219,11 +224,35 @@ fun ReaderView(
     val scope = rememberCoroutineScope()
     val turner = remember(model) { PageTurner(model, scope) }
     var sheet by remember { mutableStateOf<ReaderSheetKind?>(null) }
-    // A sheet asked for from outside: a keyboard shortcut, or a test.
-    LaunchedEffect(presentSheet) { presentSheet?.let { sheet = it } }
+    // Text selected on the page to ask about, held while the Ask sheet is up:
+    // attached to the next question sent from it, and gone with the sheet.
+    var attached by remember { mutableStateOf<AskHighlight?>(null) }
     val reduceMotion = rememberReduceMotion()
     val theme = model.style.theme
     val uuid = model.book.uuid
+
+    // Opens Ask, with [highlight] attached to the next question and taken
+    // off the page. Never at the cost of an answer: one being worked out, or
+    // one waiting to be read, is what the sheet opens on, and the passage
+    // waits for the reader's next question. Swift threw that answer away
+    // here (the 11 Dec review of PR #27, finding 1).
+    fun openAsk(highlight: AskHighlight?) {
+        if (highlight != null) {
+            attached = highlight
+            model.clearSelection()
+        }
+        sheet = ReaderSheetKind.ASK
+    }
+
+    // A sheet asked for. Ask, from the sparkle, the voice launch or a
+    // keyboard shortcut, takes the reader's own selection along unless an
+    // answer is being worked out or waiting to be read.
+    fun present(kind: ReaderSheetKind) {
+        if (kind == ReaderSheetKind.ASK) openAsk(environment.ask?.let { model.idleSelectionHighlight(it.job(uuid)) }) else sheet = kind
+    }
+
+    // A sheet asked for from outside: a keyboard shortcut, or a test.
+    LaunchedEffect(presentSheet) { presentSheet?.let(::present) }
     // Whether the Aa sheet's margin control is being adjusted; the page draws
     // its margins as bands while it is.
     val marginPreview = remember(model) { MarginPreview(scope) }
@@ -286,7 +315,7 @@ fun ReaderView(
     val askByVoice: (() -> Unit)? = environment.ask?.takeIf { showsAsk && it.voice.isAvailable }?.let { ask ->
         {
             ask.voice.requestLaunch(uuid)
-            sheet = ReaderSheetKind.ASK
+            present(ReaderSheetKind.ASK)
         }
     }
 
@@ -387,8 +416,11 @@ fun ReaderView(
                     verticalMargin = model.style.effectiveVerticalMargin.dp,
                     reduceMotion = reduceMotion,
                     marginPreview = marginPreview,
-                    onSheet = { sheet = it },
+                    onSheet = ::present,
                     onOpenPlayer = onOpenPlayer,
+                    // Ask in the selection menu: about the selection itself,
+                    // a Find-in-Book hit's included.
+                    onAskAbout = if (showsAsk) ({ openAsk(model.askHighlight()) }) else null,
                 )
             }
         }
@@ -403,7 +435,7 @@ fun ReaderView(
             askState = askState,
             indexing = showsAsk && ask != null && ask.isIndexing(uuid),
             onClose = onClose,
-            onSheet = { sheet = it },
+            onSheet = ::present,
             onAskByVoice = askByVoice,
             stopNarrationEnabled = model.hasNarrationMarker && environment.app?.isHandingOffToReader(model.book.uuid) != true,
             // On the app's scope, not the screen's: a stop that writes an
@@ -466,7 +498,7 @@ fun ReaderView(
     }
 
     when (sheet) {
-        ReaderSheetKind.CONTENTS -> ReaderSheet(onDismiss = { sheet = null }, halfHeight = true) { dismiss ->
+        ReaderSheetKind.CONTENTS -> ReaderSheet(onDismiss = { sheet = null }, halfHeight = true, hasTextField = true) { dismiss ->
             ChapterListView(model, onSelect = { index, fragment -> scope.launch { model.go(index, fragment) } }, onDismiss = dismiss)
         }
         ReaderSheetKind.SEARCH -> ReaderSheet(onDismiss = { sheet = null }) { dismiss ->
@@ -520,7 +552,12 @@ fun ReaderView(
                     app = environment.app,
                     local = environment.local,
                     appScope = environment.appScope,
-                ) { sheet = null }
+                    highlight = attached,
+                    onHighlightChange = { attached = it },
+                ) {
+                    sheet = null
+                    attached = null
+                }
             } else {
                 LaunchedEffect(Unit) { sheet = null }
             }
@@ -544,6 +581,7 @@ private fun PageContent(
     marginPreview: MarginPreview,
     onSheet: (ReaderSheetKind) -> Unit,
     onOpenPlayer: () -> Unit,
+    onAskAbout: (() -> Unit)? = null,
 ) {
     val settings = environment.settings
     val view = LocalView.current
@@ -556,7 +594,10 @@ private fun PageContent(
     // width of the reader across rather than being cut by a margin that stays
     // put. No top margin: the top bar's reserve stands in for it.
     val pageInsets = PageInsets(top = 0.dp, leading = margin, bottom = if (fillsScreen) verticalMargin else margin, trailing = margin)
-    SideEffect { turner.width = (pageWidth + margin * 2).value.toDouble() }
+    SideEffect {
+        turner.width = (pageWidth + margin * 2).value.toDouble()
+        turner.height = (pageHeight + pageInsets.top + pageInsets.bottom).value.toDouble()
+    }
 
     // Anything but the turner's own turn moving the page — narration, a
     // jump — shows it where it now is, at once.
@@ -594,10 +635,10 @@ private fun PageContent(
             touch.movedPage = false
         }
 
-        override fun moved(startX: Float, translationX: Float): Boolean {
+        override fun moved(startX: Float, translationX: Float, startY: Float, translationY: Float): Boolean {
             // Starting to move the page lets go of a selection, as a swipe
             // always has.
-            if (turner.dragChanged(startX.toDouble(), translationX.toDouble())) {
+            if (turner.dragChanged(startX.toDouble(), translationX.toDouble(), startY.toDouble(), translationY.toDouble())) {
                 touch.movedPage = true
                 if (model.selection != null) model.clearSelection()
                 return true
@@ -623,15 +664,15 @@ private fun PageContent(
             model.extendSelection(x, y)
         }
 
-        override fun lifted(startX: Float, translationX: Float, velocityX: Float, selecting: Boolean) {
+        override fun lifted(startX: Float, translationX: Float, startY: Float, translationY: Float, velocityX: Float, selecting: Boolean) {
             // A press-and-drag that was adjusting a selection is not a turn.
             if (selecting) {
                 turner.dragCancelled()
                 return
             }
-            // Slide and Cover: where the page lands is the turner's.
+            // Slide, Cover and Curl: where the page lands is the turner's.
             if (turner.style != PageTurnStyle.INSTANT) {
-                turner.dragEnded(velocityX.toDouble())
+                turner.dragEnded(velocityX.toDouble(), translationY.toDouble())
                 return
             }
             val direction = PageTurn.liftOffSwipe(startX.toDouble(), translationX.toDouble()) ?: return
@@ -703,7 +744,11 @@ private fun PageContent(
                     // With the page filling the screen the footer is drawn over its bottom: lift the
                     // menu clear of it, or the footer takes the menu's taps.
                     val clearOfFooter = if (fillsScreen && model.chromeVisible) readerBarHeight + footerLift else 0.dp
-                    SelectionMenu(model, Modifier.align(Alignment.BottomCenter).padding(bottom = Metrics.spacing24 + clearOfFooter).testTag("reader.selectionMenu"))
+                    SelectionMenu(
+                        model,
+                        Modifier.align(Alignment.BottomCenter).padding(bottom = Metrics.spacing24 + clearOfFooter).testTag("reader.selectionMenu"),
+                        onAsk = onAskAbout,
+                    )
                 }
             }
             if (!fillsScreen) Footer(model, environment, onSheet = onSheet, onOpenPlayer = onOpenPlayer)
@@ -876,9 +921,11 @@ private val EInkHighlightTint = Annotation.Tint.entries.first()
  * What to do with the selected text. Copy first, because that is what a
  * selection is usually for. On the page's own surface, not a system one: the
  * reader's theme has nothing to do with the device's.
+ *
+ * @param onAsk Ask about the selection (PR #27), where Ask is offered.
  */
 @Composable
-private fun SelectionMenu(model: ReaderModel, modifier: Modifier = Modifier) {
+private fun SelectionMenu(model: ReaderModel, modifier: Modifier = Modifier, onAsk: (() -> Unit)? = null) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val theme = model.style.theme
@@ -932,14 +979,16 @@ private fun SelectionMenu(model: ReaderModel, modifier: Modifier = Modifier) {
                 }
             }
         }
+        if (onAsk != null) MenuGlyph(Symbols.sparkles, "Ask", theme, tag = "reader.selection.ask", onClick = onAsk)
         MenuGlyph(Symbols.xmark, "Done", theme) { model.clearSelection() }
     }
 }
 
 @Composable
-private fun MenuGlyph(icon: Int, label: String, theme: ReaderTheme, onClick: () -> Unit) {
+private fun MenuGlyph(icon: Int, label: String, theme: ReaderTheme, tag: String? = null, onClick: () -> Unit) {
     Box(
         Modifier
+            .then(if (tag != null) Modifier.testTag(tag) else Modifier)
             .size(if (theme.isEInk) EInk.target else 40.dp)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
@@ -1325,17 +1374,58 @@ private fun Footer(
         // Inside the chrome: hiding everything hides everything.
         val progress = model.progressText
         if (progress.isNotEmpty()) {
-            Text(
-                progress,
-                style = Typography.caption.copy(fontFeatureSettings = "tnum"),
-                color = theme.ink(0.55).color,
-                maxLines = 1,
-                // The page already says where the reader is, in words; this
-                // would follow it as "3 slash 12".
-                modifier = Modifier.clearAndSetSemantics {},
-            )
+            ProgressReadout(model, progress, onToggle = { display ->
+                settings.readerStyle = settings.readerStyle.copy(progressDisplay = display)
+            })
         }
     }
+}
+
+/**
+ * The footer's progress readout. A tap flips it between the book's percentage
+ * and its page (and from the chapter's page to the percentage) — where that
+ * would show something different: on a screen with no book page the two read
+ * the same, and the readout stays the plain text it was, with nothing to tap
+ * and nothing for TalkBack, since the page already says where the reader is.
+ */
+@Composable
+private fun ProgressReadout(model: ReaderModel, progress: String, onToggle: (ReaderStyle.ProgressDisplay) -> Unit) {
+    val theme = model.style.theme
+    val text: @Composable () -> Unit = {
+        Text(
+            progress,
+            style = Typography.caption.copy(fontFeatureSettings = "tnum"),
+            color = theme.ink(0.55).color,
+            maxLines = 1,
+        )
+    }
+    val toggle = model.progressToggle
+    if (toggle == null) {
+        // The page already says where the reader is, in words; this would
+        // follow it as "3 slash 12".
+        Box(Modifier.testTag("reader.progress").clearAndSetSemantics {}) { text() }
+        return
+    }
+    val hint = if (toggle == ReaderStyle.ProgressDisplay.BOOK_PAGE) "Shows book page" else "Shows book percentage"
+    Box(
+        Modifier
+            .testTag("reader.progress")
+            .clearAndSetSemantics {
+                contentDescription = model.spokenProgressToggle
+                role = Role.Button
+                onClick(label = hint) {
+                    onToggle(toggle)
+                    true
+                }
+            }
+            .heightIn(min = if (theme.isEInk) EInk.target else 0.dp)
+            // 48 wide, Android's minimum and E-Ink mode's target, where the
+            // iPhone's readout is 44: "0%" alone is narrower than a finger.
+            .widthIn(min = 48.dp)
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onToggle(toggle) }
+            .padding(vertical = Metrics.spacing8),
+        contentAlignment = Alignment.CenterEnd,
+    ) { text() }
 }
 
 @Composable

@@ -12,8 +12,12 @@ internal fun Passage.isCovered(shown: Iterable<Passage>): Boolean =
  * [AskEngine] so a single question stays compact and easy to read.
  */
 internal object AskFollowUp {
-    /** One vetted question and its answer: what a follow-up's retrieval is anchored to. */
-    data class Exchange(val question: String, val answer: String)
+    /**
+     * One vetted question and its answer: what a follow-up's retrieval is
+     * anchored to. With the passage the question was about, when the reader
+     * highlighted one.
+     */
+    data class Exchange(val question: String, val answer: String, val highlight: String? = null)
 
     /**
      * The fewest tokens left after a committed turn for another full-quality
@@ -33,9 +37,14 @@ internal object AskFollowUp {
     /**
      * Whether enough room remains after a committed turn to offer another
      * full-quality follow-up without quietly shrinking its excerpts.
+     *
+     * @param tokenScale the model's tokens per estimated one: the headroom is
+     *   an estimate, and is counted in the model's own tokens.
      */
-    fun canContinue(committedTokens: Int, contextSize: Int, responseTokens: Int): Boolean =
-        committedTokens + responseTokens + AskPromptBuilder.Budget.margin + MINIMUM_HEADROOM <= contextSize
+    fun canContinue(committedTokens: Int, contextSize: Int, responseTokens: Int, tokenScale: Double = 1.0): Boolean {
+        val headroom = kotlin.math.ceil(MINIMUM_HEADROOM * tokenScale).toInt()
+        return committedTokens + headroom + responseTokens + AskPromptBuilder.Budget.margin <= contextSize
+    }
 
     /**
      * Whether a built full-quality follow-up prompt fits in the model's
@@ -104,6 +113,9 @@ internal object AskFollowUp {
         )
     }
 
+    /** The most of a highlighted passage's words a follow-up's retrieval is anchored on. */
+    const val HIGHLIGHT_ANCHORS = 5
+
     private val topicJumpStarters: Set<String> = setOf(
         "switching", "unrelated", "unrelatedly", "changing", "completely",
         "totally", "separate", "separately", "different", "tangentially",
@@ -156,16 +168,24 @@ internal object AskFollowUp {
      * A query for retrieval only: [question] whole at the front, then the
      * salient words of the last vetted exchange, so a follow-up that says
      * "she" retrieves the scene in play rather than a look-alike.
+     *
+     * A highlighted passage's own words come first of all — its names first,
+     * and no more than [HIGHLIGHT_ANCHORS] of them, so the question and the
+     * answer still have room. "What does this mean?" about a highlight leaves
+     * the question nothing to anchor on but "mean", and a follow-up "Why did
+     * she do that?" then found nothing of the scene (the 11 Dec review of PR
+     * #27, finding 12).
      */
     fun contextualQuery(question: String, after: Exchange): String {
         val existing = QueryTerms.tokens(question).toSet()
         val answerNames = AskEngine.unvettedNames(after.answer)
         val questionTerms = QueryTerms.extract(after.question).terms
+        val highlightTerms = after.highlight?.let { QueryTerms.extract(it, isBookText = true).terms.take(HIGHLIGHT_ANCHORS) } ?: emptyList()
         val anchors = ArrayList<String>()
         val seen = HashSet(existing)
         // The question's own words first: under the length cap they are what
         // the follow-up is about, ahead of whoever else the answer named.
-        for (term in questionTerms + answerNames) {
+        for (term in highlightTerms + questionTerms + answerNames) {
             if (term.graphemeCount() >= 3 && seen.add(term)) {
                 anchors.add(term)
                 if (anchors.size >= 10) break

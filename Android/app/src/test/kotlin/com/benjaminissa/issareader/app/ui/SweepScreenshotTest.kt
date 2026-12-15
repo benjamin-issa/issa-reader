@@ -66,6 +66,29 @@ import com.benjaminissa.issareader.ask.ScriptedAnswerModel
 import com.benjaminissa.issareader.ask.AskThread
 import com.benjaminissa.issareader.ask.AskIndexStore
 import com.benjaminissa.issareader.ask.AskEngine
+import com.benjaminissa.issareader.app.TestTokens
+import com.benjaminissa.issareader.app.ask.AIKeys
+import com.benjaminissa.issareader.app.ask.AskCoordinator
+import com.benjaminissa.issareader.app.ask.AskHarness
+import com.benjaminissa.issareader.app.ask.CountingPlatform
+import com.benjaminissa.issareader.app.model.PlaybackSettings
+import com.benjaminissa.issareader.app.model.SignOutCentre
+import com.benjaminissa.issareader.app.ui.reader.ReaderEnvironment
+import com.benjaminissa.issareader.app.ui.reader.ReaderInsets
+import com.benjaminissa.issareader.app.ui.reader.ReaderOpening
+import com.benjaminissa.issareader.app.ui.reader.ReaderSheetKind
+import com.benjaminissa.issareader.app.ui.reader.ReaderView
+import com.benjaminissa.issareader.app.ui.reader.SEEN_COACH_KEY
+import com.benjaminissa.issareader.app.ui.reader.SEEN_NARRATION_TIP_KEY
+import com.benjaminissa.issareader.app.ui.reader.testFonts
+import com.benjaminissa.issareader.app.ui.settings.CustomServerEntry
+import com.benjaminissa.issareader.app.reader.ReaderModel
+import com.benjaminissa.issareader.ask.AskHighlight
+import com.benjaminissa.issareader.epub.BookPages
+import com.benjaminissa.issareader.render.PageTurnStyle
+import com.benjaminissa.issareader.render.ReaderStyle
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.unit.dp
 import com.github.takahirom.roborazzi.captureRoboImage
 import com.github.takahirom.roborazzi.captureScreenRoboImage
 import kotlinx.coroutines.CoroutineScope
@@ -762,6 +785,226 @@ abstract class SweepScreenshotTest(private val device: Sweep.Device, private val
         "askSheetVoiceBanner",
         voice = AskVoiceView(banner = AskVoiceView.Banner.of(AskVoiceSession.Phase.Unavailable(AskVoiceFailure.MICROPHONE_PERMISSION_DENIED))),
     )
+
+    // 1.12.0: what only a picture can check of the three ports (the Android
+    // review's finding 9) — the colours of the highlight's rule and strip, the
+    // server page's warning, Go to page's Go, and the book page in the footer.
+
+    /**
+     * A question asked about a passage the reader selected: the passage over
+     * the question in a quote with the accent's rule beside it, and another
+     * passage attached in the strip above the field, with its way off.
+     */
+    @Test
+    fun askSheetHighlight() {
+        val directory = java.nio.file.Files.createTempDirectory("sweep-ask-highlight").toFile()
+        val engine = AskEngine(
+            ScriptedAnswerModel(contextSize = 200_000, runsItsOwnToolLoop = true),
+            AskIndexStore(directory),
+            thread = AskThread().apply { markSeeded() },
+        )
+        val quote = "It was the White Rabbit, trotting slowly back again, and looking anxiously about as it went."
+        val passage = Passage(spineIndex = 2, ordinal = 1, start = 400, end = 400 + quote.length, words = 17, text = quote)
+        val source = AskSource(ordinal = 1, passage = passage, priority = 1)
+        val boundary = ReadingBoundary(spineIndex = 2, charOffset = 4_000, chapterTitle = "Chapter I", pageNumber = 6)
+        val job = AskJob(
+            "alice-uuid", "Why is he anxious?", boundary, "Alice's Adventures in Wonderland", AskAnswerer.OPENAI,
+            engine = engine, highlight = AskHighlight(quote, spineIndex = 2, end = 400 + quote.length),
+        ).also {
+            it.state = AskJob.State.Answered(
+                AskAnswer(
+                    text = "He has lost his gloves and fan, and fears the Duchess will have him executed.",
+                    citations = listOf(1), notYetRevealed = false, origin = AskAnswer.Origin.MODEL, sources = listOf(source),
+                ),
+            )
+        }
+        try {
+            compose.setContent {
+                IssaTheme(darkTheme = false, eink = eink) {
+                    CompositionLocalProvider(LocalAskMotion provides false) {
+                        Column(Modifier.fillMaxSize().background(Palette.paper)) {
+                            Spacer(Modifier.height(AppDriver.STATUS_BAR))
+                            AskSheetContent(
+                                notice = null,
+                                isReady = true,
+                                job = job,
+                                chips = emptyList(),
+                                question = "",
+                                onQuestionChange = {},
+                                isStillOpening = false,
+                                actions = AskSheetActions(sourceTitle = { "Chapter I. Down the Rabbit-Hole" }),
+                                focusesField = false,
+                                answererChoice = AskAnswererChoice(
+                                    choices = listOf(AskAnswerer.OPENAI, AskAnswerer.DEVICE),
+                                    chosen = AskAnswerer.OPENAI,
+                                    default = AskAnswerer.OPENAI,
+                                    title = { AskDefaults.choiceTitle(it, if (it == AskAnswerer.OPENAI) "GPT-6.1 Terra" else null) },
+                                    band = AskDisclosure.caption(AskAnswerer.OPENAI),
+                                    onChoose = {},
+                                ),
+                                providerModel = "GPT-6.1 Terra",
+                                highlight = AskHighlight("Oh my ears and whiskers, how late it's getting!", spineIndex = 2, end = 900),
+                            )
+                        }
+                    }
+                }
+            }
+            driver.waitForNode(hasTestTag("ask.highlight.strip"))
+            check(driver.exists(hasTestTag("ask.question.highlighted"))) { "the question's quote is missing" }
+            capture("askSheetHighlight")
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    /**
+     * Adding a reader's own server, its address typed: what it is sent and
+     * whose terms govern it, the warning for an address on the network in
+     * the clear, the key, and Connect.
+     */
+    @Test
+    fun customServer() {
+        val directory = AskHarness.temporaryDirectory()
+        val defaults = InMemoryKeyValueStore()
+        val settings = PlaybackSettings(defaults, SignOutCentre())
+        val coordinator = AskCoordinator(
+            settings = settings,
+            platform = CountingPlatform(),
+            defaults = defaults,
+            scope = deviceScope,
+            store = AskIndexStore(directory),
+            centre = SignOutCentre(),
+            keys = AIKeys(TestTokens(), defaults),
+        )
+        try {
+            compose.setContent {
+                IssaTheme(darkTheme = false, eink = eink) {
+                    Column(Modifier.fillMaxSize().background(Palette.paper)) {
+                        Spacer(Modifier.height(AppDriver.STATUS_BAR))
+                        CustomServerEntry(coordinator, onBack = {}, onDone = {})
+                    }
+                }
+            }
+            compose.onNodeWithTag("aiServer.url").performTextInput("http://192.168.1.20:11434")
+            driver.waitForNode(hasTestTag("aiServer.httpWarning"))
+            capture("customServer")
+        } finally {
+            coordinator.close()
+            settings.close()
+            directory.deleteRecursively()
+        }
+    }
+
+    /**
+     * A book with printed page numbers, opened in the reader: twelve pages
+     * over three chapters, in words of the test's own.
+     */
+    private fun printedPagesBook(): ByteArray {
+        val sentences = listOf(
+            "The lamp on the landing had gone out, and the stairs were dark all the way down.",
+            "She counted the steps aloud, as she had as a child, and lost count at the turn.",
+            "Somewhere below, a door opened and shut again, and the house settled into quiet.",
+        )
+        fun page(number: Int) = "<p id=\"page$number\">" + sentences.joinToString(" ") + "</p>" +
+            (1..5).joinToString("") { "<p>" + sentences.shuffled(java.util.Random(number * 10L + it)).joinToString(" ") + "</p>" }
+        val chapters = (0 until 3).map { chapter ->
+            val numbers = (chapter * 4 + 1)..(chapter * 4 + 4)
+            com.benjaminissa.issareader.app.TestEpub.Chapter("c${chapter + 1}", "Chapter ${chapter + 1}", numbers.joinToString("") { page(it) })
+        }
+        val list = (1..12).joinToString("") { n -> "<li><a href=\"c${(n - 1) / 4 + 1}.xhtml#page$n\">$n</a></li>" }
+        return com.benjaminissa.issareader.app.TestEpub.data(
+            title = "The Stairs",
+            chapters = chapters,
+            navExtra = "<nav epub:type=\"page-list\"><ol>$list</ol></nav>",
+        )
+    }
+
+    /** The reader on [printedPagesBook], with [style], and [sheet] shown over it. */
+    private fun showPrintedBook(
+        style: ReaderStyle = ReaderStyle(),
+        sheet: ReaderSheetKind? = null,
+        pageTurn: PageTurnStyle = PageTurnStyle.SLIDE,
+    ): ReaderOpening {
+        val opening = ReaderOpening(printedPagesBook(), title = "The Stairs")
+        val model = opening.model(deviceScope, Dispatchers.Main, style = style, scale = compose.density.density.toDouble())
+        val defaults = InMemoryKeyValueStore().apply {
+            putBoolean(SEEN_COACH_KEY, true)
+            putBoolean(SEEN_NARRATION_TIP_KEY, true)
+        }
+        val settings = PlaybackSettings(InMemoryKeyValueStore()).apply {
+            readerStyle = style
+            this.pageTurn = pageTurn
+            if (eink) einkMode = true
+        }
+        compose.setContent {
+            IssaTheme(darkTheme = false, eink = eink) {
+                ReaderView(
+                    model, ReaderEnvironment(settings, testFonts, defaults, appScope = deviceScope),
+                    onClose = {},
+                    insets = ReaderInsets.Edges(AppDriver.STATUS_BAR, 24.dp),
+                    presentSheet = sheet,
+                )
+            }
+        }
+        driver.waitFor { model.phase == ReaderModel.Phase.Ready && model.bookPages != null }
+        check(model.bookPages?.source == BookPages.Source.REAL) { "the book's printed pages were not read" }
+        return opening
+    }
+
+    /** Contents on a book with printed pages: Go to page with the book's range, and no "Estimated pages" under it. */
+    @Test
+    fun contentsGoToPage() {
+        val opening = showPrintedBook(sheet = ReaderSheetKind.CONTENTS)
+        try {
+            driver.waitForNode(hasTestTag("contents.goToPage.field"))
+            compose.onNodeWithTag("contents.goToPage.field").performTextInput("7")
+            captureScreen("contentsGoToPage")
+        } finally {
+            opening.tearDown()
+        }
+    }
+
+    /** The footer showing the printed page, as a tap on it chooses. */
+    @Test
+    fun readerBookPage() {
+        val opening = showPrintedBook(style = ReaderStyle(progressDisplay = ReaderStyle.ProgressDisplay.BOOK_PAGE))
+        try {
+            driver.waitForNode(hasText("1 / 12"))
+            capture("readerBookPage")
+        } finally {
+            opening.tearDown()
+        }
+    }
+
+    /**
+     * A page curling under a finger held 40 % of the way across, having gone
+     * down in the lower half and moved up a little: the bottom corner lifted
+     * and folded over, the next page beneath, and the bars where they were —
+     * only the page curls. The iPhone's sweep has no such picture: its curl is
+     * UIKit's, and this one is drawn by the app.
+     */
+    @Test
+    fun readerCurl() {
+        // E-Ink mode never curls: its turns are all None.
+        if (eink) return
+        val opening = showPrintedBook(pageTurn = PageTurnStyle.CURL)
+        try {
+            val density = compose.density.density
+            val width = device.width.toFloat()
+            val y = device.height * 0.62f
+            val start = Offset((width - 30) * density, y * density)
+            // Past the ten points a drag waits for, then 40 % of the width.
+            val held = Offset((width - 30 - 10 - 0.4f * width) * density, (y - 40) * density)
+            compose.onRoot().performTouchInput {
+                down(start)
+                moveTo(held)
+            }
+            capture("readerCurl")
+            compose.onRoot().performTouchInput { up() }
+        } finally {
+            opening.tearDown()
+        }
+    }
 
     @Test
     fun libraryDark() {

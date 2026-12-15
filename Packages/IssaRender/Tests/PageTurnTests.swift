@@ -17,7 +17,14 @@ struct PageTurnTests {
         #expect(PageTurnStyle(rawValue: "none") == .instant)
         #expect(PageTurnStyle(rawValue: "slide") == .slide)
         #expect(PageTurnStyle(rawValue: "cover") == .cover)
-        #expect(PageTurnStyle.allCases.map(\.title) == ["Slide", "Cover", "None"])
+        #expect(PageTurnStyle(rawValue: "curl") == .curl)
+        #expect(PageTurnStyle.allCases.map(\.title) == ["Slide", "Cover", "Curl", "None"])
+        #if os(iOS)
+        #expect(PageTurnStyle.availableStyles.contains(.curl))
+        #else
+        #expect(!PageTurnStyle.availableStyles.contains(.curl))
+        #expect(PageTurnStyle.curl.availableStyle == .cover)
+        #endif
     }
 
     @Test("Reduce Motion turns every page instantly, and nothing else does")

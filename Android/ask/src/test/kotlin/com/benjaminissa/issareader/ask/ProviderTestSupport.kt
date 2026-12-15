@@ -27,7 +27,7 @@ internal class StubProvider : Closeable {
     val baseUrl: HttpUrl get() = server.url("/v1/")
 
     /** One request as the provider received it. */
-    class Sent(val headers: okhttp3.Headers, val body: JsonObject)
+    class Sent(val headers: okhttp3.Headers, val body: JsonObject, val path: String = "")
 
     /** Queues a streamed reply, or an error response with [status]. */
     fun reply(body: String, status: Int = 200, contentType: String = if (status == 200) "text/event-stream" else "application/json") {
@@ -51,7 +51,9 @@ internal class StubProvider : Closeable {
     private fun take(): Sent {
         val recorded: RecordedRequest = server.takeRequest()
         taken += 1
-        return Sent(recorded.headers, IssaJson.parseToJsonElement(recorded.body!!.utf8()).jsonObject)
+        // A GET (a model list) has no body.
+        val body = recorded.body?.utf8()?.takeIf { it.isNotEmpty() }?.let { IssaJson.parseToJsonElement(it).jsonObject } ?: JsonObject(emptyMap())
+        return Sent(recorded.headers, body, recorded.url.encodedPath)
     }
 
     override fun close() {
@@ -122,6 +124,45 @@ internal object Sse {
                 },
             ),
     )
+
+    /**
+     * Chat Completions' stream, as an OpenAI-compatible server writes it:
+     * `data:` lines only, each payload as given ("[DONE]" among them).
+     */
+    fun chat(vararg payloads: String): String = payloads.joinToString("") { "data: $it\n\n" }
+
+    /** One Chat Completions chunk whose delta adds [text] to the answer, finishing with [finish] if given. */
+    fun chatContent(text: String, finish: String? = null): String = chatDelta(buildJsonObject { put("content", text) }, finish)
+
+    /** One Chat Completions chunk with [delta] as its first choice's delta. */
+    fun chatDelta(delta: JsonObject, finish: String? = null): String = buildJsonObject {
+        put(
+            "choices",
+            buildJsonArray {
+                add(
+                    buildJsonObject {
+                        put("index", 0)
+                        put("delta", delta)
+                        if (finish != null) put("finish_reason", finish)
+                    },
+                )
+            },
+        )
+    }.toString()
+
+    /** A usage-only chunk, as `stream_options.include_usage` brings at the end. */
+    fun chatUsage(prompt: Int, completion: Int, reasoning: Int? = null, cached: Int? = null): String = buildJsonObject {
+        put("choices", buildJsonArray {})
+        put(
+            "usage",
+            buildJsonObject {
+                put("prompt_tokens", prompt)
+                put("completion_tokens", completion)
+                if (cached != null) put("prompt_tokens_details", buildJsonObject { put("cached_tokens", cached) })
+                if (reasoning != null) put("completion_tokens_details", buildJsonObject { put("reasoning_tokens", reasoning) })
+            },
+        )
+    }.toString()
 
     /** Anthropic's error body. */
     fun error(type: String, message: String): String =

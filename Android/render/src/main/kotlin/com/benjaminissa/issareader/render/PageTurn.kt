@@ -21,11 +21,16 @@ import kotlin.math.sqrt
  * and its newer Swift reader with WebKit's smooth scroll over CSS scroll
  * snapping — both a push, the old page and the new travelling together.
  * Cover is Apple Books' "Slide": the page lifts away over the next one, which
- * waits underneath. None is how every page turned before 1.5.0.
+ * waits underneath. Curl turns the page over like paper, as the iPhone's
+ * `UIPageViewController` curl does since 1.12.0; Android has no such view, so
+ * it is drawn by [PageCurl]. None is how every page turned before 1.5.0.
  */
 enum class PageTurnStyle(val rawValue: String, val title: String) {
     SLIDE("slide", "Slide"),
     COVER("cover", "Cover"),
+
+    /** The Swift client's `curl`, in its place in the list: between Cover and None. */
+    CURL("curl", "Curl"),
 
     /** Stored as "none", the Swift client's spelling. */
     INSTANT("none", "None"),
@@ -74,6 +79,12 @@ object PageTurn {
      * animations) is a promise the system makes on the reader's behalf, and
      * Storyteller's newer reader keeps it the same way: the animation goes,
      * and the setting says why.
+     *
+     * The app passes E-Ink mode in as Reduce Motion too, and that is what
+     * keeps every turn still on a panel: a turn is moved by a frame loop of
+     * its own, which the mode's zero animation scale does not reach. Curl
+     * included — there is no spread here to change at once, as the iPhone
+     * Duo's is.
      */
     fun effectiveStyle(chosen: PageTurnStyle, reduceMotion: Boolean): PageTurnStyle =
         if (reduceMotion) PageTurnStyle.INSTANT else chosen
@@ -213,7 +224,7 @@ object PageTurn {
         val leavingX: Double,
         /** The page being turned to. */
         val arrivingX: Double,
-        /** Which of the two is drawn above the other. Only Cover cares. */
+        /** Which of the two is drawn above the other. Only Cover and Curl care. */
         val arrivingOnTop: Boolean,
         /** The shadow a covering page casts along its trailing edge, 0 when there is none. */
         val shadowOpacity: Double,
@@ -264,6 +275,11 @@ object PageTurn {
                     Placement(0.0, topX, arrivingOnTop = true, shadowOpacity = opacity, shadowX = topX + width)
                 }
             }
+            // Nothing moves sideways: the top page folds over where it lies,
+            // and [PageCurl] says where. The top page is Cover's — going
+            // forward the page on screen, going back the one arriving over it
+            // — and the shadows are the curl's own, along its crease.
+            PageTurnStyle.CURL -> Placement(0.0, 0.0, arrivingOnTop = !forward, shadowOpacity = 0.0, shadowX = 0.0)
         }
     }
 

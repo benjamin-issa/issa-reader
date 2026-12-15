@@ -81,6 +81,13 @@ data class QueryTerms(
         const val maximumQuestionLength = 300
 
         /**
+         * Runs of whitespace and newlines as single spaces, without the
+         * [maximumQuestionLength] clamp: for highlighted book text, which is a
+         * passage and not a question.
+         */
+        internal fun collapsed(text: String): String = text.splitOnWhitespace().joinToString(" ")
+
+        /**
          * @param knownNames the book's own name table, bounded by the reading
          *   position. A token matching one is promoted to a name even when
          *   [NameFinder] did not find it — invented names ("Cheshire",
@@ -90,13 +97,18 @@ data class QueryTerms(
          *   table, *not* bounded — see [AskIndexStore.nameWords]. Read only to
          *   decide which of the question's lower-case words the spoiler probe
          *   checks; never a search term and never a promotion.
+         * @param isBookText true for highlighted book text rather than a
+         *   reader's question: no question kind, no kinship expansion, no
+         *   300-character clamp and no spoiler probe (it is text the reader has
+         *   read), and its names ahead of its other words.
          */
         fun extract(
             question: String,
             knownNames: List<String> = emptyList(),
             bookNames: Set<String> = emptySet(),
+            isBookText: Boolean = false,
         ): QueryTerms {
-            val sanitised = sanitise(question)
+            val sanitised = if (isBookText) collapsed(question) else sanitise(question)
             // By tokens, so a name the book prints with a curly apostrophe or
             // an accent is the name the question's own tokens spell.
             val known = knownNames.map { tokens(it).joinToString(" ") }.toSet()
@@ -127,6 +139,31 @@ data class QueryTerms(
             }
             // A found multi-word name contributes its parts as search tokens;
             // FTS5 indexes words, not phrases.
+            if (isBookText) {
+                // Names first, so `FtsQuery.maximumTokens` does not drop a
+                // character's name from a long highlighted paragraph. In the
+                // order the passage has them: the name finder reads it left to
+                // right. Not a stop word the book's name table promoted ("the"
+                // for "The Queen"), which would only push a real word out.
+                val nameParts = ArrayList<String>()
+                for (name in names) {
+                    for (part in tokens(name).map(::strippingPossessive)) {
+                        if (part.graphemeCount() > 1 && part !in stopWords && part !in nameParts) nameParts.add(part)
+                    }
+                }
+                // Nor among the other words: the promotion above added it to
+                // the terms already, where it took one of the search's slots
+                // and matched every passage (the Android review's finding 18).
+                val rest = terms.filter { it !in nameParts && it !in stopWords }
+                return QueryTerms(
+                    question = sanitised,
+                    names = names,
+                    terms = nameParts + rest,
+                    kinshipGroups = emptyList(),
+                    nameCandidates = emptyList(),
+                    kind = QuestionKind.General(null),
+                )
+            }
             for (name in names) {
                 for (part in tokens(name).map(::strippingPossessive)) {
                     if (part !in terms && part.graphemeCount() > 1) terms.add(part)

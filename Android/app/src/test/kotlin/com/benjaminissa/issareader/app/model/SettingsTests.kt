@@ -130,12 +130,27 @@ class PageTurnSettingTest : AppSuite() {
         assertNull(defaults.getString("issa.pageTurn"))
     }
 
-    /** A stored value this build cannot read is Slide too. */
+    /**
+     * A stored value this build cannot read is Slide too. Not "curl", which
+     * this suite used until 1.12.0 made it a style of its own.
+     */
     @Test
     fun unknownIsSlide() {
         val defaults = InMemoryKeyValueStore()
-        defaults.putString("issa.pageTurn", "curl")
+        defaults.putString("issa.pageTurn", "flip")
         assertEquals(PageTurnStyle.SLIDE, PlaybackSettings(defaults, SignOutCentre()).pageTurn)
+        assertEquals("and the unknown value is not written over", "flip", defaults.getString("issa.pageTurn"))
+    }
+
+    /** Curl is kept as "curl", the iPhone's spelling, and read back as Curl. */
+    @Test
+    fun curlPersists() {
+        val defaults = InMemoryKeyValueStore()
+        PlaybackSettings(defaults, SignOutCentre()).pageTurn = PageTurnStyle.CURL
+        assertEquals("curl", defaults.getString("issa.pageTurn"))
+        assertEquals(PageTurnStyle.CURL, PlaybackSettings(defaults, SignOutCentre()).pageTurn)
+        val iPhones = InMemoryKeyValueStore().apply { putString("issa.pageTurn", "curl") }
+        assertEquals("a value the iPhone wrote", PageTurnStyle.CURL, PlaybackSettings(iPhones, SignOutCentre()).pageTurn)
     }
 
     /** The choice is the choice a relaunch restores. */

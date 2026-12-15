@@ -30,7 +30,7 @@ struct PageTurnSettingTests {
     @Test("a stored value this build cannot read is Slide too")
     func unknownIsSlide() {
         withSuite { suite in
-            UserDefaults(suiteName: suite)?.set("curl", forKey: "issa.pageTurn")
+            UserDefaults(suiteName: suite)?.set("flip", forKey: "issa.pageTurn")
             #expect(PlaybackSettings(suiteName: suite).pageTurn == .slide)
         }
     }

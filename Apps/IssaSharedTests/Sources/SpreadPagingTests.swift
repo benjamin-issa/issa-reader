@@ -343,6 +343,30 @@ struct SpreadPagingTests {
         #expect(model.progressText == "\(count) / \(count)")
     }
 
+    @Test("toggling progressDisplay between percentage and book page does not relayout")
+    func progressToggleDoesNotRelayout() async throws {
+        let (model, directory) = try await Self.opened(pagesShown: 1)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        // Wait briefly for off-main-actor BookPages build to finish.
+        for _ in 0 ..< 50 where model.bookPages == nil {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let pages = try #require(model.bookPages)
+        let beforeRevision = model.layoutRevision
+
+        var style = model.style
+        style.progressDisplay = .bookPage
+        model.style = style
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(model.layoutRevision == beforeRevision)
+        #expect(model.progressText.contains(" / \(pages.totalPages)"))
+        #expect(!model.progressText.contains("–"))
+
+        let jumped = await model.go(toPage: "\(min(5, pages.totalPages))")
+        #expect(jumped)
+        #expect(model.progressText == "\(min(5, pages.totalPages)) / \(pages.totalPages)")
+    }
+
     @Test("a spread saves the left page, as one page would")
     func savesTheLeftPage() async throws {
         var saved: [Int: ReadiumLocator] = [:]

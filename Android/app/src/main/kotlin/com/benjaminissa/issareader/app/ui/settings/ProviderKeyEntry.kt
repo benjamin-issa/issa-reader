@@ -78,8 +78,11 @@ internal const val KEY_NOT_SAVED =
     "The key couldn't be saved securely on this device, so it wasn't added. Restart the device and try again."
 
 /** A key registered here whose sealed copy no longer opens: entered again, nothing deleted. */
-internal fun keyUnreadable(kind: ProviderKind, noun: String = AskDevice.noun): String =
+internal fun keyUnreadable(kind: ProviderKind, noun: String = AskDevice.noun): String = if (kind == ProviderKind.OPENAI_COMPATIBLE) {
+    "The key for your AI server can't be read on this $noun any more. Enter it again to keep using it."
+} else {
     "Your ${kind.displayName} key can't be read on this $noun any more. Enter it again to keep using it."
+}
 
 /** A ChatGPT sign-in whose sealed session no longer opens: signed in again, nothing deleted. */
 internal fun signInUnreadable(noun: String = AskDevice.noun): String =
@@ -204,9 +207,9 @@ internal fun ProviderKeyEntry(kind: ProviderKind, coordinator: AskCoordinator, o
                     ) {
                         if (kind == ProviderKind.ANTHROPIC) {
                             WhyAKeyNote(
-                                links = listOf(
+                                links = listOfNotNull(
                                     AskAICopy.WHY to AskAICopy.WHY_URL,
-                                    AskAICopy.HOW_TO_GET_KEY to AskAICopy.getKeyUrl(kind),
+                                    AskAICopy.getKeyUrl(kind)?.let { AskAICopy.HOW_TO_GET_KEY to it },
                                 ),
                                 onOpen = uriHandler::openUri,
                             )
@@ -302,35 +305,10 @@ private fun KeyFieldSection(
                 imeAction = ImeAction.Go,
             ),
             keyboardActions = KeyboardActions(onGo = { if (key.isNotBlank() && !checking) onCheck() }),
-            shape = androidx.compose.foundation.shape.RoundedCornerShape(if (Palette.isEInk) EInk.radius else 14.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = if (Palette.isEInk) Palette.ink else Palette.tangerinePressed,
-                unfocusedBorderColor = if (Palette.isEInk) Palette.ink else Palette.borderStrong,
-                focusedLabelColor = if (Palette.isEInk) Palette.ink else Palette.accentText,
-                unfocusedLabelColor = Palette.inkSecondary,
-                cursorColor = Palette.tangerine,
-                errorBorderColor = Palette.alert,
-                errorLabelColor = Palette.alert,
-                errorCursorColor = Palette.alert,
-                focusedContainerColor = Palette.paper,
-                unfocusedContainerColor = Palette.paper,
-                errorContainerColor = Palette.paper,
-                disabledContainerColor = Palette.paper,
-                disabledTextColor = Palette.inkSecondary,
-                disabledBorderColor = Palette.border,
-                disabledLabelColor = Palette.inkSecondary,
-            ),
+            shape = keyFieldShape(),
+            colors = keyFieldColors(),
         )
-        problem?.let { sentence ->
-            Row(
-                Modifier.testTag("aiKey.problem").semantics(mergeDescendants = true) {},
-                horizontalArrangement = Arrangement.spacedBy(Metrics.spacing8),
-                verticalAlignment = Alignment.Top,
-            ) {
-                Icon(painterResource(Symbols.exclamationmarkTriangle), contentDescription = null, tint = Palette.alert, modifier = Modifier.padding(top = 1.dp).size(18.dp))
-                Text(sentence, style = SystemText.subheadline, color = Palette.alert)
-            }
-        }
+        problem?.let { ProblemLine(it) }
         Row(horizontalArrangement = Arrangement.spacedBy(Metrics.spacing12)) {
             AskPill(AskAICopy.PASTE, onPaste, style = PillStyle.OUTLINED, enabled = !checking, modifier = Modifier.testTag("aiKey.paste"))
             AskPill(
@@ -347,6 +325,43 @@ private fun KeyFieldSection(
             Palette.inkSecondary,
             Modifier.padding(horizontal = Metrics.spacing16),
         )
+    }
+}
+
+/** The corner every field of the key and server pages is rounded to. */
+@Composable
+internal fun keyFieldShape() = androidx.compose.foundation.shape.RoundedCornerShape(if (Palette.isEInk) EInk.radius else 14.dp)
+
+/** The colours of every field on the key and server pages, the alert's when the provider refused what was in it. */
+@Composable
+internal fun keyFieldColors() = OutlinedTextFieldDefaults.colors(
+    focusedBorderColor = if (Palette.isEInk) Palette.ink else Palette.tangerinePressed,
+    unfocusedBorderColor = if (Palette.isEInk) Palette.ink else Palette.borderStrong,
+    focusedLabelColor = if (Palette.isEInk) Palette.ink else Palette.accentText,
+    unfocusedLabelColor = Palette.inkSecondary,
+    cursorColor = Palette.tangerine,
+    errorBorderColor = Palette.alert,
+    errorLabelColor = Palette.alert,
+    errorCursorColor = Palette.alert,
+    focusedContainerColor = Palette.paper,
+    unfocusedContainerColor = Palette.paper,
+    errorContainerColor = Palette.paper,
+    disabledContainerColor = Palette.paper,
+    disabledTextColor = Palette.inkSecondary,
+    disabledBorderColor = Palette.border,
+    disabledLabelColor = Palette.inkSecondary,
+)
+
+/** What went wrong, in the alert's colour, under the field it is about. */
+@Composable
+internal fun ProblemLine(sentence: String) {
+    Row(
+        Modifier.testTag("aiKey.problem").semantics(mergeDescendants = true) {},
+        horizontalArrangement = Arrangement.spacedBy(Metrics.spacing8),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Icon(painterResource(Symbols.exclamationmarkTriangle), contentDescription = null, tint = Palette.alert, modifier = Modifier.padding(top = 1.dp).size(18.dp))
+        Text(sentence, style = SystemText.subheadline, color = Palette.alert)
     }
 }
 

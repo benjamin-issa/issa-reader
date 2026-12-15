@@ -15,18 +15,22 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.union
 import com.benjaminissa.issareader.ui.EInk
 import com.benjaminissa.issareader.ui.PaperSheet
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -53,6 +57,11 @@ import com.benjaminissa.issareader.ui.SystemText
  *   sheet that changes how that page looks.
  * @param holdsItsHeight true to keep a half-height sheet at half height, its
  *   rows scrolling under a swipe rather than the sheet growing over the page.
+ * @param hasTextField true for a sheet with a field to type in: its rows are
+ *   kept clear of the keyboard, as the Ask sheet's are, and a half-height
+ *   sheet grows to its full height when the field takes the focus, since at
+ *   half height the keyboard rises over the rows at its top (the Android
+ *   review's finding 3, Contents' Go to page).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -61,6 +70,7 @@ fun ReaderSheet(
     halfHeight: Boolean = false,
     dimsBehind: Boolean = true,
     holdsItsHeight: Boolean = false,
+    hasTextField: Boolean = false,
     content: @Composable ColumnScope.(dismiss: () -> Unit) -> Unit,
 ) {
     val state = rememberModalBottomSheetState(skipPartiallyExpanded = !halfHeight)
@@ -69,18 +79,27 @@ fun ReaderSheet(
     val dismiss: () -> Unit = {
         scope.launch { state.hide() }.invokeOnCompletion { onDismiss() }
     }
+    val grows = halfHeight && hasTextField && !holdsItsHeight
     PaperSheet(
         onDismissRequest = onDismiss,
         sheetState = state,
         contentColor = Palette.ink,
         tonalElevation = 0.dp,
         dragHandle = { BottomSheetDefaults.DragHandle(color = Palette.borderStrong) },
-        contentWindowInsets = { WindowInsets.navigationBars },
+        contentWindowInsets = { if (hasTextField) WindowInsets.navigationBars.union(WindowInsets.ime) else WindowInsets.navigationBars },
         dimsBehind = dimsBehind,
         gesturesEnabled = !(halfHeight && holdsItsHeight),
     ) {
         // The iPhone's large detent is the whole height, however little is in it.
-        Column(if (halfHeight) Modifier.fillMaxWidth() else Modifier.fillMaxSize()) { content(dismiss) }
+        val size = if (halfHeight) Modifier.fillMaxWidth() else Modifier.fillMaxSize()
+        val growsOnFocus = if (grows) {
+            size.onFocusChanged { focus ->
+                if (focus.hasFocus && state.currentValue == SheetValue.PartiallyExpanded) scope.launch { state.expand() }
+            }
+        } else {
+            size
+        }
+        Column(growsOnFocus) { content(dismiss) }
     }
 }
 

@@ -53,6 +53,8 @@ data class AskProfile(
     val reminder: String? = null,
     /** Semantic-span retrieval laid over this profile; null is the keyword retrieval alone. */
     val semantic: SemanticOptions? = null,
+    /** The `reasoning_effort` a reader chose for their own server, or null for its default. */
+    val reasoningEffort: String? = null,
 ) {
     /**
      * On-device semantic retrieval, layered onto a profile rather than
@@ -193,11 +195,20 @@ data class AskProfile(
             ceiling: Int = 150_000,
             usesSearchTool: Boolean = true,
             reasoning: AskGenerationOptions.Reasoning = AskGenerationOptions.Reasoning.LIGHT,
+            reasoningEffort: String? = null,
         ): AskProfile {
             val (instructions, style, reminder) = when (kind) {
                 ProviderKind.ANTHROPIC -> Triple(AskPromptBuilder.anthropicInstructions, AskPromptBuilder.PromptStyle.TAGGED, null)
                 ProviderKind.OPENAI ->
                     Triple(AskPromptBuilder.openAiInstructions, AskPromptBuilder.PromptStyle.SANDWICH, AskPromptBuilder.openAiReminder)
+                // GPT's rules and shape, with a reminder that restates the
+                // spoiler rules: a server that cuts a long prompt from the
+                // front keeps its end.
+                ProviderKind.OPENAI_COMPATIBLE -> Triple(
+                    AskPromptBuilder.openAiInstructions,
+                    AskPromptBuilder.PromptStyle.SANDWICH,
+                    AskPromptBuilder.openAiCompatibleReminder,
+                )
             }
             return AskProfile(
                 name = "provider-${kind.rawValue}-${shape.name.lowercase()}",
@@ -213,6 +224,7 @@ data class AskProfile(
                 everythingReadCeiling = ceiling,
                 promptStyle = style,
                 reminder = reminder,
+                reasoningEffort = reasoningEffort,
             )
         }
 
@@ -235,13 +247,22 @@ data class AskProfile(
          * halfway through a long book asked how something at its start came
          * about, and the model, shown only its later part, could only say the
          * story hadn't revealed it.
+         *
+         * A reader's own server is always sent passages instead, at the full
+         * provider sizes: Chat Completions marks no cache, and a whole book
+         * sent uncached to a local server stalls its reading of the prompt
+         * and fills the window before a follow-up can start.
+         *
+         * @param reasoningEffort the Thinking level a reader chose for their
+         *   own server; ignored by the other two.
          */
-        fun provider(model: ProviderModel, kind: ProviderKind): AskProfile = provider(
+        fun provider(model: ProviderModel, kind: ProviderKind, reasoningEffort: String? = null): AskProfile = provider(
             kind = kind,
-            shape = ContextShape.EVERYTHING_READ,
+            shape = if (kind == ProviderKind.OPENAI_COMPATIBLE) ContextShape.PASSAGES else ContextShape.EVERYTHING_READ,
             ceiling = model.contextSize,
             usesSearchTool = true,
             reasoning = AskGenerationOptions.Reasoning.MODERATE,
+            reasoningEffort = reasoningEffort,
         )
     }
 }

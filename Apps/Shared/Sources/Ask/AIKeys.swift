@@ -27,6 +27,7 @@ final class AIKeys {
     enum AuthMethod: String, Codable, Hashable, Sendable {
         case apiKey
         case chatGPTOAuth
+        case noKey
     }
 
     struct Registration: Codable, Hashable, Sendable {
@@ -34,21 +35,29 @@ final class AIKeys {
         var model: ProviderModel
         var added: Date
         var authMethod: AuthMethod
+        /// Base API URL for `.openAICompatible` servers; nil for fixed-endpoint providers.
+        var baseURL: URL?
+        /// Optional `reasoning_effort` override for `.openAICompatible` servers.
+        var thinking: OpenAICompatibleThinking
 
         init(
             kind: ProviderKind,
             model: ProviderModel,
             added: Date,
             authMethod: AuthMethod = .apiKey,
+            baseURL: URL? = nil,
+            thinking: OpenAICompatibleThinking = .serverDefault,
         ) {
             self.kind = kind
             self.model = model
             self.added = added
             self.authMethod = authMethod
+            self.baseURL = baseURL
+            self.thinking = thinking
         }
 
         private enum CodingKeys: String, CodingKey {
-            case kind, model, added, authMethod
+            case kind, model, added, authMethod, baseURL, thinking
         }
 
         init(from decoder: any Decoder) throws {
@@ -57,6 +66,8 @@ final class AIKeys {
             model = try container.decode(ProviderModel.self, forKey: .model)
             added = try container.decode(Date.self, forKey: .added)
             authMethod = try container.decodeIfPresent(AuthMethod.self, forKey: .authMethod) ?? .apiKey
+            baseURL = try container.decodeIfPresent(URL.self, forKey: .baseURL)
+            thinking = try container.decodeIfPresent(OpenAICompatibleThinking.self, forKey: .thinking) ?? .serverDefault
         }
     }
 
@@ -111,9 +122,12 @@ final class AIKeys {
     private func hasCredential(for registration: Registration) -> Bool {
         switch registration.authMethod {
         case .apiKey:
+            if registration.kind == .openAICompatible, registration.baseURL == nil { return false }
             return keychain.read(account: registration.kind.rawValue) != nil
         case .chatGPTOAuth:
             return readOAuthSession(for: registration.kind) != nil
+        case .noKey:
+            return registration.kind == .openAICompatible && registration.baseURL != nil
         }
     }
 
@@ -253,6 +267,40 @@ final class AIKeys {
         return true
     }
 
+    /// Saves an OpenAI-compatible server registration with an optional API key.
+    /// When `key` is nil or blank, no Keychain entry is stored and requests omit
+    /// the `Authorization` header.
+    @discardableResult
+    func registerOpenAICompatible(baseURL: URL, key: String?, model: ProviderModel) -> Bool {
+        let kind: ProviderKind = .openAICompatible
+        let trimmed = key?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let authMethod: AuthMethod
+        if trimmed.isEmpty {
+            _ = keychain.delete(account: kind.rawValue)
+            authMethod = .noKey
+        } else {
+            guard keychain.write(trimmed, account: kind.rawValue) else {
+                IssaLog.error("ask key could not be saved", ["provider": kind.rawValue])
+                return false
+            }
+            authMethod = .apiKey
+        }
+        _ = keychain.delete(account: Self.oauthAccount(for: kind))
+        credentialChanges[kind, default: 0] += 1
+        let existing = stored.first { $0.kind == kind }
+        let added = existing?.added ?? Date()
+        let thinking = existing?.thinking ?? .serverDefault
+        stored.removeAll { $0.kind == kind }
+        stored.append(Registration(
+            kind: kind, model: model, added: added, authMethod: authMethod, baseURL: baseURL, thinking: thinking,
+        ))
+        stored.sort { $0.added < $1.added }
+        save()
+        refresh()
+        IssaLog.info("ask server registered", ["provider": kind.rawValue, "model": model.id])
+        return true
+    }
+
     /// Saves a Sign in with ChatGPT OAuth session and chosen model.
     @discardableResult
     func registerOAuth(_ kind: ProviderKind, session: OpenAIOAuthSession, model: ProviderModel) -> Bool {
@@ -314,6 +362,15 @@ final class AIKeys {
         IssaLog.info("ask key model changed", ["provider": kind.rawValue, "model": model.id])
     }
 
+    /// Updates the optional thinking-effort level for an OpenAI-compatible server.
+    func setThinking(_ thinking: OpenAICompatibleThinking, for kind: ProviderKind) {
+        guard let index = stored.firstIndex(where: { $0.kind == kind }) else { return }
+        stored[index].thinking = thinking
+        save()
+        refresh()
+        IssaLog.info("ask server thinking changed", ["provider": kind.rawValue, "thinking": thinking.rawValue])
+    }
+
     /// Deletes the key or OAuth session from the Keychain and forgets the registration.
     func remove(_ kind: ProviderKind) {
         // Signing out of ChatGPT revokes the session, which may end the client
@@ -371,7 +428,7 @@ struct NoKeys: TokenPersisting {
 enum AskDefaults {
     /// The order the reader's own providers are listed in, everywhere a list
     /// shows them: OpenAI, which can be reached with a ChatGPT plan, first.
-    static let providerOrder: [ProviderKind] = [.openAI, .anthropic]
+    static let providerOrder: [ProviderKind] = [.openAI, .anthropic, .openAICompatible]
 
     /// How a place is written in `PlaybackSettings.askDefaultAnswerer`.
     static func settingsValue(_ answerer: AskAnswerer) -> String {
@@ -380,6 +437,7 @@ enum AskDefaults {
         case .cloud: "cloud"
         case .anthropic: ProviderKind.anthropic.rawValue
         case .openAI: ProviderKind.openAI.rawValue
+        case .openAICompatible: ProviderKind.openAICompatible.rawValue
         }
     }
 
@@ -506,7 +564,7 @@ enum AskDefaults {
         switch answerer {
         case .device: "This \(AskDevice.noun)"
         case .cloud: "Apple’s servers"
-        case .anthropic, .openAI:
+        case .anthropic, .openAI, .openAICompatible:
             model.map { "\(answerer.placeName) · \($0)" } ?? answerer.placeName
         }
     }
