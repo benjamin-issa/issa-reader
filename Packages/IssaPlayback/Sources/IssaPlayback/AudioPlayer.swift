@@ -917,7 +917,9 @@ public final class AudioPlayer {
             ]
             MainActor.assumeIsolated {
                 guard let self, item == self.itemGeneration else { return }
-                self.logState("audio item logged an error", fields)
+                var all = fields
+                all["file"] = Self.fileTag(self.currentAudioHref)
+                self.logState("audio item logged an error", all)
             }
         }
 
@@ -1186,9 +1188,11 @@ public final class AudioPlayer {
         // ask again for a session it holds. It is not a new start: the book
         // has been playing all along. Asking again was a second activation at
         // every file change, at the one moment the output is known to have
-        // gone quiet with nothing said (17 Dec 2026), and an activation is
-        // when the system chooses where the sound goes. Whenever this player
-        // has heard of anything taking the session, it asks as before.
+        // gone quiet with nothing said (17 Dec 2026), and an activation is a
+        // moment at which the system may choose again where the sound goes.
+        // Not shown to be why; but nothing is gained by asking for what is
+        // already held. Whenever this player has heard of anything taking
+        // the session, it asks as before.
         let carriesOn = reason == .nextFile && isPlaying && holdsSession
             && !Self.fileChangeAsksForSession
         guard carriesOn || activateSession() else {
@@ -2371,7 +2375,9 @@ public final class AudioPlayer {
         seekBeganAt = .now
         placementTarget = seconds
         await player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
-        // Still placing while this waits, so nothing starts the engine under it.
+        // A load is still placing its item while this waits
+        // (`placementPending`), so nothing starts the engine under it. A seek
+        // within a file finds its item ready, and does not wait.
         await waitUntilReady(playhead: generation)
         seekBeganAt = nil
         guard generation == playheadGeneration else { return false }
@@ -2399,6 +2405,9 @@ public final class AudioPlayer {
     /// sound. Given up on after `readyPatience`, and said: a start that is
     /// late is better than one that never comes.
     ///
+    /// For every seek, not only a load's: on an item that is already ready,
+    /// which is every seek within a file, there is nothing to wait for.
+    ///
     /// Returns as soon as something newer has the playhead, or the item has
     /// failed or gone: none of those is this placement's to wait on.
     private func waitUntilReady(playhead generation: Int) async {
@@ -2406,7 +2415,9 @@ public final class AudioPlayer {
         while generation == playheadGeneration, !Task.isCancelled,
               let item = player.currentItem, itemStatus(of: item) == .unknown {
             guard ContinuousClock.now - began < readyPatience else {
-                logState("audio item still not ready; starting it all the same")
+                logState("audio item still not ready; starting it all the same", [
+                    "file": Self.fileTag(currentAudioHref),
+                ])
                 return
             }
             try? await Task.sleep(for: readyPoll)
@@ -2415,7 +2426,12 @@ public final class AudioPlayer {
 
     /// How long a placement waits for an item that is not ready, and how
     /// often it looks. Variables so a test can run in milliseconds.
-    var readyPatience: Duration = .seconds(5)
+    ///
+    /// Two seconds, which is long for a file on the device and short enough
+    /// that a start held back for nothing is not a silence of its own. An
+    /// item that takes longer is started as it always was: the engine takes
+    /// the rate and plays when it can.
+    var readyPatience: Duration = .seconds(2)
     var readyPoll: Duration = .milliseconds(20)
     /// The item's status, for a test to stand in for.
     var itemStatusReading: (() -> AVPlayerItem.Status)?
