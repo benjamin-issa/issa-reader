@@ -47,6 +47,7 @@ import com.benjaminissa.issareader.render.ChapterParser
 import com.benjaminissa.issareader.render.EInkNarrationMark
 import com.benjaminissa.issareader.render.FrustratedTapDetector
 import com.benjaminissa.issareader.render.LocatorAnchoring
+import com.benjaminissa.issareader.render.PageNumbering
 import com.benjaminissa.issareader.render.ReaderStyle
 import com.benjaminissa.issareader.render.ReaderTapZone
 import com.benjaminissa.issareader.render.RenderedPage
@@ -193,6 +194,20 @@ class ReaderModel(
             if (value != pageIndexState) pageJumpLanding = null
             pageIndexState = value
         }
+
+    /**
+     * How many pages stand side by side: two in a spread on a foldable's
+     * inner display held like a book (`ReaderLayout`, 1.12.1), one everywhere
+     * else. Set by the view before it lays the chapter out, and every turn
+     * steps by it.
+     *
+     * [pageIndex] is still the place, and in a spread it is the left page:
+     * what is saved, anchored, bookmarked and re-found after a re-pagination,
+     * exactly as the one page is everywhere else. A spread is any two pages
+     * side by side, not only an even and an odd one, so opening the phone
+     * never moves the reader to make a pair.
+     */
+    var pagesShown: Int by mutableIntStateOf(1)
 
     /**
      * Bumped whenever the chapter on screen is replaced or re-paginated: a
@@ -525,12 +540,14 @@ class ReaderModel(
             return epubPackage.bookProgress(chapterIndex, layout.progression(page))
         }
 
-    /** The words actually on the current page: the painted range, not `characterRange`. */
+    /**
+     * The words actually on the page on screen, both pages of a spread: the
+     * painted range, not `characterRange`.
+     */
     val currentPageText: String
         get() {
             val layout = layout ?: return ""
-            val page = currentPage ?: return ""
-            return layout.spokenText(page)
+            return shownPages.map { layout.spokenText(it) }.filter { it.isNotEmpty() }.joinToString("\n\n")
         }
 
     /** The label a screen reader reads for the page, never empty. */
@@ -555,7 +572,8 @@ class ReaderModel(
         get() = when (style.progressDisplay) {
             ReaderStyle.ProgressDisplay.BOOK -> ReadingProgress.percentText(bookProgress)
             ReaderStyle.ProgressDisplay.BOOK_PAGE -> currentBookPage?.footerText ?: ReadingProgress.percentText(bookProgress)
-            ReaderStyle.ProgressDisplay.CHAPTER_PAGE -> if (pageCount > 0) "${pageIndex + 1} / $pageCount" else ""
+            ReaderStyle.ProgressDisplay.CHAPTER_PAGE ->
+                if (pageCount > 0) PageNumbering.text(first = pageIndex + 1, shown = shownPages.size, count = pageCount) else ""
         }
 
     /** What TalkBack calls the readout, now that a tap on it does something. */
@@ -597,7 +615,11 @@ class ReaderModel(
         get() {
             val title = chapterTitle
             val chapterPlace = if (pageCount > 0) {
-                val place = "page ${pageIndex + 1} of $pageCount"
+                val place = if (facingPage == null) {
+                    "page ${pageIndex + 1} of $pageCount"
+                } else {
+                    "pages ${pageIndex + 1} and ${pageIndex + 2} of $pageCount"
+                }
                 if (title.isEmpty()) place else "$place in $title"
             } else {
                 null
@@ -651,16 +673,18 @@ class ReaderModel(
     /**
      * The single real or simulated book page on screen, or null on unnumbered
      * sections (cover, unpaginated back matter) or before pages finish
-     * building.
+     * building. A spread is one screen, from its left page's start to what
+     * its right page paints.
      */
     val currentBookPage: BookPages.Display?
         get() {
             val pages = bookPages ?: return null
             val layout = layout ?: return null
             val page = currentPage ?: return null
+            val last = facingPage ?: page
             pageJumpLanding?.let { if (it.key == pageKey) return it.display }
-            val painted = layout.paintedCharacterRange(page)
-            val range = if (painted.length > 0) painted else page.characterRange
+            val painted = layout.paintedCharacterRange(last)
+            val range = if (painted.length > 0) painted else last.characterRange
             val screenStart = page.characterRange.location
             return pages.display(
                 spineIndex = chapterIndex,
@@ -746,6 +770,21 @@ class ReaderModel(
 
     val pageCount: Int get() = layout?.pages?.size ?: 0
     val currentPage: RenderedPage? get() = layout?.pages?.getOrNull(pageIndex)
+
+    /**
+     * The right page of a spread, when there is one: null with one page
+     * shown, and on a chapter's last page when it falls on the left.
+     */
+    val facingPage: RenderedPage? get() = if (pagesShown > 1) layout?.pages?.getOrNull(pageIndex + 1) else null
+
+    /** Every page on screen, left to right. */
+    val shownPages: List<RenderedPage> get() = listOfNotNull(currentPage, facingPage)
+
+    /** Whether a page of the chapter on screen is one the reader can see. */
+    fun isShown(page: Int): Boolean = page >= pageIndex && page < pageIndex + maxOf(pagesShown, 1)
+
+    /** The page a point was made on: the right page of a spread when [facing]. */
+    private fun page(facing: Boolean): RenderedPage? = if (facing) facingPage else currentPage
 
     /** What `open` reads the book from: the server's edition, or the reader's own copy. */
     /**
@@ -1617,7 +1656,7 @@ class ReaderModel(
             val layout = layout
             if (style.followNarration && layout != null && document == currentSpineHref) {
                 val page = layout.pageContainingFragment(fragment)
-                if (page != null && page.index != pageIndex) {
+                if (page != null && !isShown(page.index)) {
                     pageIndex = page.index
                     moved = true
                 }
@@ -1651,12 +1690,14 @@ class ReaderModel(
      * Starts narration at the sentence under a point on the page, in pixels.
      * Returns whether it found one, so a tap in the margin keeps turning the
      * page.
+     *
+     * @param facing the point is on the right page of a spread, in its own coordinates.
      */
-    suspend fun playSentence(x: Double, y: Double): Boolean {
+    suspend fun playSentence(x: Double, y: Double, facing: Boolean = false): Boolean {
         positionOrigin = PositionOrigin.CHOSEN
         val readalong = readalong
         val layout = layout
-        val page = currentPage
+        val page = page(facing)
         if (readalong == null || layout == null || page == null) {
             IssaLog.warning("tap to play refused", mapOf("why" to "noReadalongOrPage"))
             return false
@@ -2007,7 +2048,7 @@ class ReaderModel(
         // In the voice's own chapter only.
         if (entry.textHref != currentSpineHref) return
         val page = layout?.pageContainingFragment(entry.fragmentId) ?: return
-        if (page.index == pageIndex) return
+        if (isShown(page.index)) return
         pageIndex = page.index
         // Catching up with the voice is the textbook derived move, and it has
         // to be saved.
@@ -2104,13 +2145,12 @@ class ReaderModel(
         return firstNarratedFragment(reach, carriedOver = false)
     }
 
-    /** Whether the voice is speaking a sentence on the page being shown. */
+    /** Whether the voice is speaking a sentence on a page being shown: either page of a spread. */
     private val narrationIsOnVisiblePage: Boolean
         get() {
             val layout = layout ?: return false
-            val page = currentPage ?: return false
             val href = currentSpineHref ?: return false
-            return narrationIsOn(page, layout, href)
+            return shownPages.any { narrationIsOn(it, layout, href) }
         }
 
     /** Whether the sentence the voice is on — playing or paused — is on a given page of a given chapter. */
@@ -2332,8 +2372,9 @@ class ReaderModel(
         val layout = layout ?: return
         positionOrigin = PositionOrigin.CHOSEN
         val epubPackage = epubPackage
-        if (pageIndex + 1 < layout.pages.size) {
-            pageIndex += 1
+        val step = maxOf(pagesShown, 1)
+        if (pageIndex + step < layout.pages.size) {
+            pageIndex += step
         } else if (epubPackage != null && chapterIndex + 1 < epubPackage.spine.size) {
             move(chapterIndex + 1, landingOnLastPage = false)
         }
@@ -2344,7 +2385,7 @@ class ReaderModel(
         if (layout == null) return
         positionOrigin = PositionOrigin.CHOSEN
         if (pageIndex > 0) {
-            pageIndex -= 1
+            pageIndex = maxOf(pageIndex - maxOf(pagesShown, 1), 0)
         } else if (chapterIndex > 0) {
             move(chapterIndex - 1, landingOnLastPage = true)
         }
@@ -2392,7 +2433,8 @@ class ReaderModel(
 
     /** The page a turn across a chapter boundary arrives on, and what it says about chapters stepped over. */
     private fun land(onLastPage: Boolean, skipped: List<Int>) {
-        pageIndex = if (onLastPage) maxOf((layout?.pages?.size ?: 1) - 1, 0) else 0
+        // Back onto the chapter's last spread: its last two pages, in a spread.
+        pageIndex = if (onLastPage) maxOf((layout?.pages?.size ?: 1) - maxOf(pagesShown, 1), 0) else 0
         val first = skipped.firstOrNull() ?: return
         val title = title(first, 0)
         chapterNotice = ChapterNotice(
@@ -2584,6 +2626,13 @@ class ReaderModel(
         return snapshot(layout, page)
     }
 
+    /** The right page of a spread, drawn as the left one is. */
+    fun facingSnapshot(): PageSnapshot? {
+        val layout = layout ?: return null
+        val page = facingPage ?: return null
+        return snapshot(layout, page)
+    }
+
     /**
      * What a turn one page that way would show: the next page of the same
      * layout, or across a boundary the prepared neighbour's first page — its
@@ -2658,8 +2707,7 @@ class ReaderModel(
     /** Element ids appearing on the current page, for marking the contents list. */
     fun visibleFragments(): Set<String> {
         val layout = layout ?: return emptySet()
-        val page = currentPage ?: return emptySet()
-        return fragmentIds(layout.chapter, page.characterRange).toSet()
+        return shownPages.flatMap { fragmentIds(layout.chapter, it.characterRange) }.toSet()
     }
 
     // Searching inside the book
@@ -2783,9 +2831,9 @@ class ReaderModel(
      * Starts a selection at a point, selecting the sentence there: the
      * aligner has already split this text into sentences.
      */
-    fun beginSelection(x: Double, y: Double) {
+    fun beginSelection(x: Double, y: Double, facing: Boolean = false) {
         val layout = layout ?: return
-        val page = currentPage ?: return
+        val page = page(facing) ?: return
         val index = layout.characterIndex(x, y, page) ?: return
         val range = layout.sentenceRange(index) { narratedEntry(it) != null } ?: layout.wordRange(index)
         selectionAnchor = index
@@ -2793,9 +2841,9 @@ class ReaderModel(
         selectionChapter = chapterIndex
     }
 
-    fun extendSelection(x: Double, y: Double) {
+    fun extendSelection(x: Double, y: Double, facing: Boolean = false) {
         val layout = layout ?: return
-        val page = currentPage ?: return
+        val page = page(facing) ?: return
         val anchor = selectionAnchor ?: return
         val index = layout.characterIndex(x, y, page) ?: return
         val lower = minOf(anchor, index)
@@ -2814,12 +2862,12 @@ class ReaderModel(
 
     /**
      * Drops a selection the reader has navigated away from: kept only while it
-     * is still on the visible page of the chapter it was made in.
+     * is still on a visible page (either of a spread) of the chapter it was
+     * made in.
      */
     fun clearSelectionIfStale() {
         val selection = selection ?: return
-        val page = currentPage
-        if (selectionChapter == chapterIndex && page != null && selection.intersection(page.characterRange).length > 0) return
+        if (selectionChapter == chapterIndex && shownPages.any { selection.intersection(it.characterRange).length > 0 }) return
         clearSelection()
     }
 
@@ -3234,7 +3282,10 @@ class ReaderModel(
      */
     fun readingBoundary(): ReadingBoundary? {
         val layout = layout ?: return null
-        val page = currentPage ?: return null
+        // The last page on screen, not the first. The saved position stays on
+        // the left page, but the right one of a spread has been read as much,
+        // and bounding here left all of it out of every answer.
+        val page = shownPages.lastOrNull() ?: return null
         val entry = readalong?.activeEntry
         val href = currentSpineHref
         // Still the voice while Ask by voice has it paused to listen: the
@@ -3257,7 +3308,7 @@ class ReaderModel(
         // page's own range is the only answer left.
         val painted = layout.paintedCharacterRange(page)
         val bounded = if (painted.length > 0) painted else page.characterRange
-        return ReadingBoundary(chapterIndex, bounded.end, chapterTitle, pageIndex + 1, ReadingBoundary.Kind.PAGE_END)
+        return ReadingBoundary(chapterIndex, bounded.end, chapterTitle, pageIndex + shownPages.size, ReadingBoundary.Kind.PAGE_END)
     }
 
     /**
@@ -3267,7 +3318,7 @@ class ReaderModel(
      */
     fun visiblePageEnd(): Int? {
         val layout = layout ?: return null
-        val page = currentPage ?: return null
+        val page = shownPages.lastOrNull() ?: return null
         val painted = layout.paintedCharacterRange(page)
         return (if (painted.length > 0) painted else page.characterRange).end
     }
