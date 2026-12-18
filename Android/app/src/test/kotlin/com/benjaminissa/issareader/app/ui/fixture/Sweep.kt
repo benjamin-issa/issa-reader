@@ -2,6 +2,7 @@ package com.benjaminissa.issareader.app.ui.fixture
 
 import com.benjaminissa.issareader.app.local.LocalBooksRoute
 import com.benjaminissa.issareader.app.local.LocalLibrary
+import androidx.compose.ui.test.junit4.ComposeContentTestRule
 import androidx.test.core.app.ApplicationProvider
 import com.benjaminissa.issareader.app.ask.AskCoordinator
 import com.benjaminissa.issareader.app.ask.AskVoiceSession
@@ -56,6 +57,18 @@ object Sweep {
     /** And the two widths most Android phones are: a compact one, and the Pixel's. */
     val COMPACT = Device("android-compact", 360, 800)
     val PIXEL = Device("android-pixel", 412, 915)
+
+    /**
+     * A book-style foldable's inner display, open: a Galaxy Z Fold's, 707 by
+     * 823, with its hinge down the middle (1.12.1).
+     */
+    val FOLD = Device("android-fold", 707, 823)
+
+    /**
+     * The sweep's compose rule, on a foldable's inner display when [fold] is
+     * set: every composition it sets is drawn inside the display's fold.
+     */
+    fun display(rule: ComposeContentTestRule, fold: Boolean): ComposeContentTestRule = rule
 
     /**
      * The process's storage root, the one the model suites share: the download

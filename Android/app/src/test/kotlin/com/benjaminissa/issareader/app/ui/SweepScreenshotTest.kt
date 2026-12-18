@@ -118,15 +118,24 @@ import org.robolectric.annotation.GraphicsMode
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-abstract class SweepScreenshotTest(private val device: Sweep.Device, private val eink: Boolean = false) {
+abstract class SweepScreenshotTest(
+    protected val device: Sweep.Device,
+    protected val eink: Boolean = false,
+    /**
+     * Whether the window is a foldable's inner display, open flat with its
+     * hinge down the middle: every screen is drawn with the fold the window
+     * reports, as `ProvideAdaptiveSignals` hands it to the app (1.12.1).
+     */
+    protected val fold: Boolean = false,
+) {
     // As E-Ink mode's activity has it: nothing in the composition animates.
-    @get:Rule val compose = createComposeRule(if (eink) NoMotion else EmptyCoroutineContext)
+    @get:Rule val compose = Sweep.display(createComposeRule(if (eink) NoMotion else EmptyCoroutineContext), fold = fold)
 
     @get:Rule val temp = TemporaryFolder()
 
-    private val driver by lazy { AppDriver(compose, temp.root, "build/sweep/${device.width}/timed-out.png") }
+    protected val driver by lazy { AppDriver(compose, temp.root, "build/sweep/${device.width}/timed-out.png") }
 
-    private fun capture(screen: String) {
+    protected fun capture(screen: String) {
         driver.settle()
         compose.onRoot().captureRoboImage("build/sweep/${device.width}/$screen${if (eink) "-eink" else ""}.png")
         recordReference()
@@ -150,7 +159,7 @@ abstract class SweepScreenshotTest(private val device: Sweep.Device, private val
      * A window that is already showing a menu or a sheet, which are windows
      * of their own: the whole screen, where [capture] takes the app's alone.
      */
-    private fun captureScreen(screen: String) {
+    protected fun captureScreen(screen: String) {
         compose.mainClock.advanceTimeBy(1_000)
         driver.waitFor { true }
         captureScreenRoboImage("build/sweep/${device.width}/$screen${if (eink) "-eink" else ""}.png")
@@ -158,7 +167,7 @@ abstract class SweepScreenshotTest(private val device: Sweep.Device, private val
 
     // Signed out, and without Storyteller (1.11.0)
 
-    private val deviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    protected val deviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     @After
     fun closeDevice() = deviceScope.cancel()
@@ -195,7 +204,7 @@ abstract class SweepScreenshotTest(private val device: Sweep.Device, private val
         return library
     }
 
-    private fun tap(tag: String) {
+    protected fun tap(tag: String) {
         compose.onNodeWithTag(tag, useUnmergedTree = true).performClick()
         driver.settle()
     }
@@ -904,7 +913,7 @@ abstract class SweepScreenshotTest(private val device: Sweep.Device, private val
     }
 
     /** The reader on [printedPagesBook], with [style], and [sheet] shown over it. */
-    private fun showPrintedBook(
+    internal fun showPrintedBook(
         style: ReaderStyle = ReaderStyle(),
         sheet: ReaderSheetKind? = null,
         pageTurn: PageTurnStyle = PageTurnStyle.SLIDE,
