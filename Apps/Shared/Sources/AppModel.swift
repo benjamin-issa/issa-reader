@@ -263,6 +263,22 @@ public final class AppModel {
     /// own or nil in a test.
     @ObservationIgnored var seriesEbookStore: UserDefaults? = .standard
     nonisolated static let seriesEbookQueueKey = "issa.ask.seriesHiddenPending"
+    /// Books that landed, visibly, while the server had not yet said whose
+    /// session this is, so the series' gate could not open for them.
+    ///
+    /// A launch is handed the transfers that finished while the app was away
+    /// as soon as the download manager exists, which is before the stored
+    /// session has been identified; those landings are planned once it has
+    /// been (`seriesSessionIdentified`), after any hand-over to another
+    /// account has emptied this. Kept where the queue is, in case this launch
+    /// ends before then; gone with the account (`leaveAccount`).
+    @ObservationIgnored var seriesLandingsAwaitingIdentity: [String] = [] {
+        didSet {
+            guard seriesLandingsAwaitingIdentity != oldValue else { return }
+            seriesEbookStore?.set(seriesLandingsAwaitingIdentity, forKey: Self.seriesLandingsAwaitingIdentityKey)
+        }
+    }
+    nonisolated static let seriesLandingsAwaitingIdentityKey = "issa.ask.seriesLandingsAwaitingSignIn"
     /// Whether a step of the queue is under way, so two triggers cannot start
     /// two fetches.
     @ObservationIgnored var seriesEbookAdvancing = false
@@ -936,6 +952,11 @@ public final class AppModel {
     /// it from here on (`drainPendingWrites`).
     private func identified(_ session: Session) {
         if unidentifiedSession === session { unidentifiedSession = nil }
+        #if !os(tvOS)
+        // The series' landings that arrived before anyone knew whose session
+        // this was, and the queue a launch restored: both waited for this.
+        seriesSessionIdentified()
+        #endif
     }
 
     /// How long a sign-out tries to send what is queued before it goes on
@@ -1148,6 +1169,7 @@ public final class AppModel {
         // library has its own books, and its own landings to plan from.
         seriesEbookQueue = []
         seriesEbookPaused = false
+        seriesLandingsAwaitingIdentity = []
         // Everything else keyed by a value the next account shares. The server
         // hands the same book uuids to a different reader, which is why
         // positionGuards is cleared above — and `pendingBook` is a book uuid,

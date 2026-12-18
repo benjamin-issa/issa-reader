@@ -46,6 +46,7 @@ extension WidgetStorage {
             let manager: DownloadManager
             let server: SeriesEbookServer
             let session: Session
+            let base: URL
             let switches = Switches()
             let b1: Book
             let b2: Book
@@ -69,6 +70,7 @@ extension WidgetStorage {
 
                 server = try await SeriesEbookServer.start(ebook: ebookBytes, readalong: readalongBytes)
                 let base = try #require(URL(string: "http://127.0.0.1:\(server.port)"))
+                self.base = base
                 let tokens = LifecycleTokens()
                 tokens.write("series-token", account: base.absoluteString)
                 session = Session(serverURL: base, keychain: tokens, session: URLSession(configuration: .ephemeral))
@@ -121,6 +123,8 @@ extension WidgetStorage {
                 }
                 server.stop()
                 UserDefaults.standard.removePersistentDomain(forName: storeName)
+                // Written by a test that signs in through the real gate.
+                UserDefaults.standard.removeObject(forKey: AppModel.accountKey(for: base))
             }
 
             func url(_ book: Book, _ format: BookContentService.Format) -> URL {
@@ -876,6 +880,81 @@ extension WidgetStorage {
             #expect(rig.exists(rig.b1, .ebook))
         }
 
+        // MARK: - Landings before the session is identified
+
+        @Test("a landing handed over before the session is identified is planned once it is, through the real gate")
+        func aLandingBeforeSignInIsPlannedAfter() async throws {
+            let rig = try await Rig()
+            defer { rig.tearDown() }
+            let app = rig.app
+            app.seriesMayDownloadOverride = nil
+            #expect(!app.seriesGate().isOpen, "nobody has asked the server whose session this is")
+
+            // What a launch is handed for a read-along that finished while the
+            // app was away, before its stored session has been restored.
+            try rig.land(rig.b3, .readaloud)
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(rig.server.requests.isEmpty)
+            #expect(app.seriesEbookQueue.isEmpty)
+            #expect(app.seriesEbookStore?.stringArray(forKey: AppModel.seriesLandingsAwaitingIdentityKey)
+                == [rig.b3.uuid], "kept, in case this launch ends first")
+
+            await app.resumeStoredSession()
+            guard case .signedIn? = app.session?.state else {
+                Issue.record("the restore has to sign in: \(String(describing: app.session?.state))")
+                return
+            }
+
+            let landed = await Self.until { app.seriesHiddenEbooks == [rig.b1.uuid, rig.b2.uuid] }
+            #expect(landed, "requests: \(rig.server.requests.map(\.target))")
+            #expect(rig.server.requests.map(\.book) == [rig.b2.uuid, rig.b1.uuid])
+            #expect(app.seriesLandingsAwaitingIdentity.isEmpty)
+            #expect(app.seriesEbookStore?.stringArray(forKey: AppModel.seriesLandingsAwaitingIdentityKey)?
+                .isEmpty != false)
+        }
+
+        @Test("a queue restored at launch goes on once the session is identified, not at the next return to the front")
+        func aRestoredQueueGoesOnAtSignIn() async throws {
+            let rig = try await Rig()
+            defer { rig.tearDown() }
+            let app = rig.app
+            app.seriesMayDownloadOverride = nil
+            try rig.plant(rig.b2, .readaloud)
+            app.refreshDownloadedSet()
+            app.seriesEbookQueue = [rig.b1.uuid]
+            app.downloadsReattached = false
+            app.downloadsDidReattach()
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(rig.server.requests.isEmpty, "the gate is shut until the session is identified")
+            #expect(app.seriesEbookQueue == [rig.b1.uuid])
+
+            await app.resumeStoredSession()
+
+            let landed = await Self.until { app.seriesHiddenEbooks.contains(rig.b1.uuid) }
+            #expect(landed)
+        }
+
+        @Test("the landings waiting for sign-in are kept across a launch, and go with the account")
+        func theWaitingLandingsAreKeptAndGoWithTheAccount() async throws {
+            let rig = try await Rig()
+            defer { rig.tearDown() }
+            let app = rig.app
+            app.seriesMayDownloadOverride = nil
+            try rig.land(rig.b3, .readaloud)
+            #expect(app.seriesLandingsAwaitingIdentity == [rig.b3.uuid])
+
+            let next = AppModel(keychain: LifecycleTokens(), notificationCentre: NotificationCenter())
+            next.seriesEbookStore = app.seriesEbookStore
+            next.installDownloadHooks()
+            #expect(next.seriesLandingsAwaitingIdentity == [rig.b3.uuid])
+
+            app.signOutDrainWait = .zero
+            await app.signOut(keepDownloads: true)
+            #expect(app.seriesLandingsAwaitingIdentity.isEmpty)
+            #expect(app.seriesEbookStore?.stringArray(forKey: AppModel.seriesLandingsAwaitingIdentityKey)?
+                .isEmpty != false)
+        }
+
         // MARK: - Another removal inside an undo window
 
         @Test("a removal carried out inside another's undo window keeps the copies Undo brings back")
@@ -1017,6 +1096,14 @@ final class SeriesEbookServer: @unchecked Sendable {
                 let firstLine = raw.split(separator: "\r\n", maxSplits: 1).first.map(String.init) ?? ""
                 let parts = firstLine.split(separator: " ")
                 let target = parts.count >= 2 ? String(parts[1]) : ""
+                // The identity call, for the tests that sign in through the
+                // real gate rather than its override.
+                if target == Endpoint.user {
+                    let body = Data(#"{"id":"series-reader"}"#.utf8)
+                    let header = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
+                    connection.send(content: Data(header.utf8) + body, completion: .contentProcessed { _ in connection.cancel() })
+                    return
+                }
                 guard let server = ref.server, target.contains("/files") else {
                     let empty = Data("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8)
                     connection.send(content: empty, completion: .contentProcessed { _ in connection.cancel() })

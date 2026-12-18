@@ -19,6 +19,12 @@ extension AppModel {
         if let kept = seriesEbookStore?.stringArray(forKey: Self.seriesEbookQueueKey), !kept.isEmpty {
             seriesEbookQueue = kept + seriesEbookQueue.filter { !kept.contains($0) }
         }
+        // And the landings it was handed before its session was identified.
+        if let kept = seriesEbookStore?.stringArray(forKey: Self.seriesLandingsAwaitingIdentityKey),
+           !kept.isEmpty
+        {
+            seriesLandingsAwaitingIdentity = kept + seriesLandingsAwaitingIdentity.filter { !kept.contains($0) }
+        }
         #endif
     }
 
@@ -175,6 +181,30 @@ extension AppModel {
             mayDownload: mayDownload)
     }
 
+    /// Whether `gate` is shut for one reason only: the server has not yet said
+    /// whose this session is. A launch, or an offline one, before its identity
+    /// call has been answered; not a sign-out, which lets the session go.
+    private func seriesGateAwaitsIdentity(_ gate: SeriesEbookPlan.Gate) -> Bool {
+        guard gate.askOn, gate.seriesOn, gate.answererOn, seriesMayDownloadOverride == nil,
+              let session
+        else { return false }
+        if case .signedIn = session.state { return false }
+        return true
+    }
+
+    /// The session has been identified, and any hand-over to another account
+    /// made: the landings that waited for this are planned, as their finish
+    /// events would have been, and the queue a launch restored goes on.
+    func seriesSessionIdentified() {
+        let landings = seriesLandingsAwaitingIdentity
+        seriesLandingsAwaitingIdentity = []
+        if !landings.isEmpty {
+            IssaLog.info("series landings planned once signed in", ["count": String(landings.count)])
+        }
+        for uuid in landings { planSeriesEbooks(afterLanding: uuid) }
+        resumeSeriesEbooks()
+    }
+
     /// Books whose ebook the reader asked for themselves and does not have
     /// yet: a transfer in any state but finished (on its way, paused, failed
     /// and waiting for a tap), or one the Wi-Fi rule held back.
@@ -224,7 +254,15 @@ extension AppModel {
         }
         guard let context = seriesEbooks, let landed = bookByUUID[uuid] else { return }
         let gate = seriesGate()
-        guard gate.isOpen else { return }
+        guard gate.isOpen else {
+            // Not a landing to throw away: a launch is handed what finished
+            // while the app was away before its session is identified.
+            if seriesGateAwaitsIdentity(gate), !seriesLandingsAwaitingIdentity.contains(uuid) {
+                seriesLandingsAwaitingIdentity.append(uuid)
+                IssaLog.info("series landing waits for sign-in", ["book": uuid])
+            }
+            return
+        }
         // And a book whose text the reader is downloading already, the Ask
         // sheet's card's included: that is not a book to fetch a second time.
         let arriving = Set((downloads?.pending ?? [])
