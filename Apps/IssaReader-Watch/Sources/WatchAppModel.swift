@@ -641,6 +641,9 @@ final class WatchAppModel {
         books = [:]
         libraryState = .idle
         try? await store?.clearAccountData()
+        // And whatever a build before 1.12.1 left of the last reader's
+        // sign-in in the system's URL cache and cookie jar.
+        ServerTransport.purgeLeftovers()
         publishContext()
     }
 
@@ -705,6 +708,10 @@ final class WatchAppModel {
         refreshing?.task.cancel()
         refreshing = nil
         downloads.stopAll()
+        // And whatever a build before 1.12.1 left of this sign-in in the
+        // system's URL cache and cookie jar: a forgotten token, a revoked
+        // one and one the server refused all end here.
+        ServerTransport.purgeLeftovers()
         Task { await gate.open(onto: nil) }
     }
 

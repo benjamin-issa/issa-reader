@@ -86,6 +86,11 @@ final class MacAppServices {
         if let fonts = CustomFonts.importedDirectory { CustomFonts.registerAll(in: fonts) }
         // Early builds put downloads in Caches, which iOS purges.
         BookContentService.migrateFromCachesIfNeeded()
+        // Builds before 1.12.1 left the server's replies, and the sign-in
+        // token with them, in the system's URL cache and cookie jar. Off the
+        // main thread: the first launch after the upgrade may find a large
+        // cache, and nothing waits on it.
+        Task.detached(priority: .utility) { ServerTransport.purgeLeftovers() }
 
         nowPlaying.configure(settings: settings)
         // Playback starts and stops from places with no view to thread this

@@ -478,7 +478,7 @@ public final class AppModel {
     /// Test seams, nil in the app. `serverProbe` stands in for the rescue's
     /// two probes, which `connect` sends through a session of their own that
     /// no stub can reach; `sessionTransport` for the transport of the session
-    /// `connect` builds, which is otherwise `URLSession.shared`.
+    /// `connect` builds, which is otherwise `ServerTransport.shared`.
     var serverProbe: (@Sendable (URL) async -> ServerProbe)?
     var sessionTransport: URLSession?
 
@@ -607,7 +607,7 @@ public final class AppModel {
             // expired notice showing a blank server name.
             serverAddress = resolved
         }
-        let session = Session(serverURL: url, keychain: keychain, session: sessionTransport ?? .shared)
+        let session = Session(serverURL: url, keychain: keychain, session: sessionTransport ?? ServerTransport.shared)
         self.session = session
         departingSession = nil
         // Its token is the keychain's, and nobody has asked the server whose
@@ -770,7 +770,7 @@ public final class AppModel {
     /// leaves the reader.
     ///
     /// The tail of `connect`, and internal so `IssaSharedTests` can reach it:
-    /// `connect` itself builds its `Session` on `URLSession.shared`, a
+    /// `connect` itself builds its `Session` on `ServerTransport.shared`, a
     /// background download session besides, and writes the last server into
     /// the host app's defaults (see `useStore`).
     ///
@@ -1284,6 +1284,7 @@ public final class AppModel {
         // provider reads the keychain, which now holds the arriving account's.
         downloads?.stop()
         CoverCache.shared.clear()
+        ServerTransport.purgeLeftovers()
         // The widget keeps showing the last book on a signed-out device unless
         // its snapshot is cleared and its timeline reloaded.
         // Through the publisher, so the cover latch is forgotten too — leaving
@@ -1373,7 +1374,7 @@ public final class AppModel {
     /// For `StatusParityTests`, and internal for that reason alone. What they
     /// assert is what reached the queue — a status written after a position,
     /// a refresh that kept a queued status — and `connect` is the only other
-    /// way to get one, which builds its `Session` on `URLSession.shared`, a
+    /// way to get one, which builds its `Session` on `ServerTransport.shared`, a
     /// background download session besides, and writes the last server into
     /// the host app's defaults. Nothing in the app calls this; `connect`
     /// keeps its own sequence, which interleaves the store with the account.
