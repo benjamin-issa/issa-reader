@@ -30,7 +30,9 @@ class SearchModelByDefaultTest {
 
     /**
      * A coordinator over a scripted model, with [registered] accounts already
-     * connected when it is made: what a launch finds.
+     * connected when it is made: what a launch finds. Given an earlier
+     * harness's [defaults] and [tokens], it is the next process on the same
+     * phone.
      */
     private fun harness(
         installed: Boolean = false,
@@ -39,9 +41,9 @@ class SearchModelByDefaultTest {
         networkCost: NetworkCost = NetworkCost(),
         downloadActive: Boolean = false,
         registered: List<Pair<ProviderKind, ProviderModel>> = emptyList(),
+        defaults: InMemoryKeyValueStore = InMemoryKeyValueStore(),
+        tokens: TestTokens = TestTokens(),
     ): AskHarness {
-        val tokens = TestTokens()
-        val defaults = InMemoryKeyValueStore()
         AIKeys(tokens, defaults).apply { for ((kind, model) in registered) register(kind, "sk-test-${kind.rawValue}", model) }
         val model = FakeSearchModel(installed = installed, isSupported = supported)
         return AskHarness(
@@ -303,6 +305,148 @@ class SearchModelByDefaultTest {
             assertNull("and the model is on its way", coordinator.searchModelDisclosure(ProviderKind.OPENAI))
         }
     }
+
+    // Found in review (1.12.1)
+
+    @Test
+    fun `with Data Saver on, an account connected asks nothing and the download waits for Wi-Fi`() =
+        harness(networkCost = NetworkCost(isOnline = true, isMetered = true, restrictsBackgroundData = true)).use { harness ->
+            harness.run {
+                observed()
+                coordinator.registerKey(ProviderKind.OPENAI, "sk-test-1", gpt)
+                observed()
+                // Download now could only be refused here: Data Saver holds
+                // back the background data a download runs on.
+                assertFalse("no question whose yes would be refused", coordinator.searchModelQuestion)
+                assertEquals("queued for Wi-Fi at once", listOf(false), fakeDownloads.startedOverMetered)
+                val row = coordinator.searchModelRow!!
+                assertTrue(row.state is EmbeddingModelState.Downloading)
+                assertTrue("the card says it is waiting", row.waiting)
+                assertTrue(defaults.getBoolean(AskCoordinator.SEARCH_MODEL_AUTOMATIC_KEY))
+            }
+        }
+
+    @Test
+    fun `an automatic download that fails on what waiting cannot mend says why, and is not tried again by itself`() {
+        val forGood = listOf(
+            EmbeddingModelError.ChecksumMismatch(),
+            EmbeddingModelError.InsufficientStorage(),
+            EmbeddingModelError.DownloadFailed(statusCode = 404),
+        )
+        for (error in forGood) {
+            harness().use { harness ->
+                harness.run {
+                    observed()
+                    coordinator.registerKey(ProviderKind.ANTHROPIC, "sk-ant-test-1", claude)
+                    observed()
+                    assertEquals(1, fakeDownloads.starts.get())
+                    fakeDownloads.fail(error)
+                    observed()
+                    val row = coordinator.searchModelRow!!
+                    assertEquals("${error.javaClass.simpleName}: shown as a download the reader started shows it", EmbeddingModelState.Failed(error.userFacingMessage), row.state)
+                    assertFalse("not waiting for the Wi-Fi it is on", row.waiting)
+                    assertFalse(defaults.getBoolean(AskCoordinator.SEARCH_MODEL_AUTOMATIC_KEY))
+
+                    // In front on Wi-Fi, again and again: nothing fetches the failing file by itself.
+                    repeat(2) {
+                        coordinator.appDidBecomeActive()
+                        observed()
+                    }
+                    assertEquals(1, fakeDownloads.starts.get())
+
+                    // Try again is the reader's own download.
+                    coordinator.downloadSearchModel()
+                    observed()
+                    assertEquals(2, fakeDownloads.starts.get())
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `an automatic download whose work outlived its process is still shown, and goes on`() {
+        val defaults = InMemoryKeyValueStore()
+        val tokens = TestTokens()
+        harness(defaults = defaults, tokens = tokens).use { first ->
+            first.run {
+                observed()
+                coordinator.registerKey(ProviderKind.ANTHROPIC, "sk-ant-test-1", claude)
+                observed()
+                assertEquals(1, fakeDownloads.starts.get())
+            }
+        }
+        // The process died with the work queued; WorkManager kept it.
+        harness(defaults = defaults, tokens = tokens, downloadActive = true, networkCost = NetworkCost(isOnline = true, isMetered = true)).use { next ->
+            next.run {
+                observed()
+                val row = coordinator.searchModelRow!!
+                assertTrue(row.state is EmbeddingModelState.Downloading)
+                assertTrue("off Wi-Fi it says it is waiting", row.waiting)
+                networkCost = NetworkCost()
+                coordinator.appDidBecomeActive()
+                observed()
+                assertFalse(coordinator.searchModelRow!!.waiting)
+                assertEquals("the work that is there is the download", 0, fakeDownloads.starts.get())
+            }
+        }
+    }
+
+    @Test
+    fun `an automatic download that stopped short in a process that has since died goes on in the next`() {
+        val defaults = InMemoryKeyValueStore()
+        val tokens = TestTokens()
+        harness(defaults = defaults, tokens = tokens).use { first ->
+            first.run {
+                observed()
+                coordinator.registerKey(ProviderKind.ANTHROPIC, "sk-ant-test-1", claude)
+                observed()
+                // The connection kept dropping until the work gave up; then the process went.
+                fakeDownloads.fail(EmbeddingModelError.Offline(), partial = 1_000_000)
+                observed()
+                assertTrue(coordinator.searchModelRow!!.waiting)
+            }
+        }
+        // The next process knows nothing of that failure: the model reads its
+        // disk afresh, and no work is left.
+        harness(defaults = defaults, tokens = tokens, networkCost = NetworkCost(isOnline = true, isMetered = true)).use { next ->
+            next.run {
+                observed()
+                val row = coordinator.searchModelRow!!
+                assertTrue("still on its way, not a Download button", row.state is EmbeddingModelState.Downloading)
+                assertTrue("and waiting for Wi-Fi", row.waiting)
+                coordinator.appDidBecomeActive()
+                observed()
+                assertEquals("not on mobile data", 0, fakeDownloads.starts.get())
+
+                networkCost = NetworkCost()
+                coordinator.appDidBecomeActive()
+                observed()
+                assertEquals("in front on Wi-Fi it goes on, still for Wi-Fi alone", listOf(false), fakeDownloads.startedOverMetered)
+                fakeDownloads.succeed()
+                observed()
+                assertEquals(EmbeddingModelState.Ready, coordinator.searchModelState)
+            }
+        }
+    }
+
+    @Test
+    fun `Wait for Wi-Fi, answered back on Wi-Fi, queues the download at once`() =
+        harness(networkCost = NetworkCost(isOnline = true, isMetered = true)).use { harness ->
+            harness.run {
+                observed()
+                coordinator.registerKey(ProviderKind.OPENAI, "sk-test-1", gpt)
+                observed()
+                assertTrue(coordinator.searchModelQuestion)
+                // Back on Wi-Fi before the reader answers.
+                networkCost = NetworkCost()
+                coordinator.answerSearchModelQuestion(downloadNow = false)
+                observed()
+                // Queued now, for Wi-Fi: WorkManager runs it on the Wi-Fi it
+                // finds, with no change of network to wait for.
+                assertEquals(listOf(false), fakeDownloads.startedOverMetered)
+                assertFalse(coordinator.searchModelRow!!.waiting)
+            }
+        }
 
     @Test
     fun `with Ask off, connecting an account starts nothing and says nothing`() = harness(askEnabled = false).use { harness ->

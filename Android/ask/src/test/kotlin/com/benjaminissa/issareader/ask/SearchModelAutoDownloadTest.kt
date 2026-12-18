@@ -33,6 +33,12 @@ class SearchModelAutoDownloadTest {
     }
 
     @Test
+    fun `with Data Saver holding background data back there is no question, and it waits for Wi-Fi`() {
+        assertEquals(Decision.WAIT_FOR_WIFI, decide(before = emptySet(), after = setOf("openai"), network = Network.RESTRICTED))
+        assertEquals("declined is declined there too", Decision.NOTHING, decide(before = emptySet(), after = setOf("openai"), declined = true, network = Network.RESTRICTED))
+    }
+
+    @Test
     fun `the first reading, at launch or after an update, only sets the baseline`() {
         assertEquals(Decision.NOTHING, decide(before = null, after = setOf("anthropic")))
         assertEquals(Decision.NOTHING, decide(before = null, after = setOf("anthropic"), network = Network.METERED))

@@ -93,6 +93,16 @@ interface SearchModelDownloads {
     val isActive: StateFlow<Boolean>
 
     /**
+     * Whether the last download gave up on something waiting will not mend:
+     * no room, a file that failed its checks, a refusal that is not about the
+     * network. Set before [isActive] goes false, so whatever reads that the
+     * download is over can find why; false again from the next [start]. A
+     * connection that dropped, a worker Android stopped, the reader's Cancel
+     * and a removal are none of these (1.12.1).
+     */
+    val failedForGood: StateFlow<Boolean>
+
+    /**
      * Queues the download. One at a time: asked again while one is queued or
      * running, it is that one.
      *

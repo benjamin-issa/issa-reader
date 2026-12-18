@@ -952,7 +952,14 @@ class AskCoordinator(
 
     init {
         searchModel?.let { model -> this.scope.launch { model.state.collect(::modelStateChanged) } }
-        searchModelDownloads?.let { downloads -> this.scope.launch { downloads.isActive.collect { downloadActive = it } } }
+        searchModelDownloads?.let { downloads ->
+            this.scope.launch { downloads.isActive.collect { downloadActive = it } }
+            // An automatic download that gave up on something waiting will
+            // not mend — no room, a file that failed its checks, a refusal —
+            // is the reader's to see, as one they started is, and is not
+            // started again by itself (1.12.1).
+            this.scope.launch { downloads.failedForGood.collect { if (it && searchModelAutomatic) searchModelAutomatic = false } }
+        }
     }
 
     // The search model by default (1.12.1)
@@ -984,8 +991,9 @@ class AskCoordinator(
 
     /**
      * Whether the download under way, or waiting, is one the reader did not
-     * start themselves: it waits for Wi-Fi, and stopping short of the end is
-     * not a failure to show but a wait. Kept, so a relaunch carries it on.
+     * start themselves: it waits for Wi-Fi, and stopping short of the end on
+     * the network is not a failure to show but a wait. Kept, so a relaunch
+     * carries it on, and cleared by a failure waiting will not mend.
      */
     private var searchModelAutomatic: Boolean
         get() = searchModelAutomaticState
@@ -995,9 +1003,10 @@ class AskCoordinator(
         }
 
     /**
-     * The question the page puts when a place was turned on over mobile data
-     * or Data Saver: Download now, or Wait for Wi-Fi. Asked once, wherever
-     * Ask AI's page is next drawn.
+     * The question the page puts when a place was turned on over mobile data:
+     * Download now, or Wait for Wi-Fi. Asked once, wherever Ask AI's page is
+     * next drawn. Never with Data Saver on, where Download now would be
+     * refused: that download waits for Wi-Fi with no question.
      */
     var searchModelQuestion: Boolean by mutableStateOf(false)
         private set
@@ -1017,7 +1026,8 @@ class AskCoordinator(
         val cost = networkCost()
         return when {
             !cost.isOnline -> SearchModelAutoDownload.Network.OFFLINE
-            cost.isMetered || cost.restrictsBackgroundData -> SearchModelAutoDownload.Network.METERED
+            cost.restrictsBackgroundData -> SearchModelAutoDownload.Network.RESTRICTED
+            cost.isMetered -> SearchModelAutoDownload.Network.METERED
             else -> SearchModelAutoDownload.Network.UNMETERED
         }
     }
@@ -1088,11 +1098,15 @@ class AskCoordinator(
 
     /**
      * Whether the card says the download is waiting: an automatic one, with
-     * no Wi-Fi to run on, or stopped short and waiting to go on.
+     * no Wi-Fi to run on, or stopped short and waiting to go on — seen to
+     * fail here, or with no work left after an earlier process.
      */
     val searchModelWaiting: Boolean
-        get() = searchModelAutomatic && !modelState.isReady && !stopping &&
-            (modelState is EmbeddingModelState.Failed || searchNetwork() != SearchModelAutoDownload.Network.UNMETERED)
+        get() {
+            if (!searchModelAutomatic || modelState.isReady || stopping) return false
+            if (modelState is EmbeddingModelState.Failed || (!downloadActive && startingDownload == null)) return true
+            return searchNetwork() != SearchModelAutoDownload.Network.UNMETERED
+        }
 
     /**
      * The line the add-account screens show under their consent while
@@ -1149,8 +1163,13 @@ class AskCoordinator(
             if (stopping) return EmbeddingModelState.NotInstalled
             if (state.isReady) return state
             if (downloadActive) return EmbeddingModelState.Downloading((state as? EmbeddingModelState.Downloading)?.progress ?: lastDownloadProgress)
-            // An automatic download never says it failed: it is waiting to go on.
-            if (searchModelAutomatic && state is EmbeddingModelState.Failed) return EmbeddingModelState.Downloading(lastDownloadProgress)
+            // An automatic download that stopped short on the network is
+            // waiting to go on, whether this process saw it stop or an
+            // earlier one died with it: never "Couldn't download", and never
+            // a Download button for what is still on its way.
+            if (searchModelAutomatic && (state is EmbeddingModelState.Failed || state is EmbeddingModelState.NotInstalled)) {
+                return EmbeddingModelState.Downloading(lastDownloadProgress)
+            }
             downloadRefusal?.let { return EmbeddingModelState.Failed(it) }
             // The model still unwinding a download nothing is running any more.
             return if (state is EmbeddingModelState.Downloading) EmbeddingModelState.NotInstalled else state
@@ -2461,8 +2480,11 @@ class AskCoordinator(
         isForeground = true
         // An automatic download that stopped short goes on, from what had
         // arrived, once the app is in front on Wi-Fi again: the conditions
-        // read afresh, never taken from when it stopped.
-        if (searchModelAutomatic && modelState is EmbeddingModelState.Failed && !downloadActive && !searchModelDeclined &&
+        // read afresh, never taken from when it stopped. The kept flag is
+        // what says it is still wanted, not a failure this process saw: one
+        // that died with it, or after it gave up, left none (1.12.1). A
+        // failure waiting will not mend has cleared the flag already.
+        if (searchModelAutomatic && !modelState.isReady && !downloadActive && !stopping && !searchModelDeclined &&
             searchNetwork() == SearchModelAutoDownload.Network.UNMETERED
         ) {
             downloadSearchModelOnWifi()

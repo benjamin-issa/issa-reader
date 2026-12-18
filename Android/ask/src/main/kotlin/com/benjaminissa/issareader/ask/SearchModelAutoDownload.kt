@@ -27,8 +27,15 @@ object SearchModelAutoDownload {
         /** Wi-Fi, or anything not metered. */
         UNMETERED,
 
-        /** Mobile data, a hotspot, a metered Wi-Fi, or Data Saver holding background data back. */
+        /** Mobile data, a hotspot, or a metered Wi-Fi. */
         METERED,
+
+        /**
+         * A metered network with Data Saver holding this app's background
+         * data back (1.12.1): a download could not go on there once the reader
+         * left the app, so there is no yes for them to give.
+         */
+        RESTRICTED,
 
         /** No connection at all. */
         OFFLINE,
@@ -46,8 +53,8 @@ object SearchModelAutoDownload {
 
         /**
          * Queue it to start on Wi-Fi, with no question: there is no connection
-         * to spend now, and a download that waits for Wi-Fi spends none of the
-         * reader's data.
+         * to spend now, or none Data Saver lets a download use, and a download
+         * that waits for Wi-Fi spends none of the reader's data.
          */
         WAIT_FOR_WIFI,
     }
@@ -77,7 +84,7 @@ object SearchModelAutoDownload {
         return when (network) {
             Network.UNMETERED -> Decision.START
             Network.METERED -> Decision.ASK
-            Network.OFFLINE -> Decision.WAIT_FOR_WIFI
+            Network.RESTRICTED, Network.OFFLINE -> Decision.WAIT_FOR_WIFI
         }
     }
 }

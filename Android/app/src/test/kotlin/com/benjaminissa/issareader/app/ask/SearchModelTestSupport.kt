@@ -187,6 +187,9 @@ class FakeDownloads(private val model: FakeSearchModel, active: Boolean = false)
     private val activeState = MutableStateFlow(active)
     override val isActive: StateFlow<Boolean> = activeState.asStateFlow()
 
+    private val failedForGoodState = MutableStateFlow(false)
+    override val failedForGood: StateFlow<Boolean> = failedForGoodState.asStateFlow()
+
     val starts = AtomicInteger(0)
     val cancels = AtomicInteger(0)
 
@@ -203,6 +206,7 @@ class FakeDownloads(private val model: FakeSearchModel, active: Boolean = false)
         starts.incrementAndGet()
         startedOverMetered += overMeteredNetwork
         events += "start"
+        failedForGoodState.value = false
         activeState.value = true
     }
 
@@ -221,13 +225,18 @@ class FakeDownloads(private val model: FakeSearchModel, active: Boolean = false)
         activeState.value = false
     }
 
-    /** The work gave up for good with [error], keeping [partial] bytes of the file. */
+    /**
+     * The work gave up with [error], keeping [partial] bytes of the file: at
+     * once for what waiting will not mend, after its last attempt for the
+     * rest, as [SearchModelDownloadWork] does.
+     */
     suspend fun fail(error: EmbeddingModelError, partial: Long = 0) {
         model.onDownload = {
             partialBytes = partial
             throw error
         }
         runCatching { model.download(null) }
+        if (!SearchModelDownloadWork.retries(error)) failedForGoodState.value = true
         activeState.value = false
     }
 }

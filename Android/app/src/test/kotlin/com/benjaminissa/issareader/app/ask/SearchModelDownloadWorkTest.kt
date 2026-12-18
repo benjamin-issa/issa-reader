@@ -166,6 +166,40 @@ class SearchModelDownloadWorkTest {
     }
 
     @Test
+    fun `only a failure waiting cannot mend is said to be for good`() = runBlocking {
+        // No room, a file that fails its check, a refusal: for good, at once.
+        for (error in listOf(EmbeddingModelError.InsufficientStorage(), EmbeddingModelError.ChecksumMismatch(), EmbeddingModelError.DownloadFailed(statusCode = 404))) {
+            model.onDownload = { throw error }
+            work.start(overMeteredNetwork = false)
+            assertFalse("${error.javaClass.simpleName}: cleared by the next start", work.failedForGood.value)
+            assertEquals(ListenableWorker.Result.failure(), worker().doWork())
+            assertTrue(error.javaClass.simpleName, work.failedForGood.value)
+        }
+
+        // A connection that keeps dropping, even on the last attempt: not for good.
+        model.onDownload = { throw EmbeddingModelError.Offline() }
+        work.start(overMeteredNetwork = false)
+        assertEquals(ListenableWorker.Result.failure(), worker(SearchModelDownloadWork.MAX_ATTEMPTS - 1).doWork())
+        assertFalse(work.failedForGood.value)
+
+        // A removal landing on it: the reader's own, not a failure.
+        model.onDownload = { throw EmbeddingModelError.Withdrawn() }
+        work.start(overMeteredNetwork = false)
+        assertEquals(ListenableWorker.Result.failure(), worker().doWork())
+        assertFalse(work.failedForGood.value)
+
+        // A worker Android stops: still a download in progress.
+        model.onDownload = { awaitCancellation() }
+        work.start(overMeteredNetwork = false)
+        val attempt = scope.async { worker().doWork() }
+        waitUntil("the attempt to begin") { model.downloadsBegun.get() == 6 }
+        attempt.cancel()
+        attempt.join()
+        assertFalse(work.failedForGood.value)
+        assertTrue(work.isActive.value)
+    }
+
+    @Test
     fun `a model already installed is a download that has nothing to do`() = runBlocking {
         model.installed = true
         work.start(overMeteredNetwork = false)
@@ -318,6 +352,108 @@ class SearchModelDownloadWorkTest {
         // And runs: the cancel before it is not held against it.
         assertEquals(ListenableWorker.Result.success(), worker().doWork())
         assertTrue(model.installed)
+    }
+
+    // An automatic download, through the coordinator and WorkManager (1.12.1)
+
+    /** What the connection costs, as the coordinator reads it. */
+    @Volatile private var cost = NetworkCost()
+
+    /** Runs [block] with a coordinator over this work and the model, on a main thread of its own, as the app's graph builds them. */
+    private fun withCoordinator(block: suspend (AskCoordinator, CoroutineScope) -> Unit): Unit = runBlocking {
+        val defaults = InMemoryKeyValueStore()
+        val directory = AskHarness.temporaryDirectory()
+        val main = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(1))
+        val coordinator = AskCoordinator(
+            settings = PlaybackSettings(defaults, SignOutCentre()),
+            platform = CountingPlatform(),
+            defaults = defaults,
+            scope = main,
+            store = AskIndexStore(directory),
+            centre = SignOutCentre(),
+            searchModel = model,
+            searchModelDownloads = work,
+            networkCost = { cost },
+        )
+        try {
+            block(coordinator, main)
+        } finally {
+            coordinator.close()
+            main.cancel()
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `Wait for Wi-Fi answered on Wi-Fi is work WorkManager runs on the network it finds`() = withCoordinator { coordinator, main ->
+        // Asked on mobile data; answered back on Wi-Fi.
+        cost = NetworkCost()
+        withContext(main.coroutineContext) { coordinator.answerSearchModelQuestion(downloadNow = false) }
+        waitUntil("the work to be queued") { infos().any { !it.state.isFinished } }
+        val queued = infos().single()
+        // Its one condition is an unmetered network, which WorkManager holds
+        // against the network as it is, not against the next change of one.
+        assertEquals(NetworkType.UNMETERED, queued.constraints.requiredNetworkType)
+        WorkManagerTestInitHelper.getTestDriver(context)!!.setAllConstraintsMet(queued.id)
+        waitUntil("the work to finish") { infos().all { it.state.isFinished } }
+        assertEquals(WorkInfo.State.SUCCEEDED, infos().single().state)
+        assertTrue(model.installed)
+        waitUntil("the row to follow") { coordinator.searchModelState == EmbeddingModelState.Ready }
+    }
+
+    @Test
+    fun `an automatic download wants Wi-Fi for all of its run, and one stopped as the Wi-Fi goes waits for it again`() = withCoordinator { coordinator, main ->
+        model.onDownload = { report ->
+            report(0.2)
+            partialBytes = 30_000_000
+            awaitCancellation()
+        }
+        withContext(main.coroutineContext) { coordinator.answerSearchModelQuestion(downloadNow = false) }
+        waitUntil("the work to be queued") { infos().any { !it.state.isFinished } }
+        val attempt = scope.async { worker().doWork() }
+        waitUntil("the attempt to begin") { model.partialBytes > 0 }
+
+        // The Wi-Fi goes: WorkManager stops a worker whose constraint no
+        // longer holds, foreground or not, and runs it again once it does.
+        cost = NetworkCost(isOnline = true, isMetered = true)
+        attempt.cancel()
+        attempt.join()
+        withContext(main.coroutineContext) { coordinator.appDidBecomeActive() }
+        waitUntil("the card to say it is waiting") { coordinator.searchModelWaiting }
+        assertTrue(coordinator.searchModelState is EmbeddingModelState.Downloading)
+        assertEquals(
+            "still the one request, for Wi-Fi alone: nothing moved to mobile data",
+            listOf(NetworkType.UNMETERED),
+            infos().filter { !it.state.isFinished }.map { it.constraints.requiredNetworkType },
+        )
+        assertEquals(30_000_000, model.partialBytes)
+
+        // Wi-Fi again: the next attempt goes on from what was kept.
+        cost = NetworkCost()
+        model.onDownload = { report -> report(1.0) }
+        assertEquals(ListenableWorker.Result.success(), worker(attempt = 1).doWork())
+        assertTrue(model.installed)
+    }
+
+    @Test
+    fun `an automatic download whose file fails its check is a failure to show, and nothing queues it again`() = withCoordinator { coordinator, main ->
+        model.onDownload = { throw EmbeddingModelError.ChecksumMismatch() }
+        withContext(main.coroutineContext) { coordinator.answerSearchModelQuestion(downloadNow = false) }
+        waitUntil("the work to be queued") { infos().any { !it.state.isFinished } }
+        WorkManagerTestInitHelper.getTestDriver(context)!!.setAllConstraintsMet(infos().single().id)
+        waitUntil("the work to give up") { infos().all { it.state.isFinished } }
+        assertEquals(WorkInfo.State.FAILED, infos().single().state)
+
+        waitUntil("the card to say why") { coordinator.searchModelState is EmbeddingModelState.Failed }
+        assertEquals(EmbeddingModelState.Failed(EmbeddingModelError.ChecksumMismatch().userFacingMessage), coordinator.searchModelState)
+        assertFalse("not waiting for the Wi-Fi it is on", coordinator.searchModelWaiting)
+
+        // In front on Wi-Fi: the failing file is not fetched again by itself.
+        withContext(main.coroutineContext) { coordinator.appDidBecomeActive() }
+        delay(200)
+        assertTrue(infos().all { it.state.isFinished })
+        assertFalse(work.isActive.value)
+        assertEquals(1, model.downloadsBegun.get())
     }
 
     // Through the coordinator, as the Settings row reaches it

@@ -75,6 +75,9 @@ class SearchModelDownloadWork(
     private val activeState = MutableStateFlow(false)
     override val isActive: StateFlow<Boolean> = activeState.asStateFlow()
 
+    private val failedForGoodState = MutableStateFlow(false)
+    override val failedForGood: StateFlow<Boolean> = failedForGoodState.asStateFlow()
+
     /** Attempts inside [run] at this moment: what [cancel] waits to see reach none. */
     private val attemptsRunning = MutableStateFlow(0)
 
@@ -96,6 +99,7 @@ class SearchModelDownloadWork(
     override fun start(overMeteredNetwork: Boolean) {
         touched.set(true)
         cancelRequested = false
+        failedForGoodState.value = false
         activeState.value = true
         val network = if (overMeteredNetwork) NetworkType.CONNECTED else NetworkType.UNMETERED
         val request = OneTimeWorkRequestBuilder<SearchModelDownloadWorker>()
@@ -158,10 +162,14 @@ class SearchModelDownloadWork(
             if (cancelRequested) activeState.value = false
             throw cancelled
         } catch (error: EmbeddingModelError) {
-            if (error !is EmbeddingModelError.Withdrawn && !cancelRequested && retries(error) && runAttemptCount < MAX_ATTEMPTS - 1) {
+            val failure = error !is EmbeddingModelError.Withdrawn && !cancelRequested
+            if (failure && retries(error) && runAttemptCount < MAX_ATTEMPTS - 1) {
                 IssaLog.info("ask embedding download will be tried again", mapOf("attempt" to (runAttemptCount + 1).toString()))
                 return ListenableWorker.Result.retry()
             }
+            // Before the download is said to be over, for whatever reads that
+            // to find why.
+            if (failure && !retries(error)) failedForGoodState.value = true
             activeState.value = false
             return ListenableWorker.Result.failure()
         } finally {
