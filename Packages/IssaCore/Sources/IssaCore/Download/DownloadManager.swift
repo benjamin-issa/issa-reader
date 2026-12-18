@@ -342,11 +342,28 @@ public final class DownloadManager: NSObject {
         if let sessionConfiguration {
             return URLSession(configuration: sessionConfiguration, delegate: self, delegateQueue: nil)
         }
+        return URLSession(
+            configuration: Self.backgroundConfiguration(identifier: identifier), delegate: self, delegateQueue: nil)
+    }
+
+    /// The background session's configuration, apart for its test.
+    ///
+    /// No cookie jar and no cache. A file is fetched with the bearer, and the
+    /// server's answer refreshes the sign-in cookie as every authenticated
+    /// answer does; with the system's jar it was written to disk outside the
+    /// Keychain and outlived a sign-out. The files route streams without a
+    /// redirect, so no transfer needs a cookie, and a book's bytes are never
+    /// worth a second copy in the cache. As `ServerTransport` does for every
+    /// other request, with what a background configuration allows.
+    nonisolated static func backgroundConfiguration(identifier: String) -> URLSessionConfiguration {
         let configuration = URLSessionConfiguration.background(withIdentifier: identifier)
         // A book is worth finishing even if the reader locks the phone.
         configuration.sessionSendsLaunchEvents = true
         configuration.isDiscretionary = false
-        return URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
+        configuration.httpCookieStorage = nil
+        configuration.httpShouldSetCookies = false
+        configuration.urlCache = nil
+        return configuration
     }
 
     /// Points a live manager at a different server or credential.

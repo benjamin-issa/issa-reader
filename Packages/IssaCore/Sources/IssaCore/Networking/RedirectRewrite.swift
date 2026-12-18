@@ -132,9 +132,9 @@ enum RedirectRewrite {
 ///
 /// Handed to `URLSession.data(for:delegate:)` per task rather than set on the
 /// session: the session is shared with every JSON route and is usually
-/// `URLSession.shared`, which has no delegate to give, and only an asset fetch
-/// is redirected on purpose. One is made per request, so the count below is
-/// that request's alone.
+/// `ServerTransport.shared`, one for the whole process and built with no
+/// delegate, and only an asset fetch is redirected on purpose. One is made
+/// per request, so the count below is that request's alone.
 final class RedirectFollower: NSObject, URLSessionTaskDelegate, Sendable {
     let baseURL: URL
     /// Behind a `Mutex`, not a plain `var`: URLSession calls the delegate on a
