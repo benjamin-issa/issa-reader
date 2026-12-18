@@ -386,11 +386,15 @@ wait_for() {
   return 1
 }
 
-# The reader's first-run guide, if this install has not seen it, is tapped away.
+# The reader's first-run guide, if this install has not seen it, is tapped
+# away. It hides the page from UI Automator while it shows, so it is known by
+# a reader with no page in it.
+sleep 3
 look "opening"
-if grep -q 'Tap anywhere to begin' "$OUT/opening.xml" 2>/dev/null; then
+if grep -q 'resource-id="screen.reader"' "$OUT/opening.xml" 2>/dev/null \
+   && ! grep -q 'resource-id="reader.spread"\|resource-id="reader.page"' "$OUT/opening.xml"; then
   adb shell input tap $(( $(display_width) / 2 )) 600
-  sleep 1
+  sleep 2
 fi
 wait_for "opened" "reader.spread" || die "the book did not open as a spread on the inner display; see $OUT/opened.png"
 record=$(activity_record)
@@ -475,10 +479,14 @@ if read -r AX AY < "$OUT/aa-bounds.txt" 2>/dev/null; then
   pose open || true
   look "aa-open-again"
   handled_in_place "aa-open-again" "$record"
-  if grep -q 'typography\.' "$OUT/aa-open-again.xml"; then
+  # The sheet is a window of its own, where test tags are not resource ids:
+  # known by its Typeface heading.
+  if ! grep -q 'text="Typeface"' "$OUT/aa-open.xml"; then
+    fail "aa-sheet: the Aa sheet did not open; see $OUT/aa-open.png"
+  elif grep -q 'text="Typeface"' "$OUT/aa-shut.xml" && grep -q 'text="Typeface"' "$OUT/aa-open-again.xml"; then
     pass "aa-sheet: still open after a fold and an unfold"
   else
-    fail "aa-sheet: gone after a fold and an unfold"
+    fail "aa-sheet: gone after a fold or an unfold"
   fi
   adb shell input keyevent KEYCODE_BACK
   sleep 1
