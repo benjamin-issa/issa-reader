@@ -31,8 +31,17 @@ OUT="$ROOT/docs/screenshots/android-sweep"
 SHOTS="$ROOT/Android/app/build/sweep"
 WIDTHS=(360 375 402 412 440 707)
 
-command -v python3 >/dev/null || { echo "error: python3 not found" >&2; exit 1; }
-python3 -c 'import PIL' 2>/dev/null || { echo "error: the contact sheets need Pillow (pip3 install pillow)" >&2; exit 1; }
+# The contact sheets need Pillow, and not every python3 on a machine has it
+# (as scripts/layout-sweep.sh and scripts/watch-ui-check.sh find theirs).
+PYTHON=""
+for candidate in python3 python3.14 python3.13 python3.12 /opt/homebrew/bin/python3 /opt/homebrew/bin/python3.14 \
+                 /opt/homebrew/bin/python3.13 /opt/homebrew/bin/python3.12 /usr/local/bin/python3; do
+  if command -v "$candidate" >/dev/null 2>&1 && "$candidate" -c 'import PIL' >/dev/null 2>&1; then
+    PYTHON="$candidate"
+    break
+  fi
+done
+[ -n "$PYTHON" ] || { echo "error: no python3 with Pillow, which the contact sheets need (python3 -m pip install pillow)" >&2; exit 1; }
 
 echo "▸ drawing the screens at ${WIDTHS[*]} dp (log: $ROOT/.build/android-layout-sweep.log)"
 mkdir -p "$ROOT/.build"
@@ -64,6 +73,6 @@ done
 [ "$missing" = 0 ] || exit 1
 
 echo "▸ contact sheets"
-python3 -I Tools/scripts/make-contact-sheet.py "$OUT"
+"$PYTHON" -I Tools/scripts/make-contact-sheet.py "$OUT"
 echo
 echo "Sheets: $OUT/_sheets — compare with docs/screenshots/sweep/_sheets."

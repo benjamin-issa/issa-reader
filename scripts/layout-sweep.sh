@@ -221,6 +221,23 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
+# The contact sheets need Pillow, and not every python3 on a machine has it:
+# three releases' quick passes ran for two hours and then failed at the
+# sheets, because the python3 first on the path had lost it to an upgrade.
+# Found before anything is built, as scripts/watch-ui-check.sh does. A run
+# under --only makes no sheets and needs none.
+PYTHON=""
+if [ -z "$ONLY_TESTS" ]; then
+  for candidate in python3 python3.14 python3.13 python3.12 /opt/homebrew/bin/python3 /opt/homebrew/bin/python3.14 \
+                   /opt/homebrew/bin/python3.13 /opt/homebrew/bin/python3.12 /usr/local/bin/python3; do
+    if command -v "$candidate" >/dev/null 2>&1 && "$candidate" -c 'import PIL' >/dev/null 2>&1; then
+      PYTHON="$candidate"
+      break
+    fi
+  done
+  [ -n "$PYTHON" ] || { echo "error: no python3 with Pillow, which the contact sheets need (python3 -m pip install pillow)" >&2; exit 1; }
+fi
+
 command -v xcodegen >/dev/null || { echo "xcodegen not found" >&2; exit 1; }
 xcodegen generate >/dev/null
 
@@ -508,7 +525,7 @@ done
 # the sheets are documented as the only coverage for inner-padding drift.
 if [ -n "$ONLY_TESTS" ]; then
   : # a partial run; the tracked sheets stay as they are
-elif ! python3 Tools/scripts/make-contact-sheet.py "$OUT"; then
+elif ! "$PYTHON" Tools/scripts/make-contact-sheet.py "$OUT"; then
   echo "error: contact sheets were not written" >&2
   FAILED=1
   RESULTS+=("contact sheets: FAILED")
