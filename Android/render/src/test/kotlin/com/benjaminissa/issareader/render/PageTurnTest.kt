@@ -43,6 +43,16 @@ class PageTurnTest {
         assertEquals(PageTurnStyle.INSTANT, PageTurn.effectiveStyle(PageTurnStyle.CURL, reduceMotion = true))
     }
 
+    /** A foldable's two pages (1.12.1), as iPhone Duo's. */
+    @Test
+    fun `a spread turns at once, whatever was chosen, and one page turns as chosen`() {
+        for (style in PageTurnStyle.entries) {
+            assertEquals(PageTurnStyle.INSTANT, PageTurn.effectiveStyle(style, reduceMotion = false, spread = true))
+            assertEquals(style, PageTurn.effectiveStyle(style, reduceMotion = false, spread = false))
+            assertEquals(PageTurnStyle.INSTANT, PageTurn.effectiveStyle(style, reduceMotion = true, spread = false))
+        }
+    }
+
     // The 1.4.1 swipe
 
     /** None keeps the swipe exactly as it was: decided on lift-off, clear of the system's dismiss edge, and only past 24 points. */
