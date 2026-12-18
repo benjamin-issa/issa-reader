@@ -55,6 +55,11 @@
       "subline": "Each sentence lights up as it is read aloud."
     },
     {
+      "device": "iphone", "file": "02-ask-ai.png", "capture": "ask.png", "theme": "moss",
+      "headline": "Ask about what you’ve read",
+      "subline": "Answers come from the book up to your place, never past it."
+    },
+    {
       "device": "iphone", "file": "02-library.png", "capture": "library.png", "theme": "paper",
       "headline": "Your library, from your own server",
       "subline": "Browse, search and sort the books on your Storyteller server."
@@ -101,6 +106,11 @@
       "device": "ipad", "file": "01-read-along.png", "capture": "readalong.png", "theme": "tangerine",
       "headline": "Read along with the narrator",
       "subline": "Each sentence lights up as it is read aloud."
+    },
+    {
+      "device": "ipad", "file": "02-ask-ai.png", "capture": "ask.png", "theme": "moss",
+      "headline": "Ask about what you’ve read",
+      "subline": "Answers come from the book up to your place, never past it."
     },
     {
       "device": "ipad", "file": "02-library.png", "capture": "library.png", "theme": "paper",
