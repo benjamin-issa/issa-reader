@@ -69,7 +69,10 @@ struct OnWatchView: View {
         .navigationBarTitleDisplayMode(.inline)
         .sheet(item: $removing) { book in
             RemoveSheet(book: book) { removing = nil }
+                .watchCoverShown("onWatch.remove.sheet")
         }
+        // Closed, with nothing removed, when the app goes to what is playing.
+        .watchCover("onWatch.remove", item: $removing)
     }
 }
 

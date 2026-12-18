@@ -69,6 +69,10 @@ struct SettingsView: View {
             .accessibilityIdentifier("watch.settings.signOut.confirm")
             Button("Cancel", role: .cancel) {}
         }
+        // Closed, with the Watch still signed in, when the app goes to what
+        // is playing. Said by its switch alone: what a dialog shows is drawn
+        // by the system, and cannot be relied on to say when it has gone.
+        .watchCover("settings.signOut", isPresented: $confirmsSignOut)
     }
 
     private func row(_ title: String, value: String?, to route: WatchRoute) -> some View {

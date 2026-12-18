@@ -23,8 +23,12 @@ struct HomeView: View {
 
     private func list(_ content: WatchHomeContent, phoneRow: PhoneNowPlayingRow?) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            // The iPhone's audio, above everything on the Watch: it is
-            // playing now, and its controls are a tap away.
+            // What is playing, above everything else: the Watch's own book,
+            // then the iPhone's. Each is playing now, and its controls are a
+            // tap away.
+            if let watchRow = model.watchPlayingRow {
+                WatchPlayingRowButton(row: watchRow)
+            }
             if let phoneRow {
                 PhoneNowPlayingRowButton(row: phoneRow, identifier: "watch.home.phoneNowPlaying")
             }

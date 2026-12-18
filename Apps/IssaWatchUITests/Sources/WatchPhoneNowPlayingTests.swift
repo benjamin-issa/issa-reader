@@ -13,6 +13,8 @@ final class WatchPhoneNowPlayingTests: WatchSceneTestCase {
 
     func testHomeSaysWhatIsPlayingOnTheIPhone() {
         let app = launch("homePhonePlaying")
+        // The app opens on what is playing; the row is under it.
+        backFromNowPlaying(app)
         let row = require(Self.row, in: app, "the Playing on iPhone row")
         XCTAssertTrue(row.label.contains("Playing on iPhone"), "the row says \(row.label)")
         XCTAssertTrue(row.label.contains("Little Women"), "the row names another book: \(row.label)")
@@ -42,6 +44,7 @@ final class WatchPhoneNowPlayingTests: WatchSceneTestCase {
     /// the way back to it: here the one with no books on the Watch.
     func testNoBooksYetHasTheRow() {
         let app = launch("emptyPhonePlaying")
+        backFromNowPlaying(app)
         let row = require("watch.empty.phoneNowPlaying", in: app, "the Playing on iPhone row")
         XCTAssertTrue(row.label.contains("Playing on iPhone"), "the row says \(row.label)")
         XCTAssertTrue(row.label.contains("Little Women"), "the row names another book: \(row.label)")
@@ -59,6 +62,7 @@ final class WatchPhoneNowPlayingTests: WatchSceneTestCase {
     /// the session ended and for signed out, which draw the row the same way.
     func testSignInOnPhoneHasTheRow() {
         let app = launch("signInOnPhonePhonePlaying")
+        backFromNowPlaying(app)
         let row = require("watch.message.phoneNowPlaying", in: app, "the Playing on iPhone row")
         XCTAssertTrue(row.label.contains("Playing on iPhone"), "the row says \(row.label)")
         let heading = require("watch.message.heading", in: app, "Sign in on iPhone")
@@ -74,6 +78,7 @@ final class WatchPhoneNowPlayingTests: WatchSceneTestCase {
 
     func testTheRowOpensNowPlaying() {
         let app = launch("homePhonePlaying")
+        backFromNowPlaying(app)
         require(Self.row, in: app, "the Playing on iPhone row").tap()
         require(Self.screen, in: app, "Now Playing for the iPhone")
         let resume = element("watch.home.resume", in: app)
@@ -86,7 +91,9 @@ final class WatchPhoneNowPlayingTests: WatchSceneTestCase {
     }
 
     /// Through the delegate WatchKit calls, by its own method: the scene says
-    /// the iPhone started audio as watchOS does, and nothing is tapped.
+    /// the iPhone started audio as watchOS does, and nothing is tapped. The
+    /// app came to the front with the iPhone playing already, and is there:
+    /// the delegate's word does not open it a second time.
     func testTheIPhoneStartingAudioOpensNowPlaying() {
         let app = launch("phoneStartedAudio")
         require(Self.screen, in: app, "Now Playing, opened by the iPhone's audio")

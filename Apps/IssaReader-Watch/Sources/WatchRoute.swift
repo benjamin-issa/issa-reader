@@ -1,4 +1,5 @@
 import Foundation
+import IssaWatchCore
 
 /// Every screen the Watch app can push onto its first one.
 ///
@@ -43,5 +44,24 @@ enum WatchRoute: Hashable {
     func isPlayer(of bookID: String) -> Bool {
         if case .player(bookID, _) = self { return true }
         return false
+    }
+
+    /// What a screen shows, where it is one of the two that show what is
+    /// playing: any player of a book, however it was opened, is that book's.
+    static func destination(of route: WatchRoute) -> WatchListeningRoute.Destination? {
+        switch route {
+        case .phoneNowPlaying: .phoneNowPlaying
+        case let .player(bookID, _): .watchPlayer(bookID: bookID)
+        default: nil
+        }
+    }
+
+    /// The screen the app pushes for what is playing. Its own player opens
+    /// without playing: the app going to a book never starts or stops it.
+    init(destination: WatchListeningRoute.Destination) {
+        switch destination {
+        case .phoneNowPlaying: self = .phoneNowPlaying
+        case let .watchPlayer(bookID): self = .player(bookID: bookID, autoplay: false)
+        }
     }
 }

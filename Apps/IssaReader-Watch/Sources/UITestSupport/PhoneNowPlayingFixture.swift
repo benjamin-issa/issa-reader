@@ -19,6 +19,11 @@ enum PhoneNowPlayingFixture {
         said(minutesAgo: 30)
     }
 
+    /// The same, said at the fixture's now: word that has just arrived.
+    static var saidNow: PhoneNowPlaying {
+        said(minutesAgo: 0)
+    }
+
     private static func said(minutesAgo minutes: Double) -> PhoneNowPlaying {
         PhoneNowPlaying(
             bookID: WatchUITestFixture.littleWomen.id, title: WatchUITestFixture.littleWomen.title,

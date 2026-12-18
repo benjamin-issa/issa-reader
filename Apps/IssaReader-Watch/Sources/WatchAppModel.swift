@@ -64,7 +64,21 @@ final class WatchAppModel {
     // MARK: - State the screens draw
 
     /// The screens pushed onto the first one.
-    var path: [WatchRoute] = []
+    ///
+    /// Written by the wearer, through the screens, and by the app itself,
+    /// through `movePath`: a route to what is playing, a book removed, a
+    /// code approved. Only the wearer's writes are the wearer moving
+    /// (`WatchRouter.wearerMoved`), and the stack writing back what the app
+    /// set is neither.
+    var path: [WatchRoute] = [] {
+        didSet {
+            guard path != oldValue else { return }
+            router.pathChanged()
+            guard !isMovingPath, path != movedPath else { return }
+            movedPath = nil
+            router.wearerMoved()
+        }
+    }
     var handshake: CredentialHandshake
     var library: [WatchLibraryEntry] = [] {
         // Put in order here, once for each list, however it arrived: the
@@ -79,16 +93,40 @@ final class WatchAppModel {
     /// The book that has just ended: the Finished screen.
     var finishedBookID: String?
     /// What the iPhone last said is playing on it: the first screen's
-    /// "Playing on iPhone" row.
-    var phoneNowPlaying: PhoneNowPlaying?
+    /// "Playing on iPhone" row. Set through `takePhoneNowPlaying`.
+    private(set) var phoneNowPlaying: PhoneNowPlaying?
+    /// When watchOS last said the iPhone had started audio: the iPhone is
+    /// taken to be playing for a moment on that word alone, before its own
+    /// context catches up (`ListeningNow.startedAudioBelievedFor`).
+    private(set) var phoneStartedAudioAt: Date?
     /// That row, while the iPhone's word is recent enough to believe
     /// (`PhoneNowPlayingRow`). Read through `clock` too, which is set as the
     /// app comes to the front, so a screen showing it looks again then, and
     /// not only at the minute its timeline next ticks.
     var phoneNowPlayingRow: PhoneNowPlayingRow? {
         _ = clock
-        return PhoneNowPlayingRow.resolve(phoneNowPlaying, now: dependencies.now())
+        return PhoneNowPlayingRow.resolve(phoneNowPlaying, startedAudioAt: phoneStartedAudioAt, now: dependencies.now())
     }
+    /// What is playing, the Watch's own book before the iPhone's: what the
+    /// app is routed to (`WatchRouter`).
+    var listening: ListeningNow {
+        let sounding = player.soundingState
+        return ListeningNow.resolve(
+            watchBookID: sounding.bookID, watchIsSounding: sounding.isSounding, watchIsBusy: sounding.isBusy,
+            phone: phoneNowPlaying, phoneStartedAudioAt: phoneStartedAudioAt, now: dependencies.now())
+    }
+    /// Home's "Playing on Watch" row, while the Watch's own book sounds.
+    var watchPlayingRow: WatchPlayingRow? {
+        WatchPlayingRow.resolve(listening) { [shelf] bookID in shelf.shelf.entry(bookID)?.title }
+    }
+    /// The Finished screen to show: nil while it is held under what is
+    /// playing (`WatchHeldSheets`).
+    var shownFinishedBookID: String? { router.held.shownFinished(finishedBookID) }
+    /// The news to show: nil while it is held under what is playing.
+    var shownNotice: WatchNotice? { router.held.shownNotice(notice) }
+    /// Counts the times everything laid over the screens has been asked to
+    /// close: each cover (`watchCover`) closes when it moves.
+    private(set) var coverDismissals = 0
     /// The wearer has read the news that the session ended or the Watch was
     /// signed out, since it last became news. Kept between launches, so the
     /// same news is not told again at each one.
@@ -167,6 +205,20 @@ final class WatchAppModel {
     /// When the library's list last arrived, under the session in use.
     @ObservationIgnored private var lastRefreshed: Date?
     @ObservationIgnored private var hasStarted = false
+    /// Takes the app to what is playing.
+    @ObservationIgnored private(set) lazy var router = WatchRouter<WatchRoute>(ports: routerPorts)
+    /// The covers that say they are up: questions, sheets and the app's own
+    /// sheets on their way down.
+    @ObservationIgnored private var openCovers: Set<String> = []
+    /// The app is setting `path`, and the stack's writing back of what it
+    /// set: neither is the wearer moving.
+    @ObservationIgnored private var isMovingPath = false
+    @ObservationIgnored private var movedPath: [WatchRoute]?
+    #if ISSA_UITEST_FIXTURE
+    /// A UI test's link, opened as the app first comes to the front and
+    /// before it routes: the order watchOS can deliver the two in.
+    @ObservationIgnored var linkBeforeFirstActivation: URL?
+    #endif
     /// The launch's own `start()` has run to its end: the sign-in settled
     /// and the library's list in hand, or given up on.
     @ObservationIgnored private var hasFinishedStarting = false
@@ -247,6 +299,7 @@ final class WatchAppModel {
         followNetwork()
         followWiFi()
         followPlayer()
+        followListening()
 
         await openSession()
         perform(handshake.handle(.launched))
@@ -292,6 +345,14 @@ final class WatchAppModel {
         isInFront = true
         conditions.readPower()
         clock = dependencies.now()
+        #if ISSA_UITEST_FIXTURE
+        if let link = linkBeforeFirstActivation {
+            linkBeforeFirstActivation = nil
+            open(link)
+        }
+        #endif
+        // What is playing is what the wearer sees, every time.
+        router.cameToFront()
         runCleanup()
         // A download that failed while the app was away goes on the stalled
         // list now: the ticker, which would have noticed, runs only while
@@ -310,6 +371,7 @@ final class WatchAppModel {
     /// often enough to need timing.
     func becameInactive() {
         isInFront = false
+        router.leftFront()
         ticker?.cancel()
         ticker = nil
         nudge.visitEnded()
@@ -680,7 +742,7 @@ final class WatchAppModel {
     /// The code screen was approved.
     func codeGranted(server: URL, token: String) {
         handle(.codeGranted(server: server.absoluteString, token: token))
-        path.removeAll { $0 == .code || $0 == .signIn }
+        movePath(path.filter { $0 != .code && $0 != .signIn })
     }
 
     /// The library the code screen asks, where the Watch knows one.
@@ -1000,7 +1062,7 @@ final class WatchAppModel {
         downloads.cancel(bookID)
         if finishedBookID == bookID { finishedBookID = nil }
         // The player's screen for a book that is gone has nothing to show.
-        path.removeAll { $0.isPlayer(of: bookID) }
+        movePath(path.filter { !$0.isPlayer(of: bookID) })
         // Nothing clears the book in the player, so this finds nothing to
         // do; it is here so that no way of removing a book can leave a
         // player holding one that has gone.
@@ -1061,8 +1123,14 @@ final class WatchAppModel {
         }
         desired = (context.desired, context.auth.epoch)
         phoneWrites = context.writes
-        if phoneNowPlaying != context.nowPlaying { phoneNowPlaying = context.nowPlaying }
+        takePhoneNowPlaying(context.nowPlaying)
         Task { await applyDesired() }
+    }
+
+    /// What the iPhone says is playing on it. A change to what is playing
+    /// is routed by `followListening`, as every other change is.
+    func takePhoneNowPlaying(_ nowPlaying: PhoneNowPlaying?) {
+        if phoneNowPlaying != nowPlaying { phoneNowPlaying = nowPlaying }
     }
 
     /// Does what the iPhone's switches ask, as far as it has not been done.
@@ -1175,6 +1243,74 @@ final class WatchAppModel {
         }
     }
 
+    /// Tells the router when what is playing may have changed: the iPhone's
+    /// word, watchOS's, or the Watch's own book starting, stopping, or asking
+    /// something first. The router takes the app there if it should
+    /// (`WatchListeningRoute.resolve`).
+    private func followListening() {
+        withObservationTracking {
+            _ = listening
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.router.listeningMayHaveChanged()
+                self?.followListening()
+            }
+        }
+    }
+
+    // MARK: - Going to what is playing
+
+    /// Sets the stack of screens as the app, and not the wearer.
+    private func movePath(_ next: [WatchRoute]) {
+        isMovingPath = true
+        defer { isMovingPath = false }
+        movedPath = next
+        path = next
+    }
+
+    /// watchOS brought the app to the front because the iPhone started
+    /// audio: it is playing, for a moment on that word alone, and the app
+    /// goes to it (the Watch's own book first, if it sounds).
+    func phoneStartedAudio() {
+        phoneStartedAudioAt = dependencies.now()
+        router.phoneStartedAudio()
+    }
+
+    /// A cover came up or went down. One the wearer opened while the app is
+    /// in front is the wearer moving: a late word about what is playing
+    /// does not take a question out from under them.
+    func coverChanged(_ id: String, isOpen: Bool, byWearer: Bool) {
+        if isOpen {
+            if openCovers.insert(id).inserted, byWearer, isInFront { router.wearerMoved() }
+        } else {
+            openCovers.remove(id)
+        }
+    }
+
+    /// The wearer opened something that is not a screen of the stack: one
+    /// of the player's lists.
+    func wearerOpenedList() {
+        if isInFront { router.wearerMoved() }
+    }
+
+    private var routerPorts: WatchRouter<WatchRoute>.Ports {
+        .init(
+            listening: { [unowned self] in self.listening },
+            path: { [unowned self] in self.path },
+            movePath: { [unowned self] next in self.movePath(next) },
+            screen: WatchRoute.destination(of:),
+            make: WatchRoute.init(destination:),
+            coversOpen: { [unowned self] in !self.openCovers.isEmpty || self.player.player?.list != nil },
+            closeCovers: { [unowned self] in
+                self.coverDismissals += 1
+                // The player's lists are pushed by the player's own model,
+                // and closed there.
+                self.player.player?.list = nil
+            },
+            sheets: { [unowned self] in (self.finishedBookID, self.notice) },
+            nowPlayingShown: { [unowned self] in self.player.player?.phoneNowPlayingOpened() })
+    }
+
     /// Keeps the complications and the Smart Stack card on the book to
     /// carry on with while no player is open to write them: after a
     /// download, a removal, or a launch. A book that is open writes its own.
@@ -1268,8 +1404,14 @@ final class WatchAppModel {
     /// tap from outside the app never starts sound. Resume and Listen,
     /// which do, are presses on the Watch's own screen and push the player
     /// themselves.
+    ///
+    /// The book tapped is the book shown, whatever is playing: nothing is
+    /// routed over it in the moment after (`WatchRouter.linkOpened`), and
+    /// the wearer counts as having moved until the app next comes to the
+    /// front, when what is playing is shown again.
     func open(_ url: URL) {
-        guard let route = WatchPlayerLink.route(for: url) else { return }
+        guard let route = WatchPlayerLink.route(for: url), shelf.archiveURL(for: route.bookID) != nil else { return }
+        router.linkOpened()
         openPlayer(bookID: route.bookID, autoplay: !route.startsPaused)
     }
 

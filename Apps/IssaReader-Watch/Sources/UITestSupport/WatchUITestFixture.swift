@@ -29,7 +29,17 @@ import SwiftUI
 /// drawn alone over the app (`WatchPlayerFixtureScenes`).
 ///
 /// `-IssaUITestOpenURL <link>` hands the app a link once it is up, by the
-/// way a tap on a complication does.
+/// way a tap on a complication does; with `-IssaUITestOpenURLFirst` too, it
+/// is handed over just before the app first comes to the front instead.
+///
+/// What is playing, for any scene: `-IssaUITestPhoneNowPlaying now|late|stale`
+/// is the iPhone's word that a book is playing on it, said two minutes
+/// before the fixture's now, or arriving a moment after the app is up
+/// (`-IssaUITestLateAfter <seconds>`, 3 by default), or said half an hour
+/// ago. `-IssaUITestPhoneStartsAudio late|beforeModel` is watchOS's word that
+/// the iPhone has started, by the delegate's own door a moment after the app
+/// is up, or before there is a model to tell. `-IssaUITestWatchSounding
+/// <bookID>` has the Watch's own player say that book is sounding.
 enum WatchUITestFixture {
     static let argument = "-IssaUITestFixture"
     /// Names the scene: `-IssaUITestScene home`, `-IssaUITestScene
@@ -38,6 +48,45 @@ enum WatchUITestFixture {
     /// A link to open once the app is up: `-IssaUITestOpenURL
     /// issareader://book/<id>?paused=1`.
     static let openURLArgument = "-IssaUITestOpenURL"
+    static let openURLFirstArgument = "-IssaUITestOpenURLFirst"
+    static let phoneNowPlayingArgument = "-IssaUITestPhoneNowPlaying"
+    static let phoneStartsAudioArgument = "-IssaUITestPhoneStartsAudio"
+    static let watchSoundingArgument = "-IssaUITestWatchSounding"
+    static let lateAfterArgument = "-IssaUITestLateAfter"
+
+    /// The iPhone's word that a book is playing on it.
+    enum PhoneWord: String {
+        /// Said two minutes before the fixture's now, as the app starts.
+        case now
+        /// Said now, arriving a moment after the app is up.
+        case late
+        /// Said half an hour ago, by an iPhone app that has said nothing
+        /// since: not believed.
+        case stale
+    }
+
+    /// watchOS's word that the iPhone has started audio.
+    enum PhoneStart: String {
+        /// A moment after the app is up.
+        case late
+        /// Before the app has a model to tell.
+        case beforeModel
+    }
+
+    static var phoneWord: PhoneWord? {
+        guard isRequested else { return nil }
+        return value(after: phoneNowPlayingArgument).flatMap(PhoneWord.init(rawValue:))
+    }
+
+    static var phoneStartsAudio: PhoneStart? {
+        guard isRequested else { return nil }
+        return value(after: phoneStartsAudioArgument).flatMap(PhoneStart.init(rawValue:))
+    }
+
+    /// How long after the app is up late word arrives.
+    static var lateAfter: Duration {
+        .seconds(value(after: lateAfterArgument).flatMap(Double.init) ?? 3)
+    }
 
     /// Whether this launch asked for the fixture.
     static var isRequested: Bool {
@@ -329,15 +378,40 @@ enum WatchUITestFixture {
             freeBytes: { free }, now: { now.addingTimeInterval(Date().timeIntervalSince(launched) * pace) },
             isLive: false,
             codeTransport: { _ in FixtureGrantServer() }, afterStart: nil)
+        let link = value(after: openURLArgument).flatMap(URL.init(string:))
+        let linkFirst = ProcessInfo.processInfo.arguments.contains(openURLFirstArgument)
+        var afterStart: [@MainActor (WatchAppModel) -> Void] = []
         if scene == .sessionEnded {
             // A session can only end after there was one: the server refuses
             // the token, and there is no iPhone to ask for another.
-            dependencies.afterStart = { $0.handle(.serverRefusedToken) }
-        } else if scene == .phoneStartedAudio {
-            dependencies.afterStart = { _ in PhoneNowPlayingFixture.phoneStartsAudio() }
-        } else if let link = value(after: openURLArgument).flatMap(URL.init(string:)) {
+            afterStart.append { $0.handle(.serverRefusedToken) }
+        }
+        if scene == .phoneStartedAudio {
+            afterStart.append { _ in PhoneNowPlayingFixture.phoneStartsAudio() }
+        }
+        if let link, !linkFirst {
             // Through the door `.onOpenURL` uses, and no other.
-            dependencies.afterStart = { $0.open(link) }
+            afterStart.append { $0.open(link) }
+        }
+        if phoneWord == .late {
+            afterStart.append { model in
+                Task {
+                    try? await Task.sleep(for: lateAfter)
+                    // As a context from the iPhone arrives.
+                    model.takePhoneNowPlaying(PhoneNowPlayingFixture.saidNow)
+                }
+            }
+        }
+        if phoneStartsAudio == .late {
+            afterStart.append { _ in
+                Task {
+                    try? await Task.sleep(for: lateAfter)
+                    PhoneNowPlayingFixture.phoneStartsAudio()
+                }
+            }
+        }
+        if !afterStart.isEmpty {
+            dependencies.afterStart = { model in afterStart.forEach { $0(model) } }
         }
         let model = WatchAppModel(dependencies)
 
@@ -345,6 +419,15 @@ enum WatchUITestFixture {
         model.library = [alice, dracula, emma, littleWomen, peterAndWendy, timeMachine].map(libraryEntry)
         model.libraryState = .loaded
         open(scene, in: model, downloads: downloads, free: free)
+        switch phoneWord {
+        case .now: model.takePhoneNowPlaying(PhoneNowPlayingFixture.playing)
+        case .stale: model.takePhoneNowPlaying(PhoneNowPlayingFixture.stale)
+        case .late, nil: break
+        }
+        WatchPlayerCenter.shared.standInSounding = value(after: watchSoundingArgument)
+        // Handed over as the app first comes to the front, before it routes:
+        // the link, then the app's activation, as watchOS can deliver them.
+        if let link, linkFirst { model.linkBeforeFirstActivation = link }
         return model
     }
 
@@ -402,9 +485,9 @@ enum WatchUITestFixture {
         case .homePhonePlaying, .phoneStartedAudio, .emptyPhonePlaying, .signInOnPhonePhonePlaying:
             // As the iPhone's context would have it: the same book that
             // started the audio.
-            model.phoneNowPlaying = PhoneNowPlayingFixture.playing
+            model.takePhoneNowPlaying(PhoneNowPlayingFixture.playing)
         case .homePhonePlayingStale:
-            model.phoneNowPlaying = PhoneNowPlayingFixture.stale
+            model.takePhoneNowPlaying(PhoneNowPlayingFixture.stale)
         case .code, .qr, .address:
             model.path = [.code]
         case .library:

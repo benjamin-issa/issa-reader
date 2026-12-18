@@ -13,6 +13,9 @@ struct IssaReaderWatchApp: App {
         #if ISSA_UITEST_FIXTURE
         if let fixture = WatchUITestFixture.model() {
             _model = State(initialValue: fixture)
+            // watchOS's word, heard before there is a model to tell: kept,
+            // and told as the model is handed over.
+            if WatchUITestFixture.phoneStartsAudio == .beforeModel { WatchAppDelegate.remoteNowPlayingActivity() }
             WatchAppDelegate.model = fixture
             WatchPlayerCenter.shared.configure(
                 ports: fixture.playerPorts, standIns: WatchUITestFixture.playerStandIns())

@@ -37,6 +37,10 @@ struct CodeSignInView: View {
             await begin(with: known)
         }
         .onDisappear {
+            // Covered, by Now Playing say, the screen is still in the stack,
+            // and the code stays good under it: the wearer comes back to it.
+            // Only a screen that has gone stops asking.
+            guard !model.path.contains(.code) else { return }
             isShowing = false
             code?.cancel()
         }
@@ -112,6 +116,11 @@ private struct DeviceCodeScreen: View {
     let granted: (String) -> Void
     let startOver: () -> Void
     @State private var showsQR = false
+    #if ISSA_UITEST_FIXTURE
+    /// The fixture's QR code is opened once, as a wearer would: not again
+    /// each time the screen comes back from under another.
+    @State private var hasOpenedQRForFixture = false
+    #endif
 
     var body: some View {
         ScrollView {
@@ -143,10 +152,18 @@ private struct DeviceCodeScreen: View {
         .sheet(isPresented: $showsQR) {
             if case let .awaitingApproval(authorization) = code.stage {
                 QRCodeScreen(payload: authorization.approvalPayload)
+                    .watchCoverShown("code.qr.sheet")
             }
         }
+        // Closed when the app goes to what is playing; the code under it
+        // stays good, and "Show QR code" opens it again.
+        .watchCover("code.qr", isPresented: $showsQR)
         #if ISSA_UITEST_FIXTURE
-        .task { if WatchUITestFixture.opensQRCode { showsQR = true } }
+        .task {
+            guard WatchUITestFixture.opensQRCode, !hasOpenedQRForFixture else { return }
+            hasOpenedQRForFixture = true
+            showsQR = true
+        }
         #endif
     }
 
