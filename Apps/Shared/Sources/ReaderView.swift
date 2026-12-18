@@ -89,7 +89,10 @@ public struct ReaderScreen: View {
                 model = app.reader(
                     for: book, session: session, style: settings.style(for: book.uuid))
                 #if ISSA_UITEST_FIXTURE
-                if let model { ReadAlongOfferFixture.stage(model) }
+                if let model {
+                    ReadAlongOfferFixture.stage(model)
+                    LatestPlaceFixture.stage(model)
+                }
                 #endif
             } else {
                 #if !os(tvOS)
@@ -779,6 +782,12 @@ public struct ReaderView: View {
         // be relied on to raise from a test runner.
         .onChange(of: model.phase == .ready, initial: true) { _, isReady in
             if isReady, ReadAlongOfferFixture.showsTip, model.offersReadAlong { presentReadAlongTip() }
+        }
+        // The latest-place alert's pictures: the check that `AppModel` asks
+        // for only of a reader already open, asked for here of a fresh one
+        // once it has a page.
+        .onChange(of: model.phase == .ready, initial: true) { _, isReady in
+            if isReady { LatestPlaceFixture.readerIsReady(model) }
         }
         #endif
         #endif
