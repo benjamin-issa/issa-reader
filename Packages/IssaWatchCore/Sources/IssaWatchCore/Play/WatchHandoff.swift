@@ -87,6 +87,10 @@ public enum WatchBookmark {
     /// transfer that is never delivered; and on the channel that waits for
     /// the iPhone either way. A second delivery of the same mark is the same
     /// mark: it is known by its identifier on both devices.
+    ///
+    /// With the library and account it was made under, signed in or not, so
+    /// an iPhone signed out, or signed in as somebody else, keeps it for that
+    /// account rather than losing it or giving it to another.
     public static func add(_ annotation: Annotation, ports: WatchPlayerPorts) async {
         if let library = await ports.sync.library() {
             do {
@@ -95,6 +99,6 @@ public enum WatchBookmark {
                 IssaLog.failure("keep a Watch bookmark", error, ["book": annotation.bookUUID])
             }
         }
-        await ports.link.queue(.bookmarkAdd(annotation))
+        await ports.link.queue(.bookmarkAdd(annotation, owner: await ports.sync.bookmarkOwner()))
     }
 }

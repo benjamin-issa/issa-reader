@@ -161,6 +161,8 @@ actor PlayerSettingsStub: WatchSettingsPort {
 
 actor PlayerSyncStub: WatchSyncPort {
     var value: WatchLibrarySync?
+    /// Whose a bookmark made now is. Nil: the Watch cannot say.
+    var owner: BookmarkOwner?
     /// How many times the library has been asked for.
     private(set) var asked = 0
     /// Whether the answer takes its time, and who is waiting.
@@ -172,6 +174,10 @@ actor PlayerSyncStub: WatchSyncPort {
     }
 
     func signIn(_ value: WatchLibrarySync?) { self.value = value }
+
+    func own(_ owner: BookmarkOwner?) { self.owner = owner }
+
+    func bookmarkOwner() async -> BookmarkOwner? { owner }
 
     /// No answer until `release()`.
     func hold() { holds = true }

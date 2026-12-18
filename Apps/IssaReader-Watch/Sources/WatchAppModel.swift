@@ -1357,6 +1357,17 @@ final class WatchAppModel {
         return WatchLibrarySync(store: store, client: session.client, generation: session.capabilities.generation)
     }
 
+    /// Whose a bookmark made now is, for the iPhone: the library, and the
+    /// account last identified there (`accountResolved`). Known signed out
+    /// too, which is when it matters: the iPhone's sign-out signs this Watch
+    /// out as well when its token came from the iPhone.
+    var bookmarkOwner: BookmarkOwner? {
+        BookmarkOwner.onWatch(
+            session: session?.serverURL.absoluteString, account: handshake.account?.server,
+            knownServer: handshake.knownServer
+        ) { server in defaults.string(forKey: Self.lastAccountKeyPrefix + server) }
+    }
+
     /// What is on the Watch, for the iPhone.
     ///
     /// - Parameter exact: false for the context, where a download's progress
