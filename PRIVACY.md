@@ -394,8 +394,11 @@ it. That link is Apple's, runs only between your two devices, and is governed by
 **What the iPhone keeps about the Watch.** In the app's preferences on the
 iPhone: which books you chose to keep on the Watch, the Watch's settings, and
 what the Watch last reported — the books on it, their sizes and progress, and
-where and when you last listened there. Signing out of your server on the
-iPhone leaves the list of what is on the Watch in place, because the books are
+where and when you last listened there. A bookmark made on the Watch is sent
+with the server address and account it was made under, so the iPhone adds it
+only for that account. One that arrives while the iPhone app is signed out is
+kept on the iPhone until that account signs in again. Signing out of your
+server on the iPhone leaves the list of what is on the Watch in place, because the books are
 still on the Watch and that list is how you remove them from the iPhone;
 deleting the app removes it.
 
