@@ -224,6 +224,10 @@ if [ -n "$EMULATOR" ] || [ "$(adb shell getprop ro.boot.qemu | tr -d '\r')" = 1 
   adb shell svc power stayon true >/dev/null 2>&1 || true
   adb shell locksettings set-disabled true >/dev/null 2>&1 || true
   adb shell settings put system fold_lock_behavior_setting stay_awake_on_fold_key >/dev/null 2>&1 || true
+  # Android's "Viewing full screen" notice shows the first time an app hides
+  # the bars on a device, over the page the walk reads. An emulator that has
+  # never seen it is told it has.
+  adb shell settings put secure immersive_mode_confirmations confirmed >/dev/null 2>&1 || true
 fi
 
 # ── Folding it ────────────────────────────────────────────────────────────
@@ -329,6 +333,11 @@ display_width() {
   adb shell wm size 2>/dev/null | tr -d '\r' | awk -F'[ x]' '/Override size/ {w=$3} /Physical size/ && !w {w=$3} END {print w}'
 }
 
+# Its height, the same way: its width once the device is turned on its side.
+display_height() {
+  adb shell wm size 2>/dev/null | tr -d '\r' | awk -F'[ x]' '/Override size/ {h=$4} /Physical size/ && !h {h=$4} END {print h}'
+}
+
 # The widest node on screen: what the app's root was laid out at.
 root_width() {
   python3 - "$OUT/$1.xml" <<'PY'
@@ -361,10 +370,12 @@ relaunches() {
 # relaunched, the same record afterwards, and the app laid out at the
 # display's new width.
 handled_in_place() {
-  local step=$1 before=$2
+  local step=$1 before=$2 turned=${3:-}
   local after width shown restarted
   after=$(activity_record)
-  width=$(display_width)
+  # `wm size` gives the display as it is held upright. Turned on its side for
+  # the table pose, its height is the width the app is laid out at.
+  if [ -n "$turned" ]; then width=$(display_height); else width=$(display_width); fi
   shown=$(root_width "$step")
   restarted=$(relaunches)
   adb logcat -b events -c > /dev/null 2>&1 || true
@@ -441,16 +452,44 @@ wait_for() {
   return 1
 }
 
-# The reader's first-run guide, if this install has not seen it, is tapped
-# away. It hides the page from UI Automator while it shows, so it is known by
-# a reader with no page in it.
-sleep 3
-look "opening"
-if grep -q 'resource-id="screen.reader"' "$OUT/opening.xml" 2>/dev/null \
-   && ! grep -q 'resource-id="reader.spread"\|resource-id="reader.page"' "$OUT/opening.xml"; then
-  adb shell input tap $(( $(display_width) / 2 )) 600
-  sleep 2
-fi
+# The reader's guides, if this install has not seen them, are tapped away: the
+# first-run one, and the one a narrated book adds the first time one is
+# opened. Each hides the page from UI Automator while it shows, so it is known
+# by a reader with no page in it. Android's own "Viewing full screen" notice,
+# on a device that was never told it had been seen, goes the same way, by its
+# button.
+past_the_guides() {
+  local step="$1" got
+  sleep 3
+  for _ in 1 2 3; do
+    look "$step"
+    got=$(python3 - "$OUT/$step.xml" <<'PY'
+import re, sys
+import xml.etree.ElementTree as ET
+try:
+    root = ET.parse(sys.argv[1]).getroot()
+except Exception:
+    sys.exit(0)
+for n in root.iter("node"):
+    if n.get("text") == "Got it":
+        x1, y1, x2, y2 = map(int, re.findall(r"-?\d+", n.get("bounds", "")))
+        print((x1 + x2) // 2, (y1 + y2) // 2)
+        break
+PY
+)
+    if [ -n "$got" ]; then
+      adb shell input tap $got
+      sleep 2
+    elif grep -q 'resource-id="screen.reader"' "$OUT/$step.xml" 2>/dev/null \
+       && ! grep -q 'resource-id="reader.spread"\|resource-id="reader.page"' "$OUT/$step.xml"; then
+      adb shell input tap $(( $(display_width) / 2 )) 600
+      sleep 2
+    else
+      return 0
+    fi
+  done
+}
+past_the_guides "opening"
 wait_for "opened" "reader.spread" || die "the book did not open as a spread on the inner display; see $OUT/opened.png"
 record=$(activity_record)
 adb logcat -b events -c > /dev/null 2>&1 || true
@@ -463,8 +502,18 @@ turn() { adb shell input tap $(( WIDTH - 20 * DENSITY / 160 )) $(( HEIGHT / 2 ))
 turn
 turn
 look "placed"
-PLACE=$(node "placed" "reader.spread" content-desc)
-PLACE=${PLACE:0:40}
+SPREAD=$(node "placed" "reader.spread" content-desc)
+# A left page that is a picture says only "Image.", which every picture page
+# says: on to a spread that opens with words, so a kept place can be told
+# from a lost one. Eight more turns at most; a book of nothing but pictures
+# is walked from where it stands.
+for _ in 1 2 3 4 5 6 7 8; do
+  [[ "$SPREAD" == "Image."* ]] || break
+  turn
+  look "placed"
+  SPREAD=$(node "placed" "reader.spread" content-desc)
+done
+PLACE=${SPREAD:0:40}
 [ -n "$PLACE" ] || die "the spread says nothing to TalkBack; see $OUT/placed.xml"
 printf '%s\n' "$PLACE" > "$OUT/place.txt"
 pass "placed: two spreads in, at \"${PLACE:0:20}…\""
@@ -478,6 +527,11 @@ for round in 1 2 3; do
     fail "round$round-shut: no single page (reader.page) on the cover display"
   elif [[ "$shut" == *"${PLACE:0:20}"* ]]; then
     pass "round$round-shut: one page, holding the same words"
+  elif [ "${#shut}" -lt 20 ] && [[ "$SPREAD" == "$shut"* ]]; then
+    # The spread says both its pages in one breath, so twenty characters can
+    # run past a short left page into the right one. The folded page is then
+    # the whole of that left page.
+    pass "round$round-shut: one page, the spread's left page whole (${#shut} characters)"
   else
     fail "round$round-shut: the words that were at the top are not on the page"
   fi
@@ -559,13 +613,14 @@ fi
 # The table pose: a narrated book, the phone turned and half open.
 if [ -n "$NARRATED" ]; then
   adb shell am start -W -a android.intent.action.VIEW -d "issareader://book/$NARRATED" "$PACKAGE" > "$OUT/start-narrated.log" 2>&1 || true
+  past_the_guides "narrated-opening"
   if wait_for "narrated" "reader.spread"; then
     adb shell settings put system accelerometer_rotation 0 > /dev/null 2>&1 || true
     adb shell settings put system user_rotation 1 > /dev/null 2>&1 || true
     sleep 2
     if [ -n "$HALF" ] && pose half; then
       look "table-pose"
-      handled_in_place "table-pose" "$record"
+      handled_in_place "table-pose" "$record" turned
       if [ -n "$(node "table-pose" "reader.tablePose" bounds)" ]; then
         pass "table-pose: the passage above the fold and the player below"
       else
