@@ -1,4 +1,5 @@
 import Foundation
+import IssaCore
 import Testing
 
 @testable import IssaReader_iOS
@@ -110,6 +111,53 @@ struct ChapterFailureTests {
         #expect(notice.message.contains("Chapter Three"))
     }
 
+    /// The stored place is in a chapter that will not open, so the book opens
+    /// at the front instead. That page was never the reader's choice: closing
+    /// the book, or the app going to the background, used to write it — the
+    /// front of the book, stamped as the newest — over the place the server
+    /// still had. A page turned from it is a move like any other.
+    @Test("a stored chapter that will not open opens at the front, keeps the place, and says so")
+    func aStoredChapterThatWillNotOpenKeepsThePlace() async throws {
+        let sentence = String(repeating: "There are enough words in this chapter to count as prose. ", count: 12)
+        let long = (0 ..< 40).map { "<p>\($0) \(sentence)</p>" }.joined()
+        let chapters = [
+            TestEPUB.Chapter(id: "ch1", title: "Chapter One", body: long),
+            TestEPUB.Chapter(id: "ch2", title: "Chapter Two", body: "<p>A <b>broken chapter</p>"),
+            TestEPUB.Chapter(id: "ch3", title: "Chapter Three", body: Self.prose("third")),
+        ]
+        let stored = StoredPosition(
+            locator: ReadiumLocator(
+                href: "OEBPS/ch2.xhtml", type: "application/xhtml+xml",
+                locations: .init(progression: 0.5, totalProgression: 0.5)),
+            timestamp: 1_000)
+        let opening = try ReaderOpening(epub: TestEPUB.data(chapters: chapters), position: stored)
+        defer { opening.tearDown() }
+        let model = opening.model()
+        let origins = Origins()
+        model.enqueuePosition = { _, _, origin in
+            origins.record(origin)
+            return true
+        }
+
+        await model.open(pageSize: Self.pageSize)
+
+        #expect(model.phase == .ready)
+        #expect(model.chapterIndex == 0, "the book opens at the front")
+        #expect(model.chapterNotice?.message
+            == "The chapter you were on couldn't be opened here. Your place is kept.")
+        try #require(model.pageCount > 1, "the first chapter has to run to a second page")
+
+        // Closing the book, or the app going to the background.
+        await model.saveProgress()
+        await model.saveProgress()
+        #expect(origins.all.isEmpty, "the front of the book was written over the reader's place")
+
+        await model.nextPage()
+        await model.saveProgress()
+        await model.saveProgress()
+        #expect(origins.all == [.chosen], "a page turned from the front is the reader's move, saved once")
+    }
+
     /// The half that must not change: while the book is still opening there is
     /// no page to keep, and `.failed` is the honest answer.
     @Test("a book none of whose chapters will open still fails to open")
@@ -126,4 +174,11 @@ struct ChapterFailureTests {
         }
         #expect(model.chapterNotice == nil, "a notice is for a book that is open")
     }
+}
+
+/// The labels of the positions a model handed over, in order.
+@MainActor
+private final class Origins {
+    private(set) var all: [PositionOrigin] = []
+    func record(_ origin: PositionOrigin) { all.append(origin) }
 }

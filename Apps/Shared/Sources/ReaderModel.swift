@@ -865,6 +865,11 @@ public final class ReaderModel {
         facing ? facingPage : currentPage
     }
 
+    /// What opening says when the chapter of the stored place would not open
+    /// and the book opened at the front instead.
+    static let placeKeptNotice =
+        "The chapter you were on couldn't be opened here. Your place is kept."
+
     /// What a book from the reader's files says when its copy has gone — a
     /// device restored from a backup brings back the record and not the file.
     static let localFileMissing =
@@ -1073,6 +1078,11 @@ public final class ReaderModel {
             // the book at the front still beats refusing to open it at all, so
             // retry once from `firstReadableChapter` (which `try?`-skips
             // throwing items) rather than drop the reader into `.failed`.
+            //
+            // The front of the book is somewhere to read, not the reader's
+            // place, and they are told so once the book is open: their place
+            // stays where the server has it (the settled page below).
+            var keptPlace = false
             if !loaded, resumed != nil {
                 let fallback = Self.firstReadableChapter(in: package, style: style)
                 if fallback != chapterIndex {
@@ -1088,7 +1098,10 @@ public final class ReaderModel {
                     // and Try Again over a book that had opened, for as long as
                     // its narration took to extract — and a Try Again there
                     // started a second open beside this one.
-                    if loaded { phase = .loading("Opening…") }
+                    if loaded {
+                        phase = .loading("Opening…")
+                        keptPlace = true
+                    }
                 }
             }
 
@@ -1109,7 +1122,14 @@ public final class ReaderModel {
             try checkStillOpening(generation)
             // The place the reader came back to is the one the server holds;
             // a book with nothing stored has none, and is saved where it opens.
-            settledPlace = restoring == nil ? nil : currentPage.map {
+            //
+            // Whenever something was stored, the page opened on is settled —
+            // the front of the book too, when the stored chapter would not
+            // open. That page was never the reader's choice, and saving it on
+            // closing or on going to the background wrote it, stamped as the
+            // newest, over the place the server still had. A page turn from
+            // it is a move, and is saved.
+            settledPlace = stored == nil ? nil : currentPage.map {
                 SettledPlace(chapter: chapterIndex, offset: $0.characterRange.location)
             }
             if self.timeline == nil, !timeline.isEmpty {
@@ -1122,6 +1142,9 @@ public final class ReaderModel {
                 try await prepareNarration(package: package, generation: generation)
             }
             phase = .ready
+            // Over the page, once there is one: `reportUnloadable` said
+            // nothing while the book was still opening.
+            if keptPlace { postNotice(ChapterNotice(message: Self.placeKeptNotice)) }
             // Spelled out rather than inline: enough of these and the type
             // checker gives up on the literal.
             var opened: [String: String] = [:]
