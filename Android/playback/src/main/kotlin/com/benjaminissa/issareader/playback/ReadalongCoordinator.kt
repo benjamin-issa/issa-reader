@@ -317,7 +317,7 @@ class ReadalongCoordinator(
             return
         }
         val endedDocument = entry.textHref
-        if (!move(next)) return
+        if (!move(next, fileChange = true)) return
         // A chapter that ran out, which is what the end-of-chapter timer is
         // waiting for. `advance` cannot see this one: `move` has already set
         // `activeEntry`, so the clock's next tick finds its own boundary test
@@ -345,7 +345,7 @@ class ReadalongCoordinator(
         // rate, and `load` preserves it, so a file boundary alone never clears
         // it.
         if (!player.isPlaying) return
-        player.play()
+        player.play(AudioPlayer.StartReason.NEXT_FILE)
     }
 
     // Seeking
@@ -432,8 +432,11 @@ class ReadalongCoordinator(
      *   name a time rather than a sentence. Every other move lands at the
      *   entry's start. Clamped into the entry, and short of its very end by
      *   [END_OF_ENTRY_MARGIN].
+     * @param fileChange true when the narration ran off the end of its file and
+     *   this is the move into the next, which the player writes to the log
+     *   ([AudioPlayer.load]).
      */
-    private suspend fun move(entry: SmilEntry, offset: Double = 0.0): Boolean {
+    private suspend fun move(entry: SmilEntry, offset: Double = 0.0, fileChange: Boolean = false): Boolean {
         // Resolved before a single piece of state moves, exactly as
         // `AudiobookCoordinator.load` resolves its own destination first: a
         // missing audio file is a refusal, not a move, and nothing may be
@@ -512,7 +515,9 @@ class ReadalongCoordinator(
                 // A file that will not open is a refusal, as a missing one is:
                 // the player has already stopped, and saying `true` here sent
                 // `play` on to press play over silence.
-                val outcome = player.load(AudioLocation.LocalFile(destination), entry.audioHref, entry.start + within)
+                val outcome = player.load(
+                    AudioLocation.LocalFile(destination), entry.audioHref, entry.start + within, fileChange,
+                )
                 if (outcome == AudioPlayer.LoadOutcome.FAILED) return false
             } else {
                 // The same refusal for an item that turns out to be dead under

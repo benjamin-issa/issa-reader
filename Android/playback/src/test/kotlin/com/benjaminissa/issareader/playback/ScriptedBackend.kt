@@ -115,6 +115,11 @@ internal class ScriptedBackend(
     override var volume: Float = 1f
     override var gain: Float = 1f
 
+    /** What the engine says of where the sound is going, for a test to set. */
+    var output: Map<String, String> = emptyMap()
+
+    override val outputFields: Map<String, String> get() = output
+
     override val currentTime: Double get() = if (item == null) Double.NaN else playhead
 
     /**

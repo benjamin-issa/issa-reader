@@ -740,7 +740,7 @@ class AudiobookCoordinator(
             return
         }
         val before = chapterIndex
-        if (load(trackIndex + 1, 0.0) != MoveOutcome.LANDED) return
+        if (load(trackIndex + 1, 0.0, fileChange = true) != MoveOutcome.LANDED) return
         // Only when the *chapter* changed, not whenever a file did. A book
         // synthesised over narration chunks crosses a file boundary every couple
         // of minutes and a chapter boundary every half hour; telling the sleep
@@ -752,7 +752,7 @@ class AudiobookCoordinator(
         // pause in the same turn, after the timer had already reset itself, so
         // the rest of the book played on into the night.
         if (!player.isPlaying) return
-        player.play()
+        player.play(AudioPlayer.StartReason.NEXT_FILE)
     }
 
     /**
@@ -761,8 +761,11 @@ class AudiobookCoordinator(
      *   the first two used to be the same word. A load a same-track scrub
      *   overtook has landed: its track is the one playing, and the place in it
      *   is the scrub's.
+     * @param fileChange true when the book ran off the end of one track and
+     *   this is the next, which the player writes to the log
+     *   ([AudioPlayer.load]).
      */
-    private suspend fun load(index: Int, offset: Double): MoveOutcome {
+    private suspend fun load(index: Int, offset: Double, fileChange: Boolean = false): MoveOutcome {
         if (index !in tracks.indices) return MoveOutcome.UNPLAYABLE
         val track = tracks[index]
         // Resolved before a single piece of state moves. A files track with no
@@ -843,7 +846,7 @@ class AudiobookCoordinator(
             // it sees comes from here, and nothing suspends between the
             // assignments above and its call — so this keeps no second count of
             // its own.
-            player.load(destination, track.href, offset)
+            player.load(destination, track.href, offset, fileChange)
         } finally {
             loadsInFlight -= 1
         }

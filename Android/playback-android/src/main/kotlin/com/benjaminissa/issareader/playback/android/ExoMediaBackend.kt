@@ -1,6 +1,8 @@
 package com.benjaminissa.issareader.playback.android
 
 import android.content.Context
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Handler
@@ -72,6 +74,9 @@ import kotlin.math.ceil
  *   when playback is asked for and abandoned at the ends of listening.
  * - **Becoming noisy** — headphones out, a Bluetooth device gone — handled by
  *   ExoPlayer, which pauses, and reported as a lost route.
+ * - **The route, said.** Every output that comes or goes while this holds an
+ *   item is written to the log with where media is going afterwards, and so
+ *   is becoming noisy: see [OutputRoute].
  * - **Network** through the caller's OkHttp client, with the headers each
  *   [AudioLocation.Remote] carries: the session token as a bearer and as the
  *   `st_token` cookie the server's audio routes expect.
@@ -156,6 +161,7 @@ class ExoMediaBackend(
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 if (!playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY) {
+                    IssaLog.info("audio becoming noisy", outputFields)
                     sessionListener?.onRouteLost()
                 }
             }
@@ -165,6 +171,54 @@ class ExoMediaBackend(
     // The session
 
     private val audioManager: AudioManager = AudioManagerCompat.getAudioManager(context)
+
+    override val outputFields: Map<String, String> get() = OutputRoute.fields(audioManager)
+
+    /**
+     * The outputs already heard of, so that the system listing what was there
+     * when this began watching — which it does through the same call as a
+     * device arriving — is not written as a change.
+     */
+    private val knownOutputs = HashSet<Pair<Int, Int>>()
+
+    /**
+     * Says when an output comes or goes. Only outputs — the ones the audio
+     * manager lists as such — since a microphone coming or going is not where
+     * the sound goes.
+     */
+    private val deviceCallback = object : AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+            val outputs = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).map { it.id to it.type }.toSet()
+            val came = addedDevices.orEmpty().filter { (it.id to it.type) in outputs && knownOutputs.add(it.id to it.type) }
+            routeChanged("deviceAdded", came)
+        }
+
+        override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+            val went = removedDevices.orEmpty().filter { knownOutputs.remove(it.id to it.type) }
+            routeChanged("deviceRemoved", went)
+        }
+    }
+
+    /**
+     * Written only while this holds an item: the app keeps more than one
+     * engine, and the route changes once.
+     */
+    private fun routeChanged(reason: String, devices: List<AudioDeviceInfo>) {
+        if (item == null || devices.isEmpty()) return
+        IssaLog.info(
+            "audio route changed",
+            mapOf(
+                "reason" to reason,
+                "devices" to OutputRoute.describe(devices.map { it.type }),
+                "intent" to if (rate > 0) "playing" else "paused",
+            ) + outputFields,
+        )
+    }
+
+    init {
+        audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).forEach { knownOutputs.add(it.id to it.type) }
+        audioManager.registerAudioDeviceCallback(deviceCallback, handler)
+    }
     private var focusHeld = false
     private var transientLoss = false
 
@@ -383,6 +437,7 @@ class ExoMediaBackend(
     }
 
     override fun release() {
+        audioManager.unregisterAudioDeviceCallback(deviceCallback)
         handler.removeCallbacks(tick)
         observer = null
         item?.retire()
