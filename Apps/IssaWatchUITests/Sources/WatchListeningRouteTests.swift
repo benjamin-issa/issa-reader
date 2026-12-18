@@ -178,8 +178,15 @@ final class WatchListeningRouteTests: WatchSceneTestCase {
 
     /// The code screen is gone over like any other; the code stays good
     /// under Now Playing, and the QR code's sheet is closed.
+    ///
+    /// The fixture's library approves the first code it handed out once it
+    /// has been asked after six times, half a minute after it was handed
+    /// out: well after the wearer is back from Now Playing. A code stopped
+    /// when it was covered is never asked after again, and a fresh one is
+    /// another code and never approved, so the Watch signs in only if the
+    /// code it showed went on being asked after under Now Playing.
     func testTheQRCodeClosesAndTheCodeStays() {
-        let app = launch("qr", Self.phoneStarts(after: 6))
+        let app = launch("qr", Self.phoneStarts(after: 6) + ["-IssaUITestCodeApprovedAfter", "6"])
         expectText("Scan with your iPhone's camera", in: app)
         require(Self.nowPlaying, in: app, "Now Playing, once the iPhone started", timeout: 30)
         XCTAssertFalse(element("watch.qr.code", in: app).exists, "the QR code is over Now Playing")
@@ -188,6 +195,9 @@ final class WatchListeningRouteTests: WatchSceneTestCase {
         XCTAssertEqual(code.label, "K 7 F Q 2 9 Q X", "another code: \(code.label)")
         XCTAssertFalse(element("watch.qr.code", in: app).exists, "the QR code came back")
         shoot("route-code-under")
+        require("watch.empty.heading", in: app, "No books yet: signed in by the code shown under Now Playing", timeout: 60)
+        XCTAssertFalse(element("watch.code.code", in: app).exists, "the code screen stayed after signing in")
+        shoot("route-code-under-signed-in")
     }
 
     /// One of the player's lists, closed before Now Playing goes over the
