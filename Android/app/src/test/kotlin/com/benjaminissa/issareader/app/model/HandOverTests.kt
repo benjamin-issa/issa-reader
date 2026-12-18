@@ -23,6 +23,7 @@ import com.benjaminissa.issareader.core.sync.MutationQueue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -30,6 +31,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 import java.io.File
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
 /** A device reader A used on a server, as `connect` leaves it just before the restore. */
@@ -413,10 +416,132 @@ class IdentityGateTest : AppSuite() {
             fixture.app.resumeStoredSession()
             val state = fixture.app.session?.state?.value
             assertTrue("the launch's identity call has to have failed, not $state", state is Session.State.Failed)
+            // The gate alone: a retry just made, so the refused drain asks nothing
+            // (the retry has tests of its own below).
+            fixture.app.lastIdentityRetryMillis = fixture.app.elapsedMillis()
             fixture.app.drainPendingWrites(waitingForInFlight = true)
 
             assertTrue("A's queued writes went out with a token nobody had identified", fixture.server.writes("token-B").isEmpty())
             assertEquals("A's rows are A's, kept until someone knows", 3, fixture.queued().size)
+        } finally {
+            fixture.tearDown()
+        }
+    }
+
+    // F005: a launch that could not reach the server, with the network up all along.
+
+    /** How many times the server has been asked whose token this is. */
+    private fun identityRequests(fixture: HandOverFixture): Int =
+        fixture.server.requests().count { it.method == "GET" && it.path == Endpoint.user }
+
+    /** Coming to the front asks again, and the reader's own rows go once the server says they are A's. */
+    @Test
+    fun comingToTheFrontIdentifiesAndSendsTheReadersOwnRows() = mainTest {
+        val fixture = HandOverFixture.failedLaunch("token-A")
+        try {
+            fixture.app.setForeground(false)
+            fixture.app.setForeground(true)
+
+            val sent = waitUntil { fixture.server.writes("token-A").size == 3 }
+
+            assertTrue("the queued rows waited for a relaunch with the server answering", sent)
+            assertEquals("reader-A", HandOverFixture.reader(fixture.app.session))
+            assertTrue("sent, and still queued", waitUntil { fixture.queued().isEmpty() })
+        } finally {
+            fixture.tearDown()
+        }
+    }
+
+    /** A drain the gate refuses asks again: every queued page turn ends in one, so a phone in a pocket recovers. */
+    @Test
+    fun aRefusedDrainRetriesTheIdentity() = mainTest {
+        val fixture = HandOverFixture.failedLaunch("token-A")
+        try {
+            val asked = identityRequests(fixture)
+
+            fixture.app.drainPendingWrites()
+
+            assertTrue("the refused drain asked nobody", waitUntil { identityRequests(fixture) > asked })
+            assertTrue("the reader's own rows never left", waitUntil { fixture.server.writes("token-A").size == 3 })
+            assertEquals("reader-A", HandOverFixture.reader(fixture.app.session))
+        } finally {
+            fixture.tearDown()
+        }
+    }
+
+    /**
+     * A server still out of reach is asked once a minute, however many drains
+     * are refused meanwhile; and nothing is fetched while it gives no answer.
+     */
+    @Test
+    fun theCooldownLetsOneQuestionThroughAMinute() = mainTest {
+        val fixture = HandOverFixture.failedLaunch("token-A")
+        try {
+            fixture.server.answerIdentity(listOf(404, 404))
+            val asked = identityRequests(fixture)
+
+            fixture.app.drainPendingWrites()
+            assertTrue(
+                "the first refused drain asked nobody",
+                waitUntil { identityRequests(fixture) == asked + 1 && fixture.app.session?.state?.value is Session.State.Failed },
+            )
+            repeat(3) { fixture.app.drainPendingWrites() }
+            fixture.app.setForeground(false)
+            fixture.app.setForeground(true)
+            delay(300.milliseconds)
+            assertEquals("asked again inside the minute", asked + 1, identityRequests(fixture))
+            assertFalse(
+                "a catalogue was fetched for a session nobody could identify",
+                fixture.server.requests().any { it.path == Endpoint.books },
+            )
+
+            // The minute up, as a cooldown of nothing makes it.
+            fixture.app.identityRetryCooldown = Duration.ZERO
+            fixture.app.drainPendingWrites()
+            assertTrue("the next minute's question was not asked", waitUntil { identityRequests(fixture) == asked + 2 })
+            assertTrue("written while nobody knew whose token it was", fixture.server.writes("token-A").isEmpty())
+        } finally {
+            fixture.tearDown()
+        }
+    }
+
+    /** A retry that finds the token is another account's hands over first: B's token never carries A's rows. */
+    @Test
+    fun aRetryThatFindsAnotherAccountNeverSendsTheDepartingRows() = mainTest {
+        val fixture = HandOverFixture.failedLaunch("token-B")
+        try {
+            fixture.app.setForeground(false)
+            fixture.app.setForeground(true)
+            val handedOver = waitUntil {
+                HandOverFixture.reader(fixture.app.session) == "reader-B" &&
+                    fixture.app.bookByUuid[HandOverFixture.first]?.title == "First, for reader-B"
+            }
+            fixture.app.drainPendingWrites(waitingForInFlight = true)
+
+            assertTrue("the retry never reached the server", handedOver)
+            assertTrue("A's queued writes went out with B's token", fixture.server.writes("token-B").isEmpty())
+            assertTrue("A's queue outlived the hand-over", fixture.queued().isEmpty())
+            assertEquals("reader-B", fixture.defaults.getString(fixture.accountKey))
+        } finally {
+            fixture.tearDown()
+        }
+    }
+
+    /** No retry with no library showing: a launch with nothing cached goes back to the sign-in form, which has its own way on. */
+    @Test
+    fun noRetryWithoutALibraryShowing() = mainTest {
+        val fixture = HandOverFixture.failedLaunch("token-A")
+        try {
+            val asked = identityRequests(fixture)
+            fixture.app.phase = AppModel.Phase.CHOOSE_SERVER
+
+            fixture.app.drainPendingWrites()
+            fixture.app.setForeground(false)
+            fixture.app.setForeground(true)
+            delay(300.milliseconds)
+
+            assertEquals("asked with no library showing", asked, identityRequests(fixture))
+            assertNull("a question was counted that was never asked", fixture.app.lastIdentityRetryMillis)
         } finally {
             fixture.tearDown()
         }

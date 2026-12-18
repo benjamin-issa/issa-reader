@@ -1263,7 +1263,15 @@ class AppModel(
     suspend fun drainPendingWrites(waitingForInFlight: Boolean = false) {
         val session = session ?: return
         val mutations = mutations ?: return
-        if (!identityIsKnown(session)) return
+        if (!identityIsKnown(session)) {
+            // Every queued page turn, status and rating ends here, and while the
+            // network stays up nothing else asks the server again: a launch
+            // that could not reach it would hold them until a relaunch. Asked
+            // again, at most once a minute, and only asked: what is sent after
+            // an answer is sent by the refresh, through this same gate.
+            retryIdentityIfFailed()
+            return
+        }
         val generation = catalogueGeneration
         runCatchingCancellable { MutationDrain(mutations, session.client).drain(waitingForInFlight) }
         // A drain that outlived its account's exit belongs to a queue that is gone.
@@ -1294,6 +1302,53 @@ class AppModel(
             refreshLibrary()
         } else {
             drainPendingWrites()
+        }
+    }
+
+    /**
+     * The least time between two [retryIdentityIfFailed] questions, so a
+     * server that cannot be reached is asked whose sign-in this is at most
+     * once a minute however many writes are queued. A test seam.
+     */
+    internal var identityRetryCooldown: Duration = 60.seconds
+
+    /** When the last identity retry began, on [elapsedMillis]'s clock; null before the first. A test seam. */
+    internal var lastIdentityRetryMillis: Long? = null
+
+    /** A clock that only goes forward, in milliseconds, for the waits measured here. A test seam. */
+    internal var elapsedMillis: () -> Long = { System.nanoTime() / 1_000_000 }
+
+    /**
+     * Asks the server again whose sign-in this is, when the last time it was
+     * asked got no answer and the network has not dropped since: a launch on
+     * cellular out of reach of a home server, or on Wi-Fi with no route to it.
+     * [cameBackOnline] only hears of the network coming back, so in that case
+     * nothing else asked again, and every queued write waited for a relaunch.
+     *
+     * Started, not awaited. Only for a session whose identity call failed —
+     * one still signing in, or one sign-in has yet to ask about, has its own
+     * way on — with the library showing, and not for the server `connect` is
+     * leaving. At most once per [identityRetryCooldown], counted from when the
+     * question is asked, so an unreachable server sees one identity request a
+     * minute and nothing more. An answer goes on as a refresh does: a
+     * different account is handed over first, through [reidentifyIfFailed],
+     * and what was queued is sent by [refreshLibrary]'s own drain, behind its
+     * fence and the identity gate.
+     */
+    internal fun retryIdentityIfFailed() {
+        val session = session ?: return
+        if (session.state.value !is Session.State.Failed) return
+        if (phase != Phase.READY || session === departingSession) return
+        val now = elapsedMillis()
+        val last = lastIdentityRetryMillis
+        if (last != null && now - last < identityRetryCooldown.inWholeMilliseconds) return
+        lastIdentityRetryMillis = now
+        IssaLog.info("asking the server again whose sign-in this is", mapOf("server" to session.serverUrl.toString()))
+        scope.launch {
+            reidentifyIfFailed(session)
+            // Still failed: nothing is fetched, and the next question waits its turn.
+            if (this@AppModel.session !== session || session.state.value !is Session.State.SignedIn) return@launch
+            refreshLibrary()
         }
     }
 
@@ -2592,8 +2647,10 @@ class AppModel(
         isForeground = foreground
         if (foreground) sleepTimerRanOut = false
         updateScreenAwake()
-        if (foreground) considerListeningHandoff(ListeningHandoff.Trigger.FOREGROUND)
         if (foreground) {
+            // First, so a book the car's audiobook has is the hand-off's.
+            considerListeningHandoff(ListeningHandoff.Trigger.FOREGROUND)
+            retryIdentityIfFailed()
             // A hidden fetch that failed is tried again now, and not before.
             seriesFailedSinceFront.clear()
             pumpSeriesEbooks()
