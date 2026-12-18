@@ -38,11 +38,10 @@ These come from the maintainer. A change that breaks one will be sent back.
    Anything that sends a question or book text elsewhere is off until the
    reader chooses it.
 3. **Say what leaves, in plain words, and round up.** Write "the book up to
-   your place", not which passages are chosen or how. No engineer's terms. The
-   wording is in `AskAICopy.swift` and `AskAICopy.kt`, and `AskCopyRulesTests`
-   and `AskCopyRulesTest` list the words that may not appear. If a change
-   alters what is sent or to whom, the app's wording, `PRIVACY.md` and
-   `PRIVACY-ANDROID.md` change in the same pull request.
+   your place", not which passages are chosen or how. No engineer's terms. If
+   a change alters what is sent or to whom, the app's wording, `PRIVACY.md`
+   and `PRIVACY-ANDROID.md` change in the same pull request. The rules and the
+   checklist are in `.agents/skills/privacy-wording/SKILL.md`.
 4. **Ask AI never spoils the book.** It reads only what the reader has read
    and answers only from the book. No request carries text past their place.
 5. **Nothing is collected.** No analytics, no crash reporting, no advertising,
