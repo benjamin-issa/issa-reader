@@ -198,6 +198,7 @@ public final class PhoneBridge: PhoneLinkReceiver {
         let found = transport.presence
         guard found != presence || published == nil else { return }
         let appeared = found.isWatchAppFound && !presence.isWatchAppFound
+        let cameIntoReach = found.isReachable && !presence.isReachable
         if found != presence { presence = found }
         guard found.isWatchAppFound else {
             // No Watch app to tell. Whatever is said next is said in full.
@@ -207,6 +208,14 @@ public final class PhoneBridge: PhoneLinkReceiver {
         if appeared {
             published = nil
             if let kept = transport.receivedContext { received(context: kept) }
+        }
+        // The Watch app is running: opened, or its wrist raised. What it
+        // holds of the book playing here may be the context the system kept
+        // from long enough ago that it no longer believes it, so it is told
+        // the book again, said now, and shows it at once. The same keys as
+        // ever: only the time is new.
+        if cameIntoReach, let playing = state.nowPlaying {
+            state.setNowPlaying(playing.confirmed(at: now()))
         }
         publish()
     }
