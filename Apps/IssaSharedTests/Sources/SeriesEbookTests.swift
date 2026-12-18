@@ -296,6 +296,31 @@ extension WidgetStorage {
             #expect(!app.isDownloaded(rig.b1, format: .ebook))
         }
 
+        @Test("an ebook that would not leave 200 MB free is skipped, and says nothing")
+        func noRoomSkips() async throws {
+            let rig = try await Rig()
+            defer { rig.tearDown() }
+            let app = rig.app
+            var asked: [Int64] = []
+            app.hasRoomForSeriesEbook = { bytes in
+                asked.append(bytes)
+                return false
+            }
+
+            try rig.land(rig.b2, .readaloud)
+            let skipped = await Self.until(within: .seconds(5)) { !asked.isEmpty && app.seriesEbookQueue.isEmpty }
+
+            #expect(skipped)
+            #expect(asked == [Int64(rig.ebookBytes.count)])
+            #expect(!rig.marked(rig.b1))
+            #expect(rig.server.requests.isEmpty)
+            #expect(app.downloadRefusals.isEmpty)
+            #expect(app.downloadsPending.isEmpty)
+            // Given up, so the Ask sheet's card offers it again.
+            let resolution = AskSeriesResolution.resolve(for: rig.b2, app: app, local: nil)
+            #expect(resolution.downloadableMissing.map(\.book.uuid) == [rig.b1.uuid])
+        }
+
         @Test("nothing is fetched unless Ask, the series switch, an answerer and downloading are all on")
         func theGate() async throws {
             let rig = try await Rig()
@@ -660,6 +685,27 @@ extension WidgetStorage {
             let cleared = await Self.until(within: .seconds(2)) { settings.askSeriesHiddenRemoved.isEmpty }
             #expect(cleared)
             #expect(!settings.askSeries, "the switch is the reader's, not the account's")
+        }
+
+        @Test("a hidden fetch on its way stops with the switch, its mark goes, and nothing lands after")
+        func anInFlightFetchStopsWithTheSwitch() async throws {
+            let rig = try await Rig()
+            defer { rig.tearDown() }
+            let app = rig.app
+            rig.server.delay = .milliseconds(1200)
+            let job = DownloadManager.Job(bookUUID: rig.b1.uuid, format: .ebook)
+            try rig.land(rig.b2, .readaloud)
+            let underWay = await Self.until { rig.marked(rig.b1) && rig.manager.state(for: job)?.isActive == true }
+            try #require(underWay)
+
+            app.seriesSwitchTurnedOff()
+
+            #expect(!rig.marked(rig.b1))
+            #expect(rig.manager.state(for: job) == nil)
+            #expect(app.seriesEbookQueue.isEmpty)
+            try await Task.sleep(for: .milliseconds(2000))
+            #expect(!rig.exists(rig.b1, .ebook), "a cancelled fetch landed anyway")
+            #expect(!app.downloadedUUIDs.contains(rig.b1.uuid))
         }
 
         // MARK: - The mark's own life
