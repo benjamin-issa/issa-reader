@@ -115,10 +115,12 @@ public final class PlaybackSettings {
         }
     }
 
-    /// Whether the search model is waiting for Wi-Fi: the reader chose to
-    /// wait rather than download over a metered network, or a download the
-    /// app started by itself stopped. `AskCoordinator` checks again whenever
-    /// the app is in front on Wi-Fi.
+    /// Whether the search model is to download on the next unmetered
+    /// network: the reader chose to wait rather than download over a metered
+    /// one, a download the app started by itself stopped, or one is running
+    /// (so a launch after the app was ended carries it on). `AskCoordinator`
+    /// checks again whenever the app is in front on Wi-Fi; while a download
+    /// runs the card says it is downloading.
     public var askSearchModelWaiting: Bool {
         get {
             access(keyPath: \.askSearchModelWaiting)

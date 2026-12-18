@@ -304,6 +304,11 @@ and on over Wi-Fi: the model downloads with no question and the screen may
 lock. With Wi-Fi off, the question appears; Wait for Wi-Fi leaves the card
 waiting until Wi-Fi returns with the app in front; in Low Data Mode, Download
 Now fetches it. Remove, then switch something on again: nothing downloads.
+On the App Store build, start the automatic download on Wi-Fi and leave Wi-Fi
+part of the way through: it stops and says it is waiting, and on Wi-Fi again it
+carries on without starting from nothing. Lock the phone during an automatic
+download: on unlocking, on Wi-Fi, it carries on. Quit the app in the middle of
+one: the next launch on Wi-Fi carries it on.
 
 **The extension.** Apple-hosted packs only work in an app that embeds a
 downloader extension, in the app's App Group, and carries three keys in its
