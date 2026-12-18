@@ -16,6 +16,11 @@ import IssaEPUB
 /// coming to the front, which a book opened afresh never meets: its open
 /// lands on the newest place itself.
 ///
+/// `-IssaUITestFixtureLatestPlaceOnReturn` instead asks when the app comes
+/// back to the front with the reader open (`appCameBack`), as `AppModel` does:
+/// so a test can open one of the reader's sheets first, send the app away and
+/// bring it back, and find the question over the sheet.
+///
 /// The place is worked out once for a reader and then kept, as a server keeps
 /// a stored place: asked again, it answers the place already offered, which is
 /// not newer than itself, so the question is not put twice.
@@ -31,10 +36,17 @@ import IssaEPUB
 /// `scripts/release.sh` greps the archived binary for.
 enum LatestPlaceFixture {
     static let argument = "-IssaUITestFixtureLatestPlace"
+    static let onReturnArgument = "-IssaUITestFixtureLatestPlaceOnReturn"
 
-    private static let isRequested: Bool = {
+    /// When the check is asked for: as the page arrives, or as the app comes
+    /// back to the front.
+    private enum Moment { case ready, onReturn }
+
+    private static let moment: Moment? = {
         let arguments = ProcessInfo.processInfo.arguments
-        return arguments.contains(UITestFixture.argument) && arguments.contains(argument)
+        guard arguments.contains(UITestFixture.argument) else { return nil }
+        if arguments.contains(onReturnArgument) { return .onReturn }
+        return arguments.contains(argument) ? .ready : nil
     }()
 
     /// How far after now the other device's place is stamped, in
@@ -46,7 +58,7 @@ enum LatestPlaceFixture {
     /// real hook, and before the page and its guides are drawn.
     @MainActor
     static func stage(_ model: ReaderModel) {
-        guard isRequested, model.book.uuid == FixtureLibrary.readalongUUID else { return }
+        guard moment != nil, model.book.uuid == FixtureLibrary.readalongUUID else { return }
         UserDefaults.standard.register(defaults: [
             "issa.hasSeenReaderCoach": true,
             "issa.hasSeenNarrationTip": true,
@@ -63,7 +75,15 @@ enum LatestPlaceFixture {
     /// Asks the reader's check, once its page is there.
     @MainActor
     static func readerIsReady(_ model: ReaderModel) {
-        guard isRequested, model.book.uuid == FixtureLibrary.readalongUUID else { return }
+        guard moment == .ready, model.book.uuid == FixtureLibrary.readalongUUID else { return }
+        model.checkLatestPlace()
+    }
+
+    /// Asks the reader's check as the app comes back to the front with the
+    /// reader open, whatever is presented over it.
+    @MainActor
+    static func appCameBack(_ model: ReaderModel) {
+        guard moment == .onReturn, model.book.uuid == FixtureLibrary.readalongUUID else { return }
         model.checkLatestPlace()
     }
 
