@@ -3,6 +3,7 @@ package com.benjaminissa.issareader.app.download
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.Configuration
+import androidx.work.NetworkType
 import androidx.work.WorkManager
 import androidx.work.testing.SynchronousExecutor
 import androidx.work.testing.TestListenableWorkerBuilder
@@ -85,6 +86,25 @@ class WorkManagerTransferBackendTest {
         // The manager's token as the transfer ran, not the one it was made with.
         assertEquals("Bearer current", server.takeRequest().headers["Authorization"])
         assertEquals(listOf(URI(server.url("/book.epub").toString())), events.credentialsAskedFor)
+    }
+
+    /**
+     * The only place "Download over Wi-Fi only" reaches the system. A transfer
+     * the manager kept off metered networks must wait for an unmetered one,
+     * and one it allowed must run on whatever is connected: with the two the
+     * wrong way round a small book either never starts on mobile data or a
+     * large one is fetched over it.
+     */
+    @Test
+    fun `a transfer kept off metered networks waits for an unmetered one, and one allowed them runs on any`() {
+        val held = backend.start(request("/held.epub").copy(allowsMeteredNetwork = false), "held|ebook|1|20", null)
+        val free = backend.start(request("/free.epub"), "free|ebook|1|21", null)
+        fun required(transfer: Transfer) = WorkManager.getInstance(context)
+            .getWorkInfoById((transfer as WorkManagerTransferBackend.WorkTransfer).id).get()!!
+            .constraints.requiredNetworkType
+
+        assertEquals(NetworkType.UNMETERED, required(held))
+        assertEquals(NetworkType.CONNECTED, required(free))
     }
 
     /**
