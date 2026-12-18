@@ -16,7 +16,9 @@
 # Apps/IssaLiveUITests; this script sets the server up for it, approves the
 # pairing code it writes out, and checks over the API what the screen cannot
 # show — that the position reached the server and, on 3.x, filed the book,
-# and that the read-along's position got past its first file.
+# and that the read-along's position got past its first file. The read-along
+# makes that crossing with the app in the background, and the app's log has to
+# hold the line the player writes at a file change.
 #
 # Everything lands in .build/live-check/<label>/: summary.txt with a PASS or
 # FAIL per check, the screenshots, the app's log and the xcodebuild output.
@@ -597,6 +599,36 @@ PY
     pass "log: server detected $DETECTED"
   else
     fail "log: expected generation=$GENERATION, logged \"${DETECTED:-nothing}\""
+  fi
+  # And for the read-along: the line the player writes each time narration
+  # runs off the end of one audio file and into the next. The run above
+  # crossed one, with the app in the background. No line means the crossing
+  # was not made the way a file change is, or the line has gone, and either
+  # way a silence at a file change (17 Dec 2026) would have nothing to be
+  # read from. A line whose file did not open, or that left the book paused,
+  # is a failure too.
+  if [ "$AUDIO" = 1 ]; then
+    python3 - "$OUT/current.log" > "$OUT/file-changes.txt" <<'PY' || : > "$OUT/file-changes.txt"
+import json, sys
+keys = ("outcome", "intent", "readyAtStart", "tap", "volume", "loadMs")
+for line in open(sys.argv[1]):
+    try:
+        entry = json.loads(line)
+    except ValueError:
+        continue
+    if entry.get("message") == "audio file change":
+        fields = entry.get("fields", {})
+        print(" ".join("%s=%s" % (key, fields.get(key, "")) for key in keys))
+PY
+    CHANGES=$(grep -c . "$OUT/file-changes.txt" || true)
+    STRAY=$(grep -v '^outcome=loaded intent=playing ' "$OUT/file-changes.txt" | head -1 || true)
+    if [ "${CHANGES:-0}" -eq 0 ]; then
+      fail "fileChange: the app's log has no \"audio file change\" line, so the read-along's crossing was not written"
+    elif [ -n "$STRAY" ]; then
+      fail "fileChange: a file change did not leave the book loaded and playing: $STRAY"
+    else
+      pass "fileChange: $CHANGES in the log, the last: $(tail -1 "$OUT/file-changes.txt")"
+    fi
   fi
 else
   fail "log: no current.log in the app's container"
