@@ -398,9 +398,9 @@ where and when you last listened there. A bookmark made on the Watch is sent
 with the server address and account it was made under, so the iPhone adds it
 only for that account. One that arrives while the iPhone app is signed out is
 kept on the iPhone until that account signs in again. Signing out of your
-server on the iPhone leaves the list of what is on the Watch in place, because the books are
-still on the Watch and that list is how you remove them from the iPhone;
-deleting the app removes it.
+server on the iPhone leaves the list of what is on the Watch in place, because
+the books are still on the Watch and that list is how you remove them from the
+iPhone; deleting the app removes it.
 
 **Signing in.** The Watch normally uses your iPhone's sign-in: one token, held
 on both devices. "Sign out of this Watch" makes the Watch forget its copy.
