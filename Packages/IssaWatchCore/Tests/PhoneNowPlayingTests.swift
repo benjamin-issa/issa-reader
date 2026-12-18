@@ -10,24 +10,6 @@ struct PhoneNowPlayingTests {
     static let timeMachine = PhoneNowPlaying(bookID: "book-time-machine", title: "The Time Machine", at: 1_796_499_400)
     static let now = Date(timeIntervalSince1970: 1_796_500_000)
 
-    // MARK: - When Now Playing opens
-
-    @Test("the iPhone starting audio opens Now Playing for it")
-    func opensForThePhone() {
-        #expect(PhoneNowPlayingPush.opens(isShowing: false, watchIsPlaying: false))
-    }
-
-    @Test("not over a book the Watch is playing")
-    func notOverTheWatchsOwnBook() {
-        #expect(!PhoneNowPlayingPush.opens(isShowing: false, watchIsPlaying: true))
-    }
-
-    @Test("not a second time over itself")
-    func notTwice() {
-        #expect(!PhoneNowPlayingPush.opens(isShowing: true, watchIsPlaying: false))
-        #expect(!PhoneNowPlayingPush.opens(isShowing: true, watchIsPlaying: true))
-    }
-
     // MARK: - The first screen's row
 
     @Test("the row shows while the iPhone says a book is playing, with the book under it")

@@ -6,10 +6,11 @@ import Foundation
 // when the iPhone app starts audio: it brings the Watch app to the front and
 // calls `handleRemoteNowPlayingActivity()`, and the app is expected to show
 // the iPhone's audio itself. It does, with WatchKit's `NowPlayingView`, which
-// is the system's own screen for it. What is decided here is when that
-// screen is opened, when the first screen offers the way back to it, when
-// the iPhone tells the Watch what is playing, and when the Watch's own
-// player stands back from the system's Now Playing for it.
+// is the system's own screen for it. What is decided here is when the first
+// screen offers the way back to it, when the iPhone tells the Watch what is
+// playing, and when the Watch's own player stands back from the system's Now
+// Playing for it. When the screen itself is opened is `WatchListeningRoute`'s
+// to say.
 
 /// The book playing on the iPhone, as the iPhone's context says it.
 ///
@@ -92,22 +93,6 @@ public enum PhoneNowPlayingTelling: Equatable, Sendable {
     }
 }
 
-/// Whether watchOS's word that the iPhone has started audio opens Now
-/// Playing for it.
-///
-/// It does, over whatever screen is up, signed in or not: the iPhone's audio
-/// needs no account on the Watch. Not while the Watch is playing a book of
-/// its own, whose player the wearer is listening to, and not a second time
-/// over itself.
-public enum PhoneNowPlayingPush {
-    /// - Parameters:
-    ///   - isShowing: Now Playing for the iPhone is the screen on top already.
-    ///   - watchIsPlaying: the Watch is making sound of its own.
-    public static func opens(isShowing: Bool, watchIsPlaying: Bool) -> Bool {
-        !isShowing && !watchIsPlaying
-    }
-}
-
 /// The first screen's way back to Now Playing for the iPhone's audio:
 /// "Playing on iPhone", and the book under it.
 ///
@@ -130,6 +115,18 @@ public struct PhoneNowPlayingRow: Equatable, Sendable {
         else { return nil }
         let title = nowPlaying.title.trimmingCharacters(in: .whitespacesAndNewlines)
         return PhoneNowPlayingRow(bookTitle: title.isEmpty ? nil : title)
+    }
+
+    /// The row, as the iPhone's context says it or, while the context has
+    /// not caught up, on watchOS's word alone that the iPhone has started
+    /// audio (`ListeningNow.startedAudioBelievedFor`). That word names no
+    /// book, so the row has none under it.
+    ///
+    /// - Parameter startedAudioAt: when watchOS last said the iPhone started
+    ///   audio.
+    public static func resolve(_ nowPlaying: PhoneNowPlaying?, startedAudioAt: Date?, now: Date) -> PhoneNowPlayingRow? {
+        if let row = resolve(nowPlaying, now: now) { return row }
+        return ListeningNow.isRecent(startedAudioAt, now: now) ? PhoneNowPlayingRow(bookTitle: nil) : nil
     }
 }
 
