@@ -30,7 +30,7 @@ class ButtonResumptionTest {
     private lateinit var service: IssaPlaybackService
 
     private val dracula = book("Dracula", author = "Bram Stoker", progress = 0.4, positionTimestamp = 900.0, audioDuration = 3600.0)
-    private val dune = book("Dune", author = "Frank Herbert", narrated = true, progress = 0.1, positionTimestamp = 100.0)
+    private val emma = book("Emma", author = "Jane Austen", narrated = true, progress = 0.1, positionTimestamp = 100.0)
 
     private val bluetooth: MediaSession.ControllerInfo =
         MediaSession.ControllerInfo.createTestOnlyControllerInfo("com.android.bluetooth", 0, 0, 0, 0, false, Bundle.EMPTY, true)
@@ -39,7 +39,7 @@ class ButtonResumptionTest {
 
     @Before
     fun setUp() {
-        host = FakeHost(books = listOf(dracula, dune), downloadedAudio = setOf("dune"))
+        host = FakeHost(books = listOf(dracula, emma), downloadedAudio = setOf("emma"))
         TestPlaybackService.nextHost = host
         controller = Robolectric.buildService(TestPlaybackService::class.java).create()
         service = controller.get()
@@ -94,20 +94,20 @@ class ButtonResumptionTest {
     @Test
     fun `only the start that follows the resumption goes without waiting`() {
         resume(from = bluetooth)
-        setOnThePlayer("dune")
+        setOnThePlayer("emma")
         resume(from = bluetooth)
-        pick("dune")
+        pick("emma")
 
-        assertEquals(listOf("dracula", "dune", "dracula", "dune"), host.started)
+        assertEquals(listOf("dracula", "emma", "dracula", "emma"), host.started)
         assertEquals(listOf(false, true, false, true), host.startsWaitingForServer)
     }
 
     @Test
     fun `a resumption the system only shows leaves the next start its wait`() {
         resume(from = bluetooth, isForPlayback = false)
-        setOnThePlayer("dune")
+        setOnThePlayer("emma")
 
-        assertEquals(listOf("dune"), host.started)
+        assertEquals(listOf("emma"), host.started)
         assertEquals(listOf(true), host.startsWaitingForServer)
     }
 }
