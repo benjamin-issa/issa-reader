@@ -18,13 +18,20 @@ struct AskSearchModelAutoDownloadTests {
     /// The model's files, with no network: each download waits for the test
     /// to say how it ends.
     final class ScriptedFiles: SearchModelFiles {
-        enum Verdict: Sendable { case finish, fail }
+        enum Verdict: Sendable {
+            case finish
+            /// The connection is lost.
+            case fail
+            /// A failure of the model's own, which no network causes.
+            case refuse(CoreMLEmbeddingModel.ModelError)
+        }
 
         private struct State {
             var installed: Bool
             var verdict: Verdict?
             var downloads: [EmbeddingDownloadNetworks] = []
             var running = 0
+            var removals: [Int] = []
         }
 
         private let state: Mutex<State>
@@ -36,6 +43,8 @@ struct AskSearchModelAutoDownloadTests {
         /// Every download begun, by the networks it was allowed.
         var downloads: [EmbeddingDownloadNetworks] { state.withLock { $0.downloads } }
         var running: Int { state.withLock { $0.running } }
+        /// Every `removeModel`, by how many downloads were running when it came.
+        var removals: [Int] { state.withLock { $0.removals } }
 
         func end(_ verdict: Verdict) { state.withLock { $0.verdict = verdict } }
 
@@ -56,13 +65,20 @@ struct AskSearchModelAutoDownloadTests {
                     return
                 case .fail?:
                     throw URLError(.networkConnectionLost)
+                case let .refuse(error)?:
+                    throw error
                 case nil:
                     try await Task.sleep(for: .milliseconds(5))
                 }
             }
         }
 
-        func removeModel() async { state.withLock { $0.installed = false } }
+        func removeModel() async {
+            state.withLock {
+                $0.removals.append($0.running)
+                $0.installed = false
+            }
+        }
 
         func bytesOnDisk() -> Int64 { isInstalledOnDisk() ? 1_000 : 0 }
     }
@@ -415,6 +431,203 @@ struct AskSearchModelAutoDownloadTests {
         #expect(!rig.coordinator.connectingDownloadsSearchModel(.openAI), "a key replaced would not download it")
         rig.settings.askSearchModelDeclined = true
         #expect(!rig.coordinator.connectingDownloadsSearchModel(.anthropic))
+    }
+
+    // MARK: - Review fixes (1.12.1)
+
+    @Test("a download the lock stopped, reported only once the app is back, starts again at once, and only once")
+    func lockedStopRetriesOnce() async throws {
+        let rig = try Rig(network: .unmetered)
+        defer { rig.cleanUp() }
+        rig.launch()
+        rig.settings.askAppleServersOn = true
+        #expect(await Self.eventually { rig.files.running == 1 })
+
+        // The phone locks with it running and is unlocked again: the app is
+        // in front before the transfer says it stopped.
+        rig.coordinator.appDidEnterBackground()
+        rig.coordinator.appDidBecomeActive()
+        #expect(rig.isDownloading)
+        rig.files.end(.fail)
+        #expect(await Self.eventually { rig.files.downloads.count == 2 }, "it waited for Wi-Fi on Wi-Fi")
+        #expect(rig.isDownloading)
+        #expect(rig.coordinator.embeddingDownloadMode == .automatic)
+
+        // One trip away, one retry: a stop with no trip away waits.
+        #expect(await Self.eventually { rig.files.running == 1 })
+        rig.files.end(.fail)
+        #expect(await Self.eventually { !rig.isDownloading })
+        await Self.settle()
+        #expect(rig.files.downloads.count == 2, "it went round again with no trip away")
+        #expect(rig.settings.askSearchModelWaiting)
+    }
+
+    @Test("a download the app started stops when the network turns metered, waits without a no, and goes on over Wi-Fi")
+    func meteredNetworkStopsAutomatic() async throws {
+        let rig = try Rig(network: .unmetered)
+        defer { rig.cleanUp() }
+        rig.launch()
+        rig.settings.askAppleServersOn = true
+        #expect(await Self.eventually { rig.files.running == 1 })
+
+        rig.network.current = .metered
+        #expect(!rig.isDownloading, "the store's pack would have gone on over cellular")
+        #expect(await Self.eventually { rig.files.running == 0 })
+        #expect(rig.settings.askSearchModelWaiting)
+        #expect(!rig.settings.askSearchModelDeclined, "the app's own stop was taken for the reader's no")
+        #expect(rig.coordinator.searchModelStatus == .waiting)
+        #expect(!rig.coordinator.asksToDownloadSearchModel)
+        await Self.settle()
+        #expect(rig.files.removals.isEmpty, "what it had fetched was thrown away")
+
+        rig.network.current = .unmetered
+        #expect(await Self.eventually { rig.files.downloads == [.unmeteredOnly, .unmeteredOnly] })
+        #expect(rig.coordinator.embeddingDownloadMode == .automatic)
+        rig.files.end(.finish)
+        #expect(await Self.eventually { rig.coordinator.embeddingModelState == .ready })
+        #expect(!rig.settings.askSearchModelWaiting)
+    }
+
+    @Test("the reader's own downloads, Download and Download Now, keep going on a metered network")
+    func readersDownloadsKeepGoingOffWiFi() async throws {
+        let manual = try Rig(network: .unmetered)
+        defer { manual.cleanUp() }
+        manual.launch()
+        manual.coordinator.downloadEmbeddingModel()
+        #expect(await Self.eventually { manual.files.running == 1 })
+        manual.network.current = .metered
+        await Self.settle()
+        #expect(manual.isDownloading, "Download was stopped")
+        #expect(manual.files.running == 1)
+        #expect(!manual.settings.askSearchModelWaiting)
+
+        let confirmed = try Rig(network: .metered)
+        defer { confirmed.cleanUp() }
+        confirmed.launch()
+        confirmed.settings.askAppleServersOn = true
+        #expect(await Self.eventually { confirmed.coordinator.asksToDownloadSearchModel })
+        confirmed.coordinator.answerSearchModelPrompt(downloadNow: true)
+        #expect(await Self.eventually { confirmed.files.running == 1 })
+        confirmed.network.current = .unmetered
+        confirmed.network.current = .metered
+        await Self.settle()
+        #expect(confirmed.isDownloading, "Download Now was stopped")
+        #expect(confirmed.files.running == 1)
+        #expect(confirmed.coordinator.embeddingDownloadMode == .confirmed)
+    }
+
+    @Test("Cancel on a download the app started removes what it had fetched, once it has stopped")
+    func cancelAutomaticRemovesWhatWasFetched() async throws {
+        let rig = try Rig(network: .unmetered)
+        defer { rig.cleanUp() }
+        rig.launch()
+        rig.settings.askAppleServersOn = true
+        #expect(await Self.eventually { rig.files.running == 1 })
+        rig.coordinator.cancelEmbeddingModelDownload()
+        #expect(await Self.eventually { rig.files.removals == [0] }, "its files were kept, or removed under it")
+        #expect(rig.settings.askSearchModelDeclined)
+
+        // The reader's own download clears its files itself when cancelled.
+        let manual = try Rig(network: .unmetered)
+        defer { manual.cleanUp() }
+        manual.launch()
+        manual.coordinator.downloadEmbeddingModel()
+        #expect(await Self.eventually { manual.files.running == 1 })
+        manual.coordinator.cancelEmbeddingModelDownload()
+        #expect(await Self.eventually { manual.files.running == 0 })
+        await Self.settle()
+        #expect(manual.files.removals.isEmpty)
+    }
+
+    @Test(
+        "a download the app started that no wait would help says why, as the reader's own does, and stops waiting",
+        arguments: [CoreMLEmbeddingModel.ModelError.insufficientStorage, .checksumMismatch],
+    )
+    func incurableAutomaticFailureIsShown(_ error: CoreMLEmbeddingModel.ModelError) async throws {
+        // Started by a wait for a network, so the wait is what has to end.
+        let rig = try Rig(network: .offline)
+        defer { rig.cleanUp() }
+        rig.launch()
+        rig.settings.askAppleServersOn = true
+        #expect(await Self.eventually { rig.settings.askSearchModelWaiting })
+        rig.network.current = .unmetered
+        #expect(await Self.eventually { rig.files.running == 1 })
+        #expect(rig.coordinator.embeddingDownloadMode == .automatic)
+
+        rig.files.end(.refuse(error))
+        #expect(await Self.eventually { rig.coordinator.embeddingModelState == .failed(error.userFacingMessage) })
+        #expect(!rig.settings.askSearchModelWaiting, "the card says Waiting for Wi-Fi on Wi-Fi")
+        #expect(rig.coordinator.searchModelStatus == .absent)
+        #expect(!rig.coordinator.holdsAwakeForDownload)
+
+        // Every return on Wi-Fi would only fail again.
+        rig.coordinator.appDidEnterBackground()
+        rig.coordinator.appDidBecomeActive()
+        await Self.settle()
+        #expect(rig.files.downloads.count == 1)
+    }
+
+    @Test("what waiting for Wi-Fi can cure: the network, not the disk or the files")
+    func whatWaitingCures() {
+        #expect(AskCoordinator.waitingCanCure(URLError(.networkConnectionLost)))
+        #expect(AskCoordinator.waitingCanCure(URLError(.notConnectedToInternet)))
+        #expect(AskCoordinator.waitingCanCure(URLError(.timedOut)))
+        #expect(AskCoordinator.waitingCanCure(CoreMLEmbeddingModel.ModelError.downloadFailed(statusCode: 503)))
+        #expect(!AskCoordinator.waitingCanCure(CoreMLEmbeddingModel.ModelError.insufficientStorage))
+        #expect(!AskCoordinator.waitingCanCure(CoreMLEmbeddingModel.ModelError.checksumMismatch))
+        #expect(!AskCoordinator.waitingCanCure(CoreMLEmbeddingModel.ModelError.corruptAsset))
+        #expect(!AskCoordinator.waitingCanCure(URLError(.cannotWriteToFile)))
+        #expect(!AskCoordinator.waitingCanCure(CocoaError(.fileWriteOutOfSpace)))
+    }
+
+    @Test("Wait for Wi-Fi, answered when the network is already Wi-Fi, starts at once")
+    func waitAnsweredOnWiFiStarts() async throws {
+        let rig = try Rig(network: .metered)
+        defer { rig.cleanUp() }
+        rig.launch()
+        rig.register(.anthropic)
+        #expect(await Self.eventually { rig.coordinator.asksToDownloadSearchModel })
+
+        // The network is Wi-Fi by the time the reader answers, and the
+        // coordinator is not told of the change here: only the answer itself
+        // can notice it.
+        let heard = rig.network.onChange
+        rig.network.onChange = nil
+        rig.network.current = .unmetered
+        rig.network.onChange = heard
+        rig.coordinator.answerSearchModelPrompt(downloadNow: false)
+        #expect(rig.isDownloading, "it waited for Wi-Fi on Wi-Fi")
+        #expect(rig.coordinator.embeddingDownloadMode == .automatic)
+        #expect(await Self.eventually { rig.files.downloads == [.unmeteredOnly] })
+    }
+
+    @Test("a question asked on cellular is put away when Wi-Fi comes, and the download starts if it is still wanted")
+    func wiFiPutsTheQuestionAway() async throws {
+        let rig = try Rig(network: .metered)
+        defer { rig.cleanUp() }
+        rig.launch()
+        rig.settings.askAppleServersOn = true
+        #expect(await Self.eventually { rig.coordinator.asksToDownloadSearchModel })
+        rig.network.current = .unmetered
+        #expect(!rig.coordinator.asksToDownloadSearchModel, "it still asks about a network it is no longer on")
+        #expect(rig.isDownloading)
+        #expect(rig.coordinator.embeddingDownloadMode == .automatic)
+        #expect(!rig.coordinator.holdsAwakeForDownload)
+        #expect(await Self.eventually { rig.files.downloads == [.unmeteredOnly] })
+
+        // Turned off again while the question was up: put away, and nothing starts.
+        let off = try Rig(network: .metered)
+        defer { off.cleanUp() }
+        off.launch()
+        off.settings.askAppleServersOn = true
+        #expect(await Self.eventually { off.coordinator.asksToDownloadSearchModel })
+        off.settings.askAppleServersOn = false
+        await Self.settle()
+        off.network.current = .unmetered
+        await Self.settle()
+        #expect(!off.coordinator.asksToDownloadSearchModel)
+        #expect(!off.isDownloading, "it downloaded for a method that is off")
+        #expect(!off.settings.askSearchModelWaiting)
     }
 }
 #endif

@@ -162,6 +162,16 @@ final class AskCoordinator {
     /// are told (`appDidBecomeActive`, `appDidEnterBackground`); a Mac app
     /// that is running counts as in front.
     @ObservationIgnored private var isInFront: Bool
+    /// Whether the app left the front while a download it started by itself
+    /// was running.
+    ///
+    /// Such a download holds no screen awake, so locking the phone suspends
+    /// it, and the transfer usually reports that it stopped only once the
+    /// app is running again: after `appDidBecomeActive` has looked for a
+    /// wait and found none. Its report then checks once more. Cleared by
+    /// that report and by the next download to start, so one trip away
+    /// gives one retry at most.
+    @ObservationIgnored private var automaticDownloadLeftTheFront = false
     /// Whether the device is being held awake for the download right now.
     @ObservationIgnored private(set) var holdsAwakeForDownload = false
     /// Takes and gives back the hold. Injectable because the real one is a
@@ -650,6 +660,7 @@ final class AskCoordinator {
         // Before the state: the state's change is what takes the hold, and
         // the mode decides whether there is one.
         embeddingDownloadMode = mode
+        automaticDownloadLeftTheFront = false
         embeddingModelState = .downloading(progress: 0)
         IssaLog.info("ask embedding model download started", ["how": mode.rawValue])
 
@@ -688,30 +699,63 @@ final class AskCoordinator {
                 self?.embeddingDownloadFinished()
                 self?.embeddingScheduler.modelBecameReady()
             } catch {
-                guard self?.embeddingDownloadToken == token else { return }
-                self?.embeddingDownloadTask = nil
-                self?.embeddingDownloadToken = nil
+                guard let self, self.embeddingDownloadToken == token else { return }
+                self.embeddingDownloadTask = nil
+                self.embeddingDownloadToken = nil
+                let leftTheFront = self.automaticDownloadLeftTheFront
+                self.automaticDownloadLeftTheFront = false
+                var checkAgain = false
                 if Self.isCancellation(error) {
-                    self?.embeddingModelState = files.isInstalledOnDisk() ? .ready : .notInstalled
-                } else if mode == .automatic {
+                    self.embeddingModelState = files.isInstalledOnDisk() ? .ready : .notInstalled
+                } else if mode == .automatic, Self.waitingCanCure(error) {
                     // Quietly: the reader did not ask for this one, so it
                     // does not say it failed. It waits, and starts again the
                     // next time the app is in front on Wi-Fi.
                     IssaLog.info("ask embedding model automatic download stopped", [
                         "kind": String(describing: type(of: error)),
                     ])
-                    self?.settings?.askSearchModelWaiting = true
-                    self?.embeddingModelState = files.isInstalledOnDisk() ? .ready : .notInstalled
+                    self.settings?.askSearchModelWaiting = true
+                    self.embeddingModelState = files.isInstalledOnDisk() ? .ready : .notInstalled
+                    // Stopped by a trip away and reported only now, with the
+                    // app already in front: its return will not look again.
+                    checkAgain = leftTheFront && self.isInFront
                 } else {
+                    // The reader's own download, or one the app started that
+                    // no wait would help: a full disk, files that fail their
+                    // check. Said, as the reader's own is, and not waited on,
+                    // since every return on Wi-Fi would only fail again.
                     IssaLog.info("ask embedding model download failed", [
                         "kind": String(describing: type(of: error)),
                     ])
-                    self?.embeddingModelState = .failed(Self.downloadErrorMessage(for: error))
+                    if self.settings?.askSearchModelWaiting == true { self.settings?.askSearchModelWaiting = false }
+                    self.embeddingModelState = .failed(Self.downloadErrorMessage(for: error))
                 }
-                self?.refreshSearchModelBytes()
+                self.refreshSearchModelBytes()
+                if checkAgain { self.recheckWaitingSearchModel() }
             }
         }
     }
+
+    /// Whether an automatic download that stopped with `error` is helped by
+    /// waiting for Wi-Fi (1.12.1): the network went, would not carry it, or
+    /// answered with an error of its own. Anything else — no room on the
+    /// disk, files that fail their check, a file that cannot be written —
+    /// fails the same way however long it waits, so the reader is told.
+    static func waitingCanCure(_ error: any Error) -> Bool {
+        if let urlError = error as? URLError {
+            return !fileErrorCodes.contains(urlError.code)
+        }
+        if case .downloadFailed? = error as? CoreMLEmbeddingModel.ModelError {
+            return true
+        }
+        return false
+    }
+
+    /// The URL loading errors about this device's files, not the network.
+    private static let fileErrorCodes: Set<URLError.Code> = [
+        .cannotCreateFile, .cannotOpenFile, .cannotCloseFile, .cannotWriteToFile, .cannotRemoveFile,
+        .cannotMoveFile, .fileDoesNotExist, .fileIsDirectory, .noPermissionsToReadFile,
+    ]
 
     /// The model is in place: whatever was waiting for it has its answer.
     private func embeddingDownloadFinished() {
@@ -726,7 +770,40 @@ final class AskCoordinator {
     /// Remembered, as Remove is: nothing downloads the model by itself again
     /// until they tap Download.
     func cancelEmbeddingModelDownload() {
+        let automatic = embeddingDownloadMode == .automatic && isDownloadingModel
+        let stopping = embeddingDownloadTask
         declineSearchModel()
+        stopEmbeddingDownload()
+        // A download the app started keeps what it had checked when it is
+        // stopped, since the app stops one itself on a metered network to
+        // carry on later. The reader's Cancel leaves nothing, so those files
+        // go here, once the download has let go of them.
+        guard automatic, !embeddingModelState.isReady, let files = searchModelFiles else { return }
+        let previous = pendingModelRemoval
+        pendingModelRemoval = Task { [weak self] in
+            await stopping?.value
+            await previous?.value
+            await files.removeModel()
+            self?.refreshSearchModelBytes()
+        }
+    }
+
+    /// An automatic download that finds itself on a metered network stops,
+    /// and waits for Wi-Fi (1.12.1).
+    ///
+    /// Its requests to this project's release refuse such a network already,
+    /// but the App Store's pack is fetched under the system's rules, so the
+    /// rest of it could have arrived over cellular without the question the
+    /// reader is asked before that. Not declined: it carries on from what it
+    /// had checked when the app is next in front on Wi-Fi. The reader's own
+    /// downloads — Download, and Download Now — keep going.
+    ///
+    /// Heard only while the app runs: a fetch the system carries on while the
+    /// app is suspended cannot be stopped until the app runs again.
+    private func stopAutomaticDownloadOffWiFi() {
+        guard isDownloadingModel, embeddingDownloadMode == .automatic else { return }
+        IssaLog.info("ask embedding model automatic download stopped", ["kind": "meteredNetwork"])
+        settings?.askSearchModelWaiting = true
         stopEmbeddingDownload()
     }
 
@@ -810,11 +887,14 @@ final class AskCoordinator {
     /// (1.12.1): if the phone locks, it stops, waits, and carries on the next
     /// time the app is in front on Wi-Fi.
     private func holdAwakeWhileDownloading() {
-        let downloading = if case .downloading = embeddingModelState { true } else { false }
-        let held = downloading && embeddingDownloadMode != .automatic
+        let held = isDownloadingModel && embeddingDownloadMode != .automatic
         guard held != holdsAwakeForDownload else { return }
         holdsAwakeForDownload = held
         downloadWake(held)
+    }
+
+    private var isDownloadingModel: Bool {
+        if case .downloading = embeddingModelState { true } else { false }
     }
 
     // MARK: - The search model by itself (1.12.1)
@@ -875,6 +955,18 @@ final class AskCoordinator {
     }
 
     private func networkChanged() {
+        switch network?.current ?? .offline {
+        case .metered:
+            stopAutomaticDownloadOffWiFi()
+        case .unmetered where asksToDownloadSearchModel:
+            // Asked about a metered network that this no longer is: the
+            // question is put away, and the download starts as it would have
+            // on Wi-Fi, once the conditions have been read again.
+            asksToDownloadSearchModel = false
+            settings?.askSearchModelWaiting = true
+        case .unmetered, .offline:
+            break
+        }
         if isInFront { recheckWaitingSearchModel() }
     }
 
@@ -909,7 +1001,8 @@ final class AskCoordinator {
     /// The reader's answer to "Download the search model now?". Download
     /// Now is their word for this network, so the attempt may use one in Low
     /// Data Mode; Wait for Wi-Fi leaves it to the next time the app is in
-    /// front on Wi-Fi.
+    /// front on Wi-Fi, which may be now: the network can have changed while
+    /// the question was up.
     func answerSearchModelPrompt(downloadNow: Bool) {
         asksToDownloadSearchModel = false
         if downloadNow {
@@ -917,6 +1010,7 @@ final class AskCoordinator {
             startEmbeddingDownload(.confirmed)
         } else {
             settings?.askSearchModelWaiting = true
+            recheckWaitingSearchModel()
         }
     }
 
@@ -1545,6 +1639,9 @@ final class AskCoordinator {
         // active, because it never stopped being.
         if !isAnyWindowInFront() {
             isInFront = false
+            // Its stop, if the phone locks, may be reported only after the
+            // app is back (`automaticDownloadLeftTheFront`).
+            if isDownloadingModel, embeddingDownloadMode == .automatic { automaticDownloadLeftTheFront = true }
             cancelEarlierWarmUp()
             embeddingScheduler.appDidEnterBackground(hasWorkingJob: hasWorkingJob)
             if !hasWorkingJob {

@@ -15,8 +15,11 @@ import Security
 /// The pack is on-demand, so nothing is fetched until the app asks: when the
 /// reader taps Download, or, since 1.12.1, switches on Apple's servers or an
 /// AI account (`SearchModelAutoDownload`). How the pack travels is the
-/// system's: an automatic download's hold to unmetered networks applies to
-/// the GitHub route only.
+/// system's, which no request of ours governs: an automatic download is held
+/// to unmetered networks here by the coordinator, which stops it when the
+/// network turns metered, and the stop drops the pack and its fetch
+/// (`AskCoordinator.stopAutomaticDownloadOffWiFi`).
+///
 /// It is only a way of getting the files: the model copies them out, checks
 /// them against the digests built into the app, and then has this drop the
 /// pack. Nothing is loaded from the pack itself.
