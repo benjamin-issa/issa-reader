@@ -2290,9 +2290,7 @@ public final class AppModel {
     /// edition with audio: a read-along on its way out is off the car's shelf
     /// at once, whether or not the ebook beside it is staying.
     private func applyPendingRemovalToDownloadedSet() {
-        // A book whose only file is a series' hidden copy is not one the
-        // reader downloaded: not on the shelf, not counted, not offered.
-        let visibleOnDisk = downloadedOnDisk.subtracting(hiddenOnlyOnDisk)
+        let visibleOnDisk = visibleDownloadsOnDisk
         guard let pending = pendingRemoval else {
             downloadedUUIDs = visibleOnDisk
             setDownloadedAudio(downloadedAudioOnDisk)
@@ -2309,6 +2307,16 @@ public final class AppModel {
             ? downloadedAudioOnDisk
             : downloadedAudioOnDisk.subtracting([pending.bookUUID]))
     }
+
+    /// The books the reader downloaded, as the disk has them: `downloadedUUIDs`
+    /// before the undo window is applied.
+    ///
+    /// A book whose only file is a series' hidden copy is not one the reader
+    /// downloaded: not on the shelf, not counted, not offered. A book whose
+    /// removal is still in its window is: Undo brings it back, so what the
+    /// series' copies are kept for (`cleanUpSeriesEbooks`) counts it until the
+    /// removal is carried out, which asks again.
+    var visibleDownloadsOnDisk: Set<String> { downloadedOnDisk.subtracting(hiddenOnlyOnDisk) }
 
     /// Only a change is assigned. Nothing but the car watches this set, every
     /// refresh arrives here, and nearly all of them find what was already

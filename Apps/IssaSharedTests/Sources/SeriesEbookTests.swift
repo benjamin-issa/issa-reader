@@ -875,6 +875,61 @@ extension WidgetStorage {
             #expect(rig.server.requests.isEmpty)
             #expect(rig.exists(rig.b1, .ebook))
         }
+
+        // MARK: - Another removal inside an undo window
+
+        @Test("a removal carried out inside another's undo window keeps the copies Undo brings back")
+        func cleanUpCountsTheBookInItsWindow() async throws {
+            let rig = try await Rig()
+            defer { rig.tearDown() }
+            let app = rig.app
+            try rig.plant(rig.b3, .readaloud)
+            try rig.hide(rig.b1)
+            try rig.hide(rig.b2)
+            // A file whose book has left the library, for the orphan sweep.
+            let orphan = UUID().uuidString.lowercased()
+            let orphanURL = BookContentService.localURL(
+                in: BookContentService.defaultDirectory(), bookUUID: orphan, format: .ebook)
+            try rig.ebookBytes.write(to: orphanURL)
+            defer { try? FileManager.default.removeItem(at: orphanURL) }
+            app.refreshDownloadedSet()
+
+            app.removeDownload(bookUUID: rig.b3.uuid, format: .readaloud, title: "Book 3", undoWindow: .seconds(600))
+            app.removeDownload(bookUUID: orphan, format: .ebook)
+            #expect(!FileManager.default.fileExists(atPath: orphanURL.path))
+            #expect(rig.exists(rig.b1, .ebook) && rig.exists(rig.b2, .ebook), "gone before Undo could bring them back")
+
+            app.undoPendingRemoval()
+            #expect(rig.exists(rig.b3, .readaloud))
+            #expect(rig.marked(rig.b1) && rig.marked(rig.b2))
+            #expect(app.seriesHiddenEbooks == [rig.b1.uuid, rig.b2.uuid])
+
+            // The removal carried out asks again, and they go.
+            app.removeDownload(bookUUID: rig.b3.uuid, format: .readaloud, title: "Book 3", undoWindow: .seconds(600))
+            app.commitPendingRemoval()
+            #expect(!rig.exists(rig.b1, .ebook) && !rig.exists(rig.b2, .ebook))
+        }
+
+        @Test("the queue still counts a book inside its undo window as needing its earlier books")
+        func theQueueCountsTheBookInItsWindow() async throws {
+            let rig = try await Rig()
+            defer { rig.tearDown() }
+            let app = rig.app
+            try rig.plant(rig.b2, .readaloud)
+            app.refreshDownloadedSet()
+            app.removeDownload(bookUUID: rig.b2.uuid, format: .readaloud, title: "Book 2", undoWindow: .seconds(600))
+            app.seriesEbookQueue = [rig.b1.uuid]
+
+            app.resumeSeriesEbooks()
+
+            let landed = await Self.until { app.seriesHiddenEbooks.contains(rig.b1.uuid) }
+            #expect(landed, "dropped while book 2 could still come back")
+            app.undoPendingRemoval()
+            #expect(rig.exists(rig.b1, .ebook))
+            app.removeDownload(bookUUID: rig.b2.uuid, format: .readaloud, title: "Book 2", undoWindow: .seconds(600))
+            app.commitPendingRemoval()
+            #expect(!rig.exists(rig.b1, .ebook))
+        }
     }
 }
 

@@ -272,12 +272,15 @@ extension AppModel {
         let catalogue = seriesCatalogue
         let text = seriesTextOnDevice()
         let removed = context.removedByHand()
+        // Counting a book whose removal is still in its undo window: Undo
+        // brings it back, and its copies with it.
+        let visible = visibleDownloadsOnDisk
         while let uuid = seriesEbookQueue.first {
             let job = DownloadManager.Job(bookUUID: uuid, format: .ebook)
             guard let book = bookByUUID[uuid],
                   let bytes = SeriesEbookPlan.fetchableBytes(of: book),
                   !removed.contains(uuid), !text.contains(uuid),
-                  SeriesEbookPlan.needed([uuid], byVisible: downloadedUUIDs, catalogue: catalogue,
+                  SeriesEbookPlan.needed([uuid], byVisible: visible, catalogue: catalogue,
                                          textOnDevice: text).contains(uuid)
             else {
                 dropFromSeriesQueue(uuid)
@@ -390,11 +393,16 @@ extension AppModel {
     /// Only books still in the library: one that has left is an orphan, and
     /// goes with the orphans. With no catalogue to ask, nothing is decided,
     /// until a later removal asks again.
+    ///
+    /// A book whose removal is in its undo window still needs its copies:
+    /// another removal carried out meanwhile (the orphan sweep, a book
+    /// screen's Remove) asks here too, and Undo would bring the book back
+    /// without them. Its own removal, carried out, asks again.
     func cleanUpSeriesEbooks() {
         let candidates = seriesHiddenMarks.union(seriesEbookQueue).filter { bookByUUID[$0] != nil }
         guard !candidates.isEmpty, !books.isEmpty else { return }
         let needed = SeriesEbookPlan.needed(
-            candidates, byVisible: downloadedUUIDs, catalogue: seriesCatalogue,
+            candidates, byVisible: visibleDownloadsOnDisk, catalogue: seriesCatalogue,
             textOnDevice: seriesTextOnDevice())
         for uuid in candidates.subtracting(needed).sorted() {
             discardSeriesEbook(of: uuid, reason: "no later book needs it")
