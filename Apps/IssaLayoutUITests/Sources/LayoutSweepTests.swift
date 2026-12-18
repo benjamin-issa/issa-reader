@@ -1440,42 +1440,23 @@ final class LayoutSweepTests: XCTestCase {
         confirm.tap()
         XCTAssertTrue(addOpenAIKey.waitForExistence(timeout: 10), "the key was not removed")
 
-        // Down the rest of the page, in its own order. The search model used
-        // to be looked at before the accounts, from the foot of the page and
-        // back up; with the section between them that way back is, at the
-        // largest text, longer than `settle` drags.
-        //
-        // What is sent, in one place, under the cards: from its heading, and
-        // again from its last row where one screen does not hold it all (a
-        // small phone, the largest text).
-        let sentHeading = sentence(startingWith: "What is sent when you ask", in: app)
-        let sentLast = sentence(startingWith: "Never sent:", in: app)
-        reveal(sentHeading, in: app)
-        XCTAssertTrue(sentHeading.exists, "the section that says what is sent is missing")
-        bringToTop(sentHeading, in: app)
-        // Every row a device that answers, with Apple's servers offered, has:
-        // by its own words, so a row that lost them is a row missing.
-        for row in [
-            "To Apple’s servers:", "To your AI account:", "Across a series:",
-            "Books you added from your files are sent the same way when you ask about them.", "In a follow-up:",
-            "Spoken questions are turned into text", "OpenAI also gets a random caching code",
-        ] {
-            XCTAssertTrue(sentence(startingWith: row, in: app).exists, "no “\(row)” row under What is sent")
+        // What each place is sent, in its own card's band (1.12.1): the
+        // Default picker's line, in place of the labels. Read by identity, so
+        // a band that lost its line is caught on the card it left, and with no
+        // scrolling: the page is not a lazy list, and the bands are in its
+        // tree wherever it stands. The section that said it all again under
+        // the cards is gone.
+        let sending = "Your questions and the book up to this point."
+        for card in ["apple", "accounts"] {
+            let band = app.descendants(matching: .any)["settings.ask.place.\(card).band"].firstMatch
+            XCTAssertTrue(band.waitForExistence(timeout: 10), "the \(card) card has no band")
+            XCTAssertTrue(band.label.hasSuffix(": \(sending)"), "the \(card) card's band says “\(band.label)”")
         }
-        // The device's row by its end: the device's card begins "On this" too.
-        XCTAssertTrue(app.descendants(matching: .any)
-            .matching(NSPredicate(format: "label ENDSWITH %@", ": nothing. The answer is made here.")).firstMatch.exists,
-            "no row for the device under What is sent")
-        capture(app, "askSent")
-        if !(sentLast.exists && sentLast.isHittable && app.frame.contains(sentLast.frame)) {
-            // To the top, not merely into reach: at the largest text the row
-            // is most of a screen, and one that can be tapped at the foot of
-            // the page is still mostly under the tab bar.
-            reveal(sentLast, in: app)
-            bringToTop(sentLast, in: app)
-            capture(app, "askSentEnd")
-        }
-        XCTAssertTrue(sentLast.exists, "the section does not end on what is never sent")
+        let deviceBand = app.descendants(matching: .any)["settings.ask.place.device.band"].firstMatch
+        XCTAssertTrue(deviceBand.exists, "the device's card has no band")
+        XCTAssertFalse(deviceBand.label.contains(sending), "the device's card says something leaves it")
+        XCTAssertFalse(sentence(startingWith: "What is sent when you ask", in: app).exists,
+                       "the section under the cards is back")
 
         // The search model, and how it works.
         let howItWorks = app.buttons["settings.ask.searchModel.howItWorks"].firstMatch
@@ -1581,6 +1562,26 @@ final class LayoutSweepTests: XCTestCase {
         defaultRow.tap()
         XCTAssertTrue(app.descendants(matching: .any)["screen.ask.default"].waitForExistence(timeout: 10))
         capture(app, "askAIDefault")
+        // Each row says what that place is sent, under its chip (1.12.1). By
+        // identity, and on the rows after the first as well — the device in
+        // the middle, Apple's servers last — so a line drawn only on the
+        // default's row, or the default's line on every row, is caught. Top
+        // to bottom, each brought into view first: at the largest text the
+        // list has not built its last rows until they are scrolled to.
+        let sending = "Your questions and the book up to this point."
+        for (row, line) in [
+            ("ask.default.openai", sending),
+            ("ask.default.device", "The answer is made on this"),
+            ("ask.default.cloud", sending),
+        ] {
+            let place = app.buttons[row].firstMatch
+            reveal(place, in: app)
+            XCTAssertTrue(place.exists, "no \(row) row")
+            XCTAssertTrue(place.label.contains(line), "\(row) says “\(place.label)”")
+            if row == "ask.default.device" {
+                XCTAssertFalse(place.label.contains(sending), "the device's row says something leaves it")
+            }
+        }
         // At the largest text size the follow-up line under each place puts
         // the switched-off accounts screens below, where a list has not built
         // their rows yet; bring the row up before looking for it.

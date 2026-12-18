@@ -137,10 +137,6 @@ struct AskAISettingsPage: View {
                         if showsAppleCard { appleCard }
                         accountsCard
                     }
-                    AskSectionHeader(title: AskAICopy.sentHeader)
-                    AskWhatIsSentCard(facts: AskSentFact.shown(
-                        deviceAnswers: deviceSupported, appleServersShown: showsAppleCard,
-                    ))
                     AskSectionHeader(title: AskAICopy.skipParatextHeader)
                     HStack(spacing: 12) {
                         Text(AskAICopy.skipParatextTitle)
@@ -393,6 +389,7 @@ struct AskAISettingsPage: View {
             isDefault: defaultPlace == .cloud,
             subtitle: usable ? AskAICopy.appleSubtitle : AskAICopy.appleSubtitleUnavailable,
             disclosure: .apple,
+            bandSentence: Self.appleBandSentence,
             facts: [
                 AskFact(symbol: "creditcard", text: AskAICopy.appleFactCost),
                 AskFact(symbol: "bubble.left.and.bubble.right", text: AskAICopy.factFollowUps),
@@ -412,7 +409,17 @@ struct AskAISettingsPage: View {
         .opacity(usable ? 1 : 0.6)
     }
 
+    /// The line in the card's band: what Apple's servers are sent, in the
+    /// Default picker's words for them.
+    static var appleBandSentence: String { AskAICopy.sent(for: .cloud) }
+
     // MARK: - Your AI accounts
+
+    /// The line in the card's band: what an account is sent. Every account is
+    /// sent the same, so the first in the usual order speaks for them all.
+    static var accountsBandSentence: String {
+        AskAICopy.sent(for: AskAnswerer(AskDefaults.providerOrder[0]))
+    }
 
     private var accountsCard: some View {
         AskPlaceCard(
@@ -421,6 +428,7 @@ struct AskAISettingsPage: View {
             title: AskAICopy.accountsTitle,
             subtitle: AskAICopy.accountsSubtitle,
             disclosure: .accounts,
+            bandSentence: Self.accountsBandSentence,
             facts: [
                 AskFact(symbol: "creditcard", text: AskAICopy.accountsFactCost),
                 AskFact(symbol: "bubble.left.and.bubble.right", text: AskAICopy.factFollowUps),
@@ -795,6 +803,12 @@ struct AskDefaultPicker: View {
                             VStack(alignment: .leading, spacing: 6) {
                                 Text(title(place)).foregroundStyle(Palette.ink)
                                 chip(place)
+                                // What it is sent (1.12.1), in the words the
+                                // cards on the Ask AI page use.
+                                Text(Self.sentLine(for: place))
+                                    .font(.footnote)
+                                    .foregroundStyle(Palette.ink)
+                                    .fixedSize(horizontal: false, vertical: true)
                                 // Which places take follow-ups (1.10.0).
                                 Text(AskAICopy.followUpFact(for: place))
                                     .font(.footnote)
@@ -861,6 +875,9 @@ struct AskDefaultPicker: View {
             place, model: place.provider.flatMap { coordinator.keys.registration(for: $0)?.model.displayName },
         )
     }
+
+    /// The line under a place's chip: what it is sent.
+    static func sentLine(for place: AskAnswerer) -> String { AskAICopy.sent(for: place) }
 
     private func chip(_ place: AskAnswerer) -> some View {
         switch place {
