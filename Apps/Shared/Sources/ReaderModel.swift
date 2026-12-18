@@ -1013,19 +1013,32 @@ public final class ReaderModel {
                 // reached the device under a different set of names — the case
                 // that dropped a listener at chapter one — and the progression
                 // landing below is a guess where the anchor would have been
-                // exact.
-                if position.locator.isAudioScaled, let anchor, landing.how != .audioAnchor {
-                    IssaLog.warning("audio anchor names no file in the overlay", [
-                        "book": book.title,
-                        "anchorHref": anchor.audioHref,
-                        "narratedFiles": String(Set(timeline.entries.map(\.audioHref)).count),
-                    ])
+                // exact. Only for an anchor that would have been used: one
+                // older than the position is set aside whatever it names.
+                if position.locator.isAudioScaled, let anchor {
+                    if !anchor.isNewerThan(position.writtenAt) {
+                        IssaLog.info("audio anchor older than stored position", [
+                            "book": book.title, "anchorHref": anchor.audioHref,
+                        ])
+                    } else if landing.how != .audioAnchor {
+                        IssaLog.warning("audio anchor names no file in the overlay", [
+                            "book": book.title,
+                            "anchorHref": anchor.audioHref,
+                            "narratedFiles": String(Set(timeline.entries.map(\.audioHref)).count),
+                        ])
+                    }
                 }
                 switch landing.how {
                 case .storedHref:
                     break
                 case .audioAnchor:
                     IssaLog.info("stored position resolved by audio anchor", [
+                        "book": book.title,
+                        "fragment": landing.restoring?.sentenceID ?? "none",
+                        "chapter": String(landing.index ?? -1),
+                    ])
+                case .olderAudioAnchor:
+                    IssaLog.info("stored position resolved by an older audio anchor", [
                         "book": book.title,
                         "fragment": landing.restoring?.sentenceID ?? "none",
                         "chapter": String(landing.index ?? -1),
@@ -1579,10 +1592,14 @@ public final class ReaderModel {
         enum How: String {
             /// The stored locator named a spine item outright.
             case storedHref
-            /// An audio position, placed through the media overlay.
+            /// An audio position, placed through the media overlay by an
+            /// anchor written after it.
             case audioAnchor
             /// The whole-book fraction, which is a guess but a bounded one.
             case progression
+            /// An audio position with no fraction to land by, placed through
+            /// the overlay by an anchor older than it: the last resort.
+            case olderAudioAnchor
             /// Nothing this package can resolve.
             case none
         }
@@ -1599,6 +1616,13 @@ public final class ReaderModel {
     /// an anchor written by the car, a text position that must be untouched by
     /// either. It used to be forty lines inline in `open()`, reachable only by
     /// downloading a book over a network.
+    ///
+    /// - Parameter storedAt: when the stored position was written
+    ///   (`StoredPosition.writtenAt`). An anchor is trusted over the position's
+    ///   own fraction only when it was written after it, the rule
+    ///   `ListeningResume` already starts the car by: the anchor is this
+    ///   device's last record of the voice, and a position another device
+    ///   saved since is where the reader is now.
     static func resolveLanding(
         stored: ReadiumLocator?,
         storedAt: Date?,
@@ -1626,19 +1650,25 @@ public final class ReaderModel {
         // shared rather than copied, because the hand-off back from the car
         // does the same thing while the book is already open and two copies of
         // one bridge would eventually disagree about which chapter a track is.
-        if stored.isAudioScaled, let anchor,
-           let placed = ListeningHandoff.place(anchor, in: package, timeline: timeline)
-        {
-            let (index, entry) = placed
-            return Landing(
-                index: index,
-                restoring: ReadiumLocator(
-                    href: package.spine[index].href,
-                    type: "application/xhtml+xml",
-                    locations: .init(fragments: [entry.fragmentID]),
-                ),
-                how: .audioAnchor)
-        }
+        //
+        // Only an anchor newer than the position, though. The anchor is this
+        // device's record of where a voice last was; a position written after
+        // it — by the audiobook on another device, say — is where the listener
+        // has got to since, and the old anchor opened the book back where the
+        // voice had been.
+        let placed: Landing? = stored.isAudioScaled ? anchor.flatMap { anchor in
+            ListeningHandoff.place(anchor, in: package, timeline: timeline).map { placed in
+                Landing(
+                    index: placed.spineIndex,
+                    restoring: ReadiumLocator(
+                        href: package.spine[placed.spineIndex].href,
+                        type: "application/xhtml+xml",
+                        locations: .init(fragments: [placed.entry.fragmentID]),
+                    ),
+                    how: anchor.isNewerThan(storedAt) ? .audioAnchor : .olderAudioAnchor)
+            }
+        } : nil
+        if let placed, placed.how == .audioAnchor { return placed }
         // An href no spine entry can match — an audiobook position, whose href
         // is an audio track's path, or a chapter file a revision renamed. The
         // whole-book progression still says roughly where the reader was, so
@@ -1663,6 +1693,9 @@ public final class ReaderModel {
                 ),
                 how: .progression)
         }
+        // An older anchor is still a sentence of this book, which beats the
+        // front of it when the position has no fraction to go by.
+        if let placed { return placed }
         return Landing(index: nil, restoring: stored, how: .none)
     }
 
