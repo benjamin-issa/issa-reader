@@ -1009,6 +1009,64 @@ extension WidgetStorage {
             app.commitPendingRemoval()
             #expect(!rig.exists(rig.b1, .ebook))
         }
+
+        // MARK: - A fetch that cannot succeed
+
+        @Test("a fetch the server keeps refusing is given up after three tries, counted across launches, and holds for Wi-Fi do not count")
+        func aFetchThatKeepsFailingIsGivenUp() async throws {
+            let rig = try await Rig()
+            defer { rig.tearDown() }
+            let app = rig.app
+            rig.server.refuse { $0.contains("format=ebook") }
+            func tries() -> Int { rig.server.requests.filter { $0.book == rig.b1.uuid }.count }
+            func cameForward() {
+                app.setForeground(false)
+                app.setForeground(true)
+            }
+
+            // Held for Wi-Fi, through several returns to the app: no try, no count.
+            rig.manager.wifiOnly = true
+            app.meteredNetworkOverride = true
+            try rig.land(rig.b2, .readaloud)
+            for _ in 0 ..< 3 { cameForward() }
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(app.seriesEbookQueue == [rig.b1.uuid])
+            #expect(tries() == 0)
+            #expect(app.seriesEbookFailures.isEmpty, "a hold is not a failure")
+
+            app.meteredNetworkOverride = false
+            var failed = await Self.until { tries() == 1 && app.seriesEbookPaused }
+            try #require(failed)
+            #expect(app.seriesEbookFailures == [rig.b1.uuid: 1])
+            #expect(app.seriesEbookQueue == [rig.b1.uuid])
+
+            cameForward()
+            failed = await Self.until { tries() == 2 && app.seriesEbookPaused }
+            try #require(failed)
+            #expect(app.seriesEbookFailures == [rig.b1.uuid: 2])
+            // What the next launch reads back.
+            let next = AppModel(keychain: LifecycleTokens(), notificationCentre: NotificationCenter())
+            next.seriesEbookStore = app.seriesEbookStore
+            next.installDownloadHooks()
+            #expect(next.seriesEbookQueue == [rig.b1.uuid])
+            #expect(next.seriesEbookFailures == [rig.b1.uuid: 2], "a relaunch started the count again")
+
+            cameForward()
+            let givenUp = await Self.until { tries() == 3 && app.seriesEbookQueue.isEmpty }
+            #expect(givenUp, "tries: \(tries()), queue: \(app.seriesEbookQueue)")
+            #expect(app.seriesEbookFailures.isEmpty)
+            #expect(!rig.marked(rig.b1))
+            #expect(!rig.exists(rig.b1, .ebook))
+            #expect(app.downloadRefusals.isEmpty)
+            #expect(app.downloadsPending.isEmpty)
+
+            cameForward()
+            try await Task.sleep(for: .milliseconds(400))
+            #expect(tries() == 3, "asked again after being given up")
+            // Given up, so the Ask sheet's card offers it again.
+            let resolution = AskSeriesResolution.resolve(for: rig.b2, app: app, local: nil)
+            #expect(resolution.downloadableMissing.map(\.book.uuid) == [rig.b1.uuid])
+        }
     }
 }
 

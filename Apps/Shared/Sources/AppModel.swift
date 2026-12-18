@@ -257,12 +257,31 @@ public final class AppModel {
         didSet {
             guard seriesEbookQueue != oldValue else { return }
             seriesEbookStore?.set(seriesEbookQueue, forKey: Self.seriesEbookQueueKey)
+            // A book that leaves the queue, whatever for, takes its count of
+            // failed tries with it: planned again, it starts afresh.
+            if seriesEbookFailures.keys.contains(where: { !seriesEbookQueue.contains($0) }) {
+                seriesEbookFailures = seriesEbookFailures.filter { seriesEbookQueue.contains($0.key) }
+            }
         }
     }
     /// Where the queue is kept: `.standard` in the app, a suite of a test's
     /// own or nil in a test.
     @ObservationIgnored var seriesEbookStore: UserDefaults? = .standard
     nonisolated static let seriesEbookQueueKey = "issa.ask.seriesHiddenPending"
+    /// How many times each queued book's hidden fetch has failed, kept with
+    /// the queue so a relaunch does not start the count again
+    /// (`seriesFetchFailed`). A hold for Wi-Fi is not a failure.
+    @ObservationIgnored var seriesEbookFailures: [String: Int] = [:] {
+        didSet {
+            guard seriesEbookFailures != oldValue else { return }
+            seriesEbookStore?.set(seriesEbookFailures, forKey: Self.seriesEbookFailuresKey)
+        }
+    }
+    nonisolated static let seriesEbookFailuresKey = "issa.ask.seriesHiddenFailures"
+    /// The tries a hidden fetch has before its book leaves the queue. A server
+    /// that answers 404 or 500 for one ebook, or serves a file that will not
+    /// open, would otherwise be asked again on every return to the app.
+    nonisolated static let seriesEbookAttempts = 3
     /// Books that landed, visibly, while the server had not yet said whose
     /// session this is, so the series' gate could not open for them.
     ///

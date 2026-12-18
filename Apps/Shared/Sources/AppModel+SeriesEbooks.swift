@@ -25,6 +25,13 @@ extension AppModel {
         {
             seriesLandingsAwaitingIdentity = kept + seriesLandingsAwaitingIdentity.filter { !kept.contains($0) }
         }
+        // And how often each queued book's fetch has failed.
+        if let kept = seriesEbookStore?.dictionary(forKey: Self.seriesEbookFailuresKey) as? [String: Int],
+           !kept.isEmpty
+        {
+            seriesEbookFailures = kept.merging(seriesEbookFailures, uniquingKeysWith: max)
+                .filter { seriesEbookQueue.contains($0.key) }
+        }
         #endif
     }
 
@@ -383,8 +390,8 @@ extension AppModel {
     /// A hidden fetch did not arrive. Its mark and anything it had received
     /// go, so nothing half-fetched or marked is left behind, and the book
     /// waits at the back of the queue for the next time the app is in front
-    /// on an allowed network. Nothing is said anywhere: the reader never
-    /// asked for it.
+    /// on an allowed network, three tries in all. Nothing is said anywhere:
+    /// the reader never asked for it.
     func seriesFetchFailed(_ uuid: String) {
         let job = DownloadManager.Job(bookUUID: uuid, format: .ebook)
         // `cancel` drops the resume data the system's partial file hangs on,
@@ -397,12 +404,26 @@ extension AppModel {
             BookContentService.unmarkSeriesHidden(bookUUID: uuid)
         }
         seriesHiddenMarks.remove(uuid)
+        // Counted, across launches. The last of `seriesEbookAttempts` gives
+        // the book up, as one with no room is: off the queue, and the Ask
+        // sheet's card offers it again. One assignment, so the count is not
+        // let go of with the book in between.
+        let failures = (seriesEbookFailures[uuid] ?? 0) + 1
         if let index = seriesEbookQueue.firstIndex(of: uuid) {
-            seriesEbookQueue.remove(at: index)
-            seriesEbookQueue.append(uuid)
+            var queue = seriesEbookQueue
+            queue.remove(at: index)
+            if failures < Self.seriesEbookAttempts { queue.append(uuid) }
+            seriesEbookQueue = queue
         }
         seriesEbookPaused = true
-        IssaLog.warning("series ebook fetch failed; waiting to try again", ["book": uuid])
+        if seriesEbookQueue.contains(uuid) {
+            seriesEbookFailures[uuid] = failures
+            IssaLog.warning("series ebook fetch failed; waiting to try again", [
+                "book": uuid, "failures": String(failures),
+            ])
+        } else {
+            IssaLog.warning("series ebook given up", ["book": uuid, "failures": String(failures)])
+        }
     }
 
     /// Removes a book's hidden copy, or stops its hidden fetch, and forgets it
