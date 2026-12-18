@@ -368,8 +368,10 @@ for a complication's tap, with `-IssaUITestOpenURLFirst` to hand it over just
 before the app first comes to the front); what is playing is set by
 `-IssaUITestPhoneNowPlaying now|late|stale` (the iPhone's word that a book is
 playing), `-IssaUITestPhoneStartsAudio late|beforeModel` (watchOS's word that
-the iPhone has started) and `-IssaUITestWatchSounding <bookID>` (the Watch's
-own player sounding that book); the books behind them are a real read-along
+the iPhone has started), `-IssaUITestWatchSounding <bookID>` (the Watch's
+own player sounding that book) and `-IssaUITestCodeApprovedAfter <polls>`
+(the code screen's library approves the first code it handed out once it has
+been polled that many times); the books behind them are a real read-along
 bundled with Debug builds only, so a book opens in the real player. The record is
 `.build/watch-ui-check/summary.txt`. A whole run rewrites the three contact
 sheets in `docs/screenshots/watch/_sheets/`, which are read by eye: the 42 mm
@@ -411,7 +413,7 @@ seen is recorded:
   starts a book — a Finished screen, the Remove question, "Sign out of this
   Watch?", a code screen and the player's Speed list — Now Playing comes up
   over it: the question and the list close with nothing removed or signed out,
-  the code screen is still under Now Playing with its code, and the Finished
+  the code screen is still under Now Playing with its code (approving that code once back from Now Playing signs the Watch in), and the Finished
   screen and the sign-in news come back, unread, when Now Playing is left. Tap
   a complication while the iPhone plays: the book tapped opens, and the next
   raise shows Now Playing. After "Play on iPhone", the next raise shows Now
