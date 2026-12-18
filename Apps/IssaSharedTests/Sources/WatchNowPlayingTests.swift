@@ -169,8 +169,8 @@ extension WidgetStorage {
             let reachable = fixture.transport.presence
             var away = reachable
             away.isReachable = false
-            fixture.transport.watchBecomes(away)
             let sent = fixture.transport.contexts.count
+            fixture.transport.watchBecomes(away)
             #expect(fixture.transport.contexts.count == sent, "a Watch going out of reach was told again")
             // A second on, so the new time is another time.
             try await Task.sleep(for: .milliseconds(1_100))
