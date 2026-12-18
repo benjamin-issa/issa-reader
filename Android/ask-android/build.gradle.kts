@@ -43,8 +43,10 @@ dependencies {
     api(project(":ask"))
     implementation(libs.mlkit.genai.prompt)
     // The search model's runtime, and of what it depends on only the native
-    // library it links (`litert`). Left out, because the model runs on the
-    // CPU backend through the runtime's own JNI and loads neither:
+    // library it links (`litert-ynnpack` from 0.21.0, which carries
+    // `libLiteRt.so` with its YNNPACK CPU kernels; `litert` before). Left
+    // out, because the model runs on the CPU backend through the runtime's
+    // own JNI and loads neither:
     // - `litert-gpu`, the GPU accelerator, 3.4 MB of native code per processor;
     // - `litert-api`, LiteRT's own Kotlin API, which the runtime does not call
     //   and which would merge into the app's manifest two foreground-service

@@ -87,7 +87,7 @@ android {
         // only, and the model is offered only in a 64-bit process
         // (`LiteRtEmbeddingModel.isSupportedOnThisDevice`). LiteRT's own
         // library also comes built for 32-bit ARM, where nothing exists to
-        // load it: 3.8 MB a 32-bit phone would download and never open.
+        // load it: 5.8 MB a 32-bit phone would download and never open.
         jniLibs.excludes += "lib/armeabi-v7a/libLiteRt.so"
     }
 }
