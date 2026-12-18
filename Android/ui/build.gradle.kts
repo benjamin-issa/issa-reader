@@ -9,7 +9,10 @@ plugins {
 
 android {
     namespace = "com.benjaminissa.issareader.ui"
-    compileSdk = 37
+    // 37.1, as Compose 1.13 asks (see the app's build file).
+    compileSdk {
+        version = release(37) { minorApiLevel = 1 }
+    }
     defaultConfig {
         minSdk = 30
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

@@ -149,82 +149,58 @@ object AskAICopy {
     const val ACCOUNT_ADD = "Add"
     fun accountSwitch(kind: ProviderKind): String = "Use ${kind.nameInSentence} in Ask AI"
 
-    // What is sent when you ask
+    // What each place is sent, in one line
     //
-    // One row each, under the cards (`AskSentFact`), in the iPhone's words
-    // wherever the phone does what the iPhone does. Every row says what
-    // `AskEngine` and the two wires put in a request, and no more: a row the
-    // code stops backing comes out, it is not softened. There is no row for
-    // Apple's servers, which Android has none of.
-
-    const val SENT_HEADER = "What is sent when you ask"
-
-    /**
-     * Android's own. The iPhone's says "nothing", of a model that is Apple's
-     * and part of the system. Gemini Nano answers here too, but through ML
-     * Kit, which reports diagnostics about its own use to Google
-     * (`PRIVACY-ANDROID.md`), so the row says what the band above it says:
-     * what Issa Reader sends.
-     */
-    fun sentDevice(noun: String = AskDevice.noun): String = "On this $noun: Issa Reader sends nothing. The answer is made here."
+    // The line under each place in the Default picker, and in place of the
+    // labels on the accounts' card: one sentence per place, from [sent], so
+    // the two cannot come to say it in different words. Until 1.12.1 a
+    // section under the cards, "What is sent when you ask", said it row by
+    // row. The privacy policy keeps the detail it held; the consents and the
+    // key and manage pages keep the band's labels, the third of which says
+    // the earlier books of a series go too.
+    //
+    // The house rule (17 Dec 2026): plain words that say the most that could
+    // be sent, and no engineer's terms. The old direction, to say what the
+    // code sends "and no more", went with the section.
 
     /**
-     * "The book", not passages of it: a reader's own account is sent
-     * everything read so far, as far as the model's window takes it
-     * (`AskProfile.provider(model, kind)`).
+     * Gemini Nano's line, the iPhone's words with this phone's noun. The
+     * phone's card still says, in its band, that Issa Reader sends nothing.
      */
-    const val SENT_ACCOUNTS = "To your AI account: your question, and the book up to your place."
+    fun sentDevice(noun: String = AskDevice.noun): String = "The answer is made on this $noun."
 
-    /**
-     * "Anywhere in": an earlier book is taken as read to its end
-     * (`AskScope.Volume.earlier`), so the reader's place bounds the open book
-     * and no other. "On this phone", not "downloaded": an earlier book added
-     * from the reader's files counts as much as one downloaded from their
-     * server.
-     */
-    fun sentSeries(noun: String = AskDevice.noun): String =
-        "Across a series: passages from anywhere in the earlier books on this $noun, with their book numbers."
+    /** Every place that sends anything: a reader's own account or server. The iPhone's literal. */
+    const val SENT_SENDING = "Your questions and the book up to this point."
 
-    /**
-     * Nothing in Ask asks where a book came from: one the reader added from
-     * their files is indexed, searched and sent as one from their server is.
-     */
-    const val SENT_OWN_FILES = "Books you added from your files are sent the same way when you ask about them."
-    const val SENT_FOLLOW_UP = "In a follow-up: the earlier questions and answers of that conversation."
+    /** What [place] is sent, in the one line the picker and the accounts' card both show. */
+    fun sent(place: AskAnswerer, noun: String = AskDevice.noun): String =
+        if (place == AskAnswerer.DEVICE) sentDevice(noun) else SENT_SENDING
 
-    /**
-     * Android's own. The iPhone hears the microphone itself, and says the
-     * audio isn't saved or sent. Here the system's recogniser on the phone
-     * listens (`OnDeviceSpeech`) and hands back words: Issa Reader opens no
-     * microphone and takes none of the audio, so the row says who turns it
-     * into text and what Issa Reader does, and promises nothing for Android.
-     * "Save", not "keep": that word is held back for what another company
-     * does with what it is sent (`AskCopyRulesTest`).
-     */
-    fun sentVoice(noun: String = AskDevice.noun): String =
-        "Spoken questions are turned into text on this $noun by Android’s speech recognition. Issa Reader doesn’t save or send the audio."
-
-    /**
-     * The identifier `AskCoordinator.bookCacheKey` makes and `OpenAiWire`
-     * sends, with a key and with a ChatGPT plan alike. Anthropic is sent
-     * none.
-     */
-    fun sentOpenAiCode(noun: String = AskDevice.noun): String =
-        "OpenAI also gets a random caching code with each question, the same for one book while the app is open. " +
-            "It’s made on this $noun and says nothing about you or the book."
-
-    /**
-     * Only what no request is ever built from: the reading boundary is a
-     * clause of every read of the index, a series question opens the earlier
-     * books of that series and no others, and neither wire is handed the
-     * server or the session.
-     */
-    const val SENT_NEVER =
-        "Never sent: anything past your place in the book you’re reading, any book outside its series, or your server’s address and sign-in."
     const val BETTER_HEADER = "Better answers"
     const val SKIP_PARATEXT_HEADER = "Book extras"
     const val SKIP_PARATEXT_TITLE = "Skip intros and previews"
     const val SKIP_PARATEXT_NOTE = "Leaves out introductions, character lists, glossaries and previews in the book you’re reading."
+
+    /**
+     * "Ask across a series" (1.12.1), under "Skip intros and previews". Its
+     * note says what the switch brings with it in plain words: the earlier
+     * books' small ebooks arrive with a series book, they are listed in one
+     * place only, and a question across a series sends them. That last is the
+     * one sentence about a series the section "What is sent when you ask"
+     * carried, and Settings still has to say somewhere.
+     */
+    const val SERIES_TITLE = "Ask across a series"
+    const val SERIES_NOTE =
+        "When you download a book in a series, the ebooks of the books before it download too, if each is under 30 MB. " +
+            "They’re listed only in Downloads & storage. When you ask across a series, the earlier books are sent too."
+
+    /** Under "For Ask across a series" on Downloads & storage: why they are there, and that a removal holds. */
+    const val SERIES_HIDDEN_NOTE = "Downloaded so you can ask across a series, and shown nowhere else. One you remove isn’t downloaded this way again."
+
+    /** A hidden fetch's line while it waits its turn, waits for Wi-Fi, or is on its way. */
+    const val SERIES_HIDDEN_WAITING = "Ebook · Waiting"
+    const val SERIES_HIDDEN_WAITING_FOR_WIFI = "Ebook · Waiting for Wi-Fi"
+    fun seriesHiddenDownloading(percent: Int): String = "Ebook · Downloading · $percent%"
 
     // 06 Default picker
 
@@ -567,7 +543,9 @@ object AskAICopy {
             AskCopy.promise(noun),
             SearchModelCopy.factLeaves(noun), SearchModelCopy.FACT_TOKENS, SearchModelCopy.pageLeaves(noun),
             SearchModelCopy.PAGE_TOKENS, SearchModelCopy.SOURCE, SearchModelCopy.MOBILE_DATA_NOTE,
-            SKIP_PARATEXT_NOTE,
+            SearchModelCopy.disclosure("164.6 MB"), SearchModelCopy.readyWhy(noun), SearchModelCopy.removeMessage("164.6 MB", noun),
+            SearchModelCopy.autoMessage("164.6 MB"),
+            SKIP_PARATEXT_NOTE, SERIES_TITLE, SERIES_NOTE, SERIES_HIDDEN_NOTE,
             ADD_SERVER_SUB, bandServer("192.168.1.20:11434"), SERVER_GOVERNED_BY, serverFooter(noun), serverAddressHelp(noun),
             SERVER_INVALID_URL, SERVER_HTTP_WARNING, SERVER_FACT_COST, serverConsent("192.168.1.20:11434", noun),
             MODEL_FOOTER_SERVER, manageFooterServer(noun), removeServerTitle(noun), REMOVE_SERVER_BODY,
@@ -579,9 +557,8 @@ object AskAICopy {
             VOICE_PREPARING, VOICE_LISTENING, VOICE_DOWNLOADING, VOICE_DIDNT_CATCH_THAT, voiceMicDenied(noun),
             VOICE_UNSUPPORTED, VOICE_DOWNLOAD_FAILED, VOICE_AUDIO_UNAVAILABLE, VOICE_ACTION_LABEL,
             VOICE_STOP_LABEL, VOICE_CANCEL_LABEL, VOICE_OPEN_SETTINGS, voiceOnDeviceNote(noun), voiceDidYouMean("Alice"),
-            // Every row of "What is sent when you ask", whatever the phone shows.
-            SENT_HEADER, sentDevice(noun), SENT_ACCOUNTS, sentSeries(noun), SENT_OWN_FILES, SENT_FOLLOW_UP, sentVoice(noun),
-            sentOpenAiCode(noun), SENT_NEVER,
+            // Each place's line, in the picker and on the accounts' card.
+            sentDevice(noun), SENT_SENDING,
         ) + providers.flatMap { kind ->
             listOf(
                 bandProvider(kind), bandKey(kind), governedOne(kind).text,

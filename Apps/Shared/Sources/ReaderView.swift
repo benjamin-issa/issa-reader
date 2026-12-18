@@ -89,7 +89,10 @@ public struct ReaderScreen: View {
                 model = app.reader(
                     for: book, session: session, style: settings.style(for: book.uuid))
                 #if ISSA_UITEST_FIXTURE
-                if let model { ReadAlongOfferFixture.stage(model) }
+                if let model {
+                    ReadAlongOfferFixture.stage(model)
+                    LatestPlaceFixture.stage(model)
+                }
                 #endif
             } else {
                 #if !os(tvOS)
@@ -277,11 +280,29 @@ public struct ReaderView: View {
     /// now one ⌥⌘P away — the arrows did nothing at all until the page was
     /// clicked, and nothing on screen said why.
     @FocusState private var pageHasKeyboardFocus: Bool
+    /// The latest-place alert among them: on the Mac it is a sheet on the
+    /// window, and takes the keyboard the same way.
     private var anySheetShowing: Bool {
         showsPlayer || showsContents || showsSearch || showsAnnotations || showsTypography
-            || showsAsk
+            || showsAsk || model.latestPlaceOffer != nil
     }
     #endif
+
+    /// Whether one of the reader's own sheets is up, on this platform: the
+    /// latest-place alert is then drawn from that sheet, not from the screen
+    /// (`latestPlaceAlert(model:isTopmost:)`). Only flags that present a sheet
+    /// here: on the Mac the player is a window and Ask a popover, and neither
+    /// keeps a window sheet off the screen, so counting them would hide the
+    /// alert behind nothing. The television's reader has no sheets.
+    private var presentsReaderSheet: Bool {
+        #if os(tvOS)
+        false
+        #elseif os(macOS)
+        showsContents || showsSearch || showsAnnotations || showsTypography
+        #else
+        showsContents || showsPlayer || showsSearch || showsAnnotations || showsTypography || showsAsk
+        #endif
+    }
 
     /// Takes the model rather than making one.
     ///
@@ -517,6 +538,12 @@ public struct ReaderView: View {
             // down on quit), an update SwiftUI then had to run again.
             Task { @MainActor in app.readerDidClose(model) }
         }
+        // Another device has read this book further since this reader landed:
+        // go there, or stay here. At body level like the sheets, so it is in
+        // the hierarchy whatever the phase; and from each sheet below while
+        // that sheet is up, because the app can come back to the front with
+        // one open and the check then runs behind it.
+        .latestPlaceAlert(model: model, isTopmost: !presentsReaderSheet)
         #if os(iOS) || os(macOS)
         // Handoff: the same book, at the same place, on the Mac or the iPad.
         // Not for a book from the reader's own files, which PRIVACY.md keeps
@@ -539,6 +566,7 @@ public struct ReaderView: View {
             }
             .presentationDetents([.medium, .large])
             .macSheetSize()
+            .latestPlaceAlert(model: model)
         }
         // Not on the Mac, where the player is a window several open books can
         // share rather than a sheet owned by whichever one summoned it.
@@ -551,6 +579,7 @@ public struct ReaderView: View {
                 // content can be right to the edge and the frame around it is
                 // still system grey against warm paper.
                 .presentationBackground(Palette.paper)
+                .latestPlaceAlert(model: model)
         }
         #endif
         .sheet(isPresented: $showsSearch) {
@@ -570,6 +599,7 @@ public struct ReaderView: View {
                 .closesWhenBarsRunDownTheSide()
             }
             .macSheetSize()
+            .latestPlaceAlert(model: model)
         }
         .sheet(isPresented: $showsAnnotations) {
             NavigationStack {
@@ -580,6 +610,7 @@ public struct ReaderView: View {
             }
             .presentationDetents([.medium, .large])
             .macSheetSize()
+            .latestPlaceAlert(model: model)
         }
         // At body level like every other reader sheet, not inside pageContent:
         // that view exists only at `.ready`, while the "Aa" button lives in
@@ -612,6 +643,7 @@ public struct ReaderView: View {
             .presentationContentInteraction(.scrolls)
             #endif
             .macSheetSize()
+            .latestPlaceAlert(model: model)
         }
         #if !os(macOS)
         // Medium first so the page the question is about stays visible behind
@@ -773,6 +805,17 @@ public struct ReaderView: View {
         // be relied on to raise from a test runner.
         .onChange(of: model.phase == .ready, initial: true) { _, isReady in
             if isReady, ReadAlongOfferFixture.showsTip, model.offersReadAlong { presentReadAlongTip() }
+        }
+        // The latest-place alert's pictures: the check that `AppModel` asks
+        // for only of a reader already open, asked for here of a fresh one
+        // once it has a page.
+        .onChange(of: model.phase == .ready, initial: true) { _, isReady in
+            if isReady { LatestPlaceFixture.readerIsReady(model) }
+        }
+        // Or as the app comes back to the front, for the question asked over
+        // one of the reader's sheets.
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active, model.phase == .ready { LatestPlaceFixture.appCameBack(model) }
         }
         #endif
         #endif
@@ -2746,5 +2789,55 @@ struct PageAccessibility: ViewModifier {
         #elseif canImport(UIKit)
         UIAccessibility.post(notification: .pageScrolled, argument: model.spokenPagePosition)
         #endif
+    }
+}
+
+extension View {
+    /// The question put when another device has read the book further than the
+    /// place this reader is on: "Go to your latest place?", with Go There and
+    /// Stay Here.
+    ///
+    /// One spelling for every reader surface, which is every screen that draws
+    /// `ChapterNoticeBanner`: the phone's, the iPad's and the Mac's reader, and
+    /// the television's read-along screen. A surface that never drew it would
+    /// leave the model holding its saves for an answer nobody can give.
+    ///
+    /// Stay Here is the cancel role, so Escape on the Mac and Menu on the
+    /// remote both mean it, and an answer the reader did not mean to give costs
+    /// nothing: it writes no place by itself. The binding's setter does
+    /// nothing, because both buttons answer through the model, which takes the
+    /// offer down before anything else; taking it down here as well would race
+    /// that answer.
+    ///
+    /// `isTopmost` says whether this copy is the one that can be seen. A view
+    /// presenting a sheet cannot present an alert as well, so the reader
+    /// draws one from each of its sheets too, and the screen's own only while
+    /// none of them is up (`presentsReaderSheet`). Exactly one copy is live at
+    /// a time: with two bound to one offer UIKit refuses one, and what SwiftUI
+    /// then does with a presentation it was refused is not something to rely
+    /// on.
+    ///
+    /// `onAnswer` runs after the model has the answer, for a surface with
+    /// something of its own to do then: the television starts the voice the
+    /// question kept from starting.
+    func latestPlaceAlert(
+        model: ReaderModel, isTopmost: Bool = true, onAnswer: @escaping @MainActor () -> Void = {},
+    ) -> some View {
+        alert(
+            ReaderModel.latestPlaceTitle,
+            isPresented: Binding(get: { isTopmost && model.latestPlaceOffer != nil }, set: { _ in }),
+            presenting: model.latestPlaceOffer,
+        ) { offer in
+            Button(ReaderModel.latestPlaceGoThere) {
+                model.answerLatestPlace(offer, goThere: true)
+                onAnswer()
+            }
+            Button(ReaderModel.latestPlaceStayHere, role: .cancel) {
+                model.answerLatestPlace(offer, goThere: false)
+                onAnswer()
+            }
+        } message: { offer in
+            Text(offer.message)
+        }
     }
 }

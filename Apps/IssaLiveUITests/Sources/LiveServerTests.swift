@@ -349,6 +349,15 @@ final class LiveServerTests: XCTestCase {
     /// 75 s is measured from there: the Gap Book's first file is under a
     /// minute, so by then narration is into the second, where the pause at
     /// the end is saved.
+    ///
+    /// The crossing is made with the app in the background. A listener's
+    /// read-along went silent at a file change with the phone locked (17 Dec
+    /// 2026), and a book is mostly listened to that way, so the app goes Home
+    /// a quarter of a minute into the first file and is brought back once the
+    /// second has begun. What that proves is small, and is the same as
+    /// before: the narration did not stop. Nothing here can hear, so a book
+    /// playing silently passes. The script reads the app's log afterwards for
+    /// the line the player writes at each file change.
     private func readAlong(_ app: XCUIApplication) {
         guard let book = setting("E2E_READALONG_BOOK") else {
             record("readAlong", false, "--audio given but no read-along book")
@@ -376,12 +385,33 @@ final class LiveServerTests: XCTestCase {
             return
         }
         let seconds = setting("E2E_READALONG_SECONDS").flatMap(TimeInterval.init) ?? 75
-        Thread.sleep(forTimeInterval: seconds)
+        // Home while the first file plays, and back with a little of the run
+        // left for the reader to draw itself again. A run too short to leave
+        // room for both stays in front, as it always did.
+        let before = min(15, seconds / 5), after: TimeInterval = 8
+        let away = seconds - before - after
+        if away > 0 {
+            Thread.sleep(forTimeInterval: before)
+            XCUIDevice.shared.press(.home)
+            Thread.sleep(forTimeInterval: away)
+            app.activate()
+            let returned = app.wait(for: .runningForeground, timeout: 20)
+            _ = pause.waitForExistence(timeout: after)
+            capture(app, "readalong-returned")
+            Thread.sleep(forTimeInterval: after)
+            guard returned else {
+                record("readAlong", false, "the app did not come back to the front after \(Int(away)) s away")
+                return
+            }
+        } else {
+            Thread.sleep(forTimeInterval: seconds)
+        }
         capture(app, "readalong")
         let playing = pause.exists
+        let spent = away > 0 ? ", \(Int(away)) of them in the background" : ""
         record("readAlong", playing, playing
-            ? "still playing after \(Int(seconds)) s"
-            : "stopped before \(Int(seconds)) s")
+            ? "still playing after \(Int(seconds)) s\(spent)"
+            : "stopped before \(Int(seconds)) s\(spent)")
         if pause.exists { pause.tap() }
         // The pause is a position change like any other, saved after the
         // same two-second debounce, and the script reads what it leaves: the

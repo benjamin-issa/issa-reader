@@ -16,10 +16,13 @@ import Synchronization
 /// no better: same documented range, unspecified behaviour above it. That
 /// leaves an `MTAudioProcessingTap`, which hands us the samples themselves.
 ///
-/// One instance lives for the life of an `AudioPlayer` and is attached to every
-/// item it loads, so a chapter change does not drop the level. What it does
-/// *not* share across those items is the per-tap format flag or the limiter's
-/// scratch buffer — see `TapState`.
+/// One instance lives for the life of an `AudioPlayer`, and makes the tap for
+/// each item that needs one, so a chapter change does not drop the level. An
+/// item needs one only while the book is set louder than it was recorded:
+/// quieter is the player's own volume, and "as recorded" is nothing at all —
+/// see `AudioPlayer.attachTapIfBoosted`. What it does *not* share across those
+/// items is the per-tap format flag or the limiter's scratch buffer — see
+/// `TapState`.
 /// The gain is read on the real-time audio thread, which may not block: no
 /// lock, no actor hop, no allocation and no ARC traffic beyond the unretained
 /// reference to the tap's own state, which holds this object. `Atomic` rather
@@ -28,7 +31,7 @@ import Synchronization
 /// symptom is a dropout, not a hang anyone can see.
 final class GainTap: Sendable {
     /// The multiplier every sample is scaled by. 1 means "as recorded", and the
-    /// process callback then does no work at all.
+    /// kernel then does no work at all.
     ///
     /// Shared across every tap this object makes, deliberately: it is the
     /// player-wide setting, and sharing it is exactly what stops a chapter
@@ -39,6 +42,36 @@ final class GainTap: Sendable {
     /// attached and silently ignored", which is otherwise indistinguishable
     /// from correct output.
     let processedFrames = Atomic<Int>(0)
+    /// Frames the taps were given when they asked for the book's audio,
+    /// whatever its format: counted before the format guard, so a tap that is
+    /// being fed and one that is not can be told apart even where the kernel
+    /// has nothing to do. Flat is not a fault by itself: on some routes the
+    /// system does not run a tap at all.
+    let pulledFrames = Atomic<Int>(0)
+    /// How many times a tap asked for the book's audio and was given an error
+    /// instead. That block goes out silent, because there is nothing to put in
+    /// it: `AudioPlayer.checkTap` reads this, and a count that rises while the
+    /// clock runs takes the tap off the item.
+    let sourceErrors = Atomic<Int>(0)
+    /// The loudest sample to leave a tap since `readings(takingPeak:)` last
+    /// took it. Zero with frames still arriving says the audio was silent
+    /// before it reached the tap; anything else says sound left it, and a
+    /// silence the listener heard was further down.
+    let peak = Atomic<Float>(0)
+
+    /// What the taps have counted. With `takingPeak` the peak starts again
+    /// from zero, so each reading is of the stretch since the one before.
+    func readings(takingPeak: Bool = false) -> TapReadings {
+        TapReadings(
+            frames: pulledFrames.load(ordering: .relaxed),
+            errors: sourceErrors.load(ordering: .relaxed),
+            peak: takingPeak ? peak.exchange(0, ordering: .relaxed) : peak.load(ordering: .relaxed))
+    }
+
+    /// Whether an item with these audio tracks could be given a tap, and so
+    /// be played louder than it was recorded. Asked without making one: a tap
+    /// is only made for a book that is set louder.
+    func canCarry(_ tracks: [AVAssetTrack]) -> Bool { !tracks.isEmpty }
 
     /// Builds the mix that carries this tap, or nil when there is nothing to
     /// attach it to.
@@ -405,27 +438,44 @@ private func tapProcess(
     let status = MTAudioProcessingTapGetSourceAudio(
         tap, numberFrames, bufferListInOut, flagsOut, nil, numberFramesOut,
     )
-    guard status == noErr else { return }
     let state = state(of: tap)
+    // Nothing was pulled, so there is nothing to hand on and the block goes
+    // out silent. Counted, because nothing else says so: the player's clock
+    // runs on over it. `AudioPlayer.checkTap` takes the tap off the item when
+    // this count rises.
+    guard status == noErr else {
+        state.owner.sourceErrors.wrappingAdd(1, ordering: .relaxed)
+        return
+    }
+    // Before the format guard: this is whether the tap is being fed at all.
+    state.owner.pulledFrames.wrappingAdd(Int(numberFramesOut.pointee), ordering: .relaxed)
     guard state.isFloat32.load(ordering: .relaxed) else { return }
     state.owner.processedFrames.wrappingAdd(Int(numberFramesOut.pointee), ordering: .relaxed)
 
     let gain = state.owner.gain.load(ordering: .relaxed)
-    guard gain != 1 else { return }
     // This tap's own working room, never the owner's: two chapters are alive at
     // once across a change, and one buffer between them is the bug `TapState`
     // exists to close.
     let scratch = state.scratch ?? UnsafeMutableBufferPointer<Float>(start: nil, count: 0)
+    var loudest: Float = 0
     for buffer in UnsafeMutableAudioBufferListPointer(bufferListInOut) {
         guard let data = buffer.mData else { continue }
         let count = Int(buffer.mDataByteSize) / MemoryLayout<Float>.size
         guard count > 0 else { continue }
-        GainTap.apply(
-            gain: gain,
-            to: UnsafeMutableBufferPointer(
-                start: data.assumingMemoryBound(to: Float.self), count: count),
-            scratch: scratch,
-        )
+        let samples = UnsafeMutableBufferPointer(
+            start: data.assumingMemoryBound(to: Float.self), count: count)
+        // At a gain of 1 this does no work at all, as it always has.
+        GainTap.apply(gain: gain, to: samples, scratch: scratch)
+        // One more pass, over what is about to leave: see `GainTap.peak`.
+        var blockPeak: Float = 0
+        vDSP_maxmgv(data.assumingMemoryBound(to: Float.self), 1, &blockPeak, vDSP_Length(count))
+        // Written this way round so that a NaN is never kept as the peak.
+        if blockPeak > loudest { loudest = blockPeak }
+    }
+    // Only this thread raises it and only a reading lowers it, so a reading
+    // that lands between the two lines costs one block's peak and no more.
+    if loudest > state.owner.peak.load(ordering: .relaxed) {
+        state.owner.peak.store(loudest, ordering: .relaxed)
     }
 }
 
@@ -455,5 +505,22 @@ final class GainTap: Sendable {
     let gain = Atomic<Float>(1)
 
     func makeAudioMix(for tracks: [AVAssetTrack]) -> AVAudioMix? { nil }
+
+    /// Nothing can be given a tap here, whatever its tracks.
+    func canCarry(_ tracks: [AVAssetTrack]) -> Bool { false }
+
+    /// No tap, so nothing counted.
+    func readings(takingPeak: Bool = false) -> TapReadings { TapReadings() }
 }
 #endif
+
+/// What the taps one `GainTap` made have counted on the audio thread, as the
+/// main thread reads it.
+struct TapReadings: Equatable, Sendable {
+    /// Frames the taps were given when they asked for the book's audio.
+    var frames = 0
+    /// Times they were given an error instead, and the block went out silent.
+    var errors = 0
+    /// The loudest sample to leave a tap over the stretch read.
+    var peak: Float = 0
+}

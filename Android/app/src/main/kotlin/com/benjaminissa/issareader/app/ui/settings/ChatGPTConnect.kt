@@ -183,6 +183,10 @@ internal fun ChatGPTConnect(coordinator: AskCoordinator, onBack: () -> Unit, onU
                         color = Palette.inkSecondary,
                         modifier = Modifier.padding(horizontal = Metrics.spacing8).testTag("aiKey.chatGPT.consent"),
                     )
+                    SearchModelDisclosure(
+                        coordinator.searchModelDisclosure(ProviderKind.OPENAI),
+                        Modifier.padding(horizontal = Metrics.spacing8),
+                    )
                     AskPill(
                         AskAICopy.CHATGPT_AGREE,
                         onClick = {

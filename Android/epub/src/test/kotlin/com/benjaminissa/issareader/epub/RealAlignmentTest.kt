@@ -15,8 +15,10 @@ import java.io.File
  * five hours of narration, since the aligner embeds the audio), so it is not
  * committed: it is kept in the local stack's store, one folder per server tag,
  * at `Tools/docker/data/real-alignment/web-v2.14.21/pw2.epub` — `web-v2.14.23/`
- * holds the same file — and copied to `/tmp/pw2.epub` for a run. How to produce
- * a fresh one is in `RealAlignmentTests.swift`.
+ * and `web-v2.14.27/` hold the same bytes, since upgrading a server does not
+ * re-align its books — and copied to `/tmp/pw2.epub` for a run, from the
+ * current pin's folder. How to produce a fresh one is in
+ * `RealAlignmentTests.swift`.
  *
  * Skipped when the file is absent so the suite stays green on a clean checkout
  * — except on a release run (`ISSA_RELEASE_RUN=1`, see `ReleaseRun`), where an

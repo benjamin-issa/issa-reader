@@ -6,7 +6,9 @@ import SwiftUI
 ///
 /// Which first screen is `WatchRootScreen`'s decision, from the sign-in and
 /// whether there is a book on the Watch. Every other screen is a
-/// `WatchRoute`, pushed by appending to the model's path.
+/// `WatchRoute`, pushed by appending to the model's path; what is playing is
+/// pushed by the model itself, whenever the app comes to the front
+/// (`WatchRouter`).
 struct WatchRootView: View {
     @Environment(WatchAppModel.self) private var model
     @Environment(\.scenePhase) private var scenePhase
@@ -20,11 +22,16 @@ struct WatchRootView: View {
                 }
         }
         // News about the sign-in, over the books it does not take away.
+        // Each is held, unread, while the app is routed to what is playing,
+        // and comes back when the wearer leaves it (`WatchHeldSheets`): said
+        // as covers, so the route waits for one to go down before it pushes.
         .sheet(item: noticeBinding) { shown in
             NoticeSheet(notice: shown.notice)
+                .watchCoverShown("root.notice", byWearer: false)
         }
         .sheet(item: finishedBinding) { finished in
             FinishedSheet(bookID: finished.id)
+                .watchCoverShown("root.finished", byWearer: false)
         }
         .onOpenURL { model.open($0) }
         .onChange(of: scenePhase, initial: true) { _, phase in
@@ -79,17 +86,19 @@ struct WatchRootView: View {
         }
     }
 
-    /// The notice to show, and its dismissal: closing the sheet is reading it.
+    /// The notice to show, and its dismissal: closing the sheet is reading
+    /// it. A sheet taken down because it is held was never read, and is not
+    /// marked so.
     private var noticeBinding: Binding<ShownNotice?> {
         Binding(
-            get: { model.notice.map(ShownNotice.init) },
-            set: { if $0 == nil { model.readNotice() } })
+            get: { model.shownNotice.map(ShownNotice.init) },
+            set: { if $0 == nil, model.shownNotice != nil { model.readNotice() } })
     }
 
     private var finishedBinding: Binding<FinishedBook?> {
         Binding(
-            get: { model.finishedBookID.map(FinishedBook.init) },
-            set: { if $0 == nil { model.finishedBookID = nil } })
+            get: { model.shownFinishedBookID.map(FinishedBook.init) },
+            set: { if $0 == nil, model.shownFinishedBookID != nil { model.finishedBookID = nil } })
     }
 }
 

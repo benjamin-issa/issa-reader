@@ -483,7 +483,7 @@ public struct BookDetailView: View {
     /// the same book — see the `onChange` in `body`.
     private var editionDownloadStates: [DownloadManager.State?] {
         BookContentService.Format.allCases.map {
-            app.downloads?.state(for: .init(bookUUID: book.uuid, format: $0))
+            app.transferState(for: .init(bookUUID: book.uuid, format: $0))
         }
     }
 
@@ -1072,7 +1072,7 @@ public struct BookDetailView: View {
                 // was the only way to fetch a book and had a tap target under
                 // 44pt — which is what testers were describing.
                 Text(DownloadStatusText.short(
-                    app.downloads?.state(for: .init(bookUUID: book.uuid, format: format)),
+                    app.transferState(for: .init(bookUUID: book.uuid, format: format)),
                     isDownloaded: downloaded.contains(format)))
                     .font(Typography.caption)
                     .foregroundStyle(Palette.inkTertiary)
@@ -1100,7 +1100,7 @@ public struct BookDetailView: View {
     private func editionMenu(for format: BookContentService.Format) -> some View {
         #if !os(tvOS)
         let job = DownloadManager.Job(bookUUID: book.uuid, format: format)
-        let state = app.downloads?.state(for: job)
+        let state = app.transferState(for: job)
         let onDisk = downloaded.contains(format)
 
         Menu {

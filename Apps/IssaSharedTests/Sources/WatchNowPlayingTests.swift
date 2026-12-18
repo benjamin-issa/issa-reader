@@ -152,6 +152,43 @@ extension WidgetStorage {
             #expect(fixture.transport.contexts.count == stopped, "a stopped book was said again")
         }
 
+        /// The Watch app may have been opened on the context the system
+        /// kept, said longer ago than it believes: it is told again, now.
+        @Test("a Watch that comes within reach while a book plays is told the book again with a new time")
+        func toldAgainOnReach() async throws {
+            let fixture = try await Bridge.signedIn()
+            defer { fixture.tearDown() }
+            fixture.companion.nowPlayingSettle = .milliseconds(100)
+            let book = try #require(fixture.app.bookByUUID[LifecycleServer.first])
+            let coordinator = Self.listening(to: book, in: fixture.app)
+            coordinator.player.isPlaying = true
+            let playing = PhoneNowPlaying(bookID: LifecycleServer.first, title: "First")
+            #expect(await Self.told(playing, fixture))
+            let first = try #require(fixture.transport.contexts.last?.nowPlaying?.at)
+
+            let reachable = fixture.transport.presence
+            var away = reachable
+            away.isReachable = false
+            let sent = fixture.transport.contexts.count
+            fixture.transport.watchBecomes(away)
+            #expect(fixture.transport.contexts.count == sent, "a Watch going out of reach was told again")
+            // A second on, so the new time is another time.
+            try await Task.sleep(for: .milliseconds(1_100))
+            fixture.transport.watchBecomes(reachable)
+            #expect(fixture.transport.contexts.count == sent + 1, "the Watch was not told again")
+            let again = try #require(fixture.transport.contexts.last?.nowPlaying)
+            #expect(playing.isSameBook(as: again))
+            #expect((again.at ?? 0) > first, "told again with the time it was first said")
+
+            // With nothing playing, coming within reach tells it nothing new.
+            coordinator.player.isPlaying = false
+            #expect(await Self.told(nil, fixture))
+            fixture.transport.watchBecomes(away)
+            let stopped = fixture.transport.contexts.count
+            fixture.transport.watchBecomes(reachable)
+            #expect(fixture.transport.contexts.count == stopped)
+        }
+
         @Test("what is said is the book making sound, and nothing while none is")
         func theValue() {
             let book = Bridge.readalong("The Time Machine", uuid: "book-time-machine")

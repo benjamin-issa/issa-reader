@@ -46,6 +46,7 @@ import com.benjaminissa.issareader.core.sync.PositionGuard
 import com.benjaminissa.issareader.core.sync.PositionOrigin
 import com.benjaminissa.issareader.core.sync.ProgressService
 import com.benjaminissa.issareader.core.sync.ReadingHome
+import com.benjaminissa.issareader.core.sync.SeriesEbookPlan
 import com.benjaminissa.issareader.core.sync.StatusAdvance
 import com.benjaminissa.issareader.epub.SmilTimeline
 import com.benjaminissa.issareader.playback.AudioExtraction
@@ -66,6 +67,7 @@ import com.benjaminissa.issareader.playback.displayChapterTitle
 import com.benjaminissa.issareader.core.networking.TokenProviding
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -80,6 +82,8 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.KSerializer
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -89,6 +93,7 @@ import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import kotlin.math.min
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 
 /**
@@ -98,6 +103,42 @@ import kotlin.time.Duration.Companion.seconds
  */
 fun interface BookIndexes {
     fun remove(bookUuid: String)
+
+    /**
+     * What fetching the earlier books of a series needs of Ask (1.12.1), or
+     * null where there is none: a test's indexes, which ask nothing.
+     */
+    val seriesEbooks: SeriesEbookHost? get() = null
+}
+
+/**
+ * Ask's side of the hidden copies for Ask across a series (1.12.1): whether
+ * a question across a series could be asked, and the two lists kept with
+ * the reader's settings. The app model fetches and removes the copies
+ * (`SeriesEbookPlan` decides which); Ask owns the switch and the lists.
+ */
+interface SeriesEbookHost {
+    /** Whether Ask is on. */
+    val askOn: Boolean
+
+    /** Whether "Ask across a series" is on. */
+    val seriesOn: Boolean
+
+    /**
+     * Whether a place that reads more than one book is on: one of the
+     * reader's own accounts (Gemini Nano answers about one book). Signing in
+     * and the server's permission are the app model's to add.
+     */
+    val seriesPlaceOn: Boolean
+
+    /** The books whose hidden copy the reader removed by hand, which stay removed. */
+    var removedByHand: List<String>
+
+    /** The hidden fetches still to make, in order: waiting, held for Wi-Fi, or failed and to be tried again. */
+    var pending: List<String>
+
+    /** Told when the reader turns "Ask across a series" off: every hidden copy then goes. */
+    var onSeriesTurnedOff: (() -> Unit)?
 }
 
 /**
@@ -207,8 +248,20 @@ class AppModel(
             rebuildDerived()
         }
 
-    /** What the last directory read actually found, before the undo window is applied. */
+    /**
+     * What the last directory read actually found, before the undo window is
+     * applied: every book with a file, a hidden copy for Ask across a series
+     * included. What reconciliation goes by, so the question index goes with
+     * the copy it was made from.
+     */
     private var downloadedOnDisk: Set<String> = emptySet()
+
+    /**
+     * The same, less the books whose only file is a hidden copy (1.12.1):
+     * what [downloadedUuids] is made from, so the shelf, its count, the
+     * Reading tab, the book page and the car never see one.
+     */
+    private var downloadedVisibleOnDisk: Set<String> = emptySet()
 
     /**
      * Books whose read-along or audiobook is on the device and staying there.
@@ -591,14 +644,14 @@ class AppModel(
         } else {
             this.downloads = makeDownloads?.invoke(url, session.tokenProvider)
         }
-        this.downloads?.onFinished = { job ->
-            scope.launch {
-                refreshDownloadedSet()
-                keepAudiobookManifest(job)
-            }
-        }
+        this.downloads?.let(::installDownloadHooks)
         refreshDownloadedSet()
-        scope.launch { this@AppModel.downloads?.reattach() }
+        scope.launch {
+            this@AppModel.downloads?.reattach()
+            // Only now can a marker with no file be told from a fetch carried
+            // over from the last run, which reattaching has just adopted.
+            seriesFetchesReattached()
+        }
 
         resumeStoredSession(onSignedIn)
     }
@@ -879,6 +932,13 @@ class AppModel(
         // 9. Transfers, covers, the widget and the launcher's shortcuts. The
         // manager itself stays: its backend is owned for the process.
         downloads?.stop()
+        // The hidden fetch the stop just ended, and the ones still to make:
+        // they were for the account that is leaving.
+        seriesFetching?.let(BookContentService::unmarkSeriesHidden)
+        seriesFetching = null
+        seriesFailedSinceFront.clear()
+        ask?.seriesEbooks?.pending = emptyList()
+        seriesFetchFailures = emptyMap()
         coverCache().clear()
         currentBookPublisher.clear()
         shortcuts?.clear()
@@ -1085,6 +1145,10 @@ class AppModel(
                 ratings = mergedRatings
                 loadError = null
                 IssaLog.info("library refreshed", mapOf("books" to fetched.size.toString()))
+                // Hidden fetches waiting for the catalogue to say what their
+                // books are, and a clean-up owed while it could not.
+                if (seriesCleanUpOwed) removeUnneededSeriesCopies()
+                pumpSeriesEbooks()
                 // A refresh that worked is the proof the server is there.
                 scope.launch { backfillAudiobookManifests(session, generation) }
 
@@ -1200,7 +1264,15 @@ class AppModel(
     suspend fun drainPendingWrites(waitingForInFlight: Boolean = false) {
         val session = session ?: return
         val mutations = mutations ?: return
-        if (!identityIsKnown(session)) return
+        if (!identityIsKnown(session)) {
+            // Every queued page turn, status and rating ends here, and while the
+            // network stays up nothing else asks the server again: a launch
+            // that could not reach it would hold them until a relaunch. Asked
+            // again, at most once a minute, and only asked: what is sent after
+            // an answer is sent by the refresh, through this same gate.
+            retryIdentityIfFailed()
+            return
+        }
         val generation = catalogueGeneration
         runCatchingCancellable { MutationDrain(mutations, session.client).drain(waitingForInFlight) }
         // A drain that outlived its account's exit belongs to a queue that is gone.
@@ -1231,6 +1303,53 @@ class AppModel(
             refreshLibrary()
         } else {
             drainPendingWrites()
+        }
+    }
+
+    /**
+     * The least time between two [retryIdentityIfFailed] questions, so a
+     * server that cannot be reached is asked whose sign-in this is at most
+     * once a minute however many writes are queued. A test seam.
+     */
+    internal var identityRetryCooldown: Duration = 60.seconds
+
+    /** When the last identity retry began, on [elapsedMillis]'s clock; null before the first. A test seam. */
+    internal var lastIdentityRetryMillis: Long? = null
+
+    /** A clock that only goes forward, in milliseconds, for the waits measured here. A test seam. */
+    internal var elapsedMillis: () -> Long = { System.nanoTime() / 1_000_000 }
+
+    /**
+     * Asks the server again whose sign-in this is, when the last time it was
+     * asked got no answer and the network has not dropped since: a launch on
+     * cellular out of reach of a home server, or on Wi-Fi with no route to it.
+     * [cameBackOnline] only hears of the network coming back, so in that case
+     * nothing else asked again, and every queued write waited for a relaunch.
+     *
+     * Started, not awaited. Only for a session whose identity call failed —
+     * one still signing in, or one sign-in has yet to ask about, has its own
+     * way on — with the library showing, and not for the server `connect` is
+     * leaving. At most once per [identityRetryCooldown], counted from when the
+     * question is asked, so an unreachable server sees one identity request a
+     * minute and nothing more. An answer goes on as a refresh does: a
+     * different account is handed over first, through [reidentifyIfFailed],
+     * and what was queued is sent by [refreshLibrary]'s own drain, behind its
+     * fence and the identity gate.
+     */
+    internal fun retryIdentityIfFailed() {
+        val session = session ?: return
+        if (session.state.value !is Session.State.Failed) return
+        if (phase != Phase.READY || session === departingSession) return
+        val now = elapsedMillis()
+        val last = lastIdentityRetryMillis
+        if (last != null && now - last < identityRetryCooldown.inWholeMilliseconds) return
+        lastIdentityRetryMillis = now
+        IssaLog.info("asking the server again whose sign-in this is", mapOf("server" to session.serverUrl.toString()))
+        scope.launch {
+            reidentifyIfFailed(session)
+            // Still failed: nothing is fetched, and the next question waits its turn.
+            if (this@AppModel.session !== session || session.state.value !is Session.State.SignedIn) return@launch
+            refreshLibrary()
         }
     }
 
@@ -1403,8 +1522,17 @@ class AppModel(
         arrangedBooks = arrangement.apply(books) { it.uuid in downloaded }
     }
 
-    /** Deletes one downloaded edition, everything that came with it, and the record that it was ever downloading. */
-    fun removeDownload(book: Book, format: BookContentService.Format) = removeDownload(book.uuid, format)
+    /**
+     * Deletes one downloaded edition, everything that came with it, and the
+     * record that it was ever downloading: the book page's Remove download,
+     * which has no undo window. The removal is real at once, so the hidden
+     * copies for Ask across a series no book still needs go with it
+     * (1.12.1), as they do when a removal's window closes.
+     */
+    fun removeDownload(book: Book, format: BookContentService.Format) {
+        removeDownload(book.uuid, format)
+        removeUnneededSeriesCopies()
+    }
 
     /**
      * The same, named by uuid, for a file whose book is no longer in the
@@ -1504,7 +1632,10 @@ class AppModel(
             IssaLog.warning("could not read the downloads directory; keeping the last set", mapOf("kept" to previous.size.toString()))
             return
         }
+        val hidden = sweepSeriesMarkers(runCatching { BookContentService.seriesHiddenUuids() }.getOrDefault(seriesHiddenUuids), editions)
+        seriesHiddenUuids = hidden
         downloadedOnDisk = editions.keys
+        downloadedVisibleOnDisk = SeriesEbookPlan.visible(editions, hidden).keys
         downloadedAudioOnDisk = DownloadsInventory.booksWithAudio(editions)
         applyPendingRemovalToDownloadedSet()
         downloadsRevision += 1
@@ -1524,12 +1655,12 @@ class AppModel(
      */
     private fun applyPendingRemovalToDownloadedSet() {
         val pending = pendingRemoval ?: run {
-            downloadedUuids = downloadedOnDisk
+            downloadedUuids = downloadedVisibleOnDisk
             downloadedAudioUuids = downloadedAudioOnDisk
             return
         }
-        val remaining = BookContentService.downloadedFormats(pending.bookUuid) - pending.format
-        downloadedUuids = if (remaining.isEmpty()) downloadedOnDisk - pending.bookUuid else downloadedOnDisk
+        val remaining = visibleFormats(pending.bookUuid) - pending.format
+        downloadedUuids = if (remaining.isEmpty()) downloadedVisibleOnDisk - pending.bookUuid else downloadedVisibleOnDisk
         downloadedAudioUuids = if (remaining.any { it.carriesAudio }) downloadedAudioOnDisk else downloadedAudioOnDisk - pending.bookUuid
     }
 
@@ -1570,7 +1701,18 @@ class AppModel(
     fun isDownloaded(bookUuid: String, format: BookContentService.Format): Boolean {
         val pending = pendingRemoval
         if (pending != null && pending.bookUuid == bookUuid && pending.format == format) return false
-        return format in BookContentService.downloadedFormats(bookUuid)
+        return format in visibleFormats(bookUuid)
+    }
+
+    /**
+     * The editions of a book on the disk that a reader can see: all of them
+     * but a hidden copy for Ask across a series, whose ebook is there for
+     * Ask alone (1.12.1). The disk's answer, as [isDownloaded] wants it.
+     */
+    private fun visibleFormats(bookUuid: String): Set<BookContentService.Format> {
+        val formats = BookContentService.downloadedFormats(bookUuid)
+        if (BookContentService.Format.EBOOK !in formats || !BookContentService.isSeriesHidden(bookUuid)) return formats
+        return formats - BookContentService.Format.EBOOK
     }
 
     /**
@@ -1599,6 +1741,8 @@ class AppModel(
         val format: BookContentService.Format,
         /** For the toast — "Removed Dracula" — because the row it came from is gone. */
         val title: String,
+        /** Whether it is a hidden copy for Ask across a series, removed by hand (1.12.1). */
+        val seriesCopy: Boolean = false,
     ) {
         val id: String get() = "$bookUuid-${format.rawValue}"
     }
@@ -1624,9 +1768,15 @@ class AppModel(
      * timer lives here rather than in a row that can scroll away. If the app
      * is killed inside the window the removal simply does not happen.
      */
-    fun removeDownload(bookUuid: String, format: BookContentService.Format, title: String, undoWindowMillis: Long = REMOVAL_UNDO_WINDOW_MILLIS) {
+    fun removeDownload(
+        bookUuid: String,
+        format: BookContentService.Format,
+        title: String,
+        undoWindowMillis: Long = REMOVAL_UNDO_WINDOW_MILLIS,
+        seriesCopy: Boolean = false,
+    ) {
         commitPendingRemoval()
-        pendingRemoval = PendingRemoval(bookUuid, format, title)
+        pendingRemoval = PendingRemoval(bookUuid, format, title, seriesCopy)
         // Said out loud, because the row simply vanishes.
         announce("Removed $title. Undo is available.")
         pendingRemovalTask = scope.launch {
@@ -1656,7 +1806,10 @@ class AppModel(
     fun undoPendingRemoval() {
         pendingRemovalTask?.cancel()
         pendingRemovalTask = null
+        val pending = pendingRemoval
         pendingRemoval = null
+        // A hidden copy removed by hand and taken back is not removed after all.
+        if (pending?.seriesCopy == true) ask?.seriesEbooks?.let { it.removedByHand = it.removedByHand - pending.bookUuid }
     }
 
     /** Deletes what the window was holding, now. */
@@ -1666,6 +1819,452 @@ class AppModel(
         val pending = pendingRemoval ?: return
         pendingRemoval = null
         removeDownload(pending.bookUuid, pending.format)
+        // Once the removal is real, never while it can be taken back: the
+        // hidden copies no book the reader can still see needs go with it.
+        removeUnneededSeriesCopies()
+    }
+
+    // Hidden copies for Ask across a series (1.12.1)
+    //
+    // When a book of a series lands, the ebooks of its earlier books come
+    // with it, unseen, so a question across the series can read them
+    // (`SeriesEbookPlan` decides which). A copy is the ebook's ordinary file
+    // with a marker beside it (`BookContentService.seriesHiddenMarker`),
+    // written before the fetch starts. Everything a reader reads from goes by
+    // [downloadedUuids] and [isDownloaded], which leave it out; Ask's series
+    // shelf goes by [isOnDeviceForAsk], which counts it; Downloads & storage
+    // lists it under its own heading.
+
+    /**
+     * The books whose ebook is a hidden copy, or on its way to being one: a
+     * marker is beside it. What every reader-facing list of transfers and
+     * per-edition state leaves out.
+     */
+    var seriesHiddenUuids: Set<String> by mutableStateOf(emptySet())
+        private set
+
+    /** The hidden fetch in flight, one at a time. */
+    private var seriesFetching: String? = null
+
+    /** Hidden fetches that failed since the app last came to the front: tried again then, not before. */
+    private val seriesFailedSinceFront = mutableSetOf<String>()
+
+    /**
+     * How many times each hidden fetch on the list has failed, kept across
+     * launches beside the list itself, so a fetch the server can never
+     * answer leaves the list after [SERIES_FETCH_ATTEMPTS] rather than being
+     * made again at every return to the front. Only books still on the list
+     * are kept. A wait for Wi-Fi is not a failure.
+     */
+    private var seriesFetchFailures: Map<String, Int>
+        get() {
+            val text = defaults.getString(SERIES_FETCH_FAILURES_KEY) ?: return emptyMap()
+            return runCatching { IssaJson.decodeFromString(SERIES_FETCH_FAILURES_SERIALIZER, text) }.getOrDefault(emptyMap())
+        }
+        set(value) {
+            val listed = ask?.seriesEbooks?.pending.orEmpty().toSet()
+            val kept = value.filterKeys { it in listed }
+            if (kept.isEmpty()) {
+                defaults.remove(SERIES_FETCH_FAILURES_KEY)
+            } else {
+                defaults.putString(SERIES_FETCH_FAILURES_KEY, IssaJson.encodeToString(SERIES_FETCH_FAILURES_SERIALIZER, kept))
+            }
+        }
+
+    /**
+     * Whether the transfers the last run left are known: until then a marker
+     * with no file may be a fetch about to be adopted, and nothing is swept
+     * or started.
+     */
+    private var seriesReattached = false
+
+    /** Whether a clean-up was owed while the catalogue could not say what is still needed. */
+    private var seriesCleanUpOwed = false
+
+    /** The manager whose failures [watchSeriesFetches] is following. */
+    private var watchedDownloads: DownloadManager? = null
+
+    /** Whether [job] is a hidden copy's fetch, which no reader-facing list shows. */
+    fun isSeriesFetch(job: DownloadManager.Job): Boolean =
+        job.format == BookContentService.Format.EBOOK && job.bookUuid in seriesHiddenUuids
+
+    /** [job]'s state as a reader may see it: none for a hidden copy's fetch. */
+    fun visibleDownloadState(job: DownloadManager.Job): DownloadManager.State? =
+        if (isSeriesFetch(job)) null else downloads?.state(job)
+
+    /** [states] less every hidden copy's fetch: what a screen drawing transfers is handed. */
+    fun visibleDownloadStates(states: Map<DownloadManager.Job, DownloadManager.State>): Map<DownloadManager.Job, DownloadManager.State> =
+        if (seriesHiddenUuids.isEmpty()) states else states.filterKeys { !isSeriesFetch(it) }
+
+    /**
+     * Whether a book's edition is on the device for Ask to read: as
+     * [isDownloaded], but counting a hidden copy, which is there for Ask.
+     */
+    fun isOnDeviceForAsk(bookUuid: String, format: BookContentService.Format): Boolean {
+        val pending = pendingRemoval
+        if (pending != null && pending.bookUuid == bookUuid && pending.format == format) return false
+        return format in BookContentService.downloadedFormats(bookUuid)
+    }
+
+    /**
+     * Whether [book]'s ebook is here to open, a hidden copy included, which
+     * opening makes an ordinary download. For the reader's fallback when the
+     * read-along it wanted could not be fetched: the copy is the book, and
+     * opening it is wanting it for itself.
+     */
+    fun takeEbookForReading(book: Book): Boolean {
+        if (!isOnDeviceForAsk(book.uuid, BookContentService.Format.EBOOK)) return false
+        promoteSeriesCopy(book.uuid)
+        return true
+    }
+
+    /**
+     * Makes a hidden copy an ordinary download: its marker goes, its file (or
+     * the fetch in flight) stays and becomes the reader's own.
+     *
+     * @return whether there was a hidden copy to promote.
+     */
+    private fun promoteSeriesCopy(bookUuid: String): Boolean {
+        if (!BookContentService.isSeriesHidden(bookUuid)) return false
+        BookContentService.unmarkSeriesHidden(bookUuid)
+        seriesHiddenUuids = seriesHiddenUuids - bookUuid
+        ask?.seriesEbooks?.let { host -> if (bookUuid in host.pending) host.pending = host.pending - bookUuid }
+        IssaLog.info("series ebook promoted", mapOf("inFlight" to (seriesFetching == bookUuid).toString()))
+        refreshDownloadedSet()
+        if (seriesFetching == bookUuid) {
+            // Adopted: the transfer goes on as the reader's, and the next hidden fetch may start.
+            seriesFetching = null
+            pumpSeriesEbooks()
+        }
+        return true
+    }
+
+    /**
+     * Whether a download of [bookUuid] the reader asked for is still theirs
+     * to finish: an edition on its way or held for Wi-Fi, or its ebook
+     * paused, or failed with Downloads offering to try again. Such a book is
+     * left alone, neither planned nor fetched unseen. Started as a hidden
+     * fetch, the reader's own transfer would resume (from where it stopped)
+     * as a quiet one: its row would leave Downloads, its file would land
+     * hidden, and a clean-up could later delete what the reader asked for.
+     */
+    private fun isTheReadersDownload(bookUuid: String): Boolean {
+        val downloads = downloads ?: return false
+        return BookContentService.Format.entries.any { format ->
+            val job = DownloadManager.Job(bookUuid, format)
+            val state = downloads.state(job)
+            state?.isActive == true || downloadRefusals[job] != null ||
+                (format == BookContentService.Format.EBOOK && state != null && state != DownloadManager.State.Finished && !isSeriesFetch(job))
+        }
+    }
+
+    /** Where a book's text is on the device, a hidden copy included: what the plan counts as already here. */
+    private fun textOnDevice(book: Book): File? {
+        for (format in listOf(BookContentService.Format.READALOUD, BookContentService.Format.EBOOK)) {
+            if (isOnDeviceForAsk(book.uuid, format)) return BookContentService.localUrl(BookContentService.defaultDirectory(), book.uuid, format)
+        }
+        return null
+    }
+
+    /** Whether a question across a series could be asked by this account now. */
+    private fun seriesGate(host: SeriesEbookHost): SeriesEbookPlan.Gate {
+        val signedIn = session?.state?.value as? Session.State.SignedIn
+        return SeriesEbookPlan.Gate(
+            askOn = host.askOn,
+            seriesOn = host.seriesOn,
+            seriesPlaceOn = host.seriesPlaceOn,
+            signedIn = signedIn != null,
+            mayDownload = signedIn?.user?.permissions?.bookDownload != false,
+        )
+    }
+
+    /**
+     * A download the reader can see has landed: a read-along makes the
+     * book's hidden copy redundant, and the earlier books of its series are
+     * planned. Rule 1: only here, for a visible download, whenever its
+     * finish is delivered; never a scan at launch.
+     */
+    private fun seriesBookLanded(job: DownloadManager.Job) {
+        val bookUuid = job.bookUuid
+        if (job.format == BookContentService.Format.READALOUD && BookContentService.isSeriesHidden(bookUuid)) {
+            IssaLog.info("series ebook redundant beside its read-along", emptyMap())
+            removeDownload(bookUuid, BookContentService.Format.EBOOK)
+        }
+        val host = ask?.seriesEbooks ?: return
+        val downloads = downloads ?: return
+        val book = bookByUuid[bookUuid] ?: return
+        val planned = host.pending.toSet() + listOfNotNull(seriesFetching)
+        val plan = SeriesEbookPlan.plan(
+            landed = book,
+            landedWasHidden = false,
+            catalogue = books,
+            // A session still being restored counts here: a book that landed
+            // while the app was away is told as the next launch opens its
+            // session, before the server has said who it is. The fetches
+            // wait on the list until it has ([pumpSeriesEbooks] asks).
+            gate = seriesGate(host).let { if (session != null) it.copy(signedIn = true) else it },
+            textOnDevice = ::textOnDevice,
+            removedByHand = host.removedByHand.toSet(),
+            planned = planned,
+            wifiOnly = downloads.wifiOnly,
+            metered = isOnMeteredNetwork,
+        )
+        // A book whose ebook the reader is downloading, or paused, or saw
+        // fail, is theirs: never planned.
+        val fetches = plan.fetches.filterNot { isTheReadersDownload(it.book.uuid) }
+        if (fetches.isEmpty()) return
+        IssaLog.info("series ebooks planned", mapOf("count" to fetches.size.toString(), "held" to plan.held.toString()))
+        // Planned afresh, counted afresh.
+        if (seriesFetchFailures.isNotEmpty()) seriesFetchFailures = seriesFetchFailures - fetches.map { it.book.uuid }.toSet()
+        host.pending = host.pending + fetches.map { it.book.uuid }
+        pumpSeriesEbooks()
+    }
+
+    /** A hidden fetch finished: its book leaves the list, and the next one may start. */
+    private fun seriesFetchFinished(bookUuid: String) {
+        ask?.seriesEbooks?.let { host -> if (bookUuid in host.pending) host.pending = host.pending - bookUuid }
+        if (seriesFetching == bookUuid) seriesFetching = null
+        pumpSeriesEbooks()
+    }
+
+    /**
+     * Follows [manager]'s states for the hidden fetch in flight: one that
+     * fails takes its marker and its partial file with it, and waits on the
+     * list to be tried again when the app is next in front.
+     */
+    private fun watchSeriesFetches(manager: DownloadManager) {
+        if (watchedDownloads === manager) return
+        watchedDownloads = manager
+        scope.launch {
+            manager.states.collect { states ->
+                val current = seriesFetching ?: return@collect
+                val state = states[DownloadManager.Job(current, BookContentService.Format.EBOOK)]
+                if (state is DownloadManager.State.Failed) seriesFetchFailed(current, state.reason)
+            }
+        }
+    }
+
+    private fun seriesFetchFailed(bookUuid: String, reason: String) {
+        if (seriesFetching == bookUuid) seriesFetching = null
+        val job = DownloadManager.Job(bookUuid, BookContentService.Format.EBOOK)
+        // The partial goes, and the state with it: no row anywhere shows it.
+        downloads?.cancel(job)
+        downloads?.clear(job)
+        BookContentService.unmarkSeriesHidden(bookUuid)
+        seriesHiddenUuids = seriesHiddenUuids - bookUuid
+        // Counted across launches: after the last attempt the book leaves
+        // the list, and the Ask sheet's card offers it again, as it does any
+        // book not on its way.
+        val failures = (seriesFetchFailures[bookUuid] ?: 0) + 1
+        if (failures >= SERIES_FETCH_ATTEMPTS) {
+            seriesFailedSinceFront -= bookUuid
+            ask?.seriesEbooks?.let { host -> if (bookUuid in host.pending) host.pending = host.pending - bookUuid }
+            seriesFetchFailures = seriesFetchFailures - bookUuid
+            IssaLog.info("series ebook fetch failed again; off the list", mapOf("reason" to reason, "failures" to failures.toString()))
+        } else {
+            seriesFailedSinceFront += bookUuid
+            seriesFetchFailures = seriesFetchFailures + (bookUuid to failures)
+            IssaLog.info("series ebook fetch failed; tried again in front", mapOf("reason" to reason, "failures" to failures.toString()))
+        }
+        pumpSeriesEbooks()
+    }
+
+    /**
+     * The transfers the last run left are known: a fetch it started and
+     * WorkManager carried on is this run's to follow, and a marker with no
+     * file and no fetch is swept.
+     */
+    internal fun seriesFetchesReattached() {
+        seriesReattached = true
+        val markers = runCatching { BookContentService.seriesHiddenUuids() }.getOrDefault(emptySet())
+        for (bookUuid in markers) {
+            if (BookContentService.Format.EBOOK in BookContentService.downloadedFormats(bookUuid)) continue
+            if (downloads?.state(DownloadManager.Job(bookUuid, BookContentService.Format.EBOOK))?.isActive == true) {
+                if (seriesFetching == null) seriesFetching = bookUuid
+                continue
+            }
+            BookContentService.unmarkSeriesHidden(bookUuid)
+        }
+        refreshDownloadedSet()
+        pumpSeriesEbooks()
+    }
+
+    /**
+     * Sweeps the markers a refresh of the disk found with no file and no
+     * fetch: a fetch that ended without a word, or a copy whose file went.
+     *
+     * @return the markers left.
+     */
+    private fun sweepSeriesMarkers(hidden: Set<String>, editions: Map<String, Set<BookContentService.Format>>): Set<String> {
+        if (!seriesReattached || hidden.isEmpty()) return hidden
+        val swept = hidden.filter { bookUuid ->
+            BookContentService.Format.EBOOK !in editions[bookUuid].orEmpty() && bookUuid != seriesFetching &&
+                downloads?.state(DownloadManager.Job(bookUuid, BookContentService.Format.EBOOK))?.isActive != true
+        }
+        for (bookUuid in swept) BookContentService.unmarkSeriesHidden(bookUuid)
+        return hidden - swept.toSet()
+    }
+
+    /**
+     * Starts the next hidden fetch on the list, if one may start: none is in
+     * flight, the gate is open, the network allows it, there is room, and
+     * the book is in the catalogue. One at a time, in the list's order.
+     */
+    internal fun pumpSeriesEbooks() {
+        val host = ask?.seriesEbooks ?: return
+        val downloads = downloads ?: return
+        if (!seriesReattached) return
+        seriesFetching?.let { current ->
+            if (downloads.state(DownloadManager.Job(current, BookContentService.Format.EBOOK))?.isActive == true) return
+            seriesFetching = null
+        }
+        if (!seriesGate(host).isOpen) return
+        val remaining = host.pending.toMutableList()
+        try {
+            for (bookUuid in host.pending) {
+                if (bookUuid in seriesFailedSinceFront) continue
+                val book = bookByUuid[bookUuid] ?: continue
+                val bytes = SeriesEbookPlan.fetchableBytes(book)
+                // Already here, or a download the reader asked for and has
+                // still to finish: nothing to fetch unseen.
+                if (bytes == null || isTheReadersDownload(bookUuid) || textOnDevice(book) != null || bookUuid in host.removedByHand) {
+                    remaining.remove(bookUuid)
+                    continue
+                }
+                // Held: with Wi-Fi only on, every hidden fetch waits for Wi-Fi.
+                if (SeriesEbookPlan.holds(downloads.wifiOnly, isOnMeteredNetwork)) return
+                // The disk itself, the moment before the mark, not what the
+                // reader is shown: an ebook whose removal can still be taken
+                // back is theirs, and marked it would come back hidden on Undo.
+                if (BookContentService.Format.EBOOK in BookContentService.downloadedFormats(bookUuid)) {
+                    remaining.remove(bookUuid)
+                    continue
+                }
+                if (!DownloadManager.hasRoom(bytes)) {
+                    IssaLog.info("series ebook skipped: not enough room", mapOf("bytes" to bytes.toString()))
+                    remaining.remove(bookUuid)
+                    continue
+                }
+                // The marker first, so the copy is hidden however it lands.
+                if (!BookContentService.markSeriesHidden(bookUuid)) {
+                    IssaLog.warning("series ebook skipped: marker not written", emptyMap())
+                    remaining.remove(bookUuid)
+                    continue
+                }
+                seriesHiddenUuids = seriesHiddenUuids + bookUuid
+                seriesFetching = bookUuid
+                // Undispatched, so the job is queued before anything else on
+                // this thread can find a marker with neither file nor fetch.
+                scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                    downloads.start(DownloadManager.Job(bookUuid, BookContentService.Format.EBOOK), bytes, quiet = true)
+                }
+                return
+            }
+        } finally {
+            if (remaining != host.pending) host.pending = remaining
+        }
+    }
+
+    /**
+     * A hidden fetch still to finish, as Downloads & storage lists it under
+     * "For Ask across a series": its book, and the transfer's state while it
+     * is on its way (null while it waits its turn, or for Wi-Fi).
+     */
+    data class SeriesFetch(val book: Book, val state: DownloadManager.State?)
+
+    /**
+     * The hidden fetches still to finish, in the order they are made: the one
+     * on its way first, then the list. Shown on Downloads & storage only,
+     * where each can be removed ([removeSeriesFetch]); a copy that has landed
+     * is a row of the inventory's instead.
+     */
+    val seriesFetches: List<SeriesFetch>
+        get() {
+            val host = ask?.seriesEbooks ?: return emptyList()
+            val order = (listOfNotNull(seriesFetching) + host.pending).distinct()
+            return order.mapNotNull { bookUuid ->
+                val book = bookByUuid[bookUuid] ?: return@mapNotNull null
+                if (BookContentService.Format.EBOOK in BookContentService.downloadedFormats(bookUuid)) return@mapNotNull null
+                val state = downloads?.state(DownloadManager.Job(bookUuid, BookContentService.Format.EBOOK))?.takeIf { bookUuid == seriesFetching }
+                SeriesFetch(book, state)
+            }
+        }
+
+    /** Whether the hidden fetches are held for Wi-Fi now: "Download over Wi-Fi only" on, on a metered connection. */
+    val seriesFetchesHeld: Boolean get() = SeriesEbookPlan.holds(downloads?.wifiOnly == true, isOnMeteredNetwork)
+
+    /**
+     * Removes a hidden fetch still to finish, by hand: it leaves the list, a
+     * transfer on its way stops and its marker goes, and the book is
+     * remembered, so it is not fetched unseen again.
+     */
+    fun removeSeriesFetch(bookUuid: String) {
+        val host = ask?.seriesEbooks
+        if (host != null) {
+            if (bookUuid !in host.removedByHand) host.removedByHand = host.removedByHand + bookUuid
+            if (bookUuid in host.pending) host.pending = host.pending - bookUuid
+        }
+        seriesFailedSinceFront -= bookUuid
+        if (seriesFetching == bookUuid) {
+            seriesFetching = null
+            removeDownload(bookUuid, BookContentService.Format.EBOOK)
+        }
+        pumpSeriesEbooks()
+    }
+
+    /**
+     * Removes a hidden copy by hand, from Downloads & storage, with the undo
+     * window every removal has. The book is remembered, so it is not fetched
+     * unseen again; Undo forgets that too.
+     */
+    fun removeSeriesCopy(bookUuid: String, title: String, undoWindowMillis: Long = REMOVAL_UNDO_WINDOW_MILLIS) {
+        commitPendingRemoval()
+        ask?.seriesEbooks?.let { host -> if (bookUuid !in host.removedByHand) host.removedByHand = host.removedByHand + bookUuid }
+        removeDownload(bookUuid, BookContentService.Format.EBOOK, title, undoWindowMillis, seriesCopy = true)
+    }
+
+    /**
+     * Removes the hidden copies, and the fetches still to make, that no
+     * downloaded book the reader can see still needs. Skipped while the
+     * catalogue cannot say what a book's series is, and owed until it can.
+     */
+    private fun removeUnneededSeriesCopies() {
+        if (!knowsWholeLibrary) {
+            seriesCleanUpOwed = seriesHiddenUuids.isNotEmpty() || ask?.seriesEbooks?.pending?.isNotEmpty() == true
+            return
+        }
+        seriesCleanUpOwed = false
+        // The books the reader can see as the disk has them, one whose
+        // removal is still in its undo window included: Undo must find the
+        // copies its book needs, and that removal's own commit runs this again.
+        val visible = downloadedVisibleOnDisk
+        val whole = seriesHiddenUuids.filter { BookContentService.Format.EBOOK in BookContentService.downloadedFormats(it) }.toSet()
+        val unneeded = SeriesEbookPlan.unneeded(whole, books, visible)
+        val host = ask?.seriesEbooks
+        val waiting = host?.pending.orEmpty().toSet() + listOfNotNull(seriesFetching)
+        val notWanted = SeriesEbookPlan.unneeded(waiting, books, visible)
+        if (host != null && notWanted.isNotEmpty()) host.pending = host.pending - notWanted
+        val current = seriesFetching
+        if (current != null && current in notWanted) {
+            seriesFetching = null
+            removeDownload(current, BookContentService.Format.EBOOK)
+        }
+        for (bookUuid in unneeded) removeDownload(bookUuid, BookContentService.Format.EBOOK)
+        if (unneeded.isNotEmpty() || notWanted.isNotEmpty()) {
+            IssaLog.info("series ebooks no longer needed", mapOf("copies" to unneeded.size.toString(), "waiting" to notWanted.size.toString()))
+        }
+    }
+
+    /** "Ask across a series" went off: every hidden copy goes, and every fetch still to make. */
+    private fun removeEverySeriesCopy() {
+        ask?.seriesEbooks?.pending = emptyList()
+        seriesFetchFailures = emptyMap()
+        seriesFailedSinceFront.clear()
+        val current = seriesFetching
+        seriesFetching = null
+        val hidden = runCatching { BookContentService.seriesHiddenUuids() }.getOrDefault(seriesHiddenUuids)
+        for (bookUuid in hidden + listOfNotNull(current)) removeDownload(bookUuid, BookContentService.Format.EBOOK)
+        if (hidden.isNotEmpty()) IssaLog.info("series ebooks removed with the switch", mapOf("count" to hidden.size.toString()))
     }
 
     // Deep links
@@ -2020,7 +2619,47 @@ class AppModel(
         updateScreenAwake()
         // A reader arriving on the book the car is playing is the commonest way a drive ends.
         if (visible) considerListeningHandoff(ListeningHandoff.Trigger.READER_VISIBLE)
+        // After the hand-off, which owns the place of a book the audiobook has.
+        // A model kept while it narrated comes back with the place it had, and
+        // the book may have been read on since on another device.
+        if (visible) readers[uuid]?.let(::considerLatestPlace)
     }
+
+    /**
+     * How long a reader's check waits for the server's newest place before it
+     * carries on with its own. A test seam.
+     */
+    internal var latestPlaceWait: Duration = 3.seconds
+
+    /** How a reader is asked to check for a newer place: its own check. A test seam, so the triggers can be tested apart from it. */
+    internal var latestPlaceCheck: (ReaderModel) -> Unit = { it.checkLatestPlace() }
+
+    /**
+     * Asks an open reader whether another device has saved a newer place,
+     * when there is a server to ask and the place is the reader's to decide.
+     * Not offline, not for a book outside the catalogue (a book from the
+     * reader's own files among them), not for a reader an account has left,
+     * not while it is still opening, which resolves the place itself, and not
+     * while the audiobook engine has the book or is handing it to the reader:
+     * the hand-off owns the place then. The reader declines for its own
+     * reasons too: narration playing, a check or a question already up, or a
+     * check too recent.
+     */
+    private fun considerLatestPlace(model: ReaderModel) {
+        val uuid = model.book.uuid
+        // Not while nobody knows whose sign-in this is: a token adopted after a
+        // failed identity call can be another account's, and its answer would
+        // be offered as this reader's place.
+        val session = session ?: return
+        if (model.isLocal || !identityIsKnown(session) || catalogueBook(uuid) == null) return
+        if (!reachability.isOnline.value || hasLeft(model)) return
+        if (listeningBook?.uuid == uuid || startingListeningBook == uuid || isHandingOffToReader(uuid)) return
+        if (model.phase != ReaderModel.Phase.Ready) return
+        latestPlaceCheck(model)
+    }
+
+    /** The catalogue's own copy of a book, the one a refresh brings up to date. */
+    private fun catalogueBook(uuid: String): Book? = books.firstOrNull { it.uuid == uuid }
 
     /**
      * Whether the app is frontmost, pushed in by the process lifecycle. Starts
@@ -2049,7 +2688,18 @@ class AppModel(
         isForeground = foreground
         if (foreground) sleepTimerRanOut = false
         updateScreenAwake()
-        if (foreground) considerListeningHandoff(ListeningHandoff.Trigger.FOREGROUND)
+        if (foreground) {
+            // First, so a book the car's audiobook has is the hand-off's, and
+            // the reader's check below passes it by.
+            considerListeningHandoff(ListeningHandoff.Trigger.FOREGROUND)
+            retryIdentityIfFailed()
+            // Every reader on screen, whose book may have been read on
+            // elsewhere while the app was away.
+            for (model in readers.values.toList()) if (model.isOnScreen) considerLatestPlace(model)
+            // A hidden fetch that failed is tried again now, and not before.
+            seriesFailedSinceFront.clear()
+            pumpSeriesEbooks()
+        }
     }
 
     /** Recomputes whether the display should be held awake, and holds or releases it. */
@@ -2092,8 +2742,16 @@ class AppModel(
             value?.onSleepTimerExpired = { sleepTimerDidExpire() }
         }
 
-    /** The question machinery, handed over at launch: deleting a download takes that book's index with it. */
+    /**
+     * The question machinery, handed over at launch: deleting a download
+     * takes that book's index with it, and the series switch going off takes
+     * every hidden copy with it (1.12.1).
+     */
     var ask: BookIndexes? = null
+        set(value) {
+            field = value
+            value?.seriesEbooks?.onSeriesTurnedOff = { removeEverySeriesCopy() }
+        }
 
     /** The books the reader added from their own files, by uuid. Handed over at launch. */
     var localBookUuids: () -> Set<String> = { emptySet() }
@@ -2159,6 +2817,19 @@ class AppModel(
         model.onDeleteAnnotation = { if (catalogueGeneration == generation) delete(it) }
         model.publishReading = { snapshot ->
             if (catalogueGeneration == generation) snapshot.publish(book, session, currentBookPublisher)
+        }
+        // The newest place the server holds, through the app's own copy of the
+        // book: the refresh brings that copy and the position guards up to date
+        // as it goes. A request that fails leaves the copy as it was, which is
+        // not newer than anything the reader knows, so the reader carries on.
+        // Nothing after the wait: the request is left to finish on its own.
+        model.fetchLatestPosition = {
+            if (catalogueGeneration != generation) {
+                null
+            } else {
+                val answered = BoundedWait.run(latestPlaceWait, scope) { refresh(book) }
+                if (!answered || catalogueGeneration != generation) null else catalogueBook(bookUuid)?.position
+            }
         }
         model.accountGeneration = generation
         installSharedHooks(model, generation)
@@ -2233,6 +2904,10 @@ class AppModel(
                     return@setRateObserver
                 }
                 if (rate > 0) {
+                    // The voice playing here is the live place: a question about
+                    // another device's goes, and the saves it held are let go,
+                    // or an hour of listening would wait behind an unanswered alert.
+                    model.withdrawLatestPlaceCheck(releasingHold = true)
                     // Play pressed after the sleep timer ran out: the reader is back.
                     sleepTimerRanOut = false
                     narrationDidStart(bookUuid)
@@ -2300,6 +2975,8 @@ class AppModel(
             val model = readers[uuid] ?: continue
             readers = readers - uuid
             model.cancelPendingSave()
+            // Its saves stay held: the screen closes on the exit anyway.
+            model.withdrawLatestPlaceCheck(releasingHold = false)
             model.readalong?.player?.pause()
         }
     }
@@ -2387,20 +3064,144 @@ class AppModel(
         return true
     }
 
-    /** Starts a plain audiobook: fetch the manifest, resume where the server says we were, and hand it to Now Playing. */
-    suspend fun startListening(book: Book, nowPlaying: NowPlayingController, settings: PlaybackSettings) {
+    /**
+     * How long a listening start waits for the server to say where the book
+     * was left before it starts from the place this device holds. One
+     * second: a start is something the listener is waiting on. A test seam.
+     */
+    internal var listeningPlaceWait: Duration = 1.seconds
+
+    /**
+     * How long the engine in the slot has to have been paused before pressing
+     * Listen on its book again asks the server where the book was left: long
+     * enough to have been read on somewhere else. A test seam.
+     */
+    internal var listeningPauseWorthChecking: Duration = 5.minutes
+
+    /**
+     * When the engine in the slot was paused, on [elapsedMillis]'s clock: null
+     * while it plays, and the first pause's time while it stays paused.
+     */
+    private var listeningPausedAt: Long? = null
+
+    /** Whether the engine in the slot has been paused for [listeningPauseWorthChecking] or more. */
+    private fun hasRestedLongEnough(coordinator: AudiobookCoordinator): Boolean {
+        if (coordinator.player.isPlaying) return false
+        val since = listeningPausedAt ?: return false
+        return elapsedMillis() - since >= listeningPauseWorthChecking.inWholeMilliseconds
+    }
+
+    /**
+     * A listening start's question to the server, where the book was left,
+     * asked while the start gets its audio ready and answered by [refresh]
+     * into the app's own copy of the book.
+     */
+    private class ListeningPlaceQuestion {
+        /** The bounded wait for the answer: true when it came in time. */
+        lateinit var waiting: Deferred<Boolean>
+
+        /** Whether the answer moved the app's copy of the place: a write this device never made. */
+        var moved = false
+
+        /** Whether the move has been acted on, so a second join does not act again. */
+        var adopted = false
+    }
+
+    /**
+     * Whether a start may ask the server where its book was left: signed in,
+     * online, and a book of the catalogue's, the only kind a refresh can
+     * bring up to date.
+     */
+    private fun mayAskListeningPlace(book: Book): Boolean =
+        book.localCopy == null && session?.let { identityIsKnown(it) } == true && reachability.isOnline.value &&
+            catalogueBook(book.uuid) != null
+
+    /**
+     * Asks the server where [book] was left, now, and waits for the answer for
+     * at most [wait] once joined ([answeredListeningPlace]). The request is
+     * never cancelled: an answer after the wait still brings the app's copy up
+     * to date, harmlessly.
+     */
+    private fun askListeningPlace(book: Book, wait: Duration): ListeningPlaceQuestion {
+        val question = ListeningPlaceQuestion()
+        question.waiting = scope.async {
+            BoundedWait.run(wait, scope) {
+                val before = catalogueBook(book.uuid)?.position?.timestamp
+                refresh(book)
+                val after = catalogueBook(book.uuid)?.position?.timestamp
+                if (after != null && after != before) question.moved = true
+            }
+        }
+        return question
+    }
+
+    /**
+     * The book as the server's answer left it, once [question] has had its
+     * time: the app's copy, which a newer place has been adopted into, or
+     * [book] itself when nothing was asked. Everything downstream — the
+     * resume ladder, the position guard — then reads the newest place.
+     *
+     * A newer place adopted here also clears the other clock's high-water
+     * mark, as a chosen write does in [admitPosition]: a text place read on
+     * another device that is earlier than where this device last listened
+     * would otherwise have every listening write refused until the listener
+     * scrubbed. The same clock's mark was lowered by the refresh itself.
+     */
+    private suspend fun answeredListeningPlace(book: Book, question: ListeningPlaceQuestion?): Book {
+        question ?: return book
+        question.waiting.await()
+        val fresh = catalogueBook(book.uuid) ?: return book
+        if (question.moved && !question.adopted) {
+            question.adopted = true
+            fresh.position?.locator?.let { locator ->
+                val other = positionGuardKey(fresh.uuid, !locator.isAudioScaled)
+                positionGuards[other]?.let { positionGuards[other] = it.forgettingItsMark() }
+            }
+            IssaLog.info(
+                "listening starts from a newer place the server holds",
+                mapOf(
+                    "book" to fresh.title,
+                    "storedScale" to if (fresh.position?.locator?.isAudioScaled == true) "audio" else "text",
+                    "storedProgress" to format4(fresh.progress ?: -1.0),
+                ),
+            )
+        }
+        return fresh
+    }
+
+    /**
+     * Starts a plain audiobook: fetch the manifest, resume where the server says we were, and hand it to Now Playing.
+     *
+     * The server is asked where the book was left first (F007), for at most
+     * [listeningPlaceWait], alongside the manifest fetch or the chunk
+     * extraction, so another device's newer place is where it starts.
+     *
+     * @param waitForServer false for Play pressed on a headset or a car's
+     *   Bluetooth with the app not running, whose start runs under the
+     *   platform's deadline for a media service to come forward: the question
+     *   is still asked, and its answer used only if it has already arrived.
+     */
+    suspend fun startListening(
+        requested: Book,
+        nowPlaying: NowPlayingController,
+        settings: PlaybackSettings,
+        waitForServer: Boolean = true,
+    ) {
         // A repeat for the book being started is dropped, not queued. A start
         // for another book supersedes the one in flight: it is cancelled (its
         // cleanup runs before this goes on), or the second tap would do nothing
         // while the first book began to play seconds later.
         while (isStartingListening) {
-            if (startingListening?.first == book.uuid) return
+            if (startingListening?.first == requested.uuid) return
             val inFlight = startingListeningJob ?: return
             inFlight.cancelAndJoin()
         }
         isStartingListening = true
         startingListeningJob = currentCoroutineContext()[Job]
-        startingListening = book.uuid to null
+        startingListening = requested.uuid to null
+        // Rebound to the app's copy once the server has been asked where it was left.
+        var book = requested
+        var question: ListeningPlaceQuestion? = null
         try {
             val generation = catalogueGeneration
             // Each attempt speaks only for itself: the car reads this back.
@@ -2415,14 +3216,34 @@ class AppModel(
             stopNarration()
             val current = listening
             if (listeningBook?.uuid == book.uuid && current != null) {
-                // Through `resume`, which reopens a file that would not play.
-                current.resume()
-                // Nothing else republishes on a resume.
-                publishListeningSnapshot(book, current)
-                return
+                // Paused long enough to have been read on elsewhere: asked
+                // before resuming. A place that moved is started afresh below,
+                // and the writer is stopped without writing the old one.
+                if (waitForServer && hasRestedLongEnough(current) && mayAskListeningPlace(book)) {
+                    val asked = askListeningPlace(book, listeningPlaceWait)
+                    asked.waiting.await()
+                    if (listening !== current || catalogueGeneration != generation) {
+                        IssaLog.info("listening start stood down", mapOf("book" to book.title))
+                        return
+                    }
+                    if (asked.moved) question = asked
+                }
+                if (question == null) {
+                    // Through `resume`, which reopens a file that would not play.
+                    current.resume()
+                    // Nothing else republishes on a resume.
+                    publishListeningSnapshot(book, current)
+                    return
+                }
+                IssaLog.info("a newer place arrived during a long pause; starting again from it", mapOf("book" to book.title))
             }
             if (listening != null) stopListening(nowPlaying)
             listeningError = null
+            // Alongside whatever the start waits on next. A start with no time
+            // to spare asks all the same: an answer that is in by the join is used.
+            if (question == null && mayAskListeningPlace(book)) {
+                question = askListeningPlace(book, if (waitForServer) listeningPlaceWait else Duration.ZERO)
+            }
             val content = BookContentService(session.client)
             // An aligned read-along already on the device plays from its own
             // narration chunks, through a manifest synthesised over them, so the
@@ -2431,6 +3252,9 @@ class AppModel(
                 startingListening = book.uuid to BookContentService.Format.READALOUD
                 val built = synthesisedListening(book, content)
                 if (built != null) {
+                    // Where the server says the book was left, once its question
+                    // has had its time: the extraction usually took longer.
+                    book = answeredListeningPlace(book, question)
                     // The likeliest place for a removal to land, and the disk is
                     // asked again for the undo window's sake.
                     if (!startStillClaimed(book, generation) || !isDownloaded(book, BookContentService.Format.READALOUD)) return
@@ -2475,6 +3299,8 @@ class AppModel(
                     val token = session.tokenProvider.currentToken()
                     if (token != null) AudiobookCoordinator.Source.streaming(base, token) else AudiobookCoordinator.Source.Streaming(base, emptyMap())
                 }
+                // As above: the manifest fetch usually took longer than the question.
+                book = answeredListeningPlace(book, question)
                 if (!startStillClaimed(book, generation)) return
                 val attached = attachListening(
                     manifest, source, emptyList(), null, ListeningResume.ManifestKind.ORIGINAL, book, nowPlaying, settings,
@@ -2491,6 +3317,8 @@ class AppModel(
                 listeningError = message(e)
             }
         } finally {
+            // Only the waiting: the request itself finishes on its own.
+            question?.waiting?.cancel()
             isStartingListening = false
             startingListeningJob = null
             startingListening = null
@@ -2762,8 +3590,15 @@ class AppModel(
         listeningBook = book
         listeningFormat = formatRead(source)
         listeningStandIn = standIn
-        // Play and pause both have to reach the widget.
-        coordinator.player.setRateObserver(this) { rate -> publishListeningSnapshot(book, coordinator, rate > 0) }
+        listeningPausedAt = null
+        // Play and pause both have to reach the widget; and a pause is timed,
+        // so Listen pressed again after a long one asks where the book was left.
+        coordinator.player.setRateObserver(this) { rate ->
+            if (listening === coordinator) {
+                listeningPausedAt = if (rate > 0) null else listeningPausedAt ?: elapsedMillis()
+            }
+            publishListeningSnapshot(book, coordinator, rate > 0)
+        }
         nowPlaying.attach(coordinator, book, session, chapterTitle = { coordinator.chapterTitle })
         // Cancelled part-way — the screen that pressed Listen left, or the car's
         // service went — the claim made above is let go of: left in place it
@@ -2859,6 +3694,7 @@ class AppModel(
         listeningBook = null
         listeningFormat = null
         listeningStandIn = null
+        listeningPausedAt = null
     }
 
     /**
@@ -3153,7 +3989,8 @@ class AppModel(
      */
     val downloadsPending: List<Pair<DownloadManager.Job, DownloadManager.State>>
         get() {
-            val transfers = (downloads?.pending ?: emptyList()).filter { downloadRefusals[it.first] == null }
+            // Never a hidden copy's fetch: the reader did not ask for it (1.12.1).
+            val transfers = (downloads?.pending ?: emptyList()).filter { downloadRefusals[it.first] == null && !isSeriesFetch(it.first) }
             val refused = downloadRefusals.map { it.key to DownloadManager.State.Failed(it.value) }
             return (transfers + refused).sortedWith(compareBy({ it.first.bookUuid }, { it.first.format.rawValue }))
         }
@@ -3180,6 +4017,26 @@ class AppModel(
         downloads = manager
     }
 
+    /**
+     * What the model does when [manager] finishes a transfer, and follows of
+     * it: the downloaded set read again, an audiobook's manifest kept, and
+     * the hidden copies for Ask across a series (1.12.1). Installed by the
+     * session's opening; a test that builds its own manager installs it
+     * itself.
+     */
+    internal fun installDownloadHooks(manager: DownloadManager) {
+        manager.onFinished = { job ->
+            scope.launch {
+                // Asked before the refresh: a hidden copy's marker is what says it was one.
+                val hidden = job.format == BookContentService.Format.EBOOK && BookContentService.isSeriesHidden(job.bookUuid)
+                refreshDownloadedSet()
+                keepAudiobookManifest(job)
+                if (hidden) seriesFetchFinished(job.bookUuid) else seriesBookLanded(job)
+            }
+        }
+        watchSeriesFetches(manager)
+    }
+
     var wifiOnlyDownloads: Boolean
         get() = downloads?.wifiOnly ?: false
         set(value) {
@@ -3203,7 +4060,10 @@ class AppModel(
     }
 
     private fun meteringMayHaveChanged() {
-        if (!isOnMeteredNetwork) retryRefusedDownloads()
+        if (!isOnMeteredNetwork) {
+            retryRefusedDownloads()
+            pumpSeriesEbooks()
+        }
     }
 
     /** Follows `reachability.isExpensive`, so a move from cellular to Wi-Fi — not a return from offline — is heard. */
@@ -3236,9 +4096,21 @@ class AppModel(
             BookContentService.Format.AUDIOBOOK -> book.audiobook?.fileSize
             BookContentService.Format.EBOOK -> book.ebook?.fileSize
         }
-        // An unknown size is not a known-small one: assumed large.
+        // Which downloads Wi-Fi only holds back on a metered network is
+        // `DownloadManager.holdsForWiFi`'s to say: the refusal below and the
+        // transfer's own network constraint both ask it, as the reader's own.
+        // Two rules once disagreed, and a small book let through here waited
+        // for Wi-Fi at "Starting…". An unknown size, or zero, is not a
+        // known-small one: assumed large.
         val job = DownloadManager.Job(book.uuid, format)
-        if (downloads.wifiOnly && isOnMeteredNetwork && (expected?.let { it > 20_000_000 } ?: true)) {
+        // The ebook wanted for itself while it is a hidden copy for Ask
+        // across a series (1.12.1): it becomes an ordinary download. A whole
+        // file is used as it is, and a fetch in flight goes on as this one;
+        // neither is fetched again.
+        if (format == BookContentService.Format.EBOOK && promoteSeriesCopy(book.uuid)) {
+            if (isDownloaded(book, format) || downloads.state(job)?.isActive == true) return true
+        }
+        if (isOnMeteredNetwork && downloads.holdsForWiFi(expected, readersOwn = true)) {
             downloadRefusals = downloadRefusals + (job to "Waiting for Wi-Fi to download this.")
             return false
         }
@@ -3247,7 +4119,19 @@ class AppModel(
         val tookBack = cancelPendingRemoval(job)
         // A removal taken back deleted nothing.
         if (tookBack && isDownloaded(book, format)) return true
-        downloads.start(job, expected)
+        // A transfer an earlier build kept off metered networks, for a book
+        // the rule now lets through: on mobile data it waits for Wi-Fi however
+        // long the reader looks at "Starting…", and `start` would only find it
+        // under way and leave it. Made again, the new one may use mobile data,
+        // and takes the old one's place in WorkManager. Only one that has
+        // received nothing, so restarting costs at most the allowance. Nothing
+        // suspends between the cancel and `start` claiming the job again, so a
+        // reader waiting on the job never sees it gone.
+        if (isOnMeteredNetwork && downloads.isHeldOffMetered(job) && !downloads.holdsForWiFi(expected, readersOwn = true)) {
+            IssaLog.info("restarting a download held off metered networks", mapOf("format" to format.rawValue))
+            downloads.cancel(job)
+        }
+        downloads.start(job, expected, readersOwn = true)
         return true
     }
 
@@ -3617,6 +4501,13 @@ class AppModel(
     companion object {
         internal const val LAST_SERVER_KEY = "issa.lastServer"
         private const val LIBRARY_MODE_KEY = "issa.library.mode"
+
+        /** How many times a hidden fetch for Ask across a series is made before its book leaves the list. */
+        internal const val SERIES_FETCH_ATTEMPTS = 3
+
+        /** [seriesFetchFailures], by book (1.12.1). Emptied with the list, on every account's exit. */
+        private const val SERIES_FETCH_FAILURES_KEY = "issa.ask.seriesHiddenFailures"
+        private val SERIES_FETCH_FAILURES_SERIALIZER = MapSerializer(String.serializer(), Int.serializer())
 
         /** How long the removal toast stands, in milliseconds. */
         const val REMOVAL_UNDO_WINDOW_MILLIS = 6_000L

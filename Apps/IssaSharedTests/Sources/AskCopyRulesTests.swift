@@ -40,6 +40,8 @@ struct AskCopyRulesTests {
             AskAICopy.searchFactPassages, AskAICopy.searchFactLeaves, AskAICopy.searchFactTokens,
             AskAICopy.searchPage1, AskAICopy.searchPage2, AskAICopy.searchPage3, AskAICopy.searchPage4,
             AskAICopy.searchPageSource, AskAICopy.sheetCaptionChatGPT, AskAICopy.nudgeTitle, AskAICopy.nudgeBody,
+            AskAICopy.searchReadyWhy, AskAICopy.searchRemoveBody("307 MB"), AskAICopy.searchAutoNote("307 MB"),
+            AskAICopy.searchAskTitle, AskAICopy.searchAskBody("307 MB"), AskAICopy.searchWaiting,
             AskAICopy.skipParatextNote,
             AskAICopy.seriesDownloadAction,
             AskAICopy.seriesDownloadAllTitle,
@@ -56,16 +58,23 @@ struct AskCopyRulesTests {
             AskAICopy.voiceDownloadFailed, AskAICopy.voiceAudioUnavailable, AskAICopy.voiceActionLabel,
             AskAICopy.voiceHoldHint, AskAICopy.voiceStopLabel, AskAICopy.voiceCancelLabel,
             AskAICopy.voiceOpenSettings, AskAICopy.voiceOnDeviceNote, AskAICopy.voiceDidYouMean("Alice"),
-            AskAICopy.sentHeader,
             AskAICopy.addCustomServerSubtitle, AskAICopy.bandServer("localhost:11434"),
             AskAICopy.serverGovernedBy, AskAICopy.serverFooter, AskAICopy.serverInvalidURL,
             AskAICopy.serverHTTPWarning, AskAICopy.serverFactCost, AskAICopy.serverConsent("localhost:11434"),
             AskAICopy.modelFooterServer, AskAICopy.manageFooterServer,
             AskAICopy.removeServerBody, AskAICopy.sheetCaptionServer("localhost:11434"),
             AskAICopy.chipServer("localhost:11434"),
+            AskAICopy.seriesSwitchTitle, AskAICopy.seriesSwitchNote, AskAICopy.seriesHiddenHeader,
+            AskAICopy.seriesHiddenNote, AskAICopy.seriesHiddenWaiting, AskAICopy.seriesHiddenWaitingForWiFi,
+            AskAICopy.seriesHiddenDownloading(42),
         ]
-        // Every row of "What is sent when you ask", whatever the device shows.
-        all += AskSentFact.allCases.map(\.text)
+        // The line that says what each place is sent, in the picker and in
+        // the cards' bands, and the bands as VoiceOver reads them with it.
+        all += AskAnswerer.allCases.map(AskAICopy.sent(for:))
+        all += [
+            AskDisclosure.apple.spoken(sentence: AskAISettingsPage.appleBandSentence),
+            AskDisclosure.accounts.spoken(sentence: AskAISettingsPage.accountsBandSentence),
+        ]
         // The caption under the Ask sheet's send buttons, in each of its
         // shapes: one earlier book or several, with a book that is not
         // downloaded, and with one that could not be opened.
@@ -133,23 +142,18 @@ struct AskCopyRulesTests {
             for word in Self.forbidden {
                 #expect(!words.contains(word), "“\(sentence)” says “\(word)”")
             }
-            // "Never sent" promises something is left out. Two sentences say
-            // it, and both promise what Issa Reader itself does. One is about
-            // where it sends a question an account could not answer —
-            // nowhere — in the design's own words. The other closes "What is
-            // sent when you ask", and names only what no request is built
-            // from: text past the reading boundary, which every read of the
-            // index is bounded by; books outside the series, which a question
-            // never opens; and the reader's server and sign-in, which the Ask
-            // engine is never handed. Neither is the promise the rule is
-            // about, that a book's name is left out of its own text.
+            // "Never sent" promises something is left out. One sentence says
+            // it, and it promises what Issa Reader itself does: where it sends
+            // a question an account could not answer — nowhere — in the
+            // design's own words. That is not the promise the rule is about,
+            // that a book's name is left out of its own text.
             if !Self.promisesOfItsOwn.contains(sentence) {
                 #expect(!sentence.lowercased().contains("never sent"), "“\(sentence)”")
             }
         }
     }
 
-    static var promisesOfItsOwn: [String] { [AskAICopy.accountsFactFallback, AskAICopy.sentNever] }
+    static var promisesOfItsOwn: [String] { [AskAICopy.accountsFactFallback] }
 
     // MARK: - What each band lists
 
@@ -231,44 +235,48 @@ struct AskCopyRulesTests {
         #expect(AskAICopy.keyConsent(.anthropic).contains("your question and the book up to your place"))
     }
 
-    // MARK: - What is sent when you ask
+    // MARK: - What each place is sent
 
-    @Test("the section lists a place only where the page shows its card")
-    func sentRowsFollowTheCards() {
-        let everything = AskSentFact.shown(deviceAnswers: true, appleServersShown: true)
-        #expect(everything == AskSentFact.allCases)
-        #expect(everything.first == .device && everything.last == .neverSent)
+    /// Engineer's words the line that says what is sent must not use
+    /// (the house rule, 17 Dec 2026): it says the most that could be sent,
+    /// in plain words.
+    static let engineerTerms = ["passage", "passages", "token", "tokens", "identifier", "identifiers", "code", "codes"]
 
-        // A device that cannot run Apple Intelligence still draws Apple's
-        // card, disabled, to say why: its row stays, the device's goes.
-        let noDeviceModel = AskSentFact.shown(deviceAnswers: false, appleServersShown: true)
-        #expect(!noDeviceModel.contains(.device))
-        #expect(noDeviceModel.first == .appleServers)
-
-        // A build or system that cannot reach Apple's servers draws no card
-        // for them, and the section does not name them either.
-        let noServers = AskSentFact.shown(deviceAnswers: true, appleServersShown: false)
-        #expect(!noServers.contains(.appleServers))
-        #expect(noServers.prefix(2) == [.device, .accounts])
-
-        // Whatever the device, the rest is listed, in the same order: a
-        // reader with nothing connected sees what an account would be sent.
-        let always: [AskSentFact] = [.accounts, .series, .ownFiles, .followUp, .voice, .openAICode, .neverSent]
-        for deviceAnswers in [false, true] {
-            for appleServersShown in [false, true] {
-                let rows = AskSentFact.shown(deviceAnswers: deviceAnswers, appleServersShown: appleServersShown)
-                #expect(rows.filter(always.contains) == always)
+    @Test("each place's line says what it is sent")
+    func eachPlaceSaysWhatItIsSent() {
+        // The device makes the answer itself, and says so, naming itself.
+        #expect(AskAICopy.sent(for: .device) == "The answer is made on this \(AskDevice.noun).")
+        // Every place off the device is sent the same, and says the most it
+        // could be: every question, and the book up to the reader's place.
+        for place in AskAnswerer.allCases where place != .device {
+            #expect(AskAICopy.sent(for: place) == "Your questions and the book up to this point.", "\(place)")
+        }
+        for place in AskAnswerer.allCases {
+            let words = Set(AskAICopy.sent(for: place).lowercased()
+                .components(separatedBy: CharacterSet.letters.inverted)
+                .filter { !$0.isEmpty })
+            for term in Self.engineerTerms {
+                #expect(!words.contains(term), "\(place) says “\(term)”")
             }
         }
     }
 
-    @Test("every row has its own sentence and an icon")
-    func sentRowsAreDistinct() {
-        let sentences = AskSentFact.allCases.map(\.text)
-        #expect(Set(sentences).count == sentences.count)
-        for fact in AskSentFact.allCases {
-            #expect(!fact.text.isEmpty && !fact.symbol.isEmpty, "\(fact)")
+    /// The Default picker's rows and the two cards that send say what is
+    /// sent with the same function, so a change to one is a change to all.
+    @Test("the cards and the picker say it in the same words")
+    func cardsAndPickerAgree() {
+        #expect(AskAISettingsPage.appleBandSentence == AskDefaultPicker.sentLine(for: .cloud))
+        for kind in ProviderKind.allCases {
+            #expect(AskAISettingsPage.accountsBandSentence == AskDefaultPicker.sentLine(for: AskAnswerer(kind)), "\(kind)")
         }
+        for place in AskAnswerer.allCases {
+            #expect(AskDefaultPicker.sentLine(for: place) == AskAICopy.sent(for: place), "\(place)")
+        }
+        // VoiceOver hears the band's heading and then the line, as one.
+        #expect(AskDisclosure.apple.spoken(sentence: AskAISettingsPage.appleBandSentence)
+            == "Sent to Apple when you ask with it: Your questions and the book up to this point.")
+        #expect(AskDisclosure.accounts.spoken(sentence: AskAISettingsPage.accountsBandSentence)
+            == "Sent to the account you ask with: Your questions and the book up to this point.")
     }
 
     // MARK: - Contrast
@@ -297,6 +305,8 @@ struct AskCopyRulesTests {
             Pairing(name: "a link on the paper", ink: Palette.tangerineText, ground: paper),
             Pairing(name: "a primary button's label", ink: white, ground: Palette.tangerineButton),
             Pairing(name: "a label chip in a band", ink: ink, ground: surface),
+            Pairing(name: "the line in Apple's band", ink: ink, ground: Palette.Band.apple.fill),
+            Pairing(name: "the line in the accounts' band", ink: ink, ground: Palette.Band.provider.fill),
         ]
         for (name, tone) in [
             ("device", Palette.Band.device), ("apple", Palette.Band.apple),

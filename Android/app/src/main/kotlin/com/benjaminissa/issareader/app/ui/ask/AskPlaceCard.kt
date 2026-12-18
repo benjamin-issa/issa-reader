@@ -182,6 +182,9 @@ internal fun AskCard(modifier: Modifier = Modifier, spacing: Dp = Metrics.spacin
  * and [bandNote] under it when the place cannot answer yet; then its facts and whose policy governs it. [content] follows: the accounts
  * card's rows.
  *
+ * @param bandSentence the one line the band says what is sent in, in place
+ *   of its labels ([AskDisclosureBand]'s `sentence`); null keeps the labels.
+ *
  * TalkBack reads the header as one element — title, default, subtitle — the
  * band as another, and the trailing control as its own.
  */
@@ -196,6 +199,7 @@ internal fun AskPlaceCard(
     isDefault: Boolean = false,
     trailing: (@Composable RowScope.() -> Unit)? = null,
     band: AskDisclosure? = null,
+    bandSentence: String? = null,
     bandNote: String? = null,
     facts: List<Fact> = emptyList(),
     governed: LinkedSentence? = null,
@@ -221,7 +225,7 @@ internal fun AskPlaceCard(
             }
             trailing?.invoke(this)
         }
-        band?.let { AskDisclosureBand(it) }
+        band?.let { AskDisclosureBand(it, sentence = bandSentence) }
         // What the place needs before it can answer, said in ink.
         bandNote?.let { Text(it, style = SystemText.footnote, color = Palette.ink, modifier = Modifier.testTag("ask.card.note")) }
         if (facts.isNotEmpty()) {

@@ -2,6 +2,11 @@ import AVFoundation
 import Foundation
 import IssaCore
 import Observation
+#if canImport(UIKit) && !os(watchOS)
+import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
 
 /// Plays a book's narration.
 ///
@@ -48,16 +53,38 @@ public final class AudioPlayer {
             let legal = VolumeTrim.clampedGain(gain)
             if legal != gain { gain = legal }
             gainTap.gain.store(legal, ordering: .relaxed)
+            // A book set louder mid-file gets its tap now, on the item that
+            // is playing, and nothing is reloaded for it. After the store,
+            // so the tap's first block is already at the level asked for.
+            if let item = player.currentItem, !tapAttached {
+                attachTapIfBoosted(to: item)
+                if tapAttached {
+                    IssaLog.info("audio boost attached to the file that is playing", [
+                        "tag": Self.fileTag(currentAudioHref),
+                        "at": String(format: "%.1f", currentTime),
+                        "gain": String(format: "%.2f", legal),
+                        "intent": isPlaying ? "playing" : "paused",
+                    ])
+                }
+            }
             applyPlayerVolume()
         }
     }
 
     /// What the player is actually set to, for tests. The interesting cases are
-    /// the ones where it is *not* `volume`: a stream with no loadable tracks
-    /// has no tap, and the quieter half of the trim is then carried here.
+    /// the ones where it is *not* `volume`: an item with no tap on it — a book
+    /// set no louder than it was recorded, a stream with no loadable tracks —
+    /// has the quieter half of the trim carried here.
     var underlyingVolume: Float { player.volume }
 
-    /// Whether the loaded item's audio genuinely runs through the tap.
+    /// Whether the loaded item can be played louder than it was recorded:
+    /// whether it has audio tracks a tap could be put on.
+    ///
+    /// Whether one *is* on it is `tapAttached`. Until 1.12.1 every item was
+    /// given a tap and this said whether it had one; a tap is now made only
+    /// for a book that is set louder, and what a screen wants to know — can
+    /// the louder half of the slider be heard — is the same question either
+    /// way.
     ///
     /// False for anything whose tracks could not be loaded, and the fallback
     /// below depends on it. **Nil until something has been loaded to ask
@@ -74,16 +101,64 @@ public final class AudioPlayer {
     /// one. `VolumeTrimRow` reads it and says so.
     public private(set) var tapCarriesGain: Bool?
 
+    /// Whether a tap is on the item the player holds now.
+    ///
+    /// Only for a book set louder than it was recorded, and from the moment it
+    /// is: at the load, or live when the level is raised mid-file. A level
+    /// turned back down leaves the tap where it is until the file changes, and
+    /// the tap goes on carrying the level; nothing is reloaded for a change of
+    /// level.
+    ///
+    /// Why not on every item, as it was. A tap is a stage the book's audio has
+    /// to pass through, it is put on an item that is already the current one,
+    /// and a tap that is not handed the audio passes on silence while the
+    /// clock runs (`tapProcess`). On 17 Dec 2026 a read-along went silent as
+    /// it crossed into its next file, with the clock running and nothing in
+    /// the log. Whether the tap was why is not known; a book at its recorded
+    /// level or below no longer has one to ask about.
+    private(set) var tapAttached = false
+
+    /// Whether the boost has been taken off because the tap carrying it was
+    /// not being given the book's audio (`checkTap`). Until the app is next
+    /// in front the book plays no louder than it was recorded, and
+    /// `VolumeTrimRow` says so.
+    public private(set) var boostStoodDown = false
+
+    /// The loaded item's audio tracks, kept so that a boost chosen mid-file
+    /// has something to put its tap on. Emptied whenever the item goes.
+    @ObservationIgnored private var audioTracks: [AVAssetTrack] = []
+
     /// The two levels, resolved into the one number `AVPlayer` accepts.
     ///
     /// With the tap attached the gain is already in the samples, so the fade
     /// multiplies it rather than replacing it. Without the tap the player's own
-    /// volume is all there is: `min(gain, 1)` still delivers "quieter", and
-    /// "louder" degrades to as-recorded rather than to a value the API would
-    /// clip anyway. Nothing loaded yet takes the same branch as no tap, because
-    /// there is no tap either way.
+    /// volume is all there is: `min(gain, 1)` delivers "quieter", and "louder"
+    /// degrades to as-recorded rather than to a value the API would clip
+    /// anyway — which only arises where there is nothing to put a tap on, or
+    /// the boost has been stood down. Nothing loaded yet takes the same branch
+    /// as no tap, because there is no tap either way.
     private func applyPlayerVolume() {
-        player.volume = tapCarriesGain == true ? volume : volume * Swift.min(gain, 1)
+        player.volume = tapAttached ? volume : volume * Swift.min(gain, 1)
+    }
+
+    /// Puts a tap on `item` when the book is set louder than it was recorded
+    /// and the item has none: at each load, and when the level is raised.
+    ///
+    /// Only for the item the tracks were loaded for. While a new item's tracks
+    /// are still being asked for there are none here, and the load attaches
+    /// when they arrive.
+    private func attachTapIfBoosted(to item: AVPlayerItem) {
+        guard gain > 1, !tapAttached, !boostStoodDown, !audioTracks.isEmpty else { return }
+        guard let mix = gainTap.makeAudioMix(for: audioTracks) else {
+            // There were tracks and no tap could be made for any of them:
+            // this item cannot be made louder after all.
+            tapCarriesGain = false
+            return
+        }
+        item.audioMix = mix
+        tapAttached = true
+        // Whatever the taps had counted before this one is not about it.
+        tapWatch = nil
     }
 
     public var rate: Float = 1.0 {
@@ -153,9 +228,11 @@ public final class AudioPlayer {
     /// Which engine `player` is, bumped by every `makeEngine`. Observers
     /// capture it, so a report from an engine already replaced is ignored.
     private(set) var engineGeneration = 0
-    /// One tap for the life of the player, attached to every item it loads, so
-    /// a chapter change does not drop the book's level.
-    private let gainTap = GainTap()
+    /// One gain stage for the life of the player. It makes the tap for each
+    /// item that needs one (`attachTapIfBoosted`), and holds the level they
+    /// all read, so a chapter change does not drop it. Internal so a test can
+    /// read, and raise, what its taps have counted.
+    let gainTap = GainTap()
     /// Observer tokens live outside the actor so `deinit` — which is
     /// nonisolated under Swift 6 — can still tear them down.
     private let observers = ObserverTokens()
@@ -168,7 +245,9 @@ public final class AudioPlayer {
 
     public init() {
         Self.configureAudioSession()
+        PlaybackEnvironmentLog.start()
         observeSession()
+        observeApp()
         setUpEngine()
     }
 
@@ -207,6 +286,9 @@ public final class AudioPlayer {
         player = AVQueuePlayer()
         engineGeneration &+= 1
         setUpEngine()
+        // The item went with the engine, and its tap with it.
+        tapAttached = false
+        audioTracks = []
         applyPlayerVolume()
     }
 
@@ -331,6 +413,7 @@ public final class AudioPlayer {
     public func endSession() {
         pause(reason: .sessionEnded)
         sessionsEnded += 1
+        holdsSession = false
         #if os(iOS) || os(tvOS) || os(watchOS)
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         #endif
@@ -342,6 +425,29 @@ public final class AudioPlayer {
     /// Takes the session for a play. A test seam: the system's answer is what a
     /// call in progress changes, and nothing else can stage it.
     var activateSession: () -> Bool = { AudioPlayer.activateAudioSession() }
+
+    /// Whether the session was given to this player the last time it asked,
+    /// and nothing it has been told of has taken it since: an interruption,
+    /// the audio services restarting, or the player giving it back itself.
+    ///
+    /// The narration running on into its next file reads this instead of
+    /// asking again (`play(because:)`). There is no asking the system whether
+    /// a session is active, so this is the player's own account, and wherever
+    /// it is in doubt it says no and the session is asked for.
+    private(set) var holdsSession = false
+
+    /// Whether a file change asks for the session even while this player
+    /// holds it.
+    ///
+    /// On the Watch it does, as it always has. Asking there activates nothing
+    /// — it reads what the process was last told (`LongFormSession`) — and
+    /// that can change without this player hearing of it, when another start
+    /// asks for the session and is refused.
+    #if os(watchOS)
+    private static let fileChangeAsksForSession = true
+    #else
+    private static let fileChangeAsksForSession = false
+    #endif
 
     /// How many times `endSession` has run, for tests: the deactivation itself
     /// is a no-op off a device.
@@ -372,6 +478,8 @@ public final class AudioPlayer {
     ///   time it is delivered and no `.ended` follows, so it is not an
     ///   interruption: nothing is latched and the player is not held back.
     func interruptionBegan(wasSuspended: Bool = false) {
+        // Either way the session is not this player's to assume any more.
+        holdsSession = false
         #if os(watchOS)
         // Either way the system has the session now, and only an activation
         // gives it back.
@@ -673,9 +781,48 @@ public final class AudioPlayer {
     /// one's clip time. Two guards, because two things can overtake a load: a
     /// later load takes the item (`itemGeneration`), and a later seek takes
     /// only the playhead (`playheadGeneration`).
+    ///
+    /// - Parameter fileChange: true when the narration ran off the end of one
+    ///   file and this is the next. Nothing is done differently for it; it is
+    ///   written to the log, with what the player was left holding, because a
+    ///   file change is where a book has gone silent with nothing to say why.
     @discardableResult
     public func load(
         url: URL, href: String, startAt offset: TimeInterval = 0, cookies: [HTTPCookie] = [],
+        fileChange: Bool = false,
+    ) async -> LoadOutcome {
+        guard fileChange else {
+            return await open(url: url, href: href, startAt: offset, cookies: cookies)
+        }
+        // Read before the file goes: where it ended, against how long it was,
+        // says whether it ran out or was cut short.
+        let from = Self.fileTag(currentAudioHref ?? source?.href)
+        let endedAt = player.currentTime().seconds
+        let length = duration
+        let began = ContinuousClock.now
+        let outcome = await open(url: url, href: href, startAt: offset, cookies: cookies)
+        let took = ContinuousClock.now - began
+        var fields: [String: String] = [
+            "from": from,
+            "to": Self.fileTag(href),
+            "endedAt": String(format: "%.1f", endedAt),
+            "duration": String(format: "%.1f", length),
+            "loadMs": String(Int((Double(took.components.seconds) * 1_000
+                + Double(took.components.attoseconds) / 1e15).rounded())),
+            "outcome": String(describing: outcome),
+            "intent": isPlaying ? "playing" : "paused",
+            "item": player.currentItem.map { Self.describe($0.status) } ?? "none",
+            "readyAtStart": readyWhenRateRestored.map(String.init) ?? "",
+        ]
+        fields.merge(levelFields()) { _, new in new }
+        fields.merge(Self.outputFields()) { _, new in new }
+        IssaLog.info("audio file change", fields)
+        return outcome
+    }
+
+    /// The load itself: `load`, without the line a file change writes.
+    private func open(
+        url: URL, href: String, startAt offset: TimeInterval, cookies: [HTTPCookie],
     ) async -> LoadOutcome {
         itemGeneration &+= 1
         playheadGeneration &+= 1
@@ -756,6 +903,25 @@ public final class AudioPlayer {
                 self?.itemDidStop(generation: item, reason: reason, servicesReset: servicesReset)
             }
         }
+        // What the item writes down about trouble it got over, or did not:
+        // said, since none of it reaches the status or the stall above.
+        observers.errorLog = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemNewErrorLogEntry, object: playerItem, queue: .main,
+        ) { [weak self] note in
+            let event = (note.object as? AVPlayerItem)?.errorLog()?.events.last
+            // Not the entry's address: for a stream that is the server's.
+            let fields = [
+                "domain": event?.errorDomain ?? "",
+                "code": event.map { String($0.errorStatusCode) } ?? "",
+                "comment": event?.errorComment ?? "",
+            ]
+            MainActor.assumeIsolated {
+                guard let self, item == self.itemGeneration else { return }
+                var all = fields
+                all["file"] = Self.fileTag(self.currentAudioHref)
+                self.logState("audio item logged an error", all)
+            }
+        }
 
         // Stopped explicitly before the item changes hands, rather than trusting
         // the queue to drop its rate when it empties: the new item must not
@@ -769,6 +935,13 @@ public final class AudioPlayer {
         player.currentItem?.cancelPendingSeeks()
         player.removeAllItems()
         player.insert(playerItem, after: nil)
+        // The new item has no tap, and no tracks to put one on until they
+        // load: whatever level the old item's tap was carrying is the
+        // player's own to carry from here.
+        tapAttached = false
+        audioTracks = []
+        readyWhenRateRestored = nil
+        applyPlayerVolume()
         // Both asked for at once: the tracks are wanted for the gain tap, and
         // asking for them one after the other would be a second network round
         // trip on every streamed track — and a second window in which a later
@@ -810,9 +983,13 @@ public final class AudioPlayer {
         // plays is already at the book's level. Every read-along file and every
         // audiobook track passes through here, which is why a chapter change
         // needs no separate hook.
-        let audioTracks = (loadedTracks ?? []).filter { $0.mediaType == .audio }
-        playerItem.audioMix = gainTap.makeAudioMix(for: audioTracks)
-        tapCarriesGain = playerItem.audioMix != nil
+        //
+        // A tap only for a book set louder than it was recorded — see
+        // `tapAttached`. Whether the item *could* carry one is answered for
+        // every item, because that is what the volume row asks.
+        audioTracks = (loadedTracks ?? []).filter { $0.mediaType == .audio }
+        tapCarriesGain = gainTap.canCarry(audioTracks)
+        attachTapIfBoosted(to: playerItem)
         applyPlayerVolume()
         // A file that will not open is not a place to be. Stopped here, before
         // anything is told it landed: `isPlaying` is what the transport, the
@@ -830,24 +1007,25 @@ public final class AudioPlayer {
         // observer above stands it down, and nothing past here can place it.
         guard failedItem != item else { return .failed }
         guard playhead == playheadGeneration else { return .overtaken }
-        if offset > 0 {
-            beforeTrailingSeek?()
-            guard await seekPlayhead(offset, generation: playhead) else {
-                guard item == itemGeneration else { return .superseded }
-                return failedItem == item ? .failed : .overtaken
-            }
-        } else {
-            // Replacing the queue item drops AVPlayer's rate to 0, and a seek is
-            // the other path that restores it. An offset of exactly 0 — a scrub
-            // back to the start of the book — has no seek, and skipping the
-            // restore left the audio silent while `isPlaying` stayed true, so
-            // the transport drew a pause glyph over a stopped player.
-            placementPending = false
-            if isPlaying {
-                let baseline = startCheckBaseline()
-                player.rate = rate
-                armStartCheck(from: baseline)
-            }
+        // Placed by a seek at every offset, zero included, and the rate is
+        // restored by that seek landing on an item that is ready.
+        //
+        // An offset of exactly 0 used to have no seek: the rate went straight
+        // back on, the moment the tracks had loaded and the mix had been set,
+        // whether or not the item was ready to play — and the player does not
+        // wait to minimise stalls. Every narration file but a book's first
+        // begins there, so that branch was every file change, and it was the
+        // only start with nothing between the item changing hands and the
+        // engine running. A read-along that went silent at a file change with
+        // its clock running (17 Dec 2026) took it. Not shown to be the cause;
+        // but there is no reason for one start to be unlike the rest.
+        //
+        // Not by putting the item in the queue later, once it has loaded: a
+        // seek that overtakes this load has to find its item there (above).
+        beforeTrailingSeek?()
+        guard await seekPlayhead(offset, generation: playhead) else {
+            guard item == itemGeneration else { return .superseded }
+            return failedItem == item ? .failed : .overtaken
         }
         // Asked once more on the way out, because both ways an item says it
         // failed can arrive while it is being placed. The status observer hops
@@ -893,6 +1071,10 @@ public final class AudioPlayer {
         observers.removeItemObservers()
         player.currentItem?.cancelPendingSeeks()
         player.removeAllItems()
+        // The tap went with the item; the level is the player's own to carry.
+        tapAttached = false
+        audioTracks = []
+        applyPlayerVolume()
         currentAudioHref = nil
         source = nil
         currentTime = 0
@@ -1001,7 +1183,20 @@ public final class AudioPlayer {
         // the app was running), and not by one the listener is simply asking
         // to be over. If the system will not hand the session back the play is
         // reported as a failed one is, and nothing claims to be playing.
-        guard activateSession() else {
+        //
+        // Except that the narration running on into its next file does not
+        // ask again for a session it holds. It is not a new start: the book
+        // has been playing all along. Asking again was a second activation at
+        // every file change, at the one moment the output is known to have
+        // gone quiet with nothing said (17 Dec 2026), and an activation is a
+        // moment at which the system may choose again where the sound goes.
+        // Not shown to be why; but nothing is gained by asking for what is
+        // already held. Whenever this player has heard of anything taking
+        // the session, it asks as before.
+        let carriesOn = reason == .nextFile && isPlaying && holdsSession
+            && !Self.fileChangeAsksForSession
+        guard carriesOn || activateSession() else {
+            holdsSession = false
             // Refused while an interruption is under way: the system has the
             // session, so this is the book that interruption's end resumes.
             if isInterrupted {
@@ -1015,6 +1210,7 @@ public final class AudioPlayer {
             fail(.audioBusy)
             return
         }
+        holdsSession = true
         // The listener's own play is the last word on what an interruption
         // should do afterwards, and ends the one it was asked during.
         wasPlayingBeforeInterruption = false
@@ -1025,14 +1221,27 @@ public final class AudioPlayer {
         // to make no sound; the rebuild's start gets none, so a dead audio
         // system ends in a stop and a message rather than a loop.
         if reason != .rebuild { rebuildSpent = false }
-        if !isPlaying {
-            IssaLog.info("audio playing", [
-                "file": currentAudioHref ?? "",
+        // Said for every start, and for the next file's as well, which finds
+        // the book already playing: it is a start of the engine all the same,
+        // and until 1.12.1 the log had no line for it.
+        if !isPlaying || reason == .nextFile {
+            var fields: [String: String] = [
+                "tag": Self.fileTag(currentAudioHref),
                 "at": String(format: "%.1f", currentTime),
                 "why": reason.rawValue,
-            ])
+            ]
+            // The file's own name only where it always has been written, at a
+            // start the listener made. The line a file change adds, at every
+            // boundary of a long book, names the file by its tag alone: a
+            // name can carry the book's title, and the log is made to be sent.
+            if reason != .nextFile { fields["file"] = currentAudioHref ?? "" }
+            fields.merge(levelFields()) { _, new in new }
+            fields.merge(Self.outputFields()) { _, new in new }
+            IssaLog.info("audio playing", fields)
         }
         isPlaying = true
+        Self.lastStarted = self
+        scheduleStartReport(reason)
         // What was said about the last start stays until this one is heard
         // to play (`confirmPlaying`): cleared here, a press on a dead device
         // took the message down and put it back a few seconds later.
@@ -1040,7 +1249,7 @@ public final class AudioPlayer {
         // Intent only, while a load is still placing its item: see
         // `placementPending`.
         let baseline = startCheckBaseline()
-        if !placementPending { player.rate = rate }
+        if !placementPending { startEngine() }
         // The rate hook fires only from `rate`'s didSet, and this does not touch
         // it — so without this the lock screen kept the old rate for up to five
         // seconds and extrapolated a clock the audio was not following.
@@ -1174,6 +1383,8 @@ public final class AudioPlayer {
         }
         stopWatchdog()
         stopStartCheck()
+        startReport?.cancel()
+        startReport = nil
         wasPlayingBeforeInterruption = false
         latchedAt = nil
         // A stop is the end of whatever an interruption was holding the book
@@ -1360,11 +1571,16 @@ public final class AudioPlayer {
         guard watchdog == nil else { return }
         progress = nil
         watchdog = Task { @MainActor [weak self] in
+            var last = ContinuousClock.now
             while !Task.isCancelled {
                 guard let interval = self?.watchdogInterval else { return }
                 try? await Task.sleep(for: interval)
                 guard !Task.isCancelled else { return }
+                let now = ContinuousClock.now
+                self?.noteWatchdogTick(after: now - last, expecting: interval)
+                last = now
                 self?.checkForStall()
+                self?.checkTap()
             }
         }
     }
@@ -1373,6 +1589,28 @@ public final class AudioPlayer {
         watchdog?.cancel()
         watchdog = nil
         progress = nil
+        tapWatch = nil
+    }
+
+    /// Says when a tick of the watchdog came much later than it was due.
+    ///
+    /// The timer runs in this process, so a tick that is seconds late is a
+    /// process that was not running: suspended by the system, which a book
+    /// meant to be playing in the background never should be, or held up on
+    /// the main thread. Either is something the log has to be able to say
+    /// about a silence. Internal so a test can deliver one.
+    func noteWatchdogTick(after gap: Duration, expecting interval: Duration) {
+        guard gap > interval * 2 + .seconds(1) else { return }
+        IssaLog.warning("audio watchdog woke late", [
+            "gap": String(format: "%.1f", Self.seconds(gap)),
+            "due": String(format: "%.1f", Self.seconds(interval)),
+            "tag": Self.fileTag(currentAudioHref ?? source?.href),
+            "at": String(format: "%.1f", currentTime),
+        ])
+    }
+
+    private static func seconds(_ duration: Duration) -> Double {
+        Double(duration.components.seconds) + Double(duration.components.attoseconds) / 1e18
     }
 
     /// One look. Not while paused, interrupted or empty — none of those is
@@ -1438,6 +1676,7 @@ public final class AudioPlayer {
     /// silence. Internal so a test can deliver the notice the system would.
     func mediaServicesWereReset() {
         logState("audio services were reset")
+        holdsSession = false
         #if os(watchOS)
         // The session went with the services. The rebuild's own play is
         // refused for want of it, and says so; the next press activates.
@@ -1595,7 +1834,7 @@ public final class AudioPlayer {
         placementPending = false
         let generation = itemGeneration
         Self.configureAudioSession()
-        if wasPlaying { _ = activateSession() }
+        if wasPlaying { holdsSession = activateSession() }
         rebuildTask = Task { [weak self] in
             await self?.reopen(
                 reopening, at: place, wasPlaying: wasPlaying, token: token, cause: cause,
@@ -1906,6 +2145,211 @@ public final class AudioPlayer {
         }
     }
 
+    // MARK: - What the log is told
+
+    /// The player that started most recently, so a line about the device as a
+    /// whole — its route changing, the app going to the background — can say
+    /// what the book was doing at the time. See `PlaybackEnvironmentLog`.
+    static weak var lastStarted: AudioPlayer?
+
+    /// What a line about the device says of this player: whether it means to
+    /// be playing, which file, and where.
+    var environmentFields: [String: String] {
+        [
+            "intent": isPlaying ? "playing" : "paused",
+            "tag": Self.fileTag(currentAudioHref ?? source?.href),
+            "at": String(format: "%.1f", currentTime),
+        ]
+    }
+
+    /// The level the book is being played at, and through what: the player's
+    /// own volume, the book's gain, whether a tap is on the item, and — when
+    /// one is — what the taps have counted since the line before.
+    private func levelFields() -> [String: String] {
+        var fields: [String: String] = [
+            "volume": String(format: "%.2f", player.volume),
+            "muted": String(player.isMuted),
+            "gain": String(format: "%.2f", gain),
+            "tap": String(tapAttached),
+        ]
+        if boostStoodDown { fields["boost"] = "stoodDown" }
+        if tapAttached {
+            let readings = gainTap.readings(takingPeak: true)
+            fields["tapFrames"] = String(readings.frames)
+            fields["tapErrors"] = String(readings.errors)
+            fields["tapPeak"] = String(format: "%.3f", readings.peak)
+        }
+        return fields
+    }
+
+    /// Where the sound is going and what could be covering it, as the system
+    /// says: the outputs by kind, the device's own volume, and whether another
+    /// app is playing. Empty on the Mac, which has no audio session to ask.
+    static func outputFields() -> [String: String] {
+        #if os(iOS) || os(tvOS) || os(watchOS)
+        let session = AVAudioSession.sharedInstance()
+        return [
+            "route": describe(session.currentRoute),
+            "deviceVolume": String(format: "%.2f", session.outputVolume),
+            "otherAudio": String(session.isOtherAudioPlaying),
+        ]
+        #else
+        return [:]
+        #endif
+    }
+
+    #if os(iOS) || os(tvOS) || os(watchOS)
+    /// A route's outputs by kind — "Speaker", "BluetoothA2DPOutput" — and
+    /// never by name: a pair of headphones is named after its owner.
+    nonisolated static func describe(_ route: AVAudioSessionRouteDescription) -> String {
+        describe(outputs: route.outputs.map(\.portType.rawValue))
+    }
+    #endif
+
+    /// The kinds of output a route has, as one word for the log.
+    nonisolated static func describe(outputs: [String]) -> String {
+        outputs.isEmpty ? "none" : outputs.joined(separator: "+")
+    }
+
+    /// How long after a start the engine is asked what it is doing. A
+    /// variable so a test need not wait for it.
+    var startReportDelay: Duration = .seconds(2)
+    @ObservationIgnored private var startReport: Task<Void, Never>?
+
+    /// One line, two seconds after every start, of what the engine is doing
+    /// by then: its item's status, whether it is waiting and for what, the
+    /// level, the tap's counts and the route.
+    ///
+    /// The start check and the watchdog speak only when the clock is not
+    /// moving. A book that is silent with its clock running (17 Dec 2026)
+    /// passes both, and this is the line that would have shown what was
+    /// different about it. Not written for a start that has been paused, or
+    /// has moved to another file, by then.
+    private func scheduleStartReport(_ reason: StartReason) {
+        startReport?.cancel()
+        let item = itemGeneration
+        startReport = Task { @MainActor [weak self] in
+            guard let delay = self?.startReportDelay else { return }
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, let self, self.isPlaying, item == self.itemGeneration else { return }
+            self.reportStart(reason)
+        }
+    }
+
+    /// The line itself. Internal so a test can ask for it without waiting.
+    func reportStart(_ reason: StartReason) {
+        var fields: [String: String] = [
+            "why": reason.rawValue,
+            // By tag, as every line written since `fileTag` is: the name
+            // `logState` writes can carry the book's title.
+            "file": Self.fileTag(currentAudioHref),
+            "duration": String(format: "%.1f", duration),
+        ]
+        fields.merge(levelFields()) { _, new in new }
+        fields.merge(Self.outputFields()) { _, new in new }
+        logState("audio after its start", fields)
+    }
+
+    // MARK: - A tap that is not given the audio
+
+    /// What the taps had counted at the last look, the playhead it was taken
+    /// under, and where the engine's clock was.
+    private var tapWatch: (readings: TapReadings, playhead: Int, time: TimeInterval)?
+    /// How many looks in a row have found new errors. One look can catch a
+    /// single block refused while the output changes hands — earphones
+    /// connecting — with the audio flowing again a moment later; a tap that is
+    /// being starved shows errors at the next look as well.
+    private var tapFaultStreak = 0
+    static let tapFaultLooks = 2
+
+    /// One look at the tap, on the watchdog's tick.
+    ///
+    /// A tap that asks for the book's audio and is given an error passes on
+    /// silence, and nothing else notices: the item is ready, the clock runs,
+    /// the start check and the watchdog are satisfied. If the count of those
+    /// errors has risen at two looks in a row while the clock moved, the tap is
+    /// taken off the item, live, and the book plays on without it.
+    ///
+    /// Only errors. Frames that stop arriving are not a fault by themselves —
+    /// on some routes the system does not run a tap at all — and a look taken
+    /// across a seek or a load starts the count again, since an error there
+    /// may be the old audio being let go.
+    func checkTap() {
+        guard tapAttached, isPlaying, !placing else {
+            tapWatch = nil
+            tapFaultStreak = 0
+            return
+        }
+        let readings = gainTap.readings()
+        let time = engineNow
+        defer { tapWatch = (readings, playheadGeneration, time) }
+        guard let last = tapWatch, last.playhead == playheadGeneration else {
+            tapFaultStreak = 0
+            return
+        }
+        guard time.isFinite, time - last.time >= 0.1 else { return }
+        guard readings.errors > last.readings.errors else {
+            tapFaultStreak = 0
+            return
+        }
+        tapFaultStreak += 1
+        guard tapFaultStreak >= Self.tapFaultLooks else { return }
+        tapFaultStreak = 0
+        standDownBoost(errors: readings.errors - last.readings.errors,
+                       frames: readings.frames - last.readings.frames)
+    }
+
+    /// Takes the tap off the item that is playing, and keeps it off until the
+    /// app is next in front.
+    ///
+    /// The level falls back to the player's own volume: a book set louder
+    /// plays as recorded, which can be heard, in place of louder, which could
+    /// not. Not put back at the next file: whatever starved this tap is as
+    /// likely to starve the next, and each attempt is a few seconds of
+    /// silence before it is caught.
+    private func standDownBoost(errors: Int, frames: Int) {
+        IssaLog.warning("audio boost stood down: its tap was not given the audio", [
+            "tag": Self.fileTag(currentAudioHref),
+            "at": String(format: "%.1f", currentTime),
+            "errors": String(errors),
+            "frames": String(frames),
+            "gain": String(format: "%.2f", gain),
+        ])
+        player.currentItem?.audioMix = nil
+        tapAttached = false
+        tapWatch = nil
+        boostStoodDown = true
+        applyPlayerVolume()
+    }
+
+    /// The app is in front again: a boost that was stood down may be tried
+    /// once more, on the item that is loaded and on every one after it.
+    /// Internal so a test can deliver it.
+    func appCameToFront() {
+        guard boostStoodDown else { return }
+        boostStoodDown = false
+        IssaLog.info("audio boost allowed again", ["tag": Self.fileTag(currentAudioHref)])
+        if let item = player.currentItem { attachTapIfBoosted(to: item) }
+        applyPlayerVolume()
+    }
+
+    /// Watches for the app coming to the front, which is when a boost that was
+    /// stood down is tried again. Not on the Watch, which has no tap.
+    private func observeApp() {
+        #if canImport(UIKit) && !os(watchOS)
+        let name = UIApplication.didBecomeActiveNotification
+        #elseif canImport(AppKit)
+        let name = NSApplication.didBecomeActiveNotification
+        #endif
+        #if !os(watchOS)
+        observers.appActive = NotificationCenter.default.addObserver(
+            forName: name, object: nil, queue: .main,
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.appCameToFront() }
+        }
+        #endif
+    }
+
     public func togglePlayPause() {
         isPlaying ? pause() : play()
     }
@@ -1952,6 +2396,10 @@ public final class AudioPlayer {
         seekBeganAt = .now
         placementTarget = seconds
         await player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
+        // A load is still placing its item while this waits
+        // (`placementPending`), so nothing starts the engine under it. A seek
+        // within a file finds its item ready, and does not wait.
+        await waitUntilReady(playhead: generation)
         seekBeganAt = nil
         guard generation == playheadGeneration else { return false }
         // The time asked for, unless it is not a time at all; then where the
@@ -1962,10 +2410,66 @@ public final class AudioPlayer {
         placementPending = false
         if isPlaying {
             let baseline = startCheckBaseline()
-            player.rate = rate
+            startEngine()
             armStartCheck(from: baseline)
         }
         return true
+    }
+
+    /// Holds a placement until its item says it is ready to play.
+    ///
+    /// A seek on a newly inserted item comes back once the item is ready, so
+    /// this ordinarily finds nothing to wait for. It is here so that the rate
+    /// is never restored on the strength of that alone: the engine does not
+    /// wait to minimise stalls, so a rate put on an item that is not ready is
+    /// taken at once, and what such an item plays is not promised to be
+    /// sound. Given up on after `readyPatience`, and said: a start that is
+    /// late is better than one that never comes.
+    ///
+    /// For every seek, not only a load's: on an item that is already ready,
+    /// which is every seek within a file, there is nothing to wait for.
+    ///
+    /// Returns as soon as something newer has the playhead, or the item has
+    /// failed or gone: none of those is this placement's to wait on.
+    private func waitUntilReady(playhead generation: Int) async {
+        let began = ContinuousClock.now
+        while generation == playheadGeneration, !Task.isCancelled,
+              let item = player.currentItem, itemStatus(of: item) == .unknown {
+            guard ContinuousClock.now - began < readyPatience else {
+                logState("audio item still not ready; starting it all the same", [
+                    "file": Self.fileTag(currentAudioHref),
+                ])
+                return
+            }
+            try? await Task.sleep(for: readyPoll)
+        }
+    }
+
+    /// How long a placement waits for an item that is not ready, and how
+    /// often it looks. Variables so a test can run in milliseconds.
+    ///
+    /// Two seconds, which is long for a file on the device and short enough
+    /// that a start held back for nothing is not a silence of its own. An
+    /// item that takes longer is started as it always was: the engine takes
+    /// the rate and plays when it can.
+    var readyPatience: Duration = .seconds(2)
+    var readyPoll: Duration = .milliseconds(20)
+    /// The item's status, for a test to stand in for.
+    var itemStatusReading: (() -> AVPlayerItem.Status)?
+    /// Whether the item was ready the last time a placement restored the
+    /// rate; nil when the newest item has not had its rate restored. For the
+    /// file-change line, and for tests.
+    private(set) var readyWhenRateRestored: Bool?
+
+    private func itemStatus(of item: AVPlayerItem) -> AVPlayerItem.Status {
+        itemStatusReading?() ?? item.status
+    }
+
+    /// Puts the listener's rate on an engine whose playhead is placed, and
+    /// notes whether its item was ready when it did.
+    private func startEngine() {
+        readyWhenRateRestored = player.currentItem.map { itemStatus(of: $0) == .readyToPlay }
+        player.rate = rate
     }
 
     /// The engine's target for a time in seconds: the 1/600 s timescale,
@@ -2018,9 +2522,11 @@ private final class ObserverTokens: @unchecked Sendable {
     var failedToEnd: (any NSObjectProtocol)?
     var status: NSKeyValueObservation?
     var stalled: (any NSObjectProtocol)?
+    var errorLog: (any NSObjectProtocol)?
     var interruption: (any NSObjectProtocol)?
     var route: (any NSObjectProtocol)?
     var mediaReset: (any NSObjectProtocol)?
+    var appActive: (any NSObjectProtocol)?
     var timeControl: NSKeyValueObservation?
     var engineStatus: NSKeyValueObservation?
 
@@ -2047,17 +2553,20 @@ private final class ObserverTokens: @unchecked Sendable {
         status = nil
         if let stalled { NotificationCenter.default.removeObserver(stalled) }
         stalled = nil
+        if let errorLog { NotificationCenter.default.removeObserver(errorLog) }
+        errorLog = nil
     }
 
     func tearDown() {
         if let player { removeTimeObserver(from: player) }
         removeItemObservers()
-        for token in [interruption, route, mediaReset].compactMap({ $0 }) {
+        for token in [interruption, route, mediaReset, appActive].compactMap({ $0 }) {
             NotificationCenter.default.removeObserver(token)
         }
         interruption = nil
         route = nil
         mediaReset = nil
+        appActive = nil
         removeEngineObservers()
         player = nil
     }

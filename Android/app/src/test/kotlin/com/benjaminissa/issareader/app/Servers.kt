@@ -1,7 +1,9 @@
 package com.benjaminissa.issareader.app
 
+import com.benjaminissa.issareader.core.IssaJson
 import com.benjaminissa.issareader.core.Session
 import com.benjaminissa.issareader.core.auth.TokenPersisting
+import com.benjaminissa.issareader.core.model.ReadiumLocator
 import com.benjaminissa.issareader.core.model.Status
 import com.benjaminissa.issareader.core.networking.Endpoint
 import mockwebserver3.Dispatcher
@@ -275,6 +277,31 @@ class ScriptedServer : StubServer({ request -> scriptedAnswer(this, request) }) 
                     "timestamp" to timestamp,
                 )
             }
+            return json
+        }
+
+        /**
+         * The same book with its place given whole, on either clock: an audio
+         * place names its track, its type and how far into that track it is,
+         * which the text variant above cannot say. With [audiobook] the
+         * audiobook edition is listed too, and with [readaloud] the read-along,
+         * so a refresh of a book being listened to keeps the edition it plays.
+         */
+        fun book(
+            uuid: String,
+            title: String,
+            locator: ReadiumLocator,
+            timestamp: Double,
+            audiobook: Boolean = false,
+            readaloud: Boolean = false,
+        ): Map<String, Any?> {
+            val json = book(uuid, title).toMutableMap()
+            json["position"] = mapOf(
+                "locator" to IssaJson.encodeToJsonElement(ReadiumLocator.serializer(), locator),
+                "timestamp" to timestamp,
+            )
+            if (audiobook) json["audiobook"] = mapOf("uuid" to "a", "filepath" to "a.m4b", "identifiers" to emptyList<Any>())
+            if (readaloud) json["readaloud"] = mapOf("uuid" to "r", "filepath" to "r.epub", "identifiers" to emptyList<Any>())
             return json
         }
 

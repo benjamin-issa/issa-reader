@@ -146,3 +146,79 @@ public struct PhoneBookmarks: Equatable, Sendable {
         }
     }
 }
+
+/// The bookmarks the Watch has sent that wait on the iPhone for the account
+/// they were made under: it is signed out, signed in as somebody else, or not
+/// ready to save them yet.
+///
+/// Each is added once that account is signed in here and the library is
+/// ready, and never for another account (`PhoneBridge`). Kept between
+/// launches and through a sign-out, since a sign-out is the case it is for;
+/// a bookmark waits until it is saved, or until later ones push it out.
+public struct PhoneWaitingBookmarks: Equatable, Sendable {
+    public struct Entry: Equatable, Sendable {
+        public var bookmark: Annotation
+        public var owner: BookmarkOwner
+
+        public init(bookmark: Annotation, owner: BookmarkOwner) {
+            self.bookmark = bookmark
+            self.owner = owner
+        }
+    }
+
+    /// How many wait at most. The whole record is written at every change
+    /// the bridge makes, a bookmark is some hundreds of bytes, and a reader
+    /// makes few on the Watch while the iPhone is signed out.
+    public static let limit = 64
+
+    /// Oldest first, one for each identifier.
+    public private(set) var entries: [Entry] = []
+
+    public init() {}
+
+    public var isEmpty: Bool { entries.isEmpty }
+
+    public func contains(_ id: String) -> Bool { entries.contains { $0.bookmark.id == id } }
+
+    /// The bookmarks waiting for one account, oldest first.
+    public func bookmarks(for owner: BookmarkOwner) -> [Annotation] {
+        entries.filter { $0.owner == owner }.map(\.bookmark)
+    }
+
+    /// Keeps a bookmark until its account can have it. One already waiting
+    /// is the same bookmark delivered again, and stays as it was.
+    public mutating func add(_ bookmark: Annotation, for owner: BookmarkOwner) {
+        guard !contains(bookmark.id) else { return }
+        entries.append(Entry(bookmark: bookmark, owner: owner))
+        guard entries.count > Self.limit else { return }
+        let dropped = entries.prefix(entries.count - Self.limit)
+        for entry in dropped {
+            IssaLog.warning(
+                "bookmark from the Watch no longer kept: too many waiting", ["book": entry.bookmark.bookUUID])
+        }
+        entries.removeFirst(dropped.count)
+    }
+
+    /// It was saved, or is no longer to be.
+    public mutating func remove(_ id: String) {
+        entries.removeAll { $0.bookmark.id == id }
+    }
+
+    /// Each as the transfer it arrived in, so it is written and read by the
+    /// link's own codec.
+    var propertyList: [Any] {
+        entries.map { WatchTransfer.bookmarkAdd($0.bookmark, owner: $0.owner).propertyList }
+    }
+
+    /// Reads kept bookmarks. One that cannot be read, or says no owner, is
+    /// left out: no account could be given it.
+    init(_ values: [Any]?) {
+        self.init()
+        for value in values ?? [] {
+            guard let plist = value as? [String: Any],
+                  case let .bookmarkAdd(bookmark, owner?)? = try? WatchTransfer(propertyList: plist)
+            else { continue }
+            add(bookmark, for: owner)
+        }
+    }
+}

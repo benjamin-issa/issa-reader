@@ -184,6 +184,7 @@ internal fun CustomServerEntry(coordinator: AskCoordinator, onBack: () -> Unit, 
                         details = {
                             MakeDefaultSwitch(host, makeDefault) { makeDefault = it }
                             KeyConsent(AskAICopy.serverConsent(host))
+                            SearchModelDisclosure(coordinator.searchModelDisclosure(ProviderKind.OPENAI_COMPATIBLE))
                         },
                     ) {
                         AskPill(

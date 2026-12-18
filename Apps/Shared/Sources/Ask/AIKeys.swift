@@ -136,6 +136,15 @@ final class AIKeys {
 
     var hasAny: Bool { !registrations.isEmpty }
 
+    /// Every provider the reader has connected, whether or not its key could
+    /// be read when last asked, in the order they were added.
+    ///
+    /// What the search model's rule counts (`SearchModelAutoDownload`): a key
+    /// the Keychain gives back only after the first unlock is an account the
+    /// reader already had, not one just connected, so `refresh()` never
+    /// changes this. Only connecting and removing do.
+    var connected: [ProviderKind] { stored.map(\.kind) }
+
     func registration(for kind: ProviderKind) -> Registration? {
         registrations.first { $0.kind == kind }
     }

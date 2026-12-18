@@ -11,16 +11,24 @@ import IssaCore
 public enum WatchTransfer: WatchLinkTransfer {
     /// A bookmark made on the Watch, as the Watch saved it. Its identifier is
     /// what makes a second delivery of the same one harmless.
-    case bookmarkAdd(Annotation)
+    ///
+    /// - Parameter owner: the library and account it was made under, so the
+    ///   iPhone adds it for that account only, and keeps it until that
+    ///   account is signed in there. Nil from a Watch that does not say: a
+    ///   build before 1.12.1 (85), or one that has identified no account.
+    ///   Two keys beside the annotation, which an older iPhone ignores.
+    case bookmarkAdd(Annotation, owner: BookmarkOwner? = nil)
     /// A book handed to an iPhone that could not be reached: it is left
     /// ready there, at the place, for when the iPhone is next picked up.
     case handoffReady(Handoff)
 
     public var propertyList: [String: Any] {
         switch self {
-        case let .bookmarkAdd(annotation):
+        case let .bookmarkAdd(annotation, owner):
             var writer = LinkWriter.payload(type: Name.bookmarkAdd)
             writer.set(Key.annotation, try? Self.encoder.encode(annotation))
+            writer.set(Key.server, owner?.server)
+            writer.set(Key.account, owner?.account)
             return writer.values
         case let .handoffReady(handoff):
             var writer = LinkWriter.payload(type: Name.handoffReady)
@@ -36,7 +44,11 @@ public enum WatchTransfer: WatchLinkTransfer {
             guard let data = fields.optionalData(Key.annotation),
                   let annotation = try? Self.decoder.decode(Annotation.self, from: data)
             else { throw WatchLinkError.malformed(Key.annotation) }
-            self = .bookmarkAdd(annotation)
+            // Both keys, or no owner: half an owner is not a reason to lose
+            // the bookmark, which is then kept as an older Watch's is.
+            let owner = BookmarkOwner(
+                server: fields.optionalString(Key.server), account: fields.optionalString(Key.account))
+            self = .bookmarkAdd(annotation, owner: owner)
         case Name.handoffReady:
             self = .handoffReady(try Handoff(fields))
         case let other:
@@ -75,6 +87,8 @@ public enum WatchTransfer: WatchLinkTransfer {
 
     private enum Key {
         static let annotation = "annotation"
+        static let server = "server"
+        static let account = "account"
     }
 }
 

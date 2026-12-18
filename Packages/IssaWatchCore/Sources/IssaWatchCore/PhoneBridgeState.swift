@@ -1,4 +1,5 @@
 import Foundation
+import IssaCore
 
 /// Everything the iPhone holds about its Apple Watch: what it tells the
 /// Watch, and what the Watch has told it.
@@ -19,6 +20,10 @@ public struct PhoneBridgeState: Equatable, Sendable {
     /// What the Watch has said of listening on it.
     public private(set) var listening = WatchListening()
     public private(set) var bookmarks = PhoneBookmarks()
+    /// The bookmarks from the Watch waiting for the account they were made
+    /// under. Never one in `bookmarks`: a bookmark is waiting or saved, not
+    /// both. Kept through a sign-out, which is what they wait out.
+    public private(set) var waitingBookmarks = PhoneWaitingBookmarks()
     /// What the Watch last said is on it. Nil until it has said.
     ///
     /// Never with the Watch's free space: that figure does not leave the
@@ -67,7 +72,8 @@ public struct PhoneBridgeState: Equatable, Sendable {
         let change = auth.observe(signIn, at: now)
         if change == .epoch, auth.state == .signedOut {
             // The account's, and gone with it: the next account's books have
-            // the same identifiers on the same library.
+            // the same identifiers on the same library. The bookmarks waiting
+            // stay: each says whose it is, and waits for that account.
             writes.removeAll()
             listening.removeAll()
         }
@@ -146,8 +152,25 @@ public struct PhoneBridgeState: Equatable, Sendable {
         writes.record(timestamp, for: bookID)
     }
 
+    /// A bookmark from the Watch was saved: remembered as saved, and no
+    /// longer waiting.
     public mutating func note(bookmark id: String) {
         bookmarks.note(id)
+        waitingBookmarks.remove(id)
+    }
+
+    /// Keeps a bookmark from the Watch until its account can have it. One
+    /// already saved is not kept again: it is a delivery of one the reader
+    /// has, and may since have deleted.
+    public mutating func wait(bookmark: Annotation, for owner: BookmarkOwner) {
+        guard !bookmarks.contains(bookmark.id) else { return }
+        waitingBookmarks.add(bookmark, for: owner)
+    }
+
+    /// Takes back bookmarks that waited in another copy of this record: the
+    /// one a launch held before it could read the kept one.
+    public mutating func keepWaiting(_ other: PhoneWaitingBookmarks) {
+        for entry in other.entries { wait(bookmark: entry.bookmark, for: entry.owner) }
     }
 
     /// "Sign out of Watch" was pressed: shown at once, and confirmed by the
@@ -254,6 +277,9 @@ public extension PhoneBridgeState {
         writer.set(Key.writes, writes.fields)
         writer.set(Key.listening, listening.fields)
         writer.set(Key.bookmarks, bookmarks.saved as [Any])
+        // Left out when none wait, so the record is as an older build wrote
+        // it. An older build saving over it drops them: only a downgrade.
+        writer.set(Key.bookmarksWaiting, waitingBookmarks.isEmpty ? nil : waitingBookmarks.propertyList)
         writer.set(Key.status, status?.fields)
         return writer.values
     }
@@ -270,6 +296,9 @@ public extension PhoneBridgeState {
         writes = PhoneWrites(fields.optionalFields(Key.writes))
         listening = WatchListening(fields.optionalFields(Key.listening))
         bookmarks = PhoneBookmarks(fields.optionalArray(Key.bookmarks))
+        waitingBookmarks = PhoneWaitingBookmarks(fields.optionalArray(Key.bookmarksWaiting))
+        // Waiting or saved, never both, whatever was kept.
+        for id in bookmarks.saved { waitingBookmarks.remove(id) }
         status = fields.optionalFields(Key.status).flatMap { try? WatchStatus($0) }
         status?.freeBytes = nil
         followSettings()
@@ -282,6 +311,7 @@ public extension PhoneBridgeState {
         static let writes = "writes"
         static let listening = "listening"
         static let bookmarks = "bookmarks"
+        static let bookmarksWaiting = "bookmarksWaiting"
         static let status = "status"
     }
 }

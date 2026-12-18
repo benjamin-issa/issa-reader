@@ -66,6 +66,12 @@ struct WatchPlayerView: View {
             .navigationDestination(item: $model.list) { list in
                 destination(for: list)
             }
+            // A list the wearer opens is the wearer moving: a late word about
+            // what is playing does not take it from under them. The app
+            // closes it itself when it goes to what is playing.
+            .onChange(of: model.list) { _, list in
+                if list != nil { app?.wearerOpenedList() }
+            }
             .task {
                 guard !hasAsked else { return }
                 hasAsked = true

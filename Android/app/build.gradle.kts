@@ -33,7 +33,12 @@ plugins {
 
 android {
     namespace = "com.benjaminissa.issareader"
-    compileSdk = 37
+    // 37.1, Android 17's first minor release: Compose 1.13 (BOM 2026.12.00)
+    // is built against it and asks every module that uses it to compile
+    // against it too. What the app runs on is minSdk and targetSdk's.
+    compileSdk {
+        version = release(37) { minorApiLevel = 1 }
+    }
 
     defaultConfig {
         applicationId = "com.benjaminissa.issareader"
@@ -82,7 +87,7 @@ android {
         // only, and the model is offered only in a 64-bit process
         // (`LiteRtEmbeddingModel.isSupportedOnThisDevice`). LiteRT's own
         // library also comes built for 32-bit ARM, where nothing exists to
-        // load it: 3.8 MB a 32-bit phone would download and never open.
+        // load it: 5.8 MB a 32-bit phone would download and never open.
         jniLibs.excludes += "lib/armeabi-v7a/libLiteRt.so"
     }
 }
@@ -134,6 +139,9 @@ dependencies {
     // service, and the car library's connection state.
     implementation(libs.media3.session)
     implementation(libs.car.app)
+    // Folds and hinges (WindowManager), for the reader's two-page spread on
+    // a foldable.
+    implementation(libs.androidx.window)
     // Google Play's delivery of the search model's asset pack.
     implementation(libs.play.asset.delivery)
 
@@ -150,6 +158,7 @@ dependencies {
     testImplementation(libs.roborazzi)
     testImplementation(libs.roborazzi.compose)
     testImplementation(libs.roborazzi.junit.rule)
+    testImplementation(libs.androidx.window.testing)
     debugImplementation(libs.compose.ui.test.manifest)
 
     androidTestImplementation(project(":testing"))

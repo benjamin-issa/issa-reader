@@ -86,6 +86,11 @@ final class MacAppServices {
         if let fonts = CustomFonts.importedDirectory { CustomFonts.registerAll(in: fonts) }
         // Early builds put downloads in Caches, which iOS purges.
         BookContentService.migrateFromCachesIfNeeded()
+        // Builds before 1.12.1 left the server's replies, and the sign-in
+        // token with them, in the system's URL cache and cookie jar. Off the
+        // main thread: the first launch after the upgrade may find a large
+        // cache, and nothing waits on it.
+        Task.detached(priority: .utility) { ServerTransport.purgeLeftovers() }
 
         nowPlaying.configure(settings: settings)
         // Playback starts and stops from places with no view to thread this
@@ -95,6 +100,11 @@ final class MacAppServices {
         // Deleting a download has to take that book's question index with it.
         app.ask = ask
         ask.setSkipParatext(settings.askSkipParatext)
+        // From launch, not from the first visit to Ask AI: a wait for Wi-Fi
+        // left by an earlier session has to be able to end, and a search
+        // model removed from Downloads & storage has to be remembered as
+        // removed, before the reader has opened that page.
+        ask.observe(settings: settings)
         // Set at launch rather than when the first question is asked: a
         // notification tapped from a cold launch arrives before any panel has
         // ever been opened, and a delegate set later would miss it.
@@ -105,6 +115,8 @@ final class MacAppServices {
         // The local library, handed to whatever keeps state per book — the
         // same wiring as the phone's, from the same place.
         LocalBooksWiring.connect(app: app, local: local, ask: ask, settings: settings)
+        // "Ask across a series", as on the phone.
+        SeriesEbookWiring.connect(app: app, ask: ask, settings: settings, local: local)
         // The File menu's Add Book…, decided as the library changes rather
         // than once at launch; see `MacFileMenu`.
         fileMenu.track(local)

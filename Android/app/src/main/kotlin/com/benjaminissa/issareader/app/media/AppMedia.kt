@@ -129,7 +129,8 @@ internal class AppMediaHost(private val graph: AppGraph, override val carPresenc
         }
     }
 
-    override suspend fun startListening(bookUuid: String): String? = graph.startListeningFromCar(bookUuid)
+    override suspend fun startListening(bookUuid: String, waitForServer: Boolean): String? =
+        graph.startListeningFromCar(bookUuid, waitForServer)
 
     override fun cycleRate() = graph.cycleRateFromCar()
 

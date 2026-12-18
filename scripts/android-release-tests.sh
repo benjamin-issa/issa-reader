@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
-# Android release tests: items 1 and 2 of the release rule in CLAUDE.md, for
-# the Android app, in one run.
+# Android release tests: items 1 and 2 of the Android release rule in
+# .agents/skills/release/rule.md, in one run.
 #
 #   scripts/android-release-tests.sh                       # every module's suites
 #   scripts/android-release-tests.sh --ask-device SERIAL   # and the real-model Ask suites on that phone
@@ -86,7 +86,7 @@ finish() {
     echo "release run  ISSA_RELEASE_RUN=1 (Android)"
     echo "commit       $(git rev-parse --short HEAD 2>/dev/null || echo unknown)$([ -z "$(git status --porcelain 2>/dev/null)" ] || echo ' (dirty)')"
     echo "when         $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-    for book in /tmp/pw2.epub /tmp/pw3.epub /tmp/pw3-loop.epub /tmp/pw3-beta59.epub /tmp/pw3-loop-beta59.epub /tmp/pw3-beta56.epub /tmp/pw3-loop-beta56.epub /tmp/pw3-beta49.epub /tmp/pw3-loop-beta49.epub /tmp/pw3-beta46.epub /tmp/pw3-loop-beta46.epub /tmp/pw3-beta40.epub /tmp/pw3-loop-beta40.epub; do
+    for book in /tmp/pw2.epub /tmp/pw3.epub /tmp/pw3-loop.epub /tmp/pw3-beta61.epub /tmp/pw3-loop-beta61.epub /tmp/pw3-beta59.epub /tmp/pw3-loop-beta59.epub /tmp/pw3-beta56.epub /tmp/pw3-loop-beta56.epub /tmp/pw3-beta49.epub /tmp/pw3-loop-beta49.epub /tmp/pw3-beta46.epub /tmp/pw3-loop-beta46.epub /tmp/pw3-beta40.epub /tmp/pw3-loop-beta40.epub; do
       if [ -f "$book" ]; then
         echo "staged       $book sha256 $(sha256 "$book" | cut -c1-16)"
       else
@@ -144,7 +144,11 @@ for entry in "${MODULES[@]}"; do
   echo "▸ :$module:$task"
   rm -rf "$module/build/test-results/$task"
   set +e
-  ./gradlew ":$module:$task" --console=plain > "$OUT/$module.log" 2>&1
+  # `--rerun`: the suites read fixtures and staged books by path at run time,
+  # which Gradle does not count among a test task's inputs, so its build
+  # cache would hand back an earlier run's results for unchanged code and
+  # this summary would call them a pass. Every release run runs every test.
+  ./gradlew ":$module:$task" --rerun --console=plain > "$OUT/$module.log" 2>&1
   status=$?
   set -e
   judge ":$module" "$module/build/test-results/$task" "$OUT/$module.log" "$status"

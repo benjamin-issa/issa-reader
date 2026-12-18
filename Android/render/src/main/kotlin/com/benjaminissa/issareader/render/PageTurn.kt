@@ -83,11 +83,19 @@ object PageTurn {
      * The app passes E-Ink mode in as Reduce Motion too, and that is what
      * keeps every turn still on a panel: a turn is moved by a frame loop of
      * its own, which the mode's zero animation scale does not reach. Curl
-     * included — there is no spread here to change at once, as the iPhone
-     * Duo's is.
+     * included.
      */
     fun effectiveStyle(chosen: PageTurnStyle, reduceMotion: Boolean): PageTurnStyle =
         if (reduceMotion) PageTurnStyle.INSTANT else chosen
+
+    /**
+     * The same, for a two-page spread, which changes at once whatever was
+     * chosen: a slide or a cover moves one page across the width of one, and
+     * a curl lifts one sheet, and a spread is two (a foldable's inner display,
+     * 1.12.1, as iPhone Duo's since 1.6.0).
+     */
+    fun effectiveStyle(chosen: PageTurnStyle, reduceMotion: Boolean, spread: Boolean): PageTurnStyle =
+        if (spread) PageTurnStyle.INSTANT else effectiveStyle(chosen, reduceMotion)
 
     // The swipe that turns on lift-off
 

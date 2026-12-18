@@ -155,12 +155,14 @@ private actor SpyTokens: TokenProviding {
     func invalidate() async { invalidations += 1 }
 }
 
+/// On the app's own configuration (`ServerTransport`), with only the network
+/// stood in for: no cookie jar, no cache. The redirect is followed by a
+/// delegate handed to each task, so it has to survive a session that keeps
+/// nothing between requests, and this is where that is proven.
 private func client(for server: StubServer, tokens: SpyTokens = SpyTokens()) -> APIClient {
-    let configuration = URLSessionConfiguration.ephemeral
-    configuration.protocolClasses = [ServerLikeProtocol.self]
-    return APIClient(
+    APIClient(
         baseURL: server.baseURL, tokens: tokens,
-        session: URLSession(configuration: configuration))
+        session: URLSession(configuration: ServerTransport.configuration(protocolClasses: [ServerLikeProtocol.self])))
 }
 
 @Suite("Following 3.x's cover redirect without losing the session")

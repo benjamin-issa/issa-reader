@@ -66,6 +66,67 @@ private final class ScriptedGrantServer: DeviceGrantTransport, @unchecked Sendab
     }
 }
 
+/// A server that holds its answer to the request for a code until the test
+/// lets it through, and that drops the request, as `URLSession` does, when
+/// the task waiting on it is cancelled.
+private final class HeldGrantServer: DeviceGrantTransport, @unchecked Sendable {
+    private let lock = NSLock()
+    private var waiting: CheckedContinuation<Void, any Error>?
+    private var isAnswered = false
+    private var started = 0
+    private var asked = 0
+
+    /// Requests that have reached the server and are waiting on it.
+    var startCount: Int { lock.withLock { started } }
+    var pollCount: Int { lock.withLock { asked } }
+
+    /// Lets the request for a code through.
+    func answer() {
+        let waiting: CheckedContinuation<Void, any Error>? = lock.withLock {
+            isAnswered = true
+            defer { self.waiting = nil }
+            return self.waiting
+        }
+        waiting?.resume()
+    }
+
+    func start() async throws -> DeviceAuthorization {
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+                let now: Result<Void, any Error>? = lock.withLock {
+                    started += 1
+                    if isAnswered { return .success(()) }
+                    if Task.isCancelled { return .failure(CancellationError()) }
+                    waiting = continuation
+                    return nil
+                }
+                if let now { continuation.resume(with: now) }
+            }
+        } onCancel: {
+            let waiting: CheckedContinuation<Void, any Error>? = lock.withLock {
+                defer { self.waiting = nil }
+                return self.waiting
+            }
+            waiting?.resume(throwing: CancellationError())
+        }
+        let json = """
+            {"device_code": "device-HELD-CODE", "user_code": "HELD-CODE",
+             "verification_uri": "https://library.example.com/device",
+             "expires_in": 900, "interval": 5}
+            """
+        return try JSONDecoder().decode(DeviceAuthorization.self, from: Data(json.utf8))
+    }
+
+    func poll(deviceCode _: String) async -> DevicePollResult {
+        lock.withLock { asked += 1 }
+        return .error(.authorizationPending)
+    }
+
+    func wait(seconds _: Double) async {
+        try? await Task.sleep(for: .milliseconds(1))
+    }
+}
+
 @Suite("Signing the Watch in with a code")
 @MainActor
 struct DeviceCodeModelTests {
@@ -208,5 +269,154 @@ struct DeviceCodeModelTests {
         #expect(grantServer.startCount == settled)
         #expect(grantServer.startCount < DeviceCodeModel.maxRenewals + 1)
         #expect(model.stage != .failed("The code expired. Try again."))
+    }
+
+    // MARK: - A screen covered, and a screen gone
+
+    /// The first code is asked for as the screen appears. Now Playing going
+    /// over the screen cancels the screen's own task; the code must still
+    /// come, and be asked after, for the wearer coming back to it.
+    @Test("a code asked for by a screen that is then covered still comes, and is asked after")
+    func coveredWhileAsking() async {
+        let grantServer = HeldGrantServer()
+        let model = DeviceCodeModel(serverURL: Self.server, transport: grantServer)
+        let screen = Task { @MainActor in
+            model.start()
+            // A screen's task lives until SwiftUI cancels it.
+            try? await Task.sleep(for: .seconds(60))
+        }
+        #expect(await Self.eventually { grantServer.startCount == 1 })
+        screen.cancel()
+        grantServer.answer()
+        let shown = await Self.eventually {
+            if case let .awaitingApproval(authorization) = model.stage { return authorization.userCode == "HELD-CODE" }
+            return false
+        }
+        #expect(shown, "no code for the wearer to come back to: \(model.stage)")
+        #expect(await Self.eventually { grantServer.pollCount >= 2 }, "the code was not asked after")
+        #expect(grantServer.startCount == 1)
+        model.cancel()
+    }
+
+    @Test("a screen that goes while its code is being asked for stops the asking, and shows no failure")
+    func cancelWhileAsking() async {
+        let grantServer = HeldGrantServer()
+        let model = DeviceCodeModel(serverURL: Self.server, transport: grantServer)
+        model.start()
+        #expect(await Self.eventually { grantServer.startCount == 1 })
+        model.cancel()
+        // The server answering after all changes nothing.
+        grantServer.answer()
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(model.stage == .starting)
+        #expect(grantServer.pollCount == 0)
+        #expect(grantServer.startCount == 1)
+    }
+
+    @Test("Try again asks for a fresh code from the model's own task")
+    func tryAgain() async {
+        let grantServer = ScriptedGrantServer(answers: [.error(.accessDenied)])
+        let model = DeviceCodeModel(serverURL: Self.server, transport: grantServer)
+        model.start()
+        #expect(await Self.eventually { model.stage == .failed("Sign-in was denied.") })
+        model.start()
+        #expect(await Self.eventually {
+            if case .awaitingApproval = model.stage { return grantServer.startCount == 2 }
+            return false
+        })
+        model.cancel()
+    }
+
+    /// A screen SwiftUI drops without a word (one covered, and then taken
+    /// out of the stack with what covered it) lets go of its model.
+    @Test("a code let go of stops asking")
+    func letGo() async {
+        let grantServer = ScriptedGrantServer()
+        var model: DeviceCodeModel? = DeviceCodeModel(serverURL: Self.server, transport: grantServer)
+        await model?.begin()
+        #expect(await Self.eventually { grantServer.polled.count >= 2 })
+        model = nil
+        try? await Task.sleep(for: .milliseconds(50))
+        let settled = grantServer.polled.count
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(grantServer.polled.count == settled, "a code nobody holds is still asked after")
+    }
+}
+
+@Suite("The code screen's asking, held with the stack of screens")
+@MainActor
+struct DeviceCodeKeeperTests {
+    typealias Model = DeviceCodeModelTests
+
+    /// Whether the server is still being asked after the code.
+    private static func isAsking(_ grantServer: ScriptedGrantServer) async -> Bool {
+        let before = grantServer.polled.count
+        return await Model.eventually { grantServer.polled.count > before }
+    }
+
+    private static func stopsAsking(_ grantServer: ScriptedGrantServer) async -> Bool {
+        try? await Task.sleep(for: .milliseconds(50))
+        let settled = grantServer.polled.count
+        try? await Task.sleep(for: .milliseconds(100))
+        return grantServer.polled.count == settled
+    }
+
+    @Test("covered, the code screen goes on asking")
+    func covered() async {
+        let keeper = DeviceCodeKeeper()
+        let grantServer = ScriptedGrantServer()
+        let model = DeviceCodeModel(serverURL: Model.server, transport: grantServer)
+        keeper.hold(model)
+        await model.begin()
+        keeper.stackChanged(from: ["signIn", "code"], to: ["signIn", "code", "nowPlaying"], codeScreen: "code")
+        #expect(await Self.isAsking(grantServer))
+        // And back from Now Playing.
+        keeper.stackChanged(from: ["signIn", "code", "nowPlaying"], to: ["signIn", "code"], codeScreen: "code")
+        #expect(await Self.isAsking(grantServer))
+        model.cancel()
+    }
+
+    @Test("a covered code screen taken out of the stack stops asking")
+    func replacedWhileCovered() async {
+        let keeper = DeviceCodeKeeper()
+        let grantServer = ScriptedGrantServer()
+        let model = DeviceCodeModel(serverURL: Model.server, transport: grantServer)
+        keeper.hold(model)
+        await model.begin()
+        // A complication's book replaces the whole stack, Now Playing and
+        // the code screen under it together.
+        keeper.stackChanged(from: ["signIn", "code", "nowPlaying"], to: ["player"], codeScreen: "code")
+        #expect(await Self.stopsAsking(grantServer))
+        #expect(grantServer.startCount == 1)
+    }
+
+    @Test("the code screen gone back from stops asking")
+    func goneBack() async {
+        let keeper = DeviceCodeKeeper()
+        let grantServer = ScriptedGrantServer()
+        let model = DeviceCodeModel(serverURL: Model.server, transport: grantServer)
+        keeper.hold(model)
+        await model.begin()
+        keeper.stackChanged(from: ["code"], to: [String](), codeScreen: "code")
+        #expect(await Self.stopsAsking(grantServer))
+    }
+
+    @Test("a newer code screen's code stops the one before it")
+    func newerCode() async {
+        let keeper = DeviceCodeKeeper()
+        let first = ScriptedGrantServer()
+        let older = DeviceCodeModel(serverURL: Model.server, transport: first)
+        keeper.hold(older)
+        await older.begin()
+        let second = ScriptedGrantServer()
+        let newer = DeviceCodeModel(serverURL: Model.server, transport: second)
+        keeper.hold(newer)
+        await newer.begin()
+        #expect(await Self.stopsAsking(first))
+        #expect(await Self.isAsking(second))
+        // Held again, the same one goes on.
+        keeper.hold(newer)
+        #expect(await Self.isAsking(second))
+        newer.cancel()
     }
 }

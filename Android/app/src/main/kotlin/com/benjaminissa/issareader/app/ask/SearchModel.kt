@@ -93,6 +93,16 @@ interface SearchModelDownloads {
     val isActive: StateFlow<Boolean>
 
     /**
+     * Whether the last download gave up on something waiting will not mend:
+     * no room, a file that failed its checks, a refusal that is not about the
+     * network. Set before [isActive] goes false, so whatever reads that the
+     * download is over can find why; false again from the next [start]. A
+     * connection that dropped, a worker Android stopped, the reader's Cancel
+     * and a removal are none of these (1.12.1).
+     */
+    val failedForGood: StateFlow<Boolean>
+
+    /**
      * Queues the download. One at a time: asked again while one is queued or
      * running, it is that one.
      *
@@ -209,8 +219,37 @@ object SearchModelCopy {
 
     fun percent(progress: Double): String = "${Math.round(progress.coerceIn(0.0, 1.0) * 100)}%"
 
+    /**
+     * What removing the model means (1.12.1): what it did, where questions
+     * go without it, the room it gives back, and that it stays away until
+     * Download is tapped, since nothing else will fetch it again.
+     */
     fun removeMessage(size: String, noun: String = AskDevice.noun): String =
-        "Removing the model frees $size on this $noun. You can download it again later."
+        "Ask AI uses it to find the parts of a book a question needs. Without it, questions use keyword search. " +
+            "Removing it frees $size on this $noun, and it won’t download again unless you tap Download."
+
+    /**
+     * The card's ready state, saying why the model is there (1.12.1): it may
+     * have come on its own, with an account, and a reader who did not tap
+     * Download should be able to tell what it is for.
+     */
+    fun readyWhy(noun: String = AskDevice.noun): String =
+        "Helps Ask AI find the parts of a book a question needs. It runs on this $noun."
+
+    /**
+     * The line on each screen that connects an account (1.12.1): connecting
+     * one downloads the model, on Wi-Fi, with no further question.
+     */
+    fun disclosure(size: String): String = "Also downloads the on-device search model ($size) on Wi-Fi. You can remove it in Ask AI."
+
+    /** The card while an automatic download waits for Wi-Fi, or to go on after stopping short. */
+    const val WAITING = "Waiting for Wi-Fi"
+
+    /** The question when an account is turned on away from Wi-Fi (1.12.1). */
+    const val AUTO_TITLE = "Download the search model now?"
+    fun autoMessage(size: String): String = "The search model is $size. You’re not on Wi-Fi, so downloading it now will use your mobile data."
+    const val DOWNLOAD_NOW = "Download now"
+    const val WAIT_FOR_WIFI = "Wait for Wi-Fi"
 
     fun removeConfirm(size: String): String = "Remove ($size)"
 

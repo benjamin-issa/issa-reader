@@ -86,6 +86,362 @@ public final class ReaderModel {
         chapterNotice = nil
     }
 
+    // MARK: - A newer place on another device
+
+    /// The question put to the reader when the server holds a newer place than
+    /// this reader knows: go there, or stay here.
+    public struct LatestPlaceOffer: Identifiable, Equatable, Sendable {
+        public let id: UUID
+        /// The server's place.
+        public let position: StoredPosition
+        /// The alert's message, already worded.
+        public let message: String
+
+        public init(id: UUID = UUID(), position: StoredPosition, message: String) {
+            self.id = id
+            self.position = position
+            self.message = message
+        }
+    }
+
+    /// The offer on screen, if any. The reader's views draw it as an alert and
+    /// answer through `answerLatestPlace(_:goThere:)`.
+    public private(set) var latestPlaceOffer: LatestPlaceOffer?
+
+    /// The alert's wording, in one place for every view and every test.
+    public static let latestPlaceTitle = "Go to your latest place?"
+    public static let latestPlaceGoThere = "Go There"
+    public static let latestPlaceStayHere = "Stay Here"
+
+    /// The newest position timestamp (epoch milliseconds) this reader has
+    /// landed on, written, been told about or turned down.
+    ///
+    /// What a check compares the server's place with. Not `book.position`:
+    /// `book` is the copy this model was made with and never changes, so a
+    /// reader kept open for an hour would take its own writes for news.
+    @ObservationIgnored var knownPlaceStamp: Double?
+
+    /// Asks the server for this book's newest place, within a bound; nil when
+    /// it could not be had in time. Installed by `AppModel.reader(for:)`.
+    var fetchLatestPosition: (() async -> StoredPosition?)?
+
+    /// The check under way, so a test can wait for it — or, once the reader
+    /// has said Go There, the move to the newer place, so that the television
+    /// starts its narration from the page it lands on rather than the one it
+    /// leaves.
+    @ObservationIgnored var latestPlaceTask: Task<Void, Never>?
+
+    /// The least time between two checks for this reader, in seconds.
+    var latestPlaceRecheckInterval: TimeInterval = 30
+
+    /// Whether the reader screen is showing this model.
+    var isOnScreen: Bool { isReaderVisible }
+
+    /// Whether this reader's saves wait for a check's answer.
+    ///
+    /// Set before the check goes out, so no page turn can be written in the
+    /// time it takes: a reader open on a phone that was in a drawer while
+    /// another device read on would otherwise save its old page, stamped now,
+    /// over the newer place before the server had been asked. Page turns are
+    /// never refused; only the writing of them waits.
+    @ObservationIgnored private var holdsSavesForLatestPlace = false
+    /// Whether a save arrived while they were held, and so is owed once the
+    /// hold lifts.
+    @ObservationIgnored private var saveWaitingOnLatestPlace = false
+    /// Which check is the current one. Bumped by every check and every
+    /// withdrawal, and read after every suspension, so a late answer to a
+    /// question nobody is asking any more changes nothing.
+    @ObservationIgnored private var latestPlaceGeneration = 0
+    /// When the last check came to a decision, for `latestPlaceRecheckInterval`.
+    @ObservationIgnored private var lastLatestPlaceCheck: Date?
+    /// Whether a check, or the move Go There asked for, is under way.
+    @ObservationIgnored private var latestPlaceBusy = false
+    /// When the offer on screen was put up, for `latestPlaceUnseenAfter`.
+    @ObservationIgnored private var latestPlaceOfferedAt: Date?
+    /// The page on screen when the offer was put up. The page can only move
+    /// from it if the alert never came up.
+    @ObservationIgnored private var latestPlaceOfferedOn: SettledPlace?
+    /// How long an offer may be up before a page turned underneath it is taken
+    /// to mean the question was never seen, in seconds.
+    ///
+    /// The question is an alert, and nothing can be turned while an alert is
+    /// on screen. A page that moved under an offer this old moved because the
+    /// alert never came up — refused by a presentation it could not reach, or
+    /// lost as a sheet went down — and holding the reader's saves for a
+    /// question they cannot see would lose the whole session's reading.
+    var latestPlaceUnseenAfter: TimeInterval = 3
+    /// Where the offer on screen would land, worked out when it was made, so
+    /// that Go There goes where the message said — with the anchor the
+    /// decision read — and has nothing left to wait for.
+    @ObservationIgnored private var latestPlaceLanding: (offer: UUID, landing: Landing)?
+
+    /// Asks the server whether another device has saved a newer place, and
+    /// holds this reader's saves until the answer.
+    ///
+    /// Synchronous: the hold is in place before this returns, and the question
+    /// goes out in `latestPlaceTask`. Returns without asking when there is
+    /// nothing to protect or nobody to ask: a book still opening, one from the
+    /// reader's own files, no hook, narration playing here (the voice is the
+    /// live place), a check or an offer already out — and a check that came to
+    /// a decision less than `latestPlaceRecheckInterval` ago, unless saves are
+    /// held, which only a new answer can lift.
+    func checkLatestPlace() {
+        guard phase == .ready, !isLocal, fetchLatestPosition != nil, !isPlaying,
+              !latestPlaceBusy, latestPlaceOffer == nil
+        else { return }
+        if !holdsSavesForLatestPlace, let last = lastLatestPlaceCheck,
+           Date().timeIntervalSince(last) < latestPlaceRecheckInterval
+        {
+            return
+        }
+        holdsSavesForLatestPlace = true
+        latestPlaceBusy = true
+        latestPlaceGeneration &+= 1
+        let generation = latestPlaceGeneration
+        latestPlaceTask = Task { [weak self] in
+            let fetched = await self?.fetchLatestPosition?()
+            guard let self, generation == latestPlaceGeneration else { return }
+            await decideLatestPlace(fetched, generation: generation)
+        }
+    }
+
+    /// What the server's answer means for this reader.
+    ///
+    /// No answer, or nothing newer than this reader knows: carry on, and write
+    /// what was held. Newer and already on the page on screen: take its stamp,
+    /// so the page is not written again over it. Newer and somewhere this book
+    /// cannot place: the same, and said in the log. Newer and somewhere else:
+    /// ask, and keep holding until the reader answers.
+    private func decideLatestPlace(_ fetched: StoredPosition?, generation: Int) async {
+        lastLatestPlaceCheck = Date()
+        guard let fetched, fetched.timestamp > (knownPlaceStamp ?? -.infinity) else {
+            finishLatestPlaceCheck(fetched == nil ? "noAnswer" : "notNewer")
+            return
+        }
+        // The anchor matters only to a place on the audio clock, as on
+        // opening; and the same age rule applies to it (`resolveLanding`).
+        var anchor: AudioAnchor?
+        if fetched.locator.isAudioScaled, timeline != nil {
+            anchor = await loadAudioAnchor?()
+            guard generation == latestPlaceGeneration else { return }
+        }
+        guard let package else {
+            finishLatestPlaceCheck("noBook")
+            return
+        }
+        let landing = Self.resolveLanding(
+            stored: fetched.locator, storedAt: fetched.writtenAt, anchor: anchor,
+            package: package, timeline: timeline ?? SMILTimeline(entries: []))
+        guard let index = landing.index else {
+            adoptPlaceStamp(fetched.timestamp)
+            finishLatestPlaceCheck("nowhereToLand")
+            return
+        }
+        if index == chapterIndex, let layout,
+           isShown(page: Self.pageIndex(restoring: landing.restoring, in: layout))
+        {
+            adoptPlaceStamp(fetched.timestamp)
+            settlePageOnScreen()
+            finishLatestPlaceCheck("onThisPage")
+            return
+        }
+        let offer = LatestPlaceOffer(
+            position: fetched,
+            message: Self.latestPlaceMessage(
+                for: fetched.locator, contentsTitle: title(inSpineItem: index, atOffset: 0)))
+        latestPlaceLanding = (offer.id, landing)
+        latestPlaceBusy = false
+        latestPlaceOffer = offer
+        latestPlaceOfferedAt = Date()
+        latestPlaceOfferedOn = currentPage.map {
+            SettledPlace(chapter: chapterIndex, offset: $0.characterRange.location)
+        }
+        IssaLog.info("latest place checked", [
+            "book": book.uuid, "outcome": "offered", "landing": landing.how.rawValue,
+            "chapter": String(index),
+        ])
+    }
+
+    /// A check that ends without a question: said once in the log, and the
+    /// hold lifted.
+    private func finishLatestPlaceCheck(_ outcome: String) {
+        IssaLog.info("latest place checked", ["book": book.uuid, "outcome": outcome])
+        latestPlaceBusy = false
+        releaseLatestPlaceHold()
+    }
+
+    /// The reader's answer to the offer.
+    ///
+    /// Synchronous, and the offer is taken down first, so the alert cannot
+    /// come back for it. Go There moves the page in a task kept in
+    /// `latestPlaceTask`, for anything that has to act once it has landed.
+    /// Stay Here writes nothing: it lifts the hold, and the next page turn is
+    /// saved as the reader's choice. Either way this place is not asked about
+    /// again, because its stamp is now one this reader knows.
+    public func answerLatestPlace(_ offer: LatestPlaceOffer, goThere: Bool) {
+        guard latestPlaceOffer?.id == offer.id else { return }
+        latestPlaceOffer = nil
+        latestPlaceOfferedAt = nil
+        latestPlaceOfferedOn = nil
+        let landing = latestPlaceLanding?.offer == offer.id ? latestPlaceLanding?.landing : nil
+        latestPlaceLanding = nil
+        guard goThere else {
+            IssaLog.info("latest place answered", ["book": book.uuid, "answer": "stayHere"])
+            adoptPlaceStamp(offer.position.timestamp)
+            releaseLatestPlaceHold()
+            return
+        }
+        latestPlaceBusy = true
+        let generation = latestPlaceGeneration
+        latestPlaceTask = Task { [weak self] in
+            guard let self, generation == latestPlaceGeneration else { return }
+            goToLatestPlace(offer, landing: landing)
+        }
+    }
+
+    /// Moves the page to the newer place, with the calls `open` lands with,
+    /// and writes nothing: the server already holds the place.
+    ///
+    /// In place, not by opening the book again. A second open builds a second
+    /// narration coordinator while the lock screen stays attached to the
+    /// first, and shows a spinner to get somewhere the chapter load alone can
+    /// reach.
+    private func goToLatestPlace(_ offer: LatestPlaceOffer, landing: Landing?) {
+        // Pages turned while the question was out are given up: the reader
+        // has chosen the newer place over them.
+        saveTask?.cancel()
+        saveTask = nil
+        firstUnsavedChangeAt = nil
+        saveWaitingOnLatestPlace = false
+        adoptPlaceStamp(offer.position.timestamp)
+        let landing = landing ?? package.map {
+            Self.resolveLanding(
+                stored: offer.position.locator, storedAt: offer.position.writtenAt, anchor: nil,
+                package: $0, timeline: timeline ?? SMILTimeline(entries: []))
+        }
+        // A chapter that will not open says so over the page
+        // (`reportUnloadable`), and the reader stays where they were.
+        guard let index = landing?.index, loadChapterNow(index, restoring: landing?.restoring) else {
+            IssaLog.info("latest place answered", ["book": book.uuid, "answer": "goThereFailed"])
+            latestPlaceBusy = false
+            releaseLatestPlaceHold()
+            return
+        }
+        restoredSentenceID = offer.position.locator.sentenceID
+        // A paused voice is forgotten, so the next Play starts from this page.
+        // Left in place, a paused sentence that happens to sit on the page
+        // landed on adds its anchor to the place, the settled place no longer
+        // covers it, and closing the reader writes.
+        if let readalong, !readalong.player.isPlaying { clearNarration() }
+        settlePageOnScreen()
+        positionOrigin = .chosen
+        publishSnapshot(progress: bookProgress)
+        IssaLog.info("latest place answered", [
+            "book": book.uuid, "answer": "goThere", "chapter": String(chapterIndex),
+            "page": String(pageIndex),
+        ])
+        latestPlaceBusy = false
+        releaseLatestPlaceHold()
+    }
+
+    /// Drops a check or an offer that no longer applies.
+    ///
+    /// The reader closing keeps the hold (`setReaderVisible(false)`): the save
+    /// on closing must not write the old page over a place nobody has looked
+    /// at yet, and the next appearance asks again. Narration starting here,
+    /// and a new open, release it: the voice is then the live place, and the
+    /// open resolves the place for itself.
+    func withdrawLatestPlaceCheck(releasingHold: Bool) {
+        let withdrew = latestPlaceBusy || latestPlaceOffer != nil
+        latestPlaceGeneration &+= 1
+        latestPlaceTask?.cancel()
+        latestPlaceBusy = false
+        latestPlaceOffer = nil
+        latestPlaceOfferedAt = nil
+        latestPlaceOfferedOn = nil
+        latestPlaceLanding = nil
+        if withdrew {
+            IssaLog.info("latest place check withdrawn", [
+                "book": book.uuid, "hold": releasingHold ? "released" : "kept",
+            ])
+        }
+        if releasingHold { releaseLatestPlaceHold() }
+    }
+
+    /// Whether the offer up now was never seen: up for a while, with the page
+    /// moved since it was put up — which an alert on screen does not allow. A
+    /// page turned while the server was being asked, before the offer, does
+    /// not count. See `latestPlaceUnseenAfter`.
+    private func latestPlaceQuestionWentUnseen() -> Bool {
+        guard latestPlaceOffer != nil, let offeredAt = latestPlaceOfferedAt,
+              let offeredOn = latestPlaceOfferedOn,
+              Date().timeIntervalSince(offeredAt) >= latestPlaceUnseenAfter,
+              let page = currentPage
+        else { return false }
+        let here = SettledPlace(chapter: chapterIndex, offset: page.characterRange.location)
+        return !offeredOn.covers(here, page: page.characterRange)
+    }
+
+    /// Lifts the hold, and writes what waited on it.
+    ///
+    /// The write is an ordinary save of the page now on screen: a page that
+    /// has not moved since it was last written or restored is still not
+    /// written again.
+    private func releaseLatestPlaceHold() {
+        guard holdsSavesForLatestPlace else { return }
+        holdsSavesForLatestPlace = false
+        guard saveWaitingOnLatestPlace else { return }
+        saveWaitingOnLatestPlace = false
+        beginSave()
+    }
+
+    /// Records a place's stamp as known, keeping the newer of the two.
+    private func adoptPlaceStamp(_ timestamp: Double) {
+        knownPlaceStamp = max(knownPlaceStamp ?? timestamp, timestamp)
+    }
+
+    /// Marks the page on screen as the place the server holds, judged as
+    /// `saveProgress` would judge it, so that saving it writes nothing. Takes
+    /// a write's number, so the rollback of a refused write already in flight
+    /// cannot put back the place before.
+    private func settlePageOnScreen() {
+        guard let shown = placeOnScreen() else { return }
+        let narrationBelongs = isPlaying
+            || narrationIsOn(page: shown.page, of: shown.layout, inDocument: shown.href)
+        placeWrites += 1
+        settledPlace = SettledPlace(
+            chapter: chapterIndex, offset: shown.page.characterRange.location,
+            anchor: narrationBelongs ? readalong?.currentAnchor : nil)
+    }
+
+    /// The alert's message: where the other device got to, as far as it can
+    /// be said.
+    ///
+    /// The chapter is the place's own title for a reading place, which this
+    /// app writes from the page; for a place on the audio clock it is the
+    /// contents entry it lands in, because an audiobook's chapter is a track.
+    /// Either is used only when it is a name somebody wrote rather than a
+    /// file's path. The percent is left out when the place has none.
+    static func latestPlaceMessage(for locator: ReadiumLocator, contentsTitle: String?) -> String {
+        func named(_ title: String?) -> String? {
+            guard let title, ChapterNaming.isDisplayable(title) else { return nil }
+            return title.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let chapter = locator.isAudioScaled
+            ? named(contentsTitle) ?? named(locator.title)
+            : named(locator.title) ?? named(contentsTitle)
+        let percent = locator.totalProgression.flatMap {
+            $0.isFinite ? ReadingProgress.percentText($0) : nil
+        }
+        let lead = "You read this book on another device more recently"
+        switch (chapter, percent) {
+        case let (chapter?, percent?): return "\(lead), up to \(chapter) (\(percent))."
+        case let (chapter?, nil): return "\(lead), up to \(chapter)."
+        case let (nil, percent?): return "\(lead), up to \(percent)."
+        case (nil, nil): return "\(lead)."
+        }
+    }
+
     /// The book's stylesheets, parsed once each.
     ///
     /// Every chapter of a book links the same two or three sheets, so this is
@@ -811,6 +1167,11 @@ public final class ReaderModel {
         facing ? facingPage : currentPage
     }
 
+    /// What opening says when the chapter of the stored place would not open
+    /// and the book opened at the front instead.
+    static let placeKeptNotice =
+        "The chapter you were on couldn't be opened here. Your place is kept."
+
     /// What a book from the reader's files says when its copy has gone — a
     /// device restored from a backup brings back the record and not the file.
     static let localFileMissing =
@@ -831,6 +1192,9 @@ public final class ReaderModel {
     }
 
     public func open(pageSize: CGSize) async {
+        // A question about a newer place is answered by the open itself,
+        // which asks for the stored place again.
+        withdrawLatestPlaceCheck(releasingHold: true)
         self.pageSize = pageSize
         openGeneration &+= 1
         bookPagesTask?.cancel()
@@ -947,7 +1311,8 @@ public final class ReaderModel {
             quitAnchor = storedAnchor
             let anchor = (stored?.locator.isAudioScaled ?? false) ? storedAnchor : nil
             let landing = Self.resolveLanding(
-                stored: stored?.locator, anchor: anchor, package: package, timeline: timeline)
+                stored: stored?.locator, storedAt: stored?.writtenAt, anchor: anchor,
+                package: package, timeline: timeline)
             let resumed = landing.index
             // The anchor the chapter load restores from. Usually the stored
             // locator itself; replaced when that locator names no chapter.
@@ -958,19 +1323,32 @@ public final class ReaderModel {
                 // reached the device under a different set of names — the case
                 // that dropped a listener at chapter one — and the progression
                 // landing below is a guess where the anchor would have been
-                // exact.
-                if position.locator.isAudioScaled, let anchor, landing.how != .audioAnchor {
-                    IssaLog.warning("audio anchor names no file in the overlay", [
-                        "book": book.title,
-                        "anchorHref": anchor.audioHref,
-                        "narratedFiles": String(Set(timeline.entries.map(\.audioHref)).count),
-                    ])
+                // exact. Only for an anchor that would have been used: one
+                // older than the position is set aside whatever it names.
+                if position.locator.isAudioScaled, let anchor {
+                    if !Self.anchorOutranks(anchor, storedAt: position.writtenAt) {
+                        IssaLog.info("audio anchor older than stored position", [
+                            "book": book.title, "anchorHref": anchor.audioHref,
+                        ])
+                    } else if landing.how != .audioAnchor {
+                        IssaLog.warning("audio anchor names no file in the overlay", [
+                            "book": book.title,
+                            "anchorHref": anchor.audioHref,
+                            "narratedFiles": String(Set(timeline.entries.map(\.audioHref)).count),
+                        ])
+                    }
                 }
                 switch landing.how {
                 case .storedHref:
                     break
                 case .audioAnchor:
                     IssaLog.info("stored position resolved by audio anchor", [
+                        "book": book.title,
+                        "fragment": landing.restoring?.sentenceID ?? "none",
+                        "chapter": String(landing.index ?? -1),
+                    ])
+                case .olderAudioAnchor:
+                    IssaLog.info("stored position resolved by an older audio anchor", [
                         "book": book.title,
                         "fragment": landing.restoring?.sentenceID ?? "none",
                         "chapter": String(landing.index ?? -1),
@@ -1005,6 +1383,11 @@ public final class ReaderModel {
             // the book at the front still beats refusing to open it at all, so
             // retry once from `firstReadableChapter` (which `try?`-skips
             // throwing items) rather than drop the reader into `.failed`.
+            //
+            // The front of the book is somewhere to read, not the reader's
+            // place, and they are told so once the book is open: their place
+            // stays where the server has it (the settled page below).
+            var keptPlace = false
             if !loaded, resumed != nil {
                 let fallback = Self.firstReadableChapter(in: package, style: style)
                 if fallback != chapterIndex {
@@ -1020,7 +1403,10 @@ public final class ReaderModel {
                     // and Try Again over a book that had opened, for as long as
                     // its narration took to extract — and a Try Again there
                     // started a second open beside this one.
-                    if loaded { phase = .loading("Opening…") }
+                    if loaded {
+                        phase = .loading("Opening…")
+                        keptPlace = true
+                    }
                 }
             }
 
@@ -1041,9 +1427,20 @@ public final class ReaderModel {
             try checkStillOpening(generation)
             // The place the reader came back to is the one the server holds;
             // a book with nothing stored has none, and is saved where it opens.
-            settledPlace = restoring == nil ? nil : currentPage.map {
+            //
+            // Whenever something was stored, the page opened on is settled —
+            // the front of the book too, when the stored chapter would not
+            // open. That page was never the reader's choice, and saving it on
+            // closing or on going to the background wrote it, stamped as the
+            // newest, over the place the server still had. A page turn from
+            // it is a move, and is saved.
+            settledPlace = stored == nil ? nil : currentPage.map {
                 SettledPlace(chapter: chapterIndex, offset: $0.characterRange.location)
             }
+            // What a later check for a newer place compares against: the
+            // place landed on, or whatever this reader has written since, if
+            // this is a second open.
+            if let stored { adoptPlaceStamp(stored.timestamp) }
             if self.timeline == nil, !timeline.isEmpty {
                 // A local book whose import found narration this device cannot
                 // play, and added it as text.
@@ -1054,6 +1451,9 @@ public final class ReaderModel {
                 try await prepareNarration(package: package, generation: generation)
             }
             phase = .ready
+            // Over the page, once there is one: `reportUnloadable` said
+            // nothing while the book was still opening.
+            if keptPlace { postNotice(ChapterNotice(message: Self.placeKeptNotice)) }
             // Spelled out rather than inline: enough of these and the type
             // checker gives up on the literal.
             var opened: [String: String] = [:]
@@ -1087,7 +1487,10 @@ public final class ReaderModel {
             // Only for a book that narrates here: a local book added as text has
             // an overlay this device will never play, and an anchor into it
             // would be a place on a clock nothing runs.
-            if let fragment = restoredSentenceID, self.timeline != nil,
+            // And not when the stored chapter would not open: the page on
+            // screen is not the place, and an anchor from it would start the
+            // car at the front of the book.
+            if !keptPlace, let fragment = restoredSentenceID, self.timeline != nil,
                let entry = timeline.entry(
                    forFragment: fragment, inDocument: package.spine[chapterIndex].href),
                storedAnchor == nil
@@ -1223,6 +1626,19 @@ public final class ReaderModel {
                     let ebookOnDisk = downloadHost?.isDownloaded(book, format: .ebook)
                         ?? content.isDownloaded(book, format: .ebook)
                     if ebookOnDisk {
+                        return (content.localURL(for: book, format: .ebook), .ebook)
+                    }
+                    // An ebook fetched on its own for "Ask across a series" is
+                    // asked for by name: `isDownloaded` does not count it, as
+                    // nothing that offers the reader a book does. Opened here,
+                    // it is the reader's from now on, taken on with no
+                    // transfer of its own.
+                    if let app = downloadHost, app.seriesHiddenEbooks.contains(book.uuid),
+                       app.adoptSeriesEbook(book), app.isDownloaded(book, format: .ebook)
+                    {
+                        IssaLog.info("opened a series ebook when the read-along would not come", [
+                            "book": book.uuid,
+                        ])
                         return (content.localURL(for: book, format: .ebook), .ebook)
                     }
                 }
@@ -1463,6 +1879,10 @@ public final class ReaderModel {
               pageSize != .zero, placeOnScreen() != nil
         else { return }
         IssaLog.info("switching to read-along", ["book": book.uuid])
+        // The reader has asked to listen from this page, and the open below
+        // lands on it: a question about a newer place is withdrawn now rather
+        // than at the open, so that the save just below is not held and lost.
+        withdrawLatestPlaceCheck(releasingHold: true)
         await saveProgress()
         // Asked again after the save, which waits on the queue: the reader
         // can have turned a page meanwhile, and a second press of Listen can
@@ -1511,10 +1931,14 @@ public final class ReaderModel {
         enum How: String {
             /// The stored locator named a spine item outright.
             case storedHref
-            /// An audio position, placed through the media overlay.
+            /// An audio position, placed through the media overlay by an
+            /// anchor written after it.
             case audioAnchor
             /// The whole-book fraction, which is a guess but a bounded one.
             case progression
+            /// An audio position with no fraction to land by, placed through
+            /// the overlay by an anchor older than it: the last resort.
+            case olderAudioAnchor
             /// Nothing this package can resolve.
             case none
         }
@@ -1524,6 +1948,24 @@ public final class ReaderModel {
         let how: How
     }
 
+    /// How much older than the stored position an anchor may be and still
+    /// count as written with it, in seconds.
+    ///
+    /// The audiobook engine writes an audio position and its anchor together,
+    /// each stamped with its own reading of the clock, and the anchor's can
+    /// fall a millisecond or two before the position's. Judged strictly, this
+    /// device's own listening then opened the book by the audio fraction, a
+    /// few points out, rather than on the sentence the anchor names. A
+    /// position written by another device since is minutes or days newer, not
+    /// seconds.
+    static let anchorSameMoment: TimeInterval = 5
+
+    /// Whether an anchor should place the book rather than the stored
+    /// position's own fraction: written after the position, or with it.
+    static func anchorOutranks(_ anchor: AudioAnchor, storedAt: Date?) -> Bool {
+        anchor.isNewerThan(storedAt.map { $0.addingTimeInterval(-anchorSameMoment) })
+    }
+
     /// Turns a stored position into a chapter to open at.
     ///
     /// A pure function of what is known, so the reverse of the listening
@@ -1531,8 +1973,16 @@ public final class ReaderModel {
     /// an anchor written by the car, a text position that must be untouched by
     /// either. It used to be forty lines inline in `open()`, reachable only by
     /// downloading a book over a network.
+    ///
+    /// - Parameter storedAt: when the stored position was written
+    ///   (`StoredPosition.writtenAt`). An anchor is trusted over the position's
+    ///   own fraction only when it was written after it, the rule
+    ///   `ListeningResume` already starts the car by: the anchor is this
+    ///   device's last record of the voice, and a position another device
+    ///   saved since is where the reader is now.
     static func resolveLanding(
         stored: ReadiumLocator?,
+        storedAt: Date?,
         anchor: AudioAnchor?,
         package: EPUBPackage,
         timeline: SMILTimeline,
@@ -1557,19 +2007,25 @@ public final class ReaderModel {
         // shared rather than copied, because the hand-off back from the car
         // does the same thing while the book is already open and two copies of
         // one bridge would eventually disagree about which chapter a track is.
-        if stored.isAudioScaled, let anchor,
-           let placed = ListeningHandoff.place(anchor, in: package, timeline: timeline)
-        {
-            let (index, entry) = placed
-            return Landing(
-                index: index,
-                restoring: ReadiumLocator(
-                    href: package.spine[index].href,
-                    type: "application/xhtml+xml",
-                    locations: .init(fragments: [entry.fragmentID]),
-                ),
-                how: .audioAnchor)
-        }
+        //
+        // Only an anchor newer than the position, though. The anchor is this
+        // device's record of where a voice last was; a position written after
+        // it — by the audiobook on another device, say — is where the listener
+        // has got to since, and the old anchor opened the book back where the
+        // voice had been.
+        let placed: Landing? = stored.isAudioScaled ? anchor.flatMap { anchor in
+            ListeningHandoff.place(anchor, in: package, timeline: timeline).map { placed in
+                Landing(
+                    index: placed.spineIndex,
+                    restoring: ReadiumLocator(
+                        href: package.spine[placed.spineIndex].href,
+                        type: "application/xhtml+xml",
+                        locations: .init(fragments: [placed.entry.fragmentID]),
+                    ),
+                    how: Self.anchorOutranks(anchor, storedAt: storedAt) ? .audioAnchor : .olderAudioAnchor)
+            }
+        } : nil
+        if let placed, placed.how == .audioAnchor { return placed }
         // An href no spine entry can match — an audiobook position, whose href
         // is an audio track's path, or a chapter file a revision renamed. The
         // whole-book progression still says roughly where the reader was, so
@@ -1594,6 +2050,9 @@ public final class ReaderModel {
                 ),
                 how: .progression)
         }
+        // An older anchor is still a sentence of this book, which beats the
+        // front of it when the position has no fraction to go by.
+        if let placed { return placed }
         return Landing(index: nil, restoring: stored, how: .none)
     }
 
@@ -2684,13 +3143,25 @@ public final class ReaderModel {
     /// And leaving withdraws a Listen whose open has not yet arrived. That
     /// open runs on past the screen, and ended by starting the voice with the
     /// library in front of the reader.
+    ///
+    /// Leaving withdraws a question about a newer place and keeps its hold,
+    /// so the save made on closing does not write the old page over a place
+    /// nobody has looked at; coming back asks again. If nothing asks — the
+    /// app did not check, being offline, or the audiobook having the book —
+    /// the hold lifts here, rather than keep every later page turn unsaved.
     public func setReaderVisible(_ visible: Bool) {
         isReaderVisible = visible
         if !visible { dropNeighbours() }
         if !visible { entryWhenHidden = readalong?.activeEntry }
         if !visible { listensWhenOpened = false }
+        if !visible { withdrawLatestPlaceCheck(releasingHold: false) }
         readalong?.player.setHighFrequencyUpdates(visible)
         onVisibilityChanged?(visible)
+        // After the app has been told, which is where the check is started.
+        if visible, holdsSavesForLatestPlace, !latestPlaceBusy, latestPlaceOffer == nil {
+            IssaLog.info("latest place hold lifted", ["book": book.uuid, "reason": "noCheck"])
+            releaseLatestPlaceHold()
+        }
     }
 
     public func resize(to size: CGSize) async {
@@ -2794,6 +3265,14 @@ public final class ReaderModel {
     /// from that state moved the reader forwards.
     @discardableResult
     private func loadChapter(_ index: Int, restoring locator: ReadiumLocator? = nil) async -> Bool {
+        loadChapterNow(index, restoring: locator)
+    }
+
+    /// `loadChapter`, without a suspension: for Go There, which has to land
+    /// in one step so that nothing a closing screen does can come between the
+    /// chapter loading and the page being settled.
+    @discardableResult
+    private func loadChapterNow(_ index: Int, restoring locator: ReadiumLocator? = nil) -> Bool {
         guard let package, package.spine.indices.contains(index) else { return false }
         let key = neighbourKey
         guard let layout = prepareOrReport(index) else { return false }
@@ -2853,14 +3332,18 @@ public final class ReaderModel {
         // that failed to load must leave the one on screen — and its anchors —
         // alone.
         anchorAnnotations()
-        if let locator, let offset = LocatorAnchoring.characterOffset(
-            for: locator, in: layout.attributedText.string, fragmentRanges: layout.fragmentRanges,
-        ), let page = layout.page(containingOffset: offset) {
-            pageIndex = page.index
-        } else {
-            pageIndex = 0
-        }
+        pageIndex = Self.pageIndex(restoring: locator, in: layout)
         keepNeighbours(leaving: left)
+    }
+
+    /// The page of a laid-out chapter a locator restores to, or its first page
+    /// when the locator cannot be placed in it. One rule for the chapter load
+    /// and for a check asking whether a newer place is already on screen.
+    static func pageIndex(restoring locator: ReadiumLocator?, in layout: ChapterLayout) -> Int {
+        guard let locator, let offset = LocatorAnchoring.characterOffset(
+            for: locator, in: layout.attributedText.string, fragmentRanges: layout.fragmentRanges,
+        ), let page = layout.page(containingOffset: offset) else { return 0 }
+        return page.index
     }
 
     /// Says that a chapter would not open.
@@ -4066,6 +4549,31 @@ public final class ReaderModel {
     }
 
     public func saveProgress() async {
+        // The one door every save comes through — the debounce, the flush on
+        // going to the background, the save on closing, the release of a
+        // reader kept for its narration — so the one place a check for a
+        // newer place can hold them. Nothing is claimed: the save is owed,
+        // and made when the hold lifts (`releaseLatestPlaceHold`).
+        if holdsSavesForLatestPlace {
+            guard latestPlaceQuestionWentUnseen() else {
+                saveWaitingOnLatestPlace = true
+                IssaLog.info("position not saved", ["book": book.title, "reason": "awaitingLatestPlace"])
+                return
+            }
+            // Never seen, so never answered: the reader read on as before
+            // there was a question, and this save is theirs. The place is not
+            // taken as known, and the gap is cleared, so the next time the
+            // reader is on screen or the app comes to the front, it is asked
+            // again (and this save, newer, is what it is compared with).
+            IssaLog.warning("latest place question unseen", ["book": book.uuid])
+            latestPlaceOffer = nil
+            latestPlaceOfferedAt = nil
+        latestPlaceOfferedOn = nil
+            latestPlaceLanding = nil
+            lastLatestPlaceCheck = nil
+            holdsSavesForLatestPlace = false
+            saveWaitingOnLatestPlace = false
+        }
         guard let shown = placeOnScreen() else {
             IssaLog.info("position not saved", ["book": book.title, "reason": "noPage"])
             return
@@ -4120,6 +4628,8 @@ public final class ReaderModel {
         // published regardless, so the Home Screen showed a place the book
         // was never at, or the book of an account that had left.
         if accepted {
+            // This reader's own write is not news when a check next asks.
+            adoptPlaceStamp(timestamp)
             publishSnapshot(progress: overall)
         } else if placeWrites == write {
             // Nothing newer has claimed the place since: it was never taken.

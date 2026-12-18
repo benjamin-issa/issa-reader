@@ -91,7 +91,8 @@ public final class DownloadManager: NSObject {
     }
 
     public private(set) var states: [Job: State] = [:]
-    /// Only download over Wi-Fi. Honoured by the session, not merely by us.
+    /// Only download over Wi-Fi, but for a small book the reader asked for
+    /// (`holdsForWiFi`). Honoured by the session, not merely by us.
     /// Set per request rather than on the session: a background session's
     /// configuration is copied at creation, so toggling it later would do
     /// nothing until the next launch.
@@ -99,7 +100,49 @@ public final class DownloadManager: NSObject {
         didSet { UserDefaults.standard.set(wifiOnly, forKey: Self.wifiOnlyKey) }
     }
 
+    /// The largest download of the reader's own that "Download over Wi-Fi
+    /// only" still lets onto a metered connection: a plain ebook, or a short
+    /// read-along. Holding back a multi-gigabyte read-along on cellular is
+    /// the whole point of the switch; a small book is not worth blocking.
+    public nonisolated static let meteredAllowance: Int64 = 20_000_000
+
+    /// Whether "Download over Wi-Fi only" holds a download back from a
+    /// metered connection. The one rule: the app's refusal and the
+    /// transfer's own `allowsCellularAccess` both ask it, so a book the
+    /// refusal lets through is never then left waiting by the transfer.
+    ///
+    /// Only what the reader asked for is let through, and only at a size the
+    /// server stated and at `meteredAllowance` or under. Whatever is fetched
+    /// for them — the hidden copies for Ask across a series, a book sent to
+    /// the Watch — waits for Wi-Fi whatever its size: a reader who asked to
+    /// spare their data did not ask for anything to be fetched for them on
+    /// it. An unknown size is not a known-small one, and nor is a size of
+    /// zero: either may be a read-along of hundreds of megabytes the server
+    /// did not measure, so both count as large.
+    public nonisolated static func holdsForWiFi(wifiOnly: Bool, expectedBytes: Int64?, readersOwn: Bool) -> Bool {
+        guard wifiOnly else { return false }
+        guard readersOwn, let expectedBytes, expectedBytes > 0 else { return true }
+        return expectedBytes > meteredAllowance
+    }
+
+    /// `holdsForWiFi(wifiOnly:expectedBytes:readersOwn:)`, under this
+    /// manager's own switch.
+    public func holdsForWiFi(expectedBytes: Int64?, readersOwn: Bool) -> Bool {
+        Self.holdsForWiFi(wifiOnly: wifiOnly, expectedBytes: expectedBytes, readersOwn: readersOwn)
+    }
+
     public var onFinished: ((Job) -> Void)?
+    /// Told when a transfer under way ends in failure: the server's answer,
+    /// a refused file, an interruption the app did not ask for, or a session
+    /// the daemon took away. Not for a pause or a cancel the app asked for,
+    /// and not for a start refused before a transfer existed, which its
+    /// caller sees in `state(for:)` when `start` returns.
+    ///
+    /// For a caller with something of its own to undo when a transfer does
+    /// not arrive: the series' ebooks fetched on their own carry a mark that
+    /// has to go with the transfer, or the next ebook of that book the reader
+    /// asks for would land hidden.
+    public var onFailed: ((Job) -> Void)?
 
     private static let wifiOnlyKey = "issa.downloads.wifiOnly"
     private var baseURL: URL
@@ -299,11 +342,31 @@ public final class DownloadManager: NSObject {
         if let sessionConfiguration {
             return URLSession(configuration: sessionConfiguration, delegate: self, delegateQueue: nil)
         }
+        return URLSession(
+            configuration: Self.backgroundConfiguration(identifier: identifier), delegate: self, delegateQueue: nil)
+    }
+
+    /// The background session's configuration, apart for its test.
+    ///
+    /// No cookie jar and no cache. A file is fetched with the bearer, and the
+    /// server's answer refreshes the sign-in cookie as every authenticated
+    /// answer does; with the system's jar it was written to disk outside the
+    /// Keychain and outlived a sign-out. The files route streams without a
+    /// redirect, so no transfer needs a cookie, and a book's bytes are never
+    /// worth a second copy in the cache. As `ServerTransport` does for every
+    /// other request, with what a background configuration allows.
+    nonisolated static func backgroundConfiguration(identifier: String) -> URLSessionConfiguration {
         let configuration = URLSessionConfiguration.background(withIdentifier: identifier)
         // A book is worth finishing even if the reader locks the phone.
         configuration.sessionSendsLaunchEvents = true
         configuration.isDiscretionary = false
-        return URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
+        configuration.httpCookieStorage = nil
+        configuration.httpShouldSetCookies = false
+        configuration.urlCache = nil
+        // Nor the shared credential store: a download signs itself with the
+        // reader's token in its own header and never answers a challenge.
+        configuration.urlCredentialStorage = nil
+        return configuration
     }
 
     /// Points a live manager at a different server or credential.
@@ -337,6 +400,23 @@ public final class DownloadManager: NSObject {
     /// reconfigures a manager and needs to see which server it now asks.
     func request(for job: Job) -> URLRequest? { tasks[job]?.originalRequest }
 
+    /// Whether this job's transfer is one Wi-Fi only barred from cellular
+    /// that has not yet received a byte.
+    ///
+    /// What a build before 1.12.1 made of every download under the switch,
+    /// a small book's included: on mobile data it waits for Wi-Fi however
+    /// long the reader looks at "Starting…", and asking again only finds it
+    /// under way. The app restarts one of these when the reader asks for a
+    /// book `holdsForWiFi` now lets through. False when the system no longer
+    /// says what the transfer was made with: left alone, it still finishes
+    /// on the next Wi-Fi, as it always would have.
+    public func isHeldOffCellular(_ job: Job) -> Bool {
+        guard let task = tasks[job], task.countOfBytesReceived == 0,
+              let request = task.originalRequest
+        else { return false }
+        return !request.allowsCellularAccess
+    }
+
     /// The description a task started right now would carry. Internal, for
     /// tests that stand in for the session's own delegate callbacks: a stub
     /// task stamped by hand is a stub whose staleness is decided by the test
@@ -358,7 +438,15 @@ public final class DownloadManager: NSObject {
     public func clear(_ job: Job) { states[job] = nil }
 
     /// Starts, or resumes, a download.
-    public func start(_ job: Job, expectedBytes: Int64? = nil) async {
+    ///
+    /// - Parameters:
+    ///   - expectedBytes: the size the server states, for the free-space
+    ///     check and for Wi-Fi only's allowance.
+    ///   - readersOwn: whether the reader asked for this download. Only
+    ///     `AppModel.download` says so; everything fetched for them keeps
+    ///     the default and, under Wi-Fi only, stays off cellular whatever
+    ///     its size (`holdsForWiFi`).
+    public func start(_ job: Job, expectedBytes: Int64? = nil, readersOwn: Bool = false) async {
         guard states[job]?.isActive != true else { return }
 
         if let expectedBytes,
@@ -386,7 +474,10 @@ public final class DownloadManager: NSObject {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
         request.setValue(baseURL.absoluteString, forHTTPHeaderField: "Origin")
-        request.allowsCellularAccess = !wifiOnly
+        // The rule the app's refusal asks, so the two never disagree: a small
+        // book the refusal let through, held off cellular here, sat at
+        // "Starting…" on mobile data until the next Wi-Fi.
+        request.allowsCellularAccess = !holdsForWiFi(expectedBytes: expectedBytes, readersOwn: readersOwn)
 
         // A cancel that arrived during the await above had no task to act on.
         // Honour it here, before a task is created and resumed for a transfer
@@ -560,10 +651,12 @@ public final class DownloadManager: NSObject {
     /// on a row works; a second invalidation means the identifier is being
     /// contested and this manager stays down rather than joining in.
     private func sessionDidBecomeInvalid(_ error: (any Error)?) {
-        for job in tasks.keys {
+        let interrupted = Array(tasks.keys)
+        for job in interrupted {
             states[job] = .failed("The download was interrupted. Tap to try again.")
         }
         tasks = [:]
+        for job in interrupted { onFailed?(job) }
         guard rebuilds == 0 else {
             IssaLog.warning("download session invalidated again; staying down",
                             ["error": error.map { String(describing: $0) } ?? "none"])
@@ -957,6 +1050,7 @@ extension DownloadManager: URLSessionDownloadDelegate {
             self.pausing.remove(job)
             if let failure {
                 self.states[job] = .failed(failure)
+                self.onFailed?(job)
             } else {
                 self.states[job] = .finished
                 self.onFinished?(job)
@@ -990,10 +1084,12 @@ extension DownloadManager: URLSessionDownloadDelegate {
                 if self.pausing.remove(job) != nil { return }
                 if let resume { self.resumeData[job] = resume }
                 self.states[job] = .failed("The download was interrupted. Tap to try again.")
+                self.onFailed?(job)
                 return
             }
             if let resume { self.resumeData[job] = resume }
             self.states[job] = .failed(message)
+            self.onFailed?(job)
         }
     }
 }

@@ -244,10 +244,11 @@ struct BookActions: DynamicProperty {
             ? Set(BookContentService.Format.allCases.filter { app.isDownloaded(book, format: $0) })
             : []
         var states: [BookContentService.Format: DownloadManager.State] = [:]
-        if let downloads = app.downloads {
-            for format in BookContentService.Format.allCases {
-                states[format] = downloads.state(for: .init(bookUUID: book.uuid, format: format))
-            }
+        // Through the model, which says nothing of a series' hidden fetch: the
+        // menu offers that ebook as a book not downloaded, and Save for
+        // offline then takes the copy on (`AppModel.adoptSeriesEbook`).
+        for format in BookContentService.Format.allCases {
+            states[format] = app.transferState(for: .init(bookUUID: book.uuid, format: format))
         }
         let grouped: Set<String> = book.primarySeries.map { membership in
             app.rails.series.contains { $0.name == membership.name } ? [membership.name] : []

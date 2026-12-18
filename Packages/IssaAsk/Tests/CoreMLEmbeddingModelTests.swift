@@ -11,13 +11,21 @@ private final class MockDownloadURLProtocol: URLProtocol, @unchecked Sendable {
         let body: Data
     }
 
+    /// Which networks a request was allowed: expensive, then constrained.
+    struct Networks: Sendable, Equatable {
+        let expensive: Bool
+        let constrained: Bool
+    }
+
     private static let routes = Mutex<[String: Response]>([:])
     private static let requested = Mutex<[String]>([])
+    private static let requestedNetworks = Mutex<[Networks]>([])
 
     /// Sets what each address answers, and forgets what was asked for before.
     static func register(_ map: [String: Response]) {
         routes.withLock { $0 = map }
         requested.withLock { $0 = [] }
+        requestedNetworks.withLock { $0 = [] }
     }
 
     /// Every address asked for since the last `register`, answered or not.
@@ -25,8 +33,18 @@ private final class MockDownloadURLProtocol: URLProtocol, @unchecked Sendable {
         requested.withLock { $0 }
     }
 
-    private static func response(for url: URL) -> Response? {
+    /// The networks each of those requests was allowed, in the same order.
+    static var networks: [Networks] {
+        requestedNetworks.withLock { $0 }
+    }
+
+    private static func response(for request: URLRequest, url: URL) -> Response? {
         requested.withLock { $0.append(url.absoluteString) }
+        requestedNetworks.withLock {
+            $0.append(Networks(
+                expensive: request.allowsExpensiveNetworkAccess, constrained: request.allowsConstrainedNetworkAccess,
+            ))
+        }
         return routes.withLock { $0[url.absoluteString] }
     }
 
@@ -34,7 +52,7 @@ private final class MockDownloadURLProtocol: URLProtocol, @unchecked Sendable {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
-        guard let url = request.url, let route = Self.response(for: url) else {
+        guard let url = request.url, let route = Self.response(for: request, url: url) else {
             client?.urlProtocol(self, didFailWithError: URLError(.fileDoesNotExist))
             return
         }
@@ -42,6 +60,19 @@ private final class MockDownloadURLProtocol: URLProtocol, @unchecked Sendable {
         client?.urlProtocol(self, didReceive: http, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: route.body)
         client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
+
+/// Refuses every request, as a session closed to Low Data Mode does on such
+/// a network.
+private final class RefusingURLProtocol: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
     }
 
     override func stopLoading() {}
@@ -200,6 +231,102 @@ struct CoreMLEmbeddingModelTests {
         // 4. `removeModel()` deletes files cleanly.
         await model.removeModel()
         #expect(!model.isInstalledOnDisk())
+    }
+
+    /// The Download button's download refuses Low Data Mode, as it always
+    /// has; one the app starts by itself (1.12.1) refuses cellular too, so a
+    /// lost Wi-Fi connection stops it rather than moving it onto a metered
+    /// network; and the reader's Download Now on a metered network may use
+    /// Low Data Mode.
+    @Test("each file's request is held to the networks its download may use")
+    func requestNetworks() async throws {
+        let url = URL(string: "https://example.invalid/model/config.json")!
+        let manual = CoreMLEmbeddingModel.fileRequest(for: url, networks: .notConstrained)
+        #expect(manual.allowsExpensiveNetworkAccess)
+        let automatic = CoreMLEmbeddingModel.fileRequest(for: url, networks: .unmeteredOnly)
+        #expect(!automatic.allowsExpensiveNetworkAccess && !automatic.allowsConstrainedNetworkAccess)
+        let confirmed = CoreMLEmbeddingModel.fileRequest(for: url, networks: .any)
+        #expect(confirmed.allowsExpensiveNetworkAccess && confirmed.allowsConstrainedNetworkAccess)
+
+        // And a download hands its requests over with them.
+        let root = try AskFixture.temporaryDirectory()
+        defer { AskFixture.remove(root) }
+        let payload = Data("config-bytes".utf8)
+        let baseURL = URL(string: "https://example.invalid/model/")!
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MockDownloadURLProtocol.self]
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        let model = CoreMLEmbeddingModel(
+            modelDirectory: root.appending(path: "test-model", directoryHint: .isDirectory),
+            modelID: "test-model",
+            baseURL: baseURL,
+            manifest: [.init(relativePath: "config.json", sizeBytes: Int64(payload.count), sha256: Self.sha256Hex(payload))],
+            session: session,
+        )
+        MockDownloadURLProtocol.register([
+            baseURL.appending(path: "config.json").absoluteString: .init(statusCode: 200, body: payload),
+        ])
+        try await model.downloadModel(networks: .unmeteredOnly)
+        #expect(model.isInstalledOnDisk())
+        #expect(MockDownloadURLProtocol.networks == [.init(expensive: false, constrained: false)])
+        #expect(model.bytesOnDisk() > 0, "Downloads & storage would not count the model")
+        await model.removeModel()
+        #expect(model.bytesOnDisk() == 0)
+    }
+
+    @Test("Download Now goes through a session open to Low Data Mode; the app's own and Download's do not")
+    func sessionForEachKindOfDownload() async throws {
+        let root = try AskFixture.temporaryDirectory()
+        defer { AskFixture.remove(root) }
+
+        // The model's own sessions, as the app has them.
+        let own = CoreMLEmbeddingModel(
+            modelDirectory: root.appending(path: "own-model", directoryHint: .isDirectory), modelID: "own-model",
+        )
+        for networks in [EmbeddingDownloadNetworks.unmeteredOnly, .notConstrained, .any] {
+            let configuration = own.downloadSession(for: networks).configuration
+            #expect(configuration.allowsConstrainedNetworkAccess == (networks == .any), "\(networks)")
+            #expect(configuration.allowsExpensiveNetworkAccess, "\(networks)")
+            #expect(configuration.timeoutIntervalForRequest == 60)
+            #expect(configuration.timeoutIntervalForResource == 1_800)
+        }
+        #expect(own.downloadSession(for: .unmeteredOnly) === own.downloadSession(for: .notConstrained))
+
+        // And each download goes through its own: here the closed session
+        // refuses everything, as it would on a network in Low Data Mode.
+        let payload = Data("config-bytes".utf8)
+        let baseURL = URL(string: "https://example.invalid/model/")!
+        let closedConfiguration = URLSessionConfiguration.ephemeral
+        closedConfiguration.protocolClasses = [RefusingURLProtocol.self]
+        let openConfiguration = URLSessionConfiguration.ephemeral
+        openConfiguration.protocolClasses = [MockDownloadURLProtocol.self]
+        let closedSession = URLSession(configuration: closedConfiguration)
+        let openSession = URLSession(configuration: openConfiguration)
+        defer {
+            closedSession.invalidateAndCancel()
+            openSession.invalidateAndCancel()
+        }
+        let model = CoreMLEmbeddingModel(
+            modelDirectory: root.appending(path: "test-model", directoryHint: .isDirectory),
+            modelID: "test-model",
+            baseURL: baseURL,
+            manifest: [.init(relativePath: "config.json", sizeBytes: Int64(payload.count), sha256: Self.sha256Hex(payload))],
+            session: closedSession,
+            confirmedSession: openSession,
+        )
+        MockDownloadURLProtocol.register([
+            baseURL.appending(path: "config.json").absoluteString: .init(statusCode: 200, body: payload),
+        ])
+        for networks in [EmbeddingDownloadNetworks.unmeteredOnly, .notConstrained] {
+            await #expect(throws: URLError.self, "\(networks)") {
+                try await model.downloadModel(networks: networks)
+            }
+        }
+        #expect(MockDownloadURLProtocol.requests.isEmpty)
+        try await model.downloadModel(networks: .any)
+        #expect(model.isInstalledOnDisk(), "Download Now was refused in Low Data Mode")
+        #expect(MockDownloadURLProtocol.networks == [.init(expensive: true, constrained: true)])
     }
 
     // MARK: - The store's pack, tried before the download
@@ -589,6 +716,41 @@ struct CoreMLEmbeddingModelTests {
         await #expect(throws: CancellationError.self) {
             try await download.value
         }
+        #expect(bench.stagingFolders.isEmpty)
+    }
+
+    @Test("a download the app started, stopped while the store's pack arrives, drops the pack and keeps what was checked")
+    func automaticStopKeepsStaging() async throws {
+        let bench = try PackBench()
+        defer { bench.cleanUp() }
+        bench.serveHalfTheDownload()
+        let failing = bench.model(pack: FakePack(.unavailable, directory: bench.packDir))
+        await #expect(throws: CoreMLEmbeddingModel.ModelError.downloadFailed(statusCode: 500)) {
+            try await failing.downloadModel(networks: .unmeteredOnly)
+        }
+        #expect(bench.stagedBytes("config.json", in: failing) == bench.config)
+
+        // The app stops it when the network turns metered: the store's fetch,
+        // which no unmetered-only request governs, is what has to stop.
+        let pack = FakePack(.goesQuiet(after: 0.2), directory: bench.packDir)
+        defer { pack.release() }
+        let model = bench.model(pack: pack)
+        let download = Task { try await model.downloadModel(networks: .unmeteredOnly) }
+        #expect(await Self.eventually { pack.asked == 1 })
+        download.cancel()
+        await #expect(throws: CancellationError.self) {
+            try await download.value
+        }
+        #expect(await Self.eventually { pack.discards == 1 }, "the store went on fetching")
+        #expect(MockDownloadURLProtocol.requests == [bench.configURL, bench.weightsURL], "it fell back to the download")
+        #expect(bench.stagedBytes("config.json", in: model) == bench.config, "the stop threw away what was checked")
+
+        // Back on Wi-Fi it carries on from there.
+        bench.serveGoodDownload()
+        let resumed = bench.model(pack: FakePack(.unavailable, directory: bench.packDir))
+        try await resumed.downloadModel(networks: .unmeteredOnly)
+        #expect(resumed.isInstalledOnDisk())
+        #expect(MockDownloadURLProtocol.requests == [bench.weightsURL])
         #expect(bench.stagingFolders.isEmpty)
     }
 

@@ -185,6 +185,47 @@ class WatchSceneTestCase: XCTestCase {
         return Double(near) / Double((maxX - minX) * (maxY - minY))
     }
 
+    /// Now Playing for the iPhone's audio, which a scene whose iPhone is
+    /// playing opens on: waited for, and gone back from to the screen under
+    /// it.
+    func backFromNowPlaying(
+        _ app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line,
+    ) {
+        let screen = require("watch.phoneNowPlaying", in: app, "Now Playing, which the app opens on", file: file, line: line)
+        // The system's screen puts its back button up a moment after it
+        // opens, and the swipe that stands in for one does nothing over it.
+        let back = app.navigationBars.buttons.element(boundBy: 0)
+        let ready = NSPredicate(format: "exists == true AND hittable == true")
+        _ = XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: ready, object: back)], timeout: 8)
+        let gone = NSPredicate(format: "exists == false")
+        for _ in 0 ..< 2 where screen.exists {
+            goBack(app)
+            _ = XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: gone, object: screen)], timeout: 5)
+        }
+        XCTAssertFalse(screen.exists, "Now Playing is still up", file: file, line: line)
+    }
+
+    /// Leaves the app for the watch face and comes back to it, as a wrist
+    /// lowered and raised again does: the scene goes from active and back.
+    ///
+    /// By the Digital Crown, as a wearer would. Where the simulator leaves
+    /// the app in front at that, another app is opened in its place.
+    ///
+    /// - Parameter away: how long to stay away. A short dip is as much a
+    ///   return as a long one.
+    func leaveAndComeBack(
+        _ app: XCUIApplication, away: TimeInterval = 1, file: StaticString = #filePath, line: UInt = #line,
+    ) {
+        XCUIDevice.shared.press(.home)
+        if !app.wait(for: .runningBackground, timeout: 5), app.state == .runningForeground {
+            XCUIApplication(bundleIdentifier: "com.apple.NanoSettings").activate()
+            XCTAssertNotEqual(app.state, .runningForeground, "the app never left the front", file: file, line: line)
+        }
+        Thread.sleep(forTimeInterval: away)
+        app.activate()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 15), "the app did not come back", file: file, line: line)
+    }
+
     /// Goes back a screen: the title bar's own button, or the swipe that
     /// does the same where the bar has none to find.
     func goBack(_ app: XCUIApplication) {

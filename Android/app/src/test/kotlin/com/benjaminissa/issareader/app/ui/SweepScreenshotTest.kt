@@ -31,7 +31,6 @@ import com.benjaminissa.issareader.app.ask.AskVoiceFailure
 import com.benjaminissa.issareader.app.ask.AskVoiceSession
 import com.benjaminissa.issareader.app.ui.ask.AskAnswererChoice
 import com.benjaminissa.issareader.app.ui.ask.AskDisclosure
-import com.benjaminissa.issareader.app.ui.ask.AskSentFact
 import com.benjaminissa.issareader.app.ui.ask.AskSeriesCardView
 import com.benjaminissa.issareader.app.ui.ask.AskSeriesView
 import com.benjaminissa.issareader.app.ui.ask.AskSheetActions
@@ -119,15 +118,24 @@ import org.robolectric.annotation.GraphicsMode
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-abstract class SweepScreenshotTest(private val device: Sweep.Device, private val eink: Boolean = false) {
+abstract class SweepScreenshotTest(
+    protected val device: Sweep.Device,
+    protected val eink: Boolean = false,
+    /**
+     * Whether the window is a foldable's inner display, open flat with its
+     * hinge down the middle: every screen is drawn with the fold the window
+     * reports, as `ProvideAdaptiveSignals` hands it to the app (1.12.1).
+     */
+    protected val fold: Boolean = false,
+) {
     // As E-Ink mode's activity has it: nothing in the composition animates.
-    @get:Rule val compose = createComposeRule(if (eink) NoMotion else EmptyCoroutineContext)
+    @get:Rule val compose = Sweep.display(createComposeRule(if (eink) NoMotion else EmptyCoroutineContext), fold = fold)
 
     @get:Rule val temp = TemporaryFolder()
 
-    private val driver by lazy { AppDriver(compose, temp.root, "build/sweep/${device.width}/timed-out.png") }
+    protected val driver by lazy { AppDriver(compose, temp.root, "build/sweep/${device.width}/timed-out.png") }
 
-    private fun capture(screen: String) {
+    protected fun capture(screen: String) {
         driver.settle()
         compose.onRoot().captureRoboImage("build/sweep/${device.width}/$screen${if (eink) "-eink" else ""}.png")
         recordReference()
@@ -151,7 +159,7 @@ abstract class SweepScreenshotTest(private val device: Sweep.Device, private val
      * A window that is already showing a menu or a sheet, which are windows
      * of their own: the whole screen, where [capture] takes the app's alone.
      */
-    private fun captureScreen(screen: String) {
+    protected fun captureScreen(screen: String) {
         compose.mainClock.advanceTimeBy(1_000)
         driver.waitFor { true }
         captureScreenRoboImage("build/sweep/${device.width}/$screen${if (eink) "-eink" else ""}.png")
@@ -159,7 +167,7 @@ abstract class SweepScreenshotTest(private val device: Sweep.Device, private val
 
     // Signed out, and without Storyteller (1.11.0)
 
-    private val deviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    protected val deviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     @After
     fun closeDevice() = deviceScope.cancel()
@@ -196,7 +204,7 @@ abstract class SweepScreenshotTest(private val device: Sweep.Device, private val
         return library
     }
 
-    private fun tap(tag: String) {
+    protected fun tap(tag: String) {
         compose.onNodeWithTag(tag, useUnmergedTree = true).performClick()
         driver.settle()
     }
@@ -478,25 +486,10 @@ abstract class SweepScreenshotTest(private val device: Sweep.Device, private val
         compose.onNodeWithTag("settings.ask.toggle").performClick()
         driver.waitFor { driver.environment.settings.askEnabled && driver.exists(hasTestTag("settings.ask.card.device")) }
         capture("askAI")
-
-        // What is sent, in one place, under the cards: from its heading, and
-        // again from its last row where one screen does not hold it all, as
-        // the iPhone's sweep photographs it (askSent, askSentEnd).
-        val page = PageDrag(compose, "screen.askAI", settle = driver::settle)
-        val heading = hasTestTag("settings.ask.sent.header")
-        val last = hasTestTag("settings.ask.sent.neverSent")
-        page.bringToTop(heading)
-        check(driver.exists(heading)) { "the section that says what is sent is missing" }
-        // The fixture's phone answers and hears, so the section opens on the
-        // row for it and has the one for a spoken question.
-        check(driver.exists(hasTestTag("settings.ask.sent.${AskSentFact.DEVICE.tag}"))) { "no row for the phone under What is sent" }
-        capture("askAISent")
-        if (!page.isInView(last)) {
-            page.bringIntoView(last)
-            capture("askAISentEnd")
-        }
-        check(driver.exists(hasTestTag("settings.ask.sent.${AskSentFact.VOICE.tag}"))) { "no row for a spoken question under What is sent" }
-        check(page.isInView(last)) { "the section does not end on what is never sent" }
+        // 1.12.1: what each place is sent is said on its card and in the
+        // Default picker; the section under the cards, and the askAISent and
+        // askAISentEnd screens that photographed it, went.
+        check(!driver.exists(hasTestTag("settings.ask.sent.header"))) { "the section that said what is sent is back" }
     }
 
     /**
@@ -920,7 +913,7 @@ abstract class SweepScreenshotTest(private val device: Sweep.Device, private val
     }
 
     /** The reader on [printedPagesBook], with [style], and [sheet] shown over it. */
-    private fun showPrintedBook(
+    internal fun showPrintedBook(
         style: ReaderStyle = ReaderStyle(),
         sheet: ReaderSheetKind? = null,
         pageTurn: PageTurnStyle = PageTurnStyle.SLIDE,

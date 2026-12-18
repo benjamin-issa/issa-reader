@@ -520,8 +520,39 @@ class AudioPlayer(private val backend: MediaBackend) : Observed() {
      * one's clip time. Two guards, because two things can overtake a load: a
      * later load takes the item (`itemGeneration`), and a later seek takes only
      * the playhead (`playheadGeneration`).
+     *
+     * @param fileChange true when the narration ran off the end of one file and
+     *   this is the next. Nothing is done differently for it; it is written to
+     *   the log, with what the player was left holding, because a file change
+     *   is where a book has gone silent with nothing to say why (on an iPhone,
+     *   17 Dec 2026; the line is the same on both clients).
      */
-    suspend fun load(location: AudioLocation, href: String, startAt: Double = 0.0): LoadOutcome {
+    suspend fun load(location: AudioLocation, href: String, startAt: Double = 0.0, fileChange: Boolean = false): LoadOutcome {
+        if (!fileChange) return open(location, href, startAt)
+        // Read before the file goes: where it ended, against how long it was,
+        // says whether it ran out or was cut short.
+        val from = fileTag(currentAudioHref)
+        val endedAt = backend.currentTime
+        val length = duration
+        val began = System.nanoTime()
+        val outcome = open(location, href, startAt)
+        IssaLog.info(
+            "audio file change",
+            mapOf(
+                "from" to from,
+                "to" to fileTag(href),
+                "endedAt" to "%.1f".format(Locale.ROOT, endedAt),
+                "duration" to "%.1f".format(Locale.ROOT, length),
+                "loadMs" to ((System.nanoTime() - began) / 1_000_000).toString(),
+                "outcome" to outcome.name.lowercase(Locale.ROOT),
+                "intent" to if (isPlaying) "playing" else "paused",
+            ) + levelFields() + backend.outputFields,
+        )
+        return outcome
+    }
+
+    /** The load itself: [load], without the line a file change writes. */
+    private suspend fun open(location: AudioLocation, href: String, startAt: Double): LoadOutcome {
         itemGeneration += 1
         playheadGeneration += 1
         val item = itemGeneration
@@ -761,6 +792,9 @@ class AudioPlayer(private val backend: MediaBackend) : Observed() {
 
         /** Ask by voice closed and resumed playback it had paused. */
         ASK_ENDED("askEnded"),
+
+        /** The narration ran on into its next file. */
+        NEXT_FILE("nextFile"),
     }
 
     fun play(because: StartReason = StartReason.READER) {
@@ -799,10 +833,18 @@ class AudioPlayer(private val backend: MediaBackend) : Observed() {
         lastPosition = null
         stillSince = null
         stoppedResponding = false
-        if (!isPlaying) {
+        // Said for every start, and for the next file's as well, which finds the
+        // book already playing: it is a start of the engine all the same, and
+        // until 1.12.1 the log had no line for it.
+        if (!isPlaying || because == StartReason.NEXT_FILE) {
             IssaLog.info(
                 "audio playing",
-                mapOf("file" to (currentAudioHref ?: ""), "at" to "%.1f".format(Locale.ROOT, currentTime), "why" to because.rawValue),
+                mapOf(
+                    "file" to (currentAudioHref ?: ""),
+                    "tag" to fileTag(currentAudioHref),
+                    "at" to "%.1f".format(Locale.ROOT, currentTime),
+                    "why" to because.rawValue,
+                ) + levelFields() + backend.outputFields,
             )
         }
         isPlaying = true
@@ -935,6 +977,16 @@ class AudioPlayer(private val backend: MediaBackend) : Observed() {
     /** The current item's generation, for tests that report a failure on it. */
     internal val itemGenerationForTests: Int get() = itemGeneration
 
+    /**
+     * The level the book is being played at: the engine's own volume, and the
+     * book's gain. (Swift's line also says whether a tap is on the item; here
+     * the gain stage is one processor for the engine's life.)
+     */
+    private fun levelFields(): Map<String, String> = mapOf(
+        "volume" to "%.2f".format(Locale.ROOT, backend.volume),
+        "gain" to "%.2f".format(Locale.ROOT, gain),
+    )
+
     fun togglePlayPause() {
         if (isPlaying) pause() else play()
     }
@@ -1000,6 +1052,22 @@ class AudioPlayer(private val backend: MediaBackend) : Observed() {
     }
 
     companion object {
+        /**
+         * An audio file named in the log without its name: a publisher's file
+         * names can carry the book's title. The same file gets the same tag,
+         * and the same one Swift's `AudioPlayer.fileTag` gives it: FNV-1a over
+         * the name's UTF-8 bytes, as eight hex digits.
+         */
+        fun fileTag(href: String?): String {
+            if (href.isNullOrEmpty()) return ""
+            val name = href.split('/').lastOrNull { it.isNotEmpty() } ?: href
+            var hash = 2_166_136_261L.toInt()
+            for (byte in name.toByteArray(Charsets.UTF_8)) {
+                hash = (hash xor (byte.toInt() and 0xFF)) * 16_777_619
+            }
+            return "%08x".format(Locale.ROOT, hash)
+        }
+
         /** Coarse cadence, used when nothing is watching the highlight closely. */
         const val IDLE_OBSERVATION_INTERVAL: Double = 1.0
 

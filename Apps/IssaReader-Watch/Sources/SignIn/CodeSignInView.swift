@@ -12,7 +12,6 @@ import SwiftUI
 struct CodeSignInView: View {
     @Environment(WatchAppModel.self) private var model
     @State private var code: DeviceCodeModel?
-    @State private var isShowing = false
 
     var body: some View {
         Group {
@@ -24,32 +23,29 @@ struct CodeSignInView: View {
                     self.code = nil
                 }
             } else {
-                AddressEntryView { server in
-                    Task { await begin(with: server) }
-                }
+                AddressEntryView { server in begin(with: server) }
             }
         }
         .navigationTitle("Sign in")
         .navigationBarTitleDisplayMode(.inline)
-        .task {
-            isShowing = true
+        .onAppear {
             guard code == nil, let known = model.codeServer else { return }
-            await begin(with: known)
+            begin(with: known)
         }
-        .onDisappear {
-            isShowing = false
-            code?.cancel()
-        }
+        // No `onDisappear`: covered, by Now Playing say, the screen is still
+        // in the stack and its code stays good under it, and a screen covered
+        // as it leaves the stack is told nothing. The app's model stops the
+        // asking when `.code` leaves `path`, and the code stops itself when
+        // the screen lets go of it.
     }
 
-    /// Asks the library for a code and starts waiting for its approval.
-    private func begin(with server: URL) async {
+    /// Asks the library for a code and starts waiting for its approval, in
+    /// the code's own task (`DeviceCodeModel.start()`): one of the screen's
+    /// would be cancelled by Now Playing going over it.
+    private func begin(with server: URL) {
         let code = model.codeModel(for: server)
         self.code = code
-        await code.begin()
-        // The screen went while the library was answering: nobody is left
-        // to read the code, so nobody should go on asking after it.
-        if !isShowing { code.cancel() }
+        code.start()
     }
 }
 
@@ -112,6 +108,11 @@ private struct DeviceCodeScreen: View {
     let granted: (String) -> Void
     let startOver: () -> Void
     @State private var showsQR = false
+    #if ISSA_UITEST_FIXTURE
+    /// The fixture's QR code is opened once, as a wearer would: not again
+    /// each time the screen comes back from under another.
+    @State private var hasOpenedQRForFixture = false
+    #endif
 
     var body: some View {
         ScrollView {
@@ -143,10 +144,18 @@ private struct DeviceCodeScreen: View {
         .sheet(isPresented: $showsQR) {
             if case let .awaitingApproval(authorization) = code.stage {
                 QRCodeScreen(payload: authorization.approvalPayload)
+                    .watchCoverShown("code.qr.sheet")
             }
         }
+        // Closed when the app goes to what is playing; the code under it
+        // stays good, and "Show QR code" opens it again.
+        .watchCover("code.qr", isPresented: $showsQR)
         #if ISSA_UITEST_FIXTURE
-        .task { if WatchUITestFixture.opensQRCode { showsQR = true } }
+        .task {
+            guard WatchUITestFixture.opensQRCode, !hasOpenedQRForFixture else { return }
+            hasOpenedQRForFixture = true
+            showsQR = true
+        }
         #endif
     }
 
@@ -195,7 +204,7 @@ private struct DeviceCodeScreen: View {
             .font(.footnote)
             .foregroundStyle(WatchColors.secondaryText.color)
             .fixedSize(horizontal: false, vertical: true)
-        Button("Try again") { Task { await code.begin() } }
+        Button("Try again") { code.start() }
             .buttonStyle(WatchPrimaryButtonStyle())
             .padding(.top, 6)
         Button("Change address", action: startOver)

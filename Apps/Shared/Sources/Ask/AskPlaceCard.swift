@@ -16,6 +16,9 @@ struct AskPlaceCard<Trailing: View, Content: View>: View {
     let subtitle: String
     var subtitleColor: Color = Palette.inkSecondary
     var disclosure: AskDisclosure?
+    /// What the place is sent, as a line in its band in place of the labels
+    /// (`AskDisclosureBand.sentence`).
+    var bandSentence: String?
     var facts: [AskFact] = []
     var governedBy: AskGovernedBy?
     var identifier: String
@@ -37,7 +40,9 @@ struct AskPlaceCard<Trailing: View, Content: View>: View {
                 .accessibilityElement(children: .combine)
                 trailing()
             }
-            if let disclosure { AskDisclosureBand(disclosure: disclosure) }
+            if let disclosure {
+                AskDisclosureBand(disclosure: disclosure, sentence: bandSentence, identifier: "\(identifier).band")
+            }
             if !facts.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(facts, id: \.self) { AskFactRow(fact: $0) }
@@ -55,13 +60,14 @@ struct AskPlaceCard<Trailing: View, Content: View>: View {
 extension AskPlaceCard where Content == EmptyView {
     init(
         symbol: String, tone: BandTone, title: String, isDefault: Bool = false, subtitle: String,
-        subtitleColor: Color = Palette.inkSecondary, disclosure: AskDisclosure? = nil, facts: [AskFact] = [],
-        governedBy: AskGovernedBy? = nil, identifier: String, @ViewBuilder trailing: @escaping () -> Trailing,
+        subtitleColor: Color = Palette.inkSecondary, disclosure: AskDisclosure? = nil, bandSentence: String? = nil,
+        facts: [AskFact] = [], governedBy: AskGovernedBy? = nil, identifier: String,
+        @ViewBuilder trailing: @escaping () -> Trailing,
     ) {
         self.init(
             symbol: symbol, tone: tone, title: title, isDefault: isDefault, subtitle: subtitle,
-            subtitleColor: subtitleColor, disclosure: disclosure, facts: facts, governedBy: governedBy,
-            identifier: identifier, trailing: trailing, content: { EmptyView() },
+            subtitleColor: subtitleColor, disclosure: disclosure, bandSentence: bandSentence, facts: facts,
+            governedBy: governedBy, identifier: identifier, trailing: trailing, content: { EmptyView() },
         )
     }
 }

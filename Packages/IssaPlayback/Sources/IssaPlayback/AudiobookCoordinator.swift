@@ -676,7 +676,7 @@ public final class AudiobookCoordinator {
             return
         }
         let before = chapterIndex
-        guard await load(track: trackIndex + 1, startAt: 0) == .landed else { return }
+        guard await load(track: trackIndex + 1, startAt: 0, fileChange: true) == .landed else { return }
         // Only when the *chapter* changed, not whenever a file did. A book
         // synthesised over narration chunks crosses a file boundary every couple
         // of minutes and a chapter boundary every half hour; telling the sleep
@@ -696,8 +696,14 @@ public final class AudiobookCoordinator {
     ///   and the first two used to be the same word. A load a same-track scrub
     ///   overtook has landed: its track is the one playing, and the place in it
     ///   is the scrub's.
+    ///
+    /// - Parameter fileChange: true when the book ran off the end of one track
+    ///   and this is the next, which the player writes to the log
+    ///   (`AudioPlayer.load`).
     @discardableResult
-    private func load(track index: Int, startAt offset: TimeInterval) async -> MoveOutcome {
+    private func load(
+        track index: Int, startAt offset: TimeInterval, fileChange: Bool = false,
+    ) async -> MoveOutcome {
         guard tracks.indices.contains(index) else { return .unplayable }
         let track = tracks[index]
         // Resolved before a single piece of state moves. A `.files` track with
@@ -777,6 +783,7 @@ public final class AudiobookCoordinator {
         let outcome = await player.load(
             url: destination.url, href: track.href,
             startAt: offset, cookies: destination.cookies,
+            fileChange: fileChange,
         )
         switch outcome {
         case .superseded:

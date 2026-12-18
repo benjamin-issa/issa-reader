@@ -431,12 +431,14 @@ private fun AskSheetBody(
 
     // Finds the earlier whole-number books of the series that are on the
     // phone, opens their EPUBs' directories off the main thread, and starts
-    // their indexes warming — only with Ask on and one of the reader's own
-    // providers offered: a reader with Ask off, or with the phone's model
-    // alone, pays for no file read and no embedding of an earlier volume.
+    // their indexes warming — only with Ask on, "Ask across a series" on
+    // (1.12.1) and one of the reader's own providers offered: a reader with
+    // Ask off, the series switch off, or the phone's model alone, pays for no
+    // file read and no embedding of an earlier volume, and is offered no
+    // series button, caption or card.
     fun refreshSeries() {
         seriesLoad[0]?.cancel()
-        val resolved = if (coordinator.isEnabled && coordinator.offeredAnswerers.any { it != AskAnswerer.DEVICE }) {
+        val resolved = if (coordinator.isEnabled && coordinator.askSeries && coordinator.offeredAnswerers.any { it != AskAnswerer.DEVICE }) {
             AskSeriesResolution.resolve(model.book, app, local)
         } else {
             AskSeriesResolution.empty
@@ -528,7 +530,7 @@ private fun AskSheetBody(
     // The earlier books are resolved again whenever a book lands on the phone
     // or leaves it, and whenever the places a question can go change.
     LaunchedEffect(uuid) {
-        snapshotFlow { Triple(app?.downloadsRevision, app?.downloadedUuids?.size, coordinator.offeredAnswerers) }
+        snapshotFlow { listOf(app?.downloadsRevision, app?.downloadedUuids?.size, coordinator.offeredAnswerers, coordinator.askSeries, app?.seriesHiddenUuids) }
             .drop(1)
             .collect { if (coordinator.canAsk) refreshSeries() }
     }
@@ -629,7 +631,7 @@ private fun AskSheetBody(
     // (the phone's own model answers about one book), and the card for the
     // earlier books that are not here yet.
     val showsSeriesSend = seriesVolumes.isNotEmpty() && !seriesResolution.isEmpty && chosen != null && chosen != AskAnswerer.DEVICE
-    val downloadStates = app?.downloads?.states?.collectAsState()?.value
+    val downloadStates = app?.downloads?.states?.collectAsState()?.value?.let(app::visibleDownloadStates)
     val signedIn = app?.session?.state?.collectAsState()?.value as? Session.State.SignedIn
     val isOnline = app?.reachability?.isOnline?.collectAsState()?.value ?: false
     val seriesDownloads = if (app == null) {

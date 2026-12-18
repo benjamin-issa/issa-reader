@@ -11,16 +11,22 @@ public actor APIClient {
     private let tokens: any TokenProviding
     private let decoder: JSONDecoder
 
+    /// - Parameter session: `ServerTransport.shared` in the app, which keeps
+    ///   no copy of a request or a reply, and no cookie, anywhere; a test's
+    ///   own session in a test.
     public init(
         baseURL: URL,
         tokens: any TokenProviding,
-        session: URLSession = .shared,
+        session: URLSession = ServerTransport.shared,
     ) {
         self.baseURL = baseURL
         self.tokens = tokens
         self.session = session
         decoder = JSONDecoder()
     }
+
+    /// The transport, for a test that asserts which one a client was built on.
+    nonisolated var transport: URLSession { session }
 
     // MARK: - Requests
 

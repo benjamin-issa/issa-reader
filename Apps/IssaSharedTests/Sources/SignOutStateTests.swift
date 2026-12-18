@@ -99,6 +99,47 @@ extension WidgetStorage {
             await Task.yield()
             #expect(received, "PlaybackSettings.bookStyles is keyed by book uuid like the rest")
         }
+
+        /// What builds before 1.12.1 left outside the Keychain, and a sign-out
+        /// never reached: the server's replies, each request's bearer with
+        /// them, in the system's URL cache, and the sign-in cookie in its jar.
+        /// Seeded here as such a build left them, under a host of this test's
+        /// own, in this app's own stores.
+        ///
+        /// The reply is kept in memory only. Writing it to disk is the cache's
+        /// to schedule, and a write landing after the purge would fail this
+        /// test for a reason of the cache's own. Seeded and checked with no
+        /// suspension between, so no other suite's sign-out can purge it first.
+        @Test("a sign-out leaves no reply from the server in the system's cache and no cookie in its jar")
+        func systemCacheAndJarAreCleared() async throws {
+            let app = AppModel(keychain: InMemoryTokens(), notificationCentre: NotificationCenter())
+            let host = "\(UUID().uuidString.lowercased()).sign-out.test"
+            let url = try #require(URL(string: "http://\(host)/api/v2/books"))
+            var request = URLRequest(url: url)
+            request.setValue("Bearer left-behind", forHTTPHeaderField: "Authorization")
+            let reply = try #require(HTTPURLResponse(
+                url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Cache-Control": "max-age=3600"]))
+            URLCache.shared.storeCachedResponse(
+                CachedURLResponse(
+                    response: reply, data: Data("[]".utf8), userInfo: nil, storagePolicy: .allowedInMemoryOnly),
+                for: request)
+            let cookie = try #require(HTTPCookie(properties: [
+                .name: "st_token", .value: "left-behind", .domain: host, .path: "/",
+                .expires: Date().addingTimeInterval(86400),
+            ]))
+            HTTPCookieStorage.shared.setCookie(cookie)
+            try #require(URLCache.shared.cachedResponse(for: request) != nil,
+                         "the reply has to be in the cache for the sign-out to be tested")
+            try #require(HTTPCookieStorage.shared.cookies(for: url)?.isEmpty == false,
+                         "the cookie has to be in the jar for the sign-out to be tested")
+
+            await app.signOut(keepDownloads: true)
+
+            #expect(URLCache.shared.cachedResponse(for: request) == nil,
+                    "the server's reply outlived the sign-out in the system's cache")
+            #expect(HTTPCookieStorage.shared.cookies(for: url)?.isEmpty != false,
+                    "the sign-in cookie outlived the sign-out in the system's jar")
+        }
     }
 }
 

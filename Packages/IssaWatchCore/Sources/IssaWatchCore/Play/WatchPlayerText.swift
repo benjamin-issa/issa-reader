@@ -237,6 +237,8 @@ public enum WatchPlayerText {
     }
 
     public static let playingOnPhone = "Playing on iPhone"
+    /// Home's row for the Watch's own book while it sounds.
+    public static let playingOnWatch = "Playing on Watch"
     public static let readyOnPhone = "Ready on iPhone"
     /// "From 5h 02m. The Watch has stopped."
     public static func handedOff(from seconds: TimeInterval) -> String {

@@ -47,13 +47,15 @@ public final class Session {
     ///   server. The same seam `LibraryStore` has for its directory and
     ///   `DownloadManager` for its destination — without one, the states this
     ///   type exists to distinguish can only be reached by running the app.
+    ///   In the app it is `ServerTransport.shared`, which keeps no copy of a
+    ///   request or a reply, and no cookie, anywhere.
     /// - Parameter logoutTimeout: how long sign-out waits for the server to
     ///   revoke the token before going on without it. A seam for the same
     ///   reason: a test cannot wait five seconds per case.
     public init(
         serverURL: URL,
         keychain: any TokenPersisting,
-        session: URLSession = .shared,
+        session: URLSession = ServerTransport.shared,
         logoutTimeout: Duration = .seconds(5),
     ) {
         self.logoutTimeout = logoutTimeout

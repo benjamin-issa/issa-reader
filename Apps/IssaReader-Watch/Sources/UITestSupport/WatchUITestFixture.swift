@@ -29,7 +29,21 @@ import SwiftUI
 /// drawn alone over the app (`WatchPlayerFixtureScenes`).
 ///
 /// `-IssaUITestOpenURL <link>` hands the app a link once it is up, by the
-/// way a tap on a complication does.
+/// way a tap on a complication does; with `-IssaUITestOpenURLFirst` too, it
+/// is handed over just before the app first comes to the front instead.
+///
+/// What is playing, for any scene: `-IssaUITestPhoneNowPlaying now|late|stale`
+/// is the iPhone's word that a book is playing on it, said two minutes
+/// before the fixture's now, or arriving a moment after the app is up
+/// (`-IssaUITestLateAfter <seconds>`, 3 by default), or said half an hour
+/// ago. `-IssaUITestPhoneStartsAudio late|beforeModel` is watchOS's word that
+/// the iPhone has started, by the delegate's own door a moment after the app
+/// is up, or before there is a model to tell. `-IssaUITestWatchSounding
+/// <bookID>` has the Watch's own player say that book is sounding.
+///
+/// `-IssaUITestCodeApprovedAfter <polls>` has the code screen's library
+/// approve the first code it hands out once it has been asked after that
+/// many times, and hand out a different code each time after the first.
 enum WatchUITestFixture {
     static let argument = "-IssaUITestFixture"
     /// Names the scene: `-IssaUITestScene home`, `-IssaUITestScene
@@ -38,6 +52,53 @@ enum WatchUITestFixture {
     /// A link to open once the app is up: `-IssaUITestOpenURL
     /// issareader://book/<id>?paused=1`.
     static let openURLArgument = "-IssaUITestOpenURL"
+    static let openURLFirstArgument = "-IssaUITestOpenURLFirst"
+    static let phoneNowPlayingArgument = "-IssaUITestPhoneNowPlaying"
+    static let phoneStartsAudioArgument = "-IssaUITestPhoneStartsAudio"
+    static let watchSoundingArgument = "-IssaUITestWatchSounding"
+    static let lateAfterArgument = "-IssaUITestLateAfter"
+    static let codeApprovedAfterArgument = "-IssaUITestCodeApprovedAfter"
+
+    /// The iPhone's word that a book is playing on it.
+    enum PhoneWord: String {
+        /// Said two minutes before the fixture's now, as the app starts.
+        case now
+        /// Said now, arriving a moment after the app is up.
+        case late
+        /// Said half an hour ago, by an iPhone app that has said nothing
+        /// since: not believed.
+        case stale
+    }
+
+    /// watchOS's word that the iPhone has started audio.
+    enum PhoneStart: String {
+        /// A moment after the app is up.
+        case late
+        /// Before the app has a model to tell.
+        case beforeModel
+    }
+
+    static var phoneWord: PhoneWord? {
+        guard isRequested else { return nil }
+        return value(after: phoneNowPlayingArgument).flatMap(PhoneWord.init(rawValue:))
+    }
+
+    static var phoneStartsAudio: PhoneStart? {
+        guard isRequested else { return nil }
+        return value(after: phoneStartsAudioArgument).flatMap(PhoneStart.init(rawValue:))
+    }
+
+    /// How long after the app is up late word arrives.
+    static var lateAfter: Duration {
+        .seconds(value(after: lateAfterArgument).flatMap(Double.init) ?? 3)
+    }
+
+    /// How many times the library's first code is asked after before it is
+    /// approved: never, unless a launch names a number.
+    static var codeApprovedAfter: Int? {
+        guard isRequested else { return nil }
+        return value(after: codeApprovedAfterArgument).flatMap(Int.init)
+    }
 
     /// Whether this launch asked for the fixture.
     static var isRequested: Bool {
@@ -328,16 +389,41 @@ enum WatchUITestFixture {
             root: root, defaults: defaults, keychain: keychain, link: UnlinkedPhone(), downloads: downloads,
             freeBytes: { free }, now: { now.addingTimeInterval(Date().timeIntervalSince(launched) * pace) },
             isLive: false,
-            codeTransport: { _ in FixtureGrantServer() }, afterStart: nil)
+            codeTransport: { _ in FixtureGrantServer(approvedAfter: codeApprovedAfter) }, afterStart: nil)
+        let link = value(after: openURLArgument).flatMap(URL.init(string:))
+        let linkFirst = ProcessInfo.processInfo.arguments.contains(openURLFirstArgument)
+        var afterStart: [@MainActor (WatchAppModel) -> Void] = []
         if scene == .sessionEnded {
             // A session can only end after there was one: the server refuses
             // the token, and there is no iPhone to ask for another.
-            dependencies.afterStart = { $0.handle(.serverRefusedToken) }
-        } else if scene == .phoneStartedAudio {
-            dependencies.afterStart = { _ in PhoneNowPlayingFixture.phoneStartsAudio() }
-        } else if let link = value(after: openURLArgument).flatMap(URL.init(string:)) {
+            afterStart.append { $0.handle(.serverRefusedToken) }
+        }
+        if scene == .phoneStartedAudio {
+            afterStart.append { _ in PhoneNowPlayingFixture.phoneStartsAudio() }
+        }
+        if let link, !linkFirst {
             // Through the door `.onOpenURL` uses, and no other.
-            dependencies.afterStart = { $0.open(link) }
+            afterStart.append { $0.open(link) }
+        }
+        if phoneWord == .late {
+            afterStart.append { model in
+                Task {
+                    try? await Task.sleep(for: lateAfter)
+                    // As a context from the iPhone arrives.
+                    model.takePhoneNowPlaying(PhoneNowPlayingFixture.saidNow)
+                }
+            }
+        }
+        if phoneStartsAudio == .late {
+            afterStart.append { _ in
+                Task {
+                    try? await Task.sleep(for: lateAfter)
+                    PhoneNowPlayingFixture.phoneStartsAudio()
+                }
+            }
+        }
+        if !afterStart.isEmpty {
+            dependencies.afterStart = { model in afterStart.forEach { $0(model) } }
         }
         let model = WatchAppModel(dependencies)
 
@@ -345,6 +431,15 @@ enum WatchUITestFixture {
         model.library = [alice, dracula, emma, littleWomen, peterAndWendy, timeMachine].map(libraryEntry)
         model.libraryState = .loaded
         open(scene, in: model, downloads: downloads, free: free)
+        switch phoneWord {
+        case .now: model.takePhoneNowPlaying(PhoneNowPlayingFixture.playing)
+        case .stale: model.takePhoneNowPlaying(PhoneNowPlayingFixture.stale)
+        case .late, nil: break
+        }
+        WatchPlayerCenter.shared.standInSounding = value(after: watchSoundingArgument)
+        // Handed over as the app first comes to the front, before it routes:
+        // the link, then the app's activation, as watchOS can deliver them.
+        if let link, linkFirst { model.linkBeforeFirstActivation = link }
         return model
     }
 
@@ -402,9 +497,9 @@ enum WatchUITestFixture {
         case .homePhonePlaying, .phoneStartedAudio, .emptyPhonePlaying, .signInOnPhonePhonePlaying:
             // As the iPhone's context would have it: the same book that
             // started the audio.
-            model.phoneNowPlaying = PhoneNowPlayingFixture.playing
+            model.takePhoneNowPlaying(PhoneNowPlayingFixture.playing)
         case .homePhonePlayingStale:
-            model.phoneNowPlaying = PhoneNowPlayingFixture.stale
+            model.takePhoneNowPlaying(PhoneNowPlayingFixture.stale)
         case .code, .qr, .address:
             model.path = [.code]
         case .library:
@@ -539,21 +634,63 @@ final class FixtureDownloads: WatchDownloading {
 
 /// A library that hands out one code and never hears it approved, so the
 /// code screen can be looked at for as long as a test likes.
+///
+/// Unless a launch names a number (`-IssaUITestCodeApprovedAfter`): then the
+/// first code it handed out, and only that one, is approved once it has been
+/// asked after that many times, and every code after the first is another.
+/// A test can then tell the code on screen went on being asked after: a code
+/// that stopped is never approved, and neither is a fresh one.
 private struct FixtureGrantServer: DeviceGrantTransport {
+    static let firstDeviceCode = "3f9c1e7a5b2d4c6e8f0a1b3c5d7e9f1a"
+    let approvedAfter: Int?
+
     func start() async throws -> DeviceAuthorization {
+        var deviceCode = Self.firstDeviceCode
+        var userCode = "K7FQ-29QX"
+        if approvedAfter != nil {
+            let number = await FixtureGrantLedger.shared.handOut()
+            if number > 1 {
+                deviceCode += "-\(number)"
+                userCode = String(format: "N4WC-%04d", number)
+            }
+        }
         let json = """
-            {"device_code": "3f9c1e7a5b2d4c6e8f0a1b3c5d7e9f1a", "user_code": "K7FQ-29QX",
+            {"device_code": "\(deviceCode)", "user_code": "\(userCode)",
              "verification_uri": "https://library.example.com/device",
-             "verification_uri_complete": "https://library.example.com/device?device_code=3f9c1e7a5b2d4c6e8f0a1b3c5d7e9f1a",
+             "verification_uri_complete": "https://library.example.com/device?device_code=\(deviceCode)",
              "expires_in": 900, "interval": 5}
             """
         return try JSONDecoder().decode(DeviceAuthorization.self, from: Data(json.utf8))
     }
 
-    func poll(deviceCode _: String) async -> DevicePollResult { .error(.authorizationPending) }
+    func poll(deviceCode: String) async -> DevicePollResult {
+        guard let approvedAfter, deviceCode == Self.firstDeviceCode else { return .error(.authorizationPending) }
+        let asked = await FixtureGrantLedger.shared.askedAfter(deviceCode)
+        return asked >= approvedAfter ? .token("fixture-code-token") : .error(.authorizationPending)
+    }
 
     func wait(seconds: Double) async {
         try? await Task.sleep(for: .seconds(seconds))
+    }
+}
+
+/// What the fixture's library has handed out and been asked, across the
+/// code screens of one launch: each asks a server of its own.
+private actor FixtureGrantLedger {
+    static let shared = FixtureGrantLedger()
+    private var handedOut = 0
+    private var asked: [String: Int] = [:]
+
+    /// The number of the code being handed out, from 1.
+    func handOut() -> Int {
+        handedOut += 1
+        return handedOut
+    }
+
+    /// How many times a code has been asked after, this time included.
+    func askedAfter(_ deviceCode: String) -> Int {
+        asked[deviceCode, default: 0] += 1
+        return asked[deviceCode, default: 0]
     }
 }
 

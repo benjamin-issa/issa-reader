@@ -443,6 +443,131 @@ struct DownloadsInventoryTests {
         #expect(inventory.publisherFontBytes == 0)
     }
 
+    // MARK: - The series' ebooks, and the search model
+
+    /// A hidden copy is a file on the device, so it is in the headline; it is
+    /// not the reader's download, so it is not a row, not in the ebook band and
+    /// not unaccounted either. It has a heading of its own.
+    @Test("an ebook fetched for a series is listed under its own heading, not as a download")
+    func seriesCopiesHaveTheirOwnRows() {
+        let inventory = DownloadsInventory.make(
+            books: [book("a", title: "Alpha"), book("b", title: "Beta"), book("c", title: "Gamma")],
+            downloaded: ["c"],
+            sizes: .init(
+                files: [key("a", .ebook): 30, key("b", .ebook): 20, key("c", .ebook): 50,
+                        key("c", .audiobook): 500],
+                booksDirectoryBytes: 600,
+                seriesHidden: ["a", "b", "c"]),
+        )
+
+        #expect(inventory.items.map(\.id) == ["c-audiobook"],
+                "a hidden ebook beside an audiobook the reader downloaded is still not theirs")
+        #expect(inventory.seriesItems.map(\.book.uuid) == ["a", "b", "c"], "by title")
+        #expect(inventory.seriesBytes == 100)
+        #expect(inventory.byFormat[.ebook] == nil)
+        #expect(inventory.unaccountedBytes == 0)
+        #expect(inventory.orphans.isEmpty)
+        #expect(inventory.totalBytes == 600)
+    }
+
+    /// The orphan sweep deletes through `removeDownload`, which takes the mark
+    /// with the ebook.
+    @Test("a series copy whose book has left the library is an orphan like any other file")
+    func aSeriesCopyOfABookThatLeftIsAnOrphan() {
+        let inventory = DownloadsInventory.make(
+            books: [book("kept", title: "Kept")], downloaded: [],
+            sizes: .init(files: [key("gone", .ebook): 40], booksDirectoryBytes: 40, seriesHidden: ["gone"]),
+        )
+
+        #expect(inventory.seriesItems.isEmpty)
+        #expect(inventory.orphans == [key("gone", .ebook)])
+        #expect(inventory.orphanBytes == 40)
+    }
+
+    @Test("the headline counts the search model, and the bands still add up to it")
+    func theHeadlineCountsTheSearchModel() {
+        let inventory = DownloadsInventory.make(
+            books: [book("kept", title: "Kept"), book("s", title: "Series")], downloaded: ["kept"],
+            sizes: .init(
+                files: [key("kept", .ebook): 100, key("s", .ebook): 7],
+                booksDirectoryBytes: 107, askIndexBytes: 9,
+                seriesHidden: ["s"], searchModelBytes: 300),
+        )
+
+        #expect(inventory.searchModelBytes == 300)
+        #expect(inventory.totalBytes == 107 + 9 + 300)
+        let bands = inventory.byFormat.values.reduce(0, +) + inventory.seriesBytes
+            + inventory.askIndexBytes + inventory.searchModelBytes + inventory.unaccountedBytes
+        #expect(bands == inventory.totalBytes)
+    }
+
+    @Test("the scan finds the marks beside the ebooks, and a mark is not a file of its own")
+    func scanFindsTheMarks() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appending(path: "issa-inventory-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let hidden = "11111111-1111-4111-8111-111111111111"
+        let shown = "22222222-2222-4222-8222-222222222222"
+        try Data(repeating: 0, count: 300).write(
+            to: BookContentService.localURL(in: directory, bookUUID: hidden, format: .ebook))
+        try BookContentService.markSeriesHidden(bookUUID: hidden, in: directory)
+        try Data(repeating: 0, count: 100).write(
+            to: BookContentService.localURL(in: directory, bookUUID: shown, format: .ebook))
+
+        let inventory = await DownloadsInventory.scan(
+            books: [book(hidden, title: "Alice"), book(shown, title: "Emma")], downloaded: [shown],
+            scope: .booksOnly, booksDirectory: directory)
+
+        #expect(inventory.items.map(\.book.uuid) == [shown])
+        #expect(inventory.seriesItems.map(\.book.uuid) == [hidden])
+        #expect(inventory.seriesItems.first?.bytes == 300)
+        #expect(inventory.unaccountedBytes == 0)
+        #expect(inventory.orphans.isEmpty, "the mark is nobody's orphan")
+    }
+
+    /// The mark and the edition are read together, and a removal of the ebook
+    /// takes its mark: one left behind would hide the next ebook of that book.
+    @Test("one read finds the editions and the marks, and removing the ebook takes its mark")
+    func theDirectoryReadingAndTheMark() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appending(path: "issa-marks-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let alone = "11111111-1111-4111-8111-111111111111"
+        let besideAudio = "22222222-2222-4222-8222-222222222222"
+        let onItsWay = "33333333-3333-4333-8333-333333333333"
+        for uuid in [alone, besideAudio] {
+            try Data([1]).write(to: BookContentService.localURL(in: directory, bookUUID: uuid, format: .ebook))
+        }
+        try Data([1]).write(to: BookContentService.localURL(in: directory, bookUUID: besideAudio, format: .audiobook))
+        for uuid in [alone, besideAudio, onItsWay] {
+            try BookContentService.markSeriesHidden(bookUUID: uuid, in: directory)
+        }
+        // A name that would decode to a path is not a mark.
+        try Data().write(to: directory.appending(path: "..-ebook.series-hidden"))
+
+        let reading = try BookContentService.readDirectory(in: directory)
+
+        #expect(reading.editions[alone] == [.ebook])
+        #expect(reading.seriesHidden == [alone, besideAudio, onItsWay])
+        #expect(reading.seriesHiddenEbooks == [alone, besideAudio], "a mark with no ebook yet is not a copy")
+        #expect(reading.visibleEditions == [besideAudio: [.audiobook]])
+        #expect(try BookContentService.downloadedEditions(in: directory) == reading.editions)
+        #expect(BookContentService.isSeriesHidden(bookUUID: alone, in: directory))
+
+        BookContentService.removeDownload(bookUUID: alone, format: .ebook, in: directory)
+        BookContentService.removeDownload(bookUUID: besideAudio, format: .audiobook, in: directory)
+
+        #expect(!BookContentService.isSeriesHidden(bookUUID: alone, in: directory))
+        #expect(BookContentService.isSeriesHidden(bookUUID: besideAudio, in: directory),
+                "the audiobook's removal leaves the ebook's mark")
+        BookContentService.unmarkSeriesHidden(bookUUID: besideAudio, in: directory)
+        #expect(try BookContentService.readDirectory(in: directory).visibleEditions[besideAudio] == [.ebook])
+    }
+
     /// `Fonts/` holds two kinds of file at two depths, and only one of them
     /// came out of a download.
     @Test("only the per-book subdirectories of a font folder are sized")

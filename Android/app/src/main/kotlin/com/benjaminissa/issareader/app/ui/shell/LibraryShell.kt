@@ -47,6 +47,7 @@ import com.benjaminissa.issareader.app.ui.book.TagScreen
 import com.benjaminissa.issareader.app.ui.downloads.DownloadRemovalSnackbarHost
 import com.benjaminissa.issareader.app.ui.downloads.DownloadRemovalToast
 import com.benjaminissa.issareader.app.ui.library.LibraryScreen
+import com.benjaminissa.issareader.app.ui.library.LibrarySplit
 import com.benjaminissa.issareader.app.ui.library.SeriesListScreen
 import com.benjaminissa.issareader.app.ui.local.LocalBooksScreen
 import com.benjaminissa.issareader.app.ui.reading.ReadingScreen
@@ -87,6 +88,9 @@ fun LibraryShell(state: RootState) {
     val app = environment.app
     val nav = rememberNavController()
     val libraryNavigator = remember { LibraryNavigator() }
+    // The book beside the shelf on a foldable's inner display (1.12.1): the
+    // root's, since the shell leaves composition while a reader is open.
+    val splitSelection = state.splitSelection
     val switching = remember { TabSwitch() }
     val backStack by nav.currentBackStack.collectAsState()
     val selected = backStack.asReversed().firstNotNullOfOrNull { tabOf(it.destination) } ?: Tab.READING
@@ -137,7 +141,17 @@ fun LibraryShell(state: RootState) {
         val tab = if (selected == Tab.SETTINGS) Tab.LIBRARY else selected
         if (tab != selected) select(tab)
         nav.popBackStack(tab.home, inclusive = false)
-        nav.navigate(BookDetailRoute(book.uuid))
+        // Beside the shelf where the Library divides, as a link does on
+        // iPhone Duo; otherwise pushed, and noted, so that opening the phone
+        // puts it beside the shelf rather than in the shelf's half.
+        if (tab == Tab.LIBRARY) {
+            splitSelection.show(book, mutableListOf()) { shown ->
+                nav.navigate(BookDetailRoute(shown.uuid))
+                nav.currentBackStackEntry?.id ?: shown.uuid
+            }
+        } else {
+            nav.navigate(BookDetailRoute(book.uuid))
+        }
     }
 
     // A link can arrive before the library has loaded, so this waits for the
@@ -178,7 +192,9 @@ fun LibraryShell(state: RootState) {
                 // and pads its scroll's end by the band's height so the last
                 // item clears it.
                 CompositionLocalProvider(LocalPlayerBand provides PlayerBandHeight) {
-                    Tabs(nav, switching, app)
+                    LibrarySplit(splitSelection, nav, active = selected == Tab.LIBRARY) {
+                        Tabs(nav, switching, app)
+                    }
                 }
                 // Over the content, in the band it leaves clear: starting a
                 // book moves nothing.

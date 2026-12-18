@@ -3,7 +3,13 @@
     <!-- The window before Compose draws: paper, as the iPhone's launch screen. -->
     <style name="Theme.IssaReader" parent="android:Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">@color/paper</item>
+        <!--
+            Edge to edge on Android 11 to 14 (app/SystemBars.kt): the bars
+            transparent, and no scrim behind the status bar. Android 15 and
+            later ignore all three, so values-v35 leaves them out.
+        -->
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:enforceStatusBarContrast">false</item>
     </style>
 </resources>

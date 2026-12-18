@@ -24,6 +24,33 @@ final class WatchPlayerCenter {
 
     /// The book that is open, playing or not.
     private(set) var player: WatchPlayerModel?
+    #if ISSA_UITEST_FIXTURE
+    /// A book a UI test says is sounding, where the fixture's books are too
+    /// short to be caught sounding. Set once, before the app is up.
+    @ObservationIgnored var standInSounding: String?
+    #endif
+
+    /// The open book, and whether it is sounding or about to: what the app
+    /// counts as the Watch playing (`ListeningNow`).
+    struct SoundingState: Equatable {
+        var bookID: String?
+        var isSounding = false
+        /// A question about the speaker is up, Play is waiting on the
+        /// Watch's answer about the audio, or "Play on iPhone" is waiting on
+        /// the iPhone's.
+        var isBusy = false
+    }
+
+    var soundingState: SoundingState {
+        #if ISSA_UITEST_FIXTURE
+        if let standInSounding { return SoundingState(bookID: standInSounding, isSounding: true) }
+        #endif
+        guard let player else { return SoundingState() }
+        let session = player.session
+        return SoundingState(
+            bookID: player.bookID, isSounding: session.isPlaying,
+            isBusy: session.prompt != nil || session.isStarting || player.isHandingOff)
+    }
     /// Whether the Watch's listening is reaching the library: the Offline
     /// card's condition.
     let syncStatus = WatchSyncStatus()

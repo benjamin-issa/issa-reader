@@ -44,6 +44,15 @@ public struct DownloadsView: View {
     /// scan that keying the task had just removed.
     @State private var removals = 0
     @State private var isConfirmingSweep = false
+    #if !os(tvOS)
+    /// For the search model's row and band. Optional: a screen shown where no
+    /// coordinator was handed down draws neither.
+    @Environment(AskCoordinator.self) private var ask: AskCoordinator?
+    /// Bumped a few times after the model's Remove, which deletes its files
+    /// on a task of its own: the band follows them down rather than waiting
+    /// for some other change to measure again.
+    @State private var modelRemovals = 0
+    #endif
     #if os(macOS)
     /// The selected download row, by item id: the one ⌫ removes.
     @State private var selectedRow: String?
@@ -65,6 +74,11 @@ public struct DownloadsView: View {
         let downloaded: Int
         let books: Int
         let removing: String?
+        /// The series' marks and queue: a hidden copy landing, adopted or
+        /// removed changes no count the reader's own downloads move.
+        let seriesMarks: Set<String>
+        let seriesQueue: [String]
+        let modelRemovals: Int
     }
 
     public init() {}
@@ -117,6 +131,8 @@ public struct DownloadsView: View {
                 storageCard
                 settingsCard
                 DownloadsSection(placement: .manage, inventory: inventory)
+                SeriesEbookSection(inventory: inventory)
+                searchModelCard
                 orphanCard
             }
             .accessibilityElement(children: .contain)
@@ -137,6 +153,8 @@ public struct DownloadsView: View {
             storageSection
             settingsSection
             booksSection
+            seriesSection
+            searchModelSection
             orphanSection
         }
         .contextMenu(forSelectionType: String.self) { ids in
@@ -201,7 +219,18 @@ public struct DownloadsView: View {
             downloaded: app.downloadedUUIDs.count,
             books: app.books.count,
             removing: app.pendingRemoval?.id,
+            seriesMarks: app.seriesHiddenMarks,
+            seriesQueue: app.seriesEbookQueue,
+            modelRemovals: modelRemovalCount,
         )
+    }
+
+    private var modelRemovalCount: Int {
+        #if os(tvOS)
+        0
+        #else
+        modelRemovals
+        #endif
     }
 
     // MARK: - Sections
@@ -281,6 +310,31 @@ public struct DownloadsView: View {
     /// as that is true. The alternative was worse — drawing the reader's entire
     /// shelf in alert red on every cold launch.
     private var segments: [Segment] {
+        #if os(tvOS)
+        return formatAndDerivedSegments.filter { $0.bytes > 0 }
+        #else
+        var bands = formatAndDerivedSegments
+        // The series' ebooks: files in the Books directory, so in the headline
+        // already, and in no format's band, since they are not the reader's
+        // downloads. A band of their own, named as their heading is, so the
+        // legend points at the rows it counts. Before the unaccounted band,
+        // which stays last.
+        let unaccounted = bands.last?.label == Self.unaccountedLabel ? bands.popLast() : nil
+        bands.append(Segment(
+            label: AskAICopy.seriesHiddenHeader, bytes: inventory.seriesBytes,
+            color: Palette.slate.opacity(0.6)))
+        // The on-device search model, which the headline counts.
+        bands.append(Segment(
+            label: AskAICopy.searchModelBand, bytes: inventory.searchModelBytes,
+            color: Palette.tangerine.opacity(0.45)))
+        if let unaccounted { bands.append(unaccounted) }
+        return bands.filter { $0.bytes > 0 }
+        #endif
+    }
+
+    private static let unaccountedLabel = "No longer in your library"
+
+    private var formatAndDerivedSegments: [Segment] {
         [
             Segment(
                 label: BookContentService.Format.readaloud.displayName,
@@ -314,13 +368,13 @@ public struct DownloadsView: View {
             // unaccounted — and the bar drew the reader's whole shelf as an
             // alert-red band telling them it was no longer theirs.
             unaccountedSegment,
-        ].compactMap { $0 }.filter { $0.bytes > 0 }
+        ].compactMap { $0 }
     }
 
     /// Drawn only when "not in your library" is a claim this app can make.
     private var unaccountedSegment: Segment? {
         guard app.knowsWholeLibrary else { return nil }
-        return Segment(label: "No longer in your library", bytes: inventory.unaccountedBytes,
+        return Segment(label: Self.unaccountedLabel, bytes: inventory.unaccountedBytes,
                        color: Palette.alert)
     }
 
@@ -493,6 +547,74 @@ public struct DownloadsView: View {
             .downloadsRowBackground()
             .confirmingSweep(
                 bytes: inventory.orphanBytes, isPresented: $isConfirmingSweep, sweep: sweepOrphans)
+        }
+    }
+    #endif
+
+    // MARK: - The series' ebooks and the search model
+
+    #if os(iOS)
+    /// The search model's row, on a card of its own like the Wi-Fi rule.
+    @ViewBuilder
+    private var searchModelCard: some View {
+        if let ask, inventory.searchModelBytes > 0 {
+            SettingsCard(note: nil, header: AskAICopy.searchModelBand) {
+                SearchModelStorageRow(bytes: inventory.searchModelBytes, onRemove: measureAfterModelRemoval)
+                    .environment(ask)
+            }
+        }
+    }
+    #endif
+
+    #if os(macOS)
+    /// The series' ebooks, each its own row of the list, so each Remove is
+    /// its row's (as `DownloadsSection.listRows` gives each download one).
+    /// Untagged, so not selectable: ⌫ and the list's menu act on downloads.
+    @ViewBuilder
+    private var seriesSection: some View {
+        let rows = SeriesEbookSection.rows(app: app, inventory: inventory)
+        if !rows.isEmpty {
+            Section {
+                ForEach(rows) { row in
+                    SeriesEbookRow(row: row) { SeriesEbookSection.remove(row, app: app) }
+                        .padding(.vertical, Metrics.spacing4)
+                }
+            } header: {
+                Text(AskAICopy.seriesHiddenHeader)
+            } footer: {
+                Text(AskAICopy.seriesHiddenNote).settingsFooter()
+            }
+            .listRowInsets(EdgeInsets(
+                top: 0, leading: Metrics.screenMargin,
+                bottom: 0, trailing: Metrics.screenMargin))
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+        }
+    }
+
+    @ViewBuilder
+    private var searchModelSection: some View {
+        if let ask, inventory.searchModelBytes > 0 {
+            SettingsSection(note: nil) {
+                SearchModelStorageRow(bytes: inventory.searchModelBytes, onRemove: measureAfterModelRemoval)
+                    .environment(ask)
+            } header: {
+                Text(AskAICopy.searchModelBand)
+            }
+            .downloadsRowBackground()
+        }
+    }
+    #endif
+
+    #if !os(tvOS)
+    /// The model's files go on a task of their own; the band follows them
+    /// down over the next few seconds.
+    private func measureAfterModelRemoval() {
+        Task {
+            for _ in 0 ..< 6 {
+                try? await Task.sleep(for: .milliseconds(500))
+                modelRemovals += 1
+            }
         }
     }
     #endif

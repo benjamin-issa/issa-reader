@@ -246,8 +246,17 @@ public actor CoreMLEmbeddingModel: EmbeddingModel {
     public nonisolated let installMarkerName: String
     private let baseURL: URL
     private let manifest: [ManifestFile]
+    /// The session the app's own downloads and the Download button's go
+    /// through: closed to Low Data Mode.
     private let session: URLSession
     private let ownsSession: Bool
+    /// The session a download the reader confirmed on a metered network goes
+    /// through (`.any`, "Download Now"): open to Low Data Mode, since that is
+    /// one of the networks they were asked about. A session of its own,
+    /// because whether a request's setting can open what its session's
+    /// configuration closes is not something to depend on.
+    private let confirmedSession: URLSession
+    private let ownsConfirmedSession: Bool
     private let packSource: (any EmbeddingModelPackSource)?
     private let packStallTimeout: Duration
     /// The store's copy being dropped after an attempt, successful or not. A
@@ -286,6 +295,7 @@ public actor CoreMLEmbeddingModel: EmbeddingModel {
         baseURL: URL = CoreMLEmbeddingModel.defaultBaseURL,
         manifest: [ManifestFile] = CoreMLEmbeddingModel.textManifest,
         session: URLSession? = nil,
+        confirmedSession: URLSession? = nil,
         packSource: (any EmbeddingModelPackSource)? = nil,
         packStallTimeout: Duration = .seconds(45),
     ) {
@@ -301,18 +311,44 @@ public actor CoreMLEmbeddingModel: EmbeddingModel {
             self.session = session
             self.ownsSession = false
         } else {
-            let config = URLSessionConfiguration.default
-            config.timeoutIntervalForRequest = 60
-            config.timeoutIntervalForResource = 1_800
-            config.allowsConstrainedNetworkAccess = false
-            self.session = URLSession(configuration: config)
+            self.session = URLSession(configuration: Self.sessionConfiguration(allowsConstrained: false))
             self.ownsSession = true
+        }
+        // A test's one session serves every kind of download, unless it
+        // hands over a second.
+        if let confirmed = confirmedSession ?? session {
+            self.confirmedSession = confirmed
+            self.ownsConfirmedSession = false
+        } else {
+            self.confirmedSession = URLSession(configuration: Self.sessionConfiguration(allowsConstrained: true))
+            self.ownsConfirmedSession = true
         }
     }
 
     deinit {
         if ownsSession {
             session.finishTasksAndInvalidate()
+        }
+        if ownsConfirmedSession {
+            confirmedSession.finishTasksAndInvalidate()
+        }
+    }
+
+    /// The configuration of the model's own sessions: the same timeouts for
+    /// both, and Low Data Mode open only to the confirmed one's.
+    static func sessionConfiguration(allowsConstrained: Bool) -> URLSessionConfiguration {
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 60
+        config.timeoutIntervalForResource = 1_800
+        config.allowsConstrainedNetworkAccess = allowsConstrained
+        return config
+    }
+
+    /// The session a download that may use `networks` goes through.
+    nonisolated func downloadSession(for networks: EmbeddingDownloadNetworks) -> URLSession {
+        switch networks {
+        case .unmeteredOnly, .notConstrained: session
+        case .any: confirmedSession
         }
     }
 
@@ -438,8 +474,15 @@ public actor CoreMLEmbeddingModel: EmbeddingModel {
     ///
     /// An attempt that fails leaves the files it had checked in the staging
     /// folder, and the next fetches only the rest. One the reader cancels
-    /// leaves nothing.
+    /// leaves nothing; an `.unmeteredOnly` one that is cancelled keeps them,
+    /// as a failure does, since the app is what cancels those.
+    ///
+    /// - Parameter networks: which networks the download may use. Applied to
+    ///   each request to this project's release; the store's pack is fetched
+    ///   by the system, under its own rules, so the app stops an
+    ///   `.unmeteredOnly` download itself when the network turns metered.
     public func downloadModel(
+        networks: EmbeddingDownloadNetworks = .notConstrained,
         progress: (@Sendable (Double) -> Void)? = nil,
     ) async throws {
         activeDownloads += 1
@@ -469,7 +512,7 @@ public actor CoreMLEmbeddingModel: EmbeddingModel {
 
         let fromStore: Bool
         do {
-            fromStore = try await stage(into: staging, totalBytes: totalBytes, progress: progress)
+            fromStore = try await stage(into: staging, totalBytes: totalBytes, networks: networks, progress: progress)
             try Task.checkCancellation()
             // Every file has passed its SHA-256 by here, whichever way it came.
             try Data().write(to: staging.appending(path: installMarkerName))
@@ -485,7 +528,13 @@ public actor CoreMLEmbeddingModel: EmbeddingModel {
             // keeps what has been checked, for the next attempt to carry on
             // from. Not while another attempt is running, though: the folder
             // is that one's now.
-            if error is CancellationError || Task.isCancelled, activeDownloads == 1 {
+            //
+            // A download held to unmetered networks is one the app started by
+            // itself (1.12.1), and the app stops one when the network turns
+            // metered, to carry on from here on Wi-Fi: its cancel keeps what
+            // was checked, as a failure does. The reader's Cancel of one has
+            // the app remove the files itself (`removeModel`).
+            if error is CancellationError || Task.isCancelled, activeDownloads == 1, networks != .unmeteredOnly {
                 try? fm.removeItem(at: staging)
             }
             throw error
@@ -508,6 +557,7 @@ public actor CoreMLEmbeddingModel: EmbeddingModel {
     private func stage(
         into staging: URL,
         totalBytes: Int64,
+        networks: EmbeddingDownloadNetworks,
         progress: (@Sendable (Double) -> Void)?,
     ) async throws -> Bool {
         // The store first. A miss falls through to the download, which skips
@@ -524,7 +574,8 @@ public actor CoreMLEmbeddingModel: EmbeddingModel {
             baseURL: baseURL,
             into: staging,
             totalBytes: totalBytes,
-            session: session,
+            session: downloadSession(for: networks),
+            networks: networks,
             progress: progress,
         )
         return false
@@ -1069,6 +1120,7 @@ public actor CoreMLEmbeddingModel: EmbeddingModel {
         into staging: URL,
         totalBytes: Int64,
         session: URLSession,
+        networks: EmbeddingDownloadNetworks,
         progress: (@Sendable (Double) -> Void)?,
     ) async throws {
         let fm = FileManager.default
@@ -1095,7 +1147,7 @@ public actor CoreMLEmbeddingModel: EmbeddingModel {
                 progress?(min(0.99, Double(current) / Double(totalBytes)))
             }
 
-            let request = URLRequest(url: remoteURL)
+            let request = Self.fileRequest(for: remoteURL, networks: networks)
             let (tempFileURL, response) = try await session.download(for: request, delegate: delegate)
             defer { try? fm.removeItem(at: tempFileURL) }
 
@@ -1117,6 +1169,26 @@ public actor CoreMLEmbeddingModel: EmbeddingModel {
             completedBytes += item.sizeBytes
             progress?(min(0.99, Double(completedBytes) / Double(totalBytes)))
         }
+    }
+
+    /// The request for one file, held to the networks the download may use.
+    ///
+    /// Read with its session (`downloadSession(for:)`): the Download button's
+    /// requests set nothing, and its session refuses Low Data Mode, as it
+    /// always has; a confirmed download's request and its session both allow
+    /// it, so it does not matter which of the two has the last word.
+    static func fileRequest(for url: URL, networks: EmbeddingDownloadNetworks) -> URLRequest {
+        var request = URLRequest(url: url)
+        switch networks {
+        case .unmeteredOnly:
+            request.allowsExpensiveNetworkAccess = false
+            request.allowsConstrainedNetworkAccess = false
+        case .notConstrained:
+            break
+        case .any:
+            request.allowsConstrainedNetworkAccess = true
+        }
+        return request
     }
 
     /// Whether `item` is at `url` with its expected size and SHA-256. A file
@@ -1160,6 +1232,14 @@ public actor CoreMLEmbeddingModel: EmbeddingModel {
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         try? mutable.setResourceValues(values)
+    }
+}
+
+extension CoreMLEmbeddingModel: SearchModelFiles {
+    /// The whole of `AskModels/`: the model, a download's staged files, and
+    /// anything an earlier build left there that a launch has not yet swept.
+    public nonisolated func bytesOnDisk() -> Int64 {
+        Self.allocatedBytes(under: modelDirectory.deletingLastPathComponent())
     }
 }
 

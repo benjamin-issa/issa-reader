@@ -334,6 +334,16 @@ internal fun KeyConsent(sentence: String) {
 }
 
 /**
+ * Under the consent, while connecting would bring the search model with it
+ * (1.12.1): one line saying so, from `AskCoordinator.searchModelDisclosure`.
+ */
+@Composable
+internal fun SearchModelDisclosure(line: String?, modifier: Modifier = Modifier) {
+    line ?: return
+    Text(line, style = SystemText.footnote, color = Palette.inkSecondary, modifier = modifier.testTag("ask.searchModel.disclosure"))
+}
+
+/**
  * The model a reader's own server's page would store: the id typed in,
  * else the one ticked.
  *

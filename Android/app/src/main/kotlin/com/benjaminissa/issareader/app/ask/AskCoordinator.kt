@@ -4,7 +4,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import com.benjaminissa.issareader.app.model.BookIndexes
+import com.benjaminissa.issareader.app.model.SeriesEbookHost
 import com.benjaminissa.issareader.app.model.PlaybackSettings
 import com.benjaminissa.issareader.app.model.SignOutCentre
 import com.benjaminissa.issareader.app.reader.ReaderModel
@@ -34,6 +36,7 @@ import com.benjaminissa.issareader.ask.Passage
 import com.benjaminissa.issareader.ask.ProviderAnswerModel
 import com.benjaminissa.issareader.ask.ProviderCatalog
 import com.benjaminissa.issareader.ask.ProviderKind
+import com.benjaminissa.issareader.ask.SearchModelAutoDownload
 import com.benjaminissa.issareader.ask.ProviderModel
 import com.benjaminissa.issareader.ask.ReadingBoundary
 import com.benjaminissa.issareader.ask.android.EmbeddingModelState
@@ -896,6 +899,12 @@ class AskCoordinator(
     /** Whether the download's work is queued or running, in this process or left by an earlier one. */
     private var downloadActive: Boolean by mutableStateOf(searchModelDownloads?.isActive?.value ?: false)
 
+    // Behind [searchModelDeclined] and [searchModelAutomatic] (1.12.1), here
+    // rather than beside them: the model's state is collected from the init
+    // just below, and a test's scope runs that at once.
+    private var searchModelDeclinedState by mutableStateOf(defaults.getBoolean(SEARCH_MODEL_DECLINED_KEY))
+    private var searchModelAutomaticState by mutableStateOf(defaults.getBoolean(SEARCH_MODEL_AUTOMATIC_KEY))
+
     /** The reader tapped Download and the work is not queued yet: an earlier cancel or removal is still unwinding. */
     private var downloadWanted: Boolean by mutableStateOf(false)
 
@@ -943,7 +952,175 @@ class AskCoordinator(
 
     init {
         searchModel?.let { model -> this.scope.launch { model.state.collect(::modelStateChanged) } }
-        searchModelDownloads?.let { downloads -> this.scope.launch { downloads.isActive.collect { downloadActive = it } } }
+        searchModelDownloads?.let { downloads ->
+            this.scope.launch { downloads.isActive.collect { downloadActive = it } }
+            // An automatic download that gave up on something waiting will
+            // not mend — no room, a file that failed its checks, a refusal —
+            // is the reader's to see, as one they started is, and is not
+            // started again by itself (1.12.1).
+            this.scope.launch { downloads.failedForGood.collect { if (it && searchModelAutomatic) searchModelAutomatic = false } }
+        }
+    }
+
+    // The search model by default (1.12.1)
+
+    /**
+     * The places that send a question somewhere, on while Ask is on: what
+     * [SearchModelAutoDownload] watches gain a member. An account saved here
+     * whose key no longer reads back counts as it did, so a key that reads
+     * again later is not taken for one newly connected.
+     */
+    private fun effectiveSearchSet(): Set<ProviderKind> {
+        if (!settings.askEnabled) return emptySet()
+        return (keys.registered + keys.unreadable).filter { isProviderOn(it) }.toSet()
+    }
+
+    /** The set at its last reading; null before the first. */
+    private var lastEffectiveSearchSet: Set<ProviderKind>? = null
+
+    /**
+     * Whether the reader removed the model, or cancelled its download, since
+     * they last tapped Download: then nothing downloads it but Download.
+     */
+    var searchModelDeclined: Boolean
+        get() = searchModelDeclinedState
+        private set(value) {
+            searchModelDeclinedState = value
+            defaults.putBoolean(SEARCH_MODEL_DECLINED_KEY, value)
+        }
+
+    /**
+     * Whether the download under way, or waiting, is one the reader did not
+     * start themselves: it waits for Wi-Fi, and stopping short of the end on
+     * the network is not a failure to show but a wait. Kept, so a relaunch
+     * carries it on, and cleared by a failure waiting will not mend.
+     */
+    private var searchModelAutomatic: Boolean
+        get() = searchModelAutomaticState
+        set(value) {
+            searchModelAutomaticState = value
+            defaults.putBoolean(SEARCH_MODEL_AUTOMATIC_KEY, value)
+        }
+
+    /**
+     * The question the page puts when a place was turned on over mobile data:
+     * Download now, or Wait for Wi-Fi. Asked once, wherever Ask AI's page is
+     * next drawn. Never with Data Saver on, where Download now would be
+     * refused: that download waits for Wi-Fi with no question.
+     */
+    var searchModelQuestion: Boolean by mutableStateOf(false)
+        private set
+
+    // After every property it reads: Kotlin runs initialisers in the order
+    // they are written, and a test's scope runs this at once.
+    init {
+        // The one place the automatic download is decided (1.12.1): the
+        // effective set, observed. Its first reading, at launch, is the
+        // baseline; every switch, key and sign-in that moves it comes
+        // through here, so none of them needs a call of its own.
+        if (searchModel != null) this.scope.launch { snapshotFlow { effectiveSearchSet() }.collect(::effectiveSearchSetChanged) }
+    }
+
+    /** What the connection costs now, as the rule reads it. */
+    private fun searchNetwork(): SearchModelAutoDownload.Network {
+        val cost = networkCost()
+        return when {
+            !cost.isOnline -> SearchModelAutoDownload.Network.OFFLINE
+            cost.restrictsBackgroundData -> SearchModelAutoDownload.Network.RESTRICTED
+            cost.isMetered -> SearchModelAutoDownload.Network.METERED
+            else -> SearchModelAutoDownload.Network.UNMETERED
+        }
+    }
+
+    /** The effective set moved: [SearchModelAutoDownload] says what, if anything, follows. */
+    internal fun effectiveSearchSetChanged(after: Set<ProviderKind>) {
+        val before = lastEffectiveSearchSet
+        lastEffectiveSearchSet = after
+        val decision = SearchModelAutoDownload.decide(
+            before = before,
+            after = after,
+            supported = searchModel?.isSupported == true,
+            installedOrDownloading = modelState.isReady || downloadActive || downloadWanted,
+            declined = searchModelDeclined,
+            network = searchNetwork(),
+        )
+        if (decision != SearchModelAutoDownload.Decision.NOTHING) {
+            IssaLog.info("ask search model: a place was turned on", mapOf("decision" to decision.name.lowercase()))
+        }
+        when (decision) {
+            SearchModelAutoDownload.Decision.NOTHING -> Unit
+            SearchModelAutoDownload.Decision.START, SearchModelAutoDownload.Decision.WAIT_FOR_WIFI -> downloadSearchModelOnWifi()
+            SearchModelAutoDownload.Decision.ASK -> searchModelQuestion = true
+        }
+    }
+
+    /**
+     * The reader's answer to [searchModelQuestion]: Download now is their
+     * word to spend the data, and is the download as Download makes it;
+     * Wait for Wi-Fi queues it to start on Wi-Fi. Null is neither: the
+     * question was put away, and nothing is started.
+     */
+    fun answerSearchModelQuestion(downloadNow: Boolean?) {
+        searchModelQuestion = false
+        when (downloadNow) {
+            true -> downloadSearchModel()
+            false -> downloadSearchModelOnWifi()
+            null -> Unit
+        }
+    }
+
+    /**
+     * Queues the download to run on Wi-Fi, as one the reader did not start:
+     * it says it is waiting while it waits, and if it stops short it waits
+     * again rather than saying it failed, going on from what had arrived.
+     */
+    private fun downloadSearchModelOnWifi() {
+        val model = searchModel ?: return
+        val downloads = searchModelDownloads ?: return
+        if (!model.isSupported || modelState.isReady || downloadWanted || (downloadActive && !stopping)) return
+        searchModelAutomatic = true
+        downloadRefusal = null
+        val before = settling
+        lateinit var starting: Job
+        starting = scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                before?.join()
+                modelState = model.refreshState()
+                downloads.start(overMeteredNetwork = false)
+                downloadActive = downloads.isActive.value
+            } finally {
+                if (startingDownload === starting) startingDownload = null
+            }
+        }
+        startingDownload = starting
+        starting.start()
+    }
+
+    /**
+     * Whether the card says the download is waiting: an automatic one, with
+     * no Wi-Fi to run on, or stopped short and waiting to go on — seen to
+     * fail here, or with no work left after an earlier process.
+     */
+    val searchModelWaiting: Boolean
+        get() {
+            if (!searchModelAutomatic || modelState.isReady || stopping) return false
+            if (modelState is EmbeddingModelState.Failed || (!downloadActive && startingDownload == null)) return true
+            return searchNetwork() != SearchModelAutoDownload.Network.UNMETERED
+        }
+
+    /**
+     * The line the add-account screens show under their consent while
+     * connecting [kind] would download the model: "Also downloads the
+     * on-device search model (164.6 MB) on Wi-Fi. You can remove it in Ask
+     * AI." Null where it would not: Ask off, an account replacing one already
+     * there (the same member of the set), no model here, one installed or on
+     * its way, or one the reader declined.
+     */
+    fun searchModelDisclosure(kind: ProviderKind): String? {
+        val model = searchModel ?: return null
+        if (!settings.askEnabled || kind in effectiveSearchSet() || isReplacement(kind)) return null
+        if (!model.isSupported || modelState.isReady || downloadActive || searchModelDeclined) return null
+        return SearchModelCopy.disclosure(SearchModelCopy.size(model.downloadBytes))
     }
 
     private fun modelStateChanged(state: EmbeddingModelState) {
@@ -955,6 +1132,8 @@ class AskCoordinator(
         if (state is EmbeddingModelState.Downloading) lastDownloadProgress = state.progress
         if (state.isReady) {
             downloadRefusal = null
+            // In place: from now on a failure is the model's, said as such.
+            if (searchModelAutomatic) searchModelAutomatic = false
             if (!wasReady) {
                 embeddingScheduler.modelBecameReady()
                 syncIndexing()
@@ -984,6 +1163,13 @@ class AskCoordinator(
             if (stopping) return EmbeddingModelState.NotInstalled
             if (state.isReady) return state
             if (downloadActive) return EmbeddingModelState.Downloading((state as? EmbeddingModelState.Downloading)?.progress ?: lastDownloadProgress)
+            // An automatic download that stopped short on the network is
+            // waiting to go on, whether this process saw it stop or an
+            // earlier one died with it: never "Couldn't download", and never
+            // a Download button for what is still on its way.
+            if (searchModelAutomatic && (state is EmbeddingModelState.Failed || state is EmbeddingModelState.NotInstalled)) {
+                return EmbeddingModelState.Downloading(lastDownloadProgress)
+            }
             downloadRefusal?.let { return EmbeddingModelState.Failed(it) }
             // The model still unwinding a download nothing is running any more.
             return if (state is EmbeddingModelState.Downloading) EmbeddingModelState.NotInstalled else state
@@ -1006,7 +1192,11 @@ class AskCoordinator(
     val searchModelRow: SearchModelRow?
         get() {
             val size = searchModelSize ?: return null
-            return if (offersSearchModel) SearchModelRow(searchModelState, size, usable = searchModel?.isSupported == true) else null
+            return if (offersSearchModel) {
+                SearchModelRow(searchModelState, size, usable = searchModel?.isSupported == true, waiting = searchModelWaiting)
+            } else {
+                null
+            }
         }
 
     /** Whether the reader is asked before the download starts: on a metered network it is their data to agree to. */
@@ -1033,6 +1223,11 @@ class AskCoordinator(
         }
         // Said in the row, in place of whatever an earlier attempt failed with.
         if (downloadRefusal != null) return
+        // The reader's own Download: what they declined before no longer
+        // holds, and this one is theirs, to show and to fail as such.
+        searchModelDeclined = false
+        searchModelAutomatic = false
+        searchModelQuestion = false
         downloadWanted = true
         lastDownloadProgress = 0.0
         val before = settling
@@ -1065,6 +1260,9 @@ class AskCoordinator(
      */
     fun cancelSearchModelDownload() {
         val downloads = searchModelDownloads ?: return
+        // Remembered: nothing downloads it again but Download (1.12.1).
+        searchModelDeclined = true
+        searchModelAutomatic = false
         settle { downloads.cancel() }
     }
 
@@ -1076,6 +1274,9 @@ class AskCoordinator(
      */
     fun removeSearchModel() {
         val model = searchModel ?: return
+        // Remembered: nothing downloads it again but Download (1.12.1).
+        searchModelDeclined = true
+        searchModelAutomatic = false
         modelState = EmbeddingModelState.NotInstalled
         embeddingScheduler.modelRemoved()
         model.unload()
@@ -1232,6 +1433,41 @@ class AskCoordinator(
         // skipped, and a loop that had finished would otherwise leave them
         // so, and semantic retrieval falling back, for good.
         syncIndexing()
+    }
+
+    /**
+     * Whether "Ask across a series" is on (1.12.1): the Ask sheet's series
+     * button, caption and card, and the earlier books' ebooks fetched unseen
+     * with a later book of the series.
+     */
+    val askSeries: Boolean get() = settings.askSeries
+
+    /**
+     * Turns "Ask across a series" on or off. Off, the sheet offers no series
+     * question, and every hidden copy goes ([SeriesEbookHost.onSeriesTurnedOff]).
+     */
+    fun setAskSeries(enabled: Boolean) {
+        if (settings.askSeries == enabled) return
+        settings.askSeries = enabled
+        if (!enabled) seriesEbooks.onSeriesTurnedOff?.invoke()
+    }
+
+    /** What the app model needs of Ask to fetch, and remove, the hidden copies. */
+    override val seriesEbooks: SeriesEbookHost = object : SeriesEbookHost {
+        override val askOn: Boolean get() = settings.askEnabled
+        override val seriesOn: Boolean get() = settings.askSeries
+        override val seriesPlaceOn: Boolean get() = hasProviderOn
+        override var removedByHand: List<String>
+            get() = settings.askSeriesHiddenRemoved
+            set(value) {
+                settings.askSeriesHiddenRemoved = value
+            }
+        override var pending: List<String>
+            get() = settings.askSeriesHiddenPending
+            set(value) {
+                settings.askSeriesHiddenPending = value
+            }
+        override var onSeriesTurnedOff: (() -> Unit)? = null
     }
 
     // Asking
@@ -2242,6 +2478,17 @@ class AskCoordinator(
      */
     fun appDidBecomeActive() {
         isForeground = true
+        // An automatic download that stopped short goes on, from what had
+        // arrived, once the app is in front on Wi-Fi again: the conditions
+        // read afresh, never taken from when it stopped. The kept flag is
+        // what says it is still wanted, not a failure this process saw: one
+        // that died with it, or after it gave up, left none (1.12.1). A
+        // failure waiting will not mend has cleared the flag already.
+        if (searchModelAutomatic && !modelState.isReady && !downloadActive && !stopping && !searchModelDeclined &&
+            searchNetwork() == SearchModelAutoDownload.Network.UNMETERED
+        ) {
+            downloadSearchModelOnWifi()
+        }
         refreshSupport()
         for (job in jobsState.values.filter { it.isHeld }) resume(job)
         checkAvailability()
@@ -2312,6 +2559,12 @@ class AskCoordinator(
     }
 
     companion object {
+        /** Whether the reader removed the search model or cancelled its download since last tapping Download (1.12.1). */
+        const val SEARCH_MODEL_DECLINED_KEY = "issa.ask.searchModelDeclined"
+
+        /** Whether the search model's download is an automatic one, which waits rather than fails (1.12.1). */
+        const val SEARCH_MODEL_AUTOMATIC_KEY = "issa.ask.searchModelAutomatic"
+
         /** Remembers that the reader has been asked about notifications once, so they are never asked twice. */
         const val ASKED_FOR_NOTIFICATIONS_KEY = "issa.askNotificationsAsked"
 

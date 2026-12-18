@@ -46,6 +46,21 @@ data class DownloadsInventory(
     val freeBytes: Long,
     /** The Books directory as a whole — rows plus [unaccountedBytes]. */
     val bookFileBytes: Long,
+    /**
+     * The hidden copies for Ask across a series (1.12.1), largest first:
+     * ebooks fetched unseen with a later book of their series. Never among
+     * [items], which every list a reader reads from draws; Downloads &
+     * storage lists them under a heading of their own. Their bytes are in
+     * [byFormat]'s ebook band, as the ebooks they are.
+     */
+    val hiddenItems: List<DownloadedItem> = emptyList(),
+    /**
+     * The on-device search model (1.12.1): its file and anything staged for
+     * it under `AskModels/`, and the runtime's compiled copy in the caches.
+     * Its own band and row, since it may have arrived with an account rather
+     * than from a tap.
+     */
+    val searchModelBytes: Long = 0,
 ) {
     /** One downloaded edition: which book, which format, how big. */
     data class DownloadedItem(val book: Book, val format: BookContentService.Format, val bytes: Long) {
@@ -87,6 +102,10 @@ data class DownloadsInventory(
         val askIndexBytes: Long = 0,
         /** Room left on the volume, or 0 where the platform will not say. */
         val freeBytes: Long = 0,
+        /** The books whose ebook is a hidden copy: a series marker beside it (`BookContentService.seriesHiddenMarker`). */
+        val hidden: Set<String> = emptySet(),
+        /** The on-device search model's files, its compiled copy included. */
+        val searchModelBytes: Long = 0,
     )
 
     /** How much of the disk [scan] walks. */
@@ -99,7 +118,7 @@ data class DownloadsInventory(
     }
 
     /** Everything this app is using, which is what the headline reports. */
-    val totalBytes: Long get() = bookFileBytes + extractedAudioBytes + coverBytes + publisherFontBytes + askIndexBytes
+    val totalBytes: Long get() = bookFileBytes + extractedAudioBytes + coverBytes + publisherFontBytes + askIndexBytes + searchModelBytes
 
     /** The rows' own total — "4 books · 1.4 GB" counts these, not the caches. */
     val itemBytes: Long get() = bytes(items)
@@ -131,12 +150,15 @@ data class DownloadsInventory(
          */
         operator fun invoke(books: List<Book>, downloaded: Set<String>, sizes: Sizes): DownloadsInventory {
             val found = mutableListOf<DownloadedItem>()
+            val hiddenFound = mutableListOf<DownloadedItem>()
             val totals = mutableMapOf<BookContentService.Format, Long>()
             for (book in books) {
                 if (book.uuid !in downloaded) continue
                 for (format in BookContentService.Format.entries) {
                     val bytes = sizes.files[FileKey(book.uuid, format)] ?: continue
-                    found.add(DownloadedItem(book, format, bytes))
+                    val item = DownloadedItem(book, format, bytes)
+                    // A hidden copy is the ebook alone, and never a row of the lists a reader reads from.
+                    if (format == BookContentService.Format.EBOOK && book.uuid in sizes.hidden) hiddenFound.add(item) else found.add(item)
                     totals[format] = (totals[format] ?: 0) + bytes
                 }
             }
@@ -144,9 +166,8 @@ data class DownloadsInventory(
             // Largest first, because the question this screen answers is "what
             // is taking up the room". Title and format break ties so the order
             // is the same on every run.
-            val items = found.sortedWith(
-                compareByDescending<DownloadedItem> { it.bytes }.thenBy { it.book.title }.thenBy { it.format.rawValue },
-            )
+            val order = compareByDescending<DownloadedItem> { it.bytes }.thenBy { it.book.title }.thenBy { it.format.rawValue }
+            val items = found.sortedWith(order)
 
             val known = books.map { it.uuid }.toSet()
             val unclaimed = sizes.files.keys.filter { it.bookUuid !in known }.sorted()
@@ -156,7 +177,7 @@ data class DownloadsInventory(
                 // Clamped: the directory total and the per-file sizes are two
                 // reads of a directory a transfer may have written to in
                 // between, and a negative band would draw the bar the wrong way.
-                unaccountedBytes = maxOf(0, sizes.booksDirectoryBytes - found.sumOf { it.bytes }),
+                unaccountedBytes = maxOf(0, sizes.booksDirectoryBytes - found.sumOf { it.bytes } - hiddenFound.sumOf { it.bytes }),
                 orphans = unclaimed,
                 orphanBytes = unclaimed.sumOf { sizes.files[it] ?: 0 },
                 extractedAudioBytes = sizes.extractedAudioBytes,
@@ -165,6 +186,8 @@ data class DownloadsInventory(
                 askIndexBytes = sizes.askIndexBytes,
                 freeBytes = sizes.freeBytes,
                 bookFileBytes = sizes.booksDirectoryBytes,
+                hiddenItems = hiddenFound.sortedWith(order),
+                searchModelBytes = sizes.searchModelBytes,
             )
         }
 
@@ -207,14 +230,16 @@ data class DownloadsInventory(
         ): DownloadsInventory = withContext(Dispatchers.IO) {
             val directory = booksDirectory ?: BookContentService.defaultDirectory()
             val files = mutableMapOf<FileKey, Long>()
+            val hidden = mutableSetOf<String>()
             var booksDirectoryBytes = 0L
             for (entry in directory.listFiles() ?: emptyArray()) {
                 val bytes = if (entry.isFile) entry.length() else 0L
                 booksDirectoryBytes += bytes
+                BookContentService.seriesHiddenUuid(entry.name)?.let { hidden += it }
                 val (uuid, format) = BookContentService.decodeFilename(entry.name) ?: continue
                 files[FileKey(uuid, format)] = bytes
             }
-            var sizes = Sizes(files = files, booksDirectoryBytes = booksDirectoryBytes)
+            var sizes = Sizes(files = files, booksDirectoryBytes = booksDirectoryBytes, hidden = hidden)
 
             if (scope == Scope.EVERYTHING) {
                 sizes = sizes.copy(
@@ -225,6 +250,9 @@ data class DownloadsInventory(
                     publisherFontBytes = subdirectorySize(StorageRoot.directory("Fonts")),
                     // Where the question indexes live.
                     askIndexBytes = directorySize(StorageRoot.directory("Ask")),
+                    // The search model's file and what is staged for it, and
+                    // the runtime's compiled copy, which lives in the caches.
+                    searchModelBytes = directorySize(StorageRoot.directory("AskModels")) + directorySize(File(StorageRoot.caches, "AskModels")),
                     freeBytes = DiskSpace.available(StorageRoot.url) ?: 0,
                 )
             }

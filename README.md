@@ -86,13 +86,14 @@ accommodate it.
 | Controls | Every external control remappable per surface — phone, CarPlay, headphones — including a car's steering-wheel buttons |
 | Apple TV | Device-code sign-in, poster-shelf library, and a real page of the book with the spoken sentence highlighted, chapter marks on a timeline, and page turns from the remote |
 | iPhone Duo | Closed, the reader's tools stand in a rail down the side below the sensor bar, and the shelf keeps three covers across. Open and held wide, a book reads as two pages either side of the fold, and the library shows the shelf and the chosen book side by side with the divider on the fold. Propped open like a laptop, a narrated book shows the sentence being read on the upright half and the player on the flat one. Every other iPhone and iPad draws what it did before |
+| Android foldables | Open and held like a book, a Galaxy Z Fold or Pixel Fold reads as two pages either side of the hinge, and the library shows the shelf and the chosen book side by side with the divider on the hinge; closed, or wherever two good pages do not fit, one page, as on any phone. Folding and unfolding keep the same words on screen, and nothing reopens. Turned and propped open like a laptop, a narrated book shows the sentence being read on the upright half and the player on the flat one. Every other Android phone and tablet draws what it did before |
 | Mac | Sidebar library, each book in its own window, menu-bar transport, `issareader://` links and Handoff |
 | Apple Watch | Read-along books on the wrist, with the iPhone left behind. The Watch signs in from the iPhone, or with a pairing code of its own; lists the library's read-along books; downloads them over Wi-Fi; and plays them through headphones or its speaker, with chapters, speed, a sleep timer, the Crown for volume, complications and a Smart Stack card. The place is saved to the server, so the iPhone picks up where the Watch stopped and the other way round. Watch Settings on the iPhone chooses which books are kept there and how much room they may take |
-| Ask about a book | A question about the story so far, answered on the device by Apple Intelligence from the part you have actually read — never from further on. On by default where the device can run it, and off in Settings. An optional on-device search model (~307 MB, opt-in in Settings on 4 GB+ Apple devices with a 16-core+ Neural Engine) improves scene retrieval across long books completely offline. Apple's servers send a question, with the book up to your place, to Apple's Private Cloud Compute instead: off until you turn them on in Settings › Ask AI, then offered per question or as the default; iPhone, iPad and Mac with Apple Intelligence, not Apple TV. Your own Anthropic or OpenAI account (an API key, or a ChatGPT sign-in), added in Settings › Ask AI, adds that provider as a choice — and brings Ask to devices without Apple Intelligence, Android included. From 1.11.0, in a later book of a numbered series, Apple's servers or your own account can also be asked across the earlier books you have downloaded, and a question can be spoken instead of typed, transcribed on the device. Settings › Ask AI lists exactly what each choice is sent |
+| Ask about a book | A question about the story so far, answered on the device by Apple Intelligence from the part you have actually read — never from further on. On by default where the device can run it, and off in Settings. An on-device search model (~307 MB, on 4 GB+ Apple devices with a 16-core+ Neural Engine) improves scene retrieval across long books completely offline. From 1.12.1 it downloads by itself when Apple's servers or an AI account is switched on: at once on Wi-Fi, and on cellular or Low Data Mode only after asking. Once removed, it stays removed until Download is tapped. Apple's servers send a question, with the book up to your place, to Apple's Private Cloud Compute instead: off until you turn them on in Settings › Ask AI, then offered per question or as the default; iPhone, iPad and Mac with Apple Intelligence, not Apple TV. Your own Anthropic or OpenAI account (an API key, or a ChatGPT sign-in), added in Settings › Ask AI, adds that provider as a choice — and brings Ask to devices without Apple Intelligence, Android included. From 1.11.0, in a later book of a numbered series, Apple's servers or your own account can also be asked across the earlier books you have downloaded, and a question can be spoken instead of typed, transcribed on the device. From 1.12.1, "Ask across a series" (Settings › Ask AI › Book extras, on by default) also downloads by itself, when you download a book in a series, the ebooks of the earlier books that are under 30 MB, so a question can reach them. They are listed only in Downloads & storage, and are removed with the last later book that needed them, or all at once when the switch is turned off. Settings › Ask AI says beside each choice what it is sent |
 | Widget | Current book, chapter and progress from a shared App Group snapshot |
 | Books from your files | With or without a server, a DRM-free EPUB chosen from Files or iCloud Drive is copied into the app and read on that device alone, with read-along narration when it has media overlays. Kept apart from the server's library and never sent to it; passages leave the device only if you ask Apple's servers or your own AI account a question about the book. iPhone, iPad and Mac, not Apple TV |
 | Catalogs | Add an [OPDS](https://opds.io/) catalog by its address, from the sign-in screen or beside the books from your files, with no Storyteller server needed: browse its shelves, search it, and download its EPUBs into the same list. OPDS 1.2 and 2.0 feeds; a catalog's own username and password where it asks for one (HTTP Basic or Digest), sent only to the address you confirmed. iPhone, iPad, Mac and Android, not Apple TV |
-| Android | The iPhone app on Android phones: the same sign-in, library, reader, read-along, player, remappable controls, books from your files, catalogs, widget and Ask (by Gemini Nano, where the phone has it, and off until you turn it on; with your own key or ChatGPT plan and the optional search model, 165 MB, as on the iPhone; across a series and by voice from 1.11.0), with Android Auto in CarPlay's place |
+| Android | The iPhone app on Android phones: the same sign-in, library, reader, read-along, player, remappable controls, books from your files, catalogs, widget and Ask (by Gemini Nano, where the phone has it, and off until you turn it on; with your own key, ChatGPT plan or AI server and the on-device search model (165 MB, downloaded on Wi-Fi when you connect an account, from 1.12.1), as on the iPhone; across a series and by voice from 1.11.0, with the earlier books' small ebooks fetched for a series question from 1.12.1), with Android Auto in CarPlay's place |
 
 ## Layout
 
@@ -152,7 +153,7 @@ docker compose up -d
 PUBLIC_HOST=$(ipconfig getifaddr en0) node setup.mjs
 ```
 
-`docker compose up` brings up Storyteller `web-v2.14.23` and Keycloak;
+`docker compose up` brings up Storyteller `web-v2.14.27` and Keycloak;
 `setup.mjs` waits for both, creates an admin account, wires Keycloak in as an
 OIDC provider with group-derived permissions, and smoke-tests the endpoints the
 client depends on. It is idempotent, and drives Storyteller's first-run screen
@@ -207,7 +208,10 @@ The provisioning scripts take `STORYTELLER_URL` for either server.
 
 The older tags the client must still work with run beside them under
 `--profile legacy`: `web-v2.14.21` on port 8011, the version App Review's
-server runs, `web-v3.0.0-beta.59` (the pin before beta.61) on 8053,
+server runs, `web-v2.14.23` (the 2.x pin before 2.14.27) on 8031 (not 8021,
+which macOS's own ftp-proxy holds on localhost),
+`web-v3.0.0-beta.61` (the pin before beta.68) on 8063,
+`web-v3.0.0-beta.59` (the pin before beta.61) on 8053,
 `web-v3.0.0-beta.56` (the pin before beta.59) on 8043,
 `web-v3.0.0-beta.49` (the pin before beta.56) on 8033,
 `web-v3.0.0-beta.46` (the pin before beta.49) on 8023, and
@@ -232,12 +236,15 @@ docker compose --profile v3 stop
 [ -e data/storyteller-legacy ] || cp -Rp data/storyteller data/storyteller-legacy
 [ -e data/storyteller-v3-legacy ] || cp -Rp data/storyteller-v3 data/storyteller-v3-legacy
 # beta.46's copy was taken from data/storyteller-v3 before beta.49 first booted on it,
-# beta.49's before beta.56 did, beta.56's before beta.59 did, and beta.59's before
-# beta.61 did.
+# beta.49's before beta.56 did, beta.56's before beta.59 did, beta.59's before
+# beta.61 did, and beta.61's before beta.68 did; 2.14.23's was taken from
+# data/storyteller before 2.14.27 first booted on it.
 [ -e data/storyteller-v3-beta46 ] || cp -Rp data/storyteller-v3 data/storyteller-v3-beta46
 [ -e data/storyteller-v3-beta49 ] || cp -Rp data/storyteller-v3 data/storyteller-v3-beta49
 [ -e data/storyteller-v3-beta56 ] || cp -Rp data/storyteller-v3 data/storyteller-v3-beta56
 [ -e data/storyteller-v3-beta59 ] || cp -Rp data/storyteller-v3 data/storyteller-v3-beta59
+[ -e data/storyteller-v3-beta61 ] || cp -Rp data/storyteller-v3 data/storyteller-v3-beta61
+[ -e data/storyteller-v2-14-23 ] || cp -Rp data/storyteller data/storyteller-v2-14-23
 docker compose --profile legacy up -d
 STORYTELLER_URL=http://$(ipconfig getifaddr en0):8011 PUBLIC_HOST=$(ipconfig getifaddr en0) node setup.mjs
 STORYTELLER_URL=http://$(ipconfig getifaddr en0):8013 PUBLIC_HOST=$(ipconfig getifaddr en0) node setup.mjs
@@ -245,13 +252,15 @@ STORYTELLER_URL=http://$(ipconfig getifaddr en0):8023 PUBLIC_HOST=$(ipconfig get
 STORYTELLER_URL=http://$(ipconfig getifaddr en0):8033 PUBLIC_HOST=$(ipconfig getifaddr en0) node setup.mjs
 STORYTELLER_URL=http://$(ipconfig getifaddr en0):8043 PUBLIC_HOST=$(ipconfig getifaddr en0) node setup.mjs
 STORYTELLER_URL=http://$(ipconfig getifaddr en0):8053 PUBLIC_HOST=$(ipconfig getifaddr en0) node setup.mjs
+STORYTELLER_URL=http://$(ipconfig getifaddr en0):8031 PUBLIC_HOST=$(ipconfig getifaddr en0) node setup.mjs
+STORYTELLER_URL=http://$(ipconfig getifaddr en0):8063 PUBLIC_HOST=$(ipconfig getifaddr en0) node setup.mjs
 ```
 
 They are not restarted on their own; `docker compose --profile legacy stop`
 puts them away after the smoke run.
 
 With a server up, `scripts/live-check.sh` runs the release rule's live checks
-(CLAUDE.md) on an iPhone or iPad simulator:
+(`.agents/skills/release/rule.md`) on an iPhone or iPad simulator:
 
 ```bash
 scripts/live-check.sh http://$(ipconfig getifaddr en0):8003 v3-iphone
@@ -269,9 +278,13 @@ drives the real app through the library, Settings › Advanced's server version,
 a book's status label and a page read, and the script asks the server whether
 the position arrived and, on 3.x, whether the book was filed. `--audio` adds a
 read-along crossing the end of an audio file, out of the speakers: the script
-puts the book back at its first chapter, and the crossing is judged by the
-server's position reaching a later one, since a player stuck at the file's end
-still shows Pause. `--fresh` clears the simulator's keychain, so the pairing is
+puts the book back at its first chapter, the test sends the app Home a quarter
+of a minute into the first file and brings it back once the second has begun,
+and the crossing is judged twice: by the server's position reaching a later
+chapter, since a player stuck at the file's end still shows Pause, and by the
+app's log holding the `audio file change` line the player writes at each one
+(`fileChange` in the summary). Neither can hear, so a book playing silently
+passes both. `--fresh` clears the simulator's keychain, so the pairing is
 a real one rather than a remembered token. The verdicts, screenshots and the app's log land in
 `.build/live-check/<label>/`. `--platform tvos` runs the television's share on
 the Apple TV simulator, by remote: the pairing, the library, the session and
@@ -306,6 +319,7 @@ The platform's own features stand in for the Apple ones:
 | Spotlight | recent books as launcher shortcuts |
 | WidgetKit | a home-screen widget (Glance) |
 | Apple Intelligence | Gemini Nano, on the phones that have it |
+| iPhone Duo | foldables such as the Galaxy Z Fold and Pixel Fold: two pages either side of the hinge, the shelf beside the chosen book, and the table pose for a narrated book |
 | Handoff | none |
 
 Building it needs JDK 21 and the Android SDK (platform 37, build tools 36);
@@ -327,8 +341,9 @@ same file from this project's GitHub Release
 
 The suites take the repository's root from the build, so they read
 `Packages/*/Tests/Fixtures` in place. `scripts/android-release-tests.sh` runs
-them under the release switch, and CLAUDE.md has the rest of the Android
-release rule. Point an emulator at the local server below by the Mac's LAN
+them under the release switch, and `.agents/skills/release/rule.md` has the
+rest of the Android release rule. Point an emulator at the local server below
+by the Mac's LAN
 address, as a phone is: the emulator reaches it too, and the server's sign-in
 has to see one host throughout (see below). `10.0.2.2`, the emulator's name for
 the Mac, would be a second one.
@@ -337,8 +352,9 @@ the Mac, would be a second one.
 
 This client is written against Storyteller `web-v2.14.21` and still works
 with it, which is what App Review's server runs. It is tested against
-`web-v2.14.23`, the latest stable tag, and the 3.0 beta line at
-`web-v3.0.0-beta.61`, and still checked against `web-v3.0.0-beta.59`,
+`web-v2.14.27`, the latest stable tag, and the 3.0 beta line at
+`web-v3.0.0-beta.68`, and still checked against `web-v2.14.23`,
+`web-v3.0.0-beta.61`, `web-v3.0.0-beta.59`,
 `web-v3.0.0-beta.56`, `web-v3.0.0-beta.49`,
 `web-v3.0.0-beta.46` and `web-v3.0.0-beta.40`. It tells
 the generations apart by feature, not by version string: `GET
@@ -398,11 +414,14 @@ The optional on-device semantic search helper uses Google's
 - **iPhone, iPad and Mac:** a single text-only Core ML INT8 package, built from
   Google's weights by [`scripts/convert-embedding-model.py`](scripts/convert-embedding-model.py).
   It is published as a GitHub Release of this repository and as an App Store
-  asset pack. The app asks Apple first and falls back to the release.
+  asset pack. The app asks Apple first and falls back to the release. It is
+  fetched when the reader taps Download in Settings › Ask AI, or by itself when
+  they switch on Apple's servers or an AI account (on Wi-Fi; on a metered
+  network only once they say so).
 - **Android:** Google's own build of the same model for its LiteRT-LM runtime,
   one 165 MB file used exactly as Google published it. Google Play delivers it
-  as part of the app when a reader asks for it, and the app falls back to this
-  repository's GitHub Release.
+  as part of the app when a reader asks for it or connects an AI account, and
+  the app falls back to this repository's GitHub Release.
 
 Whichever way a file arrives, the app checks it against a size and a SHA-256
 digest built into the app before loading it. Where each model comes from, its

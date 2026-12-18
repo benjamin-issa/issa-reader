@@ -49,9 +49,19 @@ extension WidgetStorage {
             }
         }
 
+        /// A server address no request reaches. TEST-NET-1 (RFC 5737) is
+        /// reserved for documentation and routes nowhere, so a transfer the
+        /// background session makes to it waits to connect, and the request
+        /// it was made with can be read.
+        static let unroutable = URL(string: "http://192.0.2.1")!
+
         /// Wi-Fi only, on a metered connection, with a book whose read-along
         /// reports no size — which the rule takes for a large one.
-        static func fixture() -> Fixture {
+        ///
+        /// - Parameter transfersTo: where the download manager sends its
+        ///   transfers, when not to the scripted server: `unroutable`, for a
+        ///   test whose transfer has to start and then wait.
+        static func fixture(transfersTo: URL? = nil) -> Fixture {
             let wifiOnlyWas = UserDefaults.standard.object(forKey: wifiOnlyKey)
             let server = ScriptedServer.make("download-refusal")
             let app = AppModel(keychain: LifecycleTokens(), notificationCentre: NotificationCenter())
@@ -60,7 +70,7 @@ extension WidgetStorage {
             let scratch = FileManager.default.temporaryDirectory
                 .appending(path: "download-refusal-\(UUID().uuidString)", directoryHint: .isDirectory)
             let manager = DownloadManager(
-                baseURL: server, tokens: session.tokenProvider,
+                baseURL: transfersTo ?? server, tokens: session.tokenProvider,
                 identifier: "issa-tests.download-refusal.\(UUID().uuidString)", fenceStore: nil,
             ) { job in scratch.appending(path: "\(job.bookUUID)-\(job.format.rawValue)") }
             manager.wifiOnly = true
@@ -214,6 +224,96 @@ extension WidgetStorage {
 
             #expect(fixture.manager.state(for: Self.job) == nil)
             #expect(app.downloadRefusals[Self.job] == Self.expectedReason)
+        }
+
+        // MARK: - A small book goes, and its transfer is let go
+
+        /// The fixture's book, reporting `bytes` for its read-along.
+        static func sized(_ app: AppModel, _ bytes: Int) throws -> Book {
+            var book = try #require(app.bookByUUID[uuid])
+            book.readaloud?.fileSize = bytes
+            app.books = [book]
+            app.rebuildDerived()
+            return book
+        }
+
+        /// The bug: the refusal let a 4 MB read-along through on mobile data,
+        /// and the transfer it started was barred from cellular, so the reader
+        /// looked at "Starting…" until the next Wi-Fi.
+        @Test("under Wi-Fi only on a metered connection, a small book starts, and its transfer may use cellular")
+        func aSmallBookIsNotLeftWaiting() async throws {
+            let fixture = Self.fixture(transfersTo: Self.unroutable)
+            defer { fixture.tearDown() }
+            let app = fixture.app
+            let book = try Self.sized(app, 4_000_000)
+
+            let started = await app.download(book, format: .readaloud)
+
+            #expect(started)
+            #expect(app.downloadRefusals[Self.job] == nil)
+            #expect(app.downloadsPending.first { $0.job == Self.job }?.state == .queued)
+            #expect(fixture.manager.request(for: Self.job)?.allowsCellularAccess == true,
+                    "let through by the refusal, then held for Wi-Fi by the transfer")
+            #expect(!fixture.manager.isHeldOffCellular(Self.job))
+        }
+
+        /// Over the allowance, and at zero (a size the server did not measure),
+        /// the rule holds as it did. Unknown is the fixture's own book, above.
+        @Test("under Wi-Fi only on a metered connection, a book over 20 MB or of no stated size is refused")
+        func aLargeBookIsStillRefused() async throws {
+            for bytes in [25_000_000, 0] {
+                let fixture = Self.fixture(transfersTo: Self.unroutable)
+                defer { fixture.tearDown() }
+                let app = fixture.app
+                let book = try Self.sized(app, bytes)
+
+                let started = await app.download(book, format: .readaloud)
+
+                #expect(!started, "\(bytes) bytes")
+                #expect(app.downloadRefusals[Self.job] == Self.expectedReason, "\(bytes) bytes")
+                #expect(fixture.manager.state(for: Self.job) == nil, "\(bytes) bytes: and nothing was started")
+                #expect(!fixture.manager.hasTask(for: Self.job), "\(bytes) bytes")
+            }
+        }
+
+        /// What 1.12.0 left in the field: the reader's tap on a small book
+        /// started a transfer barred from cellular, and every tap after found
+        /// it under way. Asked for again on mobile data, it is made again.
+        @Test("a small book's transfer an older build held off cellular is made again when the reader asks for it")
+        func aStuckTransferIsMadeAgain() async throws {
+            let fixture = Self.fixture(transfersTo: Self.unroutable)
+            defer { fixture.tearDown() }
+            let app = fixture.app
+            let book = try Self.sized(app, 4_000_000)
+            // As 1.12.0 started it: with its size, and not as the reader's own.
+            await fixture.manager.start(Self.job, expectedBytes: 4_000_000)
+            try #require(fixture.manager.isHeldOffCellular(Self.job))
+
+            let started = await app.download(book, format: .readaloud)
+
+            #expect(started)
+            #expect(fixture.manager.state(for: Self.job) == .queued)
+            #expect(fixture.manager.request(for: Self.job)?.allowsCellularAccess == true,
+                    "the old transfer, barred from cellular, was left waiting for Wi-Fi")
+            #expect(!fixture.manager.isHeldOffCellular(Self.job))
+        }
+
+        /// The control: on Wi-Fi the old transfer can run as it is, so it is
+        /// not thrown away.
+        @Test("on an unmetered connection, a transfer held off cellular is left to run")
+        func aHeldTransferOnWiFiIsLeftAlone() async throws {
+            let fixture = Self.fixture(transfersTo: Self.unroutable)
+            defer { fixture.tearDown() }
+            let app = fixture.app
+            let book = try Self.sized(app, 4_000_000)
+            app.meteredNetworkOverride = false
+            await fixture.manager.start(Self.job, expectedBytes: 4_000_000)
+            try #require(fixture.manager.isHeldOffCellular(Self.job))
+
+            let started = await app.download(book, format: .readaloud)
+
+            #expect(started)
+            #expect(fixture.manager.isHeldOffCellular(Self.job), "a transfer with nothing to wait for was made again")
         }
     }
 }

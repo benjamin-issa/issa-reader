@@ -15,6 +15,14 @@ struct IssaReaderTVApp: App {
         // No Caches migration here: on tvOS Caches *is* where downloads live,
         // so there is nothing to move and everything to lose. The function
         // guards itself too; this is the second lock on the same door.
+        //
+        // Builds before 1.12.1 left the server's replies, and the sign-in
+        // token with them, in the system's URL cache and cookie jar. Cleared
+        // through the two stores' own calls, never by deleting files: the
+        // cache's `Cache.db` sits in the same Caches folder as the library,
+        // the downloads and the log. Off the main thread, as the first
+        // launch after the upgrade may find a large cache.
+        Task.detached(priority: .utility) { ServerTransport.purgeLeftovers() }
     }
 
     @Environment(\.scenePhase) private var scenePhase

@@ -412,6 +412,9 @@ class BookContentService(private val client: ApiClient, cacheDirectory: File? = 
          * Deletes one edition's file without needing a client — so a reader
          * signed out keeping their downloads can still remove one, and a file
          * whose book has left the catalogue can be deleted at all.
+         *
+         * An ebook's series marker goes with it ([seriesHiddenMarker]): the
+         * pair is removed together, whichever way the copy goes.
          */
         fun removeDownload(bookUuid: String, format: Format, directory: File? = null) {
             val base = directory ?: defaultDirectory()
@@ -420,7 +423,71 @@ class BookContentService(private val client: ApiClient, cacheDirectory: File? = 
                 manifestFile(base, bookUuid).delete()
                 lengthFile(base, bookUuid).delete()
             }
+            if (format == Format.EBOOK) seriesHiddenMarker(base, bookUuid).delete()
         }
+
+        // Hidden copies for Ask across a series (1.12.1)
+
+        /**
+         * The side file that makes a book's ebook a hidden copy: fetched,
+         * unseen, so a question across its series can read it, and kept out
+         * of every list a reader reads from (`SeriesEbookPlan`).
+         *
+         * Not named like an edition's file, so nothing that reads the folder
+         * for downloads ([decodeFilename], the inventory, the orphan sweep)
+         * takes it for one. Written before the fetch starts, so a copy that
+         * lands while the app is not running is hidden all the same; deleted
+         * when the copy is wanted for itself ("promoted") or goes.
+         */
+        fun seriesHiddenMarker(directory: File, bookUuid: String): File =
+            File(directory, "${bookUuid.safePathComponent}-${Format.EBOOK.rawValue}$SERIES_HIDDEN_SUFFIX")
+
+        /** Whether [bookUuid]'s ebook is a hidden copy, or on its way to being one. One `stat`. */
+        fun isSeriesHidden(bookUuid: String, directory: File? = null): Boolean =
+            seriesHiddenMarker(directory ?: defaultDirectory(), bookUuid).exists()
+
+        /** Marks [bookUuid]'s ebook as a hidden copy. */
+        fun markSeriesHidden(bookUuid: String, directory: File? = null): Boolean {
+            val base = directory ?: defaultDirectory()
+            return runCatching {
+                base.mkdirs()
+                val marker = seriesHiddenMarker(base, bookUuid)
+                marker.exists() || marker.createNewFile()
+            }.getOrDefault(false)
+        }
+
+        /** Makes [bookUuid]'s ebook an ordinary download: its marker goes, its file stays. */
+        fun unmarkSeriesHidden(bookUuid: String, directory: File? = null) {
+            seriesHiddenMarker(directory ?: defaultDirectory(), bookUuid).delete()
+        }
+
+        /**
+         * The books with a series marker in the folder, from one directory
+         * read: every hidden copy, and every one on its way. Bare uuids only,
+         * as [decodeFilename] reads an edition's name. An absent folder has
+         * none; one that cannot be read throws, as [downloadedEditions] does.
+         */
+        @Throws(IOException::class)
+        fun seriesHiddenUuids(directory: File? = null): Set<String> {
+            val base = directory ?: preparedDefaultDirectory
+            val names = try {
+                Files.newDirectoryStream(base.toPath()).use { stream -> stream.map { it.fileName.toString() } }
+            } catch (_: NoSuchFileException) {
+                return emptySet()
+            }
+            return names.mapNotNull(::seriesHiddenUuid).toSet()
+        }
+
+        /** The uuid a series marker's name encodes, or null for any other name. */
+        fun seriesHiddenUuid(name: String): String? {
+            if (!name.endsWith(SERIES_HIDDEN_SUFFIX)) return null
+            val stem = name.removeSuffix(SERIES_HIDDEN_SUFFIX)
+            val edition = "-${Format.EBOOK.rawValue}"
+            if (!stem.endsWith(edition)) return null
+            return stem.dropLast(edition.length).takeIf { it.isBareUuid }
+        }
+
+        private const val SERIES_HIDDEN_SUFFIX = ".series-hidden"
 
         /**
          * Where an audiobook's manifest is kept, beside its file. Not named

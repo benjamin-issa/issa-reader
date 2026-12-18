@@ -41,11 +41,16 @@ final class WatchPlayerLinkPort: WatchLinkPort {
 }
 
 /// The signed-in library, as the player is handed it: nil when signed out.
+/// And whose a bookmark is, which is known signed out as well.
 @MainActor
 final class WatchPlayerSyncPort: WatchSyncPort {
     weak var model: WatchAppModel?
 
     func library() async -> WatchLibrarySync? {
         model?.librarySync
+    }
+
+    func bookmarkOwner() async -> BookmarkOwner? {
+        model?.bookmarkOwner
     }
 }

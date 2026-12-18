@@ -10,7 +10,9 @@ import SwiftUI
 /// says it with this band: a heading ("Sent to Apple when you ask with it")
 /// and, where anything leaves, the same labels, *Your question*, *The book so
 /// far* and *Earlier books, if you ask across the series*. One component, so
-/// the same fact never reads two ways.
+/// the same fact never reads two ways. The two cards in Settings that send
+/// (Apple's servers and the accounts) put the Default picker's line in place
+/// of the labels (1.12.1), so the page says it once, in the same words.
 struct AskDisclosure: Hashable {
     enum Kind: Hashable {
         /// Nothing leaves the device.
@@ -144,6 +146,12 @@ struct AskDisclosure: Hashable {
 /// The tinted band itself.
 struct AskDisclosureBand: View {
     let disclosure: AskDisclosure
+    /// What the place is sent, as a line, drawn in place of the labels: the
+    /// Apple's-servers card and the accounts card in Settings (1.12.1), where
+    /// the line is the one the Default picker shows (`AskAICopy.sent(for:)`).
+    /// Nil everywhere else, which keeps the labels.
+    var sentence: String? = nil
+    var identifier: String? = nil
 
     var body: some View {
         let ink = disclosure.tone.ink.color
@@ -157,7 +165,12 @@ struct AskDisclosureBand: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             .foregroundStyle(ink)
-            if disclosure.showsLabels {
+            if let sentence {
+                Text(sentence)
+                    .font(.footnote)
+                    .foregroundStyle(Palette.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if disclosure.showsLabels {
                 // Wrapped, and a label wider than the band wraps inside its
                 // own chip: the third is a clause, not two words, and on a
                 // 375-point phone or at the larger text sizes it does not fit
@@ -175,9 +188,24 @@ struct AskDisclosureBand: View {
         .background(disclosure.tone.fill.color, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         // One element, read as one sentence: "Sent to Apple when you ask with
         // it: Your question, The book so far, Earlier books, if you ask
-        // across the series."
+        // across the series.", or with the line in place of the labels.
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(disclosure.spoken)
+        .accessibilityLabel(sentence.map { disclosure.spoken(sentence: $0) } ?? disclosure.spoken)
+        .modifier(BandIdentifier(identifier: identifier))
+    }
+
+    /// The band's identifier where it was given one, and none of its own
+    /// otherwise: most bands are found by what they say.
+    private struct BandIdentifier: ViewModifier {
+        let identifier: String?
+
+        func body(content: Content) -> some View {
+            if let identifier {
+                content.accessibilityIdentifier(identifier)
+            } else {
+                content
+            }
+        }
     }
 }
 
@@ -187,6 +215,12 @@ extension AskDisclosure {
     @MainActor var spoken: String {
         guard showsLabels else { return heading }
         return "\(heading): \(sent.map(\.title).joined(separator: ", "))"
+    }
+
+    /// The band as VoiceOver reads it where a line stands in place of the
+    /// labels: the heading, then the line.
+    func spoken(sentence: String) -> String {
+        "\(heading): \(sentence)"
     }
 }
 

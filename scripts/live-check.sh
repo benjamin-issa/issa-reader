@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
-# Live checks: item 3 of the release rule in CLAUDE.md, on an iPhone, iPad or
-# Apple TV simulator, against one running Storyteller.
+# Live checks: item 3 of the release rule in .agents/skills/release/rule.md, on
+# an iPhone, iPad or Apple TV simulator, against one running Storyteller.
 #
 #   scripts/live-check.sh http://<lan-address>:8001 v2-iphone
 #   scripts/live-check.sh http://<lan-address>:8003 v3-ipad --device "iPad Pro 11-inch (M5)"
@@ -16,7 +16,9 @@
 # Apps/IssaLiveUITests; this script sets the server up for it, approves the
 # pairing code it writes out, and checks over the API what the screen cannot
 # show — that the position reached the server and, on 3.x, filed the book,
-# and that the read-along's position got past its first file.
+# and that the read-along's position got past its first file. The read-along
+# makes that crossing with the app in the background, and the app's log has to
+# hold the line the player writes at a file change.
 #
 # Everything lands in .build/live-check/<label>/: summary.txt with a PASS or
 # FAIL per check, the screenshots, the app's log and the xcodebuild output.
@@ -43,7 +45,7 @@
 # opens straight into the read-along screen, which has none — and a page read
 # and a read-along sit behind that screen, where reaching one given book is a
 # walk through focus, so on the television those two stay with the screen.
-# The Mac is not covered at all: see CLAUDE.md.
+# The Mac is not covered at all: see the release rule.
 
 set -euo pipefail
 # Taken before the `cd` to the root: `$0` is a path from wherever the script
@@ -90,7 +92,7 @@ esac
 # ── The record ────────────────────────────────────────────────────────────
 #
 # Set up before anything can refuse the run. summary.txt is the record
-# CLAUDE.md asks for, and a refused run that left the label's last one in
+# the release rule asks for, and a refused run that left the label's last one in
 # place — all PASS, perhaps — looked like a run that passed.
 
 OUT="$ROOT/.build/live-check/$LABEL"
@@ -597,6 +599,36 @@ PY
     pass "log: server detected $DETECTED"
   else
     fail "log: expected generation=$GENERATION, logged \"${DETECTED:-nothing}\""
+  fi
+  # And for the read-along: the line the player writes each time narration
+  # runs off the end of one audio file and into the next. The run above
+  # crossed one, with the app in the background. No line means the crossing
+  # was not made the way a file change is, or the line has gone, and either
+  # way a silence at a file change (17 Dec 2026) would have nothing to be
+  # read from. A line whose file did not open, or that left the book paused,
+  # is a failure too.
+  if [ "$AUDIO" = 1 ]; then
+    python3 - "$OUT/current.log" > "$OUT/file-changes.txt" <<'PY' || : > "$OUT/file-changes.txt"
+import json, sys
+keys = ("outcome", "intent", "readyAtStart", "tap", "volume", "loadMs")
+for line in open(sys.argv[1]):
+    try:
+        entry = json.loads(line)
+    except ValueError:
+        continue
+    if entry.get("message") == "audio file change":
+        fields = entry.get("fields", {})
+        print(" ".join("%s=%s" % (key, fields.get(key, "")) for key in keys))
+PY
+    CHANGES=$(grep -c . "$OUT/file-changes.txt" || true)
+    STRAY=$(grep -v '^outcome=loaded intent=playing ' "$OUT/file-changes.txt" | head -1 || true)
+    if [ "${CHANGES:-0}" -eq 0 ]; then
+      fail "fileChange: the app's log has no \"audio file change\" line, so the read-along's crossing was not written"
+    elif [ -n "$STRAY" ]; then
+      fail "fileChange: a file change did not leave the book loaded and playing: $STRAY"
+    else
+      pass "fileChange: $CHANGES in the log, the last: $(tail -1 "$OUT/file-changes.txt")"
+    fi
   fi
 else
   fail "log: no current.log in the app's container"

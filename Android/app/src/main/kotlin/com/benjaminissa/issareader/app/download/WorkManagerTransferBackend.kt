@@ -44,7 +44,12 @@ import java.util.concurrent.ConcurrentHashMap
  *
  * Each transfer is one unique work request running [TransferWorker] as a
  * foreground data-sync job, constrained to an unmetered network when the
- * reader asked for Wi-Fi only (`allowsCellularAccess` on iOS). The worker
+ * reader asked for Wi-Fi only (`allowsCellularAccess` on iOS). A quiet
+ * transfer ([TransferRequest.quiet], a hidden copy for Ask across a series)
+ * runs as plain work instead, with no notification: the reader did not ask
+ * for it, and at under 30 MB it fits the time plain work is given. Stopped
+ * by Android before it finishes, it runs again and picks its partial file up,
+ * as every transfer here does. The worker
  * streams with OkHttp to a `.part` file and resumes it with a `Range` request
  * guarded by `If-Range`; a `200` where a `206` was asked for means the file
  * changed, and it starts again.
@@ -124,6 +129,7 @@ class WorkManagerTransferBackend(
             .putString(KEY_URL, request.url.toString())
             .putString(KEY_HEADERS, IssaJson.encodeToString(withoutCredentials(request.headers)))
             .putBoolean(KEY_METERED, request.allowsMeteredNetwork)
+            .putBoolean(KEY_QUIET, request.quiet)
             .putString(KEY_DESCRIPTION, description)
             .putString(KEY_RESUME, resume?.let { IssaJson.encodeToString(it) })
             .build()
@@ -449,7 +455,7 @@ class WorkManagerTransferBackend(
     private fun requestFrom(input: Data): TransferRequest? {
         val url = input.getString(KEY_URL) ?: return null
         val headers = input.getString(KEY_HEADERS)?.let { runCatching { IssaJson.decodeFromString<Map<String, String>>(it) }.getOrNull() }.orEmpty()
-        return TransferRequest(URI(url), headers, input.getBoolean(KEY_METERED, true))
+        return TransferRequest(URI(url), headers, input.getBoolean(KEY_METERED, true), quiet = input.getBoolean(KEY_QUIET, false))
     }
 
     companion object {
@@ -457,6 +463,7 @@ class WorkManagerTransferBackend(
         internal const val KEY_URL = "url"
         internal const val KEY_HEADERS = "headers"
         internal const val KEY_METERED = "metered"
+        internal const val KEY_QUIET = "quiet"
         internal const val KEY_DESCRIPTION = "description"
         internal const val KEY_RESUME = "resume"
         internal const val DESCRIPTION_TAG = "description:"
@@ -505,13 +512,20 @@ internal class ProgressThrottle(private val intervalNanos: Long = 1_000_000_000L
     }
 }
 
-/** Runs one download for [WorkManagerTransferBackend], in the foreground so it can outlast the app's screen. */
+/**
+ * Runs one download for [WorkManagerTransferBackend], in the foreground so it
+ * can outlast the app's screen; a quiet one ([isQuiet]) as plain work, with
+ * no notification.
+ */
 class TransferWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
+    /** Whether this is a hidden copy's transfer, which shows no notification. */
+    internal val isQuiet: Boolean get() = inputData.getBoolean(WorkManagerTransferBackend.KEY_QUIET, false)
+
     override suspend fun doWork(): Result {
         val backend = WorkManagerTransferBackend.active ?: return Result.retry()
         val transfer = backend.transfer(id, inputData)
         if (!transfer.begin()) return Result.success()
-        runCatching { setForeground(foregroundInfo(0.0)) }
+        if (!isQuiet) runCatching { setForeground(foregroundInfo(0.0)) }
         return if (backend.run(this, transfer, inputData)) Result.success() else Result.retry()
     }
 
@@ -519,7 +533,7 @@ class TransferWorker(context: Context, params: WorkerParameters) : CoroutineWork
 
     internal suspend fun reportProgress(fraction: Double) {
         setProgress(Data.Builder().putDouble("fraction", fraction).build())
-        runCatching { setForeground(foregroundInfo(fraction)) }
+        if (!isQuiet) runCatching { setForeground(foregroundInfo(fraction)) }
     }
 
     private fun foregroundInfo(fraction: Double): ForegroundInfo {

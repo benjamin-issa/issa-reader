@@ -10,24 +10,6 @@ struct PhoneNowPlayingTests {
     static let timeMachine = PhoneNowPlaying(bookID: "book-time-machine", title: "The Time Machine", at: 1_796_499_400)
     static let now = Date(timeIntervalSince1970: 1_796_500_000)
 
-    // MARK: - When Now Playing opens
-
-    @Test("the iPhone starting audio opens Now Playing for it")
-    func opensForThePhone() {
-        #expect(PhoneNowPlayingPush.opens(isShowing: false, watchIsPlaying: false))
-    }
-
-    @Test("not over a book the Watch is playing")
-    func notOverTheWatchsOwnBook() {
-        #expect(!PhoneNowPlayingPush.opens(isShowing: false, watchIsPlaying: true))
-    }
-
-    @Test("not a second time over itself")
-    func notTwice() {
-        #expect(!PhoneNowPlayingPush.opens(isShowing: true, watchIsPlaying: false))
-        #expect(!PhoneNowPlayingPush.opens(isShowing: true, watchIsPlaying: true))
-    }
-
     // MARK: - The first screen's row
 
     @Test("the row shows while the iPhone says a book is playing, with the book under it")
@@ -314,6 +296,58 @@ struct PhoneBridgeNowPlayingTests {
         #expect(next.state.nowPlaying == nil)
         #expect(rig.transport.lastContext?.nowPlaying == nil, "the next launch said a book was playing")
         #expect(rig.transport.lastContext?.desired?.books == ["book-dracula"])
+    }
+
+    /// The Watch app may have been opened with only the context the system
+    /// kept, said longer ago than it believes.
+    @Test("a Watch that comes within reach while a book plays is told the book again, said now, in the same keys")
+    func toldAgainOnReach() throws {
+        let rig = BridgeRig()
+        rig.signIn()
+        rig.bridge.nowPlayingChanged(Self.timeMachine)
+        let reachable = rig.transport.presence
+        var away = reachable
+        away.isReachable = false
+        rig.transport.watchBecomes(away)
+        let sent = rig.transport.contexts.count
+        rig.clock.advance(40 * 60)
+
+        rig.transport.watchBecomes(reachable)
+        #expect(rig.transport.contexts.count == sent + 1, "the Watch was not told again")
+        #expect(rig.transport.lastContext?.nowPlaying == Self.timeMachine.confirmed(at: rig.clock.now))
+        let plist = try #require(rig.transport.contexts.last)
+        #expect(Set(plist.keys) == ["v", "auth", "settings", "desired", "writes", "nowPlaying"])
+        let book = try #require(plist["nowPlaying"] as? [String: Any])
+        #expect(Set(book.keys) == ["id", "title", "at"])
+        #expect(plist["v"] as? Int == 1)
+    }
+
+    @Test("a Watch that comes within reach with nothing playing is told nothing new")
+    func nothingOnReach() {
+        let rig = BridgeRig()
+        rig.signIn()
+        let reachable = rig.transport.presence
+        var away = reachable
+        away.isReachable = false
+        rig.transport.watchBecomes(away)
+        let sent = rig.transport.contexts.count
+        rig.clock.advance(40 * 60)
+        rig.transport.watchBecomes(reachable)
+        #expect(rig.transport.contexts.count == sent)
+        #expect(rig.transport.lastContext?.nowPlaying == nil)
+    }
+
+    @Test("a Watch going out of reach is not told again")
+    func notOnLeaving() {
+        let rig = BridgeRig()
+        rig.signIn()
+        rig.bridge.nowPlayingChanged(Self.timeMachine)
+        let sent = rig.transport.contexts.count
+        var away = rig.transport.presence
+        away.isReachable = false
+        rig.clock.advance(60)
+        rig.transport.watchBecomes(away)
+        #expect(rig.transport.contexts.count == sent)
     }
 
     @Test("before the first unlock it waits with the rest, and is said once the record is read")

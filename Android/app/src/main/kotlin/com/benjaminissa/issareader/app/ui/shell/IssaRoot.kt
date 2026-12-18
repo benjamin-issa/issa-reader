@@ -189,7 +189,8 @@ private fun PhaseSwitch(state: RootState) {
     LaunchedEffect(app.phase) {
         if (route == null && app.phase == AppModel.Phase.READY) ownShowsList = false
     }
-    when (RootScreen.forPhase(app.phase, route?.showsList ?: ownShowsList, route?.showsAddBooks == true)) {
+    val screen = RootScreen.forPhase(app.phase, route?.showsList ?: ownShowsList, route?.showsAddBooks == true)
+    when (screen) {
         // Deliberately no content, painted in the app's own ground: the
         // launch, this and the library are one continuous colour.
         RootScreen.LAUNCHING -> Box(Modifier.fillMaxSize().background(Palette.paper))
@@ -203,6 +204,10 @@ private fun PhaseSwitch(state: RootState) {
         RootScreen.LOCAL_BOOKS -> LocalBooksScreen(standalone = true, onConnectServer = ::showSignIn)
         RootScreen.LIBRARY -> LibraryShell(state)
     }
+    // Signed out, or off to the books from the reader's files: the library's
+    // chosen book goes with it, as it did when it lived in the shell.
+    val inLibrary = screen == RootScreen.LIBRARY
+    LaunchedEffect(inLibrary) { if (!inLibrary) state.splitSelection = SplitBookSelection() }
 }
 
 /** The root's own state, shared with the shell it draws. */
@@ -223,6 +228,16 @@ class RootState {
      * a reader closes, or a sign-in) does not act on one already spent.
      */
     var libraryRootRequests: Int by mutableStateOf(0)
+
+    /**
+     * The book beside the shelf on a foldable's inner display (1.12.1), and
+     * what the split held. Here rather than in the shell: the reader is a
+     * destination of the root's, and while it is open the shell, and every
+     * plain `remember` in it, is gone, so the book chosen would be forgotten
+     * and a fold while reading never caught up. On the iPhone it is the root
+     * view's state too.
+     */
+    var splitSelection: SplitBookSelection by mutableStateOf(SplitBookSelection())
 }
 
 /** What a screen can ask of the root. */

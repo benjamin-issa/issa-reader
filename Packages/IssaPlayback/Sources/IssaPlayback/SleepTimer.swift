@@ -1,4 +1,5 @@
 import Foundation
+import IssaCore
 import Observation
 
 /// Stops playback after a set time, or at the end of the current chapter.
@@ -54,6 +55,10 @@ public final class SleepTimer {
     public func start(_ mode: Mode) {
         cancel()
         self.mode = mode
+        // Said, with its cancelling and its fade below: a timer is the one
+        // thing in the app that turns a book down on purpose, so a log that
+        // is asked why a book went quiet has to be able to rule it in or out.
+        if mode != .off { IssaLog.info("sleep timer set", ["mode": Self.describe(mode)]) }
         guard case let .duration(seconds) = mode else {
             // End-of-chapter is driven by the coordinator reaching a boundary,
             // not by a clock.
@@ -65,6 +70,7 @@ public final class SleepTimer {
         task = Task { [weak self] in
             let step: TimeInterval = 1
             var left = seconds
+            var fading = false
             while left > 0, !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(step))
                 guard let self, !Task.isCancelled else { return }
@@ -79,6 +85,10 @@ public final class SleepTimer {
                 left -= step
                 remaining = max(0, left)
                 if left <= Self.fadeDuration {
+                    if !fading {
+                        fading = true
+                        IssaLog.info("sleep timer fading", ["left": String(format: "%.0f", left)])
+                    }
                     fade(Float(max(0, left / Self.fadeDuration)))
                 }
             }
@@ -104,10 +114,22 @@ public final class SleepTimer {
     }
 
     public func cancel() {
+        // Only for a timer that was set: `start` and `NowPlayingController`
+        // both cancel as a matter of course, armed or not.
+        if mode != .off { IssaLog.info("sleep timer cancelled", ["mode": Self.describe(mode)]) }
         task?.cancel()
         task = nil
         fade(1)
         reset()
+    }
+
+    /// A mode as the log names it.
+    private static func describe(_ mode: Mode) -> String {
+        switch mode {
+        case .off: "off"
+        case let .duration(seconds): String(format: "duration %.0f s", seconds)
+        case .endOfChapter: "endOfChapter"
+        }
     }
 
     private func reset() {

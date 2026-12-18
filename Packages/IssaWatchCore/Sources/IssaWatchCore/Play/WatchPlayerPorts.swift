@@ -143,6 +143,16 @@ public protocol WatchSyncPort: Sendable {
     /// in. Nil while it is not: the place is then kept on the Watch alone,
     /// and sent when this answers again.
     func library() async -> WatchLibrarySync?
+    /// The library and account a bookmark made now belongs to, signed in or
+    /// not: the iPhone keeps it for that account alone (`BookmarkOwner`).
+    /// Nil where the Watch cannot say.
+    func bookmarkOwner() async -> BookmarkOwner?
+}
+
+extension WatchSyncPort {
+    /// A port that cannot say whose a bookmark is sends it as a Watch before
+    /// 1.12.1 (85) did, and the iPhone files it as it always has.
+    public func bookmarkOwner() async -> BookmarkOwner? { nil }
 }
 
 /// Everything the player is handed.

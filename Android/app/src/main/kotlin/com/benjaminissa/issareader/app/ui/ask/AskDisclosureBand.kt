@@ -182,13 +182,18 @@ private val BandRadius = 14.dp
  * mode outlined and untinted, like every other card there, with the icons
  * kept. TalkBack reads it as one sentence: the heading, then its labels
  * ([AskDisclosure.spoken]).
+ *
+ * @param sentence one line that says what is sent, drawn in place of the
+ *   labels (1.12.1): the accounts' card on Ask AI's page says it in the
+ *   words the Default picker uses ([AskAICopy.sent]). TalkBack then reads
+ *   "heading: sentence". Null everywhere else, which keeps the labels.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun AskDisclosureBand(disclosure: AskDisclosure, modifier: Modifier = Modifier) {
+fun AskDisclosureBand(disclosure: AskDisclosure, modifier: Modifier = Modifier, sentence: String? = null) {
     val shape = RoundedCornerShape(if (Palette.isEInk) EInk.radius else BandRadius)
     val ink = disclosure.kind.ink()
-    val spoken = disclosure.spoken
+    val spoken = if (sentence != null) "${disclosure.heading}: $sentence" else disclosure.spoken
     Column(
         modifier
             .fillMaxWidth()
@@ -208,7 +213,16 @@ fun AskDisclosureBand(disclosure: AskDisclosure, modifier: Modifier = Modifier) 
             Icon(painterResource(disclosure.kind.symbol), contentDescription = null, tint = ink, modifier = Modifier.padding(top = 1.dp).size(16.dp))
             Text(disclosure.heading, style = SystemText.footnote.copy(fontWeight = FontWeight.SemiBold), color = ink)
         }
-        if (disclosure.carriesLabels) {
+        if (sentence != null) {
+            // Under the heading, where the labels would start, in the
+            // page's ink: a sentence to read, not a label to pick out.
+            Text(
+                sentence,
+                style = SystemText.footnote,
+                color = Palette.ink,
+                modifier = Modifier.padding(start = 22.dp).testTag("ask.band.sentence"),
+            )
+        } else if (disclosure.carriesLabels) {
             // Wrapped, and a label wider than the band wraps inside its own
             // chip: the third is a clause, not two words, and on a 360 dp
             // phone or at the larger text sizes it does not fit on a line.

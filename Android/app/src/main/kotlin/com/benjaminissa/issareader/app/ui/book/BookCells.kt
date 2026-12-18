@@ -1,7 +1,9 @@
 package com.benjaminissa.issareader.app.ui.book
 
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -11,6 +13,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.benjaminissa.issareader.app.ui.shell.BookDetailRoute
+import com.benjaminissa.issareader.app.ui.shell.LocalSplitBookSelection
 import com.benjaminissa.issareader.app.ui.shell.LocalTabNavigator
 import com.benjaminissa.issareader.app.ui.shell.appModel
 import com.benjaminissa.issareader.core.model.Book
@@ -20,6 +23,7 @@ import com.benjaminissa.issareader.ui.BookCell
 import com.benjaminissa.issareader.ui.CoverRail
 import com.benjaminissa.issareader.ui.FormatMark
 import com.benjaminissa.issareader.ui.Metrics
+import com.benjaminissa.issareader.ui.Palette
 import com.benjaminissa.issareader.ui.RailBook
 
 /**
@@ -70,7 +74,7 @@ fun BookGridItem(
     val open = rememberOpenBook()
     BookMenuBox(book, modifier.testTag("cell.book.${book.uuid}")) { openMenu ->
         BookCell(
-            cover = { BookCover(book) },
+            cover = { BookCover(book, Modifier.splitSelectionRing(book)) },
             title = book.title,
             caption = caption ?: book.byline,
             progress = book.progress,
@@ -104,7 +108,7 @@ fun BookRail(
     CoverRail(title, books, key = { it.uuid }, modifier = modifier.testTag(railTag(title)), onSeeAll = onSeeAll) { book ->
         BookMenuBox(book) { openMenu ->
             RailBook(
-                cover = { BookCover(book, Modifier.width(coverWidth)) },
+                cover = { BookCover(book, Modifier.width(coverWidth).splitSelectionRing(book)) },
                 title = book.title,
                 coverWidth = coverWidth,
                 seriesOrdinal = seriesOrdinal(book, series),
@@ -114,6 +118,25 @@ fun BookRail(
         }
     }
 }
+
+/**
+ * The ring on the cover of the book standing beside the shelf on a
+ * foldable's inner display (1.12.1): which of the covers the pane is showing,
+ * as Swift's `MacSelectionRing` draws it for iPhone Duo. In E-Ink mode an ink
+ * outline, as every other mark there is, rather than a colour the panel
+ * would draw as a grey.
+ */
+@Composable
+private fun Modifier.splitSelectionRing(book: Book): Modifier =
+    if (LocalSplitBookSelection.current?.book?.uuid == book.uuid) {
+        testTag(SPLIT_SELECTION_RING_TAG)
+            .border(3.dp, if (Palette.isEInk) Palette.ink else Palette.tangerine, RoundedCornerShape(Metrics.radiusSmall))
+    } else {
+        this
+    }
+
+/** The ringed cover's test tag: colour cannot be read from semantics, but which cover carries the ring can. */
+const val SPLIT_SELECTION_RING_TAG = "cover.splitSelection"
 
 /** A rail's test tag, as Swift's identifier spells it: "rail.up-next-·-to-read". */
 fun railTag(title: String): String = "rail." + title.lowercase().replace(" ", "-")

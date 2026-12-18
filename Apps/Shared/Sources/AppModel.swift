@@ -86,6 +86,24 @@ public final class AppModel {
     /// The disk's own answer behind `downloadedAudioUUIDs`, as
     /// `downloadedOnDisk` is behind `downloadedUUIDs`.
     private var downloadedAudioOnDisk: Set<String> = []
+    /// Books whose ebook carries the mark of a copy fetched on its own for
+    /// "Ask across a series" (`BookContentService.seriesHiddenMarkerURL`): on
+    /// its way, or on the device.
+    ///
+    /// Observed, and what every per-job question asks (`transferState(for:)`,
+    /// `downloadsPending`): a hidden fetch is no transfer the reader started,
+    /// and is drawn nowhere but the Downloads screen. A mark taken away — the
+    /// reader wanting the ebook — makes the same transfer theirs at once.
+    public internal(set) var seriesHiddenMarks: Set<String> = []
+    /// Of those, the books whose ebook is on the device: the hidden copies.
+    public internal(set) var seriesHiddenEbooks: Set<String> = []
+    /// Books whose only file is such a copy. In `downloadedOnDisk`, because
+    /// the file is on the disk and what is derived from it goes with it, and
+    /// out of `downloadedUUIDs`, because the reader did not download it.
+    private var hiddenOnlyOnDisk: Set<String> = []
+    /// Books with an edition carrying text on the disk, hidden copies
+    /// included: what the series' rules count as already on the device.
+    private(set) var textOnDisk: Set<String> = []
     /// Bumped every time the app has reason to think the Books directory has
     /// changed, for the screens that walk it themselves.
     ///
@@ -221,6 +239,87 @@ public final class AppModel {
     /// Streams books to disk in the background. Created with the session, since
     /// it needs the server URL and the bearer token.
     public private(set) var downloads: DownloadManager?
+    /// Whether the transfers the system carried on with while the app was
+    /// away have been taken back (`DownloadManager.reattach`). Until then a
+    /// hidden fetch on its way looks like a mark with nothing behind it, and
+    /// is neither swept nor started a second time.
+    @ObservationIgnored var downloadsReattached = false
+    /// The earlier books waiting to be fetched, hidden, for "Ask across a
+    /// series", oldest plan first and nearest book first within one. A book
+    /// stays here from the plan until its copy lands or is given up: held
+    /// for Wi-Fi, failed and waiting to be tried again, or on its way.
+    ///
+    /// Kept between launches (`seriesEbookStore`), so a fetch held for Wi-Fi
+    /// or interrupted is tried again after a relaunch. Observed, for the Ask
+    /// sheet's card, which does not offer a book waiting here, and for the
+    /// Downloads screen, which lists it.
+    public internal(set) var seriesEbookQueue: [String] = [] {
+        didSet {
+            guard seriesEbookQueue != oldValue else { return }
+            seriesEbookStore?.set(seriesEbookQueue, forKey: Self.seriesEbookQueueKey)
+            // A book that leaves the queue, whatever for, takes its count of
+            // failed tries with it: planned again, it starts afresh.
+            if seriesEbookFailures.keys.contains(where: { !seriesEbookQueue.contains($0) }) {
+                seriesEbookFailures = seriesEbookFailures.filter { seriesEbookQueue.contains($0.key) }
+            }
+        }
+    }
+    /// Where the queue is kept: `.standard` in the app, a suite of a test's
+    /// own or nil in a test.
+    @ObservationIgnored var seriesEbookStore: UserDefaults? = .standard
+    nonisolated static let seriesEbookQueueKey = "issa.ask.seriesHiddenPending"
+    /// How many times each queued book's hidden fetch has failed, kept with
+    /// the queue so a relaunch does not start the count again
+    /// (`seriesFetchFailed`). A hold for Wi-Fi is not a failure.
+    @ObservationIgnored var seriesEbookFailures: [String: Int] = [:] {
+        didSet {
+            guard seriesEbookFailures != oldValue else { return }
+            seriesEbookStore?.set(seriesEbookFailures, forKey: Self.seriesEbookFailuresKey)
+        }
+    }
+    nonisolated static let seriesEbookFailuresKey = "issa.ask.seriesHiddenFailures"
+    /// The tries a hidden fetch has before its book leaves the queue. A server
+    /// that answers 404 or 500 for one ebook, or serves a file that will not
+    /// open, would otherwise be asked again on every return to the app.
+    nonisolated static let seriesEbookAttempts = 3
+    /// Books that landed, visibly, while the server had not yet said whose
+    /// session this is, so the series' gate could not open for them.
+    ///
+    /// A launch is handed the transfers that finished while the app was away
+    /// as soon as the download manager exists, which is before the stored
+    /// session has been identified; those landings are planned once it has
+    /// been (`seriesSessionIdentified`), after any hand-over to another
+    /// account has emptied this. Kept where the queue is, in case this launch
+    /// ends before then; gone with the account (`leaveAccount`).
+    @ObservationIgnored var seriesLandingsAwaitingIdentity: [String] = [] {
+        didSet {
+            guard seriesLandingsAwaitingIdentity != oldValue else { return }
+            seriesEbookStore?.set(seriesLandingsAwaitingIdentity, forKey: Self.seriesLandingsAwaitingIdentityKey)
+        }
+    }
+    nonisolated static let seriesLandingsAwaitingIdentityKey = "issa.ask.seriesLandingsAwaitingSignIn"
+    /// Whether a step of the queue is under way, so two triggers cannot start
+    /// two fetches.
+    @ObservationIgnored var seriesEbookAdvancing = false
+    /// Set when a fetch fails, so the queue waits for the next time the app is
+    /// in front on an allowed network rather than trying the rest at once.
+    @ObservationIgnored var seriesEbookPaused = false
+    /// Whether this much more fits with the headroom `DownloadManager` keeps.
+    /// A seam: nothing else can make a simulator's disk full.
+    @ObservationIgnored var hasRoomForSeriesEbook: (Int64) -> Bool = { bytes in
+        DiskSpace.available().map { $0 > bytes + 200_000_000 } ?? true
+    }
+    #if !os(tvOS)
+    /// What "Ask across a series" needs from outside the model — the
+    /// settings, the Ask machinery, the reader's own books — handed over at
+    /// launch (`SeriesEbookWiring`). Nil in a test that does not set it, and
+    /// then nothing is ever fetched on its own.
+    @ObservationIgnored var seriesEbooks: SeriesEbookContext?
+    /// Stands in for "signed in, and allowed to download" when set. A test
+    /// seam, as `meteredNetworkOverride` is: nothing short of a server's
+    /// identity answer puts a session in `.signedIn`.
+    @ObservationIgnored var seriesMayDownloadOverride: Bool?
+    #endif
     /// Queued writes still waiting for a connection, for the sync row.
     public private(set) var pendingWrites = 0
 
@@ -379,7 +478,7 @@ public final class AppModel {
     /// Test seams, nil in the app. `serverProbe` stands in for the rescue's
     /// two probes, which `connect` sends through a session of their own that
     /// no stub can reach; `sessionTransport` for the transport of the session
-    /// `connect` builds, which is otherwise `URLSession.shared`.
+    /// `connect` builds, which is otherwise `ServerTransport.shared`.
     var serverProbe: (@Sendable (URL) async -> ServerProbe)?
     var sessionTransport: URLSession?
 
@@ -508,7 +607,7 @@ public final class AppModel {
             // expired notice showing a blank server name.
             serverAddress = resolved
         }
-        let session = Session(serverURL: url, keychain: keychain, session: sessionTransport ?? .shared)
+        let session = Session(serverURL: url, keychain: keychain, session: sessionTransport ?? ServerTransport.shared)
         self.session = session
         departingSession = nil
         // Its token is the keychain's, and nobody has asked the server whose
@@ -572,9 +671,12 @@ public final class AppModel {
         }
         // Declared on DownloadManager and never assigned until now, which is
         // why a finished download did not refresh anything that reads the disk.
-        downloads?.onFinished = { [weak self] _ in self?.refreshDownloadedSet() }
+        installDownloadHooks()
         refreshDownloadedSet()
-        Task { [weak self] in await self?.downloads?.reattach() }
+        Task { [weak self] in
+            await self?.downloads?.reattach()
+            self?.downloadsDidReattach()
+        }
 
         await resumeStoredSession()
     }
@@ -668,7 +770,7 @@ public final class AppModel {
     /// leaves the reader.
     ///
     /// The tail of `connect`, and internal so `IssaSharedTests` can reach it:
-    /// `connect` itself builds its `Session` on `URLSession.shared`, a
+    /// `connect` itself builds its `Session` on `ServerTransport.shared`, a
     /// background download session besides, and writes the last server into
     /// the host app's defaults (see `useStore`).
     ///
@@ -869,6 +971,11 @@ public final class AppModel {
     /// it from here on (`drainPendingWrites`).
     private func identified(_ session: Session) {
         if unidentifiedSession === session { unidentifiedSession = nil }
+        #if !os(tvOS)
+        // The series' landings that arrived before anyone knew whose session
+        // this was, and the queue a launch restored: both waited for this.
+        seriesSessionIdentified()
+        #endif
     }
 
     /// How long a sign-out tries to send what is queued before it goes on
@@ -928,6 +1035,10 @@ public final class AppModel {
             downloadedAudioOnDisk = []
             downloadedUUIDs = []
             downloadedAudioUUIDs = []
+            seriesHiddenMarks = []
+            seriesHiddenEbooks = []
+            hiddenOnlyOnDisk = []
+            textOnDisk = []
         }
         phase = .chooseServer
     }
@@ -1073,6 +1184,11 @@ public final class AppModel {
         // and an edition, which the next account shares, and a refusal is a
         // reason given to the reader who asked.
         downloadRefusals = [:]
+        // And the series' ebooks waiting to be fetched: the arriving account's
+        // library has its own books, and its own landings to plan from.
+        seriesEbookQueue = []
+        seriesEbookPaused = false
+        seriesLandingsAwaitingIdentity = []
         // Everything else keyed by a value the next account shares. The server
         // hands the same book uuids to a different reader, which is why
         // positionGuards is cleared above — and `pendingBook` is a book uuid,
@@ -1168,6 +1284,7 @@ public final class AppModel {
         // provider reads the keychain, which now holds the arriving account's.
         downloads?.stop()
         CoverCache.shared.clear()
+        ServerTransport.purgeLeftovers()
         // The widget keeps showing the last book on a signed-out device unless
         // its snapshot is cleared and its timeline reloaded.
         // Through the publisher, so the cover latch is forgotten too — leaving
@@ -1257,7 +1374,7 @@ public final class AppModel {
     /// For `StatusParityTests`, and internal for that reason alone. What they
     /// assert is what reached the queue — a status written after a position,
     /// a refresh that kept a queued status — and `connect` is the only other
-    /// way to get one, which builds its `Session` on `URLSession.shared`, a
+    /// way to get one, which builds its `Session` on `ServerTransport.shared`, a
     /// background download session besides, and writes the last server into
     /// the host app's defaults. Nothing in the app calls this; `connect`
     /// keeps its own sequence, which interleaves the store with the account.
@@ -1639,9 +1756,17 @@ public final class AppModel {
     /// and the next page turn or the network coming back posted the departed
     /// account's positions, statuses and ratings with the arriving account's
     /// bearer. The rows wait, durable, for an identity — which the network
-    /// coming back asks for (`cameBackOnline`), as does any refresh.
+    /// coming back asks for (`cameBackOnline`), as does any refresh, and as
+    /// a drain refused here does (`retryIdentityIfFailed`).
     public func drainPendingWrites(waitingForInFlight: Bool = false) async {
-        guard let session, let mutations, identityIsKnown(for: session) else { return }
+        guard let session, let mutations else { return }
+        guard identityIsKnown(for: session) else {
+            // Every queued page turn, status and rating ends in a drain, so
+            // this is where a session that could not be identified is seen
+            // to be holding writes back. Asked again from here, not sent.
+            retryIdentityIfFailed()
+            return
+        }
         _ = await MutationDrain(queue: mutations, client: session.client)
             .drain(waitingForInFlight: waitingForInFlight)
         pendingWrites = (try? await mutations.count) ?? 0
@@ -1667,10 +1792,60 @@ public final class AppModel {
     /// account's, and drains behind its own fence. A bare drain here was what
     /// sent the departed account's rows with the arriving account's bearer.
     func cameBackOnline() async {
+        resumeSeriesEbooks()
         if let session, phase == .ready, case .failed = session.state {
             await refreshLibrary()
         } else {
             await drainPendingWrites()
+        }
+    }
+
+    /// The least time between two of `retryIdentityIfFailed`'s questions, in
+    /// seconds. A property so a test can shorten it.
+    @ObservationIgnored var identityRetryCooldown: TimeInterval = 60
+    /// When `retryIdentityIfFailed` last asked; set as it starts.
+    @ObservationIgnored var lastIdentityRetry: Date?
+
+    /// Asks the server again whose token this is, when the last time it was
+    /// asked got no answer and the network has not gone away to come back.
+    ///
+    /// `cameBackOnline` asks on the network's return, and nothing else asked
+    /// on its own. A launch that could not reach the server on a device that
+    /// never lost its network — a home server seen from mobile data, a
+    /// server restarting — kept the session `.failed` with the library open,
+    /// and every page turn, status and rating waited behind the gate in
+    /// `drainPendingWrites` until the reader happened to pull to refresh. So
+    /// a drain the gate refuses asks from here, as does the app coming to the
+    /// front, and a listening session in a pocket recovers within a minute.
+    ///
+    /// The gate is not loosened, and this never drains on its own. The
+    /// identity call and the hand-over after it run with draining paused
+    /// (`reidentify`), and an answer naming another account retires the
+    /// departed account's queue before the identity is known. What is sent
+    /// afterwards goes through `refreshLibrary`'s fenced drain, or a later
+    /// one that passes the gate again. An identity that still fails stops
+    /// there, with no catalogue fetch, so a server out of reach is asked
+    /// `GET /api/v2/user` at most once a minute.
+    ///
+    /// Only for a `.failed` session in a ready library. One still being asked
+    /// about, or one no identity route has asked about yet, has a path of its
+    /// own; and a session `connect` is leaving is not asked about at all.
+    func retryIdentityIfFailed() {
+        guard let session, case .failed = session.state, phase == .ready,
+              session !== departingSession
+        else { return }
+        let now = Date()
+        if let last = lastIdentityRetry, now.timeIntervalSince(last) < identityRetryCooldown { return }
+        lastIdentityRetry = now
+        IssaLog.info("asking again whose session this is")
+        Task { [weak self] in
+            guard let self else { return }
+            _ = await self.reidentifyIfFailed(session)
+            // What `cameBackOnline` does for a session that is now known: a
+            // refresh, whose own re-identify passes at once, and whose drain
+            // runs behind its fence.
+            guard self.session === session, case .signedIn = session.state else { return }
+            await self.refreshLibrary()
         }
     }
 
@@ -1930,6 +2105,10 @@ public final class AppModel {
     /// total, absent from the bar, and impossible to delete from the interface
     /// at all. Nothing in a removal ever needed the `Book`.
     public func removeDownload(bookUUID: String, format: BookContentService.Format) {
+        #if !os(tvOS)
+        // Asked before the mark goes with the file below.
+        let wasSeriesCopy = format == .ebook && BookContentService.isSeriesHidden(bookUUID: bookUUID)
+        #endif
         // Before a byte is touched, and before `BookContentService.removeDownload`
         // in particular: the EPUB a reader is narrating from goes in that call,
         // not only the derived files below it.
@@ -1951,6 +2130,17 @@ public final class AppModel {
         BookContentService.removeDownload(bookUUID: bookUUID, format: format)
         releaseDerivedFiles(for: bookUUID, format: format)
         refreshDownloadedSet(after: job)
+        #if !os(tvOS)
+        // A download the reader removed, now that it has really gone: the
+        // undo window, if there was one, has closed. The series' ebooks
+        // fetched for it go if no other later book needs them. A hidden copy
+        // removed is no reason to look; it is one of them.
+        if wasSeriesCopy {
+            seriesEbookQueue.removeAll { $0 == bookUUID }
+        } else {
+            cleanUpSeriesEbooks()
+        }
+        #endif
     }
 
     /// Stops a transfer that has not finished, and takes nothing else with it.
@@ -2164,13 +2354,17 @@ public final class AppModel {
         let previous = downloadedOnDisk
         // By edition, so the one read answers both "which books are here" and
         // "which of them can be played with no signal".
-        guard let editions = try? BookContentService.downloadedEditions() else {
+        guard let reading = try? BookContentService.readDirectory() else {
             IssaLog.warning("could not read the downloads directory; keeping the last set",
                             ["kept": String(previous.count)])
             return
         }
+        let editions = reading.editions
         downloadedOnDisk = Set(editions.keys)
         downloadedAudioOnDisk = DownloadsInventory.booksWithAudio(in: editions)
+        textOnDisk = Set(editions.lazy.filter { $0.value.contains(where: \.carriesText) }.map(\.key))
+        hiddenOnlyOnDisk = downloadedOnDisk.subtracting(reading.visibleEditions.keys)
+        applySeriesMarks(reading)
         applyPendingRemovalToDownloadedSet()
         // After a successful read, so a screen does not re-scan a directory
         // this call could not read either.
@@ -2195,21 +2389,33 @@ public final class AppModel {
     /// edition with audio: a read-along on its way out is off the car's shelf
     /// at once, whether or not the ebook beside it is staying.
     private func applyPendingRemovalToDownloadedSet() {
+        let visibleOnDisk = visibleDownloadsOnDisk
         guard let pending = pendingRemoval else {
-            downloadedUUIDs = downloadedOnDisk
+            downloadedUUIDs = visibleOnDisk
             setDownloadedAudio(downloadedAudioOnDisk)
             return
         }
-        let remaining = BookContentService
+        var remaining = BookContentService
             .downloadedFormats(bookUUID: pending.bookUUID)
             .subtracting([pending.format])
+        if seriesHiddenEbooks.contains(pending.bookUUID) { remaining.remove(.ebook) }
         downloadedUUIDs = remaining.isEmpty
-            ? downloadedOnDisk.subtracting([pending.bookUUID])
-            : downloadedOnDisk
+            ? visibleOnDisk.subtracting([pending.bookUUID])
+            : visibleOnDisk
         setDownloadedAudio(remaining.contains(where: \.carriesAudio)
             ? downloadedAudioOnDisk
             : downloadedAudioOnDisk.subtracting([pending.bookUUID]))
     }
+
+    /// The books the reader downloaded, as the disk has them: `downloadedUUIDs`
+    /// before the undo window is applied.
+    ///
+    /// A book whose only file is a series' hidden copy is not one the reader
+    /// downloaded: not on the shelf, not counted, not offered. A book whose
+    /// removal is still in its window is: Undo brings it back, so what the
+    /// series' copies are kept for (`cleanUpSeriesEbooks`) counts it until the
+    /// removal is carried out, which asks again.
+    var visibleDownloadsOnDisk: Set<String> { downloadedOnDisk.subtracting(hiddenOnlyOnDisk) }
 
     /// Only a change is assigned. Nothing but the car watches this set, every
     /// refresh arrives here, and nearly all of them find what was already
@@ -2235,6 +2441,11 @@ public final class AppModel {
     public func isDownloaded(bookUUID: String, format: BookContentService.Format) -> Bool {
         guard pendingRemoval?.bookUUID != bookUUID || pendingRemoval?.format != format
         else { return false }
+        // An ebook fetched on its own for "Ask across a series" is not one the
+        // reader downloaded: Read, the book screen and the menus go on as if
+        // it were not here, and the reader wanting it takes its mark away
+        // (`adoptSeriesEbook`). One more `stat`, and only for the ebook.
+        if format == .ebook, BookContentService.isSeriesHidden(bookUUID: bookUUID) { return false }
         return BookContentService.downloadedFormats(bookUUID: bookUUID).contains(format)
     }
 
@@ -2374,7 +2585,7 @@ public final class AppModel {
     /// to say about a download of another.
     /// - Returns: whether there was one to take back.
     @discardableResult
-    private func cancelPendingRemoval(matching job: DownloadManager.Job) -> Bool {
+    func cancelPendingRemoval(matching job: DownloadManager.Job) -> Bool {
         guard pendingRemoval?.bookUUID == job.bookUUID,
               pendingRemoval?.format == job.format else { return false }
         undoPendingRemoval()
@@ -2397,7 +2608,17 @@ public final class AppModel {
         pendingRemovalTask = nil
         guard let pending = pendingRemoval else { return }
         pendingRemoval = nil
+        // Only the Downloads screen's series rows put a hidden copy in the
+        // window, so one there is the reader's own removal: remembered, and
+        // never fetched on its own again. Undo remembers nothing.
+        #if os(tvOS)
         removeDownload(bookUUID: pending.bookUUID, format: pending.format)
+        #else
+        let seriesCopy = pending.format == .ebook
+            && BookContentService.isSeriesHidden(bookUUID: pending.bookUUID)
+        removeDownload(bookUUID: pending.bookUUID, format: pending.format)
+        if seriesCopy { seriesEbooks?.rememberRemoval(pending.bookUUID) }
+        #endif
     }
 
     // MARK: - Deep links
@@ -3007,6 +3228,14 @@ public final class AppModel {
         // A reader arriving on the book the car is playing is the commonest way
         // a drive ends.
         if visible { considerListeningHandoff(trigger: .readerVisible) }
+        // Then whether another device has read on since. A reader kept while
+        // its read-along was paused comes back ready, on the page it was left
+        // at, and nothing asked the server again: its next page turn saved
+        // that older place over the newer one. After the hand-off, which owns
+        // the place when the car's engine has this book; the check stands
+        // aside for that book (`checkLatestPlace(of:)`). A model still opening
+        // is passed over, as its open asks the server itself.
+        if visible, let model = readers[uuid] { checkLatestPlace(of: model) }
     }
 
     /// Whether the app is frontmost, pushed in by each target's scene-phase
@@ -3063,8 +3292,62 @@ public final class AppModel {
         // Picked up again after the timer ran out: the night is over.
         if foreground { sleepTimerRanOut = false }
         updateScreenAwake()
+        guard foreground else { return }
         // The phone being picked up, with the reader already where it was left.
-        if foreground { considerListeningHandoff(trigger: .foreground) }
+        // First, so that a hand-off of the car's book owns that reader and the
+        // check below passes it over.
+        considerListeningHandoff(trigger: .foreground)
+        // A session whose identity call got no answer at launch, on a network
+        // that never went away to come back (`retryIdentityIfFailed`).
+        retryIdentityIfFailed()
+        // Every reader on screen asks whether another device has read on
+        // while the app was away. A reader left open is not dismissed by the
+        // app going to the background, so it came back to the page it was
+        // left at and its next turn saved that place over the newer one.
+        for model in readers.values where model.isOnScreen {
+            checkLatestPlace(of: model)
+        }
+        // And the series' ebooks held for Wi-Fi or a failed fetch, which wait
+        // for the app to be in front.
+        resumeSeriesEbooks()
+    }
+
+    /// How long a reader's check for a newer place waits for the server
+    /// (`fetchLatestPosition`, installed in `reader(for:session:)`) before
+    /// the reader carries on with the place it has. A property so a test can
+    /// shorten it.
+    @ObservationIgnored var latestPlaceWait: Duration = .seconds(3)
+
+    /// What a trigger below does to a reader that passes it: the reader's own
+    /// check. A test seam, as `logFlush` is: which readers the app asks, and
+    /// when, is the app's half, and the reader's answer is tested on its own.
+    @ObservationIgnored var latestPlaceCheck: @MainActor (ReaderModel) -> Void = {
+        $0.checkLatestPlace()
+    }
+
+    /// Has a ready reader on screen ask the server whether another device has
+    /// saved a newer place, unless the answer is already somebody else's.
+    ///
+    /// Passed over: no session or a book the catalogue does not hold, since
+    /// `refresh(book:)` would fetch nothing; no network; a reader the account
+    /// has left; a book from the reader's own files, which no other device
+    /// writes; and a book the audiobook engine has, is starting or is handing
+    /// over, since the engine's place is the live one and the hand-off moves
+    /// the page itself. The reader declines for its own reasons as well
+    /// (`ReaderModel.checkLatestPlace`).
+    private func checkLatestPlace(of model: ReaderModel) {
+        let uuid = model.book.uuid
+        // Not while nobody knows whose sign-in this is (`identityIsKnown`): a
+        // token adopted after a failed identity call can be another account's,
+        // and its answer would be offered as this reader's place.
+        guard let session, identityIsKnown(for: session), !model.isLocal, model.isOnScreen,
+              model.phase == .ready,
+              reachability.isOnline, !hasLeft(model),
+              books.contains(where: { $0.uuid == uuid }),
+              listeningBook?.uuid != uuid, startingListening?.bookUUID != uuid,
+              !isHandingOffToReader(uuid)
+        else { return }
+        latestPlaceCheck(model)
     }
 
     /// Recomputes whether the display should be held awake, and holds or
@@ -3278,6 +3561,24 @@ public final class AppModel {
             guard let self, self.catalogueGeneration == generation else { return }
             snapshot.publish(book: book, session: session, to: self.currentBookPublisher)
         }
+        // Where the server says the reader is now, for the reader's check for
+        // a newer place on another device (`ReaderModel.checkLatestPlace`).
+        //
+        // Through this app's own refresh of the book, as the Watch's Continue
+        // asks (`WatchCompanion.keepPlace`), so the shelf and the position
+        // guards learn the same answer the reader does. A request that fails
+        // leaves this app's copy as it was, which is no newer than the place
+        // the reader knows, so a server out of reach lets the reader carry
+        // on. Nil when the wait runs out, or once the account it was opened
+        // under has gone.
+        model.fetchLatestPosition = { [weak self, book] in
+            guard let self, self.catalogueGeneration == generation else { return nil }
+            let answered = await BoundedWait.run(for: self.latestPlaceWait) { [weak self] in
+                await self?.refresh(book: book)
+            }
+            guard answered, self.catalogueGeneration == generation else { return nil }
+            return self.books.first { $0.uuid == bookUUID }?.position
+        }
         model.accountGeneration = generation
         installSharedHooks(on: model, generation: generation)
         readers[bookUUID] = model
@@ -3388,6 +3689,12 @@ public final class AppModel {
                     // Play pressed after the sleep timer ran out: the reader
                     // is back, and so is their open book's screen.
                     sleepTimerRanOut = false
+                    // The voice playing here is the live place. A check for a
+                    // newer one elsewhere, or the question it put up, no
+                    // longer applies, and the saves it was holding go out: an
+                    // hour of listening must not go unsaved behind an alert
+                    // nobody answered.
+                    readers[bookUUID]?.withdrawLatestPlaceCheck(releasingHold: true)
                     narrationDidStart(for: bookUUID)
                 }
                 // Not inside the `rate > 0` branch, which is what this observer
@@ -3515,6 +3822,10 @@ public final class AppModel {
         for uuid in departing {
             guard let model = readers.removeValue(forKey: uuid) else { continue }
             model.cancelPendingSave()
+            // And a check for a newer place, whose answer would be the
+            // departed account's. Its hold is kept: the screen closes on
+            // `hasLeft`, and nothing of this account's is to be saved now.
+            model.withdrawLatestPlaceCheck(releasingHold: false)
             model.readalong?.player.pause()
         }
     }
@@ -3744,13 +4055,43 @@ public final class AppModel {
         // and whichever attached to Now Playing second silently released the
         // other, which is the second way audio "disappeared".
         stopNarration()
+        // The caller's copy, until the server is found to hold a newer place.
+        var book = book
+        // Whether this start has already asked the server where the book is.
+        var askedServer = false
         if listeningBook?.uuid == book.uuid, let coordinator = listening {
-            // The coordinator's resume, which reopens a file that failed.
-            await coordinator.resume()
-            // The reader may have taken the snapshot and the cover while this
-            // book sat paused, and nothing else republishes on a resume.
-            publishListeningSnapshot(book: book, coordinator: coordinator)
-            return
+            var movedOn = false
+            // A pause long enough for the book to have been read or listened
+            // to elsewhere asks first. A shorter one is a listener picking up
+            // where they paused, and the engine already knows where that is.
+            if !coordinator.player.isPlaying, let pausedAt = listeningPausedAt,
+               Date().timeIntervalSince(pausedAt) >= listeningPauseWorthChecking {
+                askedServer = true
+                let refreshed = await refreshedForListening(book)
+                guard startStillClaimed(book, since: generation) else { return }
+                // A hand-off or a stop took the engine while the server was
+                // asked; it is theirs now.
+                guard listening === coordinator else {
+                    IssaLog.info("listening start stood down", ["book": book.title])
+                    return
+                }
+                if let refreshed, refreshed.movedOn {
+                    // A place this device never wrote. The stop below lets go
+                    // of this engine without writing, and the start rebuilds
+                    // from the newer place.
+                    IssaLog.info("listening resume moved to a newer place", ["book": book.title])
+                    book = refreshed.book
+                    movedOn = true
+                }
+            }
+            if !movedOn {
+                // The coordinator's resume, which reopens a file that failed.
+                await coordinator.resume()
+                // The reader may have taken the snapshot and the cover while this
+                // book sat paused, and nothing else republishes on a resume.
+                publishListeningSnapshot(book: book, coordinator: coordinator)
+                return
+            }
         }
         // A *different* audiobook already playing has to be stopped too — the
         // guard above only catches resuming the same one. Without this,
@@ -3760,6 +4101,19 @@ public final class AppModel {
         // at it.
         if listening != nil {
             stopListening(nowPlaying: nowPlaying)
+        }
+        // Where the server says the book is now, before anything resolves a
+        // place from it. Every caller hands over the copy it had — the car's
+        // list, the book screen, the Watch — and a place read or listened to
+        // on another device since that copy was taken was played over: the
+        // engine started from the old place and its writer saved it fifteen
+        // seconds later. Through the catalogue's own refresh, so the resume,
+        // the audio clock's guard and the shelf all see the same answer
+        // (`attachListening`, `prepareListeningGuard`). Not waited on for
+        // long: with no answer the start goes on from the copy it has.
+        if !askedServer, let refreshed = await refreshedForListening(book) {
+            guard startStillClaimed(book, since: generation) else { return }
+            book = refreshed.book
         }
         listeningError = nil
         let content = BookContentService(client: session.client)
@@ -3929,6 +4283,64 @@ public final class AppModel {
             guard catalogueGeneration == generation else { return }
             listeningError = Self.message(for: error)
         }
+    }
+
+    /// How long an audiobook's start waits for the server's place
+    /// (`refreshedForListening`). A property so a test can shorten it.
+    @ObservationIgnored var listeningPlaceWait: Duration = .seconds(1)
+    /// How long the engine in the slot has to have been paused before a
+    /// resume asks the server whether the book moved on elsewhere, in
+    /// seconds.
+    @ObservationIgnored var listeningPauseWorthChecking: TimeInterval = 5 * 60
+    /// When the engine in the slot was paused, or nil while it plays. The
+    /// first pause is kept, not the latest notification of one.
+    @ObservationIgnored var listeningPausedAt: Date?
+
+    /// The catalogue's copy of `book` after asking the server for it, within
+    /// `listeningPlaceWait`, for an audiobook about to start.
+    ///
+    /// Books that play their own read-along chunks are asked about too: their
+    /// place is the server's as well, and the resume's anchor-age and
+    /// reading-position rungs are only right against the newest one. Not
+    /// asked offline, or for a book the catalogue does not hold, which
+    /// includes every book from the reader's own files. A late answer still
+    /// lands in the catalogue (`BoundedWait` never cancels the request), and
+    /// the start goes on from the copy it had.
+    ///
+    /// When the answer moves the place on, the other clock's mark is cleared,
+    /// as a chosen write clears it in `admitPosition`. The same clock's guard
+    /// is lowered by the refresh (`reseedGuards`); the other one knew only
+    /// where this device last was, and a newer place on the text read on
+    /// another device would otherwise leave every listening write after it
+    /// refused until the listener scrubbed.
+    ///
+    /// - Returns: nil when the server was not asked; otherwise the copy to
+    ///   start from, and whether its place is newer than the one held before.
+    private func refreshedForListening(_ book: Book) async -> (book: Book, movedOn: Bool)? {
+        // Not while nobody knows whose sign-in this is: see `checkLatestPlace(of:)`.
+        guard reachability.isOnline, book.localCopy == nil,
+              let session, identityIsKnown(for: session),
+              let before = books.first(where: { $0.uuid == book.uuid })
+        else { return nil }
+        let answered = await BoundedWait.run(for: listeningPlaceWait) { [weak self] in
+            await self?.refresh(book: before)
+        }
+        guard let after = books.first(where: { $0.uuid == book.uuid }) else { return nil }
+        let movedOn = (after.position?.timestamp ?? -.infinity)
+            > (before.position?.timestamp ?? -.infinity)
+        if movedOn, let locator = after.position?.locator {
+            let other = Self.positionGuardKey(book.uuid, isAudioScaled: !locator.isAudioScaled)
+            if let sibling = positionGuards[other] {
+                positionGuards[other] = sibling.forgettingItsMark()
+            }
+            IssaLog.info("listening starts from a newer place", [
+                "book": book.title,
+                "scale": locator.isAudioScaled ? "audio" : "text",
+            ])
+        } else if !answered {
+            IssaLog.info("listening start did not hear from the server in time", ["book": book.title])
+        }
+        return (after, movedOn)
     }
 
     /// Keeps the server's manifest beside a downloaded audiobook, whatever its
@@ -4230,12 +4642,23 @@ public final class AppModel {
         // stream is on nobody's disk. It is the only thing that lets a removal
         // stop the engine that was reading what went and leave the other alone.
         listeningFormat = Self.formatRead(by: source)
+        // A new engine has not been paused yet; the observer below notes it.
+        listeningPausedAt = nil
         // Play and pause both have to reach the widget, and the only
         // recurring publish is behind a "progress moved" guard that a
         // paused book never passes — so isPlaying could be set true and
         // never set false again.
         coordinator.player.setRateObserver(for: self) { [weak self, weak coordinator] rate in
             guard let self, let coordinator else { return }
+            // When this engine was paused, for a resume that has to ask
+            // whether the book moved on elsewhere meanwhile (`startListening`).
+            if self.listening === coordinator {
+                if rate > 0 {
+                    self.listeningPausedAt = nil
+                } else if self.listeningPausedAt == nil {
+                    self.listeningPausedAt = Date()
+                }
+            }
             // The rate the player just reported, not `effectiveRate`.
             // `play()` notifies before AVPlayer's timeControlStatus leaves
             // `waitingToPlayAtSpecifiedRate`, so re-reading it here would
@@ -4416,6 +4839,7 @@ public final class AppModel {
         listening = nil
         listeningBook = nil
         listeningFormat = nil
+        listeningPausedAt = nil
     }
 
     /// The reader's own stop of the audiobook engine holding a book: the
@@ -4891,7 +5315,11 @@ public final class AppModel {
     /// still holds for the same job (a paused transfer resumed on cellular),
     /// so it is the row shown.
     public var downloadsPending: [(job: DownloadManager.Job, state: DownloadManager.State)] {
-        let transfers = (downloads?.pending ?? []).filter { downloadRefusals[$0.job] == nil }
+        // Never a series' hidden fetch: those are listed under their own
+        // heading on the Downloads screen and nowhere else.
+        let transfers = (downloads?.pending ?? []).filter {
+            downloadRefusals[$0.job] == nil && !isSeriesHiddenJob($0.job)
+        }
         let refused = downloadRefusals.map { (job: $0.key, state: DownloadManager.State.failed($0.value)) }
         return (transfers + refused).sorted {
             ($0.job.bookUUID, $0.job.format.rawValue) < ($1.job.bookUUID, $1.job.format.rawValue)
@@ -4927,9 +5355,11 @@ public final class AppModel {
         didSet { meteringMayHaveChanged() }
     }
 
-    /// Whether the connection is one the Wi-Fi-only preference holds large
-    /// downloads back on: cellular, or a Low Data Mode network.
-    private var isOnMeteredNetwork: Bool { meteredNetworkOverride ?? reachability.isExpensive }
+    /// Whether the connection is one the Wi-Fi-only preference holds downloads
+    /// back on: cellular, or a Low Data Mode network. What it holds back there
+    /// is `DownloadManager.holdsForWiFi`'s to say: everything but a small book
+    /// the reader asked for.
+    var isOnMeteredNetwork: Bool { meteredNetworkOverride ?? reachability.isExpensive }
 
     /// Takes `manager` as the download manager, as `connect` builds one.
     ///
@@ -4945,7 +5375,10 @@ public final class AppModel {
             downloads?.wifiOnly = newValue
             // The reader lifting the rule is the wait every refusal names
             // ending.
-            if !newValue { retryRefusedDownloads() }
+            if !newValue {
+                retryRefusedDownloads()
+                resumeSeriesEbooks()
+            }
         }
     }
 
@@ -4975,7 +5408,10 @@ public final class AppModel {
 
     /// Asked whenever the connection may have changed kind.
     private func meteringMayHaveChanged() {
-        if !isOnMeteredNetwork { retryRefusedDownloads() }
+        if !isOnMeteredNetwork {
+            retryRefusedDownloads()
+            resumeSeriesEbooks()
+        }
     }
 
     /// Follows `reachability.isExpensive`, which `Reachability` changes on
@@ -5021,16 +5457,31 @@ public final class AppModel {
         case .audiobook: book.audiobook?.fileSize.map(Int64.init)
         case .ebook: book.ebook?.fileSize.map(Int64.init)
         }
-        // Holding back a multi-gigabyte readaloud on cellular is the whole point
-        // of the preference; a small ebook is not worth blocking.
+        // Which downloads Wi-Fi only holds back on a metered connection is
+        // `DownloadManager.holdsForWiFi`'s to say, and nobody else's: the
+        // refusal below and the transfer's own cellular flag both ask it, as
+        // the reader's own (`readersOwn`). Two rules once disagreed: the
+        // refusal let a small book through and the transfer, barred from
+        // cellular, then waited for Wi-Fi at "Starting…".
         //
         // An unknown size is not a known-small one. The server omits fileSize
         // occasionally, and `expected ?? 0` treated that exactly like a file of
         // zero bytes — letting the one case the preference exists for (a
         // multi-hundred-MB readaloud with no reported size) straight through on
-        // cellular. Unknown fails safe: assumed large until proven otherwise.
+        // cellular. Unknown fails safe, and so does zero: assumed large until
+        // proven otherwise.
         let job = DownloadManager.Job(bookUUID: book.uuid, format: format)
-        if downloads.wifiOnly, isOnMeteredNetwork, expected.map({ $0 > 20_000_000 }) ?? true {
+        // The reader wanting an ebook a series fetched on its own: the copy,
+        // or the transfer still bringing it, becomes theirs with no transfer
+        // of its own. Ahead of the Wi-Fi rule, which has nothing to hold back.
+        // A refusal the Wi-Fi rule left for this ebook is answered too: its
+        // row would otherwise go on saying "Waiting for Wi-Fi" over a file
+        // that is here.
+        if format == .ebook, adoptSeriesEbook(book) {
+            downloadRefusals[job] = nil
+            return true
+        }
+        if isOnMeteredNetwork, downloads.holdsForWiFi(expectedBytes: expected, readersOwn: true) {
             // On a Mac this fires *while on Wi-Fi* — a Low Data Mode network is
             // constrained, and constrained counts as expensive — so naming
             // Wi-Fi there describes the connection the reader already has.
@@ -5054,6 +5505,20 @@ public final class AppModel {
         // megabytes for a read-along, and with too little room "Not enough
         // space" about a book that was on the device.
         if tookBack, isDownloaded(book, format: format) { return true }
+        // A transfer an earlier build barred from cellular, for a book the rule
+        // now lets through: on mobile data it waits for Wi-Fi however long the
+        // reader looks at "Starting…", and `start` would only find it under
+        // way and leave it. Made again, the new one may use cellular. Only one
+        // that has received nothing, so restarting costs at most the
+        // allowance. Nothing runs between the cancel and `start` claiming the
+        // job again — both are on the main actor, with no await between — so
+        // a reader waiting on the job never sees it gone.
+        if isOnMeteredNetwork, downloads.isHeldOffCellular(job),
+           !downloads.holdsForWiFi(expectedBytes: expected, readersOwn: true)
+        {
+            IssaLog.info("restarting a download held off cellular", ["format": format.rawValue])
+            downloads.cancel(job)
+        }
         // The audiobook's track list is kept with the file, so it can be played
         // with no server. Asked for beside the transfer, not before it: the
         // job is claimed first, so its row appears at once, a second tap finds
@@ -5076,7 +5541,7 @@ public final class AppModel {
                 try? BookContentService(client: session.client).saveManifest(manifest, for: book)
             }
         }
-        await downloads.start(job, expectedBytes: expected)
+        await downloads.start(job, expectedBytes: expected, readersOwn: true)
         return true
     }
 

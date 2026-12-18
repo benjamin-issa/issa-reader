@@ -34,6 +34,10 @@ struct AskAISettingsRow: View {
         }
         .accessibilityIdentifier("settings.ask")
         .task {
+            // Already done at launch; here as well, so whatever turns a method
+            // on below this row is seen by the search model's rule however
+            // the app was started. A second call changes nothing.
+            coordinator.observe(settings: settings)
             coordinator.keys.refresh()
             availability = coordinator.deviceAvailability()
             cloud = coordinator.cloudAvailability()
@@ -91,6 +95,10 @@ struct AskAISettingsPage: View {
     @State private var cloud: CloudAvailability = .unavailable(reason: "not read yet")
     @State private var addAccount: AskAddAccountStart?
     @State private var showsAppleConsent = false
+    /// Whether a sheet this page presented is up or still going away: from
+    /// the moment it is asked for until its `onDismiss`. The search model's
+    /// question waits for it (`askSearchModelPrompt`).
+    @State private var sheetUp = false
 
     private var deviceSupported: Bool { AskDefaults.supported(availability) }
     private var registered: [ProviderKind] { coordinator.keys.registered }
@@ -137,10 +145,6 @@ struct AskAISettingsPage: View {
                         if showsAppleCard { appleCard }
                         accountsCard
                     }
-                    AskSectionHeader(title: AskAICopy.sentHeader)
-                    AskWhatIsSentCard(facts: AskSentFact.shown(
-                        deviceAnswers: deviceSupported, appleServersShown: showsAppleCard,
-                    ))
                     AskSectionHeader(title: AskAICopy.skipParatextHeader)
                     HStack(spacing: 12) {
                         Text(AskAICopy.skipParatextTitle)
@@ -156,6 +160,7 @@ struct AskAISettingsPage: View {
                     .padding(.vertical, 12)
                     .askRowGroup()
                     AskSectionNote(text: AskAICopy.skipParatextNote)
+                    AskSeriesSwitchRow()
                 } else {
                     AskSectionNote(text: AskAICopy.masterOffNote)
                         .accessibilityIdentifier("settings.ask.offNote")
@@ -184,15 +189,19 @@ struct AskAISettingsPage: View {
         .toolbar(removing: .title)
         #endif
         .accessibilityIdentifier("screen.askAI")
-        .sheet(item: $addAccount) { start in
+        .sheet(item: $addAccount, onDismiss: { sheetUp = false }) { start in
             AskAddAccountSheet(start: start)
         }
-        .sheet(isPresented: $showsAppleConsent) {
+        .sheet(isPresented: $showsAppleConsent, onDismiss: { sheetUp = false }) {
             AskAppleServersConsent {
                 settings.askAppleServersAgreed = true
                 settings.askAppleServersOn = true
             }
         }
+        .onChange(of: addAccount != nil || showsAppleConsent) { _, up in
+            if up { sheetUp = true }
+        }
+        .askSearchModelPrompt(sheetUp: sheetUp)
         // Read again when the app comes forward: the reader may have just been
         // to the system's Settings to turn Apple Intelligence on.
         .onChange(of: scenePhase) { _, phase in
@@ -202,6 +211,9 @@ struct AskAISettingsPage: View {
             coordinator.setSkipParatext(enabled)
         }
         .task {
+            // Already done at launch; here as well, so a switch on this page
+            // is seen by the search model's rule however the app was started.
+            coordinator.observe(settings: settings)
             coordinator.setSkipParatext(settings.askSkipParatext)
             refresh()
         }
@@ -393,6 +405,7 @@ struct AskAISettingsPage: View {
             isDefault: defaultPlace == .cloud,
             subtitle: usable ? AskAICopy.appleSubtitle : AskAICopy.appleSubtitleUnavailable,
             disclosure: .apple,
+            bandSentence: Self.appleBandSentence,
             facts: [
                 AskFact(symbol: "creditcard", text: AskAICopy.appleFactCost),
                 AskFact(symbol: "bubble.left.and.bubble.right", text: AskAICopy.factFollowUps),
@@ -412,7 +425,17 @@ struct AskAISettingsPage: View {
         .opacity(usable ? 1 : 0.6)
     }
 
+    /// The line in the card's band: what Apple's servers are sent, in the
+    /// Default picker's words for them.
+    static var appleBandSentence: String { AskAICopy.sent(for: .cloud) }
+
     // MARK: - Your AI accounts
+
+    /// The line in the card's band: what an account is sent. Every account is
+    /// sent the same, so the first in the usual order speaks for them all.
+    static var accountsBandSentence: String {
+        AskAICopy.sent(for: AskAnswerer(AskDefaults.providerOrder[0]))
+    }
 
     private var accountsCard: some View {
         AskPlaceCard(
@@ -421,6 +444,7 @@ struct AskAISettingsPage: View {
             title: AskAICopy.accountsTitle,
             subtitle: AskAICopy.accountsSubtitle,
             disclosure: .accounts,
+            bandSentence: Self.accountsBandSentence,
             facts: [
                 AskFact(symbol: "creditcard", text: AskAICopy.accountsFactCost),
                 AskFact(symbol: "bubble.left.and.bubble.right", text: AskAICopy.factFollowUps),
@@ -795,6 +819,12 @@ struct AskDefaultPicker: View {
                             VStack(alignment: .leading, spacing: 6) {
                                 Text(title(place)).foregroundStyle(Palette.ink)
                                 chip(place)
+                                // What it is sent (1.12.1), in the words the
+                                // cards on the Ask AI page use.
+                                Text(Self.sentLine(for: place))
+                                    .font(.footnote)
+                                    .foregroundStyle(Palette.ink)
+                                    .fixedSize(horizontal: false, vertical: true)
                                 // Which places take follow-ups (1.10.0).
                                 Text(AskAICopy.followUpFact(for: place))
                                     .font(.footnote)
@@ -862,6 +892,9 @@ struct AskDefaultPicker: View {
         )
     }
 
+    /// The line under a place's chip: what it is sent.
+    static func sentLine(for place: AskAnswerer) -> String { AskAICopy.sent(for: place) }
+
     private func chip(_ place: AskAnswerer) -> some View {
         switch place {
         case .device:
@@ -898,6 +931,7 @@ struct AskDefaultPicker: View {
 struct AskAppleServersConsent: View {
     let onTurnOn: () -> Void
     @Environment(\.dismiss) private var dismiss
+    @Environment(AskCoordinator.self) private var coordinator
 
     var body: some View {
         ScrollView {
@@ -920,6 +954,11 @@ struct AskAppleServersConsent: View {
                 VStack(alignment: .leading, spacing: 8) {
                     AskFactRow(fact: AskFact(symbol: "creditcard", text: AskAICopy.appleFactCost))
                     AskFactRow(fact: AskFact(symbol: "arrow.counterclockwise", text: AskAICopy.appleFactFallback))
+                    // Turn On downloads the search model too (1.12.1), where
+                    // it would: said here, before it is agreed to.
+                    if coordinator.searchModelDownloadsByItself {
+                        AskSearchModelAutoNote()
+                    }
                 }
                 AskGovernedBy.apple
             }

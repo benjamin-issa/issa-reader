@@ -26,6 +26,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.benjaminissa.issareader.app.model.AppModel
 import com.benjaminissa.issareader.app.ui.shell.AppEnvironment
 import com.benjaminissa.issareader.app.ui.shell.LocalAppEnvironment
 import com.benjaminissa.issareader.app.reader.ReaderModel
@@ -60,7 +61,7 @@ fun PlayerSheet(onDismiss: () -> Unit, onReadAlong: () -> Unit, fromReader: Read
     val environment = LocalAppEnvironment.current
     val app = environment.app
     // The audiobook engine holding the reader's book is the thing playing it.
-    val readerOwnsPlayback = fromReader != null && !(app.listening != null && app.listeningBook?.uuid == fromReader.book.uuid)
+    val readerOwnsPlayback = fromReader != null && app.readerOwnsPlayback(fromReader)
     val book = if (fromReader != null) fromReader.book else app.playbackBook
     LaunchedEffect(book == null) { if (book == null) onDismiss() }
     if (book == null) return
@@ -91,6 +92,15 @@ fun PlayerSheet(onDismiss: () -> Unit, onReadAlong: () -> Unit, fromReader: Read
         )
     }
 }
+
+/**
+ * Whether [reader]'s own read-along is what plays its book: not while the
+ * audiobook engine holds the same book, as it does until a hand-off to the
+ * reader is done (or when one was skipped), and is then what plays. The rule
+ * the reader's player goes by, in the sheet and in the table pose alike.
+ */
+internal fun AppModel.readerOwnsPlayback(reader: ReaderModel): Boolean =
+    !(listening != null && listeningBook?.uuid == reader.book.uuid)
 
 /** The sheet's inside: its bar — Done, "Playing", Read along — over the player. */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalComposeUiApi::class)

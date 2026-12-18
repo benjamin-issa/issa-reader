@@ -108,50 +108,29 @@ enum AskAICopy {
     static let accountAdd = "Add"
     static func accountSwitch(_ kind: ProviderKind) -> String { "Use \(kind.displayName) in Ask AI" }
 
-    // MARK: - What is sent when you ask
+    // MARK: - What each place is sent
 
-    // One row each, under the cards (`AskSentFact`). Every row says what
-    // `AskEngine` and the two wires put in a request, and no more: a row the
-    // code stops backing comes out, it is not softened.
-    static let sentHeader = "What is sent when you ask"
-    static var sentDevice: String { "On this \(device): nothing. The answer is made here." }
-    /// "Passages": Apple's servers are asked with the excerpts found for the
-    /// question and the pages just read (`AskProfile.cloud`).
-    static let sentApple = "To Apple’s servers: your question, and passages from the book up to your place."
-    /// "The book", not passages of it: a reader's own account is sent
-    /// everything read so far, as far as the model's window takes it
-    /// (`AskProfile.provider(for:)`).
-    static let sentAccounts = "To your AI account: your question, and the book up to your place."
-    /// "Anywhere in": an earlier book is taken as read to its end
-    /// (`AskScope.Volume.earlier`), so the reader's place bounds the open
-    /// book and no other. "On this device", not "downloaded": an earlier book
-    /// added from the reader's files counts as much as one downloaded from
-    /// their server.
-    static var sentSeries: String {
-        "Across a series: passages from anywhere in the earlier books on this \(device), with their book numbers."
+    /// What a place is sent when a question is asked there, in one line: the
+    /// line under each row of the Default picker, and the line in the band of
+    /// the Apple's-servers card and of the accounts card. One function, so
+    /// the picker and the cards cannot say it two ways.
+    ///
+    /// The house rule for every line that says what is sent (17 Dec 2026):
+    /// plain words; say the most that could be sent, never a narrower account
+    /// that a request could go beyond; and no engineer's terms (no
+    /// "passages", no "tokens", no codes or identifiers). What a question
+    /// across a series adds is said beside the switch that turns it on, and
+    /// the privacy policy says the rest in full.
+    static func sent(for place: AskAnswerer) -> String {
+        place == .device ? sentDevice : sentSending
     }
-    /// Nothing in Ask asks where a book came from: one the reader added from
-    /// their files is indexed, searched and sent as one from their server is.
-    static let sentOwnFiles = "Books you added from your files are sent the same way when you ask about them."
-    static let sentFollowUp = "In a follow-up: the earlier questions and answers of that conversation."
-    /// "Saved", not "kept": that word is held back for what another company
-    /// does with what it is sent (`AskCopyRulesTests.forbidden`). And
-    /// "audio", since no recording is made: the microphone's buffers go to
-    /// the recogniser on the device and nowhere else.
-    static var sentVoice: String {
-        "Spoken questions are turned into text on this \(device). The audio isn’t saved or sent."
-    }
-    /// The identifier `AskCoordinator.bookCacheKey` makes and `OpenAIWire`
-    /// sends, with a key and with a ChatGPT plan alike. Anthropic is sent
-    /// none.
-    static var sentOpenAICode: String {
-        "OpenAI also gets a random caching code with each question, the same for one book while the app is open. It’s made on this \(device) and says nothing about you or the book."
-    }
-    /// Only what no request is ever built from: the reading boundary is a
-    /// clause of every read of the index, a series question opens the
-    /// earlier books of that series and no others, and neither wire is handed
-    /// the server or the session.
-    static let sentNever = "Never sent: anything past your place in the book you’re reading, any book outside its series, or your server’s address and sign-in."
+
+    /// The device sends nothing anywhere: it makes the answer itself.
+    static var sentDevice: String { "The answer is made on this \(device)." }
+    /// Every place off the device, Apple's servers and each account alike:
+    /// the most any of them is sent for a question about the open book.
+    static let sentSending = "Your questions and the book up to this point."
+
     static let betterHeader = "Better answers"
     static let skipParatextHeader = "Book extras"
     static let skipParatextTitle = "Skip intros and previews"
@@ -376,10 +355,50 @@ enum AskAICopy {
     static let searchTryAgain = "Try Again"
     /// Today's, for a device whose hardware the model is not used on.
     static var searchNotUsed: String { "Not used on this \(device)" }
+    // The model comes by itself with a method that sends questions (1.12.1).
+    // Everything said about that: why it is here, what removing it means,
+    // the question on a metered network, and the wait for Wi-Fi.
+
+    /// The ready card's line: why 307 MB is on the device that the reader
+    /// may never have asked for.
+    static let searchReadyWhy = "Issa Reader downloads it when you turn on Apple’s servers or an AI account, to find what a question needs in the book."
     static let searchRemoveTitle = "Remove on-device search model?"
     static func searchRemoveConfirm(_ size: String) -> String { "Remove (\(size))" }
+    /// What the model does, what removing it means, and that the reader's no
+    /// is kept: the same sentence on Ask AI and on Downloads & storage.
     static func searchRemoveBody(_ size: String) -> String {
-        "Removing the model frees \(size) on this \(device). You can download it again later."
+        "It finds what a question needs in the book. Without it, Ask searches by keyword. Removing it frees \(size) on this \(device), and it won’t download again unless you \(tapOrClick) Download."
+    }
+    /// The one line on Apple's servers' consent and the add-account screens:
+    /// turning one on downloads the model too.
+    static func searchAutoNote(_ size: String) -> String {
+        "Also downloads the on-device search model (\(size)) on Wi-Fi. You can remove it in Ask AI."
+    }
+    static let searchAskTitle = "Download the search model now?"
+    static func searchAskBody(_ size: String) -> String {
+        #if os(macOS)
+        "It’s \(size), and this Mac is on a metered connection, such as an iPhone hotspot or Low Data Mode. It can wait until it isn’t."
+        #else
+        "It’s \(size), and this \(device) is using cellular data or Low Data Mode. It can wait for Wi-Fi."
+        #endif
+    }
+    static let searchAskNow = "Download Now"
+    static let searchAskWait = "Wait for Wi-Fi"
+    /// A Mac has no cellular radio: what it waits for is a connection that is
+    /// not metered, as the Mac's other downloads say (`AppModel`).
+    static var searchWaiting: String {
+        #if os(macOS)
+        "Waiting for an unmetered connection"
+        #else
+        "Waiting for Wi-Fi"
+        #endif
+    }
+    private static var tapOrClick: String {
+        #if os(macOS)
+        "click"
+        #else
+        "tap"
+        #endif
     }
 
     // MARK: - 26–27 The Ask sheet
@@ -474,5 +493,37 @@ enum AskAICopy {
         #endif
     }
     static func voiceDidYouMean(_ name: String) -> String { "Did you mean \(name)?" }
+
+    // MARK: - Ask across a series (Book extras, and the Downloads screen)
+
+    static let seriesSwitchTitle = "Ask across a series"
+    /// What the switch does, and the one place in Settings that says earlier
+    /// books are sent: "the earlier books", the most a question across a
+    /// series can send of them.
+    static var seriesSwitchNote: String {
+        "When you download a book in a series, the ebooks of the books before it download too, if each is under 30 MB. They’re listed only in \(downloadsScreen). When you ask across a series, the earlier books are sent too."
+    }
+    /// The Downloads screen, by the name the platform's Settings gives it.
+    static var downloadsScreen: String {
+        #if os(macOS)
+        "Downloads"
+        #else
+        "Downloads & storage"
+        #endif
+    }
+    /// The Downloads screen's heading over those ebooks, and its band.
+    static let seriesHiddenHeader = "For Ask across a series"
+    static let seriesHiddenNote = "Downloaded so you can ask across a series, and shown nowhere else. One you remove isn’t downloaded this way again."
+    static let seriesHiddenRemove = "Remove"
+    static let seriesHiddenWaiting = "Ebook · Waiting"
+    static var seriesHiddenWaitingForWiFi: String {
+        #if os(macOS)
+        "Ebook · Waiting for an unmetered connection"
+        #else
+        "Ebook · Waiting for Wi-Fi"
+        #endif
+    }
+    static func seriesHiddenDownloading(_ percent: Int) -> String { "Ebook · Downloading · \(percent)%" }
+    static let searchModelBand = "Search model"
 }
 #endif

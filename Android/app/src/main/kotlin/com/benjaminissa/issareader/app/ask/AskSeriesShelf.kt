@@ -341,7 +341,10 @@ data class AskSeriesResolution(
             if (catalogue.isEmpty()) return empty
 
             val result = SeriesGroup.earlierBooks(book, catalogue) { candidate -> onDeviceTextUrl(candidate, app, local) }
-            val downloadable = result.missingBooks.mapNotNull(::downloadItem)
+            // Not a book whose hidden copy is on its way or waiting its turn
+            // (1.12.1): the card would offer what is already coming.
+            val comingUnseen = app?.let { it.seriesHiddenUuids + (it.ask?.seriesEbooks?.pending ?: emptyList()) }.orEmpty()
+            val downloadable = result.missingBooks.filter { it.book.uuid !in comingUnseen }.mapNotNull(::downloadItem)
             if (result.usable.isEmpty() && downloadable.isEmpty()) return empty
 
             return AskSeriesResolution(
@@ -404,8 +407,9 @@ data class AskSeriesResolution(
             }
             if (app == null) return null
             val directory = BookContentService.defaultDirectory()
+            // A hidden copy counts: it is on the phone for this (1.12.1).
             return downloadedTextUrl(
-                isDownloaded = { app.isDownloaded(book, it) },
+                isDownloaded = { app.isOnDeviceForAsk(book.uuid, it) },
                 localUrl = { BookContentService.localUrl(directory, book.uuid, it) },
             )
         }

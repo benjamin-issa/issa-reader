@@ -160,7 +160,7 @@ struct BookmarkTransferTests {
         #expect(!first.id.isEmpty)
         let transfer = WatchTransfer.bookmarkAdd(first)
         for _ in 0 ..< 3 {
-            guard case let .bookmarkAdd(arrived) = try WatchTransfer(propertyList: transfer.propertyList) else {
+            guard case let .bookmarkAdd(arrived, _) = try WatchTransfer(propertyList: transfer.propertyList) else {
                 Issue.record("not a bookmark")
                 return
             }
@@ -187,6 +187,25 @@ struct BookmarkTransferTests {
         #expect(await fakes.link.queued == [.bookmarkAdd(mark)])
     }
 
+    /// The iPhone files a bookmark under the account it was made under, and
+    /// keeps it until that account is signed in there: the Watch says which,
+    /// signed in or not.
+    @Test("the mark goes with the library and account it was made under, signed out as well")
+    func whoseItIs() async throws {
+        let (book, _) = try Self.opened()
+        let (sample, _) = try Self.sample(in: book)
+        let fakes = PlayerStubs()
+        let owner = try #require(BookmarkOwner(server: "https://library.example", account: "account-1"))
+        await fakes.sync.own(owner)
+        let mark = WatchBookmark.annotation(bookID: Self.bookID, sample: sample, timeline: book.timeline)
+        await WatchBookmark.add(mark, ports: fakes.ports)
+        #expect(await fakes.link.queued == [.bookmarkAdd(mark, owner: owner)])
+
+        let queued = try #require(await fakes.link.queued.first)
+        let arrived = try WatchTransfer(propertyList: try crossed(queued.propertyList))
+        #expect(arrived == .bookmarkAdd(mark, owner: owner))
+    }
+
     @Test("signed in, it is in the Watch's catalogue as well, and a second delivery is the same mark")
     func duplicateDelivery() async throws {
         let (book, _) = try Self.opened()
@@ -208,7 +227,7 @@ struct BookmarkTransferTests {
         let queued = try #require(await fakes.link.queued.first)
         for _ in 0 ..< 2 {
             let delivered = try WatchTransfer(propertyList: queued.propertyList)
-            guard case let .bookmarkAdd(arrived) = delivered else {
+            guard case let .bookmarkAdd(arrived, _) = delivered else {
                 Issue.record("not a bookmark: \(delivered)")
                 return
             }

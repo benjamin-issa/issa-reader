@@ -183,7 +183,17 @@ struct AskSheet: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Palette.paper)
+        #if os(macOS)
         .sheet(isPresented: $showsSettings) { settingsSheet }
+        #else
+        // The reader's "Go to your latest place?" question, here because on
+        // the iPhone and iPad this sheet covers the page: shown by this sheet,
+        // or by its own settings sheet while that one is up, and never by
+        // both, which UIKit would refuse. The Mac's Ask is a popover, which
+        // leaves the reader window's own alert free to show.
+        .latestPlaceAlert(model: model, isTopmost: !showsSettings)
+        .sheet(isPresented: $showsSettings) { settingsSheet.latestPlaceAlert(model: model) }
+        #endif
         // Keyed on whether the book has finished opening. The sparkle opens
         // this sheet while the book is still laying out, when there is no file
         // to warm up from, and a bare `.task` ran once, found nothing, and was
@@ -688,7 +698,7 @@ struct AskSheet: View {
     /// earlier-volume embedding).
     private func refreshSeries() {
         seriesLoadTask?.cancel()
-        let resolved = settings.askEnabled && choices.contains(where: { $0 != .device })
+        let resolved = settings.askEnabled && settings.askSeries && choices.contains(where: { $0 != .device })
             ? AskSeriesResolution.resolve(for: model.book, app: app, local: local)
             : .empty
         guard !resolved.isEmpty else {
@@ -721,7 +731,9 @@ struct AskSheet: View {
     /// Bumped or changed whenever a book lands on the device or leaves it,
     /// which is when the earlier books of the series have to be resolved again.
     private var downloadsKey: [Int] {
-        [app?.downloadsRevision ?? 0, app?.downloadedUUIDs.count ?? 0]
+        // And the series' queue, which hides a book from the card while its
+        // ebook is fetched on its own and offers it again when that is given up.
+        [app?.downloadsRevision ?? 0, app?.downloadedUUIDs.count ?? 0, app?.seriesEbookQueue.count ?? 0]
     }
 
     /// Where the missing earlier books' downloads stand, or nil when the card
@@ -730,12 +742,12 @@ struct AskSheet: View {
     /// offer was dismissed (or cannot be taken up offline) with nothing under
     /// way.
     private var seriesDownloads: AskSeriesResolution.DownloadStatus? {
-        guard settings.askEnabled, choice != .device, let app,
+        guard settings.askEnabled, settings.askSeries, choice != .device, let app,
               case .signedIn(let user)? = app.session?.state,
               user.permissions?.bookDownload != false
         else { return nil }
         let status = seriesResolution.downloadStatus(
-            state: { app.downloads?.state(for: $0) },
+            state: { app.transferState(for: $0) },
             refusal: { app.downloadRefusals[$0] },
         )
         guard !status.pending.isEmpty else { return nil }

@@ -38,17 +38,16 @@ enum UITestFixture {
     static var offerSignIn: String { "http://\(FixtureServer.host):8001" }
 
     /// A scheme-qualified address, deliberately. `AppModel.firstReachable`
-    /// probes with an ephemeral session, which does not consult `URLProtocol`'s
-    /// global registry — but `ServerAddress.candidates` returns exactly one URL
-    /// for anything containing `://`, and `firstReachable` skips the probe
+    /// probes with an ephemeral session of its own, which the stub cannot
+    /// reach — but `ServerAddress.candidates` returns exactly one URL for
+    /// anything containing `://`, and `firstReachable` skips the probe
     /// entirely when there is only one candidate.
     static let server = "http://\(FixtureServer.host)"
 
-    /// Registers the stub and returns the pieces `AppModel` needs, or nil when
-    /// this launch is an ordinary one.
+    /// Returns the pieces `AppModel` needs at birth, or nil when this launch
+    /// is an ordinary one. The stub itself is handed over in `configure`.
     static func installIfRequested() -> (tokens: any TokenPersisting, server: String)? {
         guard ProcessInfo.processInfo.arguments.contains(argument) else { return nil }
-        URLProtocol.registerClass(FixtureServer.self)
         // `register(defaults:)`, not `set(_:forKey:)`. `AppModel.init` reads
         // this key, so the fixture does have to supply it — but the
         // registration domain is volatile, so nothing is written to the app's
@@ -69,11 +68,21 @@ enum UITestFixture {
         return (InMemoryTokens(offer: wantsCleartextOffer), server)
     }
 
-    /// What the model needs that it cannot be handed at birth: for the offer
+    /// What the model needs that it cannot be handed at birth: the stub, as
+    /// the transport of every session `connect` builds, and for the offer
     /// state, the rescue's probes, which go through a session of their own
     /// that the stub cannot reach.
+    ///
+    /// A transport of the fixture's own, on the app's configuration, rather
+    /// than `URLProtocol.registerClass`. The global registry only reaches
+    /// `URLSession.shared`, and nothing in the app sends a request to its
+    /// server through that any more (`ServerTransport`). A device code is
+    /// still asked for on `ServerTransport.shared`, so under the fixture it
+    /// finds no server; no UI test asks for one.
     @MainActor
     static func configure(_ app: AppModel) {
+        app.sessionTransport = URLSession(
+            configuration: ServerTransport.configuration(protocolClasses: [FixtureServer.self]))
         guard wantsCleartextOffer else { return }
         app.serverProbe = { url in
             url.scheme == "https" ? .noResponse : .answered(status: 404)

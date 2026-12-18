@@ -162,6 +162,14 @@ interface MediaBackend {
      */
     val isBuffering: Boolean get() = false
 
+    /**
+     * Where the sound is going and what could be covering it, for the log:
+     * the outputs by kind and never by name — a pair of headphones is named
+     * after its owner — the device's media volume, and whether something else
+     * is playing. An engine with nothing to say keeps the default.
+     */
+    val outputFields: Map<String, String> get() = emptyMap()
+
     /** Calls [observer] with [currentTime] every [intervalSeconds] on the main thread, replacing any earlier one. */
     fun setTimeObserver(intervalSeconds: Double, observer: ((Double) -> Unit)?)
 

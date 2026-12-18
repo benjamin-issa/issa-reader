@@ -113,14 +113,39 @@ class DownloadManager(
     /** Every job with a state, for the screens that draw them. */
     val states: StateFlow<Map<Job, State>> = mutableStates.asStateFlow()
 
-    /** Only download over Wi-Fi. Honoured by the backend, not merely by us, and set per request. */
+    /**
+     * Only download over Wi-Fi, but for a small book the reader asked for
+     * ([holdsForWiFi]). Honoured by the backend, not merely by us, and set
+     * per request.
+     */
     var wifiOnly: Boolean = preferences.getBoolean(WIFI_ONLY_KEY)
         set(value) {
             field = value
             preferences.putBoolean(WIFI_ONLY_KEY, value)
         }
 
+    /** The companion's [holdsForWiFi], under this manager's own switch. */
+    fun holdsForWiFi(expectedBytes: Long?, readersOwn: Boolean): Boolean =
+        holdsForWiFi(wifiOnly, expectedBytes, readersOwn)
+
+    /**
+     * Told of every job that finished. One that finished before anything was
+     * listening — a transfer WorkManager carried to its end while the app
+     * was away, delivered as the next process starts, before its session is
+     * opened — is told as soon as something is (1.12.1): what the app does
+     * when a book lands is owed for it too.
+     */
     var onFinished: ((Job) -> Unit)? = null
+        set(value) {
+            field = value
+            if (value == null || undelivered.isEmpty()) return
+            val held = undelivered.toList()
+            undelivered.clear()
+            held.forEach(value)
+        }
+
+    /** Jobs that finished while nothing listened, in order, for the next [onFinished]. */
+    private val undelivered = mutableListOf<Job>()
 
     @Volatile private var baseUrl: URI = baseUrl
 
@@ -278,6 +303,25 @@ class DownloadManager(
     internal fun request(job: Job): TransferRequest? = tasks[job]?.request
 
     /**
+     * Whether this job's transfer is one Wi-Fi only kept off metered networks
+     * that has not yet received a byte.
+     *
+     * What a build before 1.12.1 made of every download under the switch, a
+     * small book's included: on mobile data it waits for Wi-Fi however long
+     * the reader looks at "Starting…", and asking again only finds it under
+     * way. The app restarts one of these when the reader asks for a book
+     * [holdsForWiFi] now lets through. A transfer carried over from an
+     * earlier launch no longer says what it was made with, and counts: an
+     * earlier launch is where the ones left stuck come from, and restarting
+     * one that had nothing to wait for costs only what the allowance lets
+     * through.
+     */
+    fun isHeldOffMetered(job: Job): Boolean {
+        val task = tasks[job] ?: return false
+        return task.bytesReceived == 0L && task.request?.allowsMeteredNetwork != true
+    }
+
+    /**
      * The description a transfer started right now would carry, for tests
      * that stand in for the backend's own callbacks.
      */
@@ -293,8 +337,20 @@ class DownloadManager(
     /** Forgets a finished or failed download so its row leaves the screen. It does not stop one: [cancel] does. */
     fun clear(job: Job) = setState(job, null)
 
-    /** Starts, or resumes, a download. */
-    suspend fun start(job: Job, expectedBytes: Long? = null) {
+    /**
+     * Starts, or resumes, a download.
+     *
+     * @param expectedBytes the size the server states, for the free-space
+     *   check and for Wi-Fi only's allowance.
+     * @param quiet whether the transfer runs unseen ([TransferRequest.quiet]):
+     *   a hidden copy for Ask across a series. Tracked like any other; the
+     *   app keeps it out of what a reader sees.
+     * @param readersOwn whether the reader asked for this download. Only the
+     *   app's `download` says so; everything fetched for them keeps the
+     *   default and, under Wi-Fi only, stays off metered networks whatever
+     *   its size ([holdsForWiFi]). A quiet transfer is never the reader's own.
+     */
+    suspend fun start(job: Job, expectedBytes: Long? = null, quiet: Boolean = false, readersOwn: Boolean = false) {
         if (state(job)?.isActive == true) return
 
         // A resume needs room for what is still to come: the bytes already
@@ -331,7 +387,11 @@ class DownloadManager(
             throw e
         }
         headers["Origin"] = base.toString()
-        val request = TransferRequest(url, headers, allowsMeteredNetwork = !wifiOnly)
+        // The rule the app's refusal asks, so the two never disagree: a small
+        // book the refusal let through, kept off metered networks here, sat at
+        // "Starting…" on mobile data until the next Wi-Fi.
+        val mayUseMetered = !holdsForWiFi(expectedBytes, readersOwn && !quiet)
+        val request = TransferRequest(url, headers, allowsMeteredNetwork = mayUseMetered, quiet = quiet)
 
         // A cancel that arrived during the suspension above had no transfer to
         // act on. Honour it here, before one is started.
@@ -596,7 +656,8 @@ class DownloadManager(
                 setState(job, State.Failed(failure))
             } else {
                 setState(job, State.Finished)
-                onFinished?.invoke(job)
+                val listener = onFinished
+                if (listener != null) listener(job) else undelivered += job
             }
         }
     }
@@ -632,6 +693,36 @@ class DownloadManager(
         private const val WIFI_ONLY_KEY = "issa.downloads.wifiOnly"
         internal const val FENCE_KEY = "issa.downloads.fence"
 
+        /**
+         * The largest download of the reader's own that "Download over Wi-Fi
+         * only" still lets onto a metered network: a plain ebook, or a short
+         * read-along. Holding back a multi-gigabyte read-along on mobile data
+         * is the whole point of the switch; a small book is not worth blocking.
+         */
+        const val METERED_ALLOWANCE_BYTES = 20_000_000L
+
+        /**
+         * Whether "Download over Wi-Fi only" holds a download back from a
+         * metered network. The one rule: the app's refusal and the transfer's
+         * own [TransferRequest.allowsMeteredNetwork] both ask it, so a book
+         * the refusal lets through is never then left waiting by the transfer.
+         *
+         * Only what the reader asked for is let through, and only at a size
+         * the server stated and at [METERED_ALLOWANCE_BYTES] or under.
+         * Whatever is fetched for them — the hidden copies for Ask across a
+         * series — waits for Wi-Fi whatever its size: a reader who asked to
+         * spare their data did not ask for anything to be fetched for them on
+         * it. An unknown size is not a known-small one, and nor is a size of
+         * zero: either may be a read-along of hundreds of megabytes the server
+         * did not measure, so both count as large. Swift's
+         * `DownloadManager.holdsForWiFi`.
+         */
+        fun holdsForWiFi(wifiOnly: Boolean, expectedBytes: Long?, readersOwn: Boolean): Boolean {
+            if (!wifiOnly) return false
+            if (!readersOwn || expectedBytes == null || expectedBytes <= 0) return true
+            return expectedBytes > METERED_ALLOWANCE_BYTES
+        }
+
         /** The fence a previous launch left, armed; null when none was kept. */
         internal fun loadFence(store: KeyValueStore?): Fence? {
             val text = store?.getString(FENCE_KEY) ?: return null
@@ -666,7 +757,7 @@ class DownloadManager(
          * rather than a failure part-way through. Leaves headroom: filling the
          * disk exactly is its own failure.
          */
-        internal fun hasRoom(bytes: Long): Boolean {
+        fun hasRoom(bytes: Long): Boolean {
             val available = DiskSpace.available() ?: return true
             return available > bytes + 200_000_000
         }

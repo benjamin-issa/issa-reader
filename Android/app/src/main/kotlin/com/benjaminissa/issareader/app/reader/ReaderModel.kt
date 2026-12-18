@@ -35,6 +35,7 @@ import com.benjaminissa.issareader.epub.SmilTimeline
 import com.benjaminissa.issareader.playback.AudioExtraction
 import com.benjaminissa.issareader.playback.AudioFileLength
 import com.benjaminissa.issareader.playback.AudioPlayer
+import com.benjaminissa.issareader.playback.ChapterNaming
 import com.benjaminissa.issareader.playback.ChunkDurations
 import com.benjaminissa.issareader.playback.DurationMeasurer
 import com.benjaminissa.issareader.playback.ListeningHandoff
@@ -47,6 +48,8 @@ import com.benjaminissa.issareader.render.ChapterParser
 import com.benjaminissa.issareader.render.EInkNarrationMark
 import com.benjaminissa.issareader.render.FrustratedTapDetector
 import com.benjaminissa.issareader.render.LocatorAnchoring
+import com.benjaminissa.issareader.render.NarratedPassage
+import com.benjaminissa.issareader.render.PageNumbering
 import com.benjaminissa.issareader.render.ReaderStyle
 import com.benjaminissa.issareader.render.ReaderTapZone
 import com.benjaminissa.issareader.render.RenderedPage
@@ -176,6 +179,318 @@ class ReaderModel(
         chapterNotice = null
     }
 
+    // A newer place on another device.
+
+    /**
+     * The question put to the reader when the server holds a newer place than
+     * this reader knows: go there, or stay here.
+     */
+    data class LatestPlaceOffer(
+        /** The server's place. */
+        val position: StoredPosition,
+        /** The dialog's message, already worded. */
+        val message: String,
+        val id: String = UUID.randomUUID().toString(),
+    )
+
+    /** The offer on screen, if any. The reader's view draws it as a dialog and answers through [answerLatestPlace]. */
+    var latestPlaceOffer: LatestPlaceOffer? by mutableStateOf(null)
+        private set
+
+    /** The newest position timestamp (epoch milliseconds) this reader has landed on, written, been told about or turned down. */
+    internal var knownPlaceStamp: Double? = null
+
+    /**
+     * Asks the server for this book's newest place, within a bound; null when
+     * it could not be had in time. Installed by `AppModel.reader`.
+     */
+    internal var fetchLatestPosition: (suspend () -> StoredPosition?)? = null
+
+    /** The check under way, so a test can wait for it. */
+    internal var latestPlaceJob: Job? = null
+
+    /** The least time between two checks for this reader, in milliseconds. */
+    internal var latestPlaceRecheckMillis: Long = 30_000
+
+    /** Whether the reader screen is showing this model. */
+    internal val isOnScreen: Boolean get() = isReaderVisible
+
+    /**
+     * Whether [saveProgress] is holding its writes until the check has
+     * answered, or the reader has answered the offer. Set before the check
+     * suspends, so no page turn can be written ahead of the answer.
+     */
+    private var holdsSavesForLatestPlace = false
+
+    /** Whether a save was asked for while the hold was on: written when the hold lifts, unless Go There abandons it. */
+    private var saveWaitingOnLatestPlace = false
+
+    /** Which check or offer is the current one, read after every suspension: a withdrawn one's late answer is ignored. */
+    private var latestPlaceGeneration = 0
+
+    /** When the last check finished, on a clock that only runs forward, in nanoseconds. */
+    private var lastLatestPlaceCheck: Long? = null
+
+    /** When the offer on screen was put up (`System.nanoTime`), for [latestPlaceUnseenMillis]. */
+    private var latestPlaceOfferedAt: Long? = null
+
+    /** The page on screen when the offer was put up. The page can only move from it if the dialog never came up. */
+    private var latestPlaceOfferedOn: SettledPlace? = null
+
+    /**
+     * How long an offer may be up before a page turned underneath it is taken
+     * to mean the question was never seen. Nothing can be turned while the
+     * dialog is on screen, so a page that moved under an offer this old moved
+     * because the dialog never came up; holding the reader's saves for a
+     * question they cannot see would lose the whole session's reading.
+     */
+    internal var latestPlaceUnseenMillis: Long = 3_000
+
+    /**
+     * Asks the server whether another device has saved a newer place, and
+     * holds this reader's saves until the answer.
+     *
+     * Returns at once, doing nothing, for a book that is not open, one from
+     * the reader's own files, one with no way to ask, one whose narration is
+     * playing (the voice is the live place), while a check or an offer is
+     * already up, and within [latestPlaceRecheckMillis] of the last check
+     * unless saves are being held, which only a new check can let go of.
+     */
+    internal fun checkLatestPlace() {
+        if (phase != Phase.Ready || isLocal || isPlaying) return
+        val fetch = fetchLatestPosition ?: return
+        if (latestPlaceJob?.isActive == true || latestPlaceOffer != null) return
+        val last = lastLatestPlaceCheck
+        if (!holdsSavesForLatestPlace && last != null && System.nanoTime() - last < latestPlaceRecheckMillis * 1_000_000) return
+        holdsSavesForLatestPlace = true
+        latestPlaceGeneration += 1
+        val generation = latestPlaceGeneration
+        latestPlaceJob = services.scope.launch {
+            val latest = try {
+                fetch()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // No answer is not a newer place: the reader carries on.
+                IssaLog.failure("latest place fetch", e, mapOf("book" to book.title))
+                null
+            }
+            if (generation != latestPlaceGeneration) return@launch
+            decideLatestPlace(latest, generation)
+        }
+    }
+
+    /**
+     * What the server's answer comes to: nothing to say, the page already on
+     * screen, or a question for the reader. Every way out but the question
+     * lets go of the hold.
+     */
+    private suspend fun decideLatestPlace(latest: StoredPosition?, generation: Int) {
+        lastLatestPlaceCheck = System.nanoTime()
+        val known = knownPlaceStamp
+        if (latest == null || (known != null && latest.timestamp <= known)) {
+            noteLatestPlace(if (latest == null) "unavailable" else "notNewer")
+            releaseLatestPlaceHold()
+            return
+        }
+        val epubPackage = epubPackage
+        if (epubPackage == null || phase != Phase.Ready) {
+            noteLatestPlace("notOpen")
+            releaseLatestPlaceHold()
+            return
+        }
+        val landing = landing(latest, epubPackage)
+        if (generation != latestPlaceGeneration) return
+        val index = landing.index
+        if (index == null) {
+            // Nowhere in this edition to go: asking would offer a button that
+            // does nothing, and the place is not asked about again.
+            adoptPlaceStamp(latest.timestamp)
+            noteLatestPlace("nowhere")
+            releaseLatestPlaceHold()
+            return
+        }
+        if (index == chapterIndex && landsOnPageShown(landing.restoring)) {
+            // The reader is already looking at it: nothing to ask, and the page
+            // is the server's place, so leaving it as it is writes nothing.
+            adoptPlaceStamp(latest.timestamp)
+            settleOnPageShown()
+            noteLatestPlace("onPageShown")
+            releaseLatestPlaceHold()
+            return
+        }
+        latestPlaceOffer = LatestPlaceOffer(
+            position = latest,
+            message = latestPlaceMessage(latestPlaceChapterName(latest.locator, index), latest.locator.totalProgression),
+        )
+        latestPlaceOfferedAt = System.nanoTime()
+        latestPlaceOfferedOn = currentPage?.let { SettledPlace(chapterIndex, it.characterRange.location, null, null) }
+        noteLatestPlace("offered")
+    }
+
+    /**
+     * The reader's answer to the offer. Takes the offer down before anything
+     * else, so the dialog cannot come back while the answer is acted on.
+     *
+     * Go There turns to the server's place in this model, as the open lands,
+     * and writes nothing: the server already holds it. The work is
+     * [latestPlaceJob], for a caller that wants to wait for the page. Stay
+     * Here writes nothing either, and lets go of the hold, so the next move
+     * the reader makes is written as theirs; the place is not asked about
+     * again.
+     */
+    fun answerLatestPlace(offer: LatestPlaceOffer, goThere: Boolean) {
+        // An answer to an offer that has since been withdrawn: the withdrawal
+        // has already dealt with the hold.
+        if (latestPlaceOffer?.id != offer.id) return
+        latestPlaceOffer = null
+        latestPlaceOfferedAt = null
+        latestPlaceOfferedOn = null
+        if (!goThere) {
+            adoptPlaceStamp(offer.position.timestamp)
+            IssaLog.info("latest place declined", mapOf("book" to book.title, "held" to saveWaitingOnLatestPlace.toString()))
+            releaseLatestPlaceHold()
+            return
+        }
+        // The reader chose the newer place: what they turned to while the
+        // check was out is abandoned, never written over it.
+        saveTask?.cancel()
+        saveTask = null
+        firstUnsavedChangeAt = null
+        saveWaitingOnLatestPlace = false
+        val generation = latestPlaceGeneration
+        latestPlaceJob = services.scope.launch { goToLatestPlace(offer.position, generation) }
+    }
+
+    /**
+     * Go There: the two calls the open makes, in place. Not a re-open, which
+     * would build a second narration engine under the one the lock screen
+     * drives, and show a spinner.
+     */
+    private suspend fun goToLatestPlace(position: StoredPosition, generation: Int) {
+        val epubPackage = epubPackage
+        val landing = epubPackage?.let { landing(position, it) }
+        if (generation != latestPlaceGeneration) return
+        val index = landing?.index
+        // A chapter that will not load leaves the page where it was, and
+        // `reportUnloadable` says so over it.
+        val landed = index != null && loadChapter(index, landing.restoring)
+        if (generation != latestPlaceGeneration) return
+        adoptPlaceStamp(position.timestamp)
+        if (landed) {
+            restoredSentenceId = position.locator.sentenceId
+            // A paused sentence is forgotten, so the next Play starts from
+            // this page; left in place, one that happened to sit on it would
+            // count as a move, and closing the reader would write.
+            if (readalong != null && !isPlaying) clearNarration()
+            currentPage?.let { settledPlace = SettledPlace(chapterIndex, it.characterRange.location, null, null) }
+            // A rollback from a write still in flight cannot undo this.
+            placeWrites += 1
+            positionOrigin = PositionOrigin.CHOSEN
+            publishSnapshot(bookProgress)
+            IssaLog.info(
+                "went to latest place",
+                mapOf("book" to book.title, "chapter" to chapterIndex.toString(), "page" to pageIndex.toString(), "how" to landing.how.rawValue),
+            )
+        } else {
+            IssaLog.warning("latest place would not open", mapOf("book" to book.title, "chapter" to (index ?: -1).toString()))
+        }
+        releaseLatestPlaceHold()
+    }
+
+    /**
+     * Drops a check or an offer that no longer applies. A late answer to it is
+     * ignored.
+     *
+     * @param releasingHold false when the reader is closing, or the account
+     *   has gone: the save on the way out stays held and writes nothing, and a
+     *   reader kept open checks again when it next appears. True when this
+     *   device's own place has become the live one (its narration started, or
+     *   the open is resolving the place afresh): a held save is written.
+     */
+    internal fun withdrawLatestPlaceCheck(releasingHold: Boolean) {
+        latestPlaceGeneration += 1
+        latestPlaceOffer = null
+        latestPlaceOfferedAt = null
+        latestPlaceOfferedOn = null
+        latestPlaceJob?.cancel()
+        latestPlaceJob = null
+        if (releasingHold) releaseLatestPlaceHold()
+    }
+
+    /**
+     * Whether the offer up now was never seen: up for a while, with the page
+     * moved since it was put up, which a dialog on screen does not allow. A
+     * page turned while the server was being asked, before the offer, does
+     * not count. See [latestPlaceUnseenMillis].
+     */
+    private fun latestPlaceQuestionWentUnseen(): Boolean {
+        if (latestPlaceOffer == null) return false
+        val offeredAt = latestPlaceOfferedAt ?: return false
+        val offeredOn = latestPlaceOfferedOn ?: return false
+        if (System.nanoTime() - offeredAt < latestPlaceUnseenMillis * 1_000_000) return false
+        val page = currentPage ?: return false
+        val here = SettledPlace(chapterIndex, page.characterRange.location, null, null)
+        return !offeredOn.covers(here, page.characterRange)
+    }
+
+    /** Lets saves through again, and writes the one that was held, if any. */
+    private fun releaseLatestPlaceHold() {
+        holdsSavesForLatestPlace = false
+        if (!saveWaitingOnLatestPlace) return
+        saveWaitingOnLatestPlace = false
+        beginSave()
+    }
+
+    /** Records a place this reader now knows about, never moving back. */
+    private fun adoptPlaceStamp(timestamp: Double) {
+        knownPlaceStamp = maxOf(knownPlaceStamp ?: timestamp, timestamp)
+    }
+
+    /** Where a place from the server lands in this edition, by the open's rule: its anchor read only for an audio place. */
+    private suspend fun landing(position: StoredPosition, epubPackage: EpubPackage): Landing {
+        val timeline = timeline ?: SmilTimeline(emptyList())
+        val anchor = if (position.locator.isAudioScaled && !timeline.isEmpty) loadAudioAnchor?.invoke() else null
+        return resolveLanding(position.locator, position.writtenAt, anchor, epubPackage, timeline)
+    }
+
+    /** Whether a landing in the chapter on screen falls on a page the reader can see, by the rule `commit` places it with. */
+    private fun landsOnPageShown(restoring: ReadiumLocator?): Boolean {
+        val layout = layout ?: return false
+        val offset = restoring?.let { LocatorAnchoring.characterOffset(it, layout.text, layout.fragmentRanges) }
+        val page = offset?.let { layout.pageContainingOffset(it) }?.index ?: 0
+        return isShown(page)
+    }
+
+    /** Takes the page on screen as written, as [saveProgress] would describe it, so leaving it unmoved writes nothing. */
+    private fun settleOnPageShown() {
+        val page = currentPage ?: return
+        val layout = layout ?: return
+        val href = currentSpineHref ?: return
+        val anchorNow = if (isPlaying || narrationIsOn(page, layout, href)) readalong?.currentAnchor else null
+        settledPlace = SettledPlace(chapterIndex, page.characterRange.location, anchorNow?.audioHref, anchorNow?.offset)
+        placeWrites += 1
+    }
+
+    /**
+     * What the offer calls the other device's chapter. A text place carries
+     * the name its reader showed; an audio place's own name is the audio
+     * file's chapter, so the contents' name for where it lands comes first.
+     */
+    private fun latestPlaceChapterName(locator: ReadiumLocator, landing: Int): String? {
+        val written = locator.title?.takeIf(ChapterNaming::isDisplayable)
+        val contents = title(landing, 0)?.takeIf { it.isNotBlank() }
+        return if (locator.isAudioScaled) contents ?: written else written ?: contents
+    }
+
+    /** One line per check, whatever it came to. */
+    private fun noteLatestPlace(outcome: String) {
+        IssaLog.info(
+            "latest place checked",
+            mapOf("book" to book.title, "outcome" to outcome, "held" to saveWaitingOnLatestPlace.toString()),
+        )
+    }
+
     /** The book's stylesheets, parsed once each; the book's, not the reader's preferences. */
     private var styleSheets: Map<String, EpubStyleSheet> = emptyMap()
     var timeline: SmilTimeline? by mutableStateOf(null)
@@ -193,6 +508,20 @@ class ReaderModel(
             if (value != pageIndexState) pageJumpLanding = null
             pageIndexState = value
         }
+
+    /**
+     * How many pages stand side by side: two in a spread on a foldable's
+     * inner display held like a book (`ReaderLayout`, 1.12.1), one everywhere
+     * else. Set by the view before it lays the chapter out, and every turn
+     * steps by it.
+     *
+     * [pageIndex] is still the place, and in a spread it is the left page:
+     * what is saved, anchored, bookmarked and re-found after a re-pagination,
+     * exactly as the one page is everywhere else. A spread is any two pages
+     * side by side, not only an even and an odd one, so opening the phone
+     * never moves the reader to make a pair.
+     */
+    var pagesShown: Int by mutableIntStateOf(1)
 
     /**
      * Bumped whenever the chapter on screen is replaced or re-paginated: a
@@ -525,12 +854,14 @@ class ReaderModel(
             return epubPackage.bookProgress(chapterIndex, layout.progression(page))
         }
 
-    /** The words actually on the current page: the painted range, not `characterRange`. */
+    /**
+     * The words actually on the page on screen, both pages of a spread: the
+     * painted range, not `characterRange`.
+     */
     val currentPageText: String
         get() {
             val layout = layout ?: return ""
-            val page = currentPage ?: return ""
-            return layout.spokenText(page)
+            return shownPages.map { layout.spokenText(it) }.filter { it.isNotEmpty() }.joinToString("\n\n")
         }
 
     /** The label a screen reader reads for the page, never empty. */
@@ -555,7 +886,8 @@ class ReaderModel(
         get() = when (style.progressDisplay) {
             ReaderStyle.ProgressDisplay.BOOK -> ReadingProgress.percentText(bookProgress)
             ReaderStyle.ProgressDisplay.BOOK_PAGE -> currentBookPage?.footerText ?: ReadingProgress.percentText(bookProgress)
-            ReaderStyle.ProgressDisplay.CHAPTER_PAGE -> if (pageCount > 0) "${pageIndex + 1} / $pageCount" else ""
+            ReaderStyle.ProgressDisplay.CHAPTER_PAGE ->
+                if (pageCount > 0) PageNumbering.text(first = pageIndex + 1, shown = shownPages.size, count = pageCount) else ""
         }
 
     /** What TalkBack calls the readout, now that a tap on it does something. */
@@ -597,7 +929,11 @@ class ReaderModel(
         get() {
             val title = chapterTitle
             val chapterPlace = if (pageCount > 0) {
-                val place = "page ${pageIndex + 1} of $pageCount"
+                val place = if (facingPage == null) {
+                    "page ${pageIndex + 1} of $pageCount"
+                } else {
+                    "pages ${pageIndex + 1} and ${pageIndex + 2} of $pageCount"
+                }
                 if (title.isEmpty()) place else "$place in $title"
             } else {
                 null
@@ -651,16 +987,18 @@ class ReaderModel(
     /**
      * The single real or simulated book page on screen, or null on unnumbered
      * sections (cover, unpaginated back matter) or before pages finish
-     * building.
+     * building. A spread is one screen, from its left page's start to what
+     * its right page paints.
      */
     val currentBookPage: BookPages.Display?
         get() {
             val pages = bookPages ?: return null
             val layout = layout ?: return null
             val page = currentPage ?: return null
+            val last = facingPage ?: page
             pageJumpLanding?.let { if (it.key == pageKey) return it.display }
-            val painted = layout.paintedCharacterRange(page)
-            val range = if (painted.length > 0) painted else page.characterRange
+            val painted = layout.paintedCharacterRange(last)
+            val range = if (painted.length > 0) painted else last.characterRange
             val screenStart = page.characterRange.location
             return pages.display(
                 spineIndex = chapterIndex,
@@ -747,6 +1085,37 @@ class ReaderModel(
     val pageCount: Int get() = layout?.pages?.size ?: 0
     val currentPage: RenderedPage? get() = layout?.pages?.getOrNull(pageIndex)
 
+    /**
+     * The right page of a spread, when there is one: null with one page
+     * shown, and on a chapter's last page when it falls on the left.
+     */
+    val facingPage: RenderedPage? get() = if (pagesShown > 1) layout?.pages?.getOrNull(pageIndex + 1) else null
+
+    /** Every page on screen, left to right. */
+    val shownPages: List<RenderedPage> get() = listOfNotNull(currentPage, facingPage)
+
+    /**
+     * The paragraph the voice is in, and where its sentence sits in it: what
+     * a foldable propped open like a laptop shows above the fold, large
+     * enough to follow from across a desk (1.12.1). Null when no sentence is
+     * lit, or the lit one is not in the chapter on screen.
+     */
+    val narratedPassage: NarratedPassage?
+        get() {
+            val layout = layout ?: return null
+            val fragment = narratedFragment ?: return null
+            val document = narratedDocument
+            if (document != null && document != currentSpineHref) return null
+            val range = layout.fragmentRange(fragment) ?: return null
+            return NarratedPassage.of(layout.text, range)
+        }
+
+    /** Whether a page of the chapter on screen is one the reader can see. */
+    fun isShown(page: Int): Boolean = page >= pageIndex && page < pageIndex + maxOf(pagesShown, 1)
+
+    /** The page a point was made on: the right page of a spread when [facing]. */
+    private fun page(facing: Boolean): RenderedPage? = if (facing) facingPage else currentPage
+
     /** What `open` reads the book from: the server's edition, or the reader's own copy. */
     /**
      * The edition this open chose, which is the job a cancel has to stop. Held,
@@ -761,6 +1130,9 @@ class ReaderModel(
     }
 
     suspend fun open(pageSize: PageSize) {
+        // The open resolves the place afresh itself, so a check or an offer
+        // about the place before it no longer applies.
+        withdrawLatestPlaceCheck(releasingHold = true)
         this.pageSize = pageSize
         openGeneration += 1
         bookPagesTask?.cancel()
@@ -830,23 +1202,39 @@ class ReaderModel(
             checkStillOpening(generation)
             quitAnchor = storedAnchor
             val anchor = if (stored?.locator?.isAudioScaled == true) storedAnchor else null
-            val landing = resolveLanding(stored?.locator, anchor, epubPackage, timeline)
+            val landing = resolveLanding(stored?.locator, stored?.writtenAt, anchor, epubPackage, timeline)
             val resumed = landing.index
             var restoring = landing.restoring
             if (stored != null) {
-                if (stored.locator.isAudioScaled && anchor != null && landing.how != Landing.How.AUDIO_ANCHOR) {
-                    IssaLog.warning(
-                        "audio anchor names no file in the overlay",
-                        mapOf(
-                            "book" to book.title, "anchorHref" to anchor.audioHref,
-                            "narratedFiles" to timeline.entries.map { it.audioHref }.toSet().size.toString(),
-                        ),
-                    )
+                if (stored.locator.isAudioScaled && anchor != null) {
+                    if (!anchorOutranks(anchor, stored.writtenAt)) {
+                        // Read on since the voice stopped, on this device or
+                        // another: the anchor is where the reader was, not is.
+                        IssaLog.info(
+                            "audio anchor older than stored position",
+                            mapOf("book" to book.title, "anchorHref" to anchor.audioHref),
+                        )
+                    } else if (landing.how != Landing.How.AUDIO_ANCHOR) {
+                        IssaLog.warning(
+                            "audio anchor names no file in the overlay",
+                            mapOf(
+                                "book" to book.title, "anchorHref" to anchor.audioHref,
+                                "narratedFiles" to timeline.entries.map { it.audioHref }.toSet().size.toString(),
+                            ),
+                        )
+                    }
                 }
                 when (landing.how) {
                     Landing.How.STORED_HREF -> Unit
                     Landing.How.AUDIO_ANCHOR -> IssaLog.info(
                         "stored position resolved by audio anchor",
+                        mapOf(
+                            "book" to book.title, "fragment" to (landing.restoring?.sentenceId ?: "none"),
+                            "chapter" to (landing.index ?: -1).toString(),
+                        ),
+                    )
+                    Landing.How.OLDER_AUDIO_ANCHOR -> IssaLog.info(
+                        "stored position resolved by older audio anchor",
                         mapOf(
                             "book" to book.title, "fragment" to (landing.restoring?.sentenceId ?: "none"),
                             "chapter" to (landing.index ?: -1).toString(),
@@ -878,6 +1266,7 @@ class ReaderModel(
 
             // A resolved landing chapter can still be unreadable; opening the
             // book at the front beats refusing to open it at all.
+            var keptPlace = false
             if (!loaded && resumed != null) {
                 val fallback = firstReadableChapter(epubPackage, style)
                 if (fallback != chapterIndex) {
@@ -891,6 +1280,7 @@ class ReaderModel(
                     // The landing chapter's failure set `Failed`, and the book
                     // has now opened after all: still opening, not failed.
                     if (loaded) phase = Phase.Loading("Opening…")
+                    keptPlace = loaded
                 }
             }
 
@@ -921,8 +1311,16 @@ class ReaderModel(
             }
             // The place the reader came back to is the one the server holds; a
             // book with nothing stored has none, and is saved where it opens.
-            settledPlace = if (restoring == null) null else currentPage?.let { SettledPlace(chapterIndex, it.characterRange.location, null, null) }
+            // Judged by what was stored, not by where the page landed: a
+            // chapter that would not open put the reader at the front, and
+            // closing the book there must not write the front over the place
+            // they were really at. A deliberate turn still saves.
+            settledPlace = if (stored == null) null else currentPage?.let { SettledPlace(chapterIndex, it.characterRange.location, null, null) }
+            // The newest place this reader knows of is the one it opened on.
+            stored?.let { adoptPlaceStamp(it.timestamp) }
             phase = Phase.Ready
+            // Said once the book is open, so the banner has a page to sit on.
+            if (keptPlace) chapterNotice = ChapterNotice(PLACE_KEPT)
             IssaLog.info(
                 "book opened",
                 mapOf(
@@ -939,9 +1337,11 @@ class ReaderModel(
             )
             // Seed the anchor from wherever this open landed, if nothing has
             // written one yet — an anchor written by playback knows more — and
-            // only for a book that narrates here.
+            // only for a book that narrates here. Not when the stored chapter
+            // would not open: the page on screen is not the place, and an
+            // anchor from it would start the car at the front of the book.
             val fragment = restoredSentenceId
-            if (fragment != null && this.timeline != null && storedAnchor == null) {
+            if (!keptPlace && fragment != null && this.timeline != null && storedAnchor == null) {
                 val entry = timeline.entryForFragment(fragment, epubPackage.spine[chapterIndex].href)
                 if (entry != null) {
                     recordAudioAnchor?.invoke(
@@ -1036,12 +1436,15 @@ class ReaderModel(
                     // Series Ask's download of an earlier book, say — and the
                     // read-along that was wanted could not be fetched for any
                     // reason but the reader's own cancel, the ebook is opened
-                    // rather than leaving the reader with nothing.
+                    // rather than leaving the reader with nothing. A hidden
+                    // copy for Ask across a series counts: opened here, it is
+                    // the reader's from now on, promoted with no transfer of
+                    // its own, as Swift's `adoptSeriesEbook` takes it on.
                     val wasCancelled = !currentCoroutineContext().isActive ||
                         error is CancellationException ||
                         (error as? StorytellerError.Download)?.reason == AppModel.DOWNLOAD_CANCELLED
                     val ebookOnDisk = !wasCancelled && opening.format == BookContentService.Format.READALOUD &&
-                        (host?.isDownloaded(book, BookContentService.Format.EBOOK) ?: content.isDownloaded(book, BookContentService.Format.EBOOK))
+                        (host?.takeEbookForReading(book) ?: content.isDownloaded(book, BookContentService.Format.EBOOK))
                     if (!ebookOnDisk) throw error
                     content.localUrl(book, BookContentService.Format.EBOOK)
                 }
@@ -1617,7 +2020,7 @@ class ReaderModel(
             val layout = layout
             if (style.followNarration && layout != null && document == currentSpineHref) {
                 val page = layout.pageContainingFragment(fragment)
-                if (page != null && page.index != pageIndex) {
+                if (page != null && !isShown(page.index)) {
                     pageIndex = page.index
                     moved = true
                 }
@@ -1651,12 +2054,14 @@ class ReaderModel(
      * Starts narration at the sentence under a point on the page, in pixels.
      * Returns whether it found one, so a tap in the margin keeps turning the
      * page.
+     *
+     * @param facing the point is on the right page of a spread, in its own coordinates.
      */
-    suspend fun playSentence(x: Double, y: Double): Boolean {
+    suspend fun playSentence(x: Double, y: Double, facing: Boolean = false): Boolean {
         positionOrigin = PositionOrigin.CHOSEN
         val readalong = readalong
         val layout = layout
-        val page = currentPage
+        val page = page(facing)
         if (readalong == null || layout == null || page == null) {
             IssaLog.warning("tap to play refused", mapOf("why" to "noReadalongOrPage"))
             return false
@@ -2007,7 +2412,7 @@ class ReaderModel(
         // In the voice's own chapter only.
         if (entry.textHref != currentSpineHref) return
         val page = layout?.pageContainingFragment(entry.fragmentId) ?: return
-        if (page.index == pageIndex) return
+        if (isShown(page.index)) return
         pageIndex = page.index
         // Catching up with the voice is the textbook derived move, and it has
         // to be saved.
@@ -2104,13 +2509,12 @@ class ReaderModel(
         return firstNarratedFragment(reach, carriedOver = false)
     }
 
-    /** Whether the voice is speaking a sentence on the page being shown. */
+    /** Whether the voice is speaking a sentence on a page being shown: either page of a spread. */
     private val narrationIsOnVisiblePage: Boolean
         get() {
             val layout = layout ?: return false
-            val page = currentPage ?: return false
             val href = currentSpineHref ?: return false
-            return narrationIsOn(page, layout, href)
+            return shownPages.any { narrationIsOn(it, layout, href) }
         }
 
     /** Whether the sentence the voice is on — playing or paused — is on a given page of a given chapter. */
@@ -2192,10 +2596,23 @@ class ReaderModel(
      */
     fun setReaderVisible(visible: Boolean) {
         isReaderVisible = visible
+        // A question nobody is looking at is withdrawn, and the hold kept: the
+        // save as the screen closes writes nothing over a place that may be
+        // newer, and a reader kept open asks again when it next appears.
+        if (!visible) withdrawLatestPlaceCheck(releasingHold = false)
         if (!visible) dropNeighbours()
         if (!visible) entryWhenHidden = readalong?.activeEntry
         readalong?.player?.setHighFrequencyUpdates(visible)
         onVisibilityChanged?.invoke(visible)
+        // After the app has been told, which is where a check is started. A
+        // hold left from a check withdrawn as the reader closed, with no check
+        // to answer it now (offline, say, or a hand-off under way), is lifted:
+        // left on, a reader kept open for its paused narration would write
+        // nothing for the rest of the session.
+        if (visible && holdsSavesForLatestPlace && latestPlaceJob?.isActive != true && latestPlaceOffer == null) {
+            IssaLog.info("latest place hold lifted", mapOf("book" to book.title, "reason" to "noCheck"))
+            releaseLatestPlaceHold()
+        }
         // Whatever the read-along's offer came to while the reader was away
         // was said to nobody, and is not news to come back to.
         if (visible && lastReadAlongOffer != null) {
@@ -2332,8 +2749,9 @@ class ReaderModel(
         val layout = layout ?: return
         positionOrigin = PositionOrigin.CHOSEN
         val epubPackage = epubPackage
-        if (pageIndex + 1 < layout.pages.size) {
-            pageIndex += 1
+        val step = maxOf(pagesShown, 1)
+        if (pageIndex + step < layout.pages.size) {
+            pageIndex += step
         } else if (epubPackage != null && chapterIndex + 1 < epubPackage.spine.size) {
             move(chapterIndex + 1, landingOnLastPage = false)
         }
@@ -2344,7 +2762,7 @@ class ReaderModel(
         if (layout == null) return
         positionOrigin = PositionOrigin.CHOSEN
         if (pageIndex > 0) {
-            pageIndex -= 1
+            pageIndex = maxOf(pageIndex - maxOf(pagesShown, 1), 0)
         } else if (chapterIndex > 0) {
             move(chapterIndex - 1, landingOnLastPage = true)
         }
@@ -2392,7 +2810,8 @@ class ReaderModel(
 
     /** The page a turn across a chapter boundary arrives on, and what it says about chapters stepped over. */
     private fun land(onLastPage: Boolean, skipped: List<Int>) {
-        pageIndex = if (onLastPage) maxOf((layout?.pages?.size ?: 1) - 1, 0) else 0
+        // Back onto the chapter's last spread: its last two pages, in a spread.
+        pageIndex = if (onLastPage) maxOf((layout?.pages?.size ?: 1) - maxOf(pagesShown, 1), 0) else 0
         val first = skipped.firstOrNull() ?: return
         val title = title(first, 0)
         chapterNotice = ChapterNotice(
@@ -2584,6 +3003,13 @@ class ReaderModel(
         return snapshot(layout, page)
     }
 
+    /** The right page of a spread, drawn as the left one is. */
+    fun facingSnapshot(): PageSnapshot? {
+        val layout = layout ?: return null
+        val page = facingPage ?: return null
+        return snapshot(layout, page)
+    }
+
     /**
      * What a turn one page that way would show: the next page of the same
      * layout, or across a boundary the prepared neighbour's first page — its
@@ -2658,8 +3084,7 @@ class ReaderModel(
     /** Element ids appearing on the current page, for marking the contents list. */
     fun visibleFragments(): Set<String> {
         val layout = layout ?: return emptySet()
-        val page = currentPage ?: return emptySet()
-        return fragmentIds(layout.chapter, page.characterRange).toSet()
+        return shownPages.flatMap { fragmentIds(layout.chapter, it.characterRange) }.toSet()
     }
 
     // Searching inside the book
@@ -2783,9 +3208,9 @@ class ReaderModel(
      * Starts a selection at a point, selecting the sentence there: the
      * aligner has already split this text into sentences.
      */
-    fun beginSelection(x: Double, y: Double) {
+    fun beginSelection(x: Double, y: Double, facing: Boolean = false) {
         val layout = layout ?: return
-        val page = currentPage ?: return
+        val page = page(facing) ?: return
         val index = layout.characterIndex(x, y, page) ?: return
         val range = layout.sentenceRange(index) { narratedEntry(it) != null } ?: layout.wordRange(index)
         selectionAnchor = index
@@ -2793,9 +3218,9 @@ class ReaderModel(
         selectionChapter = chapterIndex
     }
 
-    fun extendSelection(x: Double, y: Double) {
+    fun extendSelection(x: Double, y: Double, facing: Boolean = false) {
         val layout = layout ?: return
-        val page = currentPage ?: return
+        val page = page(facing) ?: return
         val anchor = selectionAnchor ?: return
         val index = layout.characterIndex(x, y, page) ?: return
         val lower = minOf(anchor, index)
@@ -2814,12 +3239,12 @@ class ReaderModel(
 
     /**
      * Drops a selection the reader has navigated away from: kept only while it
-     * is still on the visible page of the chapter it was made in.
+     * is still on a visible page (either of a spread) of the chapter it was
+     * made in.
      */
     fun clearSelectionIfStale() {
         val selection = selection ?: return
-        val page = currentPage
-        if (selectionChapter == chapterIndex && page != null && selection.intersection(page.characterRange).length > 0) return
+        if (selectionChapter == chapterIndex && shownPages.any { selection.intersection(it.characterRange).length > 0 }) return
         clearSelection()
     }
 
@@ -3085,6 +3510,29 @@ class ReaderModel(
     }
 
     suspend fun saveProgress() {
+        // The server is being asked whether another device has read on, or
+        // the reader whether to go there: nothing is written over that place
+        // until the answer. Every save comes through here — the debounce, the
+        // flush as the app goes to the background, the screen closing — and
+        // the one held is written when the hold lifts.
+        if (holdsSavesForLatestPlace) {
+            if (!latestPlaceQuestionWentUnseen()) {
+                saveWaitingOnLatestPlace = true
+                IssaLog.info("position not saved", mapOf("book" to book.title, "reason" to "awaitingLatestPlace"))
+                return
+            }
+            // Never seen, so never answered: the reader read on as before there
+            // was a question, and this save is theirs. The place is not taken as
+            // known, and the gap is cleared, so the next appearance or return to
+            // the front asks again.
+            IssaLog.warning("latest place question unseen", mapOf("book" to book.title))
+            latestPlaceOffer = null
+            latestPlaceOfferedAt = null
+        latestPlaceOfferedOn = null
+            lastLatestPlaceCheck = null
+            holdsSavesForLatestPlace = false
+            saveWaitingOnLatestPlace = false
+        }
         val page = currentPage
         val locator = locatorForCurrentPage()
         val overall = locator?.locations?.totalProgression
@@ -3139,6 +3587,8 @@ class ReaderModel(
         }
         // Nothing newer has claimed the place since: it was never taken.
         if (!accepted && placeWrites == write) settledPlace = previousPlace
+        // A place this reader wrote is not news when the server hands it back.
+        if (accepted) adoptPlaceStamp(timestamp)
         // Only a position that was actually taken reaches the widget.
         if (accepted) publishSnapshot(overall)
         // The anchor, while the narration is part of where the reader is, and
@@ -3234,7 +3684,10 @@ class ReaderModel(
      */
     fun readingBoundary(): ReadingBoundary? {
         val layout = layout ?: return null
-        val page = currentPage ?: return null
+        // The last page on screen, not the first. The saved position stays on
+        // the left page, but the right one of a spread has been read as much,
+        // and bounding here left all of it out of every answer.
+        val page = shownPages.lastOrNull() ?: return null
         val entry = readalong?.activeEntry
         val href = currentSpineHref
         // Still the voice while Ask by voice has it paused to listen: the
@@ -3257,7 +3710,7 @@ class ReaderModel(
         // page's own range is the only answer left.
         val painted = layout.paintedCharacterRange(page)
         val bounded = if (painted.length > 0) painted else page.characterRange
-        return ReadingBoundary(chapterIndex, bounded.end, chapterTitle, pageIndex + 1, ReadingBoundary.Kind.PAGE_END)
+        return ReadingBoundary(chapterIndex, bounded.end, chapterTitle, pageIndex + shownPages.size, ReadingBoundary.Kind.PAGE_END)
     }
 
     /**
@@ -3267,7 +3720,7 @@ class ReaderModel(
      */
     fun visiblePageEnd(): Int? {
         val layout = layout ?: return null
-        val page = currentPage ?: return null
+        val page = shownPages.lastOrNull() ?: return null
         val painted = layout.paintedCharacterRange(page)
         return (if (painted.length > 0) painted else page.characterRange).end
     }
@@ -3311,11 +3764,18 @@ class ReaderModel(
             /** The stored locator named a spine item outright. */
             STORED_HREF("storedHref"),
 
-            /** An audio position, placed through the media overlay. */
+            /** An audio position, placed through the media overlay by an anchor written after it. */
             AUDIO_ANCHOR("audioAnchor"),
 
             /** The whole-book fraction, which is a guess but a bounded one. */
             PROGRESSION("progression"),
+
+            /**
+             * An audio position placed by an anchor written before it: the
+             * last resort, for a position with no usable fraction, since the
+             * anchor says where the voice stopped and not where the reader went.
+             */
+            OLDER_AUDIO_ANCHOR("olderAudioAnchor"),
 
             /** Nothing this package can resolve. */
             NONE("none"),
@@ -3359,6 +3819,13 @@ class ReaderModel(
 
         /** What the reader is told when narration would not play. */
         const val NARRATION_UNPLAYABLE = "The narration here couldn't be played. Its audio file may be damaged."
+
+        /**
+         * What the reader is told when the chapter they were on would not open,
+         * and the book opened at its front instead, with their place left as it
+         * was on the server.
+         */
+        const val PLACE_KEPT = "The chapter you were on couldn't be opened here. Your place is kept."
 
         private fun unreadable(title: String?): String =
             title?.let { "Couldn't open “$it”." } ?: "Couldn't open a chapter of this book."
@@ -3407,30 +3874,83 @@ class ReaderModel(
         }
 
         /**
+         * How much older than the stored position an anchor may be and still
+         * count as written with it, in seconds. The audiobook engine writes an
+         * audio position and its anchor together, each stamped with its own
+         * reading of the clock, and the anchor's can fall a millisecond before
+         * the position's: judged strictly, this device's own listening opened
+         * the book by the audio fraction, a few points out, rather than on the
+         * sentence the anchor names. Another device's later position is
+         * minutes or days newer, not seconds.
+         */
+        const val ANCHOR_SAME_MOMENT_SECONDS = 5L
+
+        /** Whether an anchor should place the book rather than the stored position's fraction: written after it, or with it. */
+        fun anchorOutranks(anchor: AudioAnchor, storedAt: java.time.Instant?): Boolean =
+            anchor.isNewerThan(storedAt?.minusSeconds(ANCHOR_SAME_MOMENT_SECONDS))
+
+        /** The dialog's wording, in one place for the view and every test. */
+        const val LATEST_PLACE_TITLE = "Go to your latest place?"
+        const val LATEST_PLACE_GO_THERE = "Go There"
+        const val LATEST_PLACE_STAY_HERE = "Stay Here"
+
+        /**
+         * The dialog's message: how far the other device got, by its chapter
+         * and its percentage where each is known, and plainly without them.
+         *
+         * @param progression the whole-book fraction the other device wrote;
+         *   for an audio place, the audio's, which can differ from this
+         *   reader's own by a few points.
+         */
+        internal fun latestPlaceMessage(chapter: String?, progression: Double?): String {
+            val lead = "You read this book on another device more recently"
+            val name = chapter?.trim()?.takeIf { it.isNotEmpty() }
+            val percent = progression?.takeIf { it.isFinite() }?.let { ReadingProgress.percentText(it) }
+            return when {
+                name != null && percent != null -> "$lead, up to $name ($percent)."
+                name != null -> "$lead, up to $name."
+                percent != null -> "$lead, up to $percent."
+                else -> "$lead."
+            }
+        }
+
+        /**
          * Turns a stored position into a chapter to open at: a pure function
          * of what is known. An audio position is placed through the media
          * overlay by its anchor — reading its fraction as a fraction of the
          * text is the mirror image of the car resuming tens of minutes early —
          * and an href no spine entry matches falls back to the whole-book
          * progression rather than the front of the book.
+         *
+         * The anchor is trusted only when it was written after the position
+         * ([storedAt]), as `ListeningResume` already has it: narrate a while,
+         * read on in silence, and the anchor names where the voice stopped,
+         * which the reader has since left. An older anchor is the last resort,
+         * for a position with no fraction to go by.
+         *
+         * @param storedAt when the position was written (`StoredPosition.writtenAt`):
+         *   an instant, so its milliseconds never meet the anchor's seconds.
          */
-        fun resolveLanding(stored: ReadiumLocator?, anchor: AudioAnchor?, epubPackage: EpubPackage, timeline: SmilTimeline): Landing {
+        fun resolveLanding(
+            stored: ReadiumLocator?,
+            storedAt: java.time.Instant?,
+            anchor: AudioAnchor?,
+            epubPackage: EpubPackage,
+            timeline: SmilTimeline,
+        ): Landing {
             stored ?: return Landing(null, null, Landing.How.NONE)
             stored.bestMatch(epubPackage.spine.map { it.href })?.let { return Landing(it, stored, Landing.How.STORED_HREF) }
-            if (stored.isAudioScaled && anchor != null) {
-                val placed = ListeningHandoff.place(anchor, epubPackage, timeline)
-                if (placed != null) {
-                    return Landing(
-                        placed.spineIndex,
-                        ReadiumLocator(
-                            href = epubPackage.spine[placed.spineIndex].href,
-                            type = XHTML,
-                            locations = ReadiumLocator.Locations(fragments = listOf(placed.entry.fragmentId)),
-                        ),
-                        Landing.How.AUDIO_ANCHOR,
-                    )
-                }
-            }
+            val placed = if (stored.isAudioScaled && anchor != null) ListeningHandoff.place(anchor, epubPackage, timeline) else null
+            fun anchored(placed: ListeningHandoff.Placement, how: Landing.How) = Landing(
+                placed.spineIndex,
+                ReadiumLocator(
+                    href = epubPackage.spine[placed.spineIndex].href,
+                    type = XHTML,
+                    locations = ReadiumLocator.Locations(fragments = listOf(placed.entry.fragmentId)),
+                ),
+                how,
+            )
+            if (placed != null && anchor != null && anchorOutranks(anchor, storedAt)) return anchored(placed, Landing.How.AUDIO_ANCHOR)
             val progress = stored.totalProgression
             if (progress != null && progress.isFinite()) {
                 val landing = spinePosition(progress, epubPackage)
@@ -3448,6 +3968,8 @@ class ReaderModel(
                     )
                 }
             }
+            // Only an older anchor gets here placed: a newer one returned above.
+            if (placed != null) return anchored(placed, Landing.How.OLDER_AUDIO_ANCHOR)
             return Landing(null, stored, Landing.How.NONE)
         }
 

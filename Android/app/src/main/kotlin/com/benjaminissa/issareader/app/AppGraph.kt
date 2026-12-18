@@ -384,11 +384,13 @@ class AppGraph(
      * Starts a book from the car. Reported back rather than logged: a row
      * that silently does nothing at 70 mph is indistinguishable from a crash.
      *
+     * @param waitForServer false for a button's Play with nothing loaded: see
+     *   `MediaHost.startListening`.
      * @return the sentence to show, or null when it started.
      */
-    suspend fun startListeningFromCar(bookUuid: String): String? {
+    suspend fun startListeningFromCar(bookUuid: String, waitForServer: Boolean = true): String? {
         val book = app.books.firstOrNull { it.uuid == bookUuid } ?: return "That book is no longer in your library."
-        app.startListening(book, nowPlaying, settings)
+        app.startListening(book, nowPlaying, settings, waitForServer)
         return app.listeningError
     }
 

@@ -59,8 +59,13 @@ interface MediaHost {
      * Starts a book, answering with the sentence to show if it could not
      * start: `CarPlayBridge.onPlay`. Reported back rather than logged — a row
      * that silently does nothing at 70mph is indistinguishable from a crash.
+     *
+     * @param waitForServer whether the start may wait, briefly, for the server
+     *   to say where the book was left. False for Play pressed on a headset or
+     *   a car's Bluetooth with nothing loaded, which can wake the app from
+     *   nothing and must come forward within the platform's deadline.
      */
-    suspend fun startListening(bookUuid: String): String?
+    suspend fun startListening(bookUuid: String, waitForServer: Boolean = true): String?
 
     /** The rate button: through the rates a driver wants, wrapping round. */
     fun cycleRate()

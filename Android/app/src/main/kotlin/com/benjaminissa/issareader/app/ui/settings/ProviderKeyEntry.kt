@@ -169,6 +169,7 @@ internal fun ProviderKeyEntry(kind: ProviderKind, coordinator: AskCoordinator, o
                         details = {
                             MakeDefaultSwitch(kind.displayName, makeDefault) { makeDefault = it }
                             KeyConsent(AskAICopy.keyConsent(kind))
+                            SearchModelDisclosure(coordinator.searchModelDisclosure(kind))
                         },
                     ) {
                         AskPill(

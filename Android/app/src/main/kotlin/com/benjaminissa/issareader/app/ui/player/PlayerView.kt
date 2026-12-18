@@ -117,6 +117,13 @@ class NarrationFromPage(
 internal const val NOT_PLAYABLE_HINT = "The narration is too far from this page to start here. Drag the slider to choose a place."
 
 /**
+ * How the player's pieces stand: in one column, as the sheet has always drawn
+ * them, or in a row across a short, wide space — the flat half of a foldable
+ * propped open like a laptop (1.12.1). `PlayerView.Arrangement` in Swift.
+ */
+enum class PlayerArrangement { STACKED, LANDSCAPE }
+
+/**
  * The player, as the design lays it out: square audiobook art, title and
  * narrator, a scrubber, and transport whose skip buttons carry their own
  * interval so the amount is never a mystery. `PlayerView.swift`.
@@ -127,6 +134,8 @@ internal const val NOT_PLAYABLE_HINT = "The narration is too far from this page 
  * @param fromPage how to show, and start, a read-along that has not begun.
  *   Null for every host with no page to start from — the mini player, the
  *   library — whose coordinator is playing or is not one.
+ * @param arrangement in a column, as the sheet draws it, or in a row for the
+ *   flat half of a table pose.
  */
 @Composable
 internal fun PlayerView(
@@ -139,6 +148,7 @@ internal fun PlayerView(
     modifier: Modifier = Modifier,
     coverCache: CoverCache = CoverCache.shared,
     fromPage: NarrationFromPage? = null,
+    arrangement: PlayerArrangement = PlayerArrangement.STACKED,
 ) {
     // Redraw as the coordinator, its player and the sleep timer move.
     (coordinator as? Observed).observe()
@@ -203,48 +213,9 @@ internal fun PlayerView(
     // Shown under the title while a chapter is actually playing.
     val nowPlayingChapter = chapterTitle?.takeIf(ChapterNaming::isDisplayable) ?: coordinator?.displayChapterTitle
 
-    Column(
-        modifier
-            .fillMaxSize()
-            .background(Palette.paper)
-            .padding(Metrics.spacing24),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(Metrics.spacing24, Alignment.CenterVertically),
-    ) {
-        // Square art on the player, portrait on the shelf. It gives way when
-        // the phone is short, as the iPhone's `.fit` cover does.
-        Box(Modifier.weight(1f, fill = false), contentAlignment = Alignment.Center) {
-            BookCoverImage(
-                book = book,
-                session = session,
-                aspect = 1f,
-                shape = LibraryService.CoverShape.SQUARE,
-                cache = coverCache,
-                modifier = Modifier
-                    .widthIn(max = 320.dp)
-                    .aspectRatio(1f)
-                    .then(
-                        if (Palette.isEInk) {
-                            Modifier
-                        } else {
-                            Modifier.shadow(24.dp, RoundedCornerShape(Metrics.radiusSmall), ambientColor = Palette.ink.copy(alpha = 0.18f), spotColor = Palette.ink.copy(alpha = 0.18f))
-                        },
-                    )
-                    // On paper, so a placeholder's translucent tint is laid
-                    // over the page as on the shelf, not over its own shadow.
-                    .background(Palette.paper, RoundedCornerShape(Metrics.radiusSmall)),
-            )
-        }
-
-        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(Metrics.spacing4)) {
-            WrappingText(book.title, style = Typography.title, color = Palette.ink, textAlign = TextAlign.Center)
-            Text(PlayerText.byline(book), style = Typography.footnote, color = Palette.inkTertiary, textAlign = TextAlign.Center)
-            if (nowPlayingChapter != null) {
-                Text(nowPlayingChapter, style = Typography.caption, color = Palette.inkQuaternary, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 2.dp))
-            }
-        }
-
-        // The scrubber, its two times, and the book's own line.
+    // The scrubber, its two times, and the book's own line: in the column,
+    // or beside the transport in the row.
+    val scrubber: @Composable () -> Unit = {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Metrics.spacing4)) {
             Slider(
                 value = progress.toFloat().coerceIn(0f, 1f),
@@ -287,6 +258,61 @@ internal fun PlayerView(
                 )
             }
         }
+    }
+
+    if (arrangement == PlayerArrangement.LANDSCAPE) {
+        LandscapePlayer(
+            book, session, coverCache, nowPlayingChapter, scrubber, modifier,
+            transport = { Transport(coordinator, settings, nowPlaying, fromPage, pending, ::move) },
+            rate = { RateControl(coordinator, settings) },
+            sleep = { SleepTimerControl(sleepTimer) },
+        )
+        return
+    }
+
+    Column(
+        modifier
+            .fillMaxSize()
+            .background(Palette.paper)
+            .padding(Metrics.spacing24),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(Metrics.spacing24, Alignment.CenterVertically),
+    ) {
+        // Square art on the player, portrait on the shelf. It gives way when
+        // the phone is short, as the iPhone's `.fit` cover does.
+        Box(Modifier.weight(1f, fill = false), contentAlignment = Alignment.Center) {
+            BookCoverImage(
+                book = book,
+                session = session,
+                aspect = 1f,
+                shape = LibraryService.CoverShape.SQUARE,
+                cache = coverCache,
+                modifier = Modifier
+                    .widthIn(max = 320.dp)
+                    .aspectRatio(1f)
+                    .then(
+                        if (Palette.isEInk) {
+                            Modifier
+                        } else {
+                            Modifier.shadow(24.dp, RoundedCornerShape(Metrics.radiusSmall), ambientColor = Palette.ink.copy(alpha = 0.18f), spotColor = Palette.ink.copy(alpha = 0.18f))
+                        },
+                    )
+                    // On paper, so a placeholder's translucent tint is laid
+                    // over the page as on the shelf, not over its own shadow.
+                    .background(Palette.paper, RoundedCornerShape(Metrics.radiusSmall)),
+            )
+        }
+
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(Metrics.spacing4)) {
+            WrappingText(book.title, style = Typography.title, color = Palette.ink, textAlign = TextAlign.Center)
+            Text(PlayerText.byline(book), style = Typography.footnote, color = Palette.inkTertiary, textAlign = TextAlign.Center)
+            if (nowPlayingChapter != null) {
+                Text(nowPlayingChapter, style = Typography.caption, color = Palette.inkQuaternary, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 2.dp))
+            }
+        }
+
+        // The scrubber, its two times, and the book's own line.
+        scrubber()
 
         Transport(coordinator, settings, nowPlaying, fromPage, pending, ::move)
 
@@ -310,6 +336,80 @@ internal fun PlayerView(
             RateControl(coordinator, settings)
             Spacer(Modifier.weight(1f))
             SleepTimerControl(sleepTimer)
+        }
+    }
+}
+
+/**
+ * The same pieces in a row: the book, then the scrubber over the transport,
+ * then the rate over the sleep timer. Everything a hand reaches for, on the
+ * half of the phone lying flat. Swift's `landscape`.
+ */
+@Composable
+private fun LandscapePlayer(
+    book: Book,
+    session: Session?,
+    coverCache: CoverCache,
+    nowPlayingChapter: String?,
+    scrubber: @Composable () -> Unit,
+    modifier: Modifier,
+    transport: @Composable () -> Unit,
+    rate: @Composable () -> Unit,
+    sleep: @Composable () -> Unit,
+) {
+    Row(
+        modifier
+            .fillMaxSize()
+            .background(Palette.paper)
+            .padding(horizontal = Metrics.spacing32)
+            .testTag("player.landscape"),
+        horizontalArrangement = Arrangement.spacedBy(Metrics.spacing32),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            Modifier.widthIn(max = 260.dp),
+            horizontalArrangement = Arrangement.spacedBy(Metrics.spacing16),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            BookCoverImage(
+                book = book,
+                session = session,
+                aspect = 1f,
+                shape = LibraryService.CoverShape.SQUARE,
+                cache = coverCache,
+                modifier = Modifier
+                    .size(96.dp)
+                    .then(
+                        if (Palette.isEInk) {
+                            Modifier
+                        } else {
+                            Modifier.shadow(12.dp, RoundedCornerShape(Metrics.radiusSmall), ambientColor = Palette.ink.copy(alpha = 0.18f), spotColor = Palette.ink.copy(alpha = 0.18f))
+                        },
+                    )
+                    .background(Palette.paper, RoundedCornerShape(Metrics.radiusSmall)),
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(Metrics.spacing4)) {
+                Text(book.title, style = Typography.headline, color = Palette.ink, maxLines = 2)
+                Text(PlayerText.byline(book), style = Typography.caption, color = Palette.inkTertiary, maxLines = 1)
+                if (nowPlayingChapter != null) {
+                    Text(nowPlayingChapter, style = Typography.caption, color = Palette.inkQuaternary, maxLines = 1)
+                }
+            }
+        }
+        Column(
+            Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(Metrics.spacing16),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            scrubber()
+            transport()
+        }
+        Column(
+            verticalArrangement = Arrangement.spacedBy(Metrics.spacing16),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            rate()
+            sleep()
         }
     }
 }

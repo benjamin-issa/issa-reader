@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
-# Live checks: item 3 of CLAUDE.md's Android release rule, on an Android phone
-# or emulator, against one running Storyteller.
+# Live checks: Android item 3 of .agents/skills/release/rule.md, on an Android
+# phone or emulator, against one running Storyteller.
 #
 #   scripts/android-live-check.sh http://<lan-address>:8001 v2-android
 #   scripts/android-live-check.sh http://<lan-address>:8003 v3-android --serial emulator-5554
@@ -375,6 +375,12 @@ adb shell pm clear "$PACKAGE" >/dev/null
 # The answer-ready notification is asked for in context; granted here so the
 # prompt does not sit over the screens the test reads.
 adb shell pm grant "$PACKAGE" android.permission.POST_NOTIFICATIONS >/dev/null 2>&1 || true
+# Android's "Viewing full screen" notice shows the first time an app hides the
+# bars on a device, over the page the test turns. An emulator that has never
+# seen it is told it has; a phone is left as its owner has it.
+if [ "$(adb shell getprop ro.boot.qemu | tr -d '\r')" = 1 ]; then
+  adb shell settings put secure immersive_mode_confirmations confirmed >/dev/null 2>&1 || true
+fi
 
 # A file the test wrote, or nothing. The redirect is the device shell's:
 # exec-out carries the remote command's errors on the same stream as its

@@ -76,11 +76,7 @@ public final class NowPlayingController {
         self.settings = settings
         remote.commandMap = settings.commandMap
         remote.onAction = { [weak self] action in
-            guard let self, let coordinator, let settings = self.settings else { return }
-            Task {
-                await coordinator.perform(action, using: settings.commandMap)
-                self.publish()
-            }
+            self?.remoteAction(action)
         }
         remote.onSeek = { [weak self] seconds in
             guard let self, let coordinator else { return }
@@ -111,6 +107,21 @@ public final class NowPlayingController {
         // the old object's chain would go on republishing its values forever.
         observationGeneration &+= 1
         observeCommandMap(generation: observationGeneration)
+    }
+
+    /// A command from the lock screen, headphones, the car or a wheel:
+    /// performed, and then published, so the system's picture of the book is
+    /// the one the command left.
+    ///
+    /// Internal, and handing back its task, so a test can deliver a command as
+    /// the command centre does and wait for it to be done.
+    @discardableResult
+    func remoteAction(_ action: PlaybackAction) -> Task<Void, Never>? {
+        guard let coordinator, let settings else { return nil }
+        return Task {
+            await coordinator.perform(action, using: settings.commandMap)
+            self.publish()
+        }
     }
 
     /// Keeps the system's buttons in step with the reader's choices.
@@ -329,6 +340,8 @@ public final class NowPlayingController {
         // last good value in place, which is always closer to the truth.
         guard total.isFinite, total > 0, elapsed.isFinite else { return }
 
+        let rate = coordinator.player.effectiveRate
+        lastPublished = (elapsed, rate)
         remote.updateNowPlaying(
             title: book.title,
             author: book.byline,
@@ -339,10 +352,17 @@ public final class NowPlayingController {
             // From the player, not from intent: `isPlaying` stays true through a
             // buffering stall, and telling iOS the rate is 1 while the audio is
             // stopped makes its clock run away from the sound.
-            rate: coordinator.player.effectiveRate,
+            rate: rate,
             artwork: artwork,
         )
     }
+
+    /// What `publish` last handed the system: where the book was, and the rate
+    /// it was said to be moving at. The lock screen counts on from the one at
+    /// the other, so a pause that left the rate above zero would keep its
+    /// clock running over a stopped book. For tests: the system's own copy is
+    /// one for the process, and every controller in a test run writes it.
+    @ObservationIgnored private(set) var lastPublished: (elapsed: TimeInterval, rate: Float)?
 
     /// Wraps a cover for the Now Playing centre.
     ///

@@ -55,6 +55,9 @@ private struct TVReadalongContent: View {
     /// navigation — several hundred entries on a long book — and the answer
     /// changes only when the book does.
     @State private var ticks: [TVBookTimeline.Tick] = []
+    /// Whether opening the screen left the voice unstarted because a question
+    /// about a newer place was up; answering it starts the voice instead.
+    @State private var startsNarrationAfterAnswer = false
 
     /// The overscan-safe gutter, matching the shelf.
     private static let margin: CGFloat = Metrics.screenMargin
@@ -145,7 +148,22 @@ private struct TVReadalongContent: View {
                 // alone cannot deliver it: the page does not exist yet while
                 // the book is still opening, so there was nothing to focus.
                 if case .ready = model.phase { focus = .page }
-                if model.hasNarration, !model.isPlaying { await model.startNarration() }
+                // Not from under a question. A book reopened here after
+                // another device read further is checked against the server
+                // as the screen appears (`ReaderModel.checkLatestPlace`), and
+                // the voice has to start from the place the reader chooses,
+                // not from the page the question is asked over. So the check
+                // is waited for, and while its question is up the start waits
+                // for the answer.
+                await model.latestPlaceTask?.value
+                // Left, or a new page size: the screen gone has nothing to
+                // start, and the task that replaced this one starts it.
+                guard !Task.isCancelled else { return }
+                if model.latestPlaceOffer != nil {
+                    startsNarrationAfterAnswer = model.hasNarration
+                } else if model.hasNarration, !model.isPlaying {
+                    await model.startNarration()
+                }
             }
         }
         // Measure the window, not the safe-area content box.
@@ -160,6 +178,9 @@ private struct TVReadalongContent: View {
             Task { @MainActor in app.readerDidClose(model) }
         }
         .onPlayPauseCommand { Task { await model.playFromVisiblePage() } }
+        // The question about a newer place on another device, as the phone and
+        // the Mac ask it. Menu answers Stay Here, as the cancel button.
+        .latestPlaceAlert(model: model) { startNarrationAfterAnswer() }
         // No `.onExitCommand` here, deliberately. Adding one and calling
         // `dismiss()` from it made a single Menu press pop twice — out of the
         // book and then out of the app to the tvOS home screen. The stack
@@ -178,6 +199,24 @@ private struct TVReadalongContent: View {
         model.style = TVReaderStyle.derive(
             from: settings.readerStyle, publisherFamily: model.style.publisherFamily,
         )
+    }
+
+    /// The start the question about a newer place held back, once it is
+    /// answered either way.
+    ///
+    /// Only that one: a question put later, over a book the reader had paused
+    /// themselves, leaves it paused. And after Go There has landed, which it
+    /// does in the model's `latestPlaceTask`. The voice starts from the page on
+    /// screen, so started at once it would begin on the page the question was
+    /// asked over.
+    private func startNarrationAfterAnswer() {
+        guard startsNarrationAfterAnswer else { return }
+        startsNarrationAfterAnswer = false
+        Task {
+            await model.latestPlaceTask?.value
+            guard model.isOnScreen, model.hasNarration, !model.isPlaying else { return }
+            await model.startNarration()
+        }
     }
 
     private func centred(@ViewBuilder content: () -> some View) -> some View {

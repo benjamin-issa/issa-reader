@@ -113,10 +113,14 @@ class FakeHost(
 
     override suspend fun awaitLibrary() = Unit
 
-    override suspend fun startListening(bookUuid: String): String? {
+    override suspend fun startListening(bookUuid: String, waitForServer: Boolean): String? {
         started += bookUuid
+        startsWaitingForServer += waitForServer
         return startFailures[bookUuid]
     }
+
+    /** Whether each start in [started] might wait for the server, in the same order. */
+    val startsWaitingForServer = mutableListOf<Boolean>()
 
     /** The real cycle's arithmetic, on this host's rate. */
     override fun cycleRate() {

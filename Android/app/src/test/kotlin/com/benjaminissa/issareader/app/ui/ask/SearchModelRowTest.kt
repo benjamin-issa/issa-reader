@@ -81,11 +81,25 @@ class SearchModelRowTest {
         remove = { asked += "remove" },
     )
 
-    private fun show(state: EmbeddingModelState, preparing: Boolean = false) = compose.setContent {
+    private fun show(
+        state: EmbeddingModelState,
+        preparing: Boolean = false,
+        waiting: Boolean = false,
+        question: Boolean = false,
+    ) = compose.setContent {
         IssaTheme(darkTheme = false) {
             AskAISettingsContent(
-                AskAIPageState(switchOn = true, searchModel = SearchModelRow(state, size), searchPreparing = preparing),
-                AskAIPageActions(searchModel = actions(), howItWorks = { asked += "how" }),
+                AskAIPageState(
+                    switchOn = true,
+                    searchModel = SearchModelRow(state, size, waiting = waiting),
+                    searchPreparing = preparing,
+                    searchModelQuestion = question,
+                ),
+                AskAIPageActions(
+                    searchModel = actions(),
+                    howItWorks = { asked += "how" },
+                    answerSearchModelQuestion = { asked += "answer:$it" },
+                ),
             )
         }
     }
@@ -125,6 +139,29 @@ class SearchModelRowTest {
         assertEquals(listOf("cancel"), asked)
     }
 
+    /** 1.12.1: an automatic download waiting for Wi-Fi says so, keeps its Cancel, and never says it failed. */
+    @Test
+    fun `an automatic download waiting for Wi-Fi says so, and can still be cancelled`() {
+        show(EmbeddingModelState.Downloading(0.3), waiting = true)
+        compose.onNodeWithText("Waiting for Wi-Fi").assertIsDisplayed()
+        compose.onNodeWithText("Downloading…").assertDoesNotExist()
+        compose.onNodeWithText("Couldn’t download").assertDoesNotExist()
+        compose.onNodeWithTag("settings.ask.searchModel.cancel").performClick()
+        assertEquals(listOf("cancel"), asked)
+    }
+
+    /** 1.12.1: a place turned on away from Wi-Fi asks Download now or Wait for Wi-Fi, and each answer is passed on. */
+    @Test
+    fun `the question after a place is turned on away from Wi-Fi offers Download now and Wait for Wi-Fi`() {
+        show(EmbeddingModelState.NotInstalled, question = true)
+        compose.onNodeWithText("Download the search model now?").assertIsDisplayed()
+        compose.onNodeWithText("The search model is 164.6 MB. You’re not on Wi-Fi, so downloading it now will use your mobile data.").assertIsDisplayed()
+        compose.onNodeWithTag("settings.ask.searchModel.question.wait", useUnmergedTree = true).performClick()
+        assertEquals(listOf("answer:false"), asked)
+        compose.onNodeWithTag("settings.ask.searchModel.question.now", useUnmergedTree = true).performClick()
+        assertEquals(listOf("answer:false", "answer:true"), asked)
+    }
+
     @Test
     fun `the percentage is the nearest whole one`() {
         var state: EmbeddingModelState by mutableStateOf(EmbeddingModelState.Downloading(0.0))
@@ -147,7 +184,11 @@ class SearchModelRowTest {
         compose.onNodeWithTag("settings.ask.searchModel.remove").performClick()
         assertEquals("removed without asking", emptyList<String>(), asked)
         compose.onNodeWithText("Remove on-device search model?").assertIsDisplayed()
-        compose.onNodeWithText("Removing the model frees 164.6 MB on this phone. You can download it again later.").assertIsDisplayed()
+        // What it does, where questions go without it, and that it stays away (1.12.1).
+        compose.onNodeWithText(
+            "Ask AI uses it to find the parts of a book a question needs. Without it, questions use keyword search. " +
+                "Removing it frees 164.6 MB on this phone, and it won’t download again unless you tap Download.",
+        ).assertIsDisplayed()
         compose.onNodeWithText("Remove (164.6 MB)").assertIsDisplayed()
 
         // Cancel keeps it.
@@ -159,6 +200,14 @@ class SearchModelRowTest {
         compose.onNodeWithText("Remove (164.6 MB)").performClick()
         assertEquals(listOf("remove"), asked)
         compose.onNodeWithText("Remove on-device search model?").assertDoesNotExist()
+    }
+
+    /** 1.12.1: ready, the card says why the model is there, for a reader who never tapped Download. */
+    @Test
+    fun `ready, the card says what the model is for`() {
+        show(EmbeddingModelState.Ready)
+        compose.onNodeWithTag("settings.ask.searchModel.why", useUnmergedTree = true).assertExists()
+        compose.onNodeWithText("Helps Ask AI find the parts of a book a question needs. It runs on this ${AskDevice.noun}.").assertExists()
     }
 
     @Test

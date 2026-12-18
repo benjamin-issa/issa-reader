@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Release tests: items 1 and 2 of the release rule in CLAUDE.md, in one run.
+# Release tests: items 1 and 2 of .agents/skills/release/rule.md, in one run.
 #
 #   scripts/release-tests.sh                   # every package suite, then IssaSharedTests
 #   scripts/release-tests.sh --only packages   # the package suites alone
@@ -86,7 +86,7 @@ finish() {
     echo "when         $(date -u +%Y-%m-%dT%H:%M:%SZ)"
     # Which aligned books the real-alignment suites read: told apart only by
     # where they are staged, so the record says which bytes they were.
-    for book in /tmp/pw2.epub /tmp/pw3.epub /tmp/pw3-loop.epub /tmp/pw3-beta59.epub /tmp/pw3-loop-beta59.epub /tmp/pw3-beta56.epub /tmp/pw3-loop-beta56.epub /tmp/pw3-beta49.epub /tmp/pw3-loop-beta49.epub /tmp/pw3-beta46.epub /tmp/pw3-loop-beta46.epub /tmp/pw3-beta40.epub /tmp/pw3-loop-beta40.epub; do
+    for book in /tmp/pw2.epub /tmp/pw3.epub /tmp/pw3-loop.epub /tmp/pw3-beta61.epub /tmp/pw3-loop-beta61.epub /tmp/pw3-beta59.epub /tmp/pw3-loop-beta59.epub /tmp/pw3-beta56.epub /tmp/pw3-loop-beta56.epub /tmp/pw3-beta49.epub /tmp/pw3-loop-beta49.epub /tmp/pw3-beta46.epub /tmp/pw3-loop-beta46.epub /tmp/pw3-beta40.epub /tmp/pw3-loop-beta40.epub; do
       if [ -f "$book" ]; then
         echo "staged       $book sha256 $(shasum -a 256 "$book" | cut -c1-16)"
       else

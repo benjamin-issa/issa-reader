@@ -28,17 +28,29 @@ struct PhoneNowPlayingRowLabel: View {
     let row: PhoneNowPlayingRow
 
     var body: some View {
+        PlayingRowLabel(systemImage: "iphone", title: PhoneNowPlayingRow.title, bookTitle: row.bookTitle)
+    }
+}
+
+/// A row that says something is playing, and where: a glyph for the device,
+/// what it says, and the book under it where it is known.
+struct PlayingRowLabel: View {
+    let systemImage: String
+    let title: String
+    let bookTitle: String?
+
+    var body: some View {
         HStack(spacing: 8) {
-            Image(systemName: "iphone")
+            Image(systemName: systemImage)
                 .font(.body)
                 .foregroundStyle(WatchColors.accent.color)
                 .frame(width: 22)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
-                Text(PhoneNowPlayingRow.title)
+                Text(title)
                     .font(.footnote.weight(.semibold))
                     .fixedSize(horizontal: false, vertical: true)
-                if let bookTitle = row.bookTitle {
+                if let bookTitle {
                     // Whole, as every title on the Watch is: its last word may
                     // be the one that says which book.
                     Text(bookTitle)
@@ -56,6 +68,24 @@ struct PhoneNowPlayingRowLabel: View {
         .frame(minHeight: 28)
         .watchCard()
         .contentShape(Rectangle())
+    }
+}
+
+/// "Playing on Watch", pressed: the Watch's own player, on the book that is
+/// sounding. Home's, as the iPhone's row is, for a wearer who has left the
+/// player while it plays.
+struct WatchPlayingRowButton: View {
+    static let identifier = "watch.home.watchPlaying"
+
+    @Environment(WatchAppModel.self) private var model
+    let row: WatchPlayingRow
+
+    var body: some View {
+        Button { model.openWatchPlayer(bookID: row.bookID) } label: {
+            PlayingRowLabel(systemImage: "applewatch", title: WatchPlayingRow.title, bookTitle: row.bookTitle)
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(Self.identifier)
     }
 }
 
@@ -99,21 +129,27 @@ struct PhoneNowPlayingTimeline<Content: View>: View {
 }
 
 extension WatchAppModel {
-    /// watchOS brought the app to the front because the iPhone started
-    /// audio: Now Playing for it, unless `PhoneNowPlayingPush` says not.
-    func phoneStartedAudio() {
-        let watchIsPlaying = player.player?.session.isPlaying == true
-        guard PhoneNowPlayingPush.opens(isShowing: path.last == .phoneNowPlaying, watchIsPlaying: watchIsPlaying)
-        else { return }
-        path.append(.phoneNowPlaying)
+    /// Now Playing for the iPhone's audio, from a press: the first screen's
+    /// row, or "Now Playing" after Play on iPhone. Lower in the stack
+    /// already, the stack is cut back to it rather than a second pushed.
+    func openPhoneNowPlaying() {
+        if let next = WatchListeningRoute.path(
+            path, to: .phoneNowPlaying, screen: WatchRoute.destination(of:), make: WatchRoute.init(destination:))
+        {
+            path = next
+        }
         player.player?.phoneNowPlayingOpened()
     }
 
-    /// Now Playing for the iPhone's audio, from a press: the first screen's
-    /// row, or "Now Playing" after Play on iPhone.
-    func openPhoneNowPlaying() {
-        guard path.last != .phoneNowPlaying else { return }
-        path.append(.phoneNowPlaying)
-        player.player?.phoneNowPlayingOpened()
+    /// The Watch's player, from Home's "Playing on Watch": its own screen
+    /// if one is in the stack, and never a second for the same book. Opened
+    /// without playing, so a press never stops or starts the book.
+    func openWatchPlayer(bookID: String) {
+        if let next = WatchListeningRoute.path(
+            path, to: .watchPlayer(bookID: bookID), screen: WatchRoute.destination(of:),
+            make: WatchRoute.init(destination:))
+        {
+            path = next
+        }
     }
 }

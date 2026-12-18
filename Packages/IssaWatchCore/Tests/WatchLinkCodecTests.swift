@@ -34,6 +34,7 @@ struct WatchLinkCodecTests {
         #expect(names["auth-grant"] == "auth.grant")
         #expect(names["auth-none"] == "auth.none")
         #expect(names["bookmark-add"] == "bookmark.add")
+        #expect(names["bookmark-add-owned"] == "bookmark.add")
         #expect(names["handoff-ready"] == "handoff.ready")
         #expect(names["command-remove"] == "command")
         #expect(names["command-sign-out"] == "command")
@@ -53,6 +54,48 @@ struct WatchLinkCodecTests {
         let numbered = PhoneTransfer.remove(bookID: "book-dracula", revision: 7).propertyList
         #expect(numbered["rev"] as? Int == 7)
         #expect(PhoneTransfer.signOut.propertyList["op"] as? String == "signOut")
+    }
+
+    /// The owner rides beside the annotation, as two keys an older iPhone
+    /// does not know and passes over; a Watch that does not say writes
+    /// neither.
+    @Test("a bookmark's owner is two keys beside it, and is written only when there is one")
+    func bookmarkOwnerKeys() throws {
+        let owned = WatchTransfer.bookmarkAdd(LinkSamples.bookmark, owner: LinkSamples.bookmarkOwner).propertyList
+        #expect(Set(owned.keys) == ["v", "t", "annotation", "server", "account"])
+        #expect(owned["server"] as? String == LinkSamples.server)
+        #expect(owned["account"] as? String == "account-1")
+        let ownerless = WatchTransfer.bookmarkAdd(LinkSamples.bookmark).propertyList
+        #expect(Set(ownerless.keys) == ["v", "t", "annotation"])
+        #expect(ownerless["annotation"] as? Data == owned["annotation"] as? Data, "the bookmark itself is the same")
+    }
+
+    @Test("a bookmark with half an owner, or an empty one, is read with none, and is not refused")
+    func halfAnOwner() throws {
+        let owned = try crossed(
+            WatchTransfer.bookmarkAdd(LinkSamples.bookmark, owner: LinkSamples.bookmarkOwner).propertyList)
+        for missing in ["server", "account"] {
+            var half = owned
+            half[missing] = nil
+            #expect(try WatchTransfer(propertyList: half) == .bookmarkAdd(LinkSamples.bookmark, owner: nil))
+            half[missing] = ""
+            #expect(try WatchTransfer(propertyList: half) == .bookmarkAdd(LinkSamples.bookmark, owner: nil))
+            half[missing] = 7
+            #expect(try WatchTransfer(propertyList: half) == .bookmarkAdd(LinkSamples.bookmark, owner: nil))
+        }
+    }
+
+    @Test("an owner's library is read in the form the Watch files it under")
+    func ownerServerIsCanonical() throws {
+        var owned = try crossed(
+            WatchTransfer.bookmarkAdd(LinkSamples.bookmark, owner: LinkSamples.bookmarkOwner).propertyList)
+        owned["server"] = "HTTPS://Library.Example.com:443/"
+        guard case let .bookmarkAdd(_, owner) = try WatchTransfer(propertyList: owned) else {
+            Issue.record("not a bookmark")
+            return
+        }
+        #expect(owner == LinkSamples.bookmarkOwner)
+        #expect(owner?.server == LinkSamples.server)
     }
 
     /// A later version adds keys. This one reads what it knows, at every
@@ -333,5 +376,15 @@ struct WatchLinkFixtureTests {
         // device reads the copy it kept.
         let settings = try #require(try Self.fixture("phone-context")["settings"] as? [String: Any])
         #expect(WatchSettings(propertyList: settings) == LinkSamples.settings)
+    }
+
+    /// A Watch before 1.12.1 (85) says nothing of whose a bookmark is, and
+    /// one from then on says it beside the same annotation.
+    @Test("an older Watch's bookmark reads with no owner, and a newer one's with its owner")
+    func bookmarkOwners() throws {
+        let older = try WatchTransfer(propertyList: try Self.fixture("bookmark-add"))
+        #expect(older == .bookmarkAdd(LinkSamples.bookmark, owner: nil))
+        let newer = try WatchTransfer(propertyList: try Self.fixture("bookmark-add-owned"))
+        #expect(newer == .bookmarkAdd(LinkSamples.bookmark, owner: LinkSamples.bookmarkOwner))
     }
 }

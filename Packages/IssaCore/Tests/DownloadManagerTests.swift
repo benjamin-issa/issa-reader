@@ -929,6 +929,8 @@ struct DownloadFenceTests {
         await settle { subject.state(for: job)?.fraction == 0.5 }
         #expect(subject.state(for: job)?.fraction == 0.5, "the restarted transfer is under way")
 
+        var failed: [DownloadManager.Job] = []
+        subject.onFailed = { failed.append($0) }
         // The system reclaims it: a cancellation nobody here asked for.
         subject.urlSession(
             URLSession.shared, task: restarted,
@@ -938,6 +940,29 @@ struct DownloadFenceTests {
         #expect(subject.state(for: job)?.isFailure == true,
                 "swallowed as a pause, the row stays at downloading with nothing behind it")
         #expect(!subject.hasTask(for: job))
+        #expect(failed == [job], "an interruption nobody asked for is a failure its caller is told of")
+        await subject.shutDown()
+    }
+
+    /// The app's own cancel is not a failure: whoever cancelled already knows.
+    @Test("a cancel the app asked for is not reported as a failure")
+    func aCancelIsNotAFailure() async {
+        let subject = manager(books: temporary())
+        let job = DownloadManager.Job(bookUUID: "b", format: .ebook)
+        var failed: [DownloadManager.Job] = []
+        subject.onFailed = { failed.append($0) }
+        await subject.start(job)
+        let task = URLSession.shared.downloadTask(with: unreachableServer.appending(path: "file"))
+        task.taskDescription = subject.liveTaskDescription(for: job)
+
+        subject.cancel(job)
+        subject.urlSession(
+            URLSession.shared, task: task,
+            didCompleteWithError: NSError(domain: NSURLErrorDomain, code: NSURLErrorCancelled))
+        for _ in 0 ..< 5 { await Task.yield() }
+
+        #expect(failed.isEmpty)
+        #expect(subject.state(for: job) == nil)
         await subject.shutDown()
     }
 
@@ -1311,5 +1336,180 @@ struct DownloadRemakeTests {
         #expect(await subject.remake(paused) == false)
         #expect(subject.state(for: paused) == .paused(fractionCompleted: 0))
         await subject.shutDown()
+    }
+}
+
+/// "Download over Wi-Fi only" on a metered connection, and the size of what
+/// is downloaded.
+///
+/// The app's refusal let a book of 20 MB or less through on mobile data, and
+/// the transfer, made with `allowsCellularAccess = !wifiOnly`, then waited
+/// for Wi-Fi: the reader looked at "Starting…" for as long as they stayed on
+/// cellular. The two now ask one rule, `holdsForWiFi`, and what the reader
+/// did not ask for themselves — the hidden copies for Ask across a series,
+/// the Watch's books — still waits whatever its size.
+///
+/// `.serialized`: `wifiOnly` writes the preference into
+/// `UserDefaults.standard`, and each test puts it back. Real transfers on a
+/// background session of the test's own, against an address no request
+/// reaches, so each waits and its request can be read.
+@Suite("Wi-Fi only and the size of a download", .serialized)
+@MainActor
+struct DownloadWiFiOnlyTests {
+    static let wifiOnlyKey = "issa.downloads.wifiOnly"
+
+    /// A manager under Wi-Fi only (or not), and the preference as it was.
+    @MainActor
+    struct Rig {
+        let manager: DownloadManager
+        let wifiOnlyWas: Any?
+
+        init(wifiOnly: Bool) {
+            wifiOnlyWas = UserDefaults.standard.object(forKey: DownloadWiFiOnlyTests.wifiOnlyKey)
+            manager = DownloadManager(
+                baseURL: unreachableServer,
+                tokens: StubTokens(),
+                identifier: "test.\(UUID().uuidString)",
+                fenceStore: nil,
+                destinationFor: { _ in URL(fileURLWithPath: "/dev/null") },
+            )
+            manager.wifiOnly = wifiOnly
+        }
+
+        func tearDown() async {
+            await manager.shutDown()
+            if let wifiOnlyWas {
+                UserDefaults.standard.set(wifiOnlyWas, forKey: DownloadWiFiOnlyTests.wifiOnlyKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: DownloadWiFiOnlyTests.wifiOnlyKey)
+            }
+        }
+
+        /// Whether the transfer `start` made for `job` may use cellular.
+        func allowsCellular(_ job: DownloadManager.Job) -> Bool? {
+            manager.request(for: job)?.allowsCellularAccess
+        }
+    }
+
+    static func job(_ name: String) -> DownloadManager.Job {
+        DownloadManager.Job(bookUUID: name, format: .readaloud)
+    }
+
+    /// Each size, and whether the reader's own download of it goes onto a
+    /// metered connection under Wi-Fi only. 20,000,000 bytes exactly goes, as
+    /// it did under the refusal's `> 20_000_000`; zero and unknown do not.
+    static let sizes: [(bytes: Int64?, goes: Bool)] = [
+        (nil, false), (-1, false), (0, false), (1, true), (4_000_000, true),
+        (20_000_000, true), (20_000_001, false), (25_000_000, false),
+    ]
+
+    @Test("the rule: under Wi-Fi only, the reader's own book of 20 MB or less goes, and nothing else")
+    func theRule() {
+        #expect(DownloadManager.meteredAllowance == 20_000_000)
+        for (bytes, goes) in Self.sizes {
+            let size = bytes.map(String.init) ?? "unknown"
+            #expect(DownloadManager.holdsForWiFi(wifiOnly: true, expectedBytes: bytes, readersOwn: true) == !goes,
+                    "the reader's own, \(size) bytes")
+            #expect(DownloadManager.holdsForWiFi(wifiOnly: true, expectedBytes: bytes, readersOwn: false),
+                    "fetched for the reader, \(size) bytes: held whatever its size")
+            #expect(!DownloadManager.holdsForWiFi(wifiOnly: false, expectedBytes: bytes, readersOwn: true),
+                    "the switch off holds nothing: the reader's own, \(size) bytes")
+            #expect(!DownloadManager.holdsForWiFi(wifiOnly: false, expectedBytes: bytes, readersOwn: false),
+                    "the switch off holds nothing: fetched for the reader, \(size) bytes")
+        }
+    }
+
+    @Test("a manager asks the rule under its own switch")
+    func theManagersSwitch() async {
+        let rig = Rig(wifiOnly: true)
+        #expect(!rig.manager.holdsForWiFi(expectedBytes: 4_000_000, readersOwn: true))
+        #expect(rig.manager.holdsForWiFi(expectedBytes: 4_000_000, readersOwn: false))
+        rig.manager.wifiOnly = false
+        #expect(!rig.manager.holdsForWiFi(expectedBytes: 4_000_000, readersOwn: false))
+        await rig.tearDown()
+    }
+
+    /// The bug itself: let through by the refusal, barred by the transfer.
+    @Test("under Wi-Fi only, the reader's own small book may use cellular")
+    func theReadersSmallBookMayUseCellular() async {
+        let rig = Rig(wifiOnly: true)
+        let small = Self.job("small")
+        await rig.manager.start(small, expectedBytes: 4_000_000, readersOwn: true)
+        #expect(rig.manager.state(for: small) == .queued)
+        #expect(rig.allowsCellular(small) == true, "the small book the refusal let through waited for Wi-Fi")
+        #expect(!rig.manager.isHeldOffCellular(small))
+        await rig.tearDown()
+    }
+
+    /// The hidden series copy starts with its size and nothing else; the
+    /// Watch with neither. Keyed on size alone, both would go onto cellular.
+    @Test("under Wi-Fi only, what the reader did not ask for stays off cellular, whatever its size")
+    func notTheReadersOwnStaysOffCellular() async {
+        let rig = Rig(wifiOnly: true)
+        let series = Self.job("series")
+        let watch = Self.job("watch")
+        await rig.manager.start(series, expectedBytes: 4_000_000)
+        await rig.manager.start(watch)
+        #expect(rig.allowsCellular(series) == false, "the hidden series copy went onto cellular")
+        #expect(rig.allowsCellular(watch) == false, "the Watch's book went onto cellular")
+        #expect(rig.manager.isHeldOffCellular(series))
+        #expect(rig.manager.isHeldOffCellular(watch))
+        await rig.tearDown()
+    }
+
+    @Test("under Wi-Fi only, the reader's own book of unknown size or over 20 MB stays off cellular")
+    func theReadersLargeBookStaysOffCellular() async {
+        let rig = Rig(wifiOnly: true)
+        let unknown = Self.job("unknown")
+        let large = Self.job("large")
+        await rig.manager.start(unknown, readersOwn: true)
+        await rig.manager.start(large, expectedBytes: 25_000_000, readersOwn: true)
+        #expect(rig.allowsCellular(unknown) == false, "a size the server did not state is not a small one")
+        #expect(rig.allowsCellular(large) == false)
+        await rig.tearDown()
+    }
+
+    /// The control: with the switch off, everything may use cellular, as
+    /// before.
+    @Test("with Wi-Fi only off, every transfer may use cellular")
+    func switchOffAllowsEverything() async {
+        let rig = Rig(wifiOnly: false)
+        let series = Self.job("series")
+        let large = Self.job("large")
+        await rig.manager.start(series, expectedBytes: 4_000_000)
+        await rig.manager.start(large, expectedBytes: 25_000_000, readersOwn: true)
+        #expect(rig.allowsCellular(series) == true)
+        #expect(rig.allowsCellular(large) == true)
+        #expect(!rig.manager.isHeldOffCellular(series))
+        await rig.tearDown()
+    }
+
+    @Test("a job with no transfer is not held off cellular")
+    func noTransferIsNotHeld() async {
+        let rig = Rig(wifiOnly: true)
+        #expect(!rig.manager.isHeldOffCellular(Self.job("never")))
+        await rig.tearDown()
+    }
+
+    /// What an older build left in the field, and what the app does when the
+    /// reader asks again: cancelled and started afresh, the new transfer may
+    /// use cellular.
+    @Test("a transfer held off cellular, cancelled and started again as the reader's own, may use cellular")
+    func aHeldTransferMadeAgainMayUseCellular() async {
+        let rig = Rig(wifiOnly: true)
+        let job = Self.job("stuck")
+        await rig.manager.start(job, expectedBytes: 4_000_000)
+        #expect(rig.manager.isHeldOffCellular(job))
+
+        // Asked again without the cancel, `start` finds it under way.
+        await rig.manager.start(job, expectedBytes: 4_000_000, readersOwn: true)
+        #expect(rig.allowsCellular(job) == false, "a second start replaced a transfer under way")
+
+        rig.manager.cancel(job)
+        await rig.manager.start(job, expectedBytes: 4_000_000, readersOwn: true)
+        #expect(rig.manager.state(for: job) == .queued)
+        #expect(rig.allowsCellular(job) == true)
+        #expect(!rig.manager.isHeldOffCellular(job))
+        await rig.tearDown()
     }
 }

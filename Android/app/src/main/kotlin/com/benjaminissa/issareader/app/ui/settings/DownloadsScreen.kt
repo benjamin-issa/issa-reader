@@ -15,6 +15,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -26,25 +27,32 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
+import com.benjaminissa.issareader.app.ask.AskAICopy
+import com.benjaminissa.issareader.app.ask.SearchModelCopy
 import com.benjaminissa.issareader.app.model.AppModel
 import com.benjaminissa.issareader.app.model.DownloadsScreen as DownloadDecisions
 import com.benjaminissa.issareader.app.ui.downloads.DownloadsPlacement
 import com.benjaminissa.issareader.app.ui.downloads.downloadsSection
 import com.benjaminissa.issareader.app.ui.downloads.rememberDownloadsSectionState
+import com.benjaminissa.issareader.app.ui.shell.LocalAppEnvironment
 import com.benjaminissa.issareader.core.download.BookContentService
+import com.benjaminissa.issareader.core.download.DownloadManager
 import com.benjaminissa.issareader.core.download.DownloadsInventory
+import com.benjaminissa.issareader.core.model.Book
 import com.benjaminissa.issareader.core.model.ByteCountText
 import com.benjaminissa.issareader.ui.ButtonRow
 import com.benjaminissa.issareader.ui.DialogTextButton
 import com.benjaminissa.issareader.ui.Metrics
 import com.benjaminissa.issareader.ui.Palette
 import com.benjaminissa.issareader.ui.PaperAlertDialog
+import com.benjaminissa.issareader.ui.PaperRowFrame
 import com.benjaminissa.issareader.ui.PaperRowContent
 import com.benjaminissa.issareader.ui.SystemText
 import com.benjaminissa.issareader.ui.ToggleRow
@@ -74,6 +82,11 @@ internal fun DownloadsScreen(app: AppModel, onBack: (() -> Unit)?, scanned: Down
     var confirmingSweep by remember { mutableStateOf(false) }
     // Not snapshot state in the download manager, so mirrored here for the switch.
     var wifiOnly by remember { mutableStateOf(app.wifiOnlyDownloads) }
+    // The search model's row removes through Ask, as its card does (1.12.1).
+    val ask = LocalAppEnvironment.current.ask
+    // Read so the hidden fetches' rows follow their transfers (1.12.1).
+    app.downloads?.states?.collectAsState()
+    var confirmingModelRemoval by remember { mutableStateOf(false) }
 
     // Rows appear and disappear as transfers finish, so the totals follow
     // rather than being read once — and one keyed effect, because two scans of
@@ -87,12 +100,14 @@ internal fun DownloadsScreen(app: AppModel, onBack: (() -> Unit)?, scanned: Down
         app.downloadedUuids.size,
         app.books.size,
         app.pendingRemoval?.id,
+        app.seriesHiddenUuids,
+        ask?.searchModelState,
     )
     if (scanned == null) {
         LaunchedEffect(refreshKey) {
             inventory = DownloadsInventory.scan(
                 books = app.books,
-                downloaded = DownloadDecisions.onDisk(app.downloadedUuids, app.pendingRemoval),
+                downloaded = DownloadDecisions.onDisk(app.downloadedUuids, app.pendingRemoval, app.seriesHiddenUuids),
                 scope = DownloadsInventory.Scope.EVERYTHING,
             )
         }
@@ -126,6 +141,36 @@ internal fun DownloadsScreen(app: AppModel, onBack: (() -> Unit)?, scanned: Down
         // the inventory this screen has already scanned.
         downloadsSection(sectionState, placement = DownloadsPlacement.MANAGE)
 
+        // The search model, which may have come with an account rather than
+        // from a tap (1.12.1): its size, and Remove behind the card's question.
+        if (inventory.searchModelBytes > 0 && ask != null) {
+            paperSection(key = "searchModel", header = SEARCH_MODEL_HEADER) {
+                row { SearchModelStorageRow(inventory.searchModelBytes) { confirmingModelRemoval = true } }
+            }
+        }
+
+        // The hidden copies for Ask across a series (1.12.1): listed here and
+        // nowhere else — those still to come first, then those on the device
+        // with their sizes — each with a Remove that is remembered.
+        val seriesCopies = DownloadDecisions.seriesCopies(inventory, app.pendingRemoval)
+        val seriesFetches = app.seriesFetches
+        if (seriesCopies.isNotEmpty() || seriesFetches.isNotEmpty()) {
+            paperSection(key = "seriesCopies", header = SERIES_COPIES_HEADER, footer = AskAICopy.SERIES_HIDDEN_NOTE) {
+                for (fetch in seriesFetches) {
+                    row {
+                        SeriesCopyRow(fetch.book, seriesFetchLine(fetch.state, app.seriesFetchesHeld)) { app.removeSeriesFetch(fetch.book.uuid) }
+                    }
+                }
+                for (item in seriesCopies) {
+                    row {
+                        SeriesCopyRow(item.book, "${item.format.displayName} · ${ByteCountText.text(item.bytes)}") {
+                            app.removeSeriesCopy(item.book.uuid, item.book.title)
+                        }
+                    }
+                }
+            }
+        }
+
         // Offered rather than swept automatically, and only once the catalogue
         // has actually arrived: "absent from the library" is not the same
         // claim as "the reader no longer owns it" while a refresh has failed
@@ -149,6 +194,34 @@ internal fun DownloadsScreen(app: AppModel, onBack: (() -> Unit)?, scanned: Down
                 }
             }
         }
+    }
+
+    if (confirmingModelRemoval && ask != null) {
+        val size = ByteCountText.text(inventory.searchModelBytes)
+        PaperAlertDialog(
+            onDismissRequest = { confirmingModelRemoval = false },
+            title = { Text(SearchModelCopy.REMOVE_TITLE, style = SystemText.title3, color = Palette.ink) },
+            text = { Text(SearchModelCopy.removeMessage(size), style = SystemText.subheadline, color = Palette.inkSecondary) },
+            confirmButton = {
+                DialogTextButton(onClick = {
+                    confirmingModelRemoval = false
+                    ask.removeSearchModel()
+                    removals += 1
+                }) {
+                    Text(
+                        SearchModelCopy.removeConfirm(size),
+                        style = SystemText.subheadline.copy(fontWeight = FontWeight.SemiBold),
+                        color = dialogButtonColor(destructive = true),
+                        modifier = Modifier.testTag("downloads.searchModel.remove.confirm"),
+                    )
+                }
+            },
+            dismissButton = {
+                DialogTextButton(onClick = { confirmingModelRemoval = false }) {
+                    Text(SearchModelCopy.CANCEL, style = SystemText.subheadline.copy(fontWeight = FontWeight.SemiBold), color = dialogButtonColor(destructive = false))
+                }
+            },
+        )
     }
 
     // Gated as the section is: a refresh landing while this is open can take
@@ -181,6 +254,70 @@ internal fun DownloadsScreen(app: AppModel, onBack: (() -> Unit)?, scanned: Down
                 }
             },
         )
+    }
+}
+
+/** The heading over the search model's row (1.12.1), and its band's name. */
+internal const val SEARCH_MODEL_HEADER = "Search model"
+
+/** The search model on Downloads & storage: what it is, its size, and Remove. */
+@Composable
+private fun SearchModelStorageRow(bytes: Long, onRemove: () -> Unit) {
+    PaperRowFrame(Modifier.testTag("downloads.searchModel")) {
+        Column(
+            Modifier.weight(1f).semantics(mergeDescendants = true) {},
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(SearchModelCopy.TITLE, style = SystemText.body, color = Palette.ink)
+            Text(ByteCountText.text(bytes), style = SystemText.footnote, color = Palette.inkSecondary)
+        }
+        TextButton(
+            onClick = onRemove,
+            modifier = Modifier
+                .testTag("downloads.searchModel.remove")
+                .semantics { contentDescription = "Remove ${SearchModelCopy.TITLE}" },
+        ) {
+            Text(SearchModelCopy.REMOVE, style = SystemText.subheadline.copy(fontWeight = FontWeight.SemiBold), color = Palette.alert)
+        }
+    }
+}
+
+/** The heading over the hidden copies for Ask across a series. */
+internal const val SERIES_COPIES_HEADER = "For Ask across a series"
+
+/**
+ * A hidden fetch's line: on its way, with how far; held for Wi-Fi; or
+ * waiting its turn.
+ */
+internal fun seriesFetchLine(state: DownloadManager.State?, held: Boolean): String = when {
+    state is DownloadManager.State.Downloading -> AskAICopy.seriesHiddenDownloading((state.fractionCompleted * 100).toInt())
+    held -> AskAICopy.SERIES_HIDDEN_WAITING_FOR_WIFI
+    else -> AskAICopy.SERIES_HIDDEN_WAITING
+}
+
+/**
+ * One hidden copy, or one on its way: the book, a line under it, and
+ * Remove. Its tags name the book, so a test can say which row's Remove it
+ * pressed.
+ */
+@Composable
+private fun SeriesCopyRow(book: Book, line: String, onRemove: () -> Unit) {
+    PaperRowFrame(Modifier.testTag("downloads.seriesCopy.${book.uuid}")) {
+        Column(
+            Modifier.weight(1f).semantics(mergeDescendants = true) {},
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(book.title, style = SystemText.body, color = Palette.ink)
+            Text(line, style = SystemText.footnote, color = Palette.inkSecondary)
+        }
+        TextButton(
+            onClick = onRemove,
+            modifier = Modifier
+                .testTag("downloads.seriesCopy.${book.uuid}.remove")
+                .semantics { contentDescription = "Remove ${book.title}" },
+        ) {
+            Text("Remove", style = SystemText.subheadline.copy(fontWeight = FontWeight.SemiBold), color = Palette.alert)
+        }
     }
 }
 
@@ -290,6 +427,8 @@ internal object DownloadsStorage {
         // The question indexes: a full-text copy of a book's prose each, and
         // the largest derived store the app keeps.
         Segment("Question indexes", inventory.askIndexBytes) { Palette.moss.copy(alpha = if (Palette.isEInk) 1f else 0.55f) },
+        // The on-device search model, its compiled copy with it (1.12.1).
+        Segment(SEARCH_MODEL_HEADER, inventory.searchModelBytes) { Palette.accentDeep },
         if (accountsForLibrary) Segment("No longer in your library", inventory.unaccountedBytes) { Palette.alert } else null,
     ).filter { it.bytes > 0 }
 }

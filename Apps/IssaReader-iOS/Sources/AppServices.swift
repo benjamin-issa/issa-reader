@@ -79,6 +79,11 @@ final class AppServices {
         if let fonts = CustomFonts.importedDirectory { CustomFonts.registerAll(in: fonts) }
         // Early builds put downloads in Caches, which iOS purges.
         BookContentService.migrateFromCachesIfNeeded()
+        // Builds before 1.12.1 left the server's replies, and the sign-in
+        // token with them, in the system's URL cache and cookie jar. Off the
+        // main thread: the first launch after the upgrade may find a large
+        // cache, and nothing waits on it.
+        Task.detached(priority: .utility) { ServerTransport.purgeLeftovers() }
 
         // A session boundary, and the build a report came from. Without it a
         // six-hour export runs several launches together with no way to tell
@@ -98,6 +103,11 @@ final class AppServices {
         // Deleting a download has to take that book's question index with it.
         app.ask = ask
         ask.setSkipParatext(settings.askSkipParatext)
+        // From launch, not from the first visit to Ask AI: a wait for Wi-Fi
+        // left by an earlier session has to be able to end, and a search
+        // model removed from Downloads & storage has to be remembered as
+        // removed, before the reader has opened that page.
+        ask.observe(settings: settings)
         // Set at launch rather than when the first question is asked: a
         // notification tapped from a cold launch arrives before any sheet has
         // ever been opened, and a delegate set later would miss it.
@@ -105,6 +115,9 @@ final class AppServices {
         askNotifications = delegate
         UNUserNotificationCenter.current().delegate = delegate
         connectLocalBooks()
+        // "Ask across a series": the settings, Ask and the local books the
+        // model asks before fetching a series' earlier ebooks on its own.
+        SeriesEbookWiring.connect(app: app, ask: ask, settings: settings, local: local)
         connectCarPlay()
         connectWatch()
         app.startRestore()

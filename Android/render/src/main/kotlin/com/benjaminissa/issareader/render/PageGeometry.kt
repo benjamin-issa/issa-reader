@@ -36,6 +36,14 @@ data class PageRect(val x: Double, val y: Double, val width: Double, val height:
 
     fun offsetBy(dx: Double, dy: Double): PageRect = copy(x = x + dx, y = y + dy)
 
+    /**
+     * Whether the two share any point strictly inside both spans on each
+     * axis. A rectangle with no width (a foldable's hinge, as most report it)
+     * meets one it stands inside, and not one whose edge it only touches.
+     */
+    fun intersects(other: PageRect): Boolean =
+        minX < other.maxX && other.minX < maxX && minY < other.maxY && other.minY < maxY
+
     operator fun contains(point: PagePoint): Boolean =
         point.x >= minX && point.x < maxX && point.y >= minY && point.y < maxY
 }

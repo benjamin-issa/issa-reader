@@ -7,7 +7,10 @@ import WatchKit
 /// iPhone's audio. With this app installed it opens the app instead, and
 /// calls `handleRemoteNowPlayingActivity()`: what the wearer then sees is the
 /// app's to show. With nobody to hear it, that was the home screen, and the
-/// iPhone's book could not be reached from the wrist at all.
+/// iPhone's book could not be reached from the wrist at all. The app goes to
+/// what is playing (`WatchAppModel.phoneStartedAudio`); with Auto-Launch
+/// Audio Apps off, watchOS may not open it at all, and the app goes there
+/// anyway the next time it comes to the front.
 ///
 /// Attached by `@WKApplicationDelegateAdaptor`, and handed the app's model as
 /// the app builds it, which is before WatchKit calls anything here.
@@ -28,8 +31,14 @@ final class WatchAppDelegate: NSObject, WKApplicationDelegate {
     private static var isOwed = false
 
     func handleRemoteNowPlayingActivity() {
-        guard let model = Self.model else {
-            Self.isOwed = true
+        Self.remoteNowPlayingActivity()
+    }
+
+    /// watchOS's word, by whatever door it came: told to the model, or kept
+    /// for it.
+    static func remoteNowPlayingActivity() {
+        guard let model else {
+            isOwed = true
             return
         }
         model.phoneStartedAudio()

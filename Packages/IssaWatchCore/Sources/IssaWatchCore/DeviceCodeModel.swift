@@ -31,8 +31,10 @@ public final class DeviceCodeModel {
     private let transport: any DeviceGrantTransport
     private let now: @Sendable () -> Date
     private var pollTask: Task<Void, Never>?
-    /// The renewal in flight, kept so that leaving the screen can stop it.
-    private var renewalTask: Task<Void, Never>?
+    /// The asking for a code in flight, the first or a renewal: a task of
+    /// the model's own (`start()`), kept so that leaving the screen can stop
+    /// it.
+    private var askingTask: Task<Void, Never>?
     /// How many codes have replaced a lapsed one. Internal, for the tests.
     private(set) var renewals = 0
 
@@ -60,8 +62,24 @@ public final class DeviceCodeModel {
         return issuedAt.addingTimeInterval(TimeInterval(authorization.expiresIn))
     }
 
+    /// Asks the server for a code, and begins asking whether it was approved,
+    /// from a task of the model's own.
+    ///
+    /// Not from the screen's: a screen covered while the server answers (by
+    /// Now Playing, which the app goes to on its own) has its `.task`
+    /// cancelled, and the code it asked for came back as a failure, or never
+    /// came at all, leaving the screen turning when the wearer came back to
+    /// it. Only `cancel()` stops this, as the code screen leaves the stack.
+    public func start() {
+        askingTask?.cancel()
+        askingTask = Task { [weak self] in await self?.begin() }
+    }
+
     /// Asks the server for a code, and begins asking whether it was approved.
-    public func begin() async {
+    ///
+    /// In whatever task calls it, and stopped with it: screens call
+    /// `start()`. Internal, for the tests that wait for the answer.
+    func begin() async {
         // A fresh code replaces any asking still in flight: two loops asking
         // after two codes is one too many.
         pollTask?.cancel()
@@ -82,6 +100,9 @@ public final class DeviceCodeModel {
                 self?.finish(outcome)
             }
         } catch {
+            // Stopped, not failed: nobody is left to read a failure, and a
+            // cancelled request is not news to log.
+            guard !Task.isCancelled else { return }
             IssaLog.failure("watch code sign-in", error, ["server": serverURL.absoluteString])
             isRenewing = false
             stage = .failed(AppFacingError.text(for: error))
@@ -108,8 +129,7 @@ public final class DeviceCodeModel {
             // and failed at once, which is what the iPhone's model did until
             // it was caught.
             pollTask = nil
-            renewalTask?.cancel()
-            renewalTask = Task { [weak self] in await self?.begin() }
+            start()
         }
     }
 
@@ -117,7 +137,49 @@ public final class DeviceCodeModel {
     public func cancel() {
         pollTask?.cancel()
         pollTask = nil
-        renewalTask?.cancel()
-        renewalTask = nil
+        askingTask?.cancel()
+        askingTask = nil
+    }
+
+    /// Let go of, by a screen SwiftUI has dropped without a word: whatever
+    /// it was asking stops with it. Its tasks hold it weakly, so this runs
+    /// while a code is still being asked after.
+    isolated deinit {
+        pollTask?.cancel()
+        askingTask?.cancel()
+    }
+}
+
+/// The code screen's asking, held where the stack of screens is kept.
+///
+/// A screen hears that it has gone through `onDisappear`, and only while it
+/// is on top: a code screen covered by Now Playing and then taken out of the
+/// stack with it (a complication's book replacing the whole stack) hears
+/// nothing more, and would go on asking after its code for as long as the
+/// code lived, for a token nothing on the Watch would receive. The app's
+/// model sees every change to the stack, whoever made it and whichever order
+/// SwiftUI tells the screen and writes the stack back in, so it stops the
+/// asking when the code screen leaves.
+@MainActor
+public final class DeviceCodeKeeper {
+    /// The code screen's model. Weak: the screen owns it, and a model the
+    /// screen has let go of stops itself.
+    private weak var held: DeviceCodeModel?
+
+    public init() {}
+
+    /// The model the code screen asks with. One held before it is stopped:
+    /// there is one code screen, and its newest code is the one shown.
+    public func hold(_ code: DeviceCodeModel) {
+        if let held, held !== code { held.cancel() }
+        held = code
+    }
+
+    /// The stack of screens went from `old` to `new`. A code screen that was
+    /// in it and is not now stops asking.
+    public func stackChanged<Route: Equatable>(from old: [Route], to new: [Route], codeScreen: Route) {
+        guard old.contains(codeScreen), !new.contains(codeScreen) else { return }
+        held?.cancel()
+        held = nil
     }
 }

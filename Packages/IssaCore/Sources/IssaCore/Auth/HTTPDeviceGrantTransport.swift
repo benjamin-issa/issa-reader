@@ -6,9 +6,13 @@ import Foundation
 /// device has no credentials yet.
 public struct HTTPDeviceGrantTransport: DeviceGrantTransport {
     private let baseURL: URL
-    private let session: URLSession
+    /// `ServerTransport.shared` unless a caller passes another, which none
+    /// in the app does: the poll's reply carries the new token, and nothing
+    /// of it should outlive the request. Internal for the test that asserts
+    /// the default.
+    let session: URLSession
 
-    public init(baseURL: URL, session: URLSession = .shared) {
+    public init(baseURL: URL, session: URLSession = ServerTransport.shared) {
         self.baseURL = baseURL
         self.session = session
     }

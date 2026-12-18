@@ -280,7 +280,7 @@ class LiveCheckTest {
         capture("reader")
         repeat(3) {
             // The right edge turns forward; the middle would toggle the bars.
-            tap(0.92, 0.5)
+            tapTheTurnStrip()
             sleep(1_500)
         }
         val after = pageReading()
@@ -421,7 +421,16 @@ class LiveCheckTest {
         return null
     }
 
-    private fun isPage(node: AccessibilityNodeInfo): Boolean = node.stateDescription?.toString()?.startsWith("Page ") == true
+    /**
+     * The page, known by its place: "Page 3 of 14 in …", or on a foldable's
+     * two-page spread "Pages 3 and 4 of 14 in …". A spread was not known for
+     * a page until 1.12.1, and the turn that reached one read as the page
+     * having gone away.
+     */
+    private fun isPage(node: AccessibilityNodeInfo): Boolean {
+        val place = node.stateDescription?.toString() ?: return false
+        return place.startsWith("Page ") || place.startsWith("Pages ")
+    }
 
     private fun pageNode(): AccessibilityNodeInfo? = node(::isPage)
 
@@ -476,6 +485,18 @@ class LiveCheckTest {
 
     private fun tap(x: Double, y: Double) {
         device.click((device.displayWidth * x).toInt(), (device.displayHeight * y).toInt())
+    }
+
+    /**
+     * A tap inside the strip that turns forward: 24 dp in from the right
+     * edge, half way down. The strip is one margin and a finger wide, the
+     * same on every screen, so a share of the width that lands in it on a
+     * phone falls short of it on a tablet or on a foldable's inner display,
+     * where the tap toggled the bars and the page stayed where it was.
+     */
+    private fun tapTheTurnStrip() {
+        val inset = (24 * instrumentation.targetContext.resources.displayMetrics.density).toInt()
+        device.click(device.displayWidth - inset, device.displayHeight / 2)
     }
 
     /**

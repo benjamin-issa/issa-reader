@@ -47,6 +47,11 @@ extension WidgetStorage {
                 Issue.record("the launch's identity call has to have failed, not \(String(describing: fixture.app.session?.state))")
                 return
             }
+            // The gate alone. A refused drain also asks the server again
+            // (`retryIdentityIfFailed`), which here would hand over to B and
+            // retire A's queue while the count below is read; that path has
+            // its own tests below.
+            fixture.app.lastIdentityRetry = Date()
             // What `enqueue` ends in after a page turn, and what the exit flush runs.
             await fixture.app.drainPendingWrites(waitingForInFlight: true)
 
@@ -99,6 +104,30 @@ extension WidgetStorage {
 
             #expect(sent, "the reader's own writes never left once the server could be asked")
             #expect(Self.reader(of: fixture.app.session) == "reader-A")
+        }
+
+        /// B's token under A's name after a failed launch, on a network that
+        /// never went away, so nothing fires `cameBackOnline`. Coming back to
+        /// the app asks again; the answer names B, and the hand-over retires
+        /// A's queue before the identity is known — so asking again sends
+        /// nothing of A's with B's bearer, the gate's whole point.
+        @Test("asking again on coming to the front hands over before anything is sent")
+        func askingAgainHandsOverFirst() async throws {
+            let fixture = try await ReidentifyTests.failedLaunch(storing: "token-B")
+            defer { fixture.tearDown() }
+
+            fixture.app.setForeground(false)
+            fixture.app.setForeground(true)
+            let handedOver = await waitUntil {
+                Self.reader(of: fixture.app.session) == "reader-B"
+                    && fixture.app.bookByUUID[Self.first]?.title == "First, for reader-B"
+            }
+            await fixture.app.drainPendingWrites(waitingForInFlight: true)
+
+            #expect(handedOver, "coming back to the app did not ask whose token it was")
+            #expect(LifecycleServer.writes(to: fixture.server, bearer: "token-B").isEmpty,
+                    "A's queued writes went out with B's token")
+            #expect(try await fixture.queued().isEmpty, "A's queue outlived the hand-over")
         }
 
         // MARK: - R-35: an identity that answers after the session was let go
