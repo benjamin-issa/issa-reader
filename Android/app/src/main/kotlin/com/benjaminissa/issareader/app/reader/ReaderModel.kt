@@ -178,6 +178,54 @@ class ReaderModel(
         chapterNotice = null
     }
 
+    // A newer place on another device.
+
+    /**
+     * The question put to the reader when the server holds a newer place than
+     * this reader knows: go there, or stay here.
+     */
+    data class LatestPlaceOffer(
+        /** The server's place. */
+        val position: StoredPosition,
+        /** The dialog's message, already worded. */
+        val message: String,
+        val id: String = UUID.randomUUID().toString(),
+    )
+
+    /** The offer on screen, if any. The reader's view draws it as a dialog and answers through [answerLatestPlace]. */
+    var latestPlaceOffer: LatestPlaceOffer? by mutableStateOf(null)
+        private set
+
+    /** The newest position timestamp (epoch milliseconds) this reader has landed on, written, been told about or turned down. */
+    internal var knownPlaceStamp: Double? = null
+
+    /**
+     * Asks the server for this book's newest place, within a bound; null when
+     * it could not be had in time. Installed by `AppModel.reader`.
+     */
+    internal var fetchLatestPosition: (suspend () -> StoredPosition?)? = null
+
+    /** The check under way, so a test can wait for it. */
+    internal var latestPlaceJob: Job? = null
+
+    /** The least time between two checks for this reader, in milliseconds. */
+    internal var latestPlaceRecheckMillis: Long = 30_000
+
+    /** Whether the reader screen is showing this model. */
+    internal val isOnScreen: Boolean get() = isReaderVisible
+
+    /**
+     * Asks the server whether another device has saved a newer place, and
+     * holds this reader's saves until the answer.
+     */
+    internal fun checkLatestPlace() {}
+
+    /** The reader's answer to the offer. */
+    fun answerLatestPlace(offer: LatestPlaceOffer, goThere: Boolean) {}
+
+    /** Drops a check or an offer that no longer applies. */
+    internal fun withdrawLatestPlaceCheck(releasingHold: Boolean) {}
+
     /** The book's stylesheets, parsed once each; the book's, not the reader's preferences. */
     private var styleSheets: Map<String, EpubStyleSheet> = emptyMap()
     var timeline: SmilTimeline? by mutableStateOf(null)
@@ -886,7 +934,7 @@ class ReaderModel(
             checkStillOpening(generation)
             quitAnchor = storedAnchor
             val anchor = if (stored?.locator?.isAudioScaled == true) storedAnchor else null
-            val landing = resolveLanding(stored?.locator, anchor, epubPackage, timeline)
+            val landing = resolveLanding(stored?.locator, stored?.writtenAt, anchor, epubPackage, timeline)
             val resumed = landing.index
             var restoring = landing.restoring
             if (stored != null) {
@@ -3477,6 +3525,11 @@ class ReaderModel(
             return 0
         }
 
+        /** The dialog's wording, in one place for the view and every test. */
+        const val LATEST_PLACE_TITLE = "Go to your latest place?"
+        const val LATEST_PLACE_GO_THERE = "Go There"
+        const val LATEST_PLACE_STAY_HERE = "Stay Here"
+
         /**
          * Turns a stored position into a chapter to open at: a pure function
          * of what is known. An audio position is placed through the media
@@ -3485,7 +3538,13 @@ class ReaderModel(
          * and an href no spine entry matches falls back to the whole-book
          * progression rather than the front of the book.
          */
-        fun resolveLanding(stored: ReadiumLocator?, anchor: AudioAnchor?, epubPackage: EpubPackage, timeline: SmilTimeline): Landing {
+        fun resolveLanding(
+            stored: ReadiumLocator?,
+            storedAt: java.time.Instant?,
+            anchor: AudioAnchor?,
+            epubPackage: EpubPackage,
+            timeline: SmilTimeline,
+        ): Landing {
             stored ?: return Landing(null, null, Landing.How.NONE)
             stored.bestMatch(epubPackage.spine.map { it.href })?.let { return Landing(it, stored, Landing.How.STORED_HREF) }
             if (stored.isAudioScaled && anchor != null) {

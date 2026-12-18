@@ -34,6 +34,7 @@ class ReaderLandingTest : AppSuite() {
         val epubPackage = epubPackage()
         val landing = ReaderModel.resolveLanding(
             stored = audioLocator("OEBPS/Audio/track2.mp3", 0.9),
+            storedAt = null,
             anchor = AudioAnchor(audioHref = "OEBPS/Audio/track2.mp3", offset = 1.0, writtenAt = 1.0),
             epubPackage = epubPackage, timeline = SmilParser.timeline(epubPackage),
         )
@@ -50,6 +51,7 @@ class ReaderLandingTest : AppSuite() {
         val stored = audioLocator("The Outsider.mp3", 0.5181)
         val landing = ReaderModel.resolveLanding(
             stored = stored,
+            storedAt = null,
             anchor = AudioAnchor(audioHref = "The Outsider.mp3", offset = 16.0, writtenAt = 1.0),
             epubPackage = epubPackage, timeline = SmilParser.timeline(epubPackage),
         )
@@ -69,6 +71,7 @@ class ReaderLandingTest : AppSuite() {
         )
         val landing = ReaderModel.resolveLanding(
             stored = stored,
+            storedAt = null,
             anchor = AudioAnchor(audioHref = "OEBPS/Audio/track1.mp3", offset = 0.0, writtenAt = 1.0),
             epubPackage = epubPackage, timeline = SmilParser.timeline(epubPackage),
         )

@@ -41,6 +41,7 @@ struct ReaderLandingTests {
         let package = try Self.package()
         let landing = ReaderModel.resolveLanding(
             stored: Self.audioLocator("OEBPS/Audio/track2.mp3", 0.9),
+            storedAt: nil,
             anchor: AudioAnchor(audioHref: "OEBPS/Audio/track2.mp3", offset: 1.0, writtenAt: 1),
             package: package, timeline: Self.timeline(package))
 
@@ -60,6 +61,7 @@ struct ReaderLandingTests {
         let stored = Self.audioLocator("The Outsider.mp3", 0.5181)
         let landing = ReaderModel.resolveLanding(
             stored: stored,
+            storedAt: nil,
             anchor: AudioAnchor(audioHref: "The Outsider.mp3", offset: 16, writtenAt: 1),
             package: package, timeline: Self.timeline(package))
 
@@ -82,6 +84,7 @@ struct ReaderLandingTests {
             locations: .init(fragments: ["ch02-s1"], totalProgression: 0.8))
         let landing = ReaderModel.resolveLanding(
             stored: stored,
+            storedAt: nil,
             anchor: AudioAnchor(audioHref: "OEBPS/Audio/track1.mp3", offset: 0, writtenAt: 1),
             package: package, timeline: Self.timeline(package))
 

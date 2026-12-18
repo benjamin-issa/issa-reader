@@ -86,6 +86,60 @@ public final class ReaderModel {
         chapterNotice = nil
     }
 
+    // MARK: - A newer place on another device
+
+    /// The question put to the reader when the server holds a newer place than
+    /// this reader knows: go there, or stay here.
+    public struct LatestPlaceOffer: Identifiable, Equatable, Sendable {
+        public let id: UUID
+        /// The server's place.
+        public let position: StoredPosition
+        /// The alert's message, already worded.
+        public let message: String
+
+        public init(id: UUID = UUID(), position: StoredPosition, message: String) {
+            self.id = id
+            self.position = position
+            self.message = message
+        }
+    }
+
+    /// The offer on screen, if any. The reader's views draw it as an alert and
+    /// answer through `answerLatestPlace(_:goThere:)`.
+    public private(set) var latestPlaceOffer: LatestPlaceOffer?
+
+    /// The alert's wording, in one place for every view and every test.
+    public static let latestPlaceTitle = "Go to your latest place?"
+    public static let latestPlaceGoThere = "Go There"
+    public static let latestPlaceStayHere = "Stay Here"
+
+    /// The newest position timestamp (epoch milliseconds) this reader has
+    /// landed on, written, been told about or turned down.
+    var knownPlaceStamp: Double?
+
+    /// Asks the server for this book's newest place, within a bound; nil when
+    /// it could not be had in time. Installed by `AppModel.reader(for:)`.
+    var fetchLatestPosition: (() async -> StoredPosition?)?
+
+    /// The check under way, so a test can wait for it.
+    var latestPlaceTask: Task<Void, Never>?
+
+    /// The least time between two checks for this reader, in seconds.
+    var latestPlaceRecheckInterval: TimeInterval = 30
+
+    /// Whether the reader screen is showing this model.
+    var isOnScreen: Bool { isReaderVisible }
+
+    /// Asks the server whether another device has saved a newer place, and
+    /// holds this reader's saves until the answer.
+    func checkLatestPlace() {}
+
+    /// The reader's answer to the offer.
+    public func answerLatestPlace(_ offer: LatestPlaceOffer, goThere: Bool) {}
+
+    /// Drops a check or an offer that no longer applies.
+    func withdrawLatestPlaceCheck(releasingHold: Bool) {}
+
     /// The book's stylesheets, parsed once each.
     ///
     /// Every chapter of a book links the same two or three sheets, so this is
@@ -947,7 +1001,8 @@ public final class ReaderModel {
             quitAnchor = storedAnchor
             let anchor = (stored?.locator.isAudioScaled ?? false) ? storedAnchor : nil
             let landing = Self.resolveLanding(
-                stored: stored?.locator, anchor: anchor, package: package, timeline: timeline)
+                stored: stored?.locator, storedAt: stored?.writtenAt, anchor: anchor,
+                package: package, timeline: timeline)
             let resumed = landing.index
             // The anchor the chapter load restores from. Usually the stored
             // locator itself; replaced when that locator names no chapter.
@@ -1546,6 +1601,7 @@ public final class ReaderModel {
     /// downloading a book over a network.
     static func resolveLanding(
         stored: ReadiumLocator?,
+        storedAt: Date?,
         anchor: AudioAnchor?,
         package: EPUBPackage,
         timeline: SMILTimeline,
