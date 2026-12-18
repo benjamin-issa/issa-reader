@@ -2,11 +2,16 @@
 <resources>
     <!--
         The window before Compose draws: paper, as the iPhone's launch screen.
-        From Android 15 the window is edge to edge whatever the theme says and
-        the bar colours are not read, so they are not set here; values/ keeps
-        them for Android 11 to 14 (app/SystemBars.kt).
+        From Android 15 the window is edge to edge whatever the theme says,
+        and neither bar's colour is drawn, so the status bar's colour and
+        contrast are left out here (values/ keeps them for Android 11 to 14;
+        app/SystemBars.kt). The navigation bar's transparent colour stays:
+        Android 15 and 16 still put three-button navigation's translucent
+        scrim behind the buttons only when that colour is transparent, and
+        without it the light scrim the app has always had is gone.
     -->
     <style name="Theme.IssaReader" parent="android:Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">@color/paper</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
     </style>
 </resources>

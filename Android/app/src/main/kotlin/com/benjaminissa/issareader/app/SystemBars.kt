@@ -16,9 +16,10 @@ import androidx.core.view.WindowCompat
  * styles on Android 11 to 16, without them:
  *
  * - The content is laid out under the bars.
- * - The bars are transparent. On Android 11 to 14 the theme says so
- *   (`values/themes.xml`); from Android 15 the platform draws none and ignores
- *   the colours, so `values-v35` leaves them out.
+ * - The bars are transparent, as the theme says (`values/themes.xml`). From
+ *   Android 15 the platform draws no colour behind them, so `values-v35`
+ *   keeps only the navigation bar's, which still decides whether
+ *   three-button navigation gets its scrim.
  * - The status bar has no scrim of its own, the theme's
  *   `enforceStatusBarContrast` on Android 11 to 14 and the platform's default
  *   after.

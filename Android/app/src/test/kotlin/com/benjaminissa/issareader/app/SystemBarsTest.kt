@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Color
 import android.os.Build
 import android.os.Looper
+import android.util.TypedValue
 import android.view.ViewGroup
 import android.view.Window
 import android.view.WindowManager
@@ -118,10 +119,17 @@ class SystemBarsTest {
         )
         assertFalse("the status bar has no scrim", window.isStatusBarContrastEnforced)
         if (Build.VERSION.SDK_INT < 35) {
-            // From the theme, which Android 11 to 14 read; Android 15 draws no colour.
+            // From the theme, which Android 11 to 14 read for the colours.
             assertEquals("the status bar is transparent", Color.TRANSPARENT, window.statusBarColor)
             assertEquals("the navigation bar is transparent", Color.TRANSPARENT, window.navigationBarColor)
         }
+        // Android 15 and later draw no colour behind either bar and report
+        // none, but still give three-button navigation its translucent scrim
+        // only when the theme's navigation bar colour is transparent (seen on
+        // the API 36 emulator), so the theme itself is held on every version.
+        val navigationBar = TypedValue()
+        assertTrue(window.context.theme.resolveAttribute(android.R.attr.navigationBarColor, navigationBar, true))
+        assertEquals("the theme's navigation bar colour is transparent", Color.TRANSPARENT, navigationBar.data)
         val helper = (window.decorView as ViewGroup).children.filter { it.tag?.javaClass?.name.orEmpty().startsWith("androidx.activity.EdgeToEdge") }
         assertEquals("AndroidX's helper leaves a view of its own in the decor; nothing may", 0, helper.count())
     }
