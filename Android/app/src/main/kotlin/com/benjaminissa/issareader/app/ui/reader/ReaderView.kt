@@ -128,6 +128,7 @@ import com.benjaminissa.issareader.app.ui.ask.IndexingMarkSize
 import com.benjaminissa.issareader.app.ui.ask.pillState
 import com.benjaminissa.issareader.app.ui.ask.showsBadge
 import com.benjaminissa.issareader.app.ui.settings.ReadingSettings
+import com.benjaminissa.issareader.app.ui.settings.dialogButtonColor
 import com.benjaminissa.issareader.ask.AskHighlight
 import com.benjaminissa.issareader.core.KeyValueStore
 import com.benjaminissa.issareader.core.model.Annotation
@@ -143,7 +144,9 @@ import com.benjaminissa.issareader.render.ReaderStyle
 import com.benjaminissa.issareader.render.ReaderTapZone
 import com.benjaminissa.issareader.render.ReaderTheme
 import com.benjaminissa.issareader.render.android.ReaderFonts
+import com.benjaminissa.issareader.ui.DialogTextButton
 import com.benjaminissa.issareader.ui.EInk
+import com.benjaminissa.issareader.ui.PaperAlertDialog
 import com.benjaminissa.issareader.ui.PaperMenu
 import com.benjaminissa.issareader.ui.ProgressBar
 import com.benjaminissa.issareader.ui.WaitingIndicator
@@ -284,6 +287,14 @@ fun ReaderView(
     // The back gesture closes the book, as the iPhone's swipe from the edge
     // dismisses its cover. A sheet takes the gesture first.
     BackHandler(enabled = sheet == null) { onClose() }
+    // And the question about a newer place before either: back is Stay Here,
+    // never closing the book. Registered after the reader's own, so it is
+    // asked first; the dialog's window takes the gesture itself while it has
+    // the focus, and answers the same way.
+    val latestPlaceOffer = model.latestPlaceOffer
+    BackHandler(enabled = latestPlaceOffer != null) {
+        latestPlaceOffer?.let { model.answerLatestPlace(it, goThere = false) }
+    }
 
     // Visibility is the whole screen's: the app learns which book is on screen
     // — which is what holds the display awake — while it is still opening.
@@ -605,6 +616,54 @@ fun ReaderView(
         }
         null -> Unit
     }
+
+    // Another device has read further in this book: asked before this page
+    // is written over it. Over everything, sheets included.
+    latestPlaceOffer?.let { offer ->
+        LatestPlaceDialog(offer.message) { goThere -> model.answerLatestPlace(offer, goThere) }
+    }
+}
+
+/**
+ * The question when another device has read further in this book. Put away
+ * by back or by a tap outside it, it is Stay Here, which writes nothing: the
+ * reader's next turn is what makes this page the newest.
+ */
+@Composable
+private fun LatestPlaceDialog(message: String, onAnswer: (goThere: Boolean) -> Unit) {
+    val button = SystemText.subheadline.copy(fontWeight = FontWeight.SemiBold)
+    PaperAlertDialog(
+        onDismissRequest = { onAnswer(false) },
+        title = { Text(ReaderModel.LATEST_PLACE_TITLE, style = SystemText.title3, color = Palette.ink) },
+        text = {
+            Text(
+                message,
+                style = SystemText.subheadline,
+                color = Palette.inkSecondary,
+                modifier = Modifier.testTag("reader.latestPlace.message"),
+            )
+        },
+        confirmButton = {
+            DialogTextButton(onClick = { onAnswer(true) }) {
+                Text(
+                    ReaderModel.LATEST_PLACE_GO_THERE,
+                    style = button,
+                    color = dialogButtonColor(destructive = false),
+                    modifier = Modifier.testTag("reader.latestPlace.goThere"),
+                )
+            }
+        },
+        dismissButton = {
+            DialogTextButton(onClick = { onAnswer(false) }) {
+                Text(
+                    ReaderModel.LATEST_PLACE_STAY_HERE,
+                    style = button,
+                    color = dialogButtonColor(destructive = false),
+                    modifier = Modifier.testTag("reader.latestPlace.stayHere"),
+                )
+            }
+        },
+    )
 }
 
 /** The page, its gestures, the selection's capsule and the footer: everything that exists once the book is open. */
