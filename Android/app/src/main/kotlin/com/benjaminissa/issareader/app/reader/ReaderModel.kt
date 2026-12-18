@@ -938,19 +938,35 @@ class ReaderModel(
             val resumed = landing.index
             var restoring = landing.restoring
             if (stored != null) {
-                if (stored.locator.isAudioScaled && anchor != null && landing.how != Landing.How.AUDIO_ANCHOR) {
-                    IssaLog.warning(
-                        "audio anchor names no file in the overlay",
-                        mapOf(
-                            "book" to book.title, "anchorHref" to anchor.audioHref,
-                            "narratedFiles" to timeline.entries.map { it.audioHref }.toSet().size.toString(),
-                        ),
-                    )
+                if (stored.locator.isAudioScaled && anchor != null) {
+                    if (!anchor.isNewerThan(stored.writtenAt)) {
+                        // Read on since the voice stopped, on this device or
+                        // another: the anchor is where the reader was, not is.
+                        IssaLog.info(
+                            "audio anchor older than stored position",
+                            mapOf("book" to book.title, "anchorHref" to anchor.audioHref),
+                        )
+                    } else if (landing.how != Landing.How.AUDIO_ANCHOR) {
+                        IssaLog.warning(
+                            "audio anchor names no file in the overlay",
+                            mapOf(
+                                "book" to book.title, "anchorHref" to anchor.audioHref,
+                                "narratedFiles" to timeline.entries.map { it.audioHref }.toSet().size.toString(),
+                            ),
+                        )
+                    }
                 }
                 when (landing.how) {
                     Landing.How.STORED_HREF -> Unit
                     Landing.How.AUDIO_ANCHOR -> IssaLog.info(
                         "stored position resolved by audio anchor",
+                        mapOf(
+                            "book" to book.title, "fragment" to (landing.restoring?.sentenceId ?: "none"),
+                            "chapter" to (landing.index ?: -1).toString(),
+                        ),
+                    )
+                    Landing.How.OLDER_AUDIO_ANCHOR -> IssaLog.info(
+                        "stored position resolved by older audio anchor",
                         mapOf(
                             "book" to book.title, "fragment" to (landing.restoring?.sentenceId ?: "none"),
                             "chapter" to (landing.index ?: -1).toString(),
@@ -3430,11 +3446,18 @@ class ReaderModel(
             /** The stored locator named a spine item outright. */
             STORED_HREF("storedHref"),
 
-            /** An audio position, placed through the media overlay. */
+            /** An audio position, placed through the media overlay by an anchor written after it. */
             AUDIO_ANCHOR("audioAnchor"),
 
             /** The whole-book fraction, which is a guess but a bounded one. */
             PROGRESSION("progression"),
+
+            /**
+             * An audio position placed by an anchor written before it: the
+             * last resort, for a position with no usable fraction, since the
+             * anchor says where the voice stopped and not where the reader went.
+             */
+            OLDER_AUDIO_ANCHOR("olderAudioAnchor"),
 
             /** Nothing this package can resolve. */
             NONE("none"),
@@ -3537,6 +3560,15 @@ class ReaderModel(
          * text is the mirror image of the car resuming tens of minutes early —
          * and an href no spine entry matches falls back to the whole-book
          * progression rather than the front of the book.
+         *
+         * The anchor is trusted only when it was written after the position
+         * ([storedAt]), as `ListeningResume` already has it: narrate a while,
+         * read on in silence, and the anchor names where the voice stopped,
+         * which the reader has since left. An older anchor is the last resort,
+         * for a position with no fraction to go by.
+         *
+         * @param storedAt when the position was written (`StoredPosition.writtenAt`):
+         *   an instant, so its milliseconds never meet the anchor's seconds.
          */
         fun resolveLanding(
             stored: ReadiumLocator?,
@@ -3547,20 +3579,17 @@ class ReaderModel(
         ): Landing {
             stored ?: return Landing(null, null, Landing.How.NONE)
             stored.bestMatch(epubPackage.spine.map { it.href })?.let { return Landing(it, stored, Landing.How.STORED_HREF) }
-            if (stored.isAudioScaled && anchor != null) {
-                val placed = ListeningHandoff.place(anchor, epubPackage, timeline)
-                if (placed != null) {
-                    return Landing(
-                        placed.spineIndex,
-                        ReadiumLocator(
-                            href = epubPackage.spine[placed.spineIndex].href,
-                            type = XHTML,
-                            locations = ReadiumLocator.Locations(fragments = listOf(placed.entry.fragmentId)),
-                        ),
-                        Landing.How.AUDIO_ANCHOR,
-                    )
-                }
-            }
+            val placed = if (stored.isAudioScaled && anchor != null) ListeningHandoff.place(anchor, epubPackage, timeline) else null
+            fun anchored(placed: ListeningHandoff.Placement, how: Landing.How) = Landing(
+                placed.spineIndex,
+                ReadiumLocator(
+                    href = epubPackage.spine[placed.spineIndex].href,
+                    type = XHTML,
+                    locations = ReadiumLocator.Locations(fragments = listOf(placed.entry.fragmentId)),
+                ),
+                how,
+            )
+            if (placed != null && anchor?.isNewerThan(storedAt) == true) return anchored(placed, Landing.How.AUDIO_ANCHOR)
             val progress = stored.totalProgression
             if (progress != null && progress.isFinite()) {
                 val landing = spinePosition(progress, epubPackage)
@@ -3578,6 +3607,8 @@ class ReaderModel(
                     )
                 }
             }
+            // Only an older anchor gets here placed: a newer one returned above.
+            if (placed != null) return anchored(placed, Landing.How.OLDER_AUDIO_ANCHOR)
             return Landing(null, stored, Landing.How.NONE)
         }
 
