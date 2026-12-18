@@ -49,6 +49,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.benjaminissa.issareader.app.ui.player.PlayerControls
+import com.benjaminissa.issareader.render.ReaderLayout
 import com.benjaminissa.issareader.render.ReaderStyle
 import com.benjaminissa.issareader.render.ReaderTheme
 import com.benjaminissa.issareader.ui.EInk
@@ -330,12 +331,22 @@ private fun PresetButton(preset: MarginPreset, selected: Boolean, modifier: Modi
 object MarginBandGeometry {
     /**
      * The bands for one page: the margin at each side of a track [width] wide,
-     * left then right, in the track's own units. The Android reader has no
-     * two-page spread, so a page is the only shape.
+     * left then right, in the track's own units.
      */
     fun page(width: Float, margin: Float): List<ClosedFloatingPointRange<Float>> {
         val m = margin.coerceIn(0f, width / 2)
         return listOf(0f..m, (width - m)..width)
+    }
+
+    /**
+     * The bands for a spread (a foldable's two pages, 1.12.1): the margin
+     * outside each page's text box, at the spread's real text edges. [leftX]
+     * and [rightX] are where the text boxes begin, in the spread's own units;
+     * the gap at the hinge is the fold's, not a margin, and has no band.
+     */
+    fun spread(leftX: Float, rightX: Float, pageWidth: Float, margin: Float): List<ClosedFloatingPointRange<Float>> {
+        val m = maxOf(margin, 0f)
+        return listOf((leftX - m)..leftX, (rightX + pageWidth)..(rightX + pageWidth + m))
     }
 }
 
@@ -344,13 +355,18 @@ object MarginBandGeometry {
  * adjusted: a tangerine tint with a dashed line along the edge the text keeps
  * to. E-Ink mode has no tint to give, so it hatches the band in ink instead
  * and draws the edge solid; nothing here is translucent there.
+ *
+ * @param spread the two pages of a spread, where there is one: the bands
+ *   stand at their outer text edges rather than the track's sides.
  */
 @Composable
-fun MarginBands(margin: Dp, modifier: Modifier = Modifier) {
+fun MarginBands(margin: Dp, modifier: Modifier = Modifier, spread: ReaderLayout.Spread? = null) {
     val eink = Palette.isEInk
     val colour = Palette.tangerine
     Canvas(modifier.fillMaxSize().testTag("reader.marginBands").clearAndSetSemantics {}) {
-        val bands = MarginBandGeometry.page(size.width, margin.toPx())
+        val bands = spread?.let {
+            MarginBandGeometry.spread(it.leftX.dp.toPx(), it.rightX.dp.toPx(), it.pageWidth.dp.toPx(), margin.toPx())
+        } ?: MarginBandGeometry.page(size.width, margin.toPx())
         val edge = (if (eink) EInk.outline else 1.dp).toPx()
         for ((index, band) in bands.withIndex()) {
             val left = band.start
@@ -380,12 +396,18 @@ fun MarginBands(margin: Dp, modifier: Modifier = Modifier) {
 
 /** The overlay as the reader mounts it: faded in and out, or just there where motion is off. */
 @Composable
-fun MarginBandsOverlay(preview: MarginPreview, margin: Dp, reduceMotion: Boolean, modifier: Modifier = Modifier) {
+fun MarginBandsOverlay(
+    preview: MarginPreview,
+    margin: Dp,
+    reduceMotion: Boolean,
+    modifier: Modifier = Modifier,
+    spread: ReaderLayout.Spread? = null,
+) {
     if (reduceMotion) {
-        if (preview.isShowing) MarginBands(margin, modifier)
+        if (preview.isShowing) MarginBands(margin, modifier, spread)
     } else {
         AnimatedVisibility(preview.isShowing, modifier, enter = fadeIn(tween(150)), exit = fadeOut(tween(150))) {
-            MarginBands(margin)
+            MarginBands(margin, spread = spread)
         }
     }
 }

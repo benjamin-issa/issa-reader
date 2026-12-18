@@ -114,6 +114,15 @@ class MarginControlTest {
         assertEquals(listOf(0f..0f, 200f..200f), MarginBandGeometry.page(200f, -5f))
     }
 
+    /** Swift's `bandPlacement`, its spread half: a foldable's two pages (1.12.1). */
+    @Test
+    fun `a spread's bands are at its outer text edges, and none at the hinge`() {
+        assertEquals(listOf(16f..40f, 840f..864f), MarginBandGeometry.spread(leftX = 40f, rightX = 460f, pageWidth = 380f, margin = 24f))
+        // A Galaxy Z Fold 6's spread at the Standard margin: the window's sides.
+        assertEquals(listOf(0.5f..24.5f, 682.5f..706.5f), MarginBandGeometry.spread(leftX = 24.5f, rightX = 377.5f, pageWidth = 305f, margin = 24f))
+        assertEquals(listOf(40f..40f, 840f..840f), MarginBandGeometry.spread(leftX = 40f, rightX = 460f, pageWidth = 380f, margin = -5f))
+    }
+
     @Test
     fun `the sheet stops halfway only on a phone held upright`() {
         assertTrue(TypographySheet.opensHalfHeight(402, 874))
