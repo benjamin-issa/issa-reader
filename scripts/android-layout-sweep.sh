@@ -6,11 +6,13 @@
 #
 # Draws the app's screens — sign-in, the device code, the library and its
 # grid, Reading, a book's page and a series, light and dark — against the
-# built-in fixture library at five widths: the iPhone sweep's three (375, 402
+# built-in fixture library at six widths: the iPhone sweep's three (375, 402
 # and 440) so the sheets compare panel for panel with
-# docs/screenshots/sweep/_sheets, and the two most Android phones are (360
-# and 412). The app runs whole under Robolectric, its real sign-in and library
-# paths against the fixture server, so no device or server is needed.
+# docs/screenshots/sweep/_sheets, the two most Android phones are (360 and
+# 412), and 707, a foldable's inner display with its fold, where the reader is
+# a two-page spread (1.12.1). The app runs whole under Robolectric, its real
+# sign-in and library paths against the fixture server, so no device or
+# server is needed.
 #
 # The screenshots land in docs/screenshots/android-sweep/<width>dp/ (ignored by
 # git), and one contact sheet per screen in docs/screenshots/android-sweep/_sheets
@@ -27,7 +29,7 @@ ROOT="$PWD"
 
 OUT="$ROOT/docs/screenshots/android-sweep"
 SHOTS="$ROOT/Android/app/build/sweep"
-WIDTHS=(360 375 402 412 440)
+WIDTHS=(360 375 402 412 440 707)
 
 command -v python3 >/dev/null || { echo "error: python3 not found" >&2; exit 1; }
 python3 -c 'import PIL' 2>/dev/null || { echo "error: the contact sheets need Pillow (pip3 install pillow)" >&2; exit 1; }

@@ -2,6 +2,8 @@ package com.benjaminissa.issareader.app.ui.fixture
 
 import com.benjaminissa.issareader.app.local.LocalBooksRoute
 import com.benjaminissa.issareader.app.local.LocalLibrary
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.junit4.ComposeContentTestRule
 import androidx.test.core.app.ApplicationProvider
 import com.benjaminissa.issareader.app.ask.AskCoordinator
@@ -23,6 +25,7 @@ import com.benjaminissa.issareader.app.reader.ReaderServices
 import com.benjaminissa.issareader.app.ui.reader.QuietBackend
 import com.benjaminissa.issareader.app.ui.reader.ReaderEnvironment
 import com.benjaminissa.issareader.app.ui.shell.AppEnvironment
+import com.benjaminissa.issareader.app.ui.shell.FoldedDisplay
 import com.benjaminissa.issareader.ask.AskIndexStore
 import com.benjaminissa.issareader.core.InMemoryKeyValueStore
 import com.benjaminissa.issareader.core.Session
@@ -66,9 +69,16 @@ object Sweep {
 
     /**
      * The sweep's compose rule, on a foldable's inner display when [fold] is
-     * set: every composition it sets is drawn inside the display's fold.
+     * set: every composition it sets is drawn inside the display's fold, open
+     * flat with its hinge down the middle ([FoldedDisplay]).
      */
-    fun display(rule: ComposeContentTestRule, fold: Boolean): ComposeContentTestRule = rule
+    fun display(rule: ComposeContentTestRule, fold: Boolean): ComposeContentTestRule =
+        if (fold) Folded(rule) else rule
+
+    @OptIn(ExperimentalTestApi::class)
+    private class Folded(private val rule: ComposeContentTestRule) : ComposeContentTestRule by rule {
+        override fun setContent(composable: @Composable () -> Unit) = rule.setContent { FoldedDisplay { composable() } }
+    }
 
     /**
      * The process's storage root, the one the model suites share: the download
