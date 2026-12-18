@@ -1,6 +1,8 @@
 package com.benjaminissa.issareader.app.ui
 
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.unit.dp
 import com.benjaminissa.issareader.app.model.PlaybackSettings
 import com.benjaminissa.issareader.app.reader.ReaderModel
@@ -39,6 +41,23 @@ class SweepFold707ScreenshotTest : SweepScreenshotTest(Sweep.FOLD, fold = true) 
         } finally {
             opening.tearDown()
         }
+    }
+
+    /**
+     * The Library with a book chosen: the shelf on one side of the hinge and
+     * the book's page on the other.
+     */
+    @Test
+    fun librarySplit() {
+        val app = driver.launch(signedIn = true).app
+        app.libraryMode = com.benjaminissa.issareader.app.model.AppModel.LibraryMode.ALL
+        driver.tab("Library")
+        driver.waitForNode(hasTestTag("split.detail"))
+        val book = app.arrangedBooks[app.arrangedBooks.size / 2]
+        compose.onNode(hasTestTag("grid.library")).performScrollToNode(hasTestTag("cell.book.${book.uuid}"))
+        compose.onNode(hasTestTag("cell.book.${book.uuid}")).performClick()
+        driver.waitForNode(androidx.compose.ui.test.hasText(book.title) and androidx.compose.ui.test.hasAnyAncestor(hasTestTag("split.detail")))
+        capture("librarySplit")
     }
 
     /**

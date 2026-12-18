@@ -70,8 +70,18 @@ enum class Tab { LIBRARY, READING, SETTINGS }
  * Pushes pages on the stack of the tab a screen is in. A screen asks this
  * rather than holding the controller, as Swift's cells are not handed a
  * navigation path.
+ *
+ * @param intercept takes a page before it is pushed, answering whether it
+ *   did: a foldable's library opens a book's page in the pane beside the
+ *   shelf instead (1.12.1).
+ * @param showsBack whether a pushed page draws its back button: not in that
+ *   pane, whose page has nothing under it.
  */
-class TabNavigator(private val controller: NavController?) {
+class TabNavigator(
+    private val controller: NavController?,
+    private val intercept: ((Any) -> Boolean)? = null,
+    val showsBack: Boolean = true,
+) {
     fun push(route: BookRouter.Route) {
         val destination: Any = when (route) {
             is BookRouter.Route.Details -> BookDetailRoute(route.book.uuid)
@@ -79,10 +89,11 @@ class TabNavigator(private val controller: NavController?) {
             is BookRouter.Route.Author -> AuthorRoute(route.name)
             is BookRouter.Route.Tag -> TagRoute(route.name)
         }
-        controller?.navigate(destination)
+        push(destination)
     }
 
     fun push(destination: Any) {
+        if (intercept?.invoke(destination) == true) return
         controller?.navigate(destination)
     }
 

@@ -75,7 +75,7 @@ fun PushedScreen(
     val navigator = LocalTabNavigator.current
     Scaffold(
         modifier = modifier,
-        topBar = topBar ?: { InlineTitleBar(title, onBack = { navigator.back() }) },
+        topBar = topBar ?: { InlineTitleBar(title, onBack = if (navigator.showsBack) ({ navigator.back() }) else null) },
         containerColor = Palette.paper,
         contentWindowInsets = WindowInsets(0),
         content = content,
