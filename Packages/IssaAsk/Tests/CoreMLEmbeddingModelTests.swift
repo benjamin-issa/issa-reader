@@ -652,6 +652,41 @@ struct CoreMLEmbeddingModelTests {
         #expect(bench.stagingFolders.isEmpty)
     }
 
+    @Test("a download the app started, stopped while the store's pack arrives, drops the pack and keeps what was checked")
+    func automaticStopKeepsStaging() async throws {
+        let bench = try PackBench()
+        defer { bench.cleanUp() }
+        bench.serveHalfTheDownload()
+        let failing = bench.model(pack: FakePack(.unavailable, directory: bench.packDir))
+        await #expect(throws: CoreMLEmbeddingModel.ModelError.downloadFailed(statusCode: 500)) {
+            try await failing.downloadModel(networks: .unmeteredOnly)
+        }
+        #expect(bench.stagedBytes("config.json", in: failing) == bench.config)
+
+        // The app stops it when the network turns metered: the store's fetch,
+        // which no unmetered-only request governs, is what has to stop.
+        let pack = FakePack(.goesQuiet(after: 0.2), directory: bench.packDir)
+        defer { pack.release() }
+        let model = bench.model(pack: pack)
+        let download = Task { try await model.downloadModel(networks: .unmeteredOnly) }
+        #expect(await Self.eventually { pack.asked == 1 })
+        download.cancel()
+        await #expect(throws: CancellationError.self) {
+            try await download.value
+        }
+        #expect(await Self.eventually { pack.discards == 1 }, "the store went on fetching")
+        #expect(MockDownloadURLProtocol.requests == [bench.configURL, bench.weightsURL], "it fell back to the download")
+        #expect(bench.stagedBytes("config.json", in: model) == bench.config, "the stop threw away what was checked")
+
+        // Back on Wi-Fi it carries on from there.
+        bench.serveGoodDownload()
+        let resumed = bench.model(pack: FakePack(.unavailable, directory: bench.packDir))
+        try await resumed.downloadModel(networks: .unmeteredOnly)
+        #expect(resumed.isInstalledOnDisk())
+        #expect(MockDownloadURLProtocol.requests == [bench.weightsURL])
+        #expect(bench.stagingFolders.isEmpty)
+    }
+
     @Test("staging no attempt will carry on from is swept; this manifest's recent one is kept")
     func sweepKeepsOnlyRecentStagingForThisManifest() async throws {
         let bench = try PackBench()

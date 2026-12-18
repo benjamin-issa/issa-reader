@@ -438,11 +438,13 @@ public actor CoreMLEmbeddingModel: EmbeddingModel {
     ///
     /// An attempt that fails leaves the files it had checked in the staging
     /// folder, and the next fetches only the rest. One the reader cancels
-    /// leaves nothing.
+    /// leaves nothing; an `.unmeteredOnly` one that is cancelled keeps them,
+    /// as a failure does, since the app is what cancels those.
     ///
     /// - Parameter networks: which networks the download may use. Applied to
     ///   each request to this project's release; the store's pack is fetched
-    ///   by the system, under its own rules.
+    ///   by the system, under its own rules, so the app stops an
+    ///   `.unmeteredOnly` download itself when the network turns metered.
     public func downloadModel(
         networks: EmbeddingDownloadNetworks = .notConstrained,
         progress: (@Sendable (Double) -> Void)? = nil,
@@ -490,7 +492,13 @@ public actor CoreMLEmbeddingModel: EmbeddingModel {
             // keeps what has been checked, for the next attempt to carry on
             // from. Not while another attempt is running, though: the folder
             // is that one's now.
-            if error is CancellationError || Task.isCancelled, activeDownloads == 1 {
+            //
+            // A download held to unmetered networks is one the app started by
+            // itself (1.12.1), and the app stops one when the network turns
+            // metered, to carry on from here on Wi-Fi: its cancel keeps what
+            // was checked, as a failure does. The reader's Cancel of one has
+            // the app remove the files itself (`removeModel`).
+            if error is CancellationError || Task.isCancelled, activeDownloads == 1, networks != .unmeteredOnly {
                 try? fm.removeItem(at: staging)
             }
             throw error

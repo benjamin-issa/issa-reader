@@ -4,7 +4,9 @@ import Foundation
 public enum EmbeddingDownloadNetworks: Hashable, Sendable {
     /// Neither an expensive network (cellular, a personal hotspot) nor one in
     /// Low Data Mode: a download the app started by itself (1.12.1), which a
-    /// lost Wi-Fi connection stops rather than moving it onto cellular.
+    /// lost Wi-Fi connection stops rather than moving it onto cellular. The
+    /// app cancels one itself when the network turns metered, so cancelling
+    /// it keeps the files it had checked for the next attempt.
     case unmeteredOnly
     /// Any network but one in Low Data Mode: the Download button, as it has
     /// always been.
