@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# The Android layout sweep: item 5 of CLAUDE.md's Android release rule.
+# The Android layout sweep: Android item 5 of .agents/skills/release/rule.md.
 #
 #   scripts/android-layout-sweep.sh
 #

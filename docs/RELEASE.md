@@ -325,8 +325,9 @@ it was built for and would refuse anything else. Convert, record the files in
 
 ## Before a release: the test run
 
-The whole rule is in `CLAUDE.md`, against the Storyteller servers pinned in
-`Tools/docker/compose.yaml`. Its first two items are one command:
+The whole rule is in `.agents/skills/release/rule.md`, against the Storyteller
+servers pinned in `Tools/docker/compose.yaml`. Its first two items are one
+command:
 
 ```bash
 scripts/release-tests.sh          # every package suite, then IssaSharedTests
@@ -467,7 +468,7 @@ reader's rail and the shelf. The
 inner display cannot be reached from the command line: powering the outer
 screen off with `simctl io … screenConfig` wedges the simulator. The inner
 display held wide and tall, and the book and table poses, are walked in Device
-Hub by hand; see CLAUDE.md.
+Hub by hand; see the release rule.
 
 `scripts/layout-sweep.sh --only DuoLayoutTests iphone-duo-outer` runs one test
 class on one row and leaves the tracked sheets alone.
@@ -482,7 +483,8 @@ fails. If those ever start passing, the sweep has stopped working.
 apps' production releases on the closed track.** When a release goes
 READY_FOR_SALE on the App Store, the same version goes to Play's closed
 testing track (`alpha`): its changes ported, the Android release rule in
-`CLAUDE.md` run, and the build tried on internal testing first, then
+`.agents/skills/release/rule.md` run, and the build tried on internal testing
+first, then
 promoted (`android-play.py promote`). An update to the closed track waits for
 Google's review, so the review server stays up until it clears.
 
@@ -742,8 +744,8 @@ affected.
 
 ### Before a release: the tests
 
-The whole rule is in CLAUDE.md, "Android releases". Its first two items are
-one command:
+The whole rule is in `.agents/skills/release/rule.md`, "Android releases". Its
+first two items are one command:
 
 ```bash
 scripts/android-release-tests.sh                        # every module's suites

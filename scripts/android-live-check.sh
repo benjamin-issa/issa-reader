@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
-# Live checks: item 3 of CLAUDE.md's Android release rule, on an Android phone
-# or emulator, against one running Storyteller.
+# Live checks: Android item 3 of .agents/skills/release/rule.md, on an Android
+# phone or emulator, against one running Storyteller.
 #
 #   scripts/android-live-check.sh http://<lan-address>:8001 v2-android
 #   scripts/android-live-check.sh http://<lan-address>:8003 v3-android --serial emulator-5554

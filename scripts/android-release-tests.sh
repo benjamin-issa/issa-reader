@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
-# Android release tests: items 1 and 2 of the release rule in CLAUDE.md, for
-# the Android app, in one run.
+# Android release tests: items 1 and 2 of the Android release rule in
+# .agents/skills/release/rule.md, in one run.
 #
 #   scripts/android-release-tests.sh                       # every module's suites
 #   scripts/android-release-tests.sh --ask-device SERIAL   # and the real-model Ask suites on that phone

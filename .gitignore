@@ -25,7 +25,8 @@ Tools/docker/node_modules/
 # macOS
 .DS_Store
 .playwright-mcp/
-.claude/
+.claude/*
+!.claude/skills/
 
 # Python bytecode from the icon generators
 __pycache__/

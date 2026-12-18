@@ -36,8 +36,8 @@ tasks.register<Sync>("syncRobolectricRuntime") {
 subprojects {
     tasks.withType<Test>().configureEach {
         systemProperty("issa.repoRoot", repoRoot.absolutePath)
-        // The release switch (CLAUDE.md): a suite whose input is absent fails
-        // instead of skipping.
+        // The release switch (.agents/skills/release/rule.md): a suite whose
+        // input is absent fails instead of skipping.
         providers.environmentVariable("ISSA_RELEASE_RUN").orNull?.let { environment("ISSA_RELEASE_RUN", it) }
         inputs.property("issaReleaseRun", providers.environmentVariable("ISSA_RELEASE_RUN").orElse("0"))
         maxHeapSize = "2g"

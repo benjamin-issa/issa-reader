@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Release tests: items 1 and 2 of the release rule in CLAUDE.md, in one run.
+# Release tests: items 1 and 2 of .agents/skills/release/rule.md, in one run.
 #
 #   scripts/release-tests.sh                   # every package suite, then IssaSharedTests
 #   scripts/release-tests.sh --only packages   # the package suites alone

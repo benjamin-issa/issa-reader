@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
-# Live checks: item 3 of the release rule in CLAUDE.md, on an iPhone, iPad or
-# Apple TV simulator, against one running Storyteller.
+# Live checks: item 3 of the release rule in .agents/skills/release/rule.md, on
+# an iPhone, iPad or Apple TV simulator, against one running Storyteller.
 #
 #   scripts/live-check.sh http://<lan-address>:8001 v2-iphone
 #   scripts/live-check.sh http://<lan-address>:8003 v3-ipad --device "iPad Pro 11-inch (M5)"
@@ -45,7 +45,7 @@
 # opens straight into the read-along screen, which has none — and a page read
 # and a read-along sit behind that screen, where reaching one given book is a
 # walk through focus, so on the television those two stay with the screen.
-# The Mac is not covered at all: see CLAUDE.md.
+# The Mac is not covered at all: see the release rule.
 
 set -euo pipefail
 # Taken before the `cd` to the root: `$0` is a path from wherever the script
@@ -92,7 +92,7 @@ esac
 # ── The record ────────────────────────────────────────────────────────────
 #
 # Set up before anything can refuse the run. summary.txt is the record
-# CLAUDE.md asks for, and a refused run that left the label's last one in
+# the release rule asks for, and a refused run that left the label's last one in
 # place — all PASS, perhaps — looked like a run that passed.
 
 OUT="$ROOT/.build/live-check/$LABEL"

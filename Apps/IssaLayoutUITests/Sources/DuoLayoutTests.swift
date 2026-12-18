@@ -6,7 +6,8 @@ import XCTest
 /// Measured against what the system tells the app — the unsafe band down the
 /// side, the sensor bar's region — which the fixture build publishes
 /// (`DuoProbe`), not against numbers written here. The inner display cannot
-/// be reached from the command line (see CLAUDE.md); it is checked by hand.
+/// be reached from the command line (see the release rule,
+/// `.agents/skills/release/rule.md`); it is checked by hand.
 ///
 /// In the same target as the sweep, so it runs on every sweep device and skips
 /// everywhere but the Duo's outer display.
@@ -276,7 +277,7 @@ final class DuoLayoutTests: XCTestCase {
 
         // The reader, beside the rail. Coordinate taps from XCUITest do not
         // reach a second display, so turning the spread is checked by hand in
-        // Device Hub; see CLAUDE.md.
+        // Device Hub; see the release rule.
         let read = app.descendants(matching: .any)["action.read"].firstMatch
         XCTAssertTrue(read.waitForExistence(timeout: 15))
         read.tap()

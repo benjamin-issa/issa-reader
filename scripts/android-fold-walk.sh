@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 #
 # The foldable walk: an open book folded and unfolded on a foldable, item 3
-# of CLAUDE.md's Android release rule (1.12.1). The Android twin of the walk
-# the iPhone Duo's inner display gets in Device Hub.
+# of the Android release rule in .agents/skills/release/rule.md (1.12.1). The
+# Android twin of the walk the iPhone Duo's inner display gets in Device Hub.
 #
 #   scripts/android-fold-walk.sh <label>                               # no book: the screen showing
 #   scripts/android-fold-walk.sh <label> --book <uuid> [--narrated <uuid>]

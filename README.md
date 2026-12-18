@@ -260,7 +260,7 @@ They are not restarted on their own; `docker compose --profile legacy stop`
 puts them away after the smoke run.
 
 With a server up, `scripts/live-check.sh` runs the release rule's live checks
-(CLAUDE.md) on an iPhone or iPad simulator:
+(`.agents/skills/release/rule.md`) on an iPhone or iPad simulator:
 
 ```bash
 scripts/live-check.sh http://$(ipconfig getifaddr en0):8003 v3-iphone
@@ -341,8 +341,9 @@ same file from this project's GitHub Release
 
 The suites take the repository's root from the build, so they read
 `Packages/*/Tests/Fixtures` in place. `scripts/android-release-tests.sh` runs
-them under the release switch, and CLAUDE.md has the rest of the Android
-release rule. Point an emulator at the local server below by the Mac's LAN
+them under the release switch, and `.agents/skills/release/rule.md` has the
+rest of the Android release rule. Point an emulator at the local server below
+by the Mac's LAN
 address, as a phone is: the emulator reaches it too, and the server's sign-in
 has to see one host throughout (see below). `10.0.2.2`, the emulator's name for
 the Mac, would be a second one.

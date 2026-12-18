@@ -26,7 +26,7 @@ import org.robolectric.annotation.GraphicsMode
 
 /**
  * A per-row action is tested on rows other than the first, and by identity
- * (CLAUDE.md, "Tests that act on one item of many"): the long-press menu of a
+ * (AGENTS.md, "Tests"): the long-press menu of a
  * middle row and of the last row each reach the book that row stands for. A
  * test that only ever pressed the first row passes the bug where every row
  * acts on the first, which shipped on the iPhone's Downloads screen in 1.5.1.
