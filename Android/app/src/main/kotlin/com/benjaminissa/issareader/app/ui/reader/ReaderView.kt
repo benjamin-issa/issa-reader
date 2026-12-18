@@ -371,9 +371,11 @@ fun ReaderView(
         // one and room for two good pages (1.12.1); one page everywhere else.
         // Each page of a spread is as tall as the one page would be, and as
         // wide as the spread allows.
+        val signals = LocalAdaptiveSignals.current
+        val window = AdaptiveLayout.Size(maxWidth.value.toDouble(), maxHeight.value.toDouble())
         val readerLayout = ReaderLayout.resolve(
-            LocalAdaptiveSignals.current,
-            AdaptiveLayout.Size(maxWidth.value.toDouble(), maxHeight.value.toDouble()),
+            signals,
+            window,
             AdaptiveLayout.Insets(top = edges.top.value.toDouble(), bottom = edges.bottom.value.toDouble()),
             model.style.pageMargin,
         )
@@ -443,6 +445,21 @@ fun ReaderView(
                     onAskAbout = if (showsAsk) ({ openAsk(model.askHighlight()) }) else null,
                 )
             }
+        }
+
+        // Propped open like a laptop, on a narrated book: the sentence above
+        // the fold and the player below it, over the page, which keeps its
+        // place (1.12.1). Under the top bar, which stays the way out.
+        val tableFold = if (model.hasNarration && model.phase == ReaderModel.Phase.Ready) ReaderLayout.tableFold(signals, window) else null
+        if (tableFold != null) {
+            ReaderTablePose(
+                model, environment, tableFold,
+                top = edges.top + readerBarHeight,
+                play = {
+                    val app = environment.app
+                    if (app != null) app.togglePlaybackForThisBook(model) else model.togglePlayback()
+                },
+            )
         }
 
         // The sparkle's state for this book: working, an answer waiting, or nothing.

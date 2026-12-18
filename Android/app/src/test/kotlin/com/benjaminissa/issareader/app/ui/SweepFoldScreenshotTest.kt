@@ -1,7 +1,23 @@
 package com.benjaminissa.issareader.app.ui
 
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.unit.dp
+import com.benjaminissa.issareader.app.model.PlaybackSettings
+import com.benjaminissa.issareader.app.reader.ReaderModel
+import com.benjaminissa.issareader.app.ui.fixture.AppDriver
 import com.benjaminissa.issareader.app.ui.fixture.Sweep
+import com.benjaminissa.issareader.app.ui.reader.ReaderEnvironment
+import com.benjaminissa.issareader.app.ui.reader.ReaderInsets
+import com.benjaminissa.issareader.app.ui.reader.ReaderOpening
+import com.benjaminissa.issareader.app.ui.reader.ReaderView
+import com.benjaminissa.issareader.app.ui.reader.SEEN_COACH_KEY
+import com.benjaminissa.issareader.app.ui.reader.SEEN_NARRATION_TIP_KEY
+import com.benjaminissa.issareader.app.ui.reader.testFonts
+import com.benjaminissa.issareader.app.ui.shell.FoldedDisplay
+import com.benjaminissa.issareader.core.InMemoryKeyValueStore
+import com.benjaminissa.issareader.ui.IssaTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import org.robolectric.annotation.Config
 
@@ -20,6 +36,55 @@ class SweepFold707ScreenshotTest : SweepScreenshotTest(Sweep.FOLD, fold = true) 
         try {
             driver.waitForNode(hasTestTag("reader.spread"))
             capture("readerSpread")
+        } finally {
+            opening.tearDown()
+        }
+    }
+
+    /**
+     * A narrated book with the fold across the window and partly folded, as
+     * a foldable propped open like a laptop: the sentence being read above
+     * the fold, the player in a row below it.
+     */
+    @Test
+    fun readerTablePose() {
+        val ids = (0 until 40).map { "s$it" }
+        val body = ids.joinToString("") { id ->
+            "<p><span id=\"$id\">Sentence ${id.drop(1)} of the chapter, long enough to take a line or two of the page.</span></p>"
+        }
+        val epub = com.benjaminissa.issareader.app.TestEpub.data(
+            title = "A Read-Along",
+            chapters = listOf(com.benjaminissa.issareader.app.TestEpub.Chapter("one", "Chapter One", body, narrated = ids)),
+            audio = com.benjaminissa.issareader.app.SilentAudio.wav(60),
+        )
+        val opening = ReaderOpening(epub, narrated = true, title = "A Read-Along")
+        val model = opening.model(deviceScope, Dispatchers.Main, scale = compose.density.density.toDouble())
+        val defaults = InMemoryKeyValueStore().apply {
+            putBoolean(SEEN_COACH_KEY, true)
+            putBoolean(SEEN_NARRATION_TIP_KEY, true)
+        }
+        val settings = PlaybackSettings(InMemoryKeyValueStore())
+        try {
+            compose.setContent {
+                IssaTheme(darkTheme = false) {
+                    // The display turned and half open: its hinge across the middle, in force.
+                    FoldedDisplay(halfOpened = true, across = true) {
+                        ReaderView(
+                            model, ReaderEnvironment(settings, testFonts, defaults, appScope = deviceScope),
+                            onClose = {},
+                            insets = ReaderInsets.Edges(AppDriver.STATUS_BAR, 24.dp),
+                        )
+                    }
+                }
+            }
+            driver.waitFor { model.phase == ReaderModel.Phase.Ready && model.readalong != null }
+            // A sentence part way into the chapter, lit and paused.
+            val layout = checkNotNull(model.layout)
+            val entries = checkNotNull(model.timeline).entries.filter { layout.fragmentRange(it.fragmentId) != null }
+            val entry = entries[entries.size / 3]
+            runBlocking { model.resumeNarration(entry, playing = false) }
+            driver.waitForNode(hasTestTag("reader.tablePose"))
+            capture("readerTablePose")
         } finally {
             opening.tearDown()
         }

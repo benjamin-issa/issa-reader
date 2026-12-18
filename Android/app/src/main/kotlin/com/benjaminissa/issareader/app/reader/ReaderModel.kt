@@ -47,6 +47,7 @@ import com.benjaminissa.issareader.render.ChapterParser
 import com.benjaminissa.issareader.render.EInkNarrationMark
 import com.benjaminissa.issareader.render.FrustratedTapDetector
 import com.benjaminissa.issareader.render.LocatorAnchoring
+import com.benjaminissa.issareader.render.NarratedPassage
 import com.benjaminissa.issareader.render.PageNumbering
 import com.benjaminissa.issareader.render.ReaderStyle
 import com.benjaminissa.issareader.render.ReaderTapZone
@@ -779,6 +780,22 @@ class ReaderModel(
 
     /** Every page on screen, left to right. */
     val shownPages: List<RenderedPage> get() = listOfNotNull(currentPage, facingPage)
+
+    /**
+     * The paragraph the voice is in, and where its sentence sits in it: what
+     * a foldable propped open like a laptop shows above the fold, large
+     * enough to follow from across a desk (1.12.1). Null when no sentence is
+     * lit, or the lit one is not in the chapter on screen.
+     */
+    val narratedPassage: NarratedPassage?
+        get() {
+            val layout = layout ?: return null
+            val fragment = narratedFragment ?: return null
+            val document = narratedDocument
+            if (document != null && document != currentSpineHref) return null
+            val range = layout.fragmentRange(fragment) ?: return null
+            return NarratedPassage.of(layout.text, range)
+        }
 
     /** Whether a page of the chapter on screen is one the reader can see. */
     fun isShown(page: Int): Boolean = page >= pageIndex && page < pageIndex + maxOf(pagesShown, 1)

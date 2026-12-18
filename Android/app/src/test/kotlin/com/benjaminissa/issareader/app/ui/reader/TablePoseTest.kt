@@ -1,0 +1,161 @@
+package com.benjaminissa.issareader.app.ui.reader
+
+import androidx.activity.ComponentActivity
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.getBoundsInRoot
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.unit.dp
+import com.benjaminissa.issareader.app.model.PlaybackSettings
+import com.benjaminissa.issareader.app.reader.ReaderModel
+import com.benjaminissa.issareader.app.ui.shell.FoldedDisplay
+import com.benjaminissa.issareader.app.ui.shell.LocalAdaptiveSignals
+import com.benjaminissa.issareader.core.InMemoryKeyValueStore
+import com.benjaminissa.issareader.render.AdaptiveLayout
+import com.benjaminissa.issareader.render.ReaderStyle
+import com.benjaminissa.issareader.testing.Fixtures
+import com.benjaminissa.issareader.ui.IssaTheme
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+/**
+ * A foldable turned and propped open like a laptop, on a narrated book
+ * (1.12.1): the sentence being read above the fold, the player in a row below
+ * it, over the page, which keeps its place. A Galaxy Z Fold 6's inner display
+ * turned: 823 by 707, its hinge across the middle.
+ */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(qualifiers = "w823dp-h707dp-xxhdpi")
+class TablePoseTest {
+    @get:Rule
+    val compose = createAndroidComposeRule<ComponentActivity>()
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val openings = mutableListOf<ReaderOpening>()
+
+    @After
+    fun tearDown() {
+        scope.cancel()
+        openings.forEach { it.tearDown() }
+    }
+
+    private val window = AdaptiveLayout.Size(823.0, 707.0)
+    private var signals by mutableStateOf(AdaptiveLayout.Signals.NONE)
+
+    /** A read-along of forty sentences, one to a paragraph. */
+    private fun narratedBook(): ByteArray {
+        val ids = (0 until 40).map { "s$it" }
+        val body = ids.joinToString("") { id ->
+            "<p><span id=\"$id\">Sentence ${id.drop(1)} of the chapter, long enough to take a line or two of the page.</span></p>"
+        }
+        return com.benjaminissa.issareader.app.TestEpub.data(
+            title = "A Read-Along",
+            chapters = listOf(com.benjaminissa.issareader.app.TestEpub.Chapter("one", "One", body, narrated = ids)),
+            audio = com.benjaminissa.issareader.app.SilentAudio.wav(60),
+        )
+    }
+
+    private fun show(epub: ByteArray, narrated: Boolean, halfOpened: Boolean = true): ReaderModel {
+        val opening = ReaderOpening(epub, narrated = narrated).also { openings += it }
+        val density = compose.activity.resources.displayMetrics.density.toDouble()
+        val model = opening.model(scope, Dispatchers.Main, style = ReaderStyle(), scale = density)
+        val defaults = InMemoryKeyValueStore().apply {
+            putBoolean(SEEN_COACH_KEY, true)
+            putBoolean(SEEN_NARRATION_TIP_KEY, true)
+        }
+        val settings = PlaybackSettings(InMemoryKeyValueStore())
+        signals = FoldedDisplay.signals(window, halfOpened = halfOpened, across = true)
+        compose.setContent {
+            IssaTheme(darkTheme = false) {
+                CompositionLocalProvider(LocalAdaptiveSignals provides signals) {
+                    ReaderView(
+                        model, ReaderEnvironment(settings, testFonts, defaults, appScope = scope),
+                        onClose = {},
+                        insets = ReaderInsets.Edges(24.dp, 24.dp),
+                    )
+                }
+            }
+        }
+        compose.waitUntil(30_000) { model.phase == ReaderModel.Phase.Ready }
+        compose.waitForIdle()
+        return model
+    }
+
+    private fun shows(tag: String): Boolean =
+        compose.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+
+    @Test
+    fun `propped open on a narrated book, the passage is above the fold and the player below`() {
+        show(narratedBook(), narrated = true)
+        assertTrue("no table pose", shows("reader.tablePose"))
+        val passage = compose.onNodeWithTag("reader.narratedPassage", useUnmergedTree = true).getBoundsInRoot()
+        val player = compose.onNodeWithTag("player.landscape", useUnmergedTree = true).getBoundsInRoot()
+        // The hinge has no width: the fold is the line at half the height.
+        assertTrue("the passage runs past the fold (${passage.bottom})", passage.bottom.value <= 353.5f + 0.5f)
+        assertTrue("the player starts above the fold (${player.top})", player.top.value >= 353.5f - 0.5f)
+        assertTrue(shows("player.playPause"))
+    }
+
+    /** By identity: the passage is the paragraph of the sentence the voice is on, not the page's first. */
+    @Test
+    fun `the passage is the paragraph the voice is in`() {
+        val model = show(narratedBook(), narrated = true)
+        compose.waitUntil(10_000) { model.readalong != null }
+        val layout = model.layout!!
+        val timeline = model.timeline!!
+        // A sentence that is not the chapter's first, so the passage cannot be right by accident.
+        val entry = timeline.entries.filter { layout.fragmentRange(it.fragmentId) != null }.let { it[it.size / 2] }
+        compose.runOnIdle { runBlocking { model.resumeNarration(entry, playing = false) } }
+        compose.waitForIdle()
+        val range = layout.fragmentRange(entry.fragmentId)!!
+        val sentence = layout.text.substring(range.location, range.end).trim()
+        val passage = model.narratedPassage!!
+        assertTrue("the passage holds the voice's sentence", passage.text.contains(sentence))
+        assertEquals(sentence, passage.text.substring(passage.sentence.location, passage.sentence.end).trim())
+        // Merged, as TalkBack hears it: the chapter's name and the paragraph.
+        val said = compose.onNodeWithTag("reader.narratedPassage").fetchSemanticsNode()
+            .config.getOrNull(SemanticsProperties.Text)?.joinToString(" ") { it.text } ?: ""
+        assertTrue("the screen shows it", said.contains(sentence))
+    }
+
+    @Test
+    fun `open flat, or on a book with no narration, there is no table pose`() {
+        val narrated = show(narratedBook(), narrated = true, halfOpened = false)
+        assertTrue("flat is the page", !shows("reader.tablePose"))
+        // Bent again, it comes; flat again, it goes, and the page is where it was.
+        val page = narrated.pageIndex
+        signals = FoldedDisplay.signals(window, halfOpened = true, across = true)
+        compose.waitForIdle()
+        assertTrue(shows("reader.tablePose"))
+        signals = FoldedDisplay.signals(window, halfOpened = false, across = true)
+        compose.waitForIdle()
+        assertTrue(!shows("reader.tablePose"))
+        assertEquals(page, narrated.pageIndex)
+    }
+
+    @Test
+    fun `a book with no narration keeps its page in the table pose`() {
+        show(Fixtures.epub("alice.epub").readBytes(), narrated = false)
+        assertTrue(!shows("reader.tablePose"))
+        assertTrue(shows("reader.page"))
+    }
+}
