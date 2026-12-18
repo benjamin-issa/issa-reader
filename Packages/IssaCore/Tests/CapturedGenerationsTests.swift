@@ -34,8 +34,8 @@ enum CapturedServer: String, CaseIterable, CustomTestStringConvertible, Sendable
     /// `Fixtures/v3/beta61/` — a pin later, which added API tokens and an
     /// event log and changed no response the client reads.
     case v3_beta61 = "web-v3.0.0-beta.61"
-    /// `Fixtures/v3/beta68/` — and on the current pin, whose responses carry
-    /// the same keys as beta.61's.
+    /// `Fixtures/v3/beta68/` — and on the current pin, which added no
+    /// migration and changed no response the client reads.
     case v3_beta68 = "web-v3.0.0-beta.68"
 
     var testDescription: String { rawValue }
@@ -228,7 +228,7 @@ struct CapturedGenerationsTests {
         }
     }
 
-    /// And from beta.61 to beta.68, on the data beta.61 had migrated.
+    /// And from beta.61 to beta.68, which added no migration.
     @Test("beta.68 shows every book it shares with beta.61 the same way")
     func beta68MatchesBeta61() throws {
         let older = try CapturedServer.v3_beta61.books()

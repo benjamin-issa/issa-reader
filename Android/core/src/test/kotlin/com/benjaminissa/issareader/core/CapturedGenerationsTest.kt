@@ -66,8 +66,8 @@ enum class CapturedServer(val rawValue: String) {
     V3_BETA61("web-v3.0.0-beta.61"),
 
     /**
-     * `Fixtures/v3/beta68/` — and on the current pin, whose responses carry
-     * the same keys as beta.61's.
+     * `Fixtures/v3/beta68/` — and on the current pin, which added no
+     * migration and changed no response the client reads.
      */
     V3_BETA68("web-v3.0.0-beta.68"),
     ;
@@ -270,7 +270,7 @@ class CapturedGenerationsTest {
         }
     }
 
-    /** And from beta.61 to beta.68, on the data beta.61 had migrated. */
+    /** And from beta.61 to beta.68, which added no migration. */
     @Test
     fun beta68MatchesBeta61() {
         val older = CapturedServer.V3_BETA61.books()
