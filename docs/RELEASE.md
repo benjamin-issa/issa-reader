@@ -261,14 +261,16 @@ git push origin v1.10.0-77
 
 ## The search model
 
-Ask's optional search model is not in the app. A reader who wants it downloads
-it once, and the files reach the device one of two ways. The app asks the App
-Store for them first, as an Apple-hosted asset pack, and falls back to this
-repository's GitHub Release. Either way each file is held to a size and a
-SHA-256 digest compiled into the app (`CoreMLEmbeddingModel.textManifest`)
-before the model's folder exists, and the model is only ever loaded from that
-folder. Android does the same with Google Play and its own file; see "Android"
-below.
+Ask's search model is not in the app. It is downloaded once: when the reader
+taps Download, or, from 1.12.1, by itself when they turn on Apple's servers or
+an AI account (at once on an unmetered network, after asking on a metered one,
+and never again after a Remove or Cancel until they tap Download). The files
+reach the device one of two ways. The app asks the App Store for them first, as
+an Apple-hosted asset pack, and falls back to this repository's GitHub Release.
+Either way each file is held to a size and a SHA-256 digest compiled into the
+app (`CoreMLEmbeddingModel.textManifest`) before the model's folder exists, and
+the model is only ever loaded from that folder. Android does the same with
+Google Play and its own file; see "Android" below.
 
 What the files are, where they come from and how to rebuild them is in
 [`Models/`](../Models/). `scripts/package-search-model.sh` does the rest:
@@ -295,6 +297,13 @@ Until a pack is approved for the testers a build went to, the store has no pack
 for them, and the app takes the files from the GitHub Release. Apple's delivery
 has its own failures too (fetches that hang, packs that never unpack), and they
 end the same way. That fallback is why none of this holds a release up.
+
+On a TestFlight build, on an iPhone with Apple Intelligence: with the model
+removed and Download tapped once (to clear the no), switch Apple's servers off
+and on over Wi-Fi: the model downloads with no question and the screen may
+lock. With Wi-Fi off, the question appears; Wait for Wi-Fi leaves the card
+waiting until Wi-Fi returns with the app in front; in Low Data Mode, Download
+Now fetches it. Remove, then switch something on again: nothing downloads.
 
 **The extension.** Apple-hosted packs only work in an app that embeds a
 downloader extension, in the app's App Group, and carries three keys in its
@@ -331,6 +340,18 @@ own tests against a loopback stub; they never reach App Store Connect:
 python3 scripts/tests/test_asc_api.py
 ```
 
+**If a read-along goes silent.** Export the log at once (it keeps six hours) and
+note the lock screen's output icon. Read, around the time: `audio file change`
+(readyAtStart, tap, volume, route, loadMs, outcome); `audio after its start` two
+seconds later (status, waiting, item, route, deviceVolume, otherAudio, and
+tapFrames, tapErrors and tapPeak when a tap is on); `audio route changed`
+(reason, from, route); `audio boost stood down`; `audio watchdog woke late` (the
+process was not running); `device locked`, `app went to the background`. On a
+check before a release: lock the phone with a read-along on the speaker and
+earphones nearby, let it cross two files, and confirm those lines say
+`readyAtStart=true` and `route=Speaker`; once more with the book set louder,
+`tapErrors=0` and a `tapPeak` above zero.
+
 ## Before a release: the Apple Watch
 
 ```bash
@@ -343,8 +364,13 @@ It builds the Watch app and `IssaWatchUITests` once, then for each size creates
 a Watch simulator, runs every test, keeps the screenshots and deletes the
 simulator. Every screen is opened from a fixture scene
 (`-IssaUITestFixture -IssaUITestScene <name>`, and `-IssaUITestOpenURL <link>`
-for a complication's tap); the books behind them are a real read-along bundled
-with Debug builds only, so a book opens in the real player. The record is
+for a complication's tap, with `-IssaUITestOpenURLFirst` to hand it over just
+before the app first comes to the front); what is playing is set by
+`-IssaUITestPhoneNowPlaying now|late|stale` (the iPhone's word that a book is
+playing), `-IssaUITestPhoneStartsAudio late|beforeModel` (watchOS's word that
+the iPhone has started) and `-IssaUITestWatchSounding <bookID>` (the Watch's
+own player sounding that book); the books behind them are a real read-along
+bundled with Debug builds only, so a book opens in the real player. The record is
 `.build/watch-ui-check/summary.txt`. A whole run rewrites the three contact
 sheets in `docs/screenshots/watch/_sheets/`, which are read by eye: the 42 mm
 sheet is where a word is cut short. The sheets need a `python3` with Pillow.
@@ -376,6 +402,24 @@ seen is recorded:
   Control Centre while "Connect headphones" is up: the book starts by itself.
   After each try, Settings › Sound check says what the Watch answered; record
   it with whatever was seen.
+- **Now Playing on the wrist.** With a book playing on the iPhone, raise the
+  wrist: the Watch shows Now Playing. Go into the app (Settings, say), lower
+  the wrist and raise it again: Now Playing again, after only a moment down as
+  well. Force-quit the Watch app and open it: Now Playing. With the Watch app
+  open on Home, start a book on the iPhone: Now Playing opens. Pause on the
+  iPhone: the screen stays where it is. With each of these up when the iPhone
+  starts a book — a Finished screen, the Remove question, "Sign out of this
+  Watch?", a code screen and the player's Speed list — Now Playing comes up
+  over it: the question and the list close with nothing removed or signed out,
+  the code screen is still under Now Playing with its code, and the Finished
+  screen and the sign-in news come back, unread, when Now Playing is left. Tap
+  a complication while the iPhone plays: the book tapped opens, and the next
+  raise shows Now Playing. After "Play on iPhone", the next raise shows Now
+  Playing. Start the Watch's own book from the Action button and raise the
+  wrist: its player, still playing, not the iPhone's Now Playing. Try the
+  iPhone's cases with Auto-Launch Audio Apps on and off (Watch Settings ›
+  General › Auto-Launch); with it off, Now Playing shows the next time the app
+  is opened.
 - **Places.** A place saved on the Watch offline reaches the server later and
   the iPhone opens there; "Picked up from iPhone" on the Watch; "Play on
   iPhone" with the iPhone app open, closed and not running; a bookmark made on
@@ -460,9 +504,9 @@ is one 165 MB file, Google's own, recorded in
 Release `embeddinggemma-2-litertlm-v1`. It is not in the repository. The
 bundle carries it as an on-demand Play asset pack, `ask_search_model`
 (`Android/ask_search_model`), which Play delivers when a reader taps Download
-in Settings; where Play cannot, the app downloads the same file from the
-GitHub Release, and either way holds it to the manifest's size and SHA-256
-before loading it.
+in Settings, or connects an AI account; where Play cannot, the app downloads
+the same file from the GitHub Release, and either way holds it to the
+manifest's size and SHA-256 before loading it.
 
 `android-release.sh` runs `scripts/android-fetch-ask-model.sh --stage` before
 it builds: the file is fetched from the release if this machine has no copy
@@ -584,6 +628,11 @@ that takes a request and a wait.
 
 ### The Play Console, once
 
+Two of the answers below, the Data safety description of the search model's
+download and the `dataSync` foreground-service description, must be changed in
+the Console for 1.12.1 before a production rollout; internal testing is not
+affected.
+
 - **App access.** Reviewers need to sign in. Give them the App Review server
   (CLAUDE.md: Storyteller 2, `web-v2.14.21`, address and credentials kept
   outside this repository) and the steps: the server address, then "Continue
@@ -606,11 +655,12 @@ that takes a request and a wait.
       on;
     - encrypted in transit: yes.
   - **The search model's download (from 1.9.0).** The file reaches the phone
-    one of two ways when the reader asks for it, and the app sends nothing of
+    one of two ways when the reader asks for it, or connects an AI account (from
+    1.12.1, on Wi-Fi or after "Download now"), and the app sends nothing of
     the reader's with either: no account of the app's, nothing about a book or
     a question. The model then runs on the phone, and what it computes stays
     in the book's index on the phone, which the form does not count as
-    collected.
+    collected. The new way in changes the description, not any answer.
     - *From GitHub*, where Play does not deliver it. GitHub sees the IP
       address the request came from, as any file host does, which the form
       asks about only where an address is used to work out a location, and
@@ -648,9 +698,16 @@ that takes a request and a wait.
     end with the app closed (ticked as network processing, "Other"). From
     1.9.0 the same type covers two more things the reader starts: the search
     model's download, which runs the same way under its own notification, and
-    the short wait while they sign in with ChatGPT in their browser. If Play
-    asks for the declaration again, its description names all three; the
-    book download's video still shows the type in use.
+    the short wait while they sign in with ChatGPT in their browser. From
+    1.12.1 the search model's download can also start when the reader connects
+    an AI account (still a reader action, still under the same notification).
+    The hidden series ebooks do not use a foreground service (plain WorkManager
+    work, no notification), so they need no declaration. If Play asks for the
+    declaration again, its description names all three; the book download's
+    video still shows the type in use. Suggested wording for the first two:
+    "Book and audio downloads the reader starts, and the on-device search
+    model, downloaded when the reader taps Download or connects an AI account;
+    each runs to the end with the app closed, under a notification."
 
   App content shows nothing to declare until a release is previewed; the
   release's preview then refuses to save without it. The videos are
