@@ -134,9 +134,12 @@ class ReadAlongInReaderTest : AppSuite() {
          * A reader for the book, as the app's own would be but for its
          * writes: positions are taken and go nowhere, and nothing is
          * published to the widget.
+         *
+         * @param opening the book as the reader is handed it: [book], or it
+         *   with a stored place.
          */
-        fun reader(): ReaderModel {
-            val reader = ReaderModel(book, session, testServices(scope))
+        fun reader(opening: Book = book): ReaderModel {
+            val reader = ReaderModel(opening, session, testServices(scope))
             reader.downloadHost = app
             reader.enqueuePosition = { _, _, _ -> true }
             reader.publishReading = {}
@@ -161,6 +164,7 @@ class ReadAlongInReaderTest : AppSuite() {
             for (format in listOf(BookContentService.Format.EBOOK, BookContentService.Format.READALOUD)) {
                 BookContentService.removeDownload(book.uuid, format)
             }
+            BookContentService.unmarkSeriesHidden(book.uuid)
             AudioExtraction.removeExtractedAudio(book.uuid)
             scope.close()
         }
@@ -399,6 +403,74 @@ class ReadAlongInReaderTest : AppSuite() {
         } finally {
             reader.readalong?.player?.pause()
         }
+    }
+
+    // Offline, with the ebook already here
+
+    /**
+     * Opens [opening] for a read-along whose transfer then fails, as one does
+     * with no connection, and waits for the reader to settle.
+     */
+    private suspend fun openWithTheReadAlongFailing(stage: Stage, opening: Book): ReaderModel {
+        val reader = stage.reader(opening)
+        val open = stage.scope.launch { reader.open(pageSize) }
+        assertTrue(
+            "the open never asked for the read-along: ${reader.phase}",
+            waitUntil { stage.readaloudTransfers.size == 1 && reader.phase is ReaderModel.Phase.Downloading },
+        )
+        stage.readaloudTransfers.single().fail("The Internet connection appears to be offline.")
+        assertTrue("the ebook never opened: ${reader.phase}", waitUntil(15.seconds) { reader.phase == ReaderModel.Phase.Ready })
+        open.join()
+        return reader
+    }
+
+    /**
+     * The ebook here is a hidden copy for Ask across a series, which no list
+     * a reader reads from counts, so Read asks for the read-along. When that
+     * will not come, the copy is the book: the reader opens it, and it is
+     * theirs from then on. Swift's `SeriesEbookTests`, "when the read-along
+     * will not come, the hidden ebook is opened and becomes the reader's".
+     */
+    @Test
+    fun `when the read-along will not come, a hidden series ebook is opened and becomes the reader's, with nothing fetched`() = staged { stage ->
+        assertTrue(BookContentService.markSeriesHidden(stage.book.uuid))
+        stage.app.refreshDownloadedSet()
+        assertFalse(stage.app.isDownloaded(stage.book, BookContentService.Format.EBOOK))
+        assertFalse(stage.book.uuid in stage.app.downloadedUuids)
+        assertEquals(BookContentService.Format.READALOUD, stage.app.readingFormat(stage.book))
+
+        val reader = openWithTheReadAlongFailing(stage, stage.book)
+
+        assertEquals(BookContentService.Format.EBOOK, reader.openedFormat)
+        assertEquals(stage.ebookUrl, reader.fileUrl)
+        assertFalse("promoted: its marker is gone", BookContentService.isSeriesHidden(stage.book.uuid))
+        assertFalse(stage.book.uuid in stage.app.seriesHiddenUuids)
+        assertTrue(stage.app.isDownloaded(stage.book, BookContentService.Format.EBOOK))
+        assertTrue("now in the downloaded set a reader sees", stage.book.uuid in stage.app.downloadedUuids)
+        assertEquals(
+            "nothing fetched: the one transfer is the read-along that failed",
+            listOf(stage.readaloudTransfers.single()), stage.backends.flatMap { it.started },
+        )
+        assertTrue("the copy's own bytes, untouched", stage.ebookUrl.readBytes().contentEquals(stage.ebook))
+        assertFalse(stage.readaloudUrl.exists())
+    }
+
+    /** The same fallback for the reader's own ebook, as it was before hidden copies. */
+    @Test
+    fun `when the read-along will not come, the reader's own ebook is opened as before`() = staged { stage ->
+        // Last listened to, so Read asks for the read-along though the ebook is here.
+        val listened = placed(stage.book, "audio/mp4")
+        assertEquals(BookContentService.Format.READALOUD, stage.app.readingFormat(listened))
+        assertTrue(stage.app.isDownloaded(stage.book, BookContentService.Format.EBOOK))
+
+        val reader = openWithTheReadAlongFailing(stage, listened)
+
+        assertEquals(BookContentService.Format.EBOOK, reader.openedFormat)
+        assertEquals(stage.ebookUrl, reader.fileUrl)
+        assertFalse("never a hidden copy", BookContentService.isSeriesHidden(stage.book.uuid))
+        assertTrue(stage.app.isDownloaded(stage.book, BookContentService.Format.EBOOK))
+        assertTrue(stage.book.uuid in stage.app.downloadedUuids)
+        assertEquals(listOf(stage.readaloudTransfers.single()), stage.backends.flatMap { it.started })
     }
 
     /** The transfer is the app's from the moment it is asked for. */

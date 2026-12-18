@@ -1092,12 +1092,15 @@ class ReaderModel(
                     // Series Ask's download of an earlier book, say — and the
                     // read-along that was wanted could not be fetched for any
                     // reason but the reader's own cancel, the ebook is opened
-                    // rather than leaving the reader with nothing.
+                    // rather than leaving the reader with nothing. A hidden
+                    // copy for Ask across a series counts: opened here, it is
+                    // the reader's from now on, promoted with no transfer of
+                    // its own, as Swift's `adoptSeriesEbook` takes it on.
                     val wasCancelled = !currentCoroutineContext().isActive ||
                         error is CancellationException ||
                         (error as? StorytellerError.Download)?.reason == AppModel.DOWNLOAD_CANCELLED
                     val ebookOnDisk = !wasCancelled && opening.format == BookContentService.Format.READALOUD &&
-                        (host?.isDownloaded(book, BookContentService.Format.EBOOK) ?: content.isDownloaded(book, BookContentService.Format.EBOOK))
+                        (host?.takeEbookForReading(book) ?: content.isDownloaded(book, BookContentService.Format.EBOOK))
                     if (!ebookOnDisk) throw error
                     content.localUrl(book, BookContentService.Format.EBOOK)
                 }
