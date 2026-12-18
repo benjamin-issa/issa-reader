@@ -8,8 +8,8 @@ import XCTest
 /// that are not ours to show. So this signs the app into the local stack's
 /// public-domain library, as `LiveServerTests` does, and walks to each screen
 /// the store set shows: the library, a read-along with its sentence lit, the
-/// player, the text options, a page at night, Downloads, and the books kept on
-/// the device.
+/// player, the text options, a page at night, Ask AI answering a question
+/// about the pages read, Downloads, and the books kept on the device.
 ///
 /// It does nothing on its own. It runs only when `E2E_STORE_SHOTS` is 1 as
 /// well as `E2E_SERVER` being set, so an ordinary live check skips it and a
@@ -75,12 +75,15 @@ final class StoreShotsTests: XCTestCase {
         if wants("library") { library(app) }
         if wants("readalong"), let book = setting("E2E_STORE_READALONG_BOOK") { readAlong(app, book: book) }
         if wants("night"), let book = setting("E2E_STORE_NIGHT_BOOK") { night(app, book: book) }
+        if wants("ask"), let book = setting("E2E_STORE_ASK_BOOK"), let question = setting("E2E_STORE_ASK_QUESTION") {
+            ask(app, book: book, question: question)
+        }
         if wants("downloads") { downloads(app) }
         if wants("local") { localBooks(app) }
     }
 
     /// Whether a screen is wanted this run. `E2E_STORE_SCREENS` names some of
-    /// library, readalong, player, type, night, downloads and local, so one
+    /// library, readalong, player, type, night, ask, downloads and local, so one
     /// panel can be retaken without walking every screen again; unset, all.
     private func wants(_ screen: String) -> Bool {
         guard let list = setting("E2E_STORE_SCREENS") else { return true }
@@ -355,6 +358,90 @@ final class StoreShotsTests: XCTestCase {
         Thread.sleep(forTimeInterval: 2)
         shot("night-page-bars")
         note("night PASS second book")
+        closeReader(app)
+    }
+
+    /// Ask AI over a page: a real question about the book, answered by
+    /// whatever the app would answer it with on this device, and the sheet
+    /// captured once the answer is whole.
+    ///
+    /// The page is found by its text (`E2E_STORE_ASK_TEXT`), as the
+    /// read-along's is, because Ask reads only up to the reader's place: the
+    /// driver puts the position there, and the answer can draw on nothing
+    /// past it. Nothing about the answer is chosen here. Its text is written
+    /// beside the screenshot, so whoever composes the panel reads exactly
+    /// what the store would show, and asks again if it is wrong.
+    private func ask(_ app: XCUIApplication, book: String, question: String) {
+        guard openReader(app, book: book, timeout: 300) else {
+            note("ask FAIL the reader did not open \(book)")
+            return
+        }
+        if let text = setting("E2E_STORE_ASK_TEXT"), !findPage(app, containing: text) {
+            note("ask FAIL no page with \"\(text)\"")
+            pageText(app, "ask-unfound")
+            closeReader(app)
+            return
+        }
+        pageText(app, "ask-page")
+
+        // The sheet can open on "still getting ready" while a freshly booted
+        // simulator loads its model, so it is closed and opened again until
+        // the question field shows, as the layout sweep's `openAsk` does.
+        let button = app.buttons["reader.ask"].firstMatch
+        if !(button.exists && button.isHittable) { toggleBars(app) }
+        guard button.waitForExistence(timeout: 10) else {
+            dump(app, "ask-no-button")
+            note("ask FAIL no Ask button")
+            closeReader(app)
+            return
+        }
+        let field = app.descendants(matching: .any)["ask.field"].firstMatch
+        let ready = Date().addingTimeInterval(180)
+        repeat {
+            if !field.exists {
+                if !(button.exists && button.isHittable) { toggleBars(app) }
+                if button.exists { button.tap() }
+            }
+            if field.waitForExistence(timeout: 15) { break }
+            let done = app.buttons["Done"].firstMatch
+            if done.exists { done.tap() }
+            Thread.sleep(forTimeInterval: 2)
+        } while Date() < ready
+        guard field.exists else {
+            dump(app, "ask-no-field")
+            note("ask FAIL the sheet never offered a question field")
+            closeReader(app)
+            return
+        }
+        // The offer to connect an account is for a first open; the store
+        // shows the sheet a reader sees from then on.
+        let notNow = app.buttons["ask.nudge.close"].firstMatch
+        if notNow.waitForExistence(timeout: 3) {
+            notNow.tap()
+            Thread.sleep(forTimeInterval: 1)
+        }
+
+        field.tap()
+        field.typeText(question + "\n")
+        // "Ask another" comes once the answer is whole, not while it streams.
+        let another = app.buttons["Ask another"].firstMatch
+        guard another.waitForExistence(timeout: 240) else {
+            dump(app, "ask-no-answer")
+            note("ask FAIL no finished answer")
+            closeReader(app)
+            return
+        }
+        Thread.sleep(forTimeInterval: 3)
+        shot("ask")
+        let answer = app.staticTexts["ask.answer"].firstMatch
+        let text = "Question: \(question)\n\nAnswer: \(answer.exists ? answer.label : "(no ask.answer element)")\n"
+        try? Data(text.utf8).write(to: out.appendingPathComponent("ask.txt"), options: .atomic)
+        try? Data(app.debugDescription.utf8).write(to: out.appendingPathComponent("ask.tree.txt"))
+        note("ask PASS")
+
+        let done = app.buttons["Done"].firstMatch
+        if done.exists { done.tap() }
+        Thread.sleep(forTimeInterval: 2)
         closeReader(app)
     }
 
