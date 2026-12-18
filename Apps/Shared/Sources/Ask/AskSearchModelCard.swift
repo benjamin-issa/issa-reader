@@ -64,6 +64,9 @@ struct AskSearchModelCard: View {
                     ProgressView(value: progress)
                         .tint(Palette.tangerine)
                 }
+                // A container, so its buttons keep their own identifiers: an
+                // identifier on a plain stack is stamped on every child.
+                .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("settings.ask.searchModel.downloading")
             case .ready where !coordinator.indexingBooks.isEmpty:
                 HStack(spacing: 10) {
@@ -99,6 +102,7 @@ struct AskSearchModelCard: View {
                         .buttonStyle(AskTextButtonStyle(color: Palette.alert))
                         .accessibilityIdentifier("settings.ask.searchModel.remove")
                 }
+                .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("settings.ask.searchModel.ready")
             case let .failed(reason):
                 VStack(alignment: .leading, spacing: 8) {
@@ -116,6 +120,7 @@ struct AskSearchModelCard: View {
                         .foregroundStyle(Palette.inkSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("settings.ask.searchModel.failed")
             }
         }

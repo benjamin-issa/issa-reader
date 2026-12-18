@@ -2,6 +2,7 @@
 import Foundation
 import IssaAsk
 import IssaCore
+import Synchronization
 
 /// A reader's own AI keys, for the layout sweep, without a provider or a key.
 ///
@@ -20,7 +21,15 @@ import IssaCore
 /// - `-IssaUITestFixtureAskAppleServersOn` starts with Apple's servers on, as
 ///   a reader who agreed to them before.
 /// - `-IssaUITestFixtureAskSearchModel` draws the search model's card, which
-///   a simulator's hardware never qualifies for.
+///   a simulator's hardware never qualifies for, and so lets the model come
+///   by itself when a method that sends questions is switched on (1.12.1).
+///   The model is always a stand-in (`StandInSearchModel`): it "downloads"
+///   in a few seconds with no network, so no run can fetch 307 MB.
+/// - `-IssaUITestFixtureAskNetwork metered` (or `unmetered`, the default, or
+///   `offline`) is the network the search model's rule sees, so the sweep can
+///   draw "Download the search model now?" on any machine.
+/// - `-IssaUITestFixtureAskSearchModelState waiting` (or `ready`) starts the
+///   search model waiting for Wi-Fi, or downloaded.
 /// - `-IssaUITestFixtureAskDefault openai` starts with that place as the
 ///   default, and `-IssaUITestFixtureAskProvidersOff anthropic` with those
 ///   providers switched off.
@@ -37,9 +46,11 @@ enum AskProviderFixture {
     static let defaultArgument = "-IssaUITestFixtureAskDefault"
     static let providersOffArgument = "-IssaUITestFixtureAskProvidersOff"
     /// Treats this simulator as hardware the search model runs on, so its
-    /// card is drawn. Nothing is downloaded unless Download is pressed, which
-    /// no test does.
+    /// card is drawn and the rule can start it. What it starts is the
+    /// stand-in's download, which reaches no network.
     static let searchModelArgument = "-IssaUITestFixtureAskSearchModel"
+    static let networkArgument = "-IssaUITestFixtureAskNetwork"
+    static let searchModelStateArgument = "-IssaUITestFixtureAskSearchModelState"
 
     /// Ask's settings as a fresh install has them, then whatever the
     /// launch arguments ask for.
@@ -60,6 +71,10 @@ enum AskProviderFixture {
         // the rest, so a test that turns it on must not leave it on for the
         // next.
         settings.askSkipParatext = false
+        // The search model's answers (1.12.1), as a fresh install has them:
+        // a test that removes the model must not leave the next one declined.
+        settings.askSearchModelDeclined = false
+        settings.askSearchModelWaiting = value(after: searchModelStateArgument) == "waiting"
     }
 
     static let models: [ProviderKind: [ProviderModel]] = [
@@ -122,14 +137,57 @@ enum AskProviderFixture {
             return AskProviderFixture.models[kind] ?? []
         }
         let searchModel: Bool? = arguments.contains(searchModelArgument) ? true : nil
-        if noDevice {
-            return AskCoordinator(
-                keys: keys, providerModel: answer, catalog: list, deviceAvailability: { .unsupportedDevice },
-                embeddingHardwareSupported: searchModel,
-            )
+        let files = StandInSearchModel(installed: value(after: searchModelStateArgument) == "ready")
+        let kind: SearchModelAutoDownload.Network = switch value(after: networkArgument) ?? "" {
+        case "metered": .metered
+        case "offline": .offline
+        default: .unmetered
         }
-        return AskCoordinator(keys: keys, providerModel: answer, catalog: list, embeddingHardwareSupported: searchModel)
+        var device: (@MainActor () -> AskAvailability)?
+        if noDevice { device = { AskAvailability.unsupportedDevice } }
+        return AskCoordinator(
+            keys: keys, providerModel: answer, catalog: list, deviceAvailability: device,
+            embeddingHardwareSupported: searchModel, searchModelFiles: files, network: FixedAskNetwork(kind),
+        )
     }
+
+    private static func value(after flag: String) -> String? {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let index = arguments.firstIndex(of: flag), index + 1 < arguments.count else { return nil }
+        return arguments[index + 1]
+    }
+}
+
+/// The search model, with no files and no network: what the sweep's
+/// coordinator downloads, removes and reports, so a test that turns on
+/// Apple's servers or adds an account cannot fetch 307 MB.
+///
+/// Its download goes a little way, holds there long enough for a test to see
+/// "Downloading…", and then finishes. Its size is the real model's, so the
+/// card and Downloads & storage say what a reader's would.
+private final class StandInSearchModel: SearchModelFiles {
+    private let installed: Mutex<Bool>
+
+    init(installed: Bool) {
+        self.installed = Mutex(installed)
+    }
+
+    func isInstalledOnDisk() -> Bool { installed.withLock { $0 } }
+
+    func downloadModel(networks _: EmbeddingDownloadNetworks, progress: (@Sendable (Double) -> Void)?) async throws {
+        progress?(0)
+        for step in 1...4 {
+            try await Task.sleep(for: .milliseconds(150))
+            progress?(Double(step) / 10)
+        }
+        try await Task.sleep(for: .seconds(4))
+        installed.withLock { $0 = true }
+        progress?(1)
+    }
+
+    func removeModel() async { installed.withLock { $0 = false } }
+
+    func bytesOnDisk() -> Int64 { isInstalledOnDisk() ? CoreMLEmbeddingModel.totalDownloadBytes : 0 }
 }
 
 /// A key store that never touches the Keychain.

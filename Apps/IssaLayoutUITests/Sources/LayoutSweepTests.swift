@@ -1230,8 +1230,17 @@ final class LayoutSweepTests: XCTestCase {
     /// consent (Not Now leaves them off; Turn On turns them on), adding an
     /// account (a refused key says so, nothing is stored before Agree), the
     /// account's page and its removal, the search model, and Ask turned off.
+    ///
+    /// On a metered network the fixture makes up (1.12.1), so turning Apple's
+    /// servers on asks "Download the search model now?", and Wait for Wi-Fi
+    /// leaves the model's card waiting, with How it works still there to
+    /// open. The model is the fixture's stand-in: its download reaches no
+    /// network, and is let run to the end only from the card's own Download.
     func testAskAISettings() throws {
-        let app = launch(["-IssaUITestFixtureAskProviders", "-IssaUITestFixtureAskSearchModel"])
+        let app = launch([
+            "-IssaUITestFixtureAskProviders", "-IssaUITestFixtureAskSearchModel",
+            "-IssaUITestFixtureAskNetwork", "metered",
+        ])
         guard openAskAISettings(app) else { return }
         waitForDeviceModel(app)
         capture(app, "askAI")
@@ -1258,17 +1267,36 @@ final class LayoutSweepTests: XCTestCase {
             // series sends the earlier books' passages too (1.11.0 (79)).
             XCTAssertTrue(sentence(startingWith: "When you ask with Apple’s servers", in: app).label
                 .contains("If you ask across a series"), "the consent does not say what a series question sends")
+            // And that the search model comes with them (1.12.1).
+            XCTAssertTrue(app.descendants(matching: .any)["ask.searchModel.autoNote"].exists,
+                          "the consent does not say the search model downloads too")
             capture(app, "askAppleServers")
             app.buttons["ask.appleServers.notNow"].firstMatch.tap()
             XCTAssertEqual(servers.value as? String, "0", "Not Now left Apple's servers on")
+            XCTAssertFalse(searchModelQuestion(in: app).waitForExistence(timeout: 2),
+                           "Not Now asked about the search model")
             tapSwitch(servers)
             XCTAssertTrue(turnOn.waitForExistence(timeout: 10))
             turnOn.tap()
+            // Turned on over a metered network: the search model asks first,
+            // once the consent has finished going.
+            let question = searchModelQuestion(in: app)
+            XCTAssertTrue(question.waitForExistence(timeout: 10),
+                          "turning Apple's servers on over cellular did not ask about the search model")
+            capture(app, "askSearchModelAsk")
+            let wait = app.buttons.matching(NSPredicate(
+                format: "identifier == %@ OR label == %@", "ask.searchModel.ask.wait", "Wait for Wi-Fi",
+            )).firstMatch
+            XCTAssertTrue(wait.exists, "the question has no Wait for Wi-Fi")
+            wait.tap()
+            XCTAssertTrue(question.waitForNonExistence(timeout: 10))
             XCTAssertEqual(servers.value as? String, "1", "Turn On did not turn them on")
-            // Agreed once: off and on again goes straight through.
+            // Agreed once: off and on again goes straight through, and the
+            // search model, already waiting for Wi-Fi, does not ask again.
             tapSwitch(servers)
             tapSwitch(servers)
             XCTAssertFalse(turnOn.waitForExistence(timeout: 2), "the consent was asked a second time")
+            XCTAssertFalse(searchModelQuestion(in: app).exists, "the search model asked a second time")
         }
 
         // Adding an account: the three ways in are each a row, and each Add
@@ -1303,6 +1331,8 @@ final class LayoutSweepTests: XCTestCase {
         XCTAssertTrue(sentence(startingWith: "When you ask with ChatGPT", in: app).label
             .contains("If you ask across a series"),
             "ChatGPT's page does not say what a question sends before Agree and Sign In")
+        XCTAssertTrue(app.descendants(matching: .any)["ask.searchModel.autoNote"].exists,
+                      "ChatGPT's page does not say the search model downloads too")
         capture(app, "askChatGPT")
         // A key instead, from ChatGPT's page, and back to ChatGPT's — not to
         // the three ways.
@@ -1322,6 +1352,8 @@ final class LayoutSweepTests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["screen.ask.key.openai"].exists,
                       "the OpenAI key's Add opened another page")
         XCTAssertFalse(threeWays.exists, "the OpenAI key's Add asked which way again")
+        XCTAssertTrue(app.descendants(matching: .any)["ask.searchModel.autoNote"].exists,
+                      "the key's page does not say the search model downloads too")
         capture(app, "askKeyEnter")
         field.tap()
         field.typeText("bad-key")
@@ -1391,6 +1423,10 @@ final class LayoutSweepTests: XCTestCase {
         XCTAssertTrue(openAISwitch.waitForExistence(timeout: 10), "agreeing connected OpenAI")
         XCTAssertFalse(app.switches["settings.ask.account.anthropic.switch"].exists, "only OpenAI was connected")
         XCTAssertEqual(openAISwitch.value as? String, "1", "a newly connected account is on")
+        // A second method on, still on cellular: the reader has already said
+        // to wait for Wi-Fi, and is not asked again.
+        XCTAssertFalse(searchModelQuestion(in: app).waitForExistence(timeout: 3),
+                       "connecting an account asked about the search model again")
         // All three ways are still listed: ChatGPT says it would replace the
         // key, and Anthropic's key is still there to add.
         XCTAssertTrue(addChatGPT.exists, "ChatGPT is no longer offered beside the key")
@@ -1458,10 +1494,14 @@ final class LayoutSweepTests: XCTestCase {
         XCTAssertFalse(sentence(startingWith: "What is sent when you ask", in: app).exists,
                        "the section under the cards is back")
 
-        // The search model, and how it works.
+        // The search model, waiting for Wi-Fi since Wait was chosen above, and
+        // so not downloaded: its How it works is still there to open.
+        let waiting = app.descendants(matching: .any)["settings.ask.searchModel.waiting"].firstMatch
+        XCTAssertTrue(waiting.waitForExistence(timeout: 5), "the search model's card does not say it is waiting")
         let howItWorks = app.buttons["settings.ask.searchModel.howItWorks"].firstMatch
         if howItWorks.waitForExistence(timeout: 5) {
             reveal(howItWorks, in: app)
+            capture(app, "askSearchModelWaiting")
             howItWorks.tap()
             XCTAssertTrue(app.descendants(matching: .any)["screen.ask.searchModel"].waitForExistence(timeout: 10))
             capture(app, "askSearchModel")
@@ -1469,6 +1509,31 @@ final class LayoutSweepTests: XCTestCase {
         } else {
             XCTFail("the search model's card is missing")
         }
+
+        // Download from the card: the stand-in's download, which goes a little
+        // way, holds, and finishes. Ready, the card says why the model is
+        // here, and Remove says what removing it means before it does.
+        let download = app.buttons["settings.ask.searchModel.download"].firstMatch
+        reveal(download, in: app)
+        XCTAssertTrue(download.exists, "the waiting card has no Download")
+        download.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["settings.ask.searchModel.downloading"].waitForExistence(timeout: 5),
+                      "Download did not start the download")
+        let why = app.descendants(matching: .any)["settings.ask.searchModel.why"].firstMatch
+        XCTAssertTrue(why.waitForExistence(timeout: 20), "the downloaded model's card does not say why it is here")
+        let removeModel = app.buttons["settings.ask.searchModel.remove"].firstMatch
+        reveal(removeModel, in: app)
+        capture(app, "askSearchModelReady")
+        removeModel.tap()
+        let removeConfirm = app.buttons["settings.ask.searchModel.remove.confirm"].firstMatch
+        XCTAssertTrue(removeConfirm.waitForExistence(timeout: 10), "removing the model asks first")
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(
+            format: "label CONTAINS %@", "won’t download again unless you tap Download",
+        )).firstMatch.exists, "the removal does not say the model stays removed")
+        capture(app, "askSearchModelRemove")
+        removeConfirm.tap()
+        XCTAssertTrue(download.waitForExistence(timeout: 10), "the removed model's card offers no Download")
+        XCTAssertFalse(waiting.exists, "a removed model is still waiting for Wi-Fi")
 
         // Ask off: only the switch is left. From the foot of the page now.
         for _ in 0..<16 where !app.switches["settings.ask.toggle"].firstMatch.isHittable {
@@ -1597,6 +1662,11 @@ final class LayoutSweepTests: XCTestCase {
         app.goBack()
         XCTAssertTrue(app.descendants(matching: .any)["settings.ask.default"].firstMatch.label.contains("This"),
                       "choosing the device made it the default")
+    }
+
+    /// The alert that asks "Download the search model now?" (1.12.1).
+    private func searchModelQuestion(in app: XCUIApplication) -> XCUIElement {
+        app.alerts.matching(NSPredicate(format: "label CONTAINS %@", "Download the search model now?")).firstMatch
     }
 
     /// Settings, then its Ask AI row.
