@@ -69,8 +69,12 @@ public final class PhoneBridge: PhoneLinkReceiver {
         if let kept {
             // What is playing was never kept, and is no less true for it.
             let playing = state.nowPlaying
+            // Nor were the bookmarks the Watch sent meanwhile, which were
+            // taken in once and will not be sent again.
+            let waiting = state.waitingBookmarks
             state = PhoneBridgeState(propertyList: kept)
             state.setNowPlaying(playing)
+            update { $0.keepWaiting(waiting) }
             // What the Watch said meanwhile was taken in over a record that
             // was not this one.
             if let context = transport.receivedContext { received(context: context) }
@@ -89,12 +93,33 @@ public final class PhoneBridge: PhoneLinkReceiver {
 
     /// Takes in the app's report, as far as it can be believed, and says
     /// what was taken in.
+    ///
+    /// Every report passes through here, from the app or with a question
+    /// from the Watch, so this is where bookmarks waiting for an account are
+    /// saved once it is signed in and ready.
     @discardableResult
     private func observe(_ reported: PhoneSignIn) -> PhoneSignIn {
         let signIn = signOutCheck.check(reported)
         let now = now()
         update { $0.observe(signIn, at: now) }
+        if signIn.state == .signedIn { saveWaitingBookmarks() }
         return signIn
+    }
+
+    /// Saves the bookmarks waiting for the account signed in now, oldest
+    /// first, and stops at the first the app cannot take yet: it is not
+    /// ready, and the next report tries again. Those waiting for another
+    /// account go on waiting, through any number of sign-ins that are not
+    /// theirs.
+    ///
+    /// Nothing suspends between a save and its note, so a delivery waiting
+    /// behind this finds the bookmark saved and does not save it again.
+    private func saveWaitingBookmarks() {
+        guard let host, let owner = state.auth.bookmarkOwner else { return }
+        for bookmark in state.waitingBookmarks.bookmarks(for: owner) {
+            guard host.save(bookmark: bookmark) else { return }
+            update { $0.note(bookmark: bookmark.id) }
+        }
     }
 
     /// This iPhone had a position accepted.
@@ -228,8 +253,8 @@ public final class PhoneBridge: PhoneLinkReceiver {
     public func received(transfer: [String: Any]) async {
         guard let transfer: WatchTransfer = read(transfer, as: "transfer") else { return }
         switch transfer {
-        case let .bookmarkAdd(bookmark, _):
-            await save(bookmark)
+        case let .bookmarkAdd(bookmark, owner):
+            await save(bookmark, owner: owner)
         case let .handoffReady(handoff):
             _ = await carryOn(handoff, mode: .ready)
         }
@@ -299,18 +324,40 @@ public final class PhoneBridge: PhoneLinkReceiver {
             to: handoff, playingBookID: host.handoffState(for: handoff.bookID).playingBookID)
     }
 
-    /// A bookmark made on the Watch: saved once, however often it arrives.
-    private func save(_ bookmark: Annotation) async {
+    /// A bookmark made on the Watch: saved once, however often it arrives,
+    /// and only for the account it was made under.
+    ///
+    /// - Parameter owner: the library and account the Watch made it under.
+    ///   With one, it is saved while that account is signed in here and the
+    ///   app is ready, and otherwise waits for it (`PhoneWaitingBookmarks`):
+    ///   signed out, signed in as somebody else, or still launching. Nil
+    ///   from an older Watch, whose bookmark goes to the account signed in
+    ///   here, as it always has.
+    private func save(_ bookmark: Annotation, owner: BookmarkOwner?) async {
         guard let host else { return }
-        let (signIn, _) = await host.settledSignIn()
-        observe(signIn)
+        let (reported, _) = await host.settledSignIn()
+        let signIn = observe(reported)
         // Nothing suspends between the question and the note, so a second
         // delivery waiting behind this one finds the first already kept.
         guard !state.bookmarks.contains(bookmark.id) else { return }
-        guard state.auth.state == .signedIn, host.save(bookmark: bookmark) else {
-            // Whose it is cannot be told once the iPhone has signed out, and
-            // it is not kept for whoever signs in next. The Watch has it.
-            IssaLog.warning("bookmark from the Watch not saved: nowhere to keep it", ["book": bookmark.bookUUID])
+        let signedIn = signIn.state == .signedIn
+        if let owner {
+            guard signedIn, state.auth.bookmarkOwner == owner, host.save(bookmark: bookmark) else {
+                update { $0.wait(bookmark: bookmark, for: owner) }
+                return
+            }
+        } else if !signedIn || !host.save(bookmark: bookmark) {
+            // Whose it is is not said. The account this iPhone is signed in
+            // to, or was until a launch that has yet to settle, is the one
+            // it would have gone to: it waits for that one. Signed out, it
+            // cannot be told, and it is not kept for whoever signs in next.
+            if let account = state.auth.bookmarkOwner {
+                update { $0.wait(bookmark: bookmark, for: account) }
+            } else {
+                IssaLog.warning(
+                    "bookmark from the Watch not saved: it does not say whose it is, and nobody is signed in",
+                    ["book": bookmark.bookUUID])
+            }
             return
         }
         update { $0.note(bookmark: bookmark.id) }

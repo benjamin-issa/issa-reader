@@ -146,3 +146,101 @@ struct PhoneBookmarksTests {
         #expect(PhoneBookmarks(nil) == PhoneBookmarks())
     }
 }
+
+@Suite("Bookmarks from the Watch, waiting for their account")
+struct PhoneWaitingBookmarksTests {
+    static let owner = LinkSamples.bookmarkOwner
+    static let other = BookmarkOwner(server: LinkSamples.server, account: "account-2")!
+
+    static func bookmark(_ number: Int) -> Annotation {
+        var bookmark = LinkSamples.bookmark
+        bookmark.id = "bookmark-\(number)"
+        return bookmark
+    }
+
+    @Test("a bookmark waits once, however often it arrives, and each account has only its own")
+    func onePerIdentifier() {
+        var waiting = PhoneWaitingBookmarks()
+        waiting.add(Self.bookmark(1), for: Self.owner)
+        waiting.add(Self.bookmark(2), for: Self.other)
+        waiting.add(Self.bookmark(3), for: Self.owner)
+        waiting.add(Self.bookmark(1), for: Self.owner)
+        waiting.add(Self.bookmark(1), for: Self.other)
+        #expect(waiting.entries.count == 3)
+        #expect(waiting.bookmarks(for: Self.owner).map(\.id) == ["bookmark-1", "bookmark-3"])
+        #expect(waiting.bookmarks(for: Self.other).map(\.id) == ["bookmark-2"])
+
+        waiting.remove("bookmark-3")
+        #expect(waiting.bookmarks(for: Self.owner).map(\.id) == ["bookmark-1"])
+        #expect(!waiting.contains("bookmark-3"))
+        #expect(waiting.contains("bookmark-2"))
+    }
+
+    @Test("no more wait than the limit, the oldest let go first")
+    func bounded() {
+        var waiting = PhoneWaitingBookmarks()
+        for number in 0..<(PhoneWaitingBookmarks.limit + 5) { waiting.add(Self.bookmark(number), for: Self.owner) }
+        #expect(waiting.entries.count == PhoneWaitingBookmarks.limit)
+        #expect(!waiting.contains("bookmark-4"))
+        #expect(waiting.contains("bookmark-5"))
+        #expect(waiting.entries.last?.bookmark.id == "bookmark-\(PhoneWaitingBookmarks.limit + 4)")
+    }
+
+    @Test("they come back as they were kept, and one with no owner or that cannot be read is left out")
+    func roundTrips() throws {
+        var waiting = PhoneWaitingBookmarks()
+        waiting.add(Self.bookmark(1), for: Self.owner)
+        waiting.add(Self.bookmark(2), for: Self.other)
+        let kept = try #require(try crossed(["list": waiting.propertyList])["list"] as? [Any])
+        #expect(PhoneWaitingBookmarks(kept) == waiting)
+
+        let ownerless = WatchTransfer.bookmarkAdd(Self.bookmark(3)).propertyList
+        let broken: [String: Any] = ["v": 1, "t": "bookmark.add", "annotation": Data("not json".utf8)]
+        #expect(PhoneWaitingBookmarks(kept + [ownerless, broken, "bookmark-4", 7]) == waiting)
+        #expect(PhoneWaitingBookmarks(nil) == PhoneWaitingBookmarks())
+    }
+
+    @Test("a bookmark is waiting or saved, never both")
+    func waitingOrSaved() {
+        var state = PhoneBridgeState()
+        state.wait(bookmark: Self.bookmark(1), for: Self.owner)
+        #expect(state.waitingBookmarks.contains("bookmark-1"))
+        state.note(bookmark: "bookmark-1")
+        #expect(state.bookmarks.contains("bookmark-1"))
+        #expect(!state.waitingBookmarks.contains("bookmark-1"))
+        // Delivered again once saved: not kept again.
+        state.wait(bookmark: Self.bookmark(1), for: Self.owner)
+        #expect(!state.waitingBookmarks.contains("bookmark-1"))
+    }
+
+    @Test("a sign-out, and a sign-in as somebody else, leave the waiting bookmarks waiting")
+    func signOutKeepsThem() {
+        var state = PhoneBridgeState()
+        state.observe(.signedIn(server: LinkSamples.server, accountID: "account-1", user: nil))
+        state.wait(bookmark: Self.bookmark(1), for: Self.owner)
+        state.observe(.signedOut(lastServer: LinkSamples.server))
+        state.observe(.signedIn(server: LinkSamples.server, accountID: "account-2", user: nil))
+        #expect(state.waitingBookmarks.bookmarks(for: Self.owner).map(\.id) == ["bookmark-1"])
+    }
+
+    @Test("the record keeps them between launches, and one an older build kept has none")
+    func keptInTheRecord() throws {
+        var state = PhoneBridgeState()
+        state.observe(.signedOut(lastServer: LinkSamples.server))
+        #expect(state.propertyList["bookmarksWaiting"] == nil, "nothing written while none wait")
+        let older = try crossed(state.propertyList)
+        #expect(PhoneBridgeState(propertyList: older).waitingBookmarks.isEmpty)
+
+        state.wait(bookmark: Self.bookmark(1), for: Self.owner)
+        state.wait(bookmark: Self.bookmark(2), for: Self.other)
+        let kept = PhoneBridgeState(propertyList: try crossed(state.propertyList))
+        #expect(kept == state)
+
+        // A record that somehow lists one both ways reads it as saved.
+        var both = try crossed(state.propertyList)
+        both["bookmarks"] = ["bookmark-2"]
+        let read = PhoneBridgeState(propertyList: both)
+        #expect(read.waitingBookmarks.entries.map(\.bookmark.id) == ["bookmark-1"])
+        #expect(read.bookmarks.contains("bookmark-2"))
+    }
+}

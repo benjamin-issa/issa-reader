@@ -797,23 +797,199 @@ struct PhoneBridgeTests {
         #expect(rig.host.saved.count == 1)
     }
 
-    @Test("a bookmark with nowhere to be saved is not marked as saved")
+    static let owned = WatchTransfer.bookmarkAdd(LinkSamples.bookmark, owner: LinkSamples.bookmarkOwner)
+
+    @Test("a bookmark the app is not ready for waits, and is saved once it is")
     func bookmarksWithNowhereToGo() async throws {
         let rig = BridgeRig()
         rig.signIn()
         rig.host.savesBookmarks = false
-        try await rig.transport.watchSends(.bookmarkAdd(LinkSamples.bookmark))
+        try await rig.transport.watchSends(Self.owned)
         #expect(!rig.bridge.state.bookmarks.contains(LinkSamples.bookmark.id))
+        #expect(rig.bridge.state.waitingBookmarks.contains(LinkSamples.bookmark.id))
+        #expect(rig.host.saved.isEmpty)
+
+        // The app is ready, and says so: the report saves it.
         rig.host.savesBookmarks = true
-        try await rig.transport.watchSends(.bookmarkAdd(LinkSamples.bookmark))
+        rig.signIn()
+        #expect(rig.host.saved == [LinkSamples.bookmark])
+        #expect(rig.bridge.state.bookmarks.contains(LinkSamples.bookmark.id))
+        #expect(rig.bridge.state.waitingBookmarks.isEmpty)
+        try await rig.transport.watchSends(Self.owned)
         #expect(rig.host.saved.count == 1)
 
-        // Signed out: it is another account's, or nobody's, and is not kept.
+        // One that does not say whose it is, to a signed-out iPhone: whose it
+        // is cannot be told, and it is not kept for whoever signs in next.
         let signedOut = BridgeRig()
         signedOut.signIn()
         signedOut.signOut()
         try await signedOut.transport.watchSends(.bookmarkAdd(LinkSamples.bookmark))
         #expect(signedOut.host.saved.isEmpty)
+        #expect(signedOut.bridge.state.waitingBookmarks.isEmpty)
+        signedOut.signIn()
+        #expect(signedOut.host.saved.isEmpty)
+    }
+
+    @Test("a bookmark made while the iPhone is signed out waits for its own account, and is never given another")
+    func bookmarksWaitForTheirAccount() async throws {
+        let rig = BridgeRig()
+        rig.signIn()
+        rig.signOut()
+        try await rig.transport.watchSends(Self.owned)
+        #expect(rig.host.saved.isEmpty)
+        #expect(rig.bridge.state.waitingBookmarks.bookmarks(for: LinkSamples.bookmarkOwner) == [LinkSamples.bookmark])
+        // Kept as it waits, not only held.
+        #expect(PhoneBridgeState(propertyList: rig.storage.kept).waitingBookmarks.contains(LinkSamples.bookmark.id))
+
+        // Somebody else signs in, on the same library: not theirs.
+        rig.signIn(accountID: "account-2", user: "another")
+        try await rig.transport.watchSends(Self.owned)
+        #expect(rig.host.saved.isEmpty)
+        rig.signOut()
+        #expect(rig.bridge.state.waitingBookmarks.contains(LinkSamples.bookmark.id))
+
+        // Its own account, with the address written another way.
+        rig.signIn(server: "HTTPS://Library.Example.COM/", accountID: "account-1")
+        #expect(rig.host.saved == [LinkSamples.bookmark])
+        #expect(rig.bridge.state.waitingBookmarks.isEmpty)
+        #expect(rig.bridge.state.bookmarks.contains(LinkSamples.bookmark.id))
+
+        // Delivered again: it is saved already, and is not put back.
+        try await rig.transport.watchSends(Self.owned)
+        rig.signIn(server: "HTTPS://Library.Example.COM/", accountID: "account-1")
+        #expect(rig.host.saved.count == 1)
+        #expect(rig.bridge.state.waitingBookmarks.isEmpty)
+    }
+
+    @Test("signed in as somebody else and ready, a bookmark made under another account waits for that one")
+    func bookmarksForAnotherAccount() async throws {
+        let rig = BridgeRig()
+        rig.signIn(accountID: "account-2", user: "another")
+        try await rig.transport.watchSends(Self.owned)
+        #expect(rig.host.saved.isEmpty)
+        #expect(rig.bridge.state.waitingBookmarks.contains(LinkSamples.bookmark.id))
+
+        // An older Watch's, which says nothing, goes to whoever is signed in,
+        // as it always has.
+        var older = LinkSamples.bookmark
+        older.id = "6F1B5E0C-0000-4000-8000-000000000016"
+        try await rig.transport.watchSends(.bookmarkAdd(older))
+        #expect(rig.host.saved == [older])
+
+        rig.signIn(accountID: "account-1")
+        #expect(rig.host.saved == [older, LinkSamples.bookmark])
+    }
+
+    @Test("a bookmark waiting while the app is not ready is saved when it is delivered again")
+    func bookmarksRedeliveredWhileWaiting() async throws {
+        let rig = BridgeRig()
+        rig.signIn()
+        rig.host.savesBookmarks = false
+        try await rig.transport.watchSends(Self.owned)
+        try await rig.transport.watchSends(Self.owned)
+        #expect(rig.bridge.state.waitingBookmarks.entries.count == 1, "one bookmark, delivered twice")
+
+        rig.host.savesBookmarks = true
+        try await rig.transport.watchSends(Self.owned)
+        #expect(rig.host.saved == [LinkSamples.bookmark])
+        #expect(rig.bridge.state.waitingBookmarks.isEmpty)
+        #expect(rig.bridge.state.bookmarks.contains(LinkSamples.bookmark.id))
+    }
+
+    @Test("one that does not say whose it is waits for the account the iPhone is signed in to, when the app is not ready")
+    func ownerlessBookmarksWhileNotReady() async throws {
+        let rig = BridgeRig()
+        rig.signIn()
+        rig.host.savesBookmarks = false
+        try await rig.transport.watchSends(.bookmarkAdd(LinkSamples.bookmark))
+        #expect(rig.bridge.state.waitingBookmarks.bookmarks(for: LinkSamples.bookmarkOwner) == [LinkSamples.bookmark])
+
+        // Signed out and in as somebody else: still not theirs.
+        rig.host.savesBookmarks = true
+        rig.signOut()
+        rig.signIn(accountID: "account-2", user: "another")
+        #expect(rig.host.saved.isEmpty)
+        rig.signIn(accountID: "account-1")
+        #expect(rig.host.saved == [LinkSamples.bookmark])
+    }
+
+    @Test("two deliveries of one bookmark racing to a signed-out iPhone wait as one, and are saved once")
+    func bookmarksRacingWhileSignedOut() async throws {
+        let rig = BridgeRig()
+        rig.signIn()
+        rig.signOut()
+        let payload = try PropertyListSerialization.data(
+            fromPropertyList: Self.owned.propertyList, format: .binary, options: 0)
+        let bridge = rig.bridge
+        async let first: Void = Self.deliver(payload, to: bridge)
+        async let second: Void = Self.deliver(payload, to: bridge)
+        _ = await (first, second)
+        #expect(rig.bridge.state.waitingBookmarks.entries.count == 1)
+
+        // And signed in while two more race behind the report.
+        rig.signIn()
+        async let third: Void = Self.deliver(payload, to: bridge)
+        async let fourth: Void = Self.deliver(payload, to: bridge)
+        _ = await (third, fourth)
+        #expect(rig.host.saved.count == 1)
+    }
+
+    @Test("a bookmark waiting for its account is still waiting after a relaunch, and is saved there")
+    func waitingBookmarksSurviveARelaunch() async throws {
+        let rig = BridgeRig()
+        rig.signIn()
+        rig.signOut()
+        try await rig.transport.watchSends(Self.owned)
+
+        let next = rig.relaunched()
+        #expect(next.state.waitingBookmarks.contains(LinkSamples.bookmark.id))
+        rig.host.signIn = .signedIn(server: LinkSamples.server, accountID: "account-1", user: LinkSamples.user)
+        next.signInChanged(rig.host.signIn)
+        #expect(rig.host.saved == [LinkSamples.bookmark])
+        #expect(next.state.waitingBookmarks.isEmpty)
+    }
+
+    @Test("a bookmark taken in by a launch that could not read what was kept waits all the same")
+    func waitingBookmarksThroughABlindLaunch() async throws {
+        let rig = BridgeRig()
+        rig.signIn()
+        rig.signOut()
+
+        // Launched before the first unlock: the record is there, and unread.
+        rig.storage.isUnreadable = true
+        rig.host.signIn = .signedOut(lastServer: nil)
+        let next = rig.relaunched(protectedDataAvailable: false)
+        try await rig.transport.watchSends(Self.owned)
+        #expect(rig.host.saved.isEmpty)
+        #expect(next.state.waitingBookmarks.contains(LinkSamples.bookmark.id))
+        #expect(!PhoneBridgeState(propertyList: rig.storage.kept).waitingBookmarks.contains(LinkSamples.bookmark.id),
+                "nothing is written over a record that could not be read")
+
+        rig.storage.isUnreadable = false
+        next.protectedDataBecameAvailable()
+        #expect(next.state.waitingBookmarks.contains(LinkSamples.bookmark.id))
+        #expect(PhoneBridgeState(propertyList: rig.storage.kept).waitingBookmarks.contains(LinkSamples.bookmark.id))
+
+        rig.host.signIn = .signedIn(server: LinkSamples.server, accountID: "account-1", user: LinkSamples.user)
+        next.signInChanged(rig.host.signIn)
+        #expect(rig.host.saved == [LinkSamples.bookmark])
+    }
+
+    @Test("no more bookmarks wait than the limit, the oldest let go first")
+    func waitingBookmarksAreBounded() async throws {
+        let rig = BridgeRig()
+        rig.signIn()
+        rig.signOut()
+        for number in 0...PhoneWaitingBookmarks.limit {
+            var bookmark = LinkSamples.bookmark
+            bookmark.id = "bookmark-\(number)"
+            try await rig.transport.watchSends(.bookmarkAdd(bookmark, owner: LinkSamples.bookmarkOwner))
+        }
+        let waiting = rig.bridge.state.waitingBookmarks
+        #expect(waiting.entries.count == PhoneWaitingBookmarks.limit)
+        #expect(!waiting.contains("bookmark-0"))
+        #expect(waiting.contains("bookmark-1"))
+        #expect(waiting.contains("bookmark-\(PhoneWaitingBookmarks.limit)"))
     }
 
     // MARK: - Play on iPhone
