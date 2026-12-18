@@ -505,6 +505,14 @@ line once the Apple apps reach the number. The build number is Android's own
 counter, because Play counts per app and refuses any number it has seen. Commit
 `version.properties` with the release.
 
+It also fails the bundle if R8's mapping lists AndroidX's `enableEdgeToEdge()`
+helper (`androidx.activity.EdgeToEdgeApi*`) or any of the app's own classes
+calls `Window.setStatusBarColor` or `setNavigationBarColor`, which Google Play
+warns about; other libraries that still call them are listed. The guard proves
+itself on three small dex files before every build
+(`scripts/android-release.sh --guard-self-test` runs that alone), and needs
+`JAVA_HOME`, as the build does.
+
 **The search model's asset pack (from 1.9.0).** Ask's optional search model
 is one 165 MB file, Google's own, recorded in
 `Models/embeddinggemma-2-litertlm/` and published as this project's GitHub
@@ -758,3 +766,12 @@ ISSA_WRITE_PARITY_GOLDENS=1 swift test --filter ParityGoldenTests
 
 Write them again, and commit them, whenever the Swift chapter parser's output
 changes.
+
+On a foldable, `scripts/android-fold-walk.sh <label> --book <uuid>
+[--narrated <uuid>]` folds and unfolds an open book, on an attached foldable
+(`--serial`) or on a Pixel 9 Pro Fold emulator it starts itself, and checks
+that every fold is handled with no relaunch, that three rounds from past the
+first spread keep the same words, the book pose, the Aa sheet across a fold
+and, with `--narrated`, the table pose; `.build/android-fold-walk/<label>/`
+holds the record, `summary.txt` with a PASS or FAIL per check beside a
+screenshot of each step.

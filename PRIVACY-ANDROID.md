@@ -42,12 +42,14 @@ From version 1.9.0 the app can also use an optional search model, which runs
 on your device and helps "Ask AI about your books" find earlier scenes. From
 version 1.12.1 it is downloaded on its own, on Wi-Fi, when you connect an AI
 account or switch one on in Settings › Ask AI (or turn Ask on with one already
-on); away from Wi-Fi you are asked first, and can choose to wait for Wi-Fi. It
-is never downloaded by an update alone, or again after you remove it, unless
-you tap Download. It is delivered once by Google Play where Play can supply
-it, and otherwise downloaded once from this project's releases on GitHub.
-Neither learns anything about your books or your questions; each sees only
-the download itself.
+on). A download that starts because you connected or switched on an account
+waits for Wi-Fi: away from Wi-Fi the app asks whether to download now or wait,
+and with Data Saver on it waits without asking. It is never downloaded by an
+update alone, or again after you remove it, unless you tap Download. It is
+delivered once by Google Play where Play can supply it, and otherwise
+downloaded once from this project's releases on GitHub. Neither learns
+anything about your books or your questions; each sees only the download
+itself.
 
 The rest of this document says exactly what that means, because Google Play's
 [User Data policy](https://support.google.com/googleplay/android-developer/answer/10144311)
