@@ -479,14 +479,14 @@ fails. If those ever start passing, the sweep has stopped working.
 
 ## Android
 
-**Until Play approves the app for production, Android follows the Apple
-apps' production releases on the closed track.** When a release goes
-READY_FOR_SALE on the App Store, the same version goes to Play's closed
-testing track (`alpha`): its changes ported, the Android release rule in
-`.agents/skills/release/rule.md` run, and the build tried on internal testing
-first, then
-promoted (`android-play.py promote`). An update to the closed track waits for
-Google's review, so the review server stays up until it clears.
+**Android goes to production with each App Review submission.** The build is
+uploaded to Play's internal testing track and tried there first, with the
+Android release rule in `.agents/skills/release/rule.md` run. When the Apple
+build is submitted to App Review, the same version code is promoted to
+production and to the closed and open testing tracks in one run
+(`android-play.py promote <code> --track production --track alpha --track
+beta`). A production release waits for Google's review, so the review server
+stays up until it clears.
 
 ```
 scripts/android-release.sh                # raise the build number, build the bundle
@@ -577,7 +577,7 @@ same bundle for another track is refused, and an app that has never been
 published takes nothing but drafts. Once the first review has passed, `--publish`
 rolls the release out instead: internal testing goes live at once, and a closed
 track goes to Google's review. Internal testing is the quickest way onto your
-own phone; the closed track is the one Google reviews. Sending it for review is done in the Console (Publishing
+own phone; every other track goes to Google's review. Sending it for review is done in the Console (Publishing
 overview), once the app's declarations below are complete. The Console is also
 where the testers and the staged rollout are chosen. The tracks are `internal`,
 `alpha` (closed testing), `beta` (open testing) and `production`.
@@ -593,13 +593,6 @@ review is left alone: wait for the review to finish and run the command again.
 The bundle is sent as a stream, so the upload's timeout (30 minutes) bounds a
 stalled connection and Play's own processing of the bundle, not the transfer
 of all 200 MB.
-
-**Production needs a closed test first.** The Play developer account is a
-personal one created after November 2023, so Google requires a closed test with
-at least 12 opted-in testers, kept for 14 days in a row, before it grants
-production access. Until then releases go to the closed track (`alpha`), which
-Google still reviews. Once the 14 days are met, apply for production access in
-the Console's Dashboard.
 
 The store listing lives in `Android/play/listing/en-US/`: the title, the short
 and full descriptions, the release notes, `graphics/` (the icon and the feature

@@ -57,7 +57,9 @@ Three files hold it:
 8. **App Review.** In this order:
    - If `PRIVACY.md` or `PRIVACY-ANDROID.md` changed, merge the release into
      `main` first. The stores' privacy links point at `main`.
-   - Submit.
+   - Submit to App Review. At the same time, promote the Android build from
+     the internal track to production and to the closed and open testing
+     tracks (`docs/RELEASE.md`, "Android").
    - Tag the build `v<version>-<build>` and push the tag (`docs/RELEASE.md`,
      "Release tags").
    - Start the review server, and only now. It stays up until Apple and Google
@@ -66,10 +68,7 @@ Three files hold it:
    takes changes only that way, and every review thread on it must be resolved
    before it will merge. Read the commits for private details before anything
    is pushed. Merging deletes the release branch on GitHub, which is expected.
-10. **Android follows.** Until Play approves the app for production, a version
-    that goes on sale on the App Store goes to Play's closed track
-    (`docs/RELEASE.md`, "Android").
-11. **Report.** What went where, by version, build and track. Which parts of
+10. **Report.** What went where, by version, build and track. Which parts of
     the rule ran, against which server, with the path of each record. What was
     put off. The review findings left alone. What still needs the maintainer's
     hands, such as the checks on a wrist.
