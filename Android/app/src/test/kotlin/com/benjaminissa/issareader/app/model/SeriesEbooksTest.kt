@@ -16,14 +16,17 @@ import com.benjaminissa.issareader.app.testApp
 import com.benjaminissa.issareader.app.testScope
 import com.benjaminissa.issareader.app.waitUntil
 import com.benjaminissa.issareader.core.KeyValueStore
+import com.benjaminissa.issareader.core.Session
 import com.benjaminissa.issareader.core.download.BookContentService
 import com.benjaminissa.issareader.core.download.DownloadManager
 import com.benjaminissa.issareader.core.download.DownloadsInventory
 import com.benjaminissa.issareader.core.model.Book
 import com.benjaminissa.issareader.core.networking.Endpoint
+import com.benjaminissa.issareader.core.networking.TokenProviding
 import com.benjaminissa.issareader.core.store.LibraryStore
 import com.benjaminissa.issareader.testing.Fixtures
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -327,6 +330,100 @@ class SeriesEbooksTest : AppSuite() {
         }
     }
 
+    // Rule 1 at a relaunch, with the real sign-in
+
+    /**
+     * A transfer that finished while the app was away is handed over as the
+     * next launch opens its session, before the server has said whose token
+     * it holds. Nothing here sets the gate by hand: the launch runs as the
+     * app's does, from the stored address and sign-in, with the identity call
+     * held. The landing is planned then, and its fetches start once the
+     * session is signed in (the iPhone's review found its own launch threw
+     * such a landing away, and left a kept list waiting for the next return
+     * to the front).
+     */
+    @Test
+    fun `a read-along that finished while the app was away brings its series' ebooks once the next launch has signed in`() = mainTest {
+        val books = series()
+        val (first, second, third) = books.map(::uuid)
+        val scope = testScope()
+        val server = ScriptedServer()
+        server.answer(Endpoint.books, json = books)
+        val tokens = TestTokens().apply { write("token-A", server.url.toString()) }
+        val defaults = SharedFixtures.scratchDefaults().apply {
+            putString(AppModel.LAST_SERVER_KEY, server.url.toString())
+            putString(AppModel.accountKey(server.url), "reader-A")
+        }
+        // The shelf the last run kept, which a launch shows before the server answers.
+        LibraryStore(server.url.toString()).apply {
+            setAccount("reader-A")
+            replaceCatalogue(books.map(SharedFixtures::decodeBook))
+            close()
+        }
+        val host = Host(defaults)
+        val backends = ArrayList<HeldTransfers>()
+        val scratch = temporaryDirectory("issa-series-relaunch")
+        val directory = BookContentService.defaultDirectory().apply { mkdirs() }
+        // The process's manager, built before any session, as the app's graph builds it.
+        val manager = DownloadManager(
+            baseUrl = server.url,
+            tokens = object : TokenProviding {
+                override suspend fun currentToken(): String = "token-A"
+
+                override suspend fun invalidate() = Unit
+            },
+            preferences = SharedFixtures.scratchDefaults(),
+            fenceStore = null,
+            dispatcher = TestMain.dispatcher,
+            destinationFor = { job -> BookContentService.localUrl(directory, job.bookUuid, job.format) },
+            makeBackend = { events -> HeldTransfers(events, scope).also(backends::add) },
+        )
+        val app = testApp(scope, keychain = tokens, defaults = defaults, makeSession = { server.sessionFor(it, tokens) })
+        fun quietFetches() = backends.flatMap { it.started }.filter { it.request?.quiet == true }
+        try {
+            app.meteredNetworkOverride = false
+            app.useDownloads(manager)
+            app.ask = host
+
+            // Book 3's read-along, carried to its end while the app was away:
+            // its finish reaches the manager before anything in this run listens.
+            val readalong = DownloadManager.Job(third, BookContentService.Format.READALOUD)
+            manager.start(readalong, 4_000_000)
+            backends.flatMap { it.started }.single().finish(File(scratch, "readalong.epub").apply { writeBytes(readalongBytes) })
+            assertTrue(waitUntil(10.seconds) { manager.state(readalong) == DownloadManager.State.Finished })
+
+            // The launch, with the server slow to say whose token this is.
+            server.hold(Endpoint.user)
+            scope.launch { app.restoreIfPossible() }
+            assertTrue(
+                "the landing should be planned as the session opens",
+                waitUntil(10.seconds) { host.pending == listOf(second, first) },
+            )
+            assertFalse("planned before the server said who this is", app.session?.state?.value is Session.State.SignedIn)
+            settle()
+            assertTrue("nothing is fetched before the session is signed in", quietFetches().isEmpty())
+
+            // Signed in: the list goes, nearest first, unseen.
+            server.release(Endpoint.user)
+            assertTrue(
+                "the hidden fetch of Book 2 should start once signed in",
+                waitUntil(10.seconds) { quietFetches().any { second in it.request?.url.toString() } },
+            )
+            assertTrue(app.session?.state?.value is Session.State.SignedIn)
+            assertTrue("its marker is written first", BookContentService.seriesHiddenMarker(directory, second).exists())
+            assertTrue("the read-along is the reader's", app.isDownloaded(third, BookContentService.Format.READALOUD))
+            assertTrue(third in app.downloadedUuids)
+        } finally {
+            server.release(Endpoint.user)
+            manager.stop()
+            host.close()
+            runCatching { app.store?.close() }
+            server.close()
+            scratch.deleteRecursively()
+            scope.close()
+        }
+    }
+
     // The marker table
 
     @Test
@@ -394,6 +491,145 @@ class SeriesEbooksTest : AppSuite() {
         stage.finish(two)
         assertTrue(waitUntil(10.seconds) { stage.app.isDownloaded(second, BookContentService.Format.EBOOK) })
         assertTrue(second in stage.app.downloadedUuids)
+    }
+
+    // The reader's own downloads stay theirs
+
+    /**
+     * The reader's download of a book's ebook that is not finished (paused,
+     * failed, or held for Wi-Fi) is never taken over as a hidden fetch.
+     * Starting the job again would resume their transfer as a quiet one: its
+     * row would leave Downloads, the file would land hidden, and a clean-up
+     * could later delete a download the reader asked for.
+     */
+    private fun assertLeftToTheReader(stage: Stage, uuid: String, state: (DownloadManager.State?) -> Boolean) {
+        val app = stage.app
+        val job = DownloadManager.Job(uuid, BookContentService.Format.EBOOK)
+        assertFalse("the reader's own download was marked as a hidden copy", stage.marker(uuid).exists())
+        assertFalse(app.isSeriesFetch(job))
+        assertTrue("it stays as the reader left it: ${stage.manager.state(job)}", state(stage.manager.state(job)))
+        assertTrue("its row stays on Downloads", app.downloadsPending.any { it.first == job })
+        assertFalse("it is not planned", uuid in stage.host.pending)
+        assertTrue(
+            "nothing started it unseen",
+            stage.transfers.none { uuid in it.request?.url.toString() && it.request?.quiet == true },
+        )
+    }
+
+    /** The reader's own transfer of [uuid]'s ebook lands, as theirs. */
+    private suspend fun assertLandsAsTheReaders(stage: Stage, uuid: String) {
+        val own = stage.running().single { uuid in it.request?.url.toString() && "format=ebook" in it.request?.url.toString() }
+        assertFalse("the reader's, not a quiet one", own.request?.quiet == true)
+        stage.finish(own)
+        assertTrue(waitUntil(10.seconds) { stage.app.isDownloaded(uuid, BookContentService.Format.EBOOK) })
+        assertTrue(uuid in stage.app.downloadedUuids)
+        assertFalse(stage.marker(uuid).exists())
+    }
+
+    @Test
+    fun `an ebook download the reader paused is not taken over by a hidden fetch, and resumes as theirs`() = stage { stage ->
+        val (first, second, third) = stage.books.map(::uuid)
+        val app = stage.app
+        val job = DownloadManager.Job(second, BookContentService.Format.EBOOK)
+        assertTrue(app.download(stage.book(second), BookContentService.Format.EBOOK))
+        stage.manager.pause(job)
+        assertTrue(waitUntil(10.seconds) { stage.manager.state(job) is DownloadManager.State.Paused })
+
+        landLast(stage, third)
+        settle()
+        assertLeftToTheReader(stage, second) { it is DownloadManager.State.Paused }
+        // Book 1 is fetched unseen all the same.
+        val one = hiddenFetch(stage, first)
+        assertTrue(one.request?.quiet == true)
+
+        app.resumeDownload(job)
+        assertLandsAsTheReaders(stage, second)
+    }
+
+    @Test
+    fun `an ebook download that failed is not taken over by a hidden fetch, and its Try again is the reader's`() = stage { stage ->
+        val (first, second, third) = stage.books.map(::uuid)
+        val app = stage.app
+        val job = DownloadManager.Job(second, BookContentService.Format.EBOOK)
+        assertTrue(app.download(stage.book(second), BookContentService.Format.EBOOK))
+        stage.running().single { second in it.request?.url.toString() }.fail("The Internet connection appears to be offline.")
+        assertTrue(waitUntil(10.seconds) { stage.manager.state(job) is DownloadManager.State.Failed })
+
+        landLast(stage, third)
+        settle()
+        assertLeftToTheReader(stage, second) { it is DownloadManager.State.Failed }
+        hiddenFetch(stage, first)
+
+        app.resumeDownload(job)
+        assertLandsAsTheReaders(stage, second)
+    }
+
+    /**
+     * Already right on Android, pinned: the fetches look at the reader's
+     * refusals before anything starts, so one held by the Wi-Fi rule is left
+     * to them, and coming to Wi-Fi retries it as their own download.
+     */
+    @Test
+    fun `an ebook download held for Wi-Fi is not taken over by a hidden fetch, and Wi-Fi starts it as the reader's`() {
+        val shared = UUID.randomUUID().toString()
+        val books = listOf(
+            seriesBook(UUID.randomUUID().toString(), shared, 1),
+            // Over the 20 MB the reader's own rule holds, under the 30 MB a hidden fetch takes.
+            seriesBook(UUID.randomUUID().toString(), shared, 2, ebookSize = 25_000_000),
+            seriesBook(UUID.randomUUID().toString(), shared, 3, readalong = true),
+        )
+        stage(books, metered = true, wifiOnly = true) { stage ->
+            val (first, second, third) = stage.books.map(::uuid)
+            val app = stage.app
+            val job = DownloadManager.Job(second, BookContentService.Format.EBOOK)
+            assertFalse("held by the reader's Wi-Fi rule", app.download(stage.book(second), BookContentService.Format.EBOOK))
+            assertEquals("Waiting for Wi-Fi to download this.", app.downloadRefusals[job])
+
+            landLast(stage, third)
+            settle()
+            assertFalse(stage.marker(second).exists())
+            assertFalse("it is not planned", second in stage.host.pending)
+            assertTrue("Book 1 waits for Wi-Fi unseen", first in stage.host.pending)
+
+            app.meteredNetworkOverride = false
+            assertTrue(waitUntil(10.seconds) { stage.running().any { second in it.request?.url.toString() } })
+            assertTrue("the refusal is gone", app.downloadRefusals.isEmpty())
+            hiddenFetch(stage, first)
+            assertLandsAsTheReaders(stage, second)
+        }
+    }
+
+    /**
+     * The disk is asked the moment before a mark is written, not the sets
+     * the reader sees: an ebook whose removal can still be taken back is not
+     * there to them, but it is the reader's file, and marking it would bring
+     * it back hidden on Undo.
+     */
+    @Test
+    fun `an ebook whose removal is still in its undo window is not marked, and Undo brings it back as the reader's`() = stage { stage ->
+        val (first, second, third) = stage.books.map(::uuid)
+        val app = stage.app
+        assertTrue(app.download(stage.book(second), BookContentService.Format.EBOOK))
+        stage.finish(stage.running().single { second in it.request?.url.toString() })
+        assertTrue(waitUntil(10.seconds) { app.isDownloaded(second, BookContentService.Format.EBOOK) })
+        // Book 2 landing brought Book 1's ebook, unseen.
+        stage.finish(hiddenFetch(stage, first))
+        assertTrue(waitUntil(10.seconds) { stage.ebook(first).exists() })
+        settle()
+
+        app.removeDownload(second, BookContentService.Format.EBOOK, "Book 2", undoWindowMillis = 600_000)
+        landLast(stage, third)
+        settle()
+        assertFalse("the reader's ebook was marked as a hidden copy", stage.marker(second).exists())
+        assertTrue(
+            "nothing fetched it unseen",
+            stage.transfers.none { second in it.request?.url.toString() && it.request?.quiet == true },
+        )
+
+        app.undoPendingRemoval()
+        assertTrue(app.isDownloaded(second, BookContentService.Format.EBOOK))
+        assertTrue(second in app.downloadedUuids)
+        assertFalse(stage.marker(second).exists())
     }
 
     @Test
@@ -494,6 +730,61 @@ class SeriesEbooksTest : AppSuite() {
         assertFalse(stage.marker(first).exists())
         assertFalse(stage.marker(second).exists())
         assertTrue(stage.host.removedIndexes.containsAll(listOf(first, second)))
+    }
+
+    /**
+     * A clean-up owed while the catalogue could not be fetched runs when it
+     * comes back, which may be inside another removal's undo window. It goes
+     * by the books on the disk, that one included: Undo brings back the book
+     * and the copies it needs, and the removal's own commit takes them.
+     */
+    @Test
+    fun `a clean-up the catalogue's return runs inside another removal's undo window keeps the copies Undo brings back`() {
+        val books = series() + ScriptedServer.book(UUID.randomUUID().toString(), "A Book of Its Own")
+        stage(books) { stage ->
+            val (first, second, third, standalone) = stage.books.map(::uuid)
+            val app = stage.app
+            landLast(stage, third)
+            stage.finish(hiddenFetch(stage, second))
+            stage.finish(hiddenFetch(stage, first))
+            assertTrue(waitUntil(10.seconds) { stage.ebook(first).exists() && stage.ebook(second).exists() })
+            stage.ebook(standalone).writeBytes(ebookBytes)
+            app.refreshDownloadedSet()
+            settle()
+
+            // The catalogue cannot be fetched: nothing can say what a series still needs.
+            stage.server.answer(Endpoint.books, status = 500, json = mapOf("error" to "unavailable"))
+            app.refreshLibrary()
+            assertFalse(app.knowsWholeLibrary)
+            // A removal that commits meanwhile owes its clean-up until the catalogue is back.
+            app.removeDownload(standalone, BookContentService.Format.EBOOK, "A Book of Its Own", undoWindowMillis = 600_000)
+            app.commitPendingRemoval()
+            assertTrue(stage.ebook(first).exists() && stage.ebook(second).exists())
+
+            // Book 3's read-along removed, Undo on offer, as the catalogue comes back.
+            app.removeDownload(third, BookContentService.Format.READALOUD, "Book 3", undoWindowMillis = 600_000)
+            stage.server.answer(Endpoint.books, json = stage.books)
+            app.refreshLibrary()
+            assertTrue(app.knowsWholeLibrary)
+            assertTrue(
+                "Book 3 can still be taken back, and needs them",
+                stage.ebook(first).exists() && stage.ebook(second).exists(),
+            )
+
+            app.undoPendingRemoval()
+            assertTrue(app.isDownloaded(third, BookContentService.Format.READALOUD))
+            for (uuid in listOf(first, second)) {
+                assertTrue(stage.ebook(uuid).exists())
+                assertTrue(stage.marker(uuid).exists())
+                assertTrue(app.isOnDeviceForAsk(uuid, BookContentService.Format.EBOOK))
+            }
+
+            // Removed for good, they go with it.
+            app.removeDownload(third, BookContentService.Format.READALOUD, "Book 3", undoWindowMillis = 600_000)
+            app.commitPendingRemoval()
+            assertFalse(stage.ebook(first).exists())
+            assertFalse(stage.ebook(second).exists())
+        }
     }
 
     // Rule 9: by hand

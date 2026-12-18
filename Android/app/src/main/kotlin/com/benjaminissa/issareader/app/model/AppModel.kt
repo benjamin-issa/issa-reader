@@ -1849,6 +1849,25 @@ class AppModel(
         return true
     }
 
+    /**
+     * Whether a download of [bookUuid] the reader asked for is still theirs
+     * to finish: an edition on its way or held for Wi-Fi, or its ebook
+     * paused, or failed with Downloads offering to try again. Such a book is
+     * left alone, neither planned nor fetched unseen. Started as a hidden
+     * fetch, the reader's own transfer would resume (from where it stopped)
+     * as a quiet one: its row would leave Downloads, its file would land
+     * hidden, and a clean-up could later delete what the reader asked for.
+     */
+    private fun isTheReadersDownload(bookUuid: String): Boolean {
+        val downloads = downloads ?: return false
+        return BookContentService.Format.entries.any { format ->
+            val job = DownloadManager.Job(bookUuid, format)
+            val state = downloads.state(job)
+            state?.isActive == true || downloadRefusals[job] != null ||
+                (format == BookContentService.Format.EBOOK && state != null && state != DownloadManager.State.Finished && !isSeriesFetch(job))
+        }
+    }
+
     /** Where a book's text is on the device, a hidden copy included: what the plan counts as already here. */
     private fun textOnDevice(book: Book): File? {
         for (format in listOf(BookContentService.Format.READALOUD, BookContentService.Format.EBOOK)) {
@@ -1900,9 +1919,12 @@ class AppModel(
             wifiOnly = downloads.wifiOnly,
             metered = isOnMeteredNetwork,
         )
-        if (plan.isEmpty) return
-        IssaLog.info("series ebooks planned", mapOf("count" to plan.fetches.size.toString(), "held" to plan.held.toString()))
-        host.pending = host.pending + plan.fetches.map { it.book.uuid }
+        // A book whose ebook the reader is downloading, or paused, or saw
+        // fail, is theirs: never planned.
+        val fetches = plan.fetches.filterNot { isTheReadersDownload(it.book.uuid) }
+        if (fetches.isEmpty()) return
+        IssaLog.info("series ebooks planned", mapOf("count" to fetches.size.toString(), "held" to plan.held.toString()))
+        host.pending = host.pending + fetches.map { it.book.uuid }
         pumpSeriesEbooks()
     }
 
@@ -1999,15 +2021,21 @@ class AppModel(
                 if (bookUuid in seriesFailedSinceFront) continue
                 val book = bookByUuid[bookUuid] ?: continue
                 val bytes = SeriesEbookPlan.fetchableBytes(book)
-                // Already here, or on its way as a download the reader asked for: nothing to fetch unseen.
-                val busy = BookContentService.Format.entries.any { downloads.state(DownloadManager.Job(bookUuid, it))?.isActive == true } ||
-                    BookContentService.Format.entries.any { downloadRefusals[DownloadManager.Job(bookUuid, it)] != null }
-                if (bytes == null || busy || textOnDevice(book) != null || bookUuid in host.removedByHand) {
+                // Already here, or a download the reader asked for and has
+                // still to finish: nothing to fetch unseen.
+                if (bytes == null || isTheReadersDownload(bookUuid) || textOnDevice(book) != null || bookUuid in host.removedByHand) {
                     remaining.remove(bookUuid)
                     continue
                 }
                 // Held: with Wi-Fi only on, every hidden fetch waits for Wi-Fi.
                 if (SeriesEbookPlan.holds(downloads.wifiOnly, isOnMeteredNetwork)) return
+                // The disk itself, the moment before the mark, not what the
+                // reader is shown: an ebook whose removal can still be taken
+                // back is theirs, and marked it would come back hidden on Undo.
+                if (BookContentService.Format.EBOOK in BookContentService.downloadedFormats(bookUuid)) {
+                    remaining.remove(bookUuid)
+                    continue
+                }
                 if (!DownloadManager.hasRoom(bytes)) {
                     IssaLog.info("series ebook skipped: not enough room", mapOf("bytes" to bytes.toString()))
                     remaining.remove(bookUuid)
@@ -2102,7 +2130,10 @@ class AppModel(
             return
         }
         seriesCleanUpOwed = false
-        val visible = downloadedUuids
+        // The books the reader can see as the disk has them, one whose
+        // removal is still in its undo window included: Undo must find the
+        // copies its book needs, and that removal's own commit runs this again.
+        val visible = downloadedVisibleOnDisk
         val whole = seriesHiddenUuids.filter { BookContentService.Format.EBOOK in BookContentService.downloadedFormats(it) }.toSet()
         val unneeded = SeriesEbookPlan.unneeded(whole, books, visible)
         val host = ask?.seriesEbooks
