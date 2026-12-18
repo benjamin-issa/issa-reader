@@ -59,6 +59,39 @@ struct VolumeTrimReachTests {
         #expect(VolumeTrimReach.spoken(Int.min, carriesGain: false) == "8 decibels quieter")
     }
 
+    /// A third thing the row can have to say, and not the stream's: the book
+    /// can be made louder, and for now is not being, because the player found
+    /// the stage that makes it louder passing on silence and took it off
+    /// (`AudioPlayer.boostStoodDown`). It ends by itself, so it says so, and it
+    /// must not tell the owner of a downloaded book that it is being streamed.
+    @Test("a boost the player has stood down has its own line, and a stream keeps the stream's")
+    func stoodDownCaption() throws {
+        #expect(VolumeTrimReach.caption(carriesGain: true, stoodDown: false) == nil)
+        #expect(VolumeTrimReach.caption(carriesGain: nil, stoodDown: false) == nil)
+
+        let stoodDown = try #require(VolumeTrimReach.caption(carriesGain: true, stoodDown: true))
+        #expect(stoodDown.contains("no louder than it was recorded"))
+        #expect(stoodDown.contains("tried again"))
+        #expect(!stoodDown.contains("streamed"), "a downloaded book was told it is being streamed")
+        #expect(VolumeTrimReach.caption(carriesGain: nil, stoodDown: true) == stoodDown)
+
+        // A stream is a stream whatever else is true of it.
+        #expect(VolumeTrimReach.caption(carriesGain: false, stoodDown: true)
+            == VolumeTrimReach.caption(carriesGain: false))
+        #expect(!VolumeTrimReach.canBeLouder(carriesGain: true, stoodDown: true))
+    }
+
+    @Test("the spoken value says a stood-down boost is not being heard, above as-recorded only")
+    func stoodDownSpokenValue() {
+        #expect(VolumeTrimReach.spoken(3, carriesGain: true, stoodDown: true)
+            == "3 decibels louder, but this book is playing no louder than it was recorded for now")
+        #expect(VolumeTrimReach.spoken(0, carriesGain: true, stoodDown: true) == "as recorded")
+        #expect(VolumeTrimReach.spoken(-6, carriesGain: true, stoodDown: true) == "6 decibels quieter")
+        #expect(VolumeTrimReach.spoken(3, carriesGain: false, stoodDown: true)
+            == "3 decibels louder, but this book can only be made quieter")
+        #expect(VolumeTrimReach.spoken(3, carriesGain: true, stoodDown: false) == "3 decibels louder")
+    }
+
     /// Every rung, so the warning cannot be attached to the wrong half of the
     /// ladder by a stray comparison.
     @Test("the warning is on exactly the rungs that cannot be heard")

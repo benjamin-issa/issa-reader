@@ -59,6 +59,9 @@ struct VolumeTrimRow: View {
     /// Nil when nothing is playing this book, which is the case the whole row
     /// is disabled for. Otherwise the player's own answer.
     private var carriesGain: Bool? { coordinator?.player.tapCarriesGain }
+    /// Whether the player has taken the boost off for now: see
+    /// `AudioPlayer.boostStoodDown`.
+    private var stoodDown: Bool { coordinator?.player.boostStoodDown ?? false }
 
     var body: some View {
         VStack(spacing: Metrics.spacing8) {
@@ -108,7 +111,8 @@ struct VolumeTrimRow: View {
             // "−6 dB" is read as "minus six D B", which says nothing about
             // which way the sound moves — and, where the louder half cannot be
             // delivered, VoiceOver has no caption to fall back on.
-            .accessibilityValue(VolumeTrimReach.spoken(trim, carriesGain: carriesGain))
+            .accessibilityValue(VolumeTrimReach.spoken(
+                trim, carriesGain: carriesGain, stoodDown: stoodDown))
 
             // Both ends read off the range rather than typed out, so widening
             // it cannot leave the slider going one place and its own ticks
@@ -131,7 +135,7 @@ struct VolumeTrimRow: View {
             // down and everything right of centre plays as recorded. Said
             // rather than disabled: the quieter half still works, and the level
             // is worth keeping for when the same book is played from a file.
-            if let caption = VolumeTrimReach.caption(carriesGain: carriesGain) {
+            if let caption = VolumeTrimReach.caption(carriesGain: carriesGain, stoodDown: stoodDown) {
                 Text(caption)
                     .font(Typography.caption)
                     .foregroundStyle(Palette.inkTertiary)
@@ -179,12 +183,28 @@ enum VolumeTrimReach {
     ///   the first item loads there is no tap to ask about, and treating that
     ///   as a refusal would caption every book for the moment before its tracks
     ///   resolve.
-    static func canBeLouder(carriesGain: Bool?) -> Bool { carriesGain != false }
+    ///
+    /// - Parameter stoodDown: `AudioPlayer.boostStoodDown`. A book that *can*
+    ///   be made louder, and is not being for now: the player found that the
+    ///   stage that makes it louder was passing on silence, and took it off
+    ///   until the app is next in front. A different state from a stream, with
+    ///   a different thing to say: this one ends by itself.
+    static func canBeLouder(carriesGain: Bool?, stoodDown: Bool = false) -> Bool {
+        carriesGain != false && !stoodDown
+    }
 
     /// The line under the slider, or nil when there is nothing to explain.
-    static func caption(carriesGain: Bool?) -> String? {
-        guard !canBeLouder(carriesGain: carriesGain) else { return nil }
-        return "This book can only be made quieter. It is being streamed, and only a downloaded file can be played louder than it was recorded."
+    ///
+    /// The stream's line first where both are true: it is the one that will
+    /// still be true when the other has passed.
+    static func caption(carriesGain: Bool?, stoodDown: Bool = false) -> String? {
+        if carriesGain == false {
+            return "This book can only be made quieter. It is being streamed, and only a downloaded file can be played louder than it was recorded."
+        }
+        if stoodDown {
+            return "This book is playing no louder than it was recorded for now. Playing it louder was cutting out its sound. It will be tried again when you next come back to the app."
+        }
+        return nil
     }
 
     /// What VoiceOver reads as the slider's value.
@@ -194,12 +214,13 @@ enum VolumeTrimReach {
     /// somewhere they have to go looking. Only where the level actually asks
     /// for more than can be delivered — at or below "as recorded" nothing is
     /// being lost and the warning would be noise.
-    static func spoken(_ decibels: Int, carriesGain: Bool?) -> String {
+    static func spoken(_ decibels: Int, carriesGain: Bool?, stoodDown: Bool = false) -> String {
         let level = VolumeTrim.spoken(decibels)
-        guard !canBeLouder(carriesGain: carriesGain), VolumeTrim.clamped(decibels) > 0 else {
-            return level
-        }
-        return "\(level), but this book can only be made quieter"
+        guard !canBeLouder(carriesGain: carriesGain, stoodDown: stoodDown),
+              VolumeTrim.clamped(decibels) > 0
+        else { return level }
+        if carriesGain == false { return "\(level), but this book can only be made quieter" }
+        return "\(level), but this book is playing no louder than it was recorded for now"
     }
 }
 #endif
