@@ -1,6 +1,6 @@
 # Privacy Policy — Issa Reader for Android
 
-**Effective 12 December 2026.**
+**Effective 18 December 2026.**
 
 ## The short version
 
@@ -38,11 +38,16 @@ From version 1.11.0 you can speak a question instead of typing it. Your phone's
 own on-device speech recognition turns it into text; the app itself never
 records you and sends no audio anywhere.
 
-From version 1.9.0 you can also download an optional search model, which runs
-on your device and helps "Ask AI about your books" find earlier scenes. It is
-delivered once by Google Play where Play can supply it, and otherwise downloaded
-once from this project's releases on GitHub. Neither learns anything about your
-books or your questions; each sees only the download itself.
+From version 1.9.0 the app can also use an optional search model, which runs
+on your device and helps "Ask AI about your books" find earlier scenes. From
+version 1.12.1 it is downloaded on its own, on Wi-Fi, when you connect an AI
+account or switch one on in Settings › Ask AI (or turn Ask on with one already
+on); away from Wi-Fi you are asked first, and can choose to wait for Wi-Fi. It
+is never downloaded by an update alone, or again after you remove it, unless
+you tap Download. It is delivered once by Google Play where Play can supply
+it, and otherwise downloaded once from this project's releases on GitHub.
+Neither learns anything about your books or your questions; each sees only
+the download itself.
 
 The rest of this document says exactly what that means, because Google Play's
 [User Data policy](https://support.google.com/googleplay/android-developer/answer/10144311)
@@ -79,8 +84,9 @@ contains these third-party software libraries:
   database file on your own device. They perform no networking of their own.
 - [OkHttp](https://square.github.io/okhttp/), which carries the app's requests to
   your server — and, only if you add your own AI key or sign in with ChatGPT,
-  the questions you send to that provider, and, only if you choose to download
-  the search model, that one download, and, only if you add a catalog, the
+  the questions you send to that provider, and, only if you download the search
+  model (by tapping Download or, from version 1.12.1, by connecting or switching
+  on an AI account), that one download, and, only if you add a catalog, the
   requests you make of it — and to no one else.
 - Google's [ML Kit](https://developers.google.com/ml-kit), used only by "Ask AI
   about this book", and not started at all until you turn that feature on. What
@@ -89,9 +95,10 @@ contains these third-party software libraries:
   (from version 1.9.0), which run the optional search model on your device.
   They perform no networking of their own.
 - Google Play's [asset delivery](https://developer.android.com/guide/playcore/asset-delivery)
-  library (from version 1.9.0), used only when you choose to download the
-  search model: it asks the Google Play Store on your device to deliver the
-  model's file, and is not called at all before that.
+  library (from version 1.9.0), used only to download the search model — when
+  you tap Download, or from version 1.12.1 when you connect or switch on an AI
+  account: it asks the Google Play Store on your device to deliver the model's
+  file, and is not called at all before that.
 
 Because nothing is collected, there is nothing for the developer to sell, share,
 disclose, retain, or lose.
@@ -135,6 +142,18 @@ described in the next section.
 - **Books and audio you download**, stored in the app's own storage and
   deliberately excluded from Android's backup to your Google account so that a
   large audiobook library does not consume your Google storage.
+- **Earlier books of a series, for "Ask across a series"** (from version
+  1.12.1). While "Ask AI about your books" and "Ask across a series" are on and
+  an AI account you connected is switched on, downloading a book of a numbered
+  series also downloads, from your own server, the ebook of each earlier
+  whole-number book of that series that is under 30 MB and not already on your
+  device. They are stored like any other download and excluded from backup,
+  but are not shown in your library or among your downloads: they are listed
+  only under Settings › Downloads & storage, "For Ask across a series", where
+  each can be removed (and is then not downloaded again). They are removed
+  when no downloaded book of the series needs them any more, and all of them
+  when you turn "Ask across a series" off. Nothing is sent anywhere by
+  downloading them; what a question across a series sends is described below.
 - **Your reading preferences** — typeface, text size, page colour, playback speed
   and control mappings.
 - **A small snapshot for the home-screen widget** — the current book's title,
@@ -154,19 +173,22 @@ described in the next section.
   about that book or, from version 1.9.0, once you have downloaded the optional
   search model, when you open a book with "Ask AI about your books" turned on.
   From version 1.11.0, when an AI account you connected is available, one is
-  also built for each earlier whole-number book of the same series that is
-  downloaded on your device, so a question across the series can search them.
-  It is excluded from backup, and is deleted when you delete the
-  download, remove a book you added from your files, or sign out (books from
-  your server). Your questions and the answers are never written down: they
-  exist while the sheet is open and are gone when you close it.
-- **An optional on-device search model** (from version 1.9.0), if you choose to
-  download it in Settings › Ask AI (about 165 MB, excluded from
-  backup). It runs entirely on your device to match questions with earlier
+  also built for each earlier whole-number book of the same series that is on
+  your device, so a question across the series can search them. It is
+  excluded from backup, and is deleted when the book's last copy on your
+  device goes, when you remove a book you added from your files, or when you
+  sign out (books from your server). Your questions and the answers are never
+  written down: they exist while the sheet is open and are gone when you close
+  it.
+- **An optional on-device search model** (from version 1.9.0; from version
+  1.12.1 downloaded on Wi-Fi when you connect or switch on an AI account, or
+  when you tap Download in Settings › Ask AI), about 165 MB, excluded from
+  backup. It runs entirely on your device to match questions with earlier
   passages in what you have already read; what it works out about a book is
   kept in that book's text index, above, and nowhere else. It can be removed at
-  any time from the same place in Settings. Signing out of your server does not
-  remove it: it is one download for every server and every book.
+  any time in Settings › Ask AI or Settings › Downloads & storage, and is then
+  not downloaded again unless you tap Download. Signing out of your server does
+  not remove it: it is one download for every server and every book.
 - **Books you add from your files** — a copy of each EPUB you choose, its cover
   and any narration extracted from it, kept in the app's own storage and
   excluded from backup (the original stays where you chose it from). Your
@@ -252,10 +274,11 @@ model, the feature is not offered — unless you add your own AI key, which is
 then what answers.
 
 **Optional one-time model download, from Google Play or from GitHub, from
-version 1.9.0.** If you choose to download the optional on-device search model
-in Settings, the app obtains its one pinned file in one of two ways, and
-verifies the file's size and SHA-256 checksum on your device before using it
-whichever way it came.
+version 1.9.0.** When the optional on-device search model is downloaded — from
+version 1.12.1 on Wi-Fi when you connect or switch on an AI account, or
+whenever you tap Download in Settings — the app obtains its one pinned file in
+one of two ways, and verifies the file's size and SHA-256 checksum on your
+device before using it whichever way it came.
 
 - *From Google Play, where it is available.* The file is part of the app as
   Play distributes it, delivered on request rather than with the install. The
@@ -274,9 +297,11 @@ whichever way it came.
   [GitHub Privacy Statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
 
 No book text, question or account data is ever sent to either, and once
-downloaded the model runs completely offline on your device. The download
-carries on if you leave the app, under a notification that says so; on mobile
-data the app asks before it starts.
+downloaded the model runs completely offline on your device. A download you
+start carries on if you leave the app, under a notification that says so, and
+on mobile data the app asks before it starts. One that starts because you
+connected or switched on an account waits for Wi-Fi: away from Wi-Fi the app
+asks whether to download now or wait.
 
 **3. An AI provider or server you choose, only with your own key, sign-in or
 server address.** In Settings › Ask AI you can add an Anthropic or OpenAI API
@@ -387,8 +412,9 @@ above, once you turn on "Ask AI about your books".** Google's own privacy policy
 governs them. The others are yours to make: a question you choose to send to an AI
 provider with your own key or sign-in, which goes to your own account with them
 under their terms, or to an OpenAI-compatible server you configured, which goes
-there under its operator's terms; the search model's download, if you ask for it; and the
-requests you make of a catalog you added. For completeness:
+there under its operator's terms; the search model's download, which you start
+by tapping Download or, from version 1.12.1, by connecting or switching on an AI
+account; and the requests you make of a catalog you added. For completeness:
 
 - **AndroidX, OkHttp, LiteRT-LM and LiteRT** — libraries that run on your
   device. OkHttp talks only to your server, to an AI provider you added your
@@ -408,11 +434,11 @@ requests you make of a catalog you added. For completeness:
   described above; connecting it asks it for its list of models. What it does
   with what it receives is governed by whoever operates it, which may be you,
   on your own computer, or a hosted service such as OpenRouter.
-- **GitHub** — serves the optional search model's file if you choose to
-  download it and Google Play does not deliver it, and receives nothing about
-  you, your books or your questions beyond that download request.
+- **GitHub** — serves the optional search model's file when it is downloaded
+  and Google Play does not deliver it, and receives nothing about you, your
+  books or your questions beyond that download request.
 - **Google** — distributes the app, delivers the optional search model's file
-  through Google Play where it can, if you choose to download it, and provides
+  through Google Play where it can, when it is downloaded, and provides
   the Keystore, the backup service, the launcher's shortcuts, the widget
   system, Android Auto, on-device speech recognition, and ML Kit with the
   on-device model. Governed by Google's own privacy policy.
