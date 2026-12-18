@@ -2618,7 +2618,43 @@ class AppModel(
         updateScreenAwake()
         // A reader arriving on the book the car is playing is the commonest way a drive ends.
         if (visible) considerListeningHandoff(ListeningHandoff.Trigger.READER_VISIBLE)
+        // After the hand-off, which owns the place of a book the audiobook has.
+        // A model kept while it narrated comes back with the place it had, and
+        // the book may have been read on since on another device.
+        if (visible) readers[uuid]?.let(::considerLatestPlace)
     }
+
+    /**
+     * How long a reader's check waits for the server's newest place before it
+     * carries on with its own. A test seam.
+     */
+    internal var latestPlaceWait: Duration = 3.seconds
+
+    /** How a reader is asked to check for a newer place: its own check. A test seam, so the triggers can be tested apart from it. */
+    internal var latestPlaceCheck: (ReaderModel) -> Unit = { it.checkLatestPlace() }
+
+    /**
+     * Asks an open reader whether another device has saved a newer place,
+     * when there is a server to ask and the place is the reader's to decide.
+     * Not offline, not for a book outside the catalogue (a book from the
+     * reader's own files among them), not for a reader an account has left,
+     * not while it is still opening, which resolves the place itself, and not
+     * while the audiobook engine has the book or is handing it to the reader:
+     * the hand-off owns the place then. The reader declines for its own
+     * reasons too: narration playing, a check or a question already up, or a
+     * check too recent.
+     */
+    private fun considerLatestPlace(model: ReaderModel) {
+        val uuid = model.book.uuid
+        if (model.isLocal || session == null || catalogueBook(uuid) == null) return
+        if (!reachability.isOnline.value || hasLeft(model)) return
+        if (listeningBook?.uuid == uuid || isHandingOffToReader(uuid)) return
+        if (model.phase != ReaderModel.Phase.Ready) return
+        latestPlaceCheck(model)
+    }
+
+    /** The catalogue's own copy of a book, the one a refresh brings up to date. */
+    private fun catalogueBook(uuid: String): Book? = books.firstOrNull { it.uuid == uuid }
 
     /**
      * Whether the app is frontmost, pushed in by the process lifecycle. Starts
@@ -2648,9 +2684,13 @@ class AppModel(
         if (foreground) sleepTimerRanOut = false
         updateScreenAwake()
         if (foreground) {
-            // First, so a book the car's audiobook has is the hand-off's.
+            // First, so a book the car's audiobook has is the hand-off's, and
+            // the reader's check below passes it by.
             considerListeningHandoff(ListeningHandoff.Trigger.FOREGROUND)
             retryIdentityIfFailed()
+            // Every reader on screen, whose book may have been read on
+            // elsewhere while the app was away.
+            for (model in readers.values.toList()) if (model.isOnScreen) considerLatestPlace(model)
             // A hidden fetch that failed is tried again now, and not before.
             seriesFailedSinceFront.clear()
             pumpSeriesEbooks()
@@ -2773,6 +2813,19 @@ class AppModel(
         model.publishReading = { snapshot ->
             if (catalogueGeneration == generation) snapshot.publish(book, session, currentBookPublisher)
         }
+        // The newest place the server holds, through the app's own copy of the
+        // book: the refresh brings that copy and the position guards up to date
+        // as it goes. A request that fails leaves the copy as it was, which is
+        // not newer than anything the reader knows, so the reader carries on.
+        // Nothing after the wait: the request is left to finish on its own.
+        model.fetchLatestPosition = {
+            if (catalogueGeneration != generation) {
+                null
+            } else {
+                val answered = BoundedWait.run(latestPlaceWait, scope) { refresh(book) }
+                if (!answered || catalogueGeneration != generation) null else catalogueBook(bookUuid)?.position
+            }
+        }
         model.accountGeneration = generation
         installSharedHooks(model, generation)
         readers = readers + (bookUuid to model)
@@ -2846,6 +2899,10 @@ class AppModel(
                     return@setRateObserver
                 }
                 if (rate > 0) {
+                    // The voice playing here is the live place: a question about
+                    // another device's goes, and the saves it held are let go,
+                    // or an hour of listening would wait behind an unanswered alert.
+                    model.withdrawLatestPlaceCheck(releasingHold = true)
                     // Play pressed after the sleep timer ran out: the reader is back.
                     sleepTimerRanOut = false
                     narrationDidStart(bookUuid)
@@ -2913,6 +2970,8 @@ class AppModel(
             val model = readers[uuid] ?: continue
             readers = readers - uuid
             model.cancelPendingSave()
+            // Its saves stay held: the screen closes on the exit anyway.
+            model.withdrawLatestPlaceCheck(releasingHold = false)
             model.readalong?.player?.pause()
         }
     }
