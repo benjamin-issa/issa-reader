@@ -1,6 +1,6 @@
 # Privacy Policy — Issa Reader
 
-**Effective 8 December 2026.**
+**Effective 18 December 2026.**
 
 ## The short version
 
@@ -93,7 +93,18 @@ described in the next section.
   reading progress — in a local database, so the app works offline.
 - **Books and audio you download**, stored in the app's own container and
   deliberately excluded from iCloud backup so that a large audiobook library does
-  not consume your iCloud storage.
+  not consume your iCloud storage. From version 1.12.1 this includes ebooks the
+  app downloads by itself for "Ask across a series" (Settings › Ask AI › Book
+  extras, on unless you turn it off). While Ask can send a question to Apple's
+  servers or your own AI account, downloading a book in a numbered series also
+  downloads, from your Storyteller server, the ebook of each earlier book in that
+  series that is not already on the device and is under 30 MB. They come one at a
+  time, and only over Wi-Fi when "Download over Wi-Fi only" is on. Nothing is
+  downloaded this way for books that were on the device before you updated. These
+  ebooks are listed only under Downloads & storage (Downloads on a Mac), where
+  each can be removed, and one you remove there is not downloaded this way again.
+  They are removed when you remove the last later book of the series that needed
+  them, and all of them when you turn "Ask across a series" off.
 - **Your reading preferences** — typeface, text size, page colour, playback speed
   and control mappings.
 - **A small snapshot for the home-screen widget** — the current book's title,
@@ -110,9 +121,11 @@ described in the next section.
 - **A text index of a book you ask questions about** — one small database per
   book, holding that book's own words so the app can search what you have
   already read. It is built on your device when you open Ask for a book (and for
-  earlier downloaded whole-number books in the same series when Apple's servers
-  or a connected AI account is available), is excluded from iCloud backup, and
-  is deleted when you delete the download, remove a book you added from your
+  earlier whole-number books of the same series on the device, including the
+  ebooks downloaded for "Ask across a series", when Apple's servers or a
+  connected AI account is available), is excluded from iCloud backup, and
+  is deleted when you delete the download (or when an ebook downloaded for "Ask
+  across a series" is removed), remove a book you added from your
   files, or sign out (books from your server). Your questions and the answers
   are never written down: they exist while the sheet is open and are gone when
   you close it.
@@ -123,11 +136,15 @@ described in the next section.
   is processed in memory, is never written to disk, and never leaves your device.
   Transcribed text stays in the Ask box until you choose to send it, at which
   point it follows whichever answerer you selected below.
-- **An optional on-device search model**, if you choose to download it in
-  Settings › Ask AI about this book (~307 MB, excluded from iCloud backup). It
-  indexes the book locally on your device; only what you have already read in
-  the current book (plus earlier downloaded books if you ask across a series)
-  is ever searched, and the download can be removed at any time from Settings.
+- **An on-device search model** (~307 MB, excluded from iCloud backup),
+  downloaded when you tap Download in Settings › Ask AI, or by itself when you
+  turn on Apple's servers or add or switch on an AI account: at once on Wi-Fi,
+  and on a cellular or Low Data Mode connection only if you say so. It indexes
+  the book locally on your device; only what you have already read in the current
+  book (plus earlier downloaded books if you ask across a series) is ever
+  searched. You can remove it at any time in Settings › Ask AI or Downloads &
+  storage; once you remove it, or cancel its download, it is not downloaded again
+  unless you tap Download.
 - **Books you add from your files** — a copy of each EPUB you choose, its cover
   and any narration extracted from it, kept in the app's own container and
   excluded from iCloud backup (the original stays where you chose it from). Your
@@ -159,7 +176,9 @@ There are no others.
 
 **1. The Storyteller server you configured.** The app sends your sign-in, and
 thereafter an authentication token, in order to list your library, download books
-and audio, and record how far through a book you are. It contacts no server other
+and audio (including, with "Ask across a series" on, the ebooks of a series'
+earlier books, which it downloads by itself when you download a later one), and
+record how far through a book you are. It contacts no server other
 than the address you enter. What that server logs or retains is determined by its
 operator and by the Storyteller software, not by this app.
 
@@ -214,14 +233,14 @@ your device instead and the answer says so. A follow-up is not, because your
 device cannot carry the conversation on; the Ask screen offers to ask it on
 your device as a new question.
 
-**Optional one-time model download, from Apple or from GitHub Releases
-(`github.com`).** If you choose to download the optional on-device search model
-in Settings, the app first asks the App Store for its files, as it does for the
-app itself. If Apple cannot supply them, the app fetches the same files over
-HTTPS from this project's GitHub Releases. Either way the files are checked
-against fixed SHA-256 checksums on your device before they are used. No book
-text, question or account data is sent to either, and once downloaded the model
-runs completely offline on your device.
+**One-time model download, from Apple or from GitHub Releases (`github.com`).**
+When you download the on-device search model in Settings, or it downloads by
+itself because you turned on Apple's servers or an AI account, the app first asks
+the App Store for its files, as it does for the app itself. If Apple cannot
+supply them, the app fetches the same files over HTTPS from this project's GitHub
+Releases. Either way the files are checked against fixed SHA-256 checksums on
+your device before they are used. No book text, question or account data is sent
+to either, and once downloaded the model runs completely offline on your device.
 
 **3. An AI provider or server you choose, only with your own key, ChatGPT
 account, or server address.** In Settings › Ask AI you can add an Anthropic or
@@ -420,9 +439,10 @@ completeness:
   enter its address and send a question to it, as described above. What it does
   with that data is governed by whoever operates it (which may be you, on your
   own machine, or a hosted provider such as OpenRouter).
-- **GitHub** — serves the optional search model's files if you choose to
-  download it and Apple cannot supply them, and receives nothing about you,
-  your books or your questions beyond that download request.
+- **GitHub** — serves the on-device search model's files when it is downloaded
+  (because you tapped Download, or turned on Apple's servers or an AI account)
+  and Apple cannot supply them, and receives nothing about you, your books or
+  your questions beyond that download request.
 - **A catalog you add, and any host its pages point to for a cover or a book** —
   receives the requests described above because you directed the app to it.
 - **Your server operator** — receives the data described above because you
@@ -446,12 +466,16 @@ can:
 
 - sign out in **Settings**, which discards the stored token and, at your option,
   the books you have downloaded;
-- delete individual downloads under **Downloads & storage**;
+- delete individual downloads under **Downloads & storage**, including the ebooks
+  downloaded for "Ask across a series" (turning that switch off in Settings › Ask
+  AI removes all of them);
 - remove a book you added from your files or downloaded from a catalog under
   **On this iPhone** (**On this iPad**, **Books on This Mac**);
 - remove a catalog in the same place, which deletes its saved address, username
   and password; books you downloaded from it stay until you remove them;
 - remove an AI key, or sign out of ChatGPT, under **Settings › Ask AI**;
+- remove the on-device search model under **Settings › Ask AI** or **Downloads &
+  storage**; it is not downloaded again unless you tap Download;
 - on Apple Watch, remove a book or choose **Sign out of this Watch** in the
   Watch app, or delete the Watch app, which removes everything it kept;
 - delete the app, which removes the entire container — token, cache, downloads,
