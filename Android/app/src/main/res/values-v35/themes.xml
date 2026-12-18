@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!--
+        The window before Compose draws: paper, as the iPhone's launch screen.
+        From Android 15 the window is edge to edge whatever the theme says and
+        the bar colours are not read, so they are not set here; values/ keeps
+        them for Android 11 to 14 (app/SystemBars.kt).
+    -->
+    <style name="Theme.IssaReader" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/paper</item>
+    </style>
+</resources>

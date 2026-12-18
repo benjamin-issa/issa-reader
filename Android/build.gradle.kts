@@ -14,13 +14,22 @@ plugins {
 // both clients from one copy.
 val repoRoot: File = rootDir.parentFile
 
-// Robolectric's Android runtime, resolved by Gradle (so it is cached, mirrored
-// and available offline like every other dependency) instead of downloaded by
-// Robolectric itself at test time.
-val robolectricRuntime: Configuration by configurations.creating
-dependencies { robolectricRuntime(libs.robolectric.android.all) }
-val syncRobolectricRuntime by tasks.registering(Sync::class) {
-    from(robolectricRuntime)
+// Robolectric's Android runtimes, resolved by Gradle (so they are cached,
+// mirrored and available offline like every other dependency) instead of
+// downloaded by Robolectric itself at test time: Android 16's, which every
+// suite runs on (robolectric.properties), and Android 11's and 14's, for the
+// suites that check what differs on older phones. One configuration each,
+// since one configuration resolves one version of a module.
+val robolectricRuntime: Configuration = configurations.create("robolectricRuntime")
+val robolectricRuntimeAndroid11: Configuration = configurations.create("robolectricRuntimeAndroid11")
+val robolectricRuntimeAndroid14: Configuration = configurations.create("robolectricRuntimeAndroid14")
+dependencies {
+    robolectricRuntime(libs.robolectric.android.all)
+    robolectricRuntimeAndroid11(libs.robolectric.android.all.android11)
+    robolectricRuntimeAndroid14(libs.robolectric.android.all.android14)
+}
+tasks.register<Sync>("syncRobolectricRuntime") {
+    from(robolectricRuntime, robolectricRuntimeAndroid11, robolectricRuntimeAndroid14)
     into(layout.buildDirectory.dir("robolectric-runtime"))
 }
 
