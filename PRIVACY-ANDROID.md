@@ -152,8 +152,9 @@ described in the next section.
   only under Settings › Downloads & storage, "For Ask across a series", where
   each can be removed (and is then not downloaded again). They are removed
   when no downloaded book of the series needs them any more, and all of them
-  when you turn "Ask across a series" off. Nothing is sent anywhere by
-  downloading them; what a question across a series sends is described below.
+  when you turn "Ask across a series" off. Downloading them is a request to
+  your own server and to nobody else; what a question across a series sends is
+  described below.
 - **Your reading preferences** — typeface, text size, page colour, playback speed
   and control mappings.
 - **A small snapshot for the home-screen widget** — the current book's title,
