@@ -49,8 +49,9 @@ These come from the maintainer. A change that breaks one will be sent back.
    SDK or a service the app would contact.
 6. **The platform's standard control first.** Apple's guidelines on Apple
    platforms, Material on Android; depart only where reading needs it. Colours
-   and type come from the tokens in `Packages/IssaUI` and `Android/ui`. Words
-   on screen are few and friendly.
+   and type come from the app's tokens, never a literal. Words on screen are
+   few and friendly. The tokens and the rules are in
+   `.agents/skills/issa-reader-design/SKILL.md`.
 7. **New behaviour comes with a switch.** What most readers want is on, with a
    way to turn it off in Settings. What few want is off and out of the way.
    Changing what happens for a reader who touches nothing is the maintainer's
