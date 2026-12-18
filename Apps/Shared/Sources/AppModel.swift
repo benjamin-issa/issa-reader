@@ -3337,7 +3337,11 @@ public final class AppModel {
     /// (`ReaderModel.checkLatestPlace`).
     private func checkLatestPlace(of model: ReaderModel) {
         let uuid = model.book.uuid
-        guard session != nil, !model.isLocal, model.isOnScreen, model.phase == .ready,
+        // Not while nobody knows whose sign-in this is (`identityIsKnown`): a
+        // token adopted after a failed identity call can be another account's,
+        // and its answer would be offered as this reader's place.
+        guard let session, identityIsKnown(for: session), !model.isLocal, model.isOnScreen,
+              model.phase == .ready,
               reachability.isOnline, !hasLeft(model),
               books.contains(where: { $0.uuid == uuid }),
               listeningBook?.uuid != uuid, startingListening?.bookUUID != uuid,
@@ -4313,7 +4317,9 @@ public final class AppModel {
     /// - Returns: nil when the server was not asked; otherwise the copy to
     ///   start from, and whether its place is newer than the one held before.
     private func refreshedForListening(_ book: Book) async -> (book: Book, movedOn: Bool)? {
+        // Not while nobody knows whose sign-in this is: see `checkLatestPlace(of:)`.
         guard reachability.isOnline, book.localCopy == nil,
+              let session, identityIsKnown(for: session),
               let before = books.first(where: { $0.uuid == book.uuid })
         else { return nil }
         let answered = await BoundedWait.run(for: listeningPlaceWait) { [weak self] in

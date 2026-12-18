@@ -2647,9 +2647,13 @@ class AppModel(
      */
     private fun considerLatestPlace(model: ReaderModel) {
         val uuid = model.book.uuid
-        if (model.isLocal || session == null || catalogueBook(uuid) == null) return
+        // Not while nobody knows whose sign-in this is: a token adopted after a
+        // failed identity call can be another account's, and its answer would
+        // be offered as this reader's place.
+        val session = session ?: return
+        if (model.isLocal || !identityIsKnown(session) || catalogueBook(uuid) == null) return
         if (!reachability.isOnline.value || hasLeft(model)) return
-        if (listeningBook?.uuid == uuid || isHandingOffToReader(uuid)) return
+        if (listeningBook?.uuid == uuid || startingListeningBook == uuid || isHandingOffToReader(uuid)) return
         if (model.phase != ReaderModel.Phase.Ready) return
         latestPlaceCheck(model)
     }
@@ -3109,7 +3113,8 @@ class AppModel(
      * bring up to date.
      */
     private fun mayAskListeningPlace(book: Book): Boolean =
-        book.localCopy == null && session != null && reachability.isOnline.value && catalogueBook(book.uuid) != null
+        book.localCopy == null && session?.let { identityIsKnown(it) } == true && reachability.isOnline.value &&
+            catalogueBook(book.uuid) != null
 
     /**
      * Asks the server where [book] was left, now, and waits for the answer for

@@ -17,6 +17,7 @@ import kotlinx.coroutines.CoroutineScope
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -463,13 +464,89 @@ class LatestPlaceTest : AppSuite() {
         assertNull("a question nobody is looking at is withdrawn", reading.model.latestPlaceOffer)
         assertEquals("and the hold kept", 0, reading.written.size)
 
-        reading.model.setReaderVisible(true)
+        // What `AppModel.setReaderVisible` does for a reader on screen: asks,
+        // synchronously, before the reader looks at its hold.
         reading.answering { stored }
-        reading.check()
+        reading.model.onVisibilityChanged = { visible -> if (visible) reading.model.checkLatestPlace() }
+        reading.model.setReaderVisible(true)
+        reading.model.latestPlaceJob?.join()
         reading.awaitWrites(1)
 
         assertEquals("asked again inside the gap, because a save was held", 3, reading.fetched)
         assertEquals("the held turn, once the answer is in", 1, reading.written.size)
+    }
+
+    /**
+     * Offline, say, the app does not ask when the reader comes back; a hold
+     * left over from closing must not keep the reader's turns unsaved for the
+     * rest of the session.
+     */
+    @Test
+    fun `a hold left by closing lifts when the reader comes back and nothing asks`() = run { scope ->
+        val reading = reading(scope)
+        val answer = CompletableDeferred<StoredPosition?>()
+        reading.answering { answer.await() }
+        reading.model.setReaderVisible(true)
+        reading.model.checkLatestPlace()
+        settle()
+        reading.turnAndSave()
+        reading.model.setReaderVisible(false)
+        reading.model.saveProgress()
+        assertEquals("held while the check was out", 0, reading.written.size)
+
+        reading.model.setReaderVisible(true)
+        reading.awaitWrites(1)
+
+        assertEquals("the hold outlived the check it was for", 1, reading.written.size)
+        assertEquals("nothing asked again", 1, reading.fetched)
+        answer.complete(null)
+    }
+
+    /**
+     * A dialog lets nothing be turned under it. A page that moved after the
+     * offer was put up moved because the dialog never came up, and holding
+     * saves for it would lose the session.
+     */
+    @Test
+    fun `a page turned under a question that never came up is saved, and the question is dropped`() = run { scope ->
+        val reading = reading(scope)
+        reading.model.latestPlaceUnseenMillis = 0
+        reading.answering { newer }
+        reading.check()
+        assertNotNull(reading.model.latestPlaceOffer)
+
+        // The flush on going to the background, the page where it was when the question went up.
+        reading.model.saveProgress()
+        settle()
+        assertEquals("an unmoved page under the question was taken for an unseen one", 0, reading.written.size)
+        assertNotNull(reading.model.latestPlaceOffer)
+
+        reading.turnAndSave()
+
+        assertEquals("the reader's page was held behind a question nobody could see", 1, reading.written.size)
+        assertNull(reading.model.latestPlaceOffer)
+    }
+
+    /** A page turned while the server was being asked comes before the question, and is no sign it went unseen. */
+    @Test
+    fun `a page turned before the question went up does not count as one turned under it`() = run { scope ->
+        val reading = reading(scope)
+        reading.model.latestPlaceUnseenMillis = 0
+        val answer = CompletableDeferred<StoredPosition?>()
+        reading.answering { answer.await() }
+        reading.model.checkLatestPlace()
+        settle()
+        reading.turnAndSave()
+        answer.complete(newer)
+        reading.model.latestPlaceJob?.join()
+        settle()
+        assertNotNull(reading.model.latestPlaceOffer)
+
+        reading.model.saveProgress()
+        settle()
+
+        assertEquals("the old page was written over the newer place", 0, reading.written.size)
+        assertNotNull(reading.model.latestPlaceOffer)
     }
 
     @Test

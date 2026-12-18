@@ -62,6 +62,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import kotlinx.coroutines.launch
 
@@ -150,10 +151,12 @@ fun PaperAlertDialog(
     title: @Composable () -> Unit,
     dismissButton: (@Composable () -> Unit)? = null,
     text: (@Composable () -> Unit)? = null,
+    properties: DialogProperties = DialogProperties(),
 ) {
     AlertDialog(
         onDismissRequest = onDismissRequest,
         confirmButton = confirmButton,
+        properties = properties,
         modifier = Modifier.einkOutline(MaterialTheme.shapes.extraLarge, EInk.dialogOutline),
         dismissButton = dismissButton,
         title = {

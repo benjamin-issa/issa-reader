@@ -100,6 +100,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -626,14 +627,18 @@ fun ReaderView(
 
 /**
  * The question when another device has read further in this book. Put away
- * by back or by a tap outside it, it is Stay Here, which writes nothing: the
- * reader's next turn is what makes this page the newest.
+ * by back, it is Stay Here, which writes nothing: the reader's next turn is
+ * what makes this page the newest. A tap outside it does nothing, as on the
+ * iPhone: it comes up while the reader may be tapping to turn the page, and a
+ * turn's tap taken for Stay Here would let the next turn write over the
+ * newer place.
  */
 @Composable
 private fun LatestPlaceDialog(message: String, onAnswer: (goThere: Boolean) -> Unit) {
     val button = SystemText.subheadline.copy(fontWeight = FontWeight.SemiBold)
     PaperAlertDialog(
         onDismissRequest = { onAnswer(false) },
+        properties = DialogProperties(dismissOnClickOutside = false),
         title = { Text(ReaderModel.LATEST_PLACE_TITLE, style = SystemText.title3, color = Palette.ink) },
         text = {
             Text(

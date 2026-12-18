@@ -415,6 +415,58 @@ struct LatestPlaceTests {
         await expectTheNextMoveIsWrittenOnce(model, writes)
     }
 
+    // MARK: - A question never seen
+
+    /// An alert lets nothing be turned under it. A page that moved after the
+    /// offer was put up moved because the alert never came up (a presentation
+    /// it could not reach), and holding saves for it would lose the session.
+    @Test("a page turned under a question that never came up is saved, and the question is dropped")
+    func aPageTurnedUnderAnUnseenQuestionIsSaved() async throws {
+        let answers = LatestPlaceAnswers(Self.newerElsewhere)
+        let (model, opening, writes) = try await opened(answers)
+        defer { opening.tearDown() }
+        model.latestPlaceUnseenAfter = 0
+        model.checkLatestPlace()
+        await model.latestPlaceTask?.value
+        try #require(model.latestPlaceOffer != nil)
+
+        // The flush on going to the background, the page where it was when
+        // the question went up: the alert may well be on screen.
+        await model.saveProgress()
+        #expect(writes.count == 0, "an unmoved page under the question was taken for an unseen one")
+        #expect(model.latestPlaceOffer != nil)
+
+        await model.nextPage()
+        await model.saveProgress()
+
+        #expect(writes.count == 1, "the reader's page was held behind a question nobody could see")
+        #expect(model.latestPlaceOffer == nil)
+        await expectTheNextMoveIsWrittenOnce(model, writes)
+    }
+
+    /// A page turned while the server was being asked comes before the
+    /// question, and is no sign that the question went unseen.
+    @Test("a page turned before the question went up does not count as one turned under it")
+    func aTurnBeforeTheQuestionIsNotTakenForAnUnseenOne() async throws {
+        let answers = LatestPlaceAnswers(Self.newerElsewhere, holding: true)
+        defer { answers.release() }
+        let (model, opening, writes) = try await opened(answers)
+        defer { opening.tearDown() }
+        model.latestPlaceUnseenAfter = 0
+        model.checkLatestPlace()
+        try #require(await answers.waitUntilAsked())
+        await model.nextPage()
+        await model.saveProgress()
+        answers.release()
+        await model.latestPlaceTask?.value
+        try #require(model.latestPlaceOffer != nil)
+
+        await model.saveProgress()
+
+        #expect(writes.count == 0, "the old page was written over the newer place")
+        #expect(model.latestPlaceOffer != nil)
+    }
+
     // MARK: - Withdrawn
 
     /// The save on closing comes after the screen has gone. A retained model —
