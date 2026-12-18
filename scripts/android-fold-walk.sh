@@ -448,10 +448,14 @@ else
   fail "book-pose: $SERIAL would not take a half-open state"
 fi
 
-# The Aa sheet open across a fold: the sheet and the place both kept.
-adb shell input tap $(( WIDTH / 2 )) $(( HEIGHT / 2 ))
-sleep 1
+# The Aa sheet open across a fold: the sheet and the place both kept. The
+# chrome is brought up first if it is not showing.
 look "chrome"
+if ! grep -q 'Text options for this book' "$OUT/chrome.xml" 2>/dev/null; then
+  adb shell input tap $(( WIDTH / 2 )) $(( HEIGHT / 2 ))
+  sleep 1
+  look "chrome"
+fi
 python3 - "$OUT/chrome.xml" > "$OUT/aa-bounds.txt" <<'PY' || true
 import re, sys
 import xml.etree.ElementTree as ET
