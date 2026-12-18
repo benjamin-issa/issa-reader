@@ -26,6 +26,21 @@ class SplitBookSelection {
     var isSplit: Boolean by mutableStateOf(false)
 
     /**
+     * The divider as the split last showed it, kept for as long as it is
+     * held: while the reader is open, or a page stands over the one closing
+     * pushed. `LibrarySplit`'s, kept here with the selection, which outlives
+     * it while the reader is open.
+     */
+    var heldDivider: Double? by mutableStateOf(null)
+
+    /**
+     * Whether the Library was divided when `LibrarySplit` last looked, so a
+     * fold or an unfold while the reader was over it is caught up when the
+     * Library comes back. Null before the first look.
+     */
+    var wasSplit: Boolean? = null
+
+    /**
      * Counts the books asked for, so that asking for the one already in the
      * pane builds its page again and a request to read it is taken up.
      */

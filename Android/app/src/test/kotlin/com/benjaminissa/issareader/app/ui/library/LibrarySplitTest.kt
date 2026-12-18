@@ -16,6 +16,7 @@ import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.ComposeContentTestRule
@@ -27,8 +28,11 @@ import androidx.compose.ui.unit.dp
 import com.benjaminissa.issareader.app.model.AppModel
 import com.benjaminissa.issareader.app.ui.book.SPLIT_SELECTION_RING_TAG
 import com.benjaminissa.issareader.app.ui.fixture.AppDriver
+import com.benjaminissa.issareader.app.ui.reader.SEEN_COACH_KEY
+import com.benjaminissa.issareader.app.ui.reader.SEEN_NARRATION_TIP_KEY
 import com.benjaminissa.issareader.app.ui.shell.FoldedDisplay
 import com.benjaminissa.issareader.app.ui.shell.LocalAdaptiveSignals
+import com.benjaminissa.issareader.core.download.BookPrimaryAction
 import com.benjaminissa.issareader.core.model.Book
 import com.benjaminissa.issareader.render.AdaptiveLayout
 import com.benjaminissa.issareader.ui.IssaColors
@@ -69,7 +73,13 @@ class LibrarySplitTest {
 
     /** Signed in, on the Library tab's flat shelf, where every book has one cover. */
     private fun launchToShelf(eink: Boolean = false): AppModel {
-        val app = driver.launch(signedIn = true, eink = eink).app
+        val environment = driver.launch(signedIn = true, eink = eink)
+        // The reader's first-time guide would cover its bar and Back.
+        environment.readerEnvironment()?.defaults?.apply {
+            putBoolean(SEEN_COACH_KEY, true)
+            putBoolean(SEEN_NARRATION_TIP_KEY, true)
+        }
+        val app = environment.app
         app.libraryMode = AppModel.LibraryMode.ALL
         driver.tab("Library")
         driver.waitForNode(hasTestTag("content.library"))
@@ -182,6 +192,67 @@ class LibrarySplitTest {
         tapCover(book)
         driver.waitForNode(inPane(book.title))
         assertRingOnlyOn(book, IssaColors.EInk.ink)
+    }
+
+    /** The middle one of the books whose page offers Read. */
+    private fun readableBook(app: AppModel): Book {
+        val readable = app.arrangedBooks.filter { BookPrimaryAction.reading(it, app.readingFormat(it)) != null }
+        return readable[readable.size / 2]
+    }
+
+    /** Read on the page in the pane, and the reader over everything. */
+    private fun readFromPane() {
+        compose.onNode(hasTestTag("action.read") and hasAnyAncestor(hasTestTag("split.detail"))).performClick()
+        driver.waitForNode(hasTestTag("screen.reader"))
+        driver.settle()
+        assertFalse("the shelf is under the reader", showing("screen.library"))
+    }
+
+    private fun closeReader() {
+        compose.onNode(hasContentDescription("Back to the book"), useUnmergedTree = true).performClick()
+        driver.waitFor { !showing("screen.reader") }
+        driver.settle()
+    }
+
+    /**
+     * The reader is a page of the root's, over the tabs, so the shelf leaves
+     * composition while it is open; the book chosen beside the shelf must not
+     * go with it. By identity: the pane shows that book's page, and its cover
+     * carries the ring.
+     */
+    @Test
+    fun `the book beside the shelf is still there when its reader closes`() {
+        val app = launchToShelf()
+        val book = readableBook(app)
+        tapCover(book)
+        driver.waitForNode(inPane(book.title))
+        readFromPane()
+        closeReader()
+        driver.waitForNode(inPane(book.title))
+        assertFalse("the pane forgot its book", driver.exists(hasText("Choose a Book")))
+        assertTrue(showing("screen.library"))
+        assertTrue(driver.exists(hasTestTag(SPLIT_SELECTION_RING_TAG) and hasAnyAncestor(hasTestTag("cell.book.${book.uuid}"))))
+    }
+
+    /**
+     * Closed while reading: the reader stays, and when it closes the cover
+     * display carries on where the inner one was, the chosen book's page on
+     * the stack, as closing the phone over the shelf does.
+     */
+    @Test
+    fun `closing the phone while the reader is open leaves the chosen book's page on the stack when it closes`() {
+        val app = launchToShelf()
+        val book = readableBook(app)
+        tapCover(book)
+        driver.waitForNode(inPane(book.title))
+        readFromPane()
+
+        open = false
+        driver.settle()
+        closeReader()
+        driver.waitForNode(hasText(book.title) and hasAnyAncestor(hasTestTag("screen.bookDetail")))
+        assertFalse("no pane on the cover display", showing("split.detail"))
+        assertFalse("the page is over the shelf", showing("screen.library"))
     }
 
     @Test

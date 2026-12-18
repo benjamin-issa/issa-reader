@@ -13,7 +13,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -74,8 +73,6 @@ fun LibrarySplit(
     val density = LocalDensity.current
     // Where this view begins in the window, which the hinge is measured in.
     var minX by remember { mutableFloatStateOf(0f) }
-    // The divider as the split last showed it, kept for as long as it is held.
-    var heldDivider by remember { mutableStateOf<Double?>(null) }
     val backStack by nav.currentBackStack.collectAsState()
     val path = libraryPath(backStack)
 
@@ -83,19 +80,20 @@ fun LibrarySplit(
     // Something stands over the split, so it stays as it is: the reader, or
     // a page pushed over the one closing put on the stack.
     val held = app.visibleReaderUuid != null || selection.holdsSplit(path)
-    val holding = (live != null || heldDivider != null) && held
-    val divider = if (holding) heldDivider else live
+    val holding = (live != null || selection.heldDivider != null) && held
+    val divider = if (holding) selection.heldDivider else live
     val split = divider != null
 
-    LaunchedEffect(divider, holding) { if (!holding) heldDivider = divider }
+    LaunchedEffect(divider, holding) { if (!holding) selection.heldDivider = divider }
     LaunchedEffect(split) { selection.isSplit = split }
     // Opening and closing, not the first composition: a launch on the inner
     // display has nothing on the stack to move. Nor a change of tab, which
     // takes the split away with the Library and has no page to move either.
-    var wasSplit by remember { mutableStateOf<Boolean?>(null) }
+    // What it was is the selection's, so a fold while the reader was open is
+    // caught up when the Library comes back.
     LaunchedEffect(split) {
-        val previous = wasSplit
-        wasSplit = split
+        val previous = selection.wasSplit
+        selection.wasSplit = split
         if (previous == null || previous == split || !active) return@LaunchedEffect
         val current = libraryPath(nav.currentBackStack.value)
         if (split) {

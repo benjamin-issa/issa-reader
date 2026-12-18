@@ -88,8 +88,9 @@ fun LibraryShell(state: RootState) {
     val app = environment.app
     val nav = rememberNavController()
     val libraryNavigator = remember { LibraryNavigator() }
-    // The book beside the shelf on a foldable's inner display (1.12.1).
-    val splitSelection = remember { SplitBookSelection() }
+    // The book beside the shelf on a foldable's inner display (1.12.1): the
+    // root's, since the shell leaves composition while a reader is open.
+    val splitSelection = state.splitSelection
     val switching = remember { TabSwitch() }
     val backStack by nav.currentBackStack.collectAsState()
     val selected = backStack.asReversed().firstNotNullOfOrNull { tabOf(it.destination) } ?: Tab.READING
