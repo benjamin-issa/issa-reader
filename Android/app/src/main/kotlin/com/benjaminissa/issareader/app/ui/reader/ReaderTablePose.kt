@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -22,6 +24,31 @@ import com.benjaminissa.issareader.app.ui.player.PlayerArrangement
 import com.benjaminissa.issareader.app.ui.player.PlayerView
 import com.benjaminissa.issareader.render.PageRect
 import com.benjaminissa.issareader.ui.color
+
+/**
+ * Takes every touch on the table pose from the page beneath it, which is
+ * still there, keeping its place, but hidden. A background takes no touch in
+ * Compose, as SwiftUI's does, so without this a tap on the fold, beside the
+ * player or between its controls fell through to the page and turned it, a
+ * long press selected hidden text, and a tap low down could reach the
+ * footer's buttons.
+ *
+ * Being hit is what stops the page: Compose asks the topmost sibling a touch
+ * lands on and no other. The presses and lifts the pose's own controls left
+ * are consumed as well, after them, so nothing it sits in takes them either.
+ * A move is left alone: consuming one would cancel a control's own tap
+ * part-way through a press.
+ */
+private fun Modifier.blocksThePageBeneath(): Modifier = pointerInput(Unit) {
+    awaitPointerEventScope {
+        while (true) {
+            val event = awaitPointerEvent(PointerEventPass.Main)
+            for (change in event.changes) {
+                if (change.pressed != change.previousPressed) change.consume()
+            }
+        }
+    }
+}
 
 /**
  * A foldable propped open like a laptop, on a narrated book (1.12.1): the
@@ -49,6 +76,7 @@ internal fun ReaderTablePose(
         modifier
             .fillMaxSize()
             .background(model.style.theme.background.color)
+            .blocksThePageBeneath()
             .testTag("reader.tablePose"),
     ) {
         NarratedPassageView(

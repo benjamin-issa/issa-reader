@@ -409,11 +409,19 @@ fun ReaderView(
             }
         }
 
+        // Propped open like a laptop, on a narrated book: the sentence above
+        // the fold and the player below it, over the page, which keeps its
+        // place (1.12.1). Under the top bar, which stays the way out.
+        val tableFold = if (model.hasNarration && model.phase == ReaderModel.Phase.Ready) ReaderLayout.tableFold(signals, window) else null
+
         Box(
             Modifier
                 .fillMaxSize()
                 .padding(top = clearTop, bottom = clearBottom)
-                .then(if (coachShowing) Modifier.clearAndSetSemantics {} else Modifier),
+                // Under the coach, or under the table pose, the page and its
+                // footer are hidden: TalkBack must not find them, or turn a
+                // page no one can see.
+                .then(if (coachShowing || tableFold != null) Modifier.clearAndSetSemantics {} else Modifier),
             contentAlignment = Alignment.Center,
         ) {
             when (val phase = model.phase) {
@@ -447,10 +455,6 @@ fun ReaderView(
             }
         }
 
-        // Propped open like a laptop, on a narrated book: the sentence above
-        // the fold and the player below it, over the page, which keeps its
-        // place (1.12.1). Under the top bar, which stays the way out.
-        val tableFold = if (model.hasNarration && model.phase == ReaderModel.Phase.Ready) ReaderLayout.tableFold(signals, window) else null
         if (tableFold != null) {
             ReaderTablePose(
                 model, environment, tableFold,

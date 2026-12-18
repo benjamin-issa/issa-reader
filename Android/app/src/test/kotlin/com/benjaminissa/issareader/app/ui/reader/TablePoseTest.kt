@@ -5,12 +5,19 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.benjaminissa.issareader.app.model.PlaybackSettings
 import com.benjaminissa.issareader.app.reader.ReaderModel
@@ -18,6 +25,7 @@ import com.benjaminissa.issareader.app.ui.shell.FoldedDisplay
 import com.benjaminissa.issareader.app.ui.shell.LocalAdaptiveSignals
 import com.benjaminissa.issareader.core.InMemoryKeyValueStore
 import com.benjaminissa.issareader.render.AdaptiveLayout
+import com.benjaminissa.issareader.render.PageRect
 import com.benjaminissa.issareader.render.ReaderStyle
 import com.benjaminissa.issareader.testing.Fixtures
 import com.benjaminissa.issareader.ui.IssaTheme
@@ -28,6 +36,8 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -150,6 +160,75 @@ class TablePoseTest {
         compose.waitForIdle()
         assertTrue(!shows("reader.tablePose"))
         assertEquals(page, narrated.pageIndex)
+    }
+
+    /**
+     * Propped open with a hinge 24 dp wide, as some foldables report theirs,
+     * so the fold is a band a finger can land on.
+     */
+    private fun wideHinge(): AdaptiveLayout.Signals =
+        AdaptiveLayout.Signals.of(window, listOf(AdaptiveLayout.Region(PageRect(0.0, 341.5, 823.0, 24.0), isActive = true)))
+
+    private fun at(x: Dp, y: Dp): Offset = with(compose.density) { Offset(x.toPx(), y.toPx()) }
+
+    /**
+     * The page is still there under the pose, keeping its place, and nothing
+     * may reach it: where the pose has no control of its own — the fold,
+     * the strip beside the player, the gap between two of its buttons — a
+     * tap turns no page and brings no tools, a long press selects nothing
+     * and a double tap starts no voice.
+     */
+    @Test
+    fun `in the table pose a touch on the fold, beside the player or between its buttons leaves the hidden page alone`() {
+        val model = show(narratedBook(), narrated = true)
+        signals = wideHinge()
+        compose.waitForIdle()
+        assertTrue("no table pose", shows("reader.tablePose"))
+        compose.waitUntil(10_000) { model.readalong != null }
+        val page = model.pageIndex
+        val chrome = model.chromeVisible
+        val player = compose.onNodeWithTag("player.landscape", useUnmergedTree = true).getBoundsInRoot()
+        val play = compose.onNodeWithTag("player.playPause", useUnmergedTree = true).getBoundsInRoot()
+        val spots = listOf(
+            // Where the page's right edge turns it forward.
+            "the fold" to at(823.dp * 0.85f, 353.5.dp),
+            "the strip beside the player" to at(player.right - 12.dp, (player.top + player.bottom) / 2),
+            "the gap before Play" to at(play.left - 16.dp, (play.top + play.bottom) / 2),
+        )
+        for ((name, spot) in spots) {
+            compose.onRoot().performTouchInput { click(spot) }
+            compose.waitForIdle()
+            assertEquals("$name: a tap turned the hidden page", page, model.pageIndex)
+            assertEquals("$name: a tap toggled the tools", chrome, model.chromeVisible)
+            compose.onRoot().performTouchInput { longClick(spot) }
+            compose.waitForIdle()
+            assertNull("$name: a long press selected hidden text", model.selection)
+            compose.onRoot().performTouchInput { doubleClick(spot) }
+            compose.waitForIdle()
+            assertFalse("$name: a double tap started the voice", model.readalong?.player?.isPlaying == true)
+            assertEquals("$name: a double tap moved the page", page, model.pageIndex)
+        }
+        // The passage's own tap still brings the tools back.
+        compose.onNodeWithTag("reader.narratedPassage", useUnmergedTree = true).performTouchInput { click() }
+        compose.waitForIdle()
+        assertEquals(!chrome, model.chromeVisible)
+    }
+
+    /** In the tree TalkBack reads: the merged one, where a cleared node's children are gone. */
+    private fun heard(tag: String): Boolean = compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()
+
+    /** TalkBack must not find, or turn, a page no one can see. */
+    @Test
+    fun `the hidden page and its footer are out of the semantics tree while the pose is up`() {
+        show(narratedBook(), narrated = true)
+        assertTrue(shows("reader.tablePose"))
+        assertFalse("TalkBack can reach the hidden page", heard("reader.page"))
+        assertFalse("TalkBack can reach the hidden footer", heard("reader.progress"))
+        assertTrue("the passage is read instead", heard("reader.narratedPassage"))
+        signals = FoldedDisplay.signals(window, halfOpened = false, across = true)
+        compose.waitForIdle()
+        assertTrue("open flat, the page is back", heard("reader.page"))
+        assertTrue("and its footer", heard("reader.progress"))
     }
 
     @Test
