@@ -144,7 +144,11 @@ for entry in "${MODULES[@]}"; do
   echo "▸ :$module:$task"
   rm -rf "$module/build/test-results/$task"
   set +e
-  ./gradlew ":$module:$task" --console=plain > "$OUT/$module.log" 2>&1
+  # `--rerun`: the suites read fixtures and staged books by path at run time,
+  # which Gradle does not count among a test task's inputs, so its build
+  # cache would hand back an earlier run's results for unchanged code and
+  # this summary would call them a pass. Every release run runs every test.
+  ./gradlew ":$module:$task" --rerun --console=plain > "$OUT/$module.log" 2>&1
   status=$?
   set -e
   judge ":$module" "$module/build/test-results/$task" "$OUT/$module.log" "$status"
