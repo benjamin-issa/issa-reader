@@ -307,7 +307,7 @@ public final class ReadalongCoordinator {
         }
         let endedDocument = entry.textHref
         let clearancesBefore = clearances
-        guard await move(to: next) else {
+        guard await move(to: next, fileChange: true) else {
             // Taken back while it was opening — Stop, and perhaps a new start
             // since — is not a file that failed: the listener's own newer
             // narration is what is playing now, and pausing here stopped it.
@@ -450,12 +450,18 @@ public final class ReadalongCoordinator {
     /// room, from the scrubber, the skip buttons and the macOS key commands
     /// alike.
     ///
-    /// - Parameter offset: how far into the entry to land, for a scrub or a
-    ///   skip, which name a time rather than a sentence. Every other move
-    ///   lands at the entry's start. Clamped into the entry, and short of its
-    ///   very end by `endOfEntryMargin`.
+    /// - Parameters:
+    ///   - offset: how far into the entry to land, for a scrub or a skip,
+    ///     which name a time rather than a sentence. Every other move lands
+    ///     at the entry's start. Clamped into the entry, and short of its
+    ///     very end by `endOfEntryMargin`.
+    ///   - fileChange: true when the narration ran off the end of its file
+    ///     and this is the move into the next, which the player writes to the
+    ///     log (`AudioPlayer.load`).
     @discardableResult
-    private func move(to entry: SMILEntry, offset: TimeInterval = 0) async -> Bool {
+    private func move(
+        to entry: SMILEntry, offset: TimeInterval = 0, fileChange: Bool = false,
+    ) async -> Bool {
         // Resolved before a single piece of state moves, exactly as
         // `AudiobookCoordinator.load` resolves its own destination first: a
         // missing audio file is a refusal, not a move, and nothing may be
@@ -541,7 +547,8 @@ public final class ReadalongCoordinator {
             // player has already stopped, and saying `true` here sent
             // `play(from:)` on to press play over silence.
             let outcome = await player.load(
-                url: destination, href: entry.audioHref, startAt: entry.start + within)
+                url: destination, href: entry.audioHref, startAt: entry.start + within,
+                fileChange: fileChange)
             if outcome == .failed { return false }
         } else {
             // The same refusal for an item that turns out to be dead under the

@@ -836,16 +836,23 @@ struct AudioPlayerRebuildTests {
         #expect(!told.contains(.audioBusy), "audio busy was said for a route that came back")
     }
 
+    /// The next file's start asks for the session only when the player does
+    /// not hold it (`FileChangeTests`), so the loss is staged the one way a
+    /// playing book can lose it and go on playing: the services reset, and
+    /// the request made as the engine is rebuilt is refused.
     @Test("a book already playing whose next start the session refuses does not stay playing")
     func refusedNextFileStops() async {
         let player = await loaded()
         player.play()
         player.activateSession = { false }
+        player.mediaServicesWereReset()
+        #expect(!player.holdsSession)
 
         player.play(because: .nextFile)
 
         #expect(!player.isPlaying, "playing was claimed over a session it does not have")
         #expect(player.startFailure == .audioBusy)
+        await rebuilt(player)
     }
 }
 
