@@ -33,7 +33,12 @@ plugins {
 
 android {
     namespace = "com.benjaminissa.issareader"
-    compileSdk = 37
+    // 37.1, Android 17's first minor release: Compose 1.13 (BOM 2026.12.00)
+    // is built against it and asks every module that uses it to compile
+    // against it too. What the app runs on is minSdk and targetSdk's.
+    compileSdk {
+        version = release(37) { minorApiLevel = 1 }
+    }
 
     defaultConfig {
         applicationId = "com.benjaminissa.issareader"
