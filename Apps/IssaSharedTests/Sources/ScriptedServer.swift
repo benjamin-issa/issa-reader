@@ -132,9 +132,20 @@ final class ScriptedServer: URLProtocol, @unchecked Sendable {
     }
 
     /// A book as the catalogue sends it, with no status — what 3.x sends for
-    /// a book nobody has filed — and optionally a position on the text clock.
+    /// a book nobody has filed — and optionally a position, on the text clock
+    /// unless its link says otherwise.
+    ///
+    /// - Parameters:
+    ///   - href: the resource the position names: a chapter, or one of the
+    ///     audiobook's tracks.
+    ///   - type: that resource's media type, which is what says whether the
+    ///     fraction is of the text or of the audio (`isAudioScaled`).
+    ///   - audiobook: whether the book has an audiobook edition, as a book
+    ///     a test listens to has.
     static func book(
         _ uuid: String, title: String, progress: Double? = nil, timestamp: Double = 0,
+        href: String = "OEBPS/ch01.xhtml", type: String = "application/xhtml+xml",
+        audiobook: Bool = false,
     ) -> [String: Any] {
         var json: [String: Any] = [
             "uuid": uuid, "title": title,
@@ -143,10 +154,11 @@ final class ScriptedServer: URLProtocol, @unchecked Sendable {
             "status": NSNull(),
             "ebook": ["uuid": "e", "filepath": "e.epub", "identifiers": []],
         ]
+        if audiobook { json["audiobook"] = ["uuid": "a", "filepath": "a.m4b", "identifiers": []] }
         if let progress {
             json["position"] = [
                 "locator": [
-                    "href": "OEBPS/ch01.xhtml", "type": "application/xhtml+xml",
+                    "href": href, "type": type,
                     "locations": ["totalProgression": progress, "progression": progress],
                 ],
                 "timestamp": timestamp,

@@ -4051,13 +4051,43 @@ public final class AppModel {
         // and whichever attached to Now Playing second silently released the
         // other, which is the second way audio "disappeared".
         stopNarration()
+        // The caller's copy, until the server is found to hold a newer place.
+        var book = book
+        // Whether this start has already asked the server where the book is.
+        var askedServer = false
         if listeningBook?.uuid == book.uuid, let coordinator = listening {
-            // The coordinator's resume, which reopens a file that failed.
-            await coordinator.resume()
-            // The reader may have taken the snapshot and the cover while this
-            // book sat paused, and nothing else republishes on a resume.
-            publishListeningSnapshot(book: book, coordinator: coordinator)
-            return
+            var movedOn = false
+            // A pause long enough for the book to have been read or listened
+            // to elsewhere asks first. A shorter one is a listener picking up
+            // where they paused, and the engine already knows where that is.
+            if !coordinator.player.isPlaying, let pausedAt = listeningPausedAt,
+               Date().timeIntervalSince(pausedAt) >= listeningPauseWorthChecking {
+                askedServer = true
+                let refreshed = await refreshedForListening(book)
+                guard startStillClaimed(book, since: generation) else { return }
+                // A hand-off or a stop took the engine while the server was
+                // asked; it is theirs now.
+                guard listening === coordinator else {
+                    IssaLog.info("listening start stood down", ["book": book.title])
+                    return
+                }
+                if let refreshed, refreshed.movedOn {
+                    // A place this device never wrote. The stop below lets go
+                    // of this engine without writing, and the start rebuilds
+                    // from the newer place.
+                    IssaLog.info("listening resume moved to a newer place", ["book": book.title])
+                    book = refreshed.book
+                    movedOn = true
+                }
+            }
+            if !movedOn {
+                // The coordinator's resume, which reopens a file that failed.
+                await coordinator.resume()
+                // The reader may have taken the snapshot and the cover while this
+                // book sat paused, and nothing else republishes on a resume.
+                publishListeningSnapshot(book: book, coordinator: coordinator)
+                return
+            }
         }
         // A *different* audiobook already playing has to be stopped too — the
         // guard above only catches resuming the same one. Without this,
@@ -4067,6 +4097,19 @@ public final class AppModel {
         // at it.
         if listening != nil {
             stopListening(nowPlaying: nowPlaying)
+        }
+        // Where the server says the book is now, before anything resolves a
+        // place from it. Every caller hands over the copy it had — the car's
+        // list, the book screen, the Watch — and a place read or listened to
+        // on another device since that copy was taken was played over: the
+        // engine started from the old place and its writer saved it fifteen
+        // seconds later. Through the catalogue's own refresh, so the resume,
+        // the audio clock's guard and the shelf all see the same answer
+        // (`attachListening`, `prepareListeningGuard`). Not waited on for
+        // long: with no answer the start goes on from the copy it has.
+        if !askedServer, let refreshed = await refreshedForListening(book) {
+            guard startStillClaimed(book, since: generation) else { return }
+            book = refreshed.book
         }
         listeningError = nil
         let content = BookContentService(client: session.client)
@@ -4236,6 +4279,62 @@ public final class AppModel {
             guard catalogueGeneration == generation else { return }
             listeningError = Self.message(for: error)
         }
+    }
+
+    /// How long an audiobook's start waits for the server's place
+    /// (`refreshedForListening`). A property so a test can shorten it.
+    @ObservationIgnored var listeningPlaceWait: Duration = .seconds(1)
+    /// How long the engine in the slot has to have been paused before a
+    /// resume asks the server whether the book moved on elsewhere, in
+    /// seconds.
+    @ObservationIgnored var listeningPauseWorthChecking: TimeInterval = 5 * 60
+    /// When the engine in the slot was paused, or nil while it plays. The
+    /// first pause is kept, not the latest notification of one.
+    @ObservationIgnored var listeningPausedAt: Date?
+
+    /// The catalogue's copy of `book` after asking the server for it, within
+    /// `listeningPlaceWait`, for an audiobook about to start.
+    ///
+    /// Books that play their own read-along chunks are asked about too: their
+    /// place is the server's as well, and the resume's anchor-age and
+    /// reading-position rungs are only right against the newest one. Not
+    /// asked offline, or for a book the catalogue does not hold, which
+    /// includes every book from the reader's own files. A late answer still
+    /// lands in the catalogue (`BoundedWait` never cancels the request), and
+    /// the start goes on from the copy it had.
+    ///
+    /// When the answer moves the place on, the other clock's mark is cleared,
+    /// as a chosen write clears it in `admitPosition`. The same clock's guard
+    /// is lowered by the refresh (`reseedGuards`); the other one knew only
+    /// where this device last was, and a newer place on the text read on
+    /// another device would otherwise leave every listening write after it
+    /// refused until the listener scrubbed.
+    ///
+    /// - Returns: nil when the server was not asked; otherwise the copy to
+    ///   start from, and whether its place is newer than the one held before.
+    private func refreshedForListening(_ book: Book) async -> (book: Book, movedOn: Bool)? {
+        guard reachability.isOnline, book.localCopy == nil,
+              let before = books.first(where: { $0.uuid == book.uuid })
+        else { return nil }
+        let answered = await BoundedWait.run(for: listeningPlaceWait) { [weak self] in
+            await self?.refresh(book: before)
+        }
+        guard let after = books.first(where: { $0.uuid == book.uuid }) else { return nil }
+        let movedOn = (after.position?.timestamp ?? -.infinity)
+            > (before.position?.timestamp ?? -.infinity)
+        if movedOn, let locator = after.position?.locator {
+            let other = Self.positionGuardKey(book.uuid, isAudioScaled: !locator.isAudioScaled)
+            if let sibling = positionGuards[other] {
+                positionGuards[other] = sibling.forgettingItsMark()
+            }
+            IssaLog.info("listening starts from a newer place", [
+                "book": book.title,
+                "scale": locator.isAudioScaled ? "audio" : "text",
+            ])
+        } else if !answered {
+            IssaLog.info("listening start did not hear from the server in time", ["book": book.title])
+        }
+        return (after, movedOn)
     }
 
     /// Keeps the server's manifest beside a downloaded audiobook, whatever its
@@ -4537,12 +4636,23 @@ public final class AppModel {
         // stream is on nobody's disk. It is the only thing that lets a removal
         // stop the engine that was reading what went and leave the other alone.
         listeningFormat = Self.formatRead(by: source)
+        // A new engine has not been paused yet; the observer below notes it.
+        listeningPausedAt = nil
         // Play and pause both have to reach the widget, and the only
         // recurring publish is behind a "progress moved" guard that a
         // paused book never passes — so isPlaying could be set true and
         // never set false again.
         coordinator.player.setRateObserver(for: self) { [weak self, weak coordinator] rate in
             guard let self, let coordinator else { return }
+            // When this engine was paused, for a resume that has to ask
+            // whether the book moved on elsewhere meanwhile (`startListening`).
+            if self.listening === coordinator {
+                if rate > 0 {
+                    self.listeningPausedAt = nil
+                } else if self.listeningPausedAt == nil {
+                    self.listeningPausedAt = Date()
+                }
+            }
             // The rate the player just reported, not `effectiveRate`.
             // `play()` notifies before AVPlayer's timeControlStatus leaves
             // `waitingToPlayAtSpecifiedRate`, so re-reading it here would
@@ -4723,6 +4833,7 @@ public final class AppModel {
         listening = nil
         listeningBook = nil
         listeningFormat = nil
+        listeningPausedAt = nil
     }
 
     /// The reader's own stop of the audiobook engine holding a book: the
