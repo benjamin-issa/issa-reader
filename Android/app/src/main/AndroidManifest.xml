@@ -64,8 +64,17 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.IssaReader">
 
+        <!--
+            A fold, an unfold, a turn or a resize is handled in place, not by
+            recreating the activity: the composition sees the new window and
+            lays itself out again, so an open book keeps its words on screen
+            and is not reopened behind a spinner (1.12.1). Not uiMode,
+            fontScale, locale or the keyboard: those still restart it, as
+            they always have.
+        -->
         <activity
             android:name=".app.MainActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density"
             android:exported="true"
             android:launchMode="singleTask"
             android:windowSoftInputMode="adjustResize">

@@ -1515,11 +1515,18 @@ private fun FailedView(theme: ReaderTheme, reason: String, onRetry: () -> Unit) 
  * their icons drawn for the page's colour, not the system's. Hidden, they come
  * back for a moment with a swipe from the edge. Put back as they were when
  * the reader closes.
+ *
+ * Said again whenever the window changes size. A fold, an unfold or a turn no
+ * longer recreates the activity (1.12.1), and the system can bring the bars
+ * back with the new window: said once, they stayed over a page whose chrome
+ * was hidden.
  */
 @Composable
 private fun ImmersiveBars(view: View, chromeVisible: Boolean, theme: ReaderTheme) {
-    val window = remember(view) { view.context.findActivity()?.window } ?: return
-    val controller = remember(window) { WindowCompat.getInsetsController(window, view) }
+    val configuration = LocalConfiguration.current
+    val window = configuration.screenWidthDp to configuration.screenHeightDp
+    val activityWindow = remember(view) { view.context.findActivity()?.window } ?: return
+    val controller = remember(activityWindow) { WindowCompat.getInsetsController(activityWindow, view) }
     DisposableEffect(controller) {
         val lightStatus = controller.isAppearanceLightStatusBars
         val lightNavigation = controller.isAppearanceLightNavigationBars
@@ -1532,7 +1539,7 @@ private fun ImmersiveBars(view: View, chromeVisible: Boolean, theme: ReaderTheme
             controller.systemBarsBehavior = behavior
         }
     }
-    LaunchedEffect(controller, chromeVisible) {
+    LaunchedEffect(controller, chromeVisible, window) {
         if (chromeVisible) {
             controller.show(WindowInsetsCompat.Type.systemBars())
         } else {
