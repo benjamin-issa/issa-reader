@@ -16,6 +16,8 @@ enum CapturedServer: String, CaseIterable, CustomTestStringConvertible, Sendable
     case v2_14_21 = "web-v2.14.21"
     /// `Fixtures/v2-14-23/` — the whole library.
     case v2_14_23 = "web-v2.14.23"
+    /// `Fixtures/v2-14-27/` — the same library on the current 2.x pin.
+    case v2_14_27 = "web-v2.14.27"
     /// `Fixtures/v3/` — the whole library, migrated from the 2.14.21 data.
     case v3_beta40 = "web-v3.0.0-beta.40"
     /// `Fixtures/v3/beta46/` — the same library after the server moved on.
@@ -29,9 +31,12 @@ enum CapturedServer: String, CaseIterable, CustomTestStringConvertible, Sendable
     /// a progression history, a book-access table) changed no response the
     /// client reads.
     case v3_beta59 = "web-v3.0.0-beta.59"
-    /// `Fixtures/v3/beta61/` — and on the current pin, which added API
-    /// tokens and an event log and changed no response the client reads.
+    /// `Fixtures/v3/beta61/` — a pin later, which added API tokens and an
+    /// event log and changed no response the client reads.
     case v3_beta61 = "web-v3.0.0-beta.61"
+    /// `Fixtures/v3/beta68/` — and on the current pin, whose responses carry
+    /// the same keys as beta.61's.
+    case v3_beta68 = "web-v3.0.0-beta.68"
 
     var testDescription: String { rawValue }
 
@@ -40,17 +45,19 @@ enum CapturedServer: String, CaseIterable, CustomTestStringConvertible, Sendable
         switch self {
         case .v2_14_21: name
         case .v2_14_23: "v2-14-23/\(name)"
+        case .v2_14_27: "v2-14-27/\(name)"
         case .v3_beta40: "v3/\(name)"
         case .v3_beta46: "v3/beta46/\(name)"
         case .v3_beta49: "v3/beta49/\(name)"
         case .v3_beta56: "v3/beta56/\(name)"
         case .v3_beta59: "v3/beta59/\(name)"
         case .v3_beta61: "v3/beta61/\(name)"
+        case .v3_beta68: "v3/beta68/\(name)"
         }
     }
 
     var isV3: Bool { self == .v3_beta40 || self == .v3_beta46 || self == .v3_beta49 || self == .v3_beta56
-        || self == .v3_beta59 || self == .v3_beta61 }
+        || self == .v3_beta59 || self == .v3_beta61 || self == .v3_beta68 }
 
     func books() throws -> [Book] {
         try JSONDecoder().decode([Book].self, from: BookDecodingTests.fixture(fixture("books")))
@@ -112,7 +119,8 @@ struct CapturedGenerationsTests {
 
     /// Only 3.x lets a book have no status, or an admin relabel one.
     @Test("3.x shapes decode on every beta: no status, a relabelled status, a custom one",
-          arguments: [CapturedServer.v3_beta40, .v3_beta46, .v3_beta49, .v3_beta56, .v3_beta59, .v3_beta61])
+          arguments: [CapturedServer.v3_beta40, .v3_beta46, .v3_beta49, .v3_beta56, .v3_beta59, .v3_beta61,
+                      .v3_beta68])
     func v3Shapes(_ server: CapturedServer) throws {
         let books = try server.books()
         func book(_ title: String) throws -> Book {
@@ -220,9 +228,42 @@ struct CapturedGenerationsTests {
         }
     }
 
+    /// And from beta.61 to beta.68, on the data beta.61 had migrated.
+    @Test("beta.68 shows every book it shares with beta.61 the same way")
+    func beta68MatchesBeta61() throws {
+        let older = try CapturedServer.v3_beta61.books()
+        let newer = Dictionary(uniqueKeysWithValues: try CapturedServer.v3_beta68.books().map { ($0.uuid, $0) })
+        #expect(older.count == 27)
+        for book in older {
+            let moved = try #require(newer[book.uuid], "\(book.title) is missing from the beta.68 capture")
+            #expect(moved.title == book.title)
+            #expect(moved.status?.displayName == book.status?.displayName, "\(book.title)'s status")
+            #expect(moved.ebook?.cover == book.ebook?.cover, "\(book.title)'s ebook cover")
+            #expect(moved.audiobook?.cover == book.audiobook?.cover, "\(book.title)'s audiobook cover")
+            #expect(moved.readaloud?.cover == book.readaloud?.cover, "\(book.title)'s read-along cover")
+        }
+    }
+
+    /// The 2.x pin's move, from 2.14.23 to 2.14.27, on the data 2.14.23 had:
+    /// every book must read the same in the app.
+    @Test("2.14.27 shows every book it shares with 2.14.23 the same way")
+    func v2_14_27MatchesV2_14_23() throws {
+        let older = try CapturedServer.v2_14_23.books()
+        let newer = Dictionary(uniqueKeysWithValues: try CapturedServer.v2_14_27.books().map { ($0.uuid, $0) })
+        #expect(older.count == 26)
+        for book in older {
+            let moved = try #require(newer[book.uuid], "\(book.title) is missing from the 2.14.27 capture")
+            #expect(moved.title == book.title)
+            #expect(moved.status?.displayName == book.status?.displayName, "\(book.title)'s status")
+            #expect(moved.ebook?.cover == book.ebook?.cover, "\(book.title)'s ebook cover")
+            #expect(moved.audiobook?.cover == book.audiobook?.cover, "\(book.title)'s audiobook cover")
+            #expect(moved.readaloud?.cover == book.readaloud?.cover, "\(book.title)'s read-along cover")
+        }
+    }
+
     /// 2.x has no relabelling and no empty status: every captured book has
     /// one of the three built-in names.
-    @Test("2.x books always carry a built-in status", arguments: [CapturedServer.v2_14_21, .v2_14_23])
+    @Test("2.x books always carry a built-in status", arguments: [CapturedServer.v2_14_21, .v2_14_23, .v2_14_27])
     func v2Statuses(_ server: CapturedServer) throws {
         let builtIn: Set<String> = ["To read", "Reading", Status.readName]
         for book in try server.books() {
@@ -235,11 +276,11 @@ struct CapturedGenerationsTests {
     static let hosts: [CapturedServer: String] = [
         .v3_beta46: "beta46.storyteller.test", .v3_beta49: "beta49.storyteller.test",
         .v3_beta56: "beta56.storyteller.test", .v3_beta59: "beta59.storyteller.test",
-        .v3_beta61: "beta61.storyteller.test",
+        .v3_beta61: "beta61.storyteller.test", .v3_beta68: "beta68.storyteller.test",
     ]
 
     @Test("a 3.x beta's identity says 3.x, and its details report that beta",
-          arguments: [CapturedServer.v3_beta46, .v3_beta49, .v3_beta56, .v3_beta59, .v3_beta61])
+          arguments: [CapturedServer.v3_beta46, .v3_beta49, .v3_beta56, .v3_beta59, .v3_beta61, .v3_beta68])
     func betaIdentity(_ server: CapturedServer) async throws {
         let identity = try BookDecodingTests.fixture(server.fixture("server-public"))
         #expect(Session.generation(fromPublicProbe: (200, identity)) == .v3)

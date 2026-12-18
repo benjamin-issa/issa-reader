@@ -34,6 +34,9 @@ enum class CapturedServer(val rawValue: String) {
     /** `Fixtures/v2-14-23/` — the whole library. */
     V2_14_23("web-v2.14.23"),
 
+    /** `Fixtures/v2-14-27/` — the same library on the current 2.x pin. */
+    V2_14_27("web-v2.14.27"),
+
     /** `Fixtures/v3/` — the whole library, migrated from the 2.14.21 data. */
     V3_BETA40("web-v3.0.0-beta.40"),
 
@@ -57,26 +60,34 @@ enum class CapturedServer(val rawValue: String) {
     V3_BETA59("web-v3.0.0-beta.59"),
 
     /**
-     * `Fixtures/v3/beta61/` — and on the current pin, which added API tokens
-     * and an event log and changed no response the client reads.
+     * `Fixtures/v3/beta61/` — a pin later, which added API tokens and an
+     * event log and changed no response the client reads.
      */
     V3_BETA61("web-v3.0.0-beta.61"),
+
+    /**
+     * `Fixtures/v3/beta68/` — and on the current pin, whose responses carry
+     * the same keys as beta.61's.
+     */
+    V3_BETA68("web-v3.0.0-beta.68"),
     ;
 
     /** The capture's name under `Fixtures/`, without `.json`. */
     fun fixture(name: String): String = when (this) {
         V2_14_21 -> name
         V2_14_23 -> "v2-14-23/$name"
+        V2_14_27 -> "v2-14-27/$name"
         V3_BETA40 -> "v3/$name"
         V3_BETA46 -> "v3/beta46/$name"
         V3_BETA49 -> "v3/beta49/$name"
         V3_BETA56 -> "v3/beta56/$name"
         V3_BETA59 -> "v3/beta59/$name"
         V3_BETA61 -> "v3/beta61/$name"
+        V3_BETA68 -> "v3/beta68/$name"
     }
 
     val isV3: Boolean get() = this == V3_BETA40 || this == V3_BETA46 || this == V3_BETA49 ||
-        this == V3_BETA56 || this == V3_BETA59 || this == V3_BETA61
+        this == V3_BETA56 || this == V3_BETA59 || this == V3_BETA61 || this == V3_BETA68
 
     fun books(): List<Book> = fixtureBooks(fixture("books"))
 
@@ -138,6 +149,7 @@ class CapturedGenerationsTest {
         for (server in listOf(
             CapturedServer.V3_BETA40, CapturedServer.V3_BETA46, CapturedServer.V3_BETA49,
             CapturedServer.V3_BETA56, CapturedServer.V3_BETA59, CapturedServer.V3_BETA61,
+            CapturedServer.V3_BETA68,
         )) {
             val books = server.books()
             fun book(title: String): Book = books.firstOrNull { it.title == title } ?: error("no $title in the $server capture")
@@ -258,11 +270,50 @@ class CapturedGenerationsTest {
         }
     }
 
+    /** And from beta.61 to beta.68, on the data beta.61 had migrated. */
+    @Test
+    fun beta68MatchesBeta61() {
+        val older = CapturedServer.V3_BETA61.books()
+        val newer = CapturedServer.V3_BETA68.books().associateBy { it.uuid }
+        assertEquals(27, older.size)
+        for (book in older) {
+            val moved = newer[book.uuid]
+            assertNotNull("${book.title} is missing from the beta.68 capture", moved)
+            moved!!
+            assertEquals(book.title, moved.title)
+            assertEquals("${book.title}'s status", book.status?.displayName, moved.status?.displayName)
+            assertEquals("${book.title}'s ebook cover", book.ebook?.cover, moved.ebook?.cover)
+            assertEquals("${book.title}'s audiobook cover", book.audiobook?.cover, moved.audiobook?.cover)
+            assertEquals("${book.title}'s read-along cover", book.readaloud?.cover, moved.readaloud?.cover)
+        }
+    }
+
+    /**
+     * The 2.x pin's move, from 2.14.23 to 2.14.27, on the data 2.14.23 had:
+     * every book must read the same in the app.
+     */
+    @Test
+    fun v2_14_27MatchesV2_14_23() {
+        val older = CapturedServer.V2_14_23.books()
+        val newer = CapturedServer.V2_14_27.books().associateBy { it.uuid }
+        assertEquals(26, older.size)
+        for (book in older) {
+            val moved = newer[book.uuid]
+            assertNotNull("${book.title} is missing from the 2.14.27 capture", moved)
+            moved!!
+            assertEquals(book.title, moved.title)
+            assertEquals("${book.title}'s status", book.status?.displayName, moved.status?.displayName)
+            assertEquals("${book.title}'s ebook cover", book.ebook?.cover, moved.ebook?.cover)
+            assertEquals("${book.title}'s audiobook cover", book.audiobook?.cover, moved.audiobook?.cover)
+            assertEquals("${book.title}'s read-along cover", book.readaloud?.cover, moved.readaloud?.cover)
+        }
+    }
+
     /** 2.x books always carry a built-in status: 2.x has no relabelling and no empty status. */
     @Test
     fun v2Statuses() {
         val builtIn = setOf("To read", "Reading", Status.readName)
-        for (server in listOf(CapturedServer.V2_14_21, CapturedServer.V2_14_23)) {
+        for (server in listOf(CapturedServer.V2_14_21, CapturedServer.V2_14_23, CapturedServer.V2_14_27)) {
             for (book in server.books()) {
                 val status = book.status
                 assertNotNull("${book.title} has no status on $server", status)
@@ -276,7 +327,7 @@ class CapturedGenerationsTest {
     fun betaIdentity() = runBlocking {
         for (server in listOf(
             CapturedServer.V3_BETA46, CapturedServer.V3_BETA49, CapturedServer.V3_BETA56,
-            CapturedServer.V3_BETA59, CapturedServer.V3_BETA61,
+            CapturedServer.V3_BETA59, CapturedServer.V3_BETA61, CapturedServer.V3_BETA68,
         )) {
             val identity = fixture(server.fixture("server-public")).encodeToByteArray()
             assertEquals(ServerGeneration.V3, Session.generation(ProbeResponse(200, identity)))
@@ -298,6 +349,7 @@ class CapturedGenerationsTest {
             CapturedServer.V3_BETA56 to "beta56.storyteller.test",
             CapturedServer.V3_BETA59 to "beta59.storyteller.test",
             CapturedServer.V3_BETA61 to "beta61.storyteller.test",
+            CapturedServer.V3_BETA68 to "beta68.storyteller.test",
         )
 
         /**
