@@ -517,6 +517,26 @@ struct FileChangeTests {
         #expect(AudioPlayer.fileTag("") == "")
     }
 
+    /// What `SilentNarration` says of its files, held to: the many-file test
+    /// below is only worth keeping if what it plays is decoded the way a
+    /// listener's narration is.
+    @Test("the silence these tests play is encoded as narration is")
+    func theSilenceIsShapedLikeNarration() async throws {
+        let directory = try SilentNarration.directory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = try SilentNarration.file(seconds: 1, named: "shape.m4a", in: directory)
+
+        let asset = AVURLAsset(url: file)
+        let track = try #require(try await asset.loadTracks(withMediaType: .audio).first)
+        let description = try #require(try await track.load(.formatDescriptions).first)
+        let format = try #require(CMAudioFormatDescriptionGetStreamBasicDescription(description)?.pointee)
+        #expect(format.mFormatID == kAudioFormatMPEG4AAC, "not AAC")
+        #expect(format.mSampleRate == 22_050)
+        #expect(format.mChannelsPerFrame == 2)
+        let seconds = try await asset.load(.duration).seconds
+        #expect(abs(seconds - 1) < 0.1, "a second of silence came out \(seconds) s long")
+    }
+
     // MARK: - Many files, through the real engine
 
     /// A regression test, and not evidence about the silence of 17 Dec 2026:
