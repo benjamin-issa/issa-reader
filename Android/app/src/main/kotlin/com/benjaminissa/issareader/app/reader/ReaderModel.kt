@@ -35,6 +35,7 @@ import com.benjaminissa.issareader.epub.SmilTimeline
 import com.benjaminissa.issareader.playback.AudioExtraction
 import com.benjaminissa.issareader.playback.AudioFileLength
 import com.benjaminissa.issareader.playback.AudioPlayer
+import com.benjaminissa.issareader.playback.ChapterNaming
 import com.benjaminissa.issareader.playback.ChunkDurations
 import com.benjaminissa.issareader.playback.DurationMeasurer
 import com.benjaminissa.issareader.playback.ListeningHandoff
@@ -215,16 +216,243 @@ class ReaderModel(
     internal val isOnScreen: Boolean get() = isReaderVisible
 
     /**
+     * Whether [saveProgress] is holding its writes until the check has
+     * answered, or the reader has answered the offer. Set before the check
+     * suspends, so no page turn can be written ahead of the answer.
+     */
+    private var holdsSavesForLatestPlace = false
+
+    /** Whether a save was asked for while the hold was on: written when the hold lifts, unless Go There abandons it. */
+    private var saveWaitingOnLatestPlace = false
+
+    /** Which check or offer is the current one, read after every suspension: a withdrawn one's late answer is ignored. */
+    private var latestPlaceGeneration = 0
+
+    /** When the last check finished, on a clock that only runs forward, in nanoseconds. */
+    private var lastLatestPlaceCheck: Long? = null
+
+    /**
      * Asks the server whether another device has saved a newer place, and
      * holds this reader's saves until the answer.
+     *
+     * Returns at once, doing nothing, for a book that is not open, one from
+     * the reader's own files, one with no way to ask, one whose narration is
+     * playing (the voice is the live place), while a check or an offer is
+     * already up, and within [latestPlaceRecheckMillis] of the last check
+     * unless saves are being held, which only a new check can let go of.
      */
-    internal fun checkLatestPlace() {}
+    internal fun checkLatestPlace() {
+        if (phase != Phase.Ready || isLocal || isPlaying) return
+        val fetch = fetchLatestPosition ?: return
+        if (latestPlaceJob?.isActive == true || latestPlaceOffer != null) return
+        val last = lastLatestPlaceCheck
+        if (!holdsSavesForLatestPlace && last != null && System.nanoTime() - last < latestPlaceRecheckMillis * 1_000_000) return
+        holdsSavesForLatestPlace = true
+        latestPlaceGeneration += 1
+        val generation = latestPlaceGeneration
+        latestPlaceJob = services.scope.launch {
+            val latest = try {
+                fetch()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // No answer is not a newer place: the reader carries on.
+                IssaLog.failure("latest place fetch", e, mapOf("book" to book.title))
+                null
+            }
+            if (generation != latestPlaceGeneration) return@launch
+            decideLatestPlace(latest, generation)
+        }
+    }
 
-    /** The reader's answer to the offer. */
-    fun answerLatestPlace(offer: LatestPlaceOffer, goThere: Boolean) {}
+    /**
+     * What the server's answer comes to: nothing to say, the page already on
+     * screen, or a question for the reader. Every way out but the question
+     * lets go of the hold.
+     */
+    private suspend fun decideLatestPlace(latest: StoredPosition?, generation: Int) {
+        lastLatestPlaceCheck = System.nanoTime()
+        val known = knownPlaceStamp
+        if (latest == null || (known != null && latest.timestamp <= known)) {
+            noteLatestPlace(if (latest == null) "unavailable" else "notNewer")
+            releaseLatestPlaceHold()
+            return
+        }
+        val epubPackage = epubPackage
+        if (epubPackage == null || phase != Phase.Ready) {
+            noteLatestPlace("notOpen")
+            releaseLatestPlaceHold()
+            return
+        }
+        val landing = landing(latest, epubPackage)
+        if (generation != latestPlaceGeneration) return
+        val index = landing.index
+        if (index == null) {
+            // Nowhere in this edition to go: asking would offer a button that
+            // does nothing, and the place is not asked about again.
+            adoptPlaceStamp(latest.timestamp)
+            noteLatestPlace("nowhere")
+            releaseLatestPlaceHold()
+            return
+        }
+        if (index == chapterIndex && landsOnPageShown(landing.restoring)) {
+            // The reader is already looking at it: nothing to ask, and the page
+            // is the server's place, so leaving it as it is writes nothing.
+            adoptPlaceStamp(latest.timestamp)
+            settleOnPageShown()
+            noteLatestPlace("onPageShown")
+            releaseLatestPlaceHold()
+            return
+        }
+        latestPlaceOffer = LatestPlaceOffer(
+            position = latest,
+            message = latestPlaceMessage(latestPlaceChapterName(latest.locator, index), latest.locator.totalProgression),
+        )
+        noteLatestPlace("offered")
+    }
 
-    /** Drops a check or an offer that no longer applies. */
-    internal fun withdrawLatestPlaceCheck(releasingHold: Boolean) {}
+    /**
+     * The reader's answer to the offer. Takes the offer down before anything
+     * else, so the dialog cannot come back while the answer is acted on.
+     *
+     * Go There turns to the server's place in this model, as the open lands,
+     * and writes nothing: the server already holds it. The work is
+     * [latestPlaceJob], for a caller that wants to wait for the page. Stay
+     * Here writes nothing either, and lets go of the hold, so the next move
+     * the reader makes is written as theirs; the place is not asked about
+     * again.
+     */
+    fun answerLatestPlace(offer: LatestPlaceOffer, goThere: Boolean) {
+        // An answer to an offer that has since been withdrawn: the withdrawal
+        // has already dealt with the hold.
+        if (latestPlaceOffer?.id != offer.id) return
+        latestPlaceOffer = null
+        if (!goThere) {
+            adoptPlaceStamp(offer.position.timestamp)
+            IssaLog.info("latest place declined", mapOf("book" to book.title, "held" to saveWaitingOnLatestPlace.toString()))
+            releaseLatestPlaceHold()
+            return
+        }
+        // The reader chose the newer place: what they turned to while the
+        // check was out is abandoned, never written over it.
+        saveTask?.cancel()
+        saveTask = null
+        firstUnsavedChangeAt = null
+        saveWaitingOnLatestPlace = false
+        val generation = latestPlaceGeneration
+        latestPlaceJob = services.scope.launch { goToLatestPlace(offer.position, generation) }
+    }
+
+    /**
+     * Go There: the two calls the open makes, in place. Not a re-open, which
+     * would build a second narration engine under the one the lock screen
+     * drives, and show a spinner.
+     */
+    private suspend fun goToLatestPlace(position: StoredPosition, generation: Int) {
+        val epubPackage = epubPackage
+        val landing = epubPackage?.let { landing(position, it) }
+        if (generation != latestPlaceGeneration) return
+        val index = landing?.index
+        // A chapter that will not load leaves the page where it was, and
+        // `reportUnloadable` says so over it.
+        val landed = index != null && loadChapter(index, landing.restoring)
+        if (generation != latestPlaceGeneration) return
+        adoptPlaceStamp(position.timestamp)
+        if (landed) {
+            restoredSentenceId = position.locator.sentenceId
+            // A paused sentence is forgotten, so the next Play starts from
+            // this page; left in place, one that happened to sit on it would
+            // count as a move, and closing the reader would write.
+            if (readalong != null && !isPlaying) clearNarration()
+            currentPage?.let { settledPlace = SettledPlace(chapterIndex, it.characterRange.location, null, null) }
+            // A rollback from a write still in flight cannot undo this.
+            placeWrites += 1
+            positionOrigin = PositionOrigin.CHOSEN
+            publishSnapshot(bookProgress)
+            IssaLog.info(
+                "went to latest place",
+                mapOf("book" to book.title, "chapter" to chapterIndex.toString(), "page" to pageIndex.toString(), "how" to landing.how.rawValue),
+            )
+        } else {
+            IssaLog.warning("latest place would not open", mapOf("book" to book.title, "chapter" to (index ?: -1).toString()))
+        }
+        releaseLatestPlaceHold()
+    }
+
+    /**
+     * Drops a check or an offer that no longer applies. A late answer to it is
+     * ignored.
+     *
+     * @param releasingHold false when the reader is closing, or the account
+     *   has gone: the save on the way out stays held and writes nothing, and a
+     *   reader kept open checks again when it next appears. True when this
+     *   device's own place has become the live one (its narration started, or
+     *   the open is resolving the place afresh): a held save is written.
+     */
+    internal fun withdrawLatestPlaceCheck(releasingHold: Boolean) {
+        latestPlaceGeneration += 1
+        latestPlaceOffer = null
+        latestPlaceJob?.cancel()
+        latestPlaceJob = null
+        if (releasingHold) releaseLatestPlaceHold()
+    }
+
+    /** Lets saves through again, and writes the one that was held, if any. */
+    private fun releaseLatestPlaceHold() {
+        holdsSavesForLatestPlace = false
+        if (!saveWaitingOnLatestPlace) return
+        saveWaitingOnLatestPlace = false
+        beginSave()
+    }
+
+    /** Records a place this reader now knows about, never moving back. */
+    private fun adoptPlaceStamp(timestamp: Double) {
+        knownPlaceStamp = maxOf(knownPlaceStamp ?: timestamp, timestamp)
+    }
+
+    /** Where a place from the server lands in this edition, by the open's rule: its anchor read only for an audio place. */
+    private suspend fun landing(position: StoredPosition, epubPackage: EpubPackage): Landing {
+        val timeline = timeline ?: SmilTimeline(emptyList())
+        val anchor = if (position.locator.isAudioScaled && !timeline.isEmpty) loadAudioAnchor?.invoke() else null
+        return resolveLanding(position.locator, position.writtenAt, anchor, epubPackage, timeline)
+    }
+
+    /** Whether a landing in the chapter on screen falls on a page the reader can see, by the rule `commit` places it with. */
+    private fun landsOnPageShown(restoring: ReadiumLocator?): Boolean {
+        val layout = layout ?: return false
+        val offset = restoring?.let { LocatorAnchoring.characterOffset(it, layout.text, layout.fragmentRanges) }
+        val page = offset?.let { layout.pageContainingOffset(it) }?.index ?: 0
+        return isShown(page)
+    }
+
+    /** Takes the page on screen as written, as [saveProgress] would describe it, so leaving it unmoved writes nothing. */
+    private fun settleOnPageShown() {
+        val page = currentPage ?: return
+        val layout = layout ?: return
+        val href = currentSpineHref ?: return
+        val anchorNow = if (isPlaying || narrationIsOn(page, layout, href)) readalong?.currentAnchor else null
+        settledPlace = SettledPlace(chapterIndex, page.characterRange.location, anchorNow?.audioHref, anchorNow?.offset)
+        placeWrites += 1
+    }
+
+    /**
+     * What the offer calls the other device's chapter. A text place carries
+     * the name its reader showed; an audio place's own name is the audio
+     * file's chapter, so the contents' name for where it lands comes first.
+     */
+    private fun latestPlaceChapterName(locator: ReadiumLocator, landing: Int): String? {
+        val written = locator.title?.takeIf(ChapterNaming::isDisplayable)
+        val contents = title(landing, 0)?.takeIf { it.isNotBlank() }
+        return if (locator.isAudioScaled) contents ?: written else written ?: contents
+    }
+
+    /** One line per check, whatever it came to. */
+    private fun noteLatestPlace(outcome: String) {
+        IssaLog.info(
+            "latest place checked",
+            mapOf("book" to book.title, "outcome" to outcome, "held" to saveWaitingOnLatestPlace.toString()),
+        )
+    }
 
     /** The book's stylesheets, parsed once each; the book's, not the reader's preferences. */
     private var styleSheets: Map<String, EpubStyleSheet> = emptyMap()
@@ -865,6 +1093,9 @@ class ReaderModel(
     }
 
     suspend fun open(pageSize: PageSize) {
+        // The open resolves the place afresh itself, so a check or an offer
+        // about the place before it no longer applies.
+        withdrawLatestPlaceCheck(releasingHold = true)
         this.pageSize = pageSize
         openGeneration += 1
         bookPagesTask?.cancel()
@@ -1048,6 +1279,8 @@ class ReaderModel(
             // closing the book there must not write the front over the place
             // they were really at. A deliberate turn still saves.
             settledPlace = if (stored == null) null else currentPage?.let { SettledPlace(chapterIndex, it.characterRange.location, null, null) }
+            // The newest place this reader knows of is the one it opened on.
+            stored?.let { adoptPlaceStamp(it.timestamp) }
             phase = Phase.Ready
             // Said once the book is open, so the banner has a page to sit on.
             if (keptPlace) chapterNotice = ChapterNotice(PLACE_KEPT)
@@ -2324,6 +2557,10 @@ class ReaderModel(
      */
     fun setReaderVisible(visible: Boolean) {
         isReaderVisible = visible
+        // A question nobody is looking at is withdrawn, and the hold kept: the
+        // save as the screen closes writes nothing over a place that may be
+        // newer, and a reader kept open asks again when it next appears.
+        if (!visible) withdrawLatestPlaceCheck(releasingHold = false)
         if (!visible) dropNeighbours()
         if (!visible) entryWhenHidden = readalong?.activeEntry
         readalong?.player?.setHighFrequencyUpdates(visible)
@@ -3225,6 +3462,16 @@ class ReaderModel(
     }
 
     suspend fun saveProgress() {
+        // The server is being asked whether another device has read on, or
+        // the reader whether to go there: nothing is written over that place
+        // until the answer. Every save comes through here — the debounce, the
+        // flush as the app goes to the background, the screen closing — and
+        // the one held is written when the hold lifts.
+        if (holdsSavesForLatestPlace) {
+            saveWaitingOnLatestPlace = true
+            IssaLog.info("position not saved", mapOf("book" to book.title, "reason" to "awaitingLatestPlace"))
+            return
+        }
         val page = currentPage
         val locator = locatorForCurrentPage()
         val overall = locator?.locations?.totalProgression
@@ -3279,6 +3526,8 @@ class ReaderModel(
         }
         // Nothing newer has claimed the place since: it was never taken.
         if (!accepted && placeWrites == write) settledPlace = previousPlace
+        // A place this reader wrote is not news when the server hands it back.
+        if (accepted) adoptPlaceStamp(timestamp)
         // Only a position that was actually taken reaches the widget.
         if (accepted) publishSnapshot(overall)
         // The anchor, while the narration is part of where the reader is, and
@@ -3567,6 +3816,26 @@ class ReaderModel(
         const val LATEST_PLACE_TITLE = "Go to your latest place?"
         const val LATEST_PLACE_GO_THERE = "Go There"
         const val LATEST_PLACE_STAY_HERE = "Stay Here"
+
+        /**
+         * The dialog's message: how far the other device got, by its chapter
+         * and its percentage where each is known, and plainly without them.
+         *
+         * @param progression the whole-book fraction the other device wrote;
+         *   for an audio place, the audio's, which can differ from this
+         *   reader's own by a few points.
+         */
+        internal fun latestPlaceMessage(chapter: String?, progression: Double?): String {
+            val lead = "You read this book on another device more recently"
+            val name = chapter?.trim()?.takeIf { it.isNotEmpty() }
+            val percent = progression?.takeIf { it.isFinite() }?.let { ReadingProgress.percentText(it) }
+            return when {
+                name != null && percent != null -> "$lead, up to $name ($percent)."
+                name != null -> "$lead, up to $name."
+                percent != null -> "$lead, up to $percent."
+                else -> "$lead."
+            }
+        }
 
         /**
          * Turns a stored position into a chapter to open at: a pure function
