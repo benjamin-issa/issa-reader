@@ -998,6 +998,7 @@ class ReaderModel(
 
             // A resolved landing chapter can still be unreadable; opening the
             // book at the front beats refusing to open it at all.
+            var keptPlace = false
             if (!loaded && resumed != null) {
                 val fallback = firstReadableChapter(epubPackage, style)
                 if (fallback != chapterIndex) {
@@ -1011,6 +1012,7 @@ class ReaderModel(
                     // The landing chapter's failure set `Failed`, and the book
                     // has now opened after all: still opening, not failed.
                     if (loaded) phase = Phase.Loading("Opening…")
+                    keptPlace = loaded
                 }
             }
 
@@ -1041,8 +1043,14 @@ class ReaderModel(
             }
             // The place the reader came back to is the one the server holds; a
             // book with nothing stored has none, and is saved where it opens.
-            settledPlace = if (restoring == null) null else currentPage?.let { SettledPlace(chapterIndex, it.characterRange.location, null, null) }
+            // Judged by what was stored, not by where the page landed: a
+            // chapter that would not open put the reader at the front, and
+            // closing the book there must not write the front over the place
+            // they were really at. A deliberate turn still saves.
+            settledPlace = if (stored == null) null else currentPage?.let { SettledPlace(chapterIndex, it.characterRange.location, null, null) }
             phase = Phase.Ready
+            // Said once the book is open, so the banner has a page to sit on.
+            if (keptPlace) chapterNotice = ChapterNotice(PLACE_KEPT)
             IssaLog.info(
                 "book opened",
                 mapOf(
@@ -3501,6 +3509,13 @@ class ReaderModel(
 
         /** What the reader is told when narration would not play. */
         const val NARRATION_UNPLAYABLE = "The narration here couldn't be played. Its audio file may be damaged."
+
+        /**
+         * What the reader is told when the chapter they were on would not open,
+         * and the book opened at its front instead, with their place left as it
+         * was on the server.
+         */
+        const val PLACE_KEPT = "The chapter you were on couldn't be opened here. Your place is kept."
 
         private fun unreadable(title: String?): String =
             title?.let { "Couldn't open “$it”." } ?: "Couldn't open a chapter of this book."
