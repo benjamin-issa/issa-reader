@@ -22,6 +22,7 @@ import com.benjaminissa.issareader.app.reader.ReaderModel
 import com.benjaminissa.issareader.app.ui.player.NarrationFromPage
 import com.benjaminissa.issareader.app.ui.player.PlayerArrangement
 import com.benjaminissa.issareader.app.ui.player.PlayerView
+import com.benjaminissa.issareader.app.ui.player.readerOwnsPlayback
 import com.benjaminissa.issareader.render.PageRect
 import com.benjaminissa.issareader.ui.color
 
@@ -72,6 +73,11 @@ internal fun ReaderTablePose(
     modifier: Modifier = Modifier,
 ) {
     val nowPlaying = environment.nowPlaying ?: remember(environment) { NowPlayingController(environment.appScope) }
+    // By the player sheet's rule: while the audiobook engine holds this book
+    // it is what plays, so the player shows it and acts on it, with no place
+    // from the page.
+    val app = environment.app
+    val readerOwnsPlayback = app == null || app.readerOwnsPlayback(model)
     Column(
         modifier
             .fillMaxSize()
@@ -94,15 +100,15 @@ internal fun ReaderTablePose(
         PlayerView(
             book = model.book,
             session = environment.app?.session,
-            coordinator = model.readalong,
-            chapterTitle = model.chapterTitle,
+            coordinator = if (readerOwnsPlayback) model.readalong else app?.playback,
+            chapterTitle = if (readerOwnsPlayback) model.chapterTitle else app?.playbackChapterTitle,
             settings = environment.settings,
             nowPlaying = nowPlaying,
             // Before narration has started the coordinator holds nothing, so
             // the player is told where Play would begin and given the
             // footer's own Play to begin there.
             fromPage = NarrationFromPage(
-                pending = { model.pendingNarrationStart },
+                pending = { if (readerOwnsPlayback) model.pendingNarrationStart else null },
                 start = play,
                 cue = { model.cueNarration(it) },
             ),

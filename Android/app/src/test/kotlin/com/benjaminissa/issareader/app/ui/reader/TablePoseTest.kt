@@ -11,6 +11,9 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.getBoundsInRoot
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.longClick
@@ -19,11 +22,19 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.benjaminissa.issareader.app.ScriptedBackend
+import com.benjaminissa.issareader.app.model.AppModel
 import com.benjaminissa.issareader.app.model.PlaybackSettings
+import com.benjaminissa.issareader.app.testApp
+import com.benjaminissa.issareader.app.ui.player.PlayerText
 import com.benjaminissa.issareader.app.reader.ReaderModel
 import com.benjaminissa.issareader.app.ui.shell.FoldedDisplay
 import com.benjaminissa.issareader.app.ui.shell.LocalAdaptiveSignals
 import com.benjaminissa.issareader.core.InMemoryKeyValueStore
+import com.benjaminissa.issareader.core.download.BookContentService
+import com.benjaminissa.issareader.core.model.AudiobookManifest
+import com.benjaminissa.issareader.playback.AudioPlayer
+import com.benjaminissa.issareader.playback.AudiobookCoordinator
 import com.benjaminissa.issareader.render.AdaptiveLayout
 import com.benjaminissa.issareader.render.PageRect
 import com.benjaminissa.issareader.render.ReaderStyle
@@ -84,7 +95,7 @@ class TablePoseTest {
         )
     }
 
-    private fun show(epub: ByteArray, narrated: Boolean, halfOpened: Boolean = true): ReaderModel {
+    private fun show(epub: ByteArray, narrated: Boolean, halfOpened: Boolean = true, app: AppModel? = null): ReaderModel {
         val opening = ReaderOpening(epub, narrated = narrated).also { openings += it }
         val density = compose.activity.resources.displayMetrics.density.toDouble()
         val model = opening.model(scope, Dispatchers.Main, style = ReaderStyle(), scale = density)
@@ -98,7 +109,7 @@ class TablePoseTest {
             IssaTheme(darkTheme = false) {
                 CompositionLocalProvider(LocalAdaptiveSignals provides signals) {
                     ReaderView(
-                        model, ReaderEnvironment(settings, testFonts, defaults, appScope = scope),
+                        model, ReaderEnvironment(settings, testFonts, defaults, appScope = scope, app = app),
                         onClose = {},
                         insets = ReaderInsets.Edges(24.dp, 24.dp),
                     )
@@ -246,6 +257,42 @@ class TablePoseTest {
         compose.waitForIdle()
         assertFalse("a flip phone got the table pose", shows("reader.tablePose"))
         assertTrue(shows("reader.page"))
+    }
+
+    /**
+     * While the audiobook engine holds the reader's book, a hand-off to the
+     * reader skipped or still under way, it is what plays: the table pose's
+     * player shows it and acts on it, as the player sheet does, and not the
+     * reader's idle read-along.
+     */
+    @Test
+    fun `with the audiobook engine holding the book, the table pose's player is that engine's`() {
+        val app = testApp(scope)
+        val model = show(narratedBook(), narrated = true, app = app)
+        assertTrue(shows("reader.tablePose"))
+        // Three tracks of 1,000 seconds: what is left reads in the engine's
+        // minutes, the whole book's or the first track's, never the
+        // read-along's one.
+        val engineTimes = listOf("-" + PlayerText.timeText(3_000.0), "-" + PlayerText.timeText(1_000.0))
+        fun showsEngine(): Boolean = engineTimes.any { time ->
+            compose.onAllNodes(hasText(time) and hasAnyAncestor(hasTestTag("player.landscape")), useUnmergedTree = true)
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        assertFalse("the reader's own read-along was not what showed", showsEngine())
+
+        val coordinator = AudiobookCoordinator(
+            manifest = AudiobookManifest(
+                metadata = AudiobookManifest.Metadata(title = mapOf("und" to "A Read-Along")),
+                readingOrder = (0 until 3).map { AudiobookManifest.Track(href = "t$it.mp3", type = "audio/mpeg", duration = 1_000.0) },
+            ),
+            // A source nothing can open: the player only has to draw it.
+            source = AudiobookCoordinator.Source.Local(java.io.File(System.getProperty("java.io.tmpdir"), "missing-${model.book.uuid}.mp3")),
+            player = AudioPlayer(ScriptedBackend()),
+            scope = scope,
+        )
+        compose.runOnIdle { app.installListening(coordinator, model.book, BookContentService.Format.AUDIOBOOK) }
+        compose.waitForIdle()
+        assertTrue("the table pose's player still shows the reader's idle read-along", showsEngine())
     }
 
     @Test
