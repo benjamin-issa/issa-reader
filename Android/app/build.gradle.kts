@@ -139,6 +139,9 @@ dependencies {
     // service, and the car library's connection state.
     implementation(libs.media3.session)
     implementation(libs.car.app)
+    // Folds and hinges (WindowManager), for the reader's two-page spread on
+    // a foldable.
+    implementation(libs.androidx.window)
     // Google Play's delivery of the search model's asset pack.
     implementation(libs.play.asset.delivery)
 
@@ -155,6 +158,7 @@ dependencies {
     testImplementation(libs.roborazzi)
     testImplementation(libs.roborazzi.compose)
     testImplementation(libs.roborazzi.junit.rule)
+    testImplementation(libs.androidx.window.testing)
     debugImplementation(libs.compose.ui.test.manifest)
 
     androidTestImplementation(project(":testing"))
