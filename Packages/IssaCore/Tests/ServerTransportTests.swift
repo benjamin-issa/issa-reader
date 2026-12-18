@@ -209,7 +209,7 @@ struct ServerTransportTests {
         #expect(jar.cookies(for: url)?.isEmpty != false)
     }
 
-    @Test("the background download session has no cookie jar and no cache, and still finishes a book while locked")
+    @Test("the background download session has no cookie jar, no cache and no credential store, and still finishes a book while locked")
     func backgroundSessionStoresNothing() {
         let identifier = "issa-tests.transport.\(UUID().uuidString)"
         let configuration = DownloadManager.backgroundConfiguration(identifier: identifier)
@@ -217,6 +217,7 @@ struct ServerTransportTests {
         #expect(configuration.httpCookieStorage == nil)
         #expect(configuration.httpShouldSetCookies == false)
         #expect(configuration.urlCache == nil)
+        #expect(configuration.urlCredentialStorage == nil)
         #expect(configuration.sessionSendsLaunchEvents == true)
         #expect(configuration.isDiscretionary == false)
     }

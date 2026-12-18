@@ -363,6 +363,9 @@ public final class DownloadManager: NSObject {
         configuration.httpCookieStorage = nil
         configuration.httpShouldSetCookies = false
         configuration.urlCache = nil
+        // Nor the shared credential store: a download signs itself with the
+        // reader's token in its own header and never answers a challenge.
+        configuration.urlCredentialStorage = nil
         return configuration
     }
 
