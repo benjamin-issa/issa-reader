@@ -112,6 +112,14 @@ open class IssaPlaybackService : MediaLibraryService() {
     internal var shownError: PlaybackException? = null
         private set
 
+    /**
+     * Whether the next start is a button's Play with nothing loaded, which
+     * Media3 answers through `onPlaybackResumption` and then sets on the player
+     * directly: the one start that can wake the app from nothing under the
+     * platform's deadline for a media service to come forward.
+     */
+    private var resumingFromButton = false
+
     /** The app's media half, or a test's stand-in for it. */
     protected open fun makeHost(): MediaHost = (application as IssaApplication).graph.media.host
 
@@ -376,6 +384,9 @@ open class IssaPlaybackService : MediaLibraryService() {
 
     /** Starts what [item] names, saying on the car's screen if it could not. */
     private suspend fun start(item: MediaItem?) {
+        // Spent by whichever start comes next, whatever it turns out to be.
+        val fromButton = resumingFromButton
+        resumingFromButton = false
         val id = item?.mediaId ?: return
         val chapter = SessionMediaIds.chapter(id)
         val uuid = SessionMediaIds.bookUuid(id) ?: chapter?.first ?: return
@@ -388,8 +399,11 @@ open class IssaPlaybackService : MediaLibraryService() {
             return
         }
         clearError()
-        IssaLog.info("android auto play", mapOf("book" to uuid))
-        val message = host.startListening(uuid)
+        IssaLog.info("android auto play", mapOf("book" to uuid, "fromButton" to fromButton.toString()))
+        // A button's Play may have woken the app from nothing, and the service
+        // has to come forward within the platform's deadline: the start asks
+        // the server where the book was left without waiting for the answer.
+        val message = host.startListening(uuid, waitForServer = !fromButton)
         if (message != null) {
             // Reported rather than logged alone: streaming needs a signal, a
             // car often has none, and a row that silently does nothing at
@@ -584,6 +598,8 @@ open class IssaPlaybackService : MediaLibraryService() {
             startIndex: Int,
             startPositionMs: Long,
         ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> = if (!mayBrowse(controller)) refused() else future {
+            // A controller's own choice: not a resumption, whatever came before it.
+            resumingFromButton = false
             // Each request speaks only for itself, as each start does.
             clearError()
             val resolved = try {
@@ -602,6 +618,7 @@ open class IssaPlaybackService : MediaLibraryService() {
             controller: MediaSession.ControllerInfo,
             mediaItems: MutableList<MediaItem>,
         ): ListenableFuture<MutableList<MediaItem>> = if (!mayBrowse(controller)) refused() else future {
+            resumingFromButton = false
             try {
                 resolve(mediaItems).toMutableList()
             } catch (refused: Unplayable) {
@@ -621,6 +638,9 @@ open class IssaPlaybackService : MediaLibraryService() {
             val book = mostRecent(catalogue) ?: throw UnsupportedOperationException("nothing to resume")
             val item = playableItem(book, catalogue) ?: throw UnsupportedOperationException("nothing to resume")
             item.mediaMetadata.artworkUri?.let { CarCovers.grant(this@IssaPlaybackService, it, CarCovers.carPackages) }
+            // For playback, the item is set on the player next and started with
+            // no time to wait for the server. Otherwise the system only shows it.
+            resumingFromButton = isForPlayback
             MediaSession.MediaItemsWithStartPosition(listOf(item), 0, C.TIME_UNSET)
         }
 

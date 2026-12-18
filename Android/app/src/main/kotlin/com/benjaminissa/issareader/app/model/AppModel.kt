@@ -93,6 +93,7 @@ import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import kotlin.math.min
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 
 /**
@@ -3059,20 +3060,143 @@ class AppModel(
         return true
     }
 
-    /** Starts a plain audiobook: fetch the manifest, resume where the server says we were, and hand it to Now Playing. */
-    suspend fun startListening(book: Book, nowPlaying: NowPlayingController, settings: PlaybackSettings) {
+    /**
+     * How long a listening start waits for the server to say where the book
+     * was left before it starts from the place this device holds. One
+     * second: a start is something the listener is waiting on. A test seam.
+     */
+    internal var listeningPlaceWait: Duration = 1.seconds
+
+    /**
+     * How long the engine in the slot has to have been paused before pressing
+     * Listen on its book again asks the server where the book was left: long
+     * enough to have been read on somewhere else. A test seam.
+     */
+    internal var listeningPauseWorthChecking: Duration = 5.minutes
+
+    /**
+     * When the engine in the slot was paused, on [elapsedMillis]'s clock: null
+     * while it plays, and the first pause's time while it stays paused.
+     */
+    private var listeningPausedAt: Long? = null
+
+    /** Whether the engine in the slot has been paused for [listeningPauseWorthChecking] or more. */
+    private fun hasRestedLongEnough(coordinator: AudiobookCoordinator): Boolean {
+        if (coordinator.player.isPlaying) return false
+        val since = listeningPausedAt ?: return false
+        return elapsedMillis() - since >= listeningPauseWorthChecking.inWholeMilliseconds
+    }
+
+    /**
+     * A listening start's question to the server, where the book was left,
+     * asked while the start gets its audio ready and answered by [refresh]
+     * into the app's own copy of the book.
+     */
+    private class ListeningPlaceQuestion {
+        /** The bounded wait for the answer: true when it came in time. */
+        lateinit var waiting: Deferred<Boolean>
+
+        /** Whether the answer moved the app's copy of the place: a write this device never made. */
+        var moved = false
+
+        /** Whether the move has been acted on, so a second join does not act again. */
+        var adopted = false
+    }
+
+    /**
+     * Whether a start may ask the server where its book was left: signed in,
+     * online, and a book of the catalogue's, the only kind a refresh can
+     * bring up to date.
+     */
+    private fun mayAskListeningPlace(book: Book): Boolean =
+        book.localCopy == null && session != null && reachability.isOnline.value && catalogueBook(book.uuid) != null
+
+    /**
+     * Asks the server where [book] was left, now, and waits for the answer for
+     * at most [wait] once joined ([answeredListeningPlace]). The request is
+     * never cancelled: an answer after the wait still brings the app's copy up
+     * to date, harmlessly.
+     */
+    private fun askListeningPlace(book: Book, wait: Duration): ListeningPlaceQuestion {
+        val question = ListeningPlaceQuestion()
+        question.waiting = scope.async {
+            BoundedWait.run(wait, scope) {
+                val before = catalogueBook(book.uuid)?.position?.timestamp
+                refresh(book)
+                val after = catalogueBook(book.uuid)?.position?.timestamp
+                if (after != null && after != before) question.moved = true
+            }
+        }
+        return question
+    }
+
+    /**
+     * The book as the server's answer left it, once [question] has had its
+     * time: the app's copy, which a newer place has been adopted into, or
+     * [book] itself when nothing was asked. Everything downstream — the
+     * resume ladder, the position guard — then reads the newest place.
+     *
+     * A newer place adopted here also clears the other clock's high-water
+     * mark, as a chosen write does in [admitPosition]: a text place read on
+     * another device that is earlier than where this device last listened
+     * would otherwise have every listening write refused until the listener
+     * scrubbed. The same clock's mark was lowered by the refresh itself.
+     */
+    private suspend fun answeredListeningPlace(book: Book, question: ListeningPlaceQuestion?): Book {
+        question ?: return book
+        question.waiting.await()
+        val fresh = catalogueBook(book.uuid) ?: return book
+        if (question.moved && !question.adopted) {
+            question.adopted = true
+            fresh.position?.locator?.let { locator ->
+                val other = positionGuardKey(fresh.uuid, !locator.isAudioScaled)
+                positionGuards[other]?.let { positionGuards[other] = it.forgettingItsMark() }
+            }
+            IssaLog.info(
+                "listening starts from a newer place the server holds",
+                mapOf(
+                    "book" to fresh.title,
+                    "storedScale" to if (fresh.position?.locator?.isAudioScaled == true) "audio" else "text",
+                    "storedProgress" to format4(fresh.progress ?: -1.0),
+                ),
+            )
+        }
+        return fresh
+    }
+
+    /**
+     * Starts a plain audiobook: fetch the manifest, resume where the server says we were, and hand it to Now Playing.
+     *
+     * The server is asked where the book was left first (F007), for at most
+     * [listeningPlaceWait], alongside the manifest fetch or the chunk
+     * extraction, so another device's newer place is where it starts.
+     *
+     * @param waitForServer false for Play pressed on a headset or a car's
+     *   Bluetooth with the app not running, whose start runs under the
+     *   platform's deadline for a media service to come forward: the question
+     *   is still asked, and its answer used only if it has already arrived.
+     */
+    suspend fun startListening(
+        requested: Book,
+        nowPlaying: NowPlayingController,
+        settings: PlaybackSettings,
+        waitForServer: Boolean = true,
+    ) {
         // A repeat for the book being started is dropped, not queued. A start
         // for another book supersedes the one in flight: it is cancelled (its
         // cleanup runs before this goes on), or the second tap would do nothing
         // while the first book began to play seconds later.
         while (isStartingListening) {
-            if (startingListening?.first == book.uuid) return
+            if (startingListening?.first == requested.uuid) return
             val inFlight = startingListeningJob ?: return
             inFlight.cancelAndJoin()
         }
         isStartingListening = true
         startingListeningJob = currentCoroutineContext()[Job]
-        startingListening = book.uuid to null
+        startingListening = requested.uuid to null
+        // Rebound to the app's copy once the server has been asked where it was left.
+        var book = requested
+        var question: ListeningPlaceQuestion? = null
         try {
             val generation = catalogueGeneration
             // Each attempt speaks only for itself: the car reads this back.
@@ -3087,14 +3211,34 @@ class AppModel(
             stopNarration()
             val current = listening
             if (listeningBook?.uuid == book.uuid && current != null) {
-                // Through `resume`, which reopens a file that would not play.
-                current.resume()
-                // Nothing else republishes on a resume.
-                publishListeningSnapshot(book, current)
-                return
+                // Paused long enough to have been read on elsewhere: asked
+                // before resuming. A place that moved is started afresh below,
+                // and the writer is stopped without writing the old one.
+                if (waitForServer && hasRestedLongEnough(current) && mayAskListeningPlace(book)) {
+                    val asked = askListeningPlace(book, listeningPlaceWait)
+                    asked.waiting.await()
+                    if (listening !== current || catalogueGeneration != generation) {
+                        IssaLog.info("listening start stood down", mapOf("book" to book.title))
+                        return
+                    }
+                    if (asked.moved) question = asked
+                }
+                if (question == null) {
+                    // Through `resume`, which reopens a file that would not play.
+                    current.resume()
+                    // Nothing else republishes on a resume.
+                    publishListeningSnapshot(book, current)
+                    return
+                }
+                IssaLog.info("a newer place arrived during a long pause; starting again from it", mapOf("book" to book.title))
             }
             if (listening != null) stopListening(nowPlaying)
             listeningError = null
+            // Alongside whatever the start waits on next. A start with no time
+            // to spare asks all the same: an answer that is in by the join is used.
+            if (question == null && mayAskListeningPlace(book)) {
+                question = askListeningPlace(book, if (waitForServer) listeningPlaceWait else Duration.ZERO)
+            }
             val content = BookContentService(session.client)
             // An aligned read-along already on the device plays from its own
             // narration chunks, through a manifest synthesised over them, so the
@@ -3103,6 +3247,9 @@ class AppModel(
                 startingListening = book.uuid to BookContentService.Format.READALOUD
                 val built = synthesisedListening(book, content)
                 if (built != null) {
+                    // Where the server says the book was left, once its question
+                    // has had its time: the extraction usually took longer.
+                    book = answeredListeningPlace(book, question)
                     // The likeliest place for a removal to land, and the disk is
                     // asked again for the undo window's sake.
                     if (!startStillClaimed(book, generation) || !isDownloaded(book, BookContentService.Format.READALOUD)) return
@@ -3147,6 +3294,8 @@ class AppModel(
                     val token = session.tokenProvider.currentToken()
                     if (token != null) AudiobookCoordinator.Source.streaming(base, token) else AudiobookCoordinator.Source.Streaming(base, emptyMap())
                 }
+                // As above: the manifest fetch usually took longer than the question.
+                book = answeredListeningPlace(book, question)
                 if (!startStillClaimed(book, generation)) return
                 val attached = attachListening(
                     manifest, source, emptyList(), null, ListeningResume.ManifestKind.ORIGINAL, book, nowPlaying, settings,
@@ -3163,6 +3312,8 @@ class AppModel(
                 listeningError = message(e)
             }
         } finally {
+            // Only the waiting: the request itself finishes on its own.
+            question?.waiting?.cancel()
             isStartingListening = false
             startingListeningJob = null
             startingListening = null
@@ -3434,8 +3585,15 @@ class AppModel(
         listeningBook = book
         listeningFormat = formatRead(source)
         listeningStandIn = standIn
-        // Play and pause both have to reach the widget.
-        coordinator.player.setRateObserver(this) { rate -> publishListeningSnapshot(book, coordinator, rate > 0) }
+        listeningPausedAt = null
+        // Play and pause both have to reach the widget; and a pause is timed,
+        // so Listen pressed again after a long one asks where the book was left.
+        coordinator.player.setRateObserver(this) { rate ->
+            if (listening === coordinator) {
+                listeningPausedAt = if (rate > 0) null else listeningPausedAt ?: elapsedMillis()
+            }
+            publishListeningSnapshot(book, coordinator, rate > 0)
+        }
         nowPlaying.attach(coordinator, book, session, chapterTitle = { coordinator.chapterTitle })
         // Cancelled part-way — the screen that pressed Listen left, or the car's
         // service went — the claim made above is let go of: left in place it
@@ -3531,6 +3689,7 @@ class AppModel(
         listeningBook = null
         listeningFormat = null
         listeningStandIn = null
+        listeningPausedAt = null
     }
 
     /**
