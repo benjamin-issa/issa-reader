@@ -34,6 +34,10 @@ struct AskAISettingsRow: View {
         }
         .accessibilityIdentifier("settings.ask")
         .task {
+            // Already done at launch; here as well, so whatever turns a method
+            // on below this row is seen by the search model's rule however
+            // the app was started. A second call changes nothing.
+            coordinator.observe(settings: settings)
             coordinator.keys.refresh()
             availability = coordinator.deviceAvailability()
             cloud = coordinator.cloudAvailability()
@@ -91,6 +95,10 @@ struct AskAISettingsPage: View {
     @State private var cloud: CloudAvailability = .unavailable(reason: "not read yet")
     @State private var addAccount: AskAddAccountStart?
     @State private var showsAppleConsent = false
+    /// Whether a sheet this page presented is up or still going away: from
+    /// the moment it is asked for until its `onDismiss`. The search model's
+    /// question waits for it (`askSearchModelPrompt`).
+    @State private var sheetUp = false
 
     private var deviceSupported: Bool { AskDefaults.supported(availability) }
     private var registered: [ProviderKind] { coordinator.keys.registered }
@@ -180,15 +188,19 @@ struct AskAISettingsPage: View {
         .toolbar(removing: .title)
         #endif
         .accessibilityIdentifier("screen.askAI")
-        .sheet(item: $addAccount) { start in
+        .sheet(item: $addAccount, onDismiss: { sheetUp = false }) { start in
             AskAddAccountSheet(start: start)
         }
-        .sheet(isPresented: $showsAppleConsent) {
+        .sheet(isPresented: $showsAppleConsent, onDismiss: { sheetUp = false }) {
             AskAppleServersConsent {
                 settings.askAppleServersAgreed = true
                 settings.askAppleServersOn = true
             }
         }
+        .onChange(of: addAccount != nil || showsAppleConsent) { _, up in
+            if up { sheetUp = true }
+        }
+        .askSearchModelPrompt(sheetUp: sheetUp)
         // Read again when the app comes forward: the reader may have just been
         // to the system's Settings to turn Apple Intelligence on.
         .onChange(of: scenePhase) { _, phase in
@@ -198,6 +210,9 @@ struct AskAISettingsPage: View {
             coordinator.setSkipParatext(enabled)
         }
         .task {
+            // Already done at launch; here as well, so a switch on this page
+            // is seen by the search model's rule however the app was started.
+            coordinator.observe(settings: settings)
             coordinator.setSkipParatext(settings.askSkipParatext)
             refresh()
         }
@@ -915,6 +930,7 @@ struct AskDefaultPicker: View {
 struct AskAppleServersConsent: View {
     let onTurnOn: () -> Void
     @Environment(\.dismiss) private var dismiss
+    @Environment(AskCoordinator.self) private var coordinator
 
     var body: some View {
         ScrollView {
@@ -937,6 +953,11 @@ struct AskAppleServersConsent: View {
                 VStack(alignment: .leading, spacing: 8) {
                     AskFactRow(fact: AskFact(symbol: "creditcard", text: AskAICopy.appleFactCost))
                     AskFactRow(fact: AskFact(symbol: "arrow.counterclockwise", text: AskAICopy.appleFactFallback))
+                    // Turn On downloads the search model too (1.12.1), where
+                    // it would: said here, before it is agreed to.
+                    if coordinator.searchModelDownloadsByItself {
+                        AskSearchModelAutoNote()
+                    }
                 }
                 AskGovernedBy.apple
             }

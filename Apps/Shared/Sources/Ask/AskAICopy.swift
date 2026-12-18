@@ -355,10 +355,50 @@ enum AskAICopy {
     static let searchTryAgain = "Try Again"
     /// Today's, for a device whose hardware the model is not used on.
     static var searchNotUsed: String { "Not used on this \(device)" }
+    // The model comes by itself with a method that sends questions (1.12.1).
+    // Everything said about that: why it is here, what removing it means,
+    // the question on a metered network, and the wait for Wi-Fi.
+
+    /// The ready card's line: why 307 MB is on the device that the reader
+    /// may never have asked for.
+    static let searchReadyWhy = "Issa Reader downloads it when you turn on Apple’s servers or an AI account, to find what a question needs in the book."
     static let searchRemoveTitle = "Remove on-device search model?"
     static func searchRemoveConfirm(_ size: String) -> String { "Remove (\(size))" }
+    /// What the model does, what removing it means, and that the reader's no
+    /// is kept: the same sentence on Ask AI and on Downloads & storage.
     static func searchRemoveBody(_ size: String) -> String {
-        "Removing the model frees \(size) on this \(device). You can download it again later."
+        "It finds what a question needs in the book. Without it, Ask searches by keyword. Removing it frees \(size) on this \(device), and it won’t download again unless you \(tapOrClick) Download."
+    }
+    /// The one line on Apple's servers' consent and the add-account screens:
+    /// turning one on downloads the model too.
+    static func searchAutoNote(_ size: String) -> String {
+        "Also downloads the on-device search model (\(size)) on Wi-Fi. You can remove it in Ask AI."
+    }
+    static let searchAskTitle = "Download the search model now?"
+    static func searchAskBody(_ size: String) -> String {
+        #if os(macOS)
+        "It’s \(size), and this Mac is on a metered connection, such as an iPhone hotspot or Low Data Mode. It can wait until it isn’t."
+        #else
+        "It’s \(size), and this \(device) is using cellular data or Low Data Mode. It can wait for Wi-Fi."
+        #endif
+    }
+    static let searchAskNow = "Download Now"
+    static let searchAskWait = "Wait for Wi-Fi"
+    /// A Mac has no cellular radio: what it waits for is a connection that is
+    /// not metered, as the Mac's other downloads say (`AppModel`).
+    static var searchWaiting: String {
+        #if os(macOS)
+        "Waiting for an unmetered connection"
+        #else
+        "Waiting for Wi-Fi"
+        #endif
+    }
+    private static var tapOrClick: String {
+        #if os(macOS)
+        "click"
+        #else
+        "tap"
+        #endif
     }
 
     // MARK: - 26–27 The Ask sheet

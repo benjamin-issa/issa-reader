@@ -135,6 +135,33 @@ final class AskCoordinator {
     private(set) var embeddingModelState: EmbeddingModelState = .notInstalled {
         didSet { holdAwakeWhileDownloading() }
     }
+    /// The search model's files, fetched, checked and removed through this:
+    /// the CoreML model in the app, and a stand-in with no network in the
+    /// tests and the layout sweep. Nil where nothing can be downloaded.
+    private let searchModelFiles: (any SearchModelFiles)?
+    /// How the running download began (1.12.1). Set before the state says
+    /// it is downloading, so the hold on the device is decided by it.
+    @ObservationIgnored private(set) var embeddingDownloadMode: SearchModelDownloadMode = .manual
+    /// What the search model takes on this device, a download's staged files
+    /// included: for Downloads & storage. Read again whenever a download ends
+    /// or the model is removed, and by `refreshSearchModelBytes()`.
+    private(set) var searchModelBytesOnDisk: Int64 = 0
+    /// Whether the reader is to be asked "Download the search model now?":
+    /// a method that sends questions was switched on over a metered network.
+    /// The Ask AI pages show the alert (`askSearchModelPrompt`).
+    private(set) var asksToDownloadSearchModel = false
+    /// The reader's settings, once `observe(settings:)` has been given them.
+    @ObservationIgnored private(set) var settings: PlaybackSettings?
+    /// The cloud methods on while Ask was on, as last read: the rule's
+    /// "before". Nil until the first reading, which only sets it.
+    @ObservationIgnored private var cloudMethods: Set<SearchModelAutoDownload.CloudMethod>?
+    /// The network a download would use, watched once settings are given.
+    @ObservationIgnored private var network: (any AskNetworkWatching)?
+    @ObservationIgnored private let injectedNetwork: (any AskNetworkWatching)?
+    /// Whether a window of the app is in front. The phone's and the iPad's
+    /// are told (`appDidBecomeActive`, `appDidEnterBackground`); a Mac app
+    /// that is running counts as in front.
+    @ObservationIgnored private var isInFront: Bool
     /// Whether the device is being held awake for the download right now.
     @ObservationIgnored private(set) var holdsAwakeForDownload = false
     /// Takes and gives back the hold. Injectable because the real one is a
@@ -197,6 +224,8 @@ final class AskCoordinator {
         deviceAvailability: (@MainActor () -> AskAvailability)? = nil,
         embeddingModel: (any EmbeddingModel)? = nil,
         embeddingHardwareSupported: Bool? = nil,
+        searchModelFiles: (any SearchModelFiles)? = nil,
+        network: (any AskNetworkWatching)? = nil,
         downloadWake: (@MainActor (Bool) -> Void)? = nil,
         voice: AskVoiceSession? = nil,
         // Injectable for the same reason `PlaybackSettings`'s is: this observer
@@ -238,6 +267,12 @@ final class AskCoordinator {
         deviceAvailabilityProvider = deviceAvailability ?? { AskAvailability.current() }
         self.downloadWake = downloadWake ?? DownloadWake().hold
         self.voice = voice ?? AskVoiceSession()
+        injectedNetwork = network
+        #if os(macOS)
+        isInFront = true
+        #else
+        isInFront = false
+        #endif
 
         let hardwareSupported = embeddingHardwareSupported
             ?? (embeddingModel != nil ? true : CoreMLEmbeddingModel.isSupportedOnCurrentDevice())
@@ -246,12 +281,20 @@ final class AskCoordinator {
         if let embeddingModel {
             self.injectedEmbedder = embeddingModel
             self.coreMLEmbedder = embeddingModel as? CoreMLEmbeddingModel
+            self.searchModelFiles = searchModelFiles ?? self.coreMLEmbedder
             if let coreML = self.coreMLEmbedder {
                 coreML.sweepIncompleteDownloads()
                 self.embeddingModelState = coreML.isInstalledOnDisk() ? .ready : .notInstalled
             } else {
                 self.embeddingModelState = .ready
             }
+        } else if let searchModelFiles {
+            // A stand-in for the files and nothing to embed with: the state
+            // is the stand-in's, and a "ready" model searches nothing.
+            self.coreMLEmbedder = nil
+            self.injectedEmbedder = nil
+            self.searchModelFiles = searchModelFiles
+            self.embeddingModelState = searchModelFiles.isInstalledOnDisk() ? .ready : .notInstalled
         } else if model == nil {
             // The App Store's copy of the model first, where this build can
             // ask for it; the GitHub Release otherwise.
@@ -263,14 +306,17 @@ final class AskCoordinator {
             client.removeStaleInstall()
             self.coreMLEmbedder = client
             self.injectedEmbedder = nil
+            self.searchModelFiles = client
             self.embeddingModelState = client.isInstalledOnDisk() ? .ready : .notInstalled
             // And a store pack that a run which never finished left behind.
             Task { await client.reconcileStorage() }
         } else {
             self.coreMLEmbedder = nil
             self.injectedEmbedder = nil
+            self.searchModelFiles = nil
             self.embeddingModelState = .notInstalled
         }
+        searchModelBytesOnDisk = self.searchModelFiles?.bytesOnDisk() ?? 0
         preparer = AskEngine(model: self.model, store: store, turnstile: turnstile)
         embeddingScheduler = EmbeddingScheduler(
             store: store,
@@ -580,17 +626,32 @@ final class AskCoordinator {
         return injectedEmbedder ?? coreMLEmbedder
     }
 
-    /// Downloads the optional on-device search model (~307 MB): from the App
-    /// Store's asset pack where it can be had, otherwise from this project's
-    /// GitHub Release. See `CoreMLEmbeddingModel.downloadModel`.
+    /// Downloads the optional on-device search model (~307 MB) because the
+    /// reader tapped Download (or Try Again): from the App Store's asset pack
+    /// where it can be had, otherwise from this project's GitHub Release. See
+    /// `CoreMLEmbeddingModel.downloadModel`.
+    ///
+    /// The reader's own word, so it undoes their earlier no (Remove or
+    /// Cancel) and ends any wait for Wi-Fi.
     func downloadEmbeddingModel() {
-        guard isEmbeddingModelHardwareSupported, let client = coreMLEmbedder else { return }
+        settings?.askSearchModelDeclined = false
+        settings?.askSearchModelWaiting = false
+        startEmbeddingDownload(.manual)
+    }
+
+    private func startEmbeddingDownload(_ mode: SearchModelDownloadMode) {
+        guard isEmbeddingModelHardwareSupported, let files = searchModelFiles else { return }
         if case .downloading = embeddingModelState { return }
 
         let token = UUID()
         embeddingDownloadToken = token
         embeddingDownloadTask?.cancel()
+        asksToDownloadSearchModel = false
+        // Before the state: the state's change is what takes the hold, and
+        // the mode decides whether there is one.
+        embeddingDownloadMode = mode
         embeddingModelState = .downloading(progress: 0)
+        IssaLog.info("ask embedding model download started", ["how": mode.rawValue])
 
         let removalToAwait = pendingModelRemoval
         // The download reports every few kilobytes, and each report used to
@@ -616,70 +677,247 @@ final class AskCoordinator {
             // immediately re-downloading cannot delete files out from under `.ready`.
             await removalToAwait?.value
             guard !Task.isCancelled else { return }
-            if client.isInstalledOnDisk() {
+            if files.isInstalledOnDisk() {
                 guard self?.embeddingDownloadToken == token else { return }
-                self?.embeddingModelState = .ready
-                self?.embeddingDownloadTask = nil
-                self?.embeddingDownloadToken = nil
+                self?.embeddingDownloadFinished()
                 return
             }
             do {
-                try await client.downloadModel(progress: reportProgress)
+                try await files.downloadModel(networks: mode.networks, progress: reportProgress)
                 guard !Task.isCancelled, self?.embeddingDownloadToken == token else { return }
-                self?.embeddingModelState = .ready
-                self?.embeddingDownloadTask = nil
-                self?.embeddingDownloadToken = nil
+                self?.embeddingDownloadFinished()
                 self?.embeddingScheduler.modelBecameReady()
             } catch {
                 guard self?.embeddingDownloadToken == token else { return }
                 self?.embeddingDownloadTask = nil
                 self?.embeddingDownloadToken = nil
                 if Self.isCancellation(error) {
-                    self?.embeddingModelState = client.isInstalledOnDisk() ? .ready : .notInstalled
+                    self?.embeddingModelState = files.isInstalledOnDisk() ? .ready : .notInstalled
+                } else if mode == .automatic {
+                    // Quietly: the reader did not ask for this one, so it
+                    // does not say it failed. It waits, and starts again the
+                    // next time the app is in front on Wi-Fi.
+                    IssaLog.info("ask embedding model automatic download stopped", [
+                        "kind": String(describing: type(of: error)),
+                    ])
+                    self?.settings?.askSearchModelWaiting = true
+                    self?.embeddingModelState = files.isInstalledOnDisk() ? .ready : .notInstalled
                 } else {
                     IssaLog.info("ask embedding model download failed", [
                         "kind": String(describing: type(of: error)),
                     ])
                     self?.embeddingModelState = .failed(Self.downloadErrorMessage(for: error))
                 }
+                self?.refreshSearchModelBytes()
             }
         }
     }
 
+    /// The model is in place: whatever was waiting for it has its answer.
+    private func embeddingDownloadFinished() {
+        embeddingModelState = .ready
+        embeddingDownloadTask = nil
+        embeddingDownloadToken = nil
+        if settings?.askSearchModelWaiting == true { settings?.askSearchModelWaiting = false }
+        refreshSearchModelBytes()
+    }
+
+    /// The reader's Cancel, on a download they started or one the app did.
+    /// Remembered, as Remove is: nothing downloads the model by itself again
+    /// until they tap Download.
     func cancelEmbeddingModelDownload() {
+        declineSearchModel()
+        stopEmbeddingDownload()
+    }
+
+    private func stopEmbeddingDownload() {
         embeddingDownloadToken = nil
         embeddingDownloadTask?.cancel()
         embeddingDownloadTask = nil
-        if let client = coreMLEmbedder {
-            embeddingModelState = client.isInstalledOnDisk() ? .ready : .notInstalled
+        if let files = searchModelFiles {
+            embeddingModelState = files.isInstalledOnDisk() ? .ready : .notInstalled
         }
+        refreshSearchModelBytes()
     }
 
+    /// Removes the model, from Ask AI or from Downloads & storage. Remembered,
+    /// as Cancel is: nothing downloads it by itself again until the reader
+    /// taps Download.
     func removeEmbeddingModel() {
-        cancelEmbeddingModelDownload()
+        declineSearchModel()
+        stopEmbeddingDownload()
         embeddingScheduler.modelRemoved()
         embeddingModelState = .notInstalled
-        if let client = coreMLEmbedder {
+        if let files = searchModelFiles {
             let previous = pendingModelRemoval
-            pendingModelRemoval = Task {
+            pendingModelRemoval = Task { [weak self] in
                 await previous?.value
-                await client.removeModel()
+                await files.removeModel()
+                self?.refreshSearchModelBytes()
             }
         }
     }
 
+    private func declineSearchModel() {
+        settings?.askSearchModelDeclined = true
+        settings?.askSearchModelWaiting = false
+        asksToDownloadSearchModel = false
+    }
+
+    /// Reads again what the model takes on this device.
+    func refreshSearchModelBytes() {
+        let bytes = searchModelFiles?.bytesOnDisk() ?? 0
+        if bytes != searchModelBytesOnDisk { searchModelBytesOnDisk = bytes }
+    }
+
+    /// Where the search model stands, as Downloads & storage shows it.
+    var searchModelStatus: SearchModelStatus {
+        switch embeddingModelState {
+        case .ready: .ready
+        case let .downloading(progress): .downloading(progress: progress)
+        case .notInstalled, .failed: settings?.askSearchModelWaiting == true ? .waiting : .absent
+        }
+    }
+
+    /// Whether the search model would download by itself the next time a
+    /// method that sends questions is switched on: what the line on the
+    /// consent and add-account screens says, shown only where it is so.
+    var searchModelDownloadsByItself: Bool {
+        guard isEmbeddingModelHardwareSupported, searchModelFiles != nil,
+              settings?.askSearchModelDeclined != true
+        else { return false }
+        switch embeddingModelState {
+        case .notInstalled, .failed: return true
+        case .downloading, .ready: return false
+        }
+    }
+
+    /// Whether connecting an account of this kind would download the search
+    /// model: it would be a new member of what sends questions, not a key
+    /// replaced on one already connected, and the model would come.
+    func connectingDownloadsSearchModel(_ kind: ProviderKind) -> Bool {
+        searchModelDownloadsByItself && !keys.connected.contains(kind)
+    }
+
     /// Holds the device awake while `embeddingModelState` says the model is
-    /// downloading, and lets go when it stops saying so.
+    /// downloading because the reader asked, and lets go when it stops
+    /// saying so.
     ///
     /// The 307 MB takes minutes and the reader has nothing to touch
     /// meanwhile, so the phone locked part-way and the transfer stopped with
     /// it: a download that outlasted Auto-Lock finished only for a reader who
-    /// kept touching the screen.
+    /// kept touching the screen. One the app started by itself takes no hold
+    /// (1.12.1): if the phone locks, it stops, waits, and carries on the next
+    /// time the app is in front on Wi-Fi.
     private func holdAwakeWhileDownloading() {
         let downloading = if case .downloading = embeddingModelState { true } else { false }
-        guard downloading != holdsAwakeForDownload else { return }
-        holdsAwakeForDownload = downloading
-        downloadWake(downloading)
+        let held = downloading && embeddingDownloadMode != .automatic
+        guard held != holdsAwakeForDownload else { return }
+        holdsAwakeForDownload = held
+        downloadWake(held)
+    }
+
+    // MARK: - The search model by itself (1.12.1)
+
+    /// Starts following what sends questions off the device, for the search
+    /// model's rule (`SearchModelAutoDownload`): the one place it is applied.
+    ///
+    /// The reader's settings and the key store are watched here, so every
+    /// way of switching a method on — Apple's servers, an account connected
+    /// or switched on, Ask itself — reaches the rule with no call of its own.
+    /// This first reading only sets the baseline: what is already on when
+    /// the app starts downloads nothing. Called once, at launch; the Ask AI
+    /// page calls it as well, which changes nothing once it has been.
+    func observe(settings: PlaybackSettings) {
+        guard self.settings == nil else { return }
+        self.settings = settings
+        let network = injectedNetwork ?? AskNetworkPath()
+        network.onChange = { [weak self] _ in self?.networkChanged() }
+        self.network = network
+        readCloudMethods()
+        if isInFront { recheckWaitingSearchModel() }
+    }
+
+    /// The cloud methods on while Ask is on, as the settings and key store
+    /// say now.
+    private func currentCloudMethods(_ settings: PlaybackSettings) -> Set<SearchModelAutoDownload.CloudMethod> {
+        SearchModelAutoDownload.effectiveSet(
+            askEnabled: settings.askEnabled, appleServersOn: settings.askAppleServersOn,
+            accounts: keys.connected, accountsOff: settings.askProvidersOff,
+        )
+    }
+
+    /// Reads the set, applies the rule to how it changed since the last
+    /// reading, and watches for the next change.
+    private func readCloudMethods() {
+        guard let settings else { return }
+        let after = withObservationTracking {
+            currentCloudMethods(settings)
+        } onChange: { [weak self] in
+            // Told before the value changes, and on whichever thread changed
+            // it: read again once the change has landed.
+            Task { @MainActor [weak self] in self?.readCloudMethods() }
+        }
+        let before = cloudMethods
+        cloudMethods = after
+        apply(SearchModelAutoDownload.decide(
+            before: before, after: after, model: searchModelForRule, network: network?.current ?? .offline,
+        ))
+    }
+
+    /// A wait for Wi-Fi, checked again: when the app comes to the front, or
+    /// its network changes while it is there.
+    private func recheckWaitingSearchModel() {
+        guard let settings, settings.askSearchModelWaiting else { return }
+        apply(SearchModelAutoDownload.recheck(
+            effective: currentCloudMethods(settings), model: searchModelForRule, network: network?.current ?? .offline,
+        ))
+    }
+
+    private func networkChanged() {
+        if isInFront { recheckWaitingSearchModel() }
+    }
+
+    private var searchModelForRule: SearchModelAutoDownload.Model {
+        let present = switch embeddingModelState {
+        case .ready, .downloading: true
+        case .notInstalled, .failed: false
+        }
+        return SearchModelAutoDownload.Model(
+            hardwareSupported: isEmbeddingModelHardwareSupported && searchModelFiles != nil,
+            presentOrDownloading: present,
+            declined: settings?.askSearchModelDeclined ?? false,
+            waiting: settings?.askSearchModelWaiting ?? false,
+        )
+    }
+
+    private func apply(_ decision: SearchModelAutoDownload.Decision) {
+        switch decision {
+        case .nothing:
+            break
+        case .start:
+            startEmbeddingDownload(.automatic)
+        case .ask:
+            asksToDownloadSearchModel = true
+        case .wait:
+            settings?.askSearchModelWaiting = true
+        case .stopWaiting:
+            settings?.askSearchModelWaiting = false
+        }
+    }
+
+    /// The reader's answer to "Download the search model now?". Download
+    /// Now is their word for this network, so the attempt may use one in Low
+    /// Data Mode; Wait for Wi-Fi leaves it to the next time the app is in
+    /// front on Wi-Fi.
+    func answerSearchModelPrompt(downloadNow: Bool) {
+        asksToDownloadSearchModel = false
+        if downloadNow {
+            settings?.askSearchModelWaiting = false
+            startEmbeddingDownload(.confirmed)
+        } else {
+            settings?.askSearchModelWaiting = true
+        }
     }
 
     /// Called by `ReaderView` when its scene becomes active, avoiding a firing-
@@ -1306,6 +1544,7 @@ final class AskCoordinator {
         // other, and nothing started them again: that window never became
         // active, because it never stopped being.
         if !isAnyWindowInFront() {
+            isInFront = false
             cancelEarlierWarmUp()
             embeddingScheduler.appDidEnterBackground(hasWorkingJob: hasWorkingJob)
             if !hasWorkingJob {
@@ -1342,6 +1581,8 @@ final class AskCoordinator {
     func appDidBecomeActive() {
         releaseAssertion()
         embeddingScheduler.appDidBecomeActive()
+        isInFront = true
+        recheckWaitingSearchModel()
     }
 
     #if os(iOS)
@@ -1435,6 +1676,40 @@ final class AskCoordinator {
 }
 
 // MARK: -
+
+/// How a download of the search model began (1.12.1).
+enum SearchModelDownloadMode: String, Sendable {
+    /// The reader tapped Download, or Try Again: as it always was. The device
+    /// is held awake, a failure says so, and Low Data Mode is refused.
+    case manual
+    /// The app started it, on an unmetered network, because a method that
+    /// sends questions was switched on. No hold, no error, and only over an
+    /// unmetered network: if it stops, it waits for the next time the app is
+    /// in front on Wi-Fi.
+    case automatic
+    /// The reader was asked on a metered network and chose Download Now: as
+    /// a manual download, and Low Data Mode is no bar.
+    case confirmed
+
+    var networks: EmbeddingDownloadNetworks {
+        switch self {
+        case .manual: .notConstrained
+        case .automatic: .unmeteredOnly
+        case .confirmed: .any
+        }
+    }
+}
+
+/// Where the search model stands, as Downloads & storage shows it.
+enum SearchModelStatus: Equatable, Sendable {
+    /// Not on this device, and nothing waiting to fetch it.
+    case absent
+    /// Not on this device, and to download the next time the app is in front
+    /// on Wi-Fi.
+    case waiting
+    case downloading(progress: Double)
+    case ready
+}
 
 /// Which of a download's progress reports are worth showing, and in what
 /// order: the first to reach each whole percent, and the last.

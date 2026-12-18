@@ -15,6 +15,8 @@ struct AskProviderManagePage: View {
     @State private var cloud: CloudAvailability = .unavailable(reason: "not read yet")
     @State private var confirmingRemoval = false
     @State private var replacing: AskAddAccountStart?
+    /// Whether the replacing sheet is up or still going away.
+    @State private var sheetUp = false
 
     private var isOn: Bool { !settings.askProvidersOff.contains(kind.rawValue) }
 
@@ -43,9 +45,14 @@ struct AskProviderManagePage: View {
         .background(Palette.paper)
         .navigationTitle(kind.displayName)
         .accessibilityIdentifier("screen.ask.manage.\(kind.rawValue)")
-        .sheet(item: $replacing) { start in
+        .sheet(item: $replacing, onDismiss: { sheetUp = false }) { start in
             AskAddAccountSheet(start: start)
         }
+        .onChange(of: replacing != nil) { _, up in
+            if up { sheetUp = true }
+        }
+        // Its switch can turn the account back on (1.12.1).
+        .askSearchModelPrompt(sheetUp: sheetUp)
         .task {
             availability = coordinator.deviceAvailability()
             cloud = coordinator.cloudAvailability()

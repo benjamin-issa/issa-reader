@@ -6,14 +6,17 @@ import SwiftUI
 /// The optional on-device search model, as a card under "Better answers".
 ///
 /// Every state of the download is drawn here: not installed (with why it is
-/// recommended), downloading, indexing a book, ready, and failed. The actions
-/// are the coordinator's own — download, cancel, remove — so the card decides
-/// nothing about the model; it only shows where it stands.
+/// recommended), waiting for Wi-Fi, downloading, indexing a book, ready (with
+/// why it is here: since 1.12.1 it can arrive without the reader tapping
+/// anything), and failed. The actions are the coordinator's own — download,
+/// cancel, remove — so the card decides nothing about the model; it only
+/// shows where it stands.
 ///
 /// Deleting the ~307 MB download asks first, matching `SettingsView`'s rule
-/// for expensive downloads.
+/// for expensive downloads, and says what removing it means.
 struct AskSearchModelCard: View {
     @Environment(AskCoordinator.self) private var coordinator
+    @Environment(PlaybackSettings.self) private var settings
     @State private var confirmingRemoval = false
 
     static var formattedSize: String {
@@ -33,25 +36,17 @@ struct AskSearchModelCard: View {
         VStack(alignment: .leading, spacing: 12) {
             header(state)
             switch state {
+            case .notInstalled where settings.askSearchModelWaiting:
+                // Waiting for Wi-Fi: the reader chose to wait, or a download
+                // the app started stopped. Download is still theirs to tap.
+                Label(AskAICopy.searchWaiting, systemImage: "wifi")
+                    .foregroundStyle(Palette.ink)
+                    .accessibilityIdentifier("settings.ask.searchModel.waiting")
+                factList
+                downloadRow
             case .notInstalled:
                 factList
-                HStack(spacing: 12) {
-                    Button {
-                        coordinator.downloadEmbeddingModel()
-                    } label: {
-                        Label(AskAICopy.searchDownload(Self.formattedSize), systemImage: "arrow.down.to.line")
-                    }
-                    .buttonStyle(AskPrimaryButtonStyle(fullWidth: false))
-                    .accessibilityIdentifier("settings.ask.searchModel.download")
-                    Spacer(minLength: 0)
-                    NavigationLink {
-                        AskSearchModelPage().settingsPage()
-                    } label: {
-                        Text(AskAICopy.searchHowItWorks)
-                    }
-                    .buttonStyle(AskTextButtonStyle())
-                    .accessibilityIdentifier("settings.ask.searchModel.howItWorks")
-                }
+                downloadRow
             case let .downloading(progress):
                 VStack(alignment: .leading, spacing: 12) {
                     HStack(spacing: 12) {
@@ -80,6 +75,15 @@ struct AskSearchModelCard: View {
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("settings.ask.searchModel.indexing")
             case .ready:
+                // Why 307 MB is here (1.12.1), where it is used: hardware it
+                // is not used on never downloads it by itself.
+                if coordinator.isEmbeddingModelHardwareSupported {
+                    Text(AskAICopy.searchReadyWhy)
+                        .font(.subheadline)
+                        .foregroundStyle(Palette.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("settings.ask.searchModel.why")
+                }
                 factList
                 HStack {
                     if coordinator.isEmbeddingModelHardwareSupported {
@@ -147,6 +151,27 @@ struct AskSearchModelCard: View {
             if state == .notInstalled {
                 AskChip(symbol: "sparkle", title: AskAICopy.searchRecommended, tone: Palette.Band.neutral)
             }
+        }
+    }
+
+    /// Download, and how it works: while the model is not here.
+    private var downloadRow: some View {
+        HStack(spacing: 12) {
+            Button {
+                coordinator.downloadEmbeddingModel()
+            } label: {
+                Label(AskAICopy.searchDownload(Self.formattedSize), systemImage: "arrow.down.to.line")
+            }
+            .buttonStyle(AskPrimaryButtonStyle(fullWidth: false))
+            .accessibilityIdentifier("settings.ask.searchModel.download")
+            Spacer(minLength: 0)
+            NavigationLink {
+                AskSearchModelPage().settingsPage()
+            } label: {
+                Text(AskAICopy.searchHowItWorks)
+            }
+            .buttonStyle(AskTextButtonStyle())
+            .accessibilityIdentifier("settings.ask.searchModel.howItWorks")
         }
     }
 

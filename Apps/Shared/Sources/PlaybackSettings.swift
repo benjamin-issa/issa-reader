@@ -93,6 +93,47 @@ public final class PlaybackSettings {
         didSet { defaults.set(askAppleServersAgreed, forKey: Self.askAppleServersAgreedKey) }
     }
 
+    // MARK: Ask's search model (1.12.1)
+
+    // Read and written straight through the defaults, with observation of
+    // their own, so this block stands alone: `init` reads neither, and a key
+    // never written reads as false, which is right for both. Neither is
+    // cleared at sign-out: the model is the device's, not the account's.
+
+    /// Whether the reader said no to the on-device search model: removed it,
+    /// or cancelled its download. Nothing downloads it by itself again until
+    /// they tap Download, which clears this.
+    public var askSearchModelDeclined: Bool {
+        get {
+            access(keyPath: \.askSearchModelDeclined)
+            return defaults.bool(forKey: Self.askSearchModelDeclinedKey)
+        }
+        set {
+            withMutation(keyPath: \.askSearchModelDeclined) {
+                defaults.set(newValue, forKey: Self.askSearchModelDeclinedKey)
+            }
+        }
+    }
+
+    /// Whether the search model is waiting for Wi-Fi: the reader chose to
+    /// wait rather than download over a metered network, or a download the
+    /// app started by itself stopped. `AskCoordinator` checks again whenever
+    /// the app is in front on Wi-Fi.
+    public var askSearchModelWaiting: Bool {
+        get {
+            access(keyPath: \.askSearchModelWaiting)
+            return defaults.bool(forKey: Self.askSearchModelWaitingKey)
+        }
+        set {
+            withMutation(keyPath: \.askSearchModelWaiting) {
+                defaults.set(newValue, forKey: Self.askSearchModelWaitingKey)
+            }
+        }
+    }
+
+    private static let askSearchModelDeclinedKey = "issa.ask.searchModelDeclined"
+    private static let askSearchModelWaitingKey = "issa.ask.searchModelWaiting"
+
     /// The reader's own providers they have switched off, by raw name. A
     /// provider stays connected while it is off; it is only left out of the
     /// places a question can go. A provider newly connected is on.

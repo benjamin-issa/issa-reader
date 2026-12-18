@@ -300,6 +300,7 @@ private struct AskChatGPTConnect: View {
                         AskFactRow(fact: AskFact(symbol: "creditcard", text: AskAICopy.chatGPTFactCost))
                         AskFactRow(fact: AskFact(symbol: "clock", text: AskAICopy.factWhen))
                         AskFactRow(fact: AskFact(symbol: "person", text: AskAICopy.chatGPTFactSignIn))
+                        if coordinator.connectingDownloadsSearchModel(.openAI) { AskSearchModelAutoNote() }
                     }
                     AskGovernedBy.provider(.openAI)
                 }
@@ -427,6 +428,7 @@ private struct AskProviderKeyEntry: View {
                         VStack(alignment: .leading, spacing: 8) {
                             AskFactRow(fact: AskFact(symbol: "creditcard", text: AskAICopy.keyFactCost(kind)))
                             AskFactRow(fact: AskFact(symbol: "clock", text: AskAICopy.factWhen))
+                            if coordinator.connectingDownloadsSearchModel(kind) { AskSearchModelAutoNote() }
                         }
                         AskGovernedBy.provider(kind)
                     }
@@ -636,6 +638,7 @@ private struct AskCustomServerEntry: View {
                         VStack(alignment: .leading, spacing: 8) {
                             AskFactRow(fact: AskFact(symbol: "server.rack", text: AskAICopy.serverFactCost))
                             AskFactRow(fact: AskFact(symbol: "clock", text: AskAICopy.factWhen))
+                            if coordinator.connectingDownloadsSearchModel(.openAICompatible) { AskSearchModelAutoNote() }
                         }
                         AskGovernedBy.provider(.openAICompatible)
                     }

@@ -40,6 +40,8 @@ struct AskCopyRulesTests {
             AskAICopy.searchFactPassages, AskAICopy.searchFactLeaves, AskAICopy.searchFactTokens,
             AskAICopy.searchPage1, AskAICopy.searchPage2, AskAICopy.searchPage3, AskAICopy.searchPage4,
             AskAICopy.searchPageSource, AskAICopy.sheetCaptionChatGPT, AskAICopy.nudgeTitle, AskAICopy.nudgeBody,
+            AskAICopy.searchReadyWhy, AskAICopy.searchRemoveBody("307 MB"), AskAICopy.searchAutoNote("307 MB"),
+            AskAICopy.searchAskTitle, AskAICopy.searchAskBody("307 MB"), AskAICopy.searchWaiting,
             AskAICopy.skipParatextNote,
             AskAICopy.seriesDownloadAction,
             AskAICopy.seriesDownloadAllTitle,
