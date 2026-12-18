@@ -152,7 +152,7 @@ docker compose up -d
 PUBLIC_HOST=$(ipconfig getifaddr en0) node setup.mjs
 ```
 
-`docker compose up` brings up Storyteller `web-v2.14.23` and Keycloak;
+`docker compose up` brings up Storyteller `web-v2.14.27` and Keycloak;
 `setup.mjs` waits for both, creates an admin account, wires Keycloak in as an
 OIDC provider with group-derived permissions, and smoke-tests the endpoints the
 client depends on. It is idempotent, and drives Storyteller's first-run screen
@@ -207,7 +207,10 @@ The provisioning scripts take `STORYTELLER_URL` for either server.
 
 The older tags the client must still work with run beside them under
 `--profile legacy`: `web-v2.14.21` on port 8011, the version App Review's
-server runs, `web-v3.0.0-beta.59` (the pin before beta.61) on 8053,
+server runs, `web-v2.14.23` (the 2.x pin before 2.14.27) on 8031 (not 8021,
+which macOS's own ftp-proxy holds on localhost),
+`web-v3.0.0-beta.61` (the pin before beta.68) on 8063,
+`web-v3.0.0-beta.59` (the pin before beta.61) on 8053,
 `web-v3.0.0-beta.56` (the pin before beta.59) on 8043,
 `web-v3.0.0-beta.49` (the pin before beta.56) on 8033,
 `web-v3.0.0-beta.46` (the pin before beta.49) on 8023, and
@@ -232,12 +235,15 @@ docker compose --profile v3 stop
 [ -e data/storyteller-legacy ] || cp -Rp data/storyteller data/storyteller-legacy
 [ -e data/storyteller-v3-legacy ] || cp -Rp data/storyteller-v3 data/storyteller-v3-legacy
 # beta.46's copy was taken from data/storyteller-v3 before beta.49 first booted on it,
-# beta.49's before beta.56 did, beta.56's before beta.59 did, and beta.59's before
-# beta.61 did.
+# beta.49's before beta.56 did, beta.56's before beta.59 did, beta.59's before
+# beta.61 did, and beta.61's before beta.68 did; 2.14.23's was taken from
+# data/storyteller before 2.14.27 first booted on it.
 [ -e data/storyteller-v3-beta46 ] || cp -Rp data/storyteller-v3 data/storyteller-v3-beta46
 [ -e data/storyteller-v3-beta49 ] || cp -Rp data/storyteller-v3 data/storyteller-v3-beta49
 [ -e data/storyteller-v3-beta56 ] || cp -Rp data/storyteller-v3 data/storyteller-v3-beta56
 [ -e data/storyteller-v3-beta59 ] || cp -Rp data/storyteller-v3 data/storyteller-v3-beta59
+[ -e data/storyteller-v3-beta61 ] || cp -Rp data/storyteller-v3 data/storyteller-v3-beta61
+[ -e data/storyteller-v2-14-23 ] || cp -Rp data/storyteller data/storyteller-v2-14-23
 docker compose --profile legacy up -d
 STORYTELLER_URL=http://$(ipconfig getifaddr en0):8011 PUBLIC_HOST=$(ipconfig getifaddr en0) node setup.mjs
 STORYTELLER_URL=http://$(ipconfig getifaddr en0):8013 PUBLIC_HOST=$(ipconfig getifaddr en0) node setup.mjs
@@ -245,6 +251,8 @@ STORYTELLER_URL=http://$(ipconfig getifaddr en0):8023 PUBLIC_HOST=$(ipconfig get
 STORYTELLER_URL=http://$(ipconfig getifaddr en0):8033 PUBLIC_HOST=$(ipconfig getifaddr en0) node setup.mjs
 STORYTELLER_URL=http://$(ipconfig getifaddr en0):8043 PUBLIC_HOST=$(ipconfig getifaddr en0) node setup.mjs
 STORYTELLER_URL=http://$(ipconfig getifaddr en0):8053 PUBLIC_HOST=$(ipconfig getifaddr en0) node setup.mjs
+STORYTELLER_URL=http://$(ipconfig getifaddr en0):8031 PUBLIC_HOST=$(ipconfig getifaddr en0) node setup.mjs
+STORYTELLER_URL=http://$(ipconfig getifaddr en0):8063 PUBLIC_HOST=$(ipconfig getifaddr en0) node setup.mjs
 ```
 
 They are not restarted on their own; `docker compose --profile legacy stop`
@@ -337,8 +345,9 @@ the Mac, would be a second one.
 
 This client is written against Storyteller `web-v2.14.21` and still works
 with it, which is what App Review's server runs. It is tested against
-`web-v2.14.23`, the latest stable tag, and the 3.0 beta line at
-`web-v3.0.0-beta.61`, and still checked against `web-v3.0.0-beta.59`,
+`web-v2.14.27`, the latest stable tag, and the 3.0 beta line at
+`web-v3.0.0-beta.68`, and still checked against `web-v2.14.23`,
+`web-v3.0.0-beta.61`, `web-v3.0.0-beta.59`,
 `web-v3.0.0-beta.56`, `web-v3.0.0-beta.49`,
 `web-v3.0.0-beta.46` and `web-v3.0.0-beta.40`. It tells
 the generations apart by feature, not by version string: `GET
