@@ -5097,8 +5097,10 @@ public final class AppModel {
         didSet { meteringMayHaveChanged() }
     }
 
-    /// Whether the connection is one the Wi-Fi-only preference holds large
-    /// downloads back on: cellular, or a Low Data Mode network.
+    /// Whether the connection is one the Wi-Fi-only preference holds downloads
+    /// back on: cellular, or a Low Data Mode network. What it holds back there
+    /// is `DownloadManager.holdsForWiFi`'s to say: everything but a small book
+    /// the reader asked for.
     var isOnMeteredNetwork: Bool { meteredNetworkOverride ?? reachability.isExpensive }
 
     /// Takes `manager` as the download manager, as `connect` builds one.
@@ -5197,14 +5199,19 @@ public final class AppModel {
         case .audiobook: book.audiobook?.fileSize.map(Int64.init)
         case .ebook: book.ebook?.fileSize.map(Int64.init)
         }
-        // Holding back a multi-gigabyte readaloud on cellular is the whole point
-        // of the preference; a small ebook is not worth blocking.
+        // Which downloads Wi-Fi only holds back on a metered connection is
+        // `DownloadManager.holdsForWiFi`'s to say, and nobody else's: the
+        // refusal below and the transfer's own cellular flag both ask it, as
+        // the reader's own (`readersOwn`). Two rules once disagreed: the
+        // refusal let a small book through and the transfer, barred from
+        // cellular, then waited for Wi-Fi at "Starting…".
         //
         // An unknown size is not a known-small one. The server omits fileSize
         // occasionally, and `expected ?? 0` treated that exactly like a file of
         // zero bytes — letting the one case the preference exists for (a
         // multi-hundred-MB readaloud with no reported size) straight through on
-        // cellular. Unknown fails safe: assumed large until proven otherwise.
+        // cellular. Unknown fails safe, and so does zero: assumed large until
+        // proven otherwise.
         let job = DownloadManager.Job(bookUUID: book.uuid, format: format)
         // The reader wanting an ebook a series fetched on its own: the copy,
         // or the transfer still bringing it, becomes theirs with no transfer
@@ -5216,7 +5223,7 @@ public final class AppModel {
             downloadRefusals[job] = nil
             return true
         }
-        if downloads.wifiOnly, isOnMeteredNetwork, expected.map({ $0 > 20_000_000 }) ?? true {
+        if isOnMeteredNetwork, downloads.holdsForWiFi(expectedBytes: expected, readersOwn: true) {
             // On a Mac this fires *while on Wi-Fi* — a Low Data Mode network is
             // constrained, and constrained counts as expensive — so naming
             // Wi-Fi there describes the connection the reader already has.
@@ -5240,6 +5247,20 @@ public final class AppModel {
         // megabytes for a read-along, and with too little room "Not enough
         // space" about a book that was on the device.
         if tookBack, isDownloaded(book, format: format) { return true }
+        // A transfer an earlier build barred from cellular, for a book the rule
+        // now lets through: on mobile data it waits for Wi-Fi however long the
+        // reader looks at "Starting…", and `start` would only find it under
+        // way and leave it. Made again, the new one may use cellular. Only one
+        // that has received nothing, so restarting costs at most the
+        // allowance. Nothing runs between the cancel and `start` claiming the
+        // job again — both are on the main actor, with no await between — so
+        // a reader waiting on the job never sees it gone.
+        if isOnMeteredNetwork, downloads.isHeldOffCellular(job),
+           !downloads.holdsForWiFi(expectedBytes: expected, readersOwn: true)
+        {
+            IssaLog.info("restarting a download held off cellular", ["format": format.rawValue])
+            downloads.cancel(job)
+        }
         // The audiobook's track list is kept with the file, so it can be played
         // with no server. Asked for beside the transfer, not before it: the
         // job is claimed first, so its row appears at once, a second tap finds
@@ -5262,7 +5283,7 @@ public final class AppModel {
                 try? BookContentService(client: session.client).saveManifest(manifest, for: book)
             }
         }
-        await downloads.start(job, expectedBytes: expected)
+        await downloads.start(job, expectedBytes: expected, readersOwn: true)
         return true
     }
 

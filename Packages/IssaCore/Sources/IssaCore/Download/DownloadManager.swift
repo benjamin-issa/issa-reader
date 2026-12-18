@@ -91,12 +91,44 @@ public final class DownloadManager: NSObject {
     }
 
     public private(set) var states: [Job: State] = [:]
-    /// Only download over Wi-Fi. Honoured by the session, not merely by us.
+    /// Only download over Wi-Fi, but for a small book the reader asked for
+    /// (`holdsForWiFi`). Honoured by the session, not merely by us.
     /// Set per request rather than on the session: a background session's
     /// configuration is copied at creation, so toggling it later would do
     /// nothing until the next launch.
     public var wifiOnly = false {
         didSet { UserDefaults.standard.set(wifiOnly, forKey: Self.wifiOnlyKey) }
+    }
+
+    /// The largest download of the reader's own that "Download over Wi-Fi
+    /// only" still lets onto a metered connection: a plain ebook, or a short
+    /// read-along. Holding back a multi-gigabyte read-along on cellular is
+    /// the whole point of the switch; a small book is not worth blocking.
+    public nonisolated static let meteredAllowance: Int64 = 20_000_000
+
+    /// Whether "Download over Wi-Fi only" holds a download back from a
+    /// metered connection. The one rule: the app's refusal and the
+    /// transfer's own `allowsCellularAccess` both ask it, so a book the
+    /// refusal lets through is never then left waiting by the transfer.
+    ///
+    /// Only what the reader asked for is let through, and only at a size the
+    /// server stated and at `meteredAllowance` or under. Whatever is fetched
+    /// for them — the hidden copies for Ask across a series, a book sent to
+    /// the Watch — waits for Wi-Fi whatever its size: a reader who asked to
+    /// spare their data did not ask for anything to be fetched for them on
+    /// it. An unknown size is not a known-small one, and nor is a size of
+    /// zero: either may be a read-along of hundreds of megabytes the server
+    /// did not measure, so both count as large.
+    public nonisolated static func holdsForWiFi(wifiOnly: Bool, expectedBytes: Int64?, readersOwn: Bool) -> Bool {
+        guard wifiOnly else { return false }
+        guard readersOwn, let expectedBytes, expectedBytes > 0 else { return true }
+        return expectedBytes > meteredAllowance
+    }
+
+    /// `holdsForWiFi(wifiOnly:expectedBytes:readersOwn:)`, under this
+    /// manager's own switch.
+    public func holdsForWiFi(expectedBytes: Int64?, readersOwn: Bool) -> Bool {
+        Self.holdsForWiFi(wifiOnly: wifiOnly, expectedBytes: expectedBytes, readersOwn: readersOwn)
     }
 
     public var onFinished: ((Job) -> Void)?
@@ -348,6 +380,23 @@ public final class DownloadManager: NSObject {
     /// reconfigures a manager and needs to see which server it now asks.
     func request(for job: Job) -> URLRequest? { tasks[job]?.originalRequest }
 
+    /// Whether this job's transfer is one Wi-Fi only barred from cellular
+    /// that has not yet received a byte.
+    ///
+    /// What a build before 1.12.1 made of every download under the switch,
+    /// a small book's included: on mobile data it waits for Wi-Fi however
+    /// long the reader looks at "Starting…", and asking again only finds it
+    /// under way. The app restarts one of these when the reader asks for a
+    /// book `holdsForWiFi` now lets through. False when the system no longer
+    /// says what the transfer was made with: left alone, it still finishes
+    /// on the next Wi-Fi, as it always would have.
+    public func isHeldOffCellular(_ job: Job) -> Bool {
+        guard let task = tasks[job], task.countOfBytesReceived == 0,
+              let request = task.originalRequest
+        else { return false }
+        return !request.allowsCellularAccess
+    }
+
     /// The description a task started right now would carry. Internal, for
     /// tests that stand in for the session's own delegate callbacks: a stub
     /// task stamped by hand is a stub whose staleness is decided by the test
@@ -369,7 +418,15 @@ public final class DownloadManager: NSObject {
     public func clear(_ job: Job) { states[job] = nil }
 
     /// Starts, or resumes, a download.
-    public func start(_ job: Job, expectedBytes: Int64? = nil) async {
+    ///
+    /// - Parameters:
+    ///   - expectedBytes: the size the server states, for the free-space
+    ///     check and for Wi-Fi only's allowance.
+    ///   - readersOwn: whether the reader asked for this download. Only
+    ///     `AppModel.download` says so; everything fetched for them keeps
+    ///     the default and, under Wi-Fi only, stays off cellular whatever
+    ///     its size (`holdsForWiFi`).
+    public func start(_ job: Job, expectedBytes: Int64? = nil, readersOwn: Bool = false) async {
         guard states[job]?.isActive != true else { return }
 
         if let expectedBytes,
@@ -397,7 +454,10 @@ public final class DownloadManager: NSObject {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
         request.setValue(baseURL.absoluteString, forHTTPHeaderField: "Origin")
-        request.allowsCellularAccess = !wifiOnly
+        // The rule the app's refusal asks, so the two never disagree: a small
+        // book the refusal let through, held off cellular here, sat at
+        // "Starting…" on mobile data until the next Wi-Fi.
+        request.allowsCellularAccess = !holdsForWiFi(expectedBytes: expectedBytes, readersOwn: readersOwn)
 
         // A cancel that arrived during the await above had no task to act on.
         // Honour it here, before a task is created and resumed for a transfer

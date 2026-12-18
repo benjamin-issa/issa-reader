@@ -50,9 +50,13 @@ public enum SeriesEbookPlan {
         case fetch
         /// Wait: "Download over Wi-Fi only" is on and the connection is
         /// metered. Whatever the size, unlike the reader's own downloads,
-        /// which that switch holds back only over 20 MB: a reader who asked
-        /// to spare their data did not ask for anything to be fetched for
-        /// them on it.
+        /// which that switch holds back only over
+        /// `DownloadManager.meteredAllowance`: a reader who asked to spare
+        /// their data did not ask for anything to be fetched for them on it.
+        /// The transfer itself agrees once it is made: started without
+        /// `readersOwn`, `DownloadManager.holdsForWiFi` keeps it off cellular
+        /// under the switch, so one made on Wi-Fi waits if the reader moves
+        /// to mobile data.
         case hold
     }
 
