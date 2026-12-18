@@ -664,7 +664,6 @@ public struct ReaderView: View {
             }
             .presentationDetents([.medium, .large], selection: $askDetent)
             .presentationBackground(Palette.paper)
-            .latestPlaceAlert(model: model)
         }
         #endif
         // Reopened from a notification tap, whichever platform it arrived on.

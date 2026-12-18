@@ -183,7 +183,17 @@ struct AskSheet: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Palette.paper)
+        #if os(macOS)
         .sheet(isPresented: $showsSettings) { settingsSheet }
+        #else
+        // The reader's "Go to your latest place?" question, here because on
+        // the iPhone and iPad this sheet covers the page: shown by this sheet,
+        // or by its own settings sheet while that one is up, and never by
+        // both, which UIKit would refuse. The Mac's Ask is a popover, which
+        // leaves the reader window's own alert free to show.
+        .latestPlaceAlert(model: model, isTopmost: !showsSettings)
+        .sheet(isPresented: $showsSettings) { settingsSheet.latestPlaceAlert(model: model) }
+        #endif
         // Keyed on whether the book has finished opening. The sparkle opens
         // this sheet while the book is still laying out, when there is no file
         // to warm up from, and a bare `.task` ran once, found nothing, and was
