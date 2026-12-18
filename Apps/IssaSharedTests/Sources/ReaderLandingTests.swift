@@ -41,11 +41,14 @@ struct ReaderLandingTests {
     static var storedAt: Date {
         StoredPosition(locator: audioLocator("OEBPS/Audio/track2.mp3", nil), timestamp: storedMillis).writtenAt
     }
-    /// An anchor's stamp is epoch **seconds**. One second either side of the
-    /// position: a slip between the two units puts the anchor decades away
-    /// from it, on the wrong side of one of these.
+    /// An anchor's stamp is epoch **seconds**. A second after the position,
+    /// and a minute before it: a slip between the two units puts the anchor
+    /// decades away from it, on the wrong side of one of these.
     static let secondAfter = storedMillis / 1000 + 1
-    static let secondBefore = storedMillis / 1000 - 1
+    static let secondBefore = storedMillis / 1000 - 60
+    /// Written with the position by the audiobook engine, whose two readings
+    /// of the clock can put the anchor a millisecond before it.
+    static let millisecondBefore = storedMillis / 1000 - 0.001
 
     /// The drive-then-read case. The stored href is a track, so no spine item
     /// matches it; the anchor names the same track and an offset, and the
@@ -138,6 +141,22 @@ struct ReaderLandingTests {
             stored: Self.audioLocator("OEBPS/Audio/track2.mp3", 0.1),
             storedAt: Self.storedAt,
             anchor: AudioAnchor(audioHref: "OEBPS/Audio/track2.mp3", offset: 1.0, writtenAt: Self.secondAfter),
+            package: package, timeline: Self.timeline(package))
+
+        #expect(landing.how == .audioAnchor)
+        #expect(landing.index == 1)
+    }
+
+    /// This device's own listening: the engine wrote the position and its
+    /// anchor together, the anchor's clock reading a millisecond earlier.
+    /// They are one record, and the anchor's sentence is the exact place.
+    @Test("an anchor written with the stored position lands on its sentence")
+    func anAnchorWrittenWithThePositionLandsOnItsSentence() throws {
+        let package = try Self.package()
+        let landing = ReaderModel.resolveLanding(
+            stored: Self.audioLocator("OEBPS/Audio/track2.mp3", 0.1),
+            storedAt: Self.storedAt,
+            anchor: AudioAnchor(audioHref: "OEBPS/Audio/track2.mp3", offset: 1.0, writtenAt: Self.millisecondBefore),
             package: package, timeline: Self.timeline(package))
 
         #expect(landing.how == .audioAnchor)

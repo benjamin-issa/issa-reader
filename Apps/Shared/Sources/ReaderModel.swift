@@ -156,6 +156,20 @@ public final class ReaderModel {
     @ObservationIgnored private var lastLatestPlaceCheck: Date?
     /// Whether a check, or the move Go There asked for, is under way.
     @ObservationIgnored private var latestPlaceBusy = false
+    /// When the offer on screen was put up, for `latestPlaceUnseenAfter`.
+    @ObservationIgnored private var latestPlaceOfferedAt: Date?
+    /// The page on screen when the offer was put up. The page can only move
+    /// from it if the alert never came up.
+    @ObservationIgnored private var latestPlaceOfferedOn: SettledPlace?
+    /// How long an offer may be up before a page turned underneath it is taken
+    /// to mean the question was never seen, in seconds.
+    ///
+    /// The question is an alert, and nothing can be turned while an alert is
+    /// on screen. A page that moved under an offer this old moved because the
+    /// alert never came up — refused by a presentation it could not reach, or
+    /// lost as a sheet went down — and holding the reader's saves for a
+    /// question they cannot see would lose the whole session's reading.
+    var latestPlaceUnseenAfter: TimeInterval = 3
     /// Where the offer on screen would land, worked out when it was made, so
     /// that Go There goes where the message said — with the anchor the
     /// decision read — and has nothing left to wait for.
@@ -238,6 +252,10 @@ public final class ReaderModel {
         latestPlaceLanding = (offer.id, landing)
         latestPlaceBusy = false
         latestPlaceOffer = offer
+        latestPlaceOfferedAt = Date()
+        latestPlaceOfferedOn = currentPage.map {
+            SettledPlace(chapter: chapterIndex, offset: $0.characterRange.location)
+        }
         IssaLog.info("latest place checked", [
             "book": book.uuid, "outcome": "offered", "landing": landing.how.rawValue,
             "chapter": String(index),
@@ -263,6 +281,8 @@ public final class ReaderModel {
     public func answerLatestPlace(_ offer: LatestPlaceOffer, goThere: Bool) {
         guard latestPlaceOffer?.id == offer.id else { return }
         latestPlaceOffer = nil
+        latestPlaceOfferedAt = nil
+        latestPlaceOfferedOn = nil
         let landing = latestPlaceLanding?.offer == offer.id ? latestPlaceLanding?.landing : nil
         latestPlaceLanding = nil
         guard goThere else {
@@ -337,6 +357,8 @@ public final class ReaderModel {
         latestPlaceTask?.cancel()
         latestPlaceBusy = false
         latestPlaceOffer = nil
+        latestPlaceOfferedAt = nil
+        latestPlaceOfferedOn = nil
         latestPlaceLanding = nil
         if withdrew {
             IssaLog.info("latest place check withdrawn", [
@@ -344,6 +366,20 @@ public final class ReaderModel {
             ])
         }
         if releasingHold { releaseLatestPlaceHold() }
+    }
+
+    /// Whether the offer up now was never seen: up for a while, with the page
+    /// moved since it was put up — which an alert on screen does not allow. A
+    /// page turned while the server was being asked, before the offer, does
+    /// not count. See `latestPlaceUnseenAfter`.
+    private func latestPlaceQuestionWentUnseen() -> Bool {
+        guard latestPlaceOffer != nil, let offeredAt = latestPlaceOfferedAt,
+              let offeredOn = latestPlaceOfferedOn,
+              Date().timeIntervalSince(offeredAt) >= latestPlaceUnseenAfter,
+              let page = currentPage
+        else { return false }
+        let here = SettledPlace(chapter: chapterIndex, offset: page.characterRange.location)
+        return !offeredOn.covers(here, page: page.characterRange)
     }
 
     /// Lifts the hold, and writes what waited on it.
@@ -1290,7 +1326,7 @@ public final class ReaderModel {
                 // exact. Only for an anchor that would have been used: one
                 // older than the position is set aside whatever it names.
                 if position.locator.isAudioScaled, let anchor {
-                    if !anchor.isNewerThan(position.writtenAt) {
+                    if !Self.anchorOutranks(anchor, storedAt: position.writtenAt) {
                         IssaLog.info("audio anchor older than stored position", [
                             "book": book.title, "anchorHref": anchor.audioHref,
                         ])
@@ -1451,7 +1487,10 @@ public final class ReaderModel {
             // Only for a book that narrates here: a local book added as text has
             // an overlay this device will never play, and an anchor into it
             // would be a place on a clock nothing runs.
-            if let fragment = restoredSentenceID, self.timeline != nil,
+            // And not when the stored chapter would not open: the page on
+            // screen is not the place, and an anchor from it would start the
+            // car at the front of the book.
+            if !keptPlace, let fragment = restoredSentenceID, self.timeline != nil,
                let entry = timeline.entry(
                    forFragment: fragment, inDocument: package.spine[chapterIndex].href),
                storedAnchor == nil
@@ -1909,6 +1948,24 @@ public final class ReaderModel {
         let how: How
     }
 
+    /// How much older than the stored position an anchor may be and still
+    /// count as written with it, in seconds.
+    ///
+    /// The audiobook engine writes an audio position and its anchor together,
+    /// each stamped with its own reading of the clock, and the anchor's can
+    /// fall a millisecond or two before the position's. Judged strictly, this
+    /// device's own listening then opened the book by the audio fraction, a
+    /// few points out, rather than on the sentence the anchor names. A
+    /// position written by another device since is minutes or days newer, not
+    /// seconds.
+    static let anchorSameMoment: TimeInterval = 5
+
+    /// Whether an anchor should place the book rather than the stored
+    /// position's own fraction: written after the position, or with it.
+    static func anchorOutranks(_ anchor: AudioAnchor, storedAt: Date?) -> Bool {
+        anchor.isNewerThan(storedAt.map { $0.addingTimeInterval(-anchorSameMoment) })
+    }
+
     /// Turns a stored position into a chapter to open at.
     ///
     /// A pure function of what is known, so the reverse of the listening
@@ -1965,7 +2022,7 @@ public final class ReaderModel {
                         type: "application/xhtml+xml",
                         locations: .init(fragments: [placed.entry.fragmentID]),
                     ),
-                    how: anchor.isNewerThan(storedAt) ? .audioAnchor : .olderAudioAnchor)
+                    how: Self.anchorOutranks(anchor, storedAt: storedAt) ? .audioAnchor : .olderAudioAnchor)
             }
         } : nil
         if let placed, placed.how == .audioAnchor { return placed }
@@ -4498,9 +4555,24 @@ public final class ReaderModel {
         // newer place can hold them. Nothing is claimed: the save is owed,
         // and made when the hold lifts (`releaseLatestPlaceHold`).
         if holdsSavesForLatestPlace {
-            saveWaitingOnLatestPlace = true
-            IssaLog.info("position not saved", ["book": book.title, "reason": "awaitingLatestPlace"])
-            return
+            guard latestPlaceQuestionWentUnseen() else {
+                saveWaitingOnLatestPlace = true
+                IssaLog.info("position not saved", ["book": book.title, "reason": "awaitingLatestPlace"])
+                return
+            }
+            // Never seen, so never answered: the reader read on as before
+            // there was a question, and this save is theirs. The place is not
+            // taken as known, and the gap is cleared, so the next time the
+            // reader is on screen or the app comes to the front, it is asked
+            // again (and this save, newer, is what it is compared with).
+            IssaLog.warning("latest place question unseen", ["book": book.uuid])
+            latestPlaceOffer = nil
+            latestPlaceOfferedAt = nil
+        latestPlaceOfferedOn = nil
+            latestPlaceLanding = nil
+            lastLatestPlaceCheck = nil
+            holdsSavesForLatestPlace = false
+            saveWaitingOnLatestPlace = false
         }
         guard let shown = placeOnScreen() else {
             IssaLog.info("position not saved", ["book": book.title, "reason": "noPage"])

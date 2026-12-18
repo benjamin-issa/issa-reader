@@ -33,8 +33,8 @@ class ReaderLandingTest : AppSuite() {
 
     /**
      * When the place was written, as a server stamps it: epoch milliseconds,
-     * a realistic one. Anchors are stamped in epoch seconds, a second either
-     * side of it, so a slip between the two units turns every answer round.
+     * a realistic one. Anchors are stamped in epoch seconds, a second after or a
+     * minute before it, so a slip between the two units turns every answer round.
      */
     private val placeWrittenAt = 1_766_000_000_000.0
 
@@ -44,8 +44,11 @@ class ReaderLandingTest : AppSuite() {
     /** An anchor written a second after the place: the car went on playing after the place was saved. */
     private fun newerAnchor(href: String, offset: Double = 1.0) = AudioAnchor(audioHref = href, offset = offset, writtenAt = placeWrittenAt / 1000 + 1)
 
-    /** An anchor written a second before it: the voice stopped, and the reader read on. */
-    private fun olderAnchor(href: String, offset: Double = 1.0) = AudioAnchor(audioHref = href, offset = offset, writtenAt = placeWrittenAt / 1000 - 1)
+    /** An anchor written a minute before it: the voice stopped, and the reader read on. */
+    private fun olderAnchor(href: String, offset: Double = 1.0) = AudioAnchor(audioHref = href, offset = offset, writtenAt = placeWrittenAt / 1000 - 60)
+
+    /** An anchor written with the place by the audiobook engine, its clock reading a millisecond earlier. */
+    private fun sameMomentAnchor(href: String, offset: Double = 1.0) = AudioAnchor(audioHref = href, offset = offset, writtenAt = placeWrittenAt / 1000 - 0.001)
 
     /** An audio position written by the car lands on the sentence its anchor names. */
     @Test
@@ -141,6 +144,26 @@ class ReaderLandingTest : AppSuite() {
         assertEquals(ReaderModel.Landing.How.AUDIO_ANCHOR, landing.how)
         assertEquals(1, landing.index)
         assertEquals(listOf("ch02-s0"), landing.restoring?.locations?.fragments)
+    }
+
+    /**
+     * This device's own listening: the engine wrote the place and its anchor
+     * together, the anchor's clock a millisecond earlier. They are one record,
+     * and the anchor's sentence is the exact place.
+     */
+    @Test
+    fun anAnchorWrittenWithThePlaceLandsOnItsSentence() {
+        val epubPackage = epubPackage()
+        earlyLanding(epubPackage)
+        val landing = ReaderModel.resolveLanding(
+            stored = audioLocator("OEBPS/Audio/track2.mp3", 0.1),
+            storedAt = storedAt,
+            anchor = sameMomentAnchor("OEBPS/Audio/track2.mp3"),
+            epubPackage = epubPackage, timeline = SmilParser.timeline(epubPackage),
+        )
+
+        assertEquals(ReaderModel.Landing.How.AUDIO_ANCHOR, landing.how)
+        assertEquals(1, landing.index)
     }
 
     /** An older anchor is still better than the front of the book, for a place with no fraction to go by. */
