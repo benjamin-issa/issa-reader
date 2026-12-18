@@ -11,8 +11,9 @@ import Testing
 /// (~79 MB for five hours of narration, since the aligner embeds the audio), so
 /// it is not committed: it is kept in the local stack's store, one folder per
 /// server tag, at `Tools/docker/data/real-alignment/web-v2.14.21/pw2.epub` —
-/// `web-v2.14.23/` holds the same file — and copied to `/tmp/pw2.epub` for a
-/// run. Produce a fresh one with:
+/// `web-v2.14.23/` and `web-v2.14.27/` hold the same bytes, since upgrading a
+/// server does not re-align its books — and copied to `/tmp/pw2.epub` for a
+/// run, from the current pin's folder. Produce a fresh one with:
 ///
 ///   cd Tools/docker && PUBLIC_HOST=$(ipconfig getifaddr en0) node setup.mjs
 ///   # import a book with audio, POST /api/v2/books/{id}/process, then
