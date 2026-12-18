@@ -277,9 +277,11 @@ public struct ReaderView: View {
     /// now one ⌥⌘P away — the arrows did nothing at all until the page was
     /// clicked, and nothing on screen said why.
     @FocusState private var pageHasKeyboardFocus: Bool
+    /// The latest-place alert among them: on the Mac it is a sheet on the
+    /// window, and takes the keyboard the same way.
     private var anySheetShowing: Bool {
         showsPlayer || showsContents || showsSearch || showsAnnotations || showsTypography
-            || showsAsk
+            || showsAsk || model.latestPlaceOffer != nil
     }
     #endif
 
@@ -517,6 +519,10 @@ public struct ReaderView: View {
             // down on quit), an update SwiftUI then had to run again.
             Task { @MainActor in app.readerDidClose(model) }
         }
+        // Another device has read this book further since this reader landed:
+        // go there, or stay here. At body level like the sheets, so it is in
+        // the hierarchy whatever the phase.
+        .latestPlaceAlert(model: model)
         #if os(iOS) || os(macOS)
         // Handoff: the same book, at the same place, on the Mac or the iPad.
         // Not for a book from the reader's own files, which PRIVACY.md keeps
@@ -2746,5 +2752,45 @@ struct PageAccessibility: ViewModifier {
         #elseif canImport(UIKit)
         UIAccessibility.post(notification: .pageScrolled, argument: model.spokenPagePosition)
         #endif
+    }
+}
+
+extension View {
+    /// The question put when another device has read the book further than the
+    /// place this reader is on: "Go to your latest place?", with Go There and
+    /// Stay Here.
+    ///
+    /// One spelling for every reader surface, which is every screen that draws
+    /// `ChapterNoticeBanner`: the phone's, the iPad's and the Mac's reader, and
+    /// the television's read-along screen. A surface that never drew it would
+    /// leave the model holding its saves for an answer nobody can give.
+    ///
+    /// Stay Here is the cancel role, so Escape on the Mac and Menu on the
+    /// remote both mean it, and an answer the reader did not mean to give costs
+    /// nothing: it writes no place by itself. The binding's setter does
+    /// nothing, because both buttons answer through the model, which takes the
+    /// offer down before anything else; taking it down here as well would race
+    /// that answer.
+    ///
+    /// `onAnswer` runs after the model has the answer, for a surface with
+    /// something of its own to do then: the television starts the voice the
+    /// question kept from starting.
+    func latestPlaceAlert(model: ReaderModel, onAnswer: @escaping @MainActor () -> Void = {}) -> some View {
+        alert(
+            ReaderModel.latestPlaceTitle,
+            isPresented: Binding(get: { model.latestPlaceOffer != nil }, set: { _ in }),
+            presenting: model.latestPlaceOffer,
+        ) { offer in
+            Button(ReaderModel.latestPlaceGoThere) {
+                model.answerLatestPlace(offer, goThere: true)
+                onAnswer()
+            }
+            Button(ReaderModel.latestPlaceStayHere, role: .cancel) {
+                model.answerLatestPlace(offer, goThere: false)
+                onAnswer()
+            }
+        } message: { offer in
+            Text(offer.message)
+        }
     }
 }
