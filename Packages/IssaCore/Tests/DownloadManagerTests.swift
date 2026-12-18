@@ -929,6 +929,8 @@ struct DownloadFenceTests {
         await settle { subject.state(for: job)?.fraction == 0.5 }
         #expect(subject.state(for: job)?.fraction == 0.5, "the restarted transfer is under way")
 
+        var failed: [DownloadManager.Job] = []
+        subject.onFailed = { failed.append($0) }
         // The system reclaims it: a cancellation nobody here asked for.
         subject.urlSession(
             URLSession.shared, task: restarted,
@@ -938,6 +940,29 @@ struct DownloadFenceTests {
         #expect(subject.state(for: job)?.isFailure == true,
                 "swallowed as a pause, the row stays at downloading with nothing behind it")
         #expect(!subject.hasTask(for: job))
+        #expect(failed == [job], "an interruption nobody asked for is a failure its caller is told of")
+        await subject.shutDown()
+    }
+
+    /// The app's own cancel is not a failure: whoever cancelled already knows.
+    @Test("a cancel the app asked for is not reported as a failure")
+    func aCancelIsNotAFailure() async {
+        let subject = manager(books: temporary())
+        let job = DownloadManager.Job(bookUUID: "b", format: .ebook)
+        var failed: [DownloadManager.Job] = []
+        subject.onFailed = { failed.append($0) }
+        await subject.start(job)
+        let task = URLSession.shared.downloadTask(with: unreachableServer.appending(path: "file"))
+        task.taskDescription = subject.liveTaskDescription(for: job)
+
+        subject.cancel(job)
+        subject.urlSession(
+            URLSession.shared, task: task,
+            didCompleteWithError: NSError(domain: NSURLErrorDomain, code: NSURLErrorCancelled))
+        for _ in 0 ..< 5 { await Task.yield() }
+
+        #expect(failed.isEmpty)
+        #expect(subject.state(for: job) == nil)
         await subject.shutDown()
     }
 

@@ -201,6 +201,113 @@ public struct BookContentService: Sendable {
         return try? JSONDecoder().decode(AudiobookManifest.self, from: data)
     }
 
+    // MARK: - Ebooks fetched for "Ask across a series"
+
+    /// The side file that marks a book's ebook as a copy fetched on its own
+    /// for "Ask across a series", which the reader did not ask for and is not
+    /// shown as downloaded anywhere they look at books.
+    ///
+    /// Beside the ebook and named for it, and, like the audiobook's track
+    /// list, never ending in `.epub`: `decodeFilename` does not take it for an
+    /// edition, so it is not counted as a download, listed as a row or swept
+    /// as an orphan. The ebook beside it is an ordinary file in every other
+    /// respect, so the reader wanting it is a matter of deleting this and
+    /// nothing else: no transfer, no second copy.
+    ///
+    /// Written before the transfer starts, so the copy is hidden from the
+    /// moment it exists, even when it lands while the app is not running.
+    public static func seriesHiddenMarkerURL(in directory: URL? = nil, bookUUID: String) -> URL {
+        (directory ?? defaultDirectory())
+            .appending(path: "\(bookUUID.safePathComponent)\(seriesHiddenSuffix)")
+    }
+
+    static let seriesHiddenSuffix = "-ebook.series-hidden"
+
+    /// Whether this book's ebook is, or is on its way to being, a hidden copy.
+    public static func isSeriesHidden(bookUUID: String, in directory: URL? = nil) -> Bool {
+        FileManager.default.fileExists(
+            atPath: seriesHiddenMarkerURL(in: directory, bookUUID: bookUUID).path)
+    }
+
+    /// Marks this book's ebook as a hidden copy. Throws when the marker could
+    /// not be written, in which case nothing may be fetched under it: a copy
+    /// that landed with no marker would be a visible download nobody asked for.
+    public static func markSeriesHidden(bookUUID: String, in directory: URL? = nil) throws {
+        let directory = directory ?? defaultDirectory()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try Data().write(to: seriesHiddenMarkerURL(in: directory, bookUUID: bookUUID))
+    }
+
+    /// Takes the mark away, leaving any ebook beside it as an ordinary
+    /// download: how a hidden copy becomes the reader's.
+    public static func unmarkSeriesHidden(bookUUID: String, in directory: URL? = nil) {
+        try? FileManager.default.removeItem(at: seriesHiddenMarkerURL(in: directory, bookUUID: bookUUID))
+    }
+
+    /// The uuid a marker's filename encodes, bare uuids only, for the reason
+    /// `decodeFilename` gives.
+    static func decodeSeriesHiddenMarker(_ name: String) -> String? {
+        guard name.hasSuffix(seriesHiddenSuffix) else { return nil }
+        let uuid = String(name.dropLast(seriesHiddenSuffix.count))
+        return uuid.isBareUUID ? uuid : nil
+    }
+
+    /// One read of the Books directory: which editions are on disk, and which
+    /// books carry the hidden-copy mark.
+    public struct DirectoryReading: Sendable, Equatable {
+        /// Every file this app can name, by book. Hidden copies included: they
+        /// are files on the device, and what is derived from them (the
+        /// question index) goes when they do.
+        public var editions: [String: Set<Format>]
+        /// Books with a marker, whether or not their ebook has arrived.
+        public var seriesHidden: Set<String>
+
+        public init(editions: [String: Set<Format>] = [:], seriesHidden: Set<String> = []) {
+            self.editions = editions
+            self.seriesHidden = seriesHidden
+        }
+
+        /// Books whose ebook on the device is a hidden copy.
+        public var seriesHiddenEbooks: Set<String> {
+            seriesHidden.filter { editions[$0]?.contains(.ebook) == true }
+        }
+
+        /// Every book with a file the reader can see: an ebook that is a
+        /// hidden copy is not one, and a book with nothing else is left out.
+        public var visibleEditions: [String: Set<Format>] {
+            var visible = editions
+            for uuid in seriesHidden {
+                guard var formats = visible[uuid] else { continue }
+                formats.remove(.ebook)
+                visible[uuid] = formats.isEmpty ? nil : formats
+            }
+            return visible
+        }
+    }
+
+    /// The Books directory, read once, with the marks beside the editions.
+    ///
+    /// Throws, and answers an absent directory with nothing, for the reasons
+    /// `downloadedBookUUIDs` gives.
+    public static func readDirectory(in directory: URL? = nil) throws -> DirectoryReading {
+        let directory = directory ?? preparedDefaultDirectory
+        let names: [String]
+        do {
+            names = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            return DirectoryReading()
+        }
+        var reading = DirectoryReading()
+        for name in names {
+            if let named = decodeFilename(name) {
+                reading.editions[named.bookUUID, default: []].insert(named.format)
+            } else if let uuid = decodeSeriesHiddenMarker(name) {
+                reading.seriesHidden.insert(uuid)
+            }
+        }
+        return reading
+    }
+
     /// Whether any edition of this book that carries text is still on the device.
     ///
     /// The question a removal has to ask before it releases what a download left
@@ -372,19 +479,7 @@ public struct BookContentService: Sendable {
     public static func downloadedEditions(
         in directory: URL? = nil,
     ) throws -> [String: Set<Format>] {
-        let directory = directory ?? preparedDefaultDirectory
-        let names: [String]
-        do {
-            names = try FileManager.default.contentsOfDirectory(atPath: directory.path)
-        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-            return [:]
-        }
-        var editions: [String: Set<Format>] = [:]
-        for name in names {
-            guard let named = decodeFilename(name) else { continue }
-            editions[named.bookUUID, default: []].insert(named.format)
-        }
-        return editions
+        try readDirectory(in: directory).editions
     }
 
     /// The uuid a download's filename encodes, or nil if it is not one of ours.
@@ -510,6 +605,11 @@ public struct BookContentService: Sendable {
         if format == .audiobook {
             try? FileManager.default.removeItem(
                 at: manifestURL(in: directory, bookUUID: bookUUID))
+        }
+        // And the mark belongs to the ebook: one left behind would hide the
+        // next ebook of this book the reader downloads.
+        if format == .ebook {
+            unmarkSeriesHidden(bookUUID: bookUUID, in: directory)
         }
     }
 }

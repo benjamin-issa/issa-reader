@@ -63,6 +63,8 @@ struct DownloadValidationTests {
         let subject = manager(books: books)
         var finished: [DownloadManager.Job] = []
         subject.onFinished = { finished.append($0) }
+        var failed: [DownloadManager.Job] = []
+        subject.onFailed = { failed.append($0) }
 
         let destination = try await finish(answer, as: format, on: subject, root: root, books: books)
 
@@ -70,6 +72,8 @@ struct DownloadValidationTests {
         #expect(subject.state(for: job)?.isFailure == true, "a page was taken for the book")
         #expect(!FileManager.default.fileExists(atPath: destination.path))
         #expect(finished.isEmpty, "onFinished would have put it on the shelf as downloaded")
+        // Told, so a series' hidden ebook can take its mark away with it.
+        #expect(failed == [job])
         await subject.shutDown()
     }
 

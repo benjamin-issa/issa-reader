@@ -80,6 +80,14 @@ public struct DownloadsInventory: Sendable, Equatable {
         public var askIndexBytes: Int64
         /// Room left on the volume, or 0 where the platform will not say.
         public var freeBytes: Int64
+        /// Books whose ebook carries the mark of a copy fetched for "Ask
+        /// across a series" (`BookContentService.seriesHiddenMarkerURL`).
+        /// Their files are in `files` like any other; this says which ebooks
+        /// are listed under their own heading rather than as downloads.
+        public var seriesHidden: Set<String>
+        /// The on-device search model, staging folders included
+        /// (`StorageRoot/AskModels`). Zero where Ask is not built.
+        public var searchModelBytes: Int64
 
         public init(
             files: [FileKey: Int64] = [:],
@@ -89,6 +97,8 @@ public struct DownloadsInventory: Sendable, Equatable {
             publisherFontBytes: Int64 = 0,
             askIndexBytes: Int64 = 0,
             freeBytes: Int64 = 0,
+            seriesHidden: Set<String> = [],
+            searchModelBytes: Int64 = 0,
         ) {
             self.files = files
             self.booksDirectoryBytes = booksDirectoryBytes
@@ -97,6 +107,8 @@ public struct DownloadsInventory: Sendable, Equatable {
             self.publisherFontBytes = publisherFontBytes
             self.askIndexBytes = askIndexBytes
             self.freeBytes = freeBytes
+            self.seriesHidden = seriesHidden
+            self.searchModelBytes = searchModelBytes
         }
     }
 
@@ -113,7 +125,15 @@ public struct DownloadsInventory: Sendable, Equatable {
     }
 
     /// Every downloaded edition, largest first.
+    ///
+    /// Not the ebooks fetched for "Ask across a series": those are
+    /// `seriesItems`, listed under their own heading on the Downloads screen
+    /// alone, and nowhere a reader looks at what they downloaded.
     public let items: [DownloadedItem]
+    /// The ebooks fetched on their own for "Ask across a series", of books
+    /// still in the library, by title. One whose book has left is an orphan
+    /// like any other file, and goes with the orphans.
+    public let seriesItems: [DownloadedItem]
     /// Bytes per format, for the storage bar's bands.
     public let byFormat: [BookContentService.Format: Int64]
     /// Bytes in the Books directory that no row above accounts for.
@@ -144,6 +164,8 @@ public struct DownloadsInventory: Sendable, Equatable {
     public let publisherFontBytes: Int64
     public let askIndexBytes: Int64
     public let freeBytes: Int64
+    /// The on-device search model, with its staging folders.
+    public let searchModelBytes: Int64
     /// The Books directory as a whole — rows plus `unaccountedBytes`.
     public let bookFileBytes: Int64
 
@@ -151,9 +173,16 @@ public struct DownloadsInventory: Sendable, Equatable {
         books: [], downloaded: [], sizes: Sizes())
 
     /// Everything this app is using, which is what the headline reports.
+    ///
+    /// The series' ebooks are in `bookFileBytes` already, being files in the
+    /// Books directory like any other.
     public var totalBytes: Int64 {
         bookFileBytes + extractedAudioBytes + coverBytes + publisherFontBytes + askIndexBytes
+            + searchModelBytes
     }
+
+    /// The series' ebooks together, for their band of the storage bar.
+    public var seriesBytes: Int64 { Self.bytes(of: seriesItems) }
 
     /// The rows' own total — "4 books · 1.4 GB" counts these, not the caches.
     public var itemBytes: Int64 { Self.bytes(of: items) }
@@ -189,6 +218,7 @@ public struct DownloadsInventory: Sendable, Equatable {
     ///   - sizes: what the disk holds, from `scan` or from a test.
     public init(books: [Book], downloaded: Set<String>, sizes: Sizes) {
         var found: [DownloadedItem] = []
+        var series: [DownloadedItem] = []
         var totals: [BookContentService.Format: Int64] = [:]
         // Bounded by what is actually on the device, not by the library.
         // `isDownloaded` is a `stat` per book per format, so asking it for a
@@ -198,10 +228,22 @@ public struct DownloadsInventory: Sendable, Equatable {
         // load-bearing and is why this loop is shaped the way it is.
         for book in books where downloaded.contains(book.uuid) {
             for format in BookContentService.Format.allCases {
+                // A hidden copy is not the reader's download, even beside an
+                // audiobook that is.
+                if format == .ebook, sizes.seriesHidden.contains(book.uuid) { continue }
                 guard let bytes = sizes.files[FileKey(bookUUID: book.uuid, format: format)]
                 else { continue }
                 found.append(DownloadedItem(book: book, format: format, bytes: bytes))
                 totals[format, default: 0] += bytes
+            }
+        }
+        // As bounded as the loop above: by the marks on the disk, which are
+        // the series' few earlier books, not by the library.
+        if !sizes.seriesHidden.isEmpty {
+            for book in books where sizes.seriesHidden.contains(book.uuid) {
+                guard let bytes = sizes.files[FileKey(bookUUID: book.uuid, format: .ebook)]
+                else { continue }
+                series.append(DownloadedItem(book: book, format: .ebook, bytes: bytes))
             }
         }
 
@@ -214,6 +256,11 @@ public struct DownloadsInventory: Sendable, Equatable {
                 > ($1.bytes, $0.book.title, $0.format.rawValue)
         }
         byFormat = totals
+        // By title, so the rows stay where they are while one is removed:
+        // they are few and of a size, and "largest first" would only shuffle.
+        seriesItems = series.sorted {
+            ($0.book.title.localizedLowercase, $0.book.uuid) < ($1.book.title.localizedLowercase, $1.book.uuid)
+        }
 
         let known = Set(books.map(\.uuid))
         let unclaimed = sizes.files.keys.filter { !known.contains($0.bookUUID) }.sorted()
@@ -223,12 +270,14 @@ public struct DownloadsInventory: Sendable, Equatable {
         // Clamped: the directory total and the per-file sizes are two reads of
         // a directory a background transfer may have written to in between, and
         // a negative "unaccounted" would draw a band going the wrong way.
-        unaccountedBytes = max(0, sizes.booksDirectoryBytes - found.reduce(0) { $0 + $1.bytes })
+        unaccountedBytes = max(
+            0, sizes.booksDirectoryBytes - Self.bytes(of: found) - Self.bytes(of: series))
         extractedAudioBytes = sizes.extractedAudioBytes
         coverBytes = sizes.coverBytes
         publisherFontBytes = sizes.publisherFontBytes
         askIndexBytes = sizes.askIndexBytes
         freeBytes = sizes.freeBytes
+        searchModelBytes = sizes.searchModelBytes
     }
 
     /// The same thing spelled as a function, which is how the call sites read.
@@ -294,6 +343,10 @@ public struct DownloadsInventory: Sendable, Equatable {
         for entry in entries {
             let bytes = Int64((try? entry.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
             sizes.booksDirectoryBytes += bytes
+            if let marked = BookContentService.decodeSeriesHiddenMarker(entry.lastPathComponent) {
+                sizes.seriesHidden.insert(marked)
+                continue
+            }
             guard let named = BookContentService.decodeFilename(entry.lastPathComponent)
             else { continue }
             sizes.files[FileKey(bookUUID: named.bookUUID, format: named.format)] = bytes
@@ -312,6 +365,10 @@ public struct DownloadsInventory: Sendable, Equatable {
             // therefore never written — sizing it there costs one failed
             // directory read and reports the zero that is true.
             sizes.askIndexBytes = directorySize(StorageRoot.directory("Ask"))
+            // Must match `CoreMLEmbeddingModel.modelDirectory`'s parent, which
+            // holds the model and its `.downloading-*` staging folders. Never
+            // written on tvOS, which has no Ask, so it reads as nothing there.
+            sizes.searchModelBytes = directorySize(StorageRoot.directory("AskModels"))
             sizes.freeBytes = DiskSpace.available(at: StorageRoot.url) ?? 0
         }
 

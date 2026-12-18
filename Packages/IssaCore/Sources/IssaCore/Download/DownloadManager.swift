@@ -100,6 +100,17 @@ public final class DownloadManager: NSObject {
     }
 
     public var onFinished: ((Job) -> Void)?
+    /// Told when a transfer under way ends in failure: the server's answer,
+    /// a refused file, an interruption the app did not ask for, or a session
+    /// the daemon took away. Not for a pause or a cancel the app asked for,
+    /// and not for a start refused before a transfer existed, which its
+    /// caller sees in `state(for:)` when `start` returns.
+    ///
+    /// For a caller with something of its own to undo when a transfer does
+    /// not arrive: the series' ebooks fetched on their own carry a mark that
+    /// has to go with the transfer, or the next ebook of that book the reader
+    /// asks for would land hidden.
+    public var onFailed: ((Job) -> Void)?
 
     private static let wifiOnlyKey = "issa.downloads.wifiOnly"
     private var baseURL: URL
@@ -560,10 +571,12 @@ public final class DownloadManager: NSObject {
     /// on a row works; a second invalidation means the identifier is being
     /// contested and this manager stays down rather than joining in.
     private func sessionDidBecomeInvalid(_ error: (any Error)?) {
-        for job in tasks.keys {
+        let interrupted = Array(tasks.keys)
+        for job in interrupted {
             states[job] = .failed("The download was interrupted. Tap to try again.")
         }
         tasks = [:]
+        for job in interrupted { onFailed?(job) }
         guard rebuilds == 0 else {
             IssaLog.warning("download session invalidated again; staying down",
                             ["error": error.map { String(describing: $0) } ?? "none"])
@@ -957,6 +970,7 @@ extension DownloadManager: URLSessionDownloadDelegate {
             self.pausing.remove(job)
             if let failure {
                 self.states[job] = .failed(failure)
+                self.onFailed?(job)
             } else {
                 self.states[job] = .finished
                 self.onFinished?(job)
@@ -990,10 +1004,12 @@ extension DownloadManager: URLSessionDownloadDelegate {
                 if self.pausing.remove(job) != nil { return }
                 if let resume { self.resumeData[job] = resume }
                 self.states[job] = .failed("The download was interrupted. Tap to try again.")
+                self.onFailed?(job)
                 return
             }
             if let resume { self.resumeData[job] = resume }
             self.states[job] = .failed(message)
+            self.onFailed?(job)
         }
     }
 }
