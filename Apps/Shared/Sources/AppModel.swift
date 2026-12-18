@@ -1756,9 +1756,17 @@ public final class AppModel {
     /// and the next page turn or the network coming back posted the departed
     /// account's positions, statuses and ratings with the arriving account's
     /// bearer. The rows wait, durable, for an identity — which the network
-    /// coming back asks for (`cameBackOnline`), as does any refresh.
+    /// coming back asks for (`cameBackOnline`), as does any refresh, and as
+    /// a drain refused here does (`retryIdentityIfFailed`).
     public func drainPendingWrites(waitingForInFlight: Bool = false) async {
-        guard let session, let mutations, identityIsKnown(for: session) else { return }
+        guard let session, let mutations else { return }
+        guard identityIsKnown(for: session) else {
+            // Every queued page turn, status and rating ends in a drain, so
+            // this is where a session that could not be identified is seen
+            // to be holding writes back. Asked again from here, not sent.
+            retryIdentityIfFailed()
+            return
+        }
         _ = await MutationDrain(queue: mutations, client: session.client)
             .drain(waitingForInFlight: waitingForInFlight)
         pendingWrites = (try? await mutations.count) ?? 0
@@ -1789,6 +1797,55 @@ public final class AppModel {
             await refreshLibrary()
         } else {
             await drainPendingWrites()
+        }
+    }
+
+    /// The least time between two of `retryIdentityIfFailed`'s questions, in
+    /// seconds. A property so a test can shorten it.
+    @ObservationIgnored var identityRetryCooldown: TimeInterval = 60
+    /// When `retryIdentityIfFailed` last asked; set as it starts.
+    @ObservationIgnored var lastIdentityRetry: Date?
+
+    /// Asks the server again whose token this is, when the last time it was
+    /// asked got no answer and the network has not gone away to come back.
+    ///
+    /// `cameBackOnline` asks on the network's return, and nothing else asked
+    /// on its own. A launch that could not reach the server on a device that
+    /// never lost its network — a home server seen from mobile data, a
+    /// server restarting — kept the session `.failed` with the library open,
+    /// and every page turn, status and rating waited behind the gate in
+    /// `drainPendingWrites` until the reader happened to pull to refresh. So
+    /// a drain the gate refuses asks from here, as does the app coming to the
+    /// front, and a listening session in a pocket recovers within a minute.
+    ///
+    /// The gate is not loosened, and this never drains on its own. The
+    /// identity call and the hand-over after it run with draining paused
+    /// (`reidentify`), and an answer naming another account retires the
+    /// departed account's queue before the identity is known. What is sent
+    /// afterwards goes through `refreshLibrary`'s fenced drain, or a later
+    /// one that passes the gate again. An identity that still fails stops
+    /// there, with no catalogue fetch, so a server out of reach is asked
+    /// `GET /api/v2/user` at most once a minute.
+    ///
+    /// Only for a `.failed` session in a ready library. One still being asked
+    /// about, or one no identity route has asked about yet, has a path of its
+    /// own; and a session `connect` is leaving is not asked about at all.
+    func retryIdentityIfFailed() {
+        guard let session, case .failed = session.state, phase == .ready,
+              session !== departingSession
+        else { return }
+        let now = Date()
+        if let last = lastIdentityRetry, now.timeIntervalSince(last) < identityRetryCooldown { return }
+        lastIdentityRetry = now
+        IssaLog.info("asking again whose session this is")
+        Task { [weak self] in
+            guard let self else { return }
+            _ = await self.reidentifyIfFailed(session)
+            // What `cameBackOnline` does for a session that is now known: a
+            // refresh, whose own re-identify passes at once, and whose drain
+            // runs behind its fence.
+            guard self.session === session, case .signedIn = session.state else { return }
+            await self.refreshLibrary()
         }
     }
 
@@ -3227,11 +3284,15 @@ public final class AppModel {
         // Picked up again after the timer ran out: the night is over.
         if foreground { sleepTimerRanOut = false }
         updateScreenAwake()
+        guard foreground else { return }
         // The phone being picked up, with the reader already where it was left.
-        if foreground { considerListeningHandoff(trigger: .foreground) }
+        considerListeningHandoff(trigger: .foreground)
+        // A session whose identity call got no answer at launch, on a network
+        // that never went away to come back (`retryIdentityIfFailed`).
+        retryIdentityIfFailed()
         // And the series' ebooks held for Wi-Fi or a failed fetch, which wait
         // for the app to be in front.
-        if foreground { resumeSeriesEbooks() }
+        resumeSeriesEbooks()
     }
 
     /// Recomputes whether the display should be held awake, and holds or

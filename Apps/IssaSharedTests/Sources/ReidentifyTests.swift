@@ -123,5 +123,87 @@ extension WidgetStorage {
             #expect(fixture.app.phase == .ready)
             #expect(LifecycleServer.requests(to: fixture.server).contains { $0.path == Endpoint.books })
         }
+
+        // MARK: - Asked again while the network stays up
+
+        /// How many times the server has been asked whose token this is.
+        static func identityRequests(_ fixture: StoredTokenHandOverTests.Fixture) -> Int {
+            LifecycleServer.requests(to: fixture.server).filter { $0.path == Endpoint.user }.count
+        }
+
+        /// A launch that could not reach the server, on a device whose network
+        /// never went away: nothing asked again, and A's page turns, status and
+        /// rating waited behind the gate until a pull to refresh. Coming back
+        /// to the app asks, and A's own rows go with A's token.
+        @Test("coming to the front asks again, and the reader's own writes go")
+        func comingToTheFrontAsksAgain() async throws {
+            let fixture = try await Self.failedLaunch(storing: "token-A")
+            defer { fixture.tearDown() }
+
+            fixture.app.setForeground(false)
+            fixture.app.setForeground(true)
+            let sent = await waitUntil {
+                LifecycleServer.writes(to: fixture.server, bearer: "token-A").count == 3
+            }
+
+            #expect(Self.reader(of: fixture.app.session) == "reader-A",
+                    "coming back to the app did not ask whose token it was")
+            #expect(sent, "the reader's own queued writes stayed behind the gate")
+        }
+
+        /// A page turn's write ends in a drain, and the gate refusing it is the
+        /// sign that writes are held back: it asks from there.
+        @Test("a drain the gate refuses asks again, and the reader's own writes go")
+        func aRefusedDrainAsksAgain() async throws {
+            let fixture = try await Self.failedLaunch(storing: "token-A")
+            defer { fixture.tearDown() }
+
+            await fixture.app.drainPendingWrites()
+            let sent = await waitUntil {
+                LifecycleServer.writes(to: fixture.server, bearer: "token-A").count == 3
+            }
+
+            #expect(Self.reader(of: fixture.app.session) == "reader-A",
+                    "a refused drain did not ask whose token it was")
+            #expect(sent, "the reader's own queued writes stayed behind the gate")
+        }
+
+        /// A server still out of reach is asked at most once per cooldown,
+        /// however many page turns end in a refused drain, and nothing else is
+        /// fetched while it cannot say whose token this is. With the gap at
+        /// zero, the next refusal asks again.
+        @Test("a server still out of reach is asked once per cooldown, and nothing is fetched")
+        func theCooldownLimitsTheQuestions() async throws {
+            let fixture = try await Self.failedLaunch(storing: "token-A")
+            defer { fixture.tearDown() }
+            LifecycleServer.answerIdentity(on: fixture.server, with: [404, 404])
+            let app = fixture.app
+            try #require(Self.identityRequests(fixture) == 1, "the launch asks once")
+
+            await app.drainPendingWrites()
+            let askedOnce = await waitUntil {
+                guard Self.identityRequests(fixture) == 2, case .failed = app.session?.state
+                else { return false }
+                return true
+            }
+            try #require(askedOnce, "the first refusal did not ask")
+            // Past the re-identify's own tail, where the queue's pause is let
+            // go of, so the question below is a new one and not that one.
+            try await Task.sleep(for: .milliseconds(300))
+
+            await app.drainPendingWrites()
+            app.setForeground(false)
+            app.setForeground(true)
+            await app.drainPendingWrites()
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(Self.identityRequests(fixture) == 2, "the server was asked again inside the cooldown")
+            #expect(!LifecycleServer.requests(to: fixture.server).contains { $0.path == Endpoint.books },
+                    "the catalogue was fetched for a session nobody could identify")
+
+            app.identityRetryCooldown = 0
+            await app.drainPendingWrites()
+            let askedAgain = await waitUntil { Self.identityRequests(fixture) == 3 }
+            #expect(askedAgain, "with no cooldown, the next refusal did not ask")
+        }
     }
 }
