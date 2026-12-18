@@ -7,6 +7,6 @@
     "setup": "node setup.mjs"
   },
   "devDependencies": {
-    "playwright": "^1.65.0"
+    "playwright": "^1.66.1"
   }
 }
