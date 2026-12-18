@@ -73,6 +73,10 @@ final class WatchAppModel {
     var path: [WatchRoute] = [] {
         didSet {
             guard path != oldValue else { return }
+            // Whoever moved: a code screen no longer in the stack stops
+            // asking, even one that was covered as it went and so never
+            // heard it had gone.
+            codeKeeper.stackChanged(from: oldValue, to: path, codeScreen: .code)
             router.pathChanged()
             guard !isMovingPath, path != movedPath else { return }
             movedPath = nil
@@ -214,6 +218,8 @@ final class WatchAppModel {
     /// set: neither is the wearer moving.
     @ObservationIgnored private var isMovingPath = false
     @ObservationIgnored private var movedPath: [WatchRoute]?
+    /// The code screen's asking, stopped when the screen leaves `path`.
+    @ObservationIgnored private let codeKeeper = DeviceCodeKeeper()
     #if ISSA_UITEST_FIXTURE
     /// A UI test's link, opened as the app first comes to the front and
     /// before it routes: the order watchOS can deliver the two in.
@@ -759,8 +765,12 @@ final class WatchAppModel {
         return nil
     }
 
+    /// The code screen's model, held here too: `path` is where the screen's
+    /// leaving is seen, whatever SwiftUI tells the screen (`DeviceCodeKeeper`).
     func codeModel(for server: URL) -> DeviceCodeModel {
-        DeviceCodeModel(serverURL: server, transport: dependencies.codeTransport?(server))
+        let code = DeviceCodeModel(serverURL: server, transport: dependencies.codeTransport?(server))
+        codeKeeper.hold(code)
+        return code
     }
 
     var rootScreen: WatchRootScreen {

@@ -12,7 +12,6 @@ import SwiftUI
 struct CodeSignInView: View {
     @Environment(WatchAppModel.self) private var model
     @State private var code: DeviceCodeModel?
-    @State private var isShowing = false
 
     var body: some View {
         Group {
@@ -24,36 +23,29 @@ struct CodeSignInView: View {
                     self.code = nil
                 }
             } else {
-                AddressEntryView { server in
-                    Task { await begin(with: server) }
-                }
+                AddressEntryView { server in begin(with: server) }
             }
         }
         .navigationTitle("Sign in")
         .navigationBarTitleDisplayMode(.inline)
-        .task {
-            isShowing = true
+        .onAppear {
             guard code == nil, let known = model.codeServer else { return }
-            await begin(with: known)
+            begin(with: known)
         }
-        .onDisappear {
-            // Covered, by Now Playing say, the screen is still in the stack,
-            // and the code stays good under it: the wearer comes back to it.
-            // Only a screen that has gone stops asking.
-            guard !model.path.contains(.code) else { return }
-            isShowing = false
-            code?.cancel()
-        }
+        // No `onDisappear`: covered, by Now Playing say, the screen is still
+        // in the stack and its code stays good under it, and a screen covered
+        // as it leaves the stack is told nothing. The app's model stops the
+        // asking when `.code` leaves `path`, and the code stops itself when
+        // the screen lets go of it.
     }
 
-    /// Asks the library for a code and starts waiting for its approval.
-    private func begin(with server: URL) async {
+    /// Asks the library for a code and starts waiting for its approval, in
+    /// the code's own task (`DeviceCodeModel.start()`): one of the screen's
+    /// would be cancelled by Now Playing going over it.
+    private func begin(with server: URL) {
         let code = model.codeModel(for: server)
         self.code = code
-        await code.begin()
-        // The screen went while the library was answering: nobody is left
-        // to read the code, so nobody should go on asking after it.
-        if !isShowing { code.cancel() }
+        code.start()
     }
 }
 
@@ -212,7 +204,7 @@ private struct DeviceCodeScreen: View {
             .font(.footnote)
             .foregroundStyle(WatchColors.secondaryText.color)
             .fixedSize(horizontal: false, vertical: true)
-        Button("Try again") { Task { await code.begin() } }
+        Button("Try again") { code.start() }
             .buttonStyle(WatchPrimaryButtonStyle())
             .padding(.top, 6)
         Button("Change address", action: startOver)
