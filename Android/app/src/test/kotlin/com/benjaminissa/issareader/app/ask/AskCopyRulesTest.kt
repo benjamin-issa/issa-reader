@@ -2,7 +2,6 @@ package com.benjaminissa.issareader.app.ask
 
 import com.benjaminissa.issareader.app.SharedFixtures
 import com.benjaminissa.issareader.app.ui.ask.AskDisclosure
-import com.benjaminissa.issareader.app.ui.ask.AskSentFact
 import com.benjaminissa.issareader.ask.AskAnswerer
 import com.benjaminissa.issareader.ask.ProviderKind
 import com.benjaminissa.issareader.core.sync.SeriesGroup
@@ -27,11 +26,12 @@ class AskCopyRulesTest {
     /**
      * Every disclosure, for each thing the phone can be called, with every
      * band and caption as TalkBack reads it — the heading and every label
-     * under it — and the caption under the Ask sheet's send buttons.
+     * under it — the caption under the Ask sheet's send buttons, and each
+     * place's line ([AskAICopy.sent]).
      */
     private fun everything(): List<String> = listOf("phone", "tablet").flatMap { noun ->
         AskAICopy.disclosures(noun) + bandsThatSend.map { it.spoken } + AskDisclosure.device(noun).spoken +
-            sheetBands(noun).map { it.spoken } + AskSentFact.entries.map { it.text(noun) }
+            sheetBands(noun).map { it.spoken } + AskAnswerer.entries.map { AskAICopy.sent(it, noun) }
     } + seriesCaptions
 
     /**
@@ -144,22 +144,18 @@ class AskCopyRulesTest {
 
     /**
      * "Never sent" is how a promise that something is left out is worded.
-     * Two sentences say it, and both promise what Issa Reader itself does.
-     * One is the accounts card's "It’s never sent elsewhere.": where it
-     * sends a question a provider could not answer — nowhere — in the
-     * deck's own words. The other closes "What is sent when you ask", and
-     * names only what no request is built from: text past the reading
-     * boundary, which every read of the index is bounded by; books outside
-     * the series, which a question never opens; and the reader's server and
-     * sign-in, which the Ask engine is never handed. Neither is the promise
-     * the rule is about, that a book's name is left out of its own text.
+     * One sentence says it, and it promises what Issa Reader itself does:
+     * the accounts card's "It’s never sent elsewhere.", where it sends a
+     * question a provider could not answer — nowhere — in the deck's own
+     * words. Until 1.12.1 a second closed "What is sent when you ask"; the
+     * section went, and the house rule since (17 Dec 2026) is to say the
+     * most that could be sent rather than list what is not.
      */
     @Test
-    fun `never sent is said twice, each time of Issa Reader's own behaviour`() {
+    fun `never sent is said once, of Issa Reader's own behaviour`() {
         val saying = everything().filter { it.lowercase().contains("never sent") }.toSet()
-        assertEquals(setOf(AskAICopy.ACCOUNTS_FACT_FALLBACK, AskAICopy.SENT_NEVER), saying)
+        assertEquals(setOf(AskAICopy.ACCOUNTS_FACT_FALLBACK), saying)
         assertTrue(AskAICopy.ACCOUNTS_FACT_FALLBACK.endsWith("It’s never sent elsewhere."))
-        assertTrue(AskAICopy.SENT_NEVER.startsWith("Never sent: "))
     }
 
     // What each band lists
@@ -267,90 +263,46 @@ class AskCopyRulesTest {
         )
     }
 
-    // What is sent when you ask
+    // What each place is sent
 
     /**
-     * The section's sentences are the iPhone's, word for word but for the
-     * phone's noun, wherever the phone does what the iPhone does. Two are
-     * Android's own, because the facts are: Gemini Nano answers through ML
-     * Kit, which reports diagnostics of its own to Google, so the phone's row
-     * says what Issa Reader sends; and a spoken question is heard by
-     * Android's recogniser, not by the app, so the voice row says who turns
-     * it into text and what Issa Reader does with the audio. There is no row
-     * for Apple's servers.
+     * Each place's line, word for word as the iPhone has it
+     * (`AskAICopy.swift`'s `sentSending` and `sentDevice`) but for the
+     * machine it names: the phone's own noun, where the iPhone says iPhone,
+     * iPad or Mac. There is no line for Apple's servers, which Android has
+     * none of: every place that sends anything here is a reader's own
+     * account or server, and they are all sent the same.
      */
     @Test
-    fun `what is sent is worded as the iPhone words it, but for the phone's own facts`() {
-        val rows = listOf(
-            AskSentFact.DEVICE to "On this phone: Issa Reader sends nothing. The answer is made here.",
-            AskSentFact.ACCOUNTS to "To your AI account: your question, and the book up to your place.",
-            AskSentFact.SERIES to "Across a series: passages from anywhere in the earlier books on this phone, with their book numbers.",
-            AskSentFact.OWN_FILES to "Books you added from your files are sent the same way when you ask about them.",
-            AskSentFact.FOLLOW_UP to "In a follow-up: the earlier questions and answers of that conversation.",
-            AskSentFact.VOICE to "Spoken questions are turned into text on this phone by Android’s speech recognition. " +
-                "Issa Reader doesn’t save or send the audio.",
-            AskSentFact.OPENAI_CODE to "OpenAI also gets a random caching code with each question, the same for one book while the app is open. " +
-                "It’s made on this phone and says nothing about you or the book.",
-            AskSentFact.NEVER_SENT to "Never sent: anything past your place in the book you’re reading, any book outside its series, " +
-                "or your server’s address and sign-in.",
-        )
-        assertEquals("every row is worded here", AskSentFact.entries, rows.map { it.first })
-        val walked = AskAICopy.disclosures("phone")
-        assertEquals("What is sent when you ask", AskAICopy.SENT_HEADER)
-        assertTrue(AskAICopy.SENT_HEADER in walked)
-        for ((fact, expected) in rows) {
-            assertEquals(expected, fact.text("phone"))
-            assertTrue("\"$expected\" is not among the sentences the rules are held to", expected in walked)
-        }
-        // A tablet's rows name the tablet, and are walked too.
-        assertEquals("On this tablet: Issa Reader sends nothing. The answer is made here.", AskSentFact.DEVICE.text("tablet"))
-        for (fact in AskSentFact.entries) assertTrue(fact.name, fact.text("tablet") in AskAICopy.disclosures("tablet"))
-        assertTrue(rows.none { (_, sentence) -> sentence.contains("Apple") })
-    }
-
-    @Test
-    fun `the section lists the phone only where its card says it answers, and voice only where it is offered`() {
-        val everything = AskSentFact.shown(deviceAnswers = true, voiceOffered = true)
-        assertEquals(AskSentFact.entries, everything)
-        assertEquals(AskSentFact.DEVICE, everything.first())
-        assertEquals(AskSentFact.NEVER_SENT, everything.last())
-
-        // A phone that cannot run Gemini Nano still draws its card, to say
-        // so: the row that says the answer is made here goes.
-        val noDeviceModel = AskSentFact.shown(deviceAnswers = false, voiceOffered = true)
-        assertEquals(AskSentFact.entries - AskSentFact.DEVICE, noDeviceModel)
-        assertEquals(AskSentFact.ACCOUNTS, noDeviceModel.first())
-
-        // A phone with no speech recogniser of its own draws no microphone,
-        // and the section does not say what a spoken question sends.
-        val noVoice = AskSentFact.shown(deviceAnswers = true, voiceOffered = false)
-        assertEquals(AskSentFact.entries - AskSentFact.VOICE, noVoice)
-
-        // Whatever the phone, the rest is listed, in the same order: a
-        // reader with nothing connected sees what an account would be sent.
-        val always = listOf(
-            AskSentFact.ACCOUNTS, AskSentFact.SERIES, AskSentFact.OWN_FILES, AskSentFact.FOLLOW_UP, AskSentFact.OPENAI_CODE,
-            AskSentFact.NEVER_SENT,
-        )
-        for (deviceAnswers in listOf(false, true)) {
-            for (voiceOffered in listOf(false, true)) {
-                val rows = AskSentFact.shown(deviceAnswers = deviceAnswers, voiceOffered = voiceOffered)
-                assertEquals("device $deviceAnswers, voice $voiceOffered", always, rows.filter { it in always })
-                assertEquals(deviceAnswers, AskSentFact.DEVICE in rows)
-                assertEquals(voiceOffered, AskSentFact.VOICE in rows)
+    fun `each place's line says what it is sent, as the iPhone words it`() {
+        assertEquals("Your questions and the book up to this point.", AskAICopy.SENT_SENDING)
+        assertEquals("The answer is made on this phone.", AskAICopy.sentDevice("phone"))
+        assertEquals("The answer is made on this tablet.", AskAICopy.sentDevice("tablet"))
+        for (noun in listOf("phone", "tablet")) {
+            val walked = AskAICopy.disclosures(noun)
+            for (answerer in AskAnswerer.entries) {
+                val line = AskAICopy.sent(answerer, noun)
+                assertEquals(answerer.name, if (answerer == AskAnswerer.DEVICE) AskAICopy.sentDevice(noun) else AskAICopy.SENT_SENDING, line)
+                assertTrue("\"$line\" is not among the sentences the rules are held to", line in walked)
             }
         }
     }
 
+    /**
+     * The house rule (17 Dec 2026): plain words that say the most that could
+     * be sent, and no engineer's terms. A line names no part of the book by
+     * a word a reader would not use, and no code or identifier.
+     */
     @Test
-    fun `every row has its own sentence, tag and icon`() {
+    fun `each place's line is in plain words`() {
+        val engineers = setOf("passage", "passages", "excerpt", "excerpts", "token", "tokens", "identifier", "identifiers", "code", "codes", "context")
         for (noun in listOf("phone", "tablet")) {
-            val sentences = AskSentFact.entries.map { it.text(noun) }
-            assertEquals(sentences.size, sentences.toSet().size)
-            assertTrue(sentences.none { it.isEmpty() })
+            for (answerer in AskAnswerer.entries) {
+                val line = AskAICopy.sent(answerer, noun)
+                val found = words(line).filter { it in engineers || it in forbidden }
+                assertTrue("\"$line\" says ${found.joinToString()}", found.isEmpty())
+            }
         }
-        assertEquals(AskSentFact.entries.size, AskSentFact.entries.map { it.tag }.toSet().size)
-        assertEquals(AskSentFact.entries.size, AskSentFact.entries.map { it.symbol }.toSet().size)
     }
 
     @Test

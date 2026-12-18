@@ -2,6 +2,7 @@ package com.benjaminissa.issareader.app.ui.ask
 
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
@@ -30,6 +31,7 @@ import com.benjaminissa.issareader.app.ask.NoKeys
 import com.benjaminissa.issareader.app.model.PlaybackSettings
 import com.benjaminissa.issareader.app.model.SignOutCentre
 import com.benjaminissa.issareader.app.ui.settings.SettingsRoutes
+import com.benjaminissa.issareader.ask.AskAnswerer
 import com.benjaminissa.issareader.ask.AskAvailability
 import com.benjaminissa.issareader.ask.AskIndexStore
 import com.benjaminissa.issareader.ask.ProviderKind
@@ -239,6 +241,51 @@ class AskAISettingsPageTest {
         for ((place, line) in expected) {
             compose.onNode(hasTestTag("settings.ask.defaultPicker.$place.followUps") and hasText(line), useUnmergedTree = true).assertExists()
         }
+    }
+
+    /**
+     * 1.12.1: what each place is sent is said under it in the picker, in the
+     * words the accounts' card says it in, and the section under the cards
+     * is gone. The rows are read by their tags: the middle and the last of
+     * three, and the phone's, each by identity, so a line drawn only under
+     * the first row, or the phone's line under every row, fails.
+     */
+    @Test
+    fun `the picker says what each place is sent, and the accounts' card says it in the same words`() {
+        settings.askEnabled = true
+        show(coordinator(CountingPlatform(), keysWith(ProviderKind.ANTHROPIC, ProviderKind.OPENAI)))
+        assertFalse("the section under the cards is gone", exists("settings.ask.sent.header"))
+        compose.onNode(
+            hasTestTag("ask.band.sentence") and hasText(AskAICopy.SENT_SENDING) and hasAnyAncestor(hasTestTag("settings.ask.card.accounts")),
+            useUnmergedTree = true,
+        ).assertExists()
+        // The phone's card keeps its band, and no line of its own.
+        assertFalse(
+            compose.onAllNodes(hasTestTag("ask.band.sentence") and hasAnyAncestor(hasTestTag("settings.ask.card.device")), useUnmergedTree = true)
+                .fetchSemanticsNodes().isNotEmpty(),
+        )
+
+        compose.onNodeWithTag("settings.ask.defaultAnswerer").performClick()
+        compose.waitForIdle()
+        // The phone first, then OpenAI in the middle and Anthropic last.
+        val expected = mapOf(
+            "device" to "The answer is made on this phone.",
+            "openai" to "Your questions and the book up to this point.",
+            "anthropic" to "Your questions and the book up to this point.",
+        )
+        val tops = expected.map { (place, line) ->
+            val node = compose.onNode(hasTestTag("settings.ask.defaultPicker.$place.sent"), useUnmergedTree = true)
+            node.assertExists()
+            node.assert(hasText(line))
+            // Inside its own row, under its title.
+            compose.onNode(
+                hasTestTag("settings.ask.defaultPicker.$place.sent") and hasAnyAncestor(hasTestTag("settings.ask.defaultPicker.$place")),
+                useUnmergedTree = true,
+            ).assertExists()
+            node.fetchSemanticsNode().boundsInRoot.top
+        }
+        assertEquals("each row's line under the row before's", tops.sorted(), tops)
+        assertEquals(AskAICopy.sent(AskAnswerer.DEVICE, "phone"), expected.getValue("device"))
     }
 
     /** PR #21's "Book extras": with Ask on, one switch, on until turned off (1.11.0), in force at once. */

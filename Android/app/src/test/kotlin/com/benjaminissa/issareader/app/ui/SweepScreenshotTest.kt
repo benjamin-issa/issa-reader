@@ -31,7 +31,6 @@ import com.benjaminissa.issareader.app.ask.AskVoiceFailure
 import com.benjaminissa.issareader.app.ask.AskVoiceSession
 import com.benjaminissa.issareader.app.ui.ask.AskAnswererChoice
 import com.benjaminissa.issareader.app.ui.ask.AskDisclosure
-import com.benjaminissa.issareader.app.ui.ask.AskSentFact
 import com.benjaminissa.issareader.app.ui.ask.AskSeriesCardView
 import com.benjaminissa.issareader.app.ui.ask.AskSeriesView
 import com.benjaminissa.issareader.app.ui.ask.AskSheetActions
@@ -478,25 +477,10 @@ abstract class SweepScreenshotTest(private val device: Sweep.Device, private val
         compose.onNodeWithTag("settings.ask.toggle").performClick()
         driver.waitFor { driver.environment.settings.askEnabled && driver.exists(hasTestTag("settings.ask.card.device")) }
         capture("askAI")
-
-        // What is sent, in one place, under the cards: from its heading, and
-        // again from its last row where one screen does not hold it all, as
-        // the iPhone's sweep photographs it (askSent, askSentEnd).
-        val page = PageDrag(compose, "screen.askAI", settle = driver::settle)
-        val heading = hasTestTag("settings.ask.sent.header")
-        val last = hasTestTag("settings.ask.sent.neverSent")
-        page.bringToTop(heading)
-        check(driver.exists(heading)) { "the section that says what is sent is missing" }
-        // The fixture's phone answers and hears, so the section opens on the
-        // row for it and has the one for a spoken question.
-        check(driver.exists(hasTestTag("settings.ask.sent.${AskSentFact.DEVICE.tag}"))) { "no row for the phone under What is sent" }
-        capture("askAISent")
-        if (!page.isInView(last)) {
-            page.bringIntoView(last)
-            capture("askAISentEnd")
-        }
-        check(driver.exists(hasTestTag("settings.ask.sent.${AskSentFact.VOICE.tag}"))) { "no row for a spoken question under What is sent" }
-        check(page.isInView(last)) { "the section does not end on what is never sent" }
+        // 1.12.1: what each place is sent is said on its card and in the
+        // Default picker; the section under the cards, and the askAISent and
+        // askAISentEnd screens that photographed it, went.
+        check(!driver.exists(hasTestTag("settings.ask.sent.header"))) { "the section that said what is sent is back" }
     }
 
     /**

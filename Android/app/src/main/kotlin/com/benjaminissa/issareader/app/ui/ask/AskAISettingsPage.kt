@@ -125,13 +125,6 @@ internal data class AskAIPageState(
     val hasAccounts: Boolean = accounts.any { it.connected },
     /** Whether "Skip intros and previews" is on. */
     val skipParatext: Boolean = false,
-    /**
-     * Whether this phone takes a question by voice at all: only one with a
-     * speech recogniser of its own does (`AskVoiceSession.isAvailable`), and
-     * "What is sent when you ask" says what a spoken question sends only
-     * where one can be asked.
-     */
-    val voiceOffered: Boolean = false,
 ) {
     companion object {
         /** The page as the coordinator stands. */
@@ -170,7 +163,6 @@ internal data class AskAIPageState(
                 searchPreparing = coordinator.isIndexingAnyBook,
                 noun = noun,
                 skipParatext = coordinator.skipParatext,
-                voiceOffered = coordinator.voice.isAvailable,
             )
         }
 
@@ -423,17 +415,6 @@ private fun LazyListScope.askAIContent(state: AskAIPageState, actions: AskAIPage
                 AccountsCard(state.accounts, actions, noun)
             }
         }
-        // The same in one place and in sentences, under the cards and
-        // wherever they are shown: a reader with nothing connected sees what
-        // an account would be sent before adding one.
-        item(key = "askai.sent") {
-            CardSection(AskAICopy.SENT_HEADER, headerTag = "settings.ask.sent.header") {
-                AskWhatIsSentCard(
-                    AskSentFact.shown(deviceAnswers = state.device.available, voiceOffered = state.voiceOffered),
-                    noun,
-                )
-            }
-        }
         // Book extras: what of each book a question reads. With Ask on, as
         // the default is.
         if (state.switchOn) paperSection(
@@ -535,6 +516,9 @@ private fun AccountsCard(rows: List<AccountRowModel>, actions: AskAIPageActions,
         subtitle = AskAICopy.ACCOUNTS_SUB,
         modifier = Modifier.testTag("settings.ask.card.accounts"),
         band = AskDisclosure.accounts,
+        // Every account is sent the same, so any of them says it: the one
+        // line the picker shows under each, in place of the labels.
+        bandSentence = AskAICopy.sent(AskAnswerer.OPENAI, noun),
         facts = listOf(
             Fact(Symbols.creditcard, AskAICopy.ACCOUNTS_FACT_COST),
             Fact(Symbols.bubbleLeft, AskAICopy.FACT_FOLLOW_UPS),
@@ -576,8 +560,9 @@ internal fun AskAIRow(subtitle: String, onClick: () -> Unit) {
 
 /**
  * Where new questions start: Material's radio alert, with each place's
- * one-chip summary of what it sends, and the accounts switched off listed
- * after, greyed, to say why they cannot be chosen. Cancel and OK.
+ * one-chip summary of where it answers and the one line of what it is sent
+ * ([AskAICopy.sent]), and the accounts switched off listed after, greyed, to
+ * say why they cannot be chosen. Cancel and OK.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -630,6 +615,13 @@ internal fun DefaultPlaceDialog(
                                 else ->
                                     SummaryChip(AskAICopy.pickerChipProvider(provider), Symbols.arrowUpRight, Palette.accentTint, Palette.accentDeep)
                             }
+                            // What it is sent, in the words the accounts' card uses (1.12.1).
+                            Text(
+                                AskAICopy.sent(place, noun),
+                                style = SystemText.footnote,
+                                color = Palette.inkSecondary,
+                                modifier = Modifier.testTag("settings.ask.defaultPicker.${place.rawValue}.sent"),
+                            )
                             // Which places take follow-ups (1.10.0).
                             Text(
                                 AskAICopy.followUpFact(place),
@@ -672,7 +664,7 @@ internal fun DefaultPlaceDialog(
     }
 }
 
-/** One place in the picker: a radio, its title, and what it sends under it. */
+/** One place in the picker: a radio, its title, and under it where it answers and what it is sent. */
 @Composable
 private fun PlaceChoice(
     title: String,

@@ -51,13 +51,16 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 /**
- * What 1.11.0 (79) added to say what is sent, photographed where it is
- * tightest: a 360 dp phone, at the reader's text size and at twice it, the
- * largest Android offers. The band's three labels on the accounts' card and
- * on the Ask sheet, "What is sent when you ask" from its heading to its last
- * row a screen at a time, and a key's consent. For reading by eye: the labels
- * wrap, nothing is cut off, and the section reads as sentences. Written to
- * `app/build/askai-shots/`, beside [AskAIScreenshotTest]'s.
+ * What the screens say is sent, photographed where it is tightest: a 360 dp
+ * phone, at the reader's text size and at twice it, the largest Android
+ * offers. The accounts' card's one line (1.12.1), the Default picker's line
+ * under each place (1.12.1), the band's three labels on the Ask sheet, and a
+ * key's consent. For reading by eye: the labels wrap and nothing is cut off.
+ * Written to `app/build/askai-shots/`, beside [AskAIScreenshotTest]'s.
+ *
+ * Until 1.12.1 it also walked "What is sent when you ask", the section under
+ * the cards, a screen at a time; the section went, its one line per place
+ * moving into the picker and onto the accounts' card.
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -117,7 +120,7 @@ class AskSentScreenshotTest {
 
     // The page
 
-    /** Set up, on a phone that answers and hears: every row the section has. */
+    /** Set up, on a phone that answers: a ChatGPT plan the default, an Anthropic key switched off. */
     private val setUp = AskAIPageState(
         switchOn = true,
         defaultPlace = "OpenAI",
@@ -129,39 +132,54 @@ class AskSentScreenshotTest {
         ),
         searchModel = SearchModelRow(EmbeddingModelState.Ready, "164.6 MB"),
         noun = "phone",
-        voiceOffered = true,
     )
 
-    /**
-     * The accounts' card from its top, for its band, then the section from
-     * its heading, and again from each row the screen before did not hold
-     * whole: `<name>-1` is its top and the last its end.
-     */
+    /** The accounts' card from its top, for its band and the one line it says what is sent in. */
     private fun page(fontScale: Float, name: String) {
         show(fontScale) { AskAISettingsContent(setUp, AskAIPageActions(), onBack = {}) }
         val drag = PageDrag(compose, "screen.askAI")
         drag.bringToTop(hasTestTag("settings.ask.card.accounts"))
         assertTrue(exists("ask.band.provider"))
+        assertTrue("the accounts' card does not say what it is sent", exists("ask.band.sentence"))
+        assertTrue("the section under the cards is back", !exists("settings.ask.sent.header"))
         capture("$name-band")
-
-        drag.bringToTop(hasTestTag("settings.ask.sent.header"))
-        assertTrue("the section that says what is sent is missing", exists("settings.ask.sent.header"))
-        var screens = 1
-        capture("$name-$screens")
-        for (fact in AskSentFact.entries) {
-            val row = hasTestTag("settings.ask.sent.${fact.tag}")
-            if (drag.isInView(row)) continue
-            drag.bringToTop(row)
-            assertTrue("no ${fact.tag} row under What is sent", exists("settings.ask.sent.${fact.tag}"))
-            screens += 1
-            capture("$name-$screens")
-        }
-        assertTrue("the section does not end on what is never sent", drag.isInView(hasTestTag("settings.ask.sent.neverSent")))
     }
 
     @Test fun sent360() = page(fontScale = 1f, "askai-sent-360")
 
     @Test fun sentLargeText360() = page(fontScale = 2f, "askai-sent-large-360")
+
+    // The Default picker
+
+    /**
+     * The picker with every place a reader can have on: the phone, two
+     * accounts and a server, each with its line, at twice the reader's text
+     * size on a 360 dp phone. Where it is tightest: each row's chip,
+     * line and follow-up line must wrap rather than be cut off.
+     */
+    @Test @Config(qualifiers = "w360dp-h800dp-xxhdpi")
+    fun pickerLargeText360() {
+        show(fontScale = 2f) {
+            DefaultPlaceDialog(
+                offered = listOf(AskAnswerer.OPENAI, AskAnswerer.DEVICE, AskAnswerer.ANTHROPIC, AskAnswerer.OPENAI_COMPATIBLE),
+                switchedOff = emptyList(),
+                current = AskAnswerer.OPENAI,
+                title = { AskDefaults.choiceTitle(it, mapOf(AskAnswerer.OPENAI to "GPT-6.2 Sol", AskAnswerer.ANTHROPIC to "Claude Opus 5.5")[it], noun = "phone") },
+                onChoose = {},
+                onDismiss = {},
+                noun = "phone",
+                serverHost = "192.168.1.20:11434",
+            )
+        }
+        for (place in listOf(AskAnswerer.OPENAI, AskAnswerer.DEVICE)) {
+            assertTrue("no line under ${place.rawValue}", exists("settings.ask.defaultPicker.${place.rawValue}.sent"))
+        }
+        capture("askai-sent-picker-large-360")
+        // And from its foot, where the last two rows are.
+        compose.onNodeWithTag("settings.ask.defaultPicker.${AskAnswerer.OPENAI_COMPATIBLE.rawValue}").performScrollTo()
+        assertTrue(exists("settings.ask.defaultPicker.${AskAnswerer.OPENAI_COMPATIBLE.rawValue}.sent"))
+        capture("askai-sent-picker-large-360-end")
+    }
 
     // The Ask sheet's band, with the series on offer
 
