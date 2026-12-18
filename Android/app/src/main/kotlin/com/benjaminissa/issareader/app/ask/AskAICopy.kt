@@ -181,6 +181,19 @@ object AskAICopy {
     const val SKIP_PARATEXT_TITLE = "Skip intros and previews"
     const val SKIP_PARATEXT_NOTE = "Leaves out introductions, character lists, glossaries and previews in the book you’re reading."
 
+    /**
+     * "Ask across a series" (1.12.1), under "Skip intros and previews". Its
+     * note says what the switch brings with it in plain words: the earlier
+     * books' small ebooks arrive with a series book, they are listed in one
+     * place only, and a question across a series sends them. That last is the
+     * one sentence about a series the section "What is sent when you ask"
+     * carried, and Settings still has to say somewhere.
+     */
+    const val SERIES_TITLE = "Ask across a series"
+    const val SERIES_NOTE =
+        "When a book in a series downloads, the ebooks of the books before it download too if each is under 30 MB. " +
+            "They’re listed only in Downloads & storage. When you ask across a series, the earlier books are sent too."
+
     // 06 Default picker
 
     const val PICKER_TITLE = "Start questions with"
@@ -522,7 +535,7 @@ object AskAICopy {
             AskCopy.promise(noun),
             SearchModelCopy.factLeaves(noun), SearchModelCopy.FACT_TOKENS, SearchModelCopy.pageLeaves(noun),
             SearchModelCopy.PAGE_TOKENS, SearchModelCopy.SOURCE, SearchModelCopy.MOBILE_DATA_NOTE,
-            SKIP_PARATEXT_NOTE,
+            SKIP_PARATEXT_NOTE, SERIES_TITLE, SERIES_NOTE,
             ADD_SERVER_SUB, bandServer("192.168.1.20:11434"), SERVER_GOVERNED_BY, serverFooter(noun), serverAddressHelp(noun),
             SERVER_INVALID_URL, SERVER_HTTP_WARNING, SERVER_FACT_COST, serverConsent("192.168.1.20:11434", noun),
             MODEL_FOOTER_SERVER, manageFooterServer(noun), removeServerTitle(noun), REMOVE_SERVER_BODY,

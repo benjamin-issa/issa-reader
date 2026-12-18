@@ -43,11 +43,10 @@ class BookActions(
         } else {
             emptySet()
         }
+        // As the reader may see them: a hidden copy's fetch is none of the menu's (1.12.1).
         val states = mutableMapOf<BookContentService.Format, DownloadManager.State>()
-        app.downloads?.let { downloads ->
-            for (format in BookContentService.Format.entries) {
-                downloads.state(DownloadManager.Job(book.uuid, format))?.let { states[format] = it }
-            }
+        for (format in BookContentService.Format.entries) {
+            app.visibleDownloadState(DownloadManager.Job(book.uuid, format))?.let { states[format] = it }
         }
         val grouped = book.primarySeries?.let { membership ->
             if (app.rails.series.any { it.name == membership.name }) setOf(membership.name) else emptySet()

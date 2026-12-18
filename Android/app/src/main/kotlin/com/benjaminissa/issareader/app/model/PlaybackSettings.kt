@@ -183,6 +183,48 @@ class PlaybackSettings(
     }
 
     /**
+     * "Ask across a series" (1.12.1): whether a question can read the
+     * earlier books of a series, and so whether their ebooks are fetched,
+     * unseen, when a later book of the series lands (`SeriesEbookPlan`). On
+     * unless the reader turns it off: an absent key reads as on. Off, the Ask
+     * sheet offers no series question, and every hidden copy goes.
+     */
+    private var askSeriesState by mutableStateOf(defaults.getBooleanOrNull(ASK_SERIES_KEY) ?: true)
+    var askSeries: Boolean
+        get() = askSeriesState
+        set(value) {
+            askSeriesState = value
+            defaults.putBoolean(ASK_SERIES_KEY, value)
+        }
+
+    /**
+     * The books whose hidden copy the reader removed from Downloads &
+     * storage: never fetched unseen again for this account. Cleared on
+     * sign-out.
+     */
+    private var askSeriesHiddenRemovedState by mutableStateOf(load(stringListSerializer, ASK_SERIES_HIDDEN_REMOVED_KEY) ?: emptyList())
+    var askSeriesHiddenRemoved: List<String>
+        get() = askSeriesHiddenRemovedState
+        set(value) {
+            askSeriesHiddenRemovedState = value
+            persist(stringListSerializer, value, ASK_SERIES_HIDDEN_REMOVED_KEY)
+        }
+
+    /**
+     * The hidden fetches still to make, in the order they are made: planned
+     * and waiting their turn, held for Wi-Fi, or failed and waiting to be
+     * tried again. Kept, so a relaunch carries on where the last run left
+     * off. Cleared on sign-out.
+     */
+    private var askSeriesHiddenPendingState by mutableStateOf(load(stringListSerializer, ASK_SERIES_HIDDEN_PENDING_KEY) ?: emptyList())
+    var askSeriesHiddenPending: List<String>
+        get() = askSeriesHiddenPendingState
+        set(value) {
+            askSeriesHiddenPendingState = value
+            persist(stringListSerializer, value, ASK_SERIES_HIDDEN_PENDING_KEY)
+        }
+
+    /**
      * Whether Ask leaves a book's classified front- and back-matter paratext
      * out of what a question reads (introductions, character lists,
      * glossaries, next-book previews). On unless the reader turns it off: an
@@ -325,6 +367,9 @@ class PlaybackSettings(
             replaceBookStyles(bookStyles.filterKeys { it in kept })
             replaceBookVolumeTrims(bookVolumeTrims.filterKeys { it in kept })
             askSeriesDownloadDismissed = askSeriesDownloadDismissed.filter { it in kept }
+            // The account's own books, and none of them the device's.
+            askSeriesHiddenRemoved = emptyList()
+            askSeriesHiddenPending = emptyList()
             // The old key as well: per-book state keyed by a book uuid, and
             // leaving the previous account's levels in a key a shipped build
             // still reads is the same leak one downgrade away.
@@ -443,6 +488,9 @@ class PlaybackSettings(
         const val ASK_SETUP_NUDGE_DISMISSED_KEY = "issa.ask.setupNudgeDismissed"
         const val ASK_SERIES_DOWNLOAD_DISMISSED_KEY = "issa.ask.seriesDownloadDismissed"
         const val ASK_SKIP_PARATEXT_KEY = "issa.ask.skipParatext"
+        const val ASK_SERIES_KEY = "issa.ask.series"
+        const val ASK_SERIES_HIDDEN_REMOVED_KEY = "issa.ask.seriesHiddenRemoved"
+        const val ASK_SERIES_HIDDEN_PENDING_KEY = "issa.ask.seriesHiddenPending"
 
         /**
          * Written by builds up to 1.9.0 (13): the provider a question started

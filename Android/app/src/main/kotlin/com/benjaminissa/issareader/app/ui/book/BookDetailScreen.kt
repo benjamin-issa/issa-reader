@@ -156,7 +156,8 @@ private fun BookDetailContent(book: Book) {
     // Which editions are on disk. Held rather than asked per draw, and re-read
     // when anything that could change it moves: the downloaded set, this
     // book's transfers, the undo window, and coming back to the screen.
-    val downloadStates = app.downloads?.states?.collectAsState()?.value ?: emptyMap()
+    // Less a hidden copy's fetch, which this page never shows (1.12.1).
+    val downloadStates = app.visibleDownloadStates(app.downloads?.states?.collectAsState()?.value ?: emptyMap())
     val editionStates = BookContentService.Format.entries.map { downloadStates[DownloadManager.Job(book.uuid, it)] }
     var appearances by remember { mutableIntStateOf(0) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { appearances += 1 }

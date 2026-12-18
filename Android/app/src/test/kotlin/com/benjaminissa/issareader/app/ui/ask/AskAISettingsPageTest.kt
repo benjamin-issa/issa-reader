@@ -288,6 +288,52 @@ class AskAISettingsPageTest {
         assertEquals(AskAICopy.sent(AskAnswerer.DEVICE, "phone"), expected.getValue("device"))
     }
 
+    /**
+     * 1.12.1: "Ask across a series", under "Skip intros and previews", on
+     * until turned off, with the note that says what it brings and that a
+     * series question sends the earlier books. Off, it tells the app model,
+     * which removes every hidden copy; on again, it says nothing.
+     */
+    @Test
+    fun `Ask across a series is on until turned off, says what it sends, and turning it off removes the hidden copies`() {
+        val coordinator = coordinator(CountingPlatform())
+        var turnedOff = 0
+        coordinator.seriesEbooks.onSeriesTurnedOff = { turnedOff += 1 }
+        show(coordinator)
+        assertFalse("not offered with Ask off", exists("settings.ask.series"))
+
+        settings.askEnabled = true
+        compose.waitForIdle()
+        compose.onNodeWithTag("screen.askAI").performScrollToNode(hasTestTag("settings.ask.series"))
+        compose.waitForIdle()
+        compose.onNodeWithText(AskAICopy.SERIES_TITLE).assertExists()
+        compose.onNodeWithText(AskAICopy.SERIES_NOTE).assertExists()
+        // Below the switch it follows, in the same Book extras.
+        val skip = compose.onNodeWithTag("settings.ask.skipParatext").fetchSemanticsNode().boundsInRoot
+        val series = compose.onNodeWithTag("settings.ask.series").fetchSemanticsNode().boundsInRoot
+        assertTrue(series.top >= skip.bottom)
+        val toggle = compose.onNode(isToggleable() and hasAnyAncestor(hasTestTag("settings.ask.series")))
+        toggle.assertIsOn()
+        assertTrue(coordinator.askSeries)
+        assertTrue(coordinator.seriesEbooks.seriesOn)
+
+        compose.onNodeWithTag("settings.ask.series").performClick()
+        compose.waitForIdle()
+        toggle.assertIsOff()
+        assertFalse(settings.askSeries)
+        assertFalse(coordinator.seriesEbooks.seriesOn)
+        assertEquals("off removes every hidden copy", 1, turnedOff)
+
+        compose.onNodeWithTag("settings.ask.series").performClick()
+        compose.waitForIdle()
+        toggle.assertIsOn()
+        assertTrue(settings.askSeries)
+        assertEquals("on again removes nothing", 1, turnedOff)
+        // Kept.
+        assertTrue(PlaybackSettings(defaults, SignOutCentre()).let { reloaded -> reloaded.askSeries.also { reloaded.close() } })
+        assertEquals("issa.ask.series", PlaybackSettings.ASK_SERIES_KEY)
+    }
+
     /** PR #21's "Book extras": with Ask on, one switch, on until turned off (1.11.0), in force at once. */
     @Test
     fun `Book extras skips intros and previews until turned off, and is offered only with Ask on`() {

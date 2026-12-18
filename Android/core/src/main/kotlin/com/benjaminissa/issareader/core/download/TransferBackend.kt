@@ -101,6 +101,13 @@ data class TransferRequest(
      * `URLRequest.allowsCellularAccess`.
      */
     val allowsMeteredNetwork: Boolean,
+    /**
+     * Whether it runs unseen (1.12.1): a hidden copy for Ask across a
+     * series, which a reader did not ask for and so is not shown a
+     * "Downloading" notification for. A backend that shows one for every
+     * other transfer runs this one without it.
+     */
+    val quiet: Boolean = false,
 )
 
 /** The answer a finished transfer carried. */

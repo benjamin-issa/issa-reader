@@ -125,6 +125,8 @@ internal data class AskAIPageState(
     val hasAccounts: Boolean = accounts.any { it.connected },
     /** Whether "Skip intros and previews" is on. */
     val skipParatext: Boolean = false,
+    /** Whether "Ask across a series" is on (1.12.1). */
+    val askSeries: Boolean = true,
 ) {
     companion object {
         /** The page as the coordinator stands. */
@@ -163,6 +165,7 @@ internal data class AskAIPageState(
                 searchPreparing = coordinator.isIndexingAnyBook,
                 noun = noun,
                 skipParatext = coordinator.skipParatext,
+                askSeries = coordinator.askSeries,
             )
         }
 
@@ -262,6 +265,7 @@ internal class AskAIPageActions(
     val howItWorks: () -> Unit = {},
     val searchModel: SearchModelActions = SearchModelActions(),
     val setSkipParatext: (Boolean) -> Unit = {},
+    val setAskSeries: (Boolean) -> Unit = {},
 )
 
 /**
@@ -312,6 +316,7 @@ internal fun AskAISettingsPage(coordinator: AskCoordinator, onBack: () -> Unit, 
             setProvider = coordinator::setProvider,
             howItWorks = { onNavigate(SettingsRoutes.ASK_AI_SEARCH) },
             setSkipParatext = coordinator::setSkipParatext,
+            setAskSeries = coordinator::setAskSeries,
             searchModel = SearchModelActions(
                 needsMobileDataConsent = coordinator::searchModelNeedsMobileDataConsent,
                 download = coordinator::downloadSearchModel,
@@ -429,6 +434,20 @@ private fun LazyListScope.askAIContent(state: AskAIPageState, actions: AskAIPage
                     onCheckedChange = actions.setSkipParatext,
                     checkThumb = true,
                     modifier = Modifier.testTag("settings.ask.skipParatext"),
+                )
+            }
+        }
+        // And whether a question may read the earlier books of a series,
+        // which brings their small ebooks with a series book (1.12.1). Its
+        // note is where Settings says a question across a series sends them.
+        if (state.switchOn) paperSection(key = "askai.series", footer = AskAICopy.SERIES_NOTE) {
+            row {
+                ToggleRow(
+                    title = AskAICopy.SERIES_TITLE,
+                    checked = state.askSeries,
+                    onCheckedChange = actions.setAskSeries,
+                    checkThumb = true,
+                    modifier = Modifier.testTag("settings.ask.series"),
                 )
             }
         }

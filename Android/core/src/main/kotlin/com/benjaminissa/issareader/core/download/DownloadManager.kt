@@ -293,8 +293,14 @@ class DownloadManager(
     /** Forgets a finished or failed download so its row leaves the screen. It does not stop one: [cancel] does. */
     fun clear(job: Job) = setState(job, null)
 
-    /** Starts, or resumes, a download. */
-    suspend fun start(job: Job, expectedBytes: Long? = null) {
+    /**
+     * Starts, or resumes, a download.
+     *
+     * @param quiet whether the transfer runs unseen ([TransferRequest.quiet]):
+     *   a hidden copy for Ask across a series. Tracked like any other; the
+     *   app keeps it out of what a reader sees.
+     */
+    suspend fun start(job: Job, expectedBytes: Long? = null, quiet: Boolean = false) {
         if (state(job)?.isActive == true) return
 
         // A resume needs room for what is still to come: the bytes already
@@ -331,7 +337,7 @@ class DownloadManager(
             throw e
         }
         headers["Origin"] = base.toString()
-        val request = TransferRequest(url, headers, allowsMeteredNetwork = !wifiOnly)
+        val request = TransferRequest(url, headers, allowsMeteredNetwork = !wifiOnly, quiet = quiet)
 
         // A cancel that arrived during the suspension above had no transfer to
         // act on. Honour it here, before one is started.
@@ -666,7 +672,7 @@ class DownloadManager(
          * rather than a failure part-way through. Leaves headroom: filling the
          * disk exactly is its own failure.
          */
-        internal fun hasRoom(bytes: Long): Boolean {
+        fun hasRoom(bytes: Long): Boolean {
             val available = DiskSpace.available() ?: return true
             return available > bytes + 200_000_000
         }

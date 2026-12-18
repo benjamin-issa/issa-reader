@@ -26,6 +26,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -45,6 +46,7 @@ import com.benjaminissa.issareader.ui.DialogTextButton
 import com.benjaminissa.issareader.ui.Metrics
 import com.benjaminissa.issareader.ui.Palette
 import com.benjaminissa.issareader.ui.PaperAlertDialog
+import com.benjaminissa.issareader.ui.PaperRowFrame
 import com.benjaminissa.issareader.ui.PaperRowContent
 import com.benjaminissa.issareader.ui.SystemText
 import com.benjaminissa.issareader.ui.ToggleRow
@@ -87,12 +89,13 @@ internal fun DownloadsScreen(app: AppModel, onBack: (() -> Unit)?, scanned: Down
         app.downloadedUuids.size,
         app.books.size,
         app.pendingRemoval?.id,
+        app.seriesHiddenUuids,
     )
     if (scanned == null) {
         LaunchedEffect(refreshKey) {
             inventory = DownloadsInventory.scan(
                 books = app.books,
-                downloaded = DownloadDecisions.onDisk(app.downloadedUuids, app.pendingRemoval),
+                downloaded = DownloadDecisions.onDisk(app.downloadedUuids, app.pendingRemoval, app.seriesHiddenUuids),
                 scope = DownloadsInventory.Scope.EVERYTHING,
             )
         }
@@ -125,6 +128,17 @@ internal fun DownloadsScreen(app: AppModel, onBack: (() -> Unit)?, scanned: Down
         // The same component the Reading tab draws, transfers included, handed
         // the inventory this screen has already scanned.
         downloadsSection(sectionState, placement = DownloadsPlacement.MANAGE)
+
+        // The hidden copies for Ask across a series (1.12.1): listed here and
+        // nowhere else, each with its size and a Remove that is remembered.
+        val seriesCopies = DownloadDecisions.seriesCopies(inventory, app.pendingRemoval)
+        if (seriesCopies.isNotEmpty()) {
+            paperSection(key = "seriesCopies", header = SERIES_COPIES_HEADER) {
+                for (item in seriesCopies) {
+                    row { SeriesCopyRow(item) { app.removeSeriesCopy(item.book.uuid, item.book.title) } }
+                }
+            }
+        }
 
         // Offered rather than swept automatically, and only once the catalogue
         // has actually arrived: "absent from the library" is not the same
@@ -181,6 +195,35 @@ internal fun DownloadsScreen(app: AppModel, onBack: (() -> Unit)?, scanned: Down
                 }
             },
         )
+    }
+}
+
+/** The heading over the hidden copies for Ask across a series. */
+internal const val SERIES_COPIES_HEADER = "For Ask across a series"
+
+/**
+ * One hidden copy: the book, its edition and size, and Remove. Its tags name
+ * the book, so a test can say which row's Remove it pressed.
+ */
+@Composable
+private fun SeriesCopyRow(item: DownloadsInventory.DownloadedItem, onRemove: () -> Unit) {
+    val size = ByteCountText.text(item.bytes)
+    PaperRowFrame(Modifier.testTag("downloads.seriesCopy.${item.book.uuid}")) {
+        Column(
+            Modifier.weight(1f).semantics(mergeDescendants = true) {},
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(item.book.title, style = SystemText.body, color = Palette.ink)
+            Text("${item.format.displayName} · $size", style = SystemText.footnote, color = Palette.inkSecondary)
+        }
+        TextButton(
+            onClick = onRemove,
+            modifier = Modifier
+                .testTag("downloads.seriesCopy.${item.book.uuid}.remove")
+                .semantics { contentDescription = "Remove ${item.book.title}" },
+        ) {
+            Text("Remove", style = SystemText.subheadline.copy(fontWeight = FontWeight.SemiBold), color = Palette.alert)
+        }
     }
 }
 

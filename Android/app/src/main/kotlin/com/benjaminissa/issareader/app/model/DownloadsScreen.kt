@@ -16,9 +16,24 @@ object DownloadsScreen {
      * "No longer in your library": for six seconds the bar drew the book just
      * removed as an alert-red band, under a toast offering to undo it.
      */
-    fun onDisk(downloaded: Set<String>, pending: AppModel.PendingRemoval?): Set<String> {
-        pending ?: return downloaded
-        return downloaded + pending.bookUuid
+    fun onDisk(downloaded: Set<String>, pending: AppModel.PendingRemoval?, seriesHidden: Set<String> = emptySet()): Set<String> {
+        // The hidden copies for Ask across a series as well (1.12.1): the
+        // downloaded set leaves them out, and this screen is where they are
+        // listed. Not counted, a book whose only file is one would be drawn
+        // under "No longer in your library".
+        val onDisk = downloaded + seriesHidden
+        pending ?: return onDisk
+        return onDisk + pending.bookUuid
+    }
+
+    /**
+     * The hidden copies this screen lists under "For Ask across a series"
+     * (1.12.1), less one inside its undo window: the same rule as the rows
+     * above it.
+     */
+    fun seriesCopies(inventory: DownloadsInventory, pending: AppModel.PendingRemoval?): List<DownloadsInventory.DownloadedItem> {
+        val removing = pending?.id ?: return inventory.hiddenItems
+        return inventory.hiddenItems.filter { it.id != removing }
     }
 
     /**

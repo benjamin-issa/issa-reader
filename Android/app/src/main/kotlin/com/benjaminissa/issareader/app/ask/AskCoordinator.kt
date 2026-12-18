@@ -5,6 +5,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.benjaminissa.issareader.app.model.BookIndexes
+import com.benjaminissa.issareader.app.model.SeriesEbookHost
 import com.benjaminissa.issareader.app.model.PlaybackSettings
 import com.benjaminissa.issareader.app.model.SignOutCentre
 import com.benjaminissa.issareader.app.reader.ReaderModel
@@ -1232,6 +1233,41 @@ class AskCoordinator(
         // skipped, and a loop that had finished would otherwise leave them
         // so, and semantic retrieval falling back, for good.
         syncIndexing()
+    }
+
+    /**
+     * Whether "Ask across a series" is on (1.12.1): the Ask sheet's series
+     * button, caption and card, and the earlier books' ebooks fetched unseen
+     * with a later book of the series.
+     */
+    val askSeries: Boolean get() = settings.askSeries
+
+    /**
+     * Turns "Ask across a series" on or off. Off, the sheet offers no series
+     * question, and every hidden copy goes ([SeriesEbookHost.onSeriesTurnedOff]).
+     */
+    fun setAskSeries(enabled: Boolean) {
+        if (settings.askSeries == enabled) return
+        settings.askSeries = enabled
+        if (!enabled) seriesEbooks.onSeriesTurnedOff?.invoke()
+    }
+
+    /** What the app model needs of Ask to fetch, and remove, the hidden copies. */
+    override val seriesEbooks: SeriesEbookHost = object : SeriesEbookHost {
+        override val askOn: Boolean get() = settings.askEnabled
+        override val seriesOn: Boolean get() = settings.askSeries
+        override val seriesPlaceOn: Boolean get() = hasProviderOn
+        override var removedByHand: List<String>
+            get() = settings.askSeriesHiddenRemoved
+            set(value) {
+                settings.askSeriesHiddenRemoved = value
+            }
+        override var pending: List<String>
+            get() = settings.askSeriesHiddenPending
+            set(value) {
+                settings.askSeriesHiddenPending = value
+            }
+        override var onSeriesTurnedOff: (() -> Unit)? = null
     }
 
     // Asking
