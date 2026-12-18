@@ -1225,6 +1225,19 @@ public final class ReaderModel {
                     if ebookOnDisk {
                         return (content.localURL(for: book, format: .ebook), .ebook)
                     }
+                    // An ebook fetched on its own for "Ask across a series" is
+                    // asked for by name: `isDownloaded` does not count it, as
+                    // nothing that offers the reader a book does. Opened here,
+                    // it is the reader's from now on, taken on with no
+                    // transfer of its own.
+                    if let app = downloadHost, app.seriesHiddenEbooks.contains(book.uuid),
+                       app.adoptSeriesEbook(book), app.isDownloaded(book, format: .ebook)
+                    {
+                        IssaLog.info("opened a series ebook when the read-along would not come", [
+                            "book": book.uuid,
+                        ])
+                        return (content.localURL(for: book, format: .ebook), .ebook)
+                    }
                 }
                 throw error
             }

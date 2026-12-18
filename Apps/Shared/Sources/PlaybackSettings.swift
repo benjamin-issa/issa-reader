@@ -170,6 +170,32 @@ public final class PlaybackSettings {
         didSet { defaults.set(askSkipParatext, forKey: Self.askSkipParatextKey) }
     }
 
+    // MARK: Ask across a series
+
+    /// "Ask across a series": whether the Ask sheet offers to ask across the
+    /// earlier books of a series, and whether those books' small ebooks are
+    /// fetched on their own when a later one lands (`SeriesEbookPlan`).
+    ///
+    /// On unless the reader turned it off, read as `askEnabled` is. Off, the
+    /// series button, its caption and the download card leave the Ask sheet,
+    /// nothing more is fetched, and every copy fetched for it is removed
+    /// (`AppModel.seriesSwitchTurnedOff`).
+    public var askSeries: Bool {
+        didSet { defaults.set(askSeries, forKey: Self.askSeriesKey) }
+    }
+
+    /// Books whose ebook fetched for "Ask across a series" the reader removed
+    /// by hand on the Downloads screen. Never fetched on their own again; the
+    /// Ask sheet's card still offers them. Per account, so cleared with it.
+    public private(set) var askSeriesHiddenRemoved: [String] {
+        didSet { defaults.set(askSeriesHiddenRemoved, forKey: Self.askSeriesHiddenRemovedKey) }
+    }
+
+    public func rememberSeriesHiddenRemoval(_ bookUUID: String) {
+        guard !bookUUID.isEmpty, !askSeriesHiddenRemoved.contains(bookUUID) else { return }
+        askSeriesHiddenRemoved.append(bookUUID)
+    }
+
     /// How a turned page moves: Slide, Cover, or None.
     ///
     /// Beside `progressScope` and out of `readerStyle` for the same reason —
@@ -261,6 +287,8 @@ public final class PlaybackSettings {
     private static let askSetupNudgeDismissedKey = "issa.ask.setupNudgeDismissed"
     private static let askSeriesDownloadDismissedKey = "issa.ask.seriesDownloadDismissed"
     private static let askSkipParatextKey = "issa.ask.skipParatext"
+    static let askSeriesKey = "issa.ask.series"
+    static let askSeriesHiddenRemovedKey = "issa.ask.seriesHiddenRemoved"
     /// Written by builds up to 1.9.0 (72): whether a question started on
     /// Apple's servers. Read once, by `migrateAskDefaults`, and removed.
     static let legacyAppleServersByDefaultKey = "issa.ask.appleServersByDefault"
@@ -368,6 +396,8 @@ public final class PlaybackSettings {
         askSetupNudgeDismissed = store.object(forKey: Self.askSetupNudgeDismissedKey) as? Bool ?? false
         askSeriesDownloadDismissed = store.stringArray(forKey: Self.askSeriesDownloadDismissedKey) ?? []
         askSkipParatext = store.object(forKey: Self.askSkipParatextKey) as? Bool ?? true
+        askSeries = store.object(forKey: Self.askSeriesKey) as? Bool ?? true
+        askSeriesHiddenRemoved = store.stringArray(forKey: Self.askSeriesHiddenRemovedKey) ?? []
         // Slide unless the reader chose otherwise — including a value this
         // build cannot read, which a later build might one day write. Absent
         // until the picker is first moved, as `progressScope` is.
@@ -395,6 +425,8 @@ public final class PlaybackSettings {
                 self?.bookVolumeTrims = self?.bookVolumeTrims.filter { kept.contains($0.key) } ?? [:]
                 self?.askSeriesDownloadDismissed =
                     self?.askSeriesDownloadDismissed.filter { kept.contains($0) } ?? []
+                self?.askSeriesHiddenRemoved =
+                    self?.askSeriesHiddenRemoved.filter { kept.contains($0) } ?? []
                 // The old key as well. It is per-book state keyed by a book
                 // uuid, which is the whole reason this hook exists, and leaving
                 // the previous account's levels in a key a shipped build still

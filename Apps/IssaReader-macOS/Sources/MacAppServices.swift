@@ -110,6 +110,8 @@ final class MacAppServices {
         // The local library, handed to whatever keeps state per book — the
         // same wiring as the phone's, from the same place.
         LocalBooksWiring.connect(app: app, local: local, ask: ask, settings: settings)
+        // "Ask across a series", as on the phone.
+        SeriesEbookWiring.connect(app: app, ask: ask, settings: settings, local: local)
         // The File menu's Add Book…, decided as the library changes rather
         // than once at launch; see `MacFileMenu`.
         fileMenu.track(local)

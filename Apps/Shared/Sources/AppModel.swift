@@ -86,6 +86,24 @@ public final class AppModel {
     /// The disk's own answer behind `downloadedAudioUUIDs`, as
     /// `downloadedOnDisk` is behind `downloadedUUIDs`.
     private var downloadedAudioOnDisk: Set<String> = []
+    /// Books whose ebook carries the mark of a copy fetched on its own for
+    /// "Ask across a series" (`BookContentService.seriesHiddenMarkerURL`): on
+    /// its way, or on the device.
+    ///
+    /// Observed, and what every per-job question asks (`transferState(for:)`,
+    /// `downloadsPending`): a hidden fetch is no transfer the reader started,
+    /// and is drawn nowhere but the Downloads screen. A mark taken away — the
+    /// reader wanting the ebook — makes the same transfer theirs at once.
+    public internal(set) var seriesHiddenMarks: Set<String> = []
+    /// Of those, the books whose ebook is on the device: the hidden copies.
+    public internal(set) var seriesHiddenEbooks: Set<String> = []
+    /// Books whose only file is such a copy. In `downloadedOnDisk`, because
+    /// the file is on the disk and what is derived from it goes with it, and
+    /// out of `downloadedUUIDs`, because the reader did not download it.
+    private var hiddenOnlyOnDisk: Set<String> = []
+    /// Books with an edition carrying text on the disk, hidden copies
+    /// included: what the series' rules count as already on the device.
+    private(set) var textOnDisk: Set<String> = []
     /// Bumped every time the app has reason to think the Books directory has
     /// changed, for the screens that walk it themselves.
     ///
@@ -221,6 +239,52 @@ public final class AppModel {
     /// Streams books to disk in the background. Created with the session, since
     /// it needs the server URL and the bearer token.
     public private(set) var downloads: DownloadManager?
+    /// Whether the transfers the system carried on with while the app was
+    /// away have been taken back (`DownloadManager.reattach`). Until then a
+    /// hidden fetch on its way looks like a mark with nothing behind it, and
+    /// is neither swept nor started a second time.
+    @ObservationIgnored var downloadsReattached = false
+    /// The earlier books waiting to be fetched, hidden, for "Ask across a
+    /// series", oldest plan first and nearest book first within one. A book
+    /// stays here from the plan until its copy lands or is given up: held
+    /// for Wi-Fi, failed and waiting to be tried again, or on its way.
+    ///
+    /// Kept between launches (`seriesEbookStore`), so a fetch held for Wi-Fi
+    /// or interrupted is tried again after a relaunch. Observed, for the Ask
+    /// sheet's card, which does not offer a book waiting here, and for the
+    /// Downloads screen, which lists it.
+    public internal(set) var seriesEbookQueue: [String] = [] {
+        didSet {
+            guard seriesEbookQueue != oldValue else { return }
+            seriesEbookStore?.set(seriesEbookQueue, forKey: Self.seriesEbookQueueKey)
+        }
+    }
+    /// Where the queue is kept: `.standard` in the app, a suite of a test's
+    /// own or nil in a test.
+    @ObservationIgnored var seriesEbookStore: UserDefaults? = .standard
+    nonisolated static let seriesEbookQueueKey = "issa.ask.seriesHiddenPending"
+    /// Whether a step of the queue is under way, so two triggers cannot start
+    /// two fetches.
+    @ObservationIgnored var seriesEbookAdvancing = false
+    /// Set when a fetch fails, so the queue waits for the next time the app is
+    /// in front on an allowed network rather than trying the rest at once.
+    @ObservationIgnored var seriesEbookPaused = false
+    /// Whether this much more fits with the headroom `DownloadManager` keeps.
+    /// A seam: nothing else can make a simulator's disk full.
+    @ObservationIgnored var hasRoomForSeriesEbook: (Int64) -> Bool = { bytes in
+        DiskSpace.available().map { $0 > bytes + 200_000_000 } ?? true
+    }
+    #if !os(tvOS)
+    /// What "Ask across a series" needs from outside the model — the
+    /// settings, the Ask machinery, the reader's own books — handed over at
+    /// launch (`SeriesEbookWiring`). Nil in a test that does not set it, and
+    /// then nothing is ever fetched on its own.
+    @ObservationIgnored var seriesEbooks: SeriesEbookContext?
+    /// Stands in for "signed in, and allowed to download" when set. A test
+    /// seam, as `meteredNetworkOverride` is: nothing short of a server's
+    /// identity answer puts a session in `.signedIn`.
+    @ObservationIgnored var seriesMayDownloadOverride: Bool?
+    #endif
     /// Queued writes still waiting for a connection, for the sync row.
     public private(set) var pendingWrites = 0
 
@@ -572,9 +636,12 @@ public final class AppModel {
         }
         // Declared on DownloadManager and never assigned until now, which is
         // why a finished download did not refresh anything that reads the disk.
-        downloads?.onFinished = { [weak self] _ in self?.refreshDownloadedSet() }
+        installDownloadHooks()
         refreshDownloadedSet()
-        Task { [weak self] in await self?.downloads?.reattach() }
+        Task { [weak self] in
+            await self?.downloads?.reattach()
+            self?.downloadsDidReattach()
+        }
 
         await resumeStoredSession()
     }
@@ -928,6 +995,10 @@ public final class AppModel {
             downloadedAudioOnDisk = []
             downloadedUUIDs = []
             downloadedAudioUUIDs = []
+            seriesHiddenMarks = []
+            seriesHiddenEbooks = []
+            hiddenOnlyOnDisk = []
+            textOnDisk = []
         }
         phase = .chooseServer
     }
@@ -1073,6 +1144,10 @@ public final class AppModel {
         // and an edition, which the next account shares, and a refusal is a
         // reason given to the reader who asked.
         downloadRefusals = [:]
+        // And the series' ebooks waiting to be fetched: the arriving account's
+        // library has its own books, and its own landings to plan from.
+        seriesEbookQueue = []
+        seriesEbookPaused = false
         // Everything else keyed by a value the next account shares. The server
         // hands the same book uuids to a different reader, which is why
         // positionGuards is cleared above — and `pendingBook` is a book uuid,
@@ -1667,6 +1742,7 @@ public final class AppModel {
     /// account's, and drains behind its own fence. A bare drain here was what
     /// sent the departed account's rows with the arriving account's bearer.
     func cameBackOnline() async {
+        resumeSeriesEbooks()
         if let session, phase == .ready, case .failed = session.state {
             await refreshLibrary()
         } else {
@@ -1930,6 +2006,10 @@ public final class AppModel {
     /// total, absent from the bar, and impossible to delete from the interface
     /// at all. Nothing in a removal ever needed the `Book`.
     public func removeDownload(bookUUID: String, format: BookContentService.Format) {
+        #if !os(tvOS)
+        // Asked before the mark goes with the file below.
+        let wasSeriesCopy = format == .ebook && BookContentService.isSeriesHidden(bookUUID: bookUUID)
+        #endif
         // Before a byte is touched, and before `BookContentService.removeDownload`
         // in particular: the EPUB a reader is narrating from goes in that call,
         // not only the derived files below it.
@@ -1951,6 +2031,17 @@ public final class AppModel {
         BookContentService.removeDownload(bookUUID: bookUUID, format: format)
         releaseDerivedFiles(for: bookUUID, format: format)
         refreshDownloadedSet(after: job)
+        #if !os(tvOS)
+        // A download the reader removed, now that it has really gone: the
+        // undo window, if there was one, has closed. The series' ebooks
+        // fetched for it go if no other later book needs them. A hidden copy
+        // removed is no reason to look; it is one of them.
+        if wasSeriesCopy {
+            seriesEbookQueue.removeAll { $0 == bookUUID }
+        } else {
+            cleanUpSeriesEbooks()
+        }
+        #endif
     }
 
     /// Stops a transfer that has not finished, and takes nothing else with it.
@@ -2164,13 +2255,17 @@ public final class AppModel {
         let previous = downloadedOnDisk
         // By edition, so the one read answers both "which books are here" and
         // "which of them can be played with no signal".
-        guard let editions = try? BookContentService.downloadedEditions() else {
+        guard let reading = try? BookContentService.readDirectory() else {
             IssaLog.warning("could not read the downloads directory; keeping the last set",
                             ["kept": String(previous.count)])
             return
         }
+        let editions = reading.editions
         downloadedOnDisk = Set(editions.keys)
         downloadedAudioOnDisk = DownloadsInventory.booksWithAudio(in: editions)
+        textOnDisk = Set(editions.lazy.filter { $0.value.contains(where: \.carriesText) }.map(\.key))
+        hiddenOnlyOnDisk = downloadedOnDisk.subtracting(reading.visibleEditions.keys)
+        applySeriesMarks(reading)
         applyPendingRemovalToDownloadedSet()
         // After a successful read, so a screen does not re-scan a directory
         // this call could not read either.
@@ -2195,17 +2290,21 @@ public final class AppModel {
     /// edition with audio: a read-along on its way out is off the car's shelf
     /// at once, whether or not the ebook beside it is staying.
     private func applyPendingRemovalToDownloadedSet() {
+        // A book whose only file is a series' hidden copy is not one the
+        // reader downloaded: not on the shelf, not counted, not offered.
+        let visibleOnDisk = downloadedOnDisk.subtracting(hiddenOnlyOnDisk)
         guard let pending = pendingRemoval else {
-            downloadedUUIDs = downloadedOnDisk
+            downloadedUUIDs = visibleOnDisk
             setDownloadedAudio(downloadedAudioOnDisk)
             return
         }
-        let remaining = BookContentService
+        var remaining = BookContentService
             .downloadedFormats(bookUUID: pending.bookUUID)
             .subtracting([pending.format])
+        if seriesHiddenEbooks.contains(pending.bookUUID) { remaining.remove(.ebook) }
         downloadedUUIDs = remaining.isEmpty
-            ? downloadedOnDisk.subtracting([pending.bookUUID])
-            : downloadedOnDisk
+            ? visibleOnDisk.subtracting([pending.bookUUID])
+            : visibleOnDisk
         setDownloadedAudio(remaining.contains(where: \.carriesAudio)
             ? downloadedAudioOnDisk
             : downloadedAudioOnDisk.subtracting([pending.bookUUID]))
@@ -2235,6 +2334,11 @@ public final class AppModel {
     public func isDownloaded(bookUUID: String, format: BookContentService.Format) -> Bool {
         guard pendingRemoval?.bookUUID != bookUUID || pendingRemoval?.format != format
         else { return false }
+        // An ebook fetched on its own for "Ask across a series" is not one the
+        // reader downloaded: Read, the book screen and the menus go on as if
+        // it were not here, and the reader wanting it takes its mark away
+        // (`adoptSeriesEbook`). One more `stat`, and only for the ebook.
+        if format == .ebook, BookContentService.isSeriesHidden(bookUUID: bookUUID) { return false }
         return BookContentService.downloadedFormats(bookUUID: bookUUID).contains(format)
     }
 
@@ -2374,7 +2478,7 @@ public final class AppModel {
     /// to say about a download of another.
     /// - Returns: whether there was one to take back.
     @discardableResult
-    private func cancelPendingRemoval(matching job: DownloadManager.Job) -> Bool {
+    func cancelPendingRemoval(matching job: DownloadManager.Job) -> Bool {
         guard pendingRemoval?.bookUUID == job.bookUUID,
               pendingRemoval?.format == job.format else { return false }
         undoPendingRemoval()
@@ -2397,7 +2501,17 @@ public final class AppModel {
         pendingRemovalTask = nil
         guard let pending = pendingRemoval else { return }
         pendingRemoval = nil
+        // Only the Downloads screen's series rows put a hidden copy in the
+        // window, so one there is the reader's own removal: remembered, and
+        // never fetched on its own again. Undo remembers nothing.
+        #if os(tvOS)
         removeDownload(bookUUID: pending.bookUUID, format: pending.format)
+        #else
+        let seriesCopy = pending.format == .ebook
+            && BookContentService.isSeriesHidden(bookUUID: pending.bookUUID)
+        removeDownload(bookUUID: pending.bookUUID, format: pending.format)
+        if seriesCopy { seriesEbooks?.rememberRemoval(pending.bookUUID) }
+        #endif
     }
 
     // MARK: - Deep links
@@ -3065,6 +3179,9 @@ public final class AppModel {
         updateScreenAwake()
         // The phone being picked up, with the reader already where it was left.
         if foreground { considerListeningHandoff(trigger: .foreground) }
+        // And the series' ebooks held for Wi-Fi or a failed fetch, which wait
+        // for the app to be in front.
+        if foreground { resumeSeriesEbooks() }
     }
 
     /// Recomputes whether the display should be held awake, and holds or
@@ -4891,7 +5008,11 @@ public final class AppModel {
     /// still holds for the same job (a paused transfer resumed on cellular),
     /// so it is the row shown.
     public var downloadsPending: [(job: DownloadManager.Job, state: DownloadManager.State)] {
-        let transfers = (downloads?.pending ?? []).filter { downloadRefusals[$0.job] == nil }
+        // Never a series' hidden fetch: those are listed under their own
+        // heading on the Downloads screen and nowhere else.
+        let transfers = (downloads?.pending ?? []).filter {
+            downloadRefusals[$0.job] == nil && !isSeriesHiddenJob($0.job)
+        }
         let refused = downloadRefusals.map { (job: $0.key, state: DownloadManager.State.failed($0.value)) }
         return (transfers + refused).sorted {
             ($0.job.bookUUID, $0.job.format.rawValue) < ($1.job.bookUUID, $1.job.format.rawValue)
@@ -4929,7 +5050,7 @@ public final class AppModel {
 
     /// Whether the connection is one the Wi-Fi-only preference holds large
     /// downloads back on: cellular, or a Low Data Mode network.
-    private var isOnMeteredNetwork: Bool { meteredNetworkOverride ?? reachability.isExpensive }
+    var isOnMeteredNetwork: Bool { meteredNetworkOverride ?? reachability.isExpensive }
 
     /// Takes `manager` as the download manager, as `connect` builds one.
     ///
@@ -4945,7 +5066,10 @@ public final class AppModel {
             downloads?.wifiOnly = newValue
             // The reader lifting the rule is the wait every refusal names
             // ending.
-            if !newValue { retryRefusedDownloads() }
+            if !newValue {
+                retryRefusedDownloads()
+                resumeSeriesEbooks()
+            }
         }
     }
 
@@ -4975,7 +5099,10 @@ public final class AppModel {
 
     /// Asked whenever the connection may have changed kind.
     private func meteringMayHaveChanged() {
-        if !isOnMeteredNetwork { retryRefusedDownloads() }
+        if !isOnMeteredNetwork {
+            retryRefusedDownloads()
+            resumeSeriesEbooks()
+        }
     }
 
     /// Follows `reachability.isExpensive`, which `Reachability` changes on
@@ -5030,6 +5157,10 @@ public final class AppModel {
         // multi-hundred-MB readaloud with no reported size) straight through on
         // cellular. Unknown fails safe: assumed large until proven otherwise.
         let job = DownloadManager.Job(bookUUID: book.uuid, format: format)
+        // The reader wanting an ebook a series fetched on its own: the copy,
+        // or the transfer still bringing it, becomes theirs with no transfer
+        // of its own. Ahead of the Wi-Fi rule, which has nothing to hold back.
+        if format == .ebook, adoptSeriesEbook(book) { return true }
         if downloads.wifiOnly, isOnMeteredNetwork, expected.map({ $0 > 20_000_000 }) ?? true {
             // On a Mac this fires *while on Wi-Fi* — a Low Data Mode network is
             // constrained, and constrained counts as expensive — so naming

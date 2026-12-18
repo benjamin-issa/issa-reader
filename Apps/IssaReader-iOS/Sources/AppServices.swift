@@ -110,6 +110,9 @@ final class AppServices {
         askNotifications = delegate
         UNUserNotificationCenter.current().delegate = delegate
         connectLocalBooks()
+        // "Ask across a series": the settings, Ask and the local books the
+        // model asks before fetching a series' earlier ebooks on its own.
+        SeriesEbookWiring.connect(app: app, ask: ask, settings: settings, local: local)
         connectCarPlay()
         connectWatch()
         app.startRestore()
