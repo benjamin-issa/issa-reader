@@ -228,7 +228,7 @@ public final class PhoneBridge: PhoneLinkReceiver {
     public func received(transfer: [String: Any]) async {
         guard let transfer: WatchTransfer = read(transfer, as: "transfer") else { return }
         switch transfer {
-        case let .bookmarkAdd(bookmark):
+        case let .bookmarkAdd(bookmark, _):
             await save(bookmark)
         case let .handoffReady(handoff):
             _ = await carryOn(handoff, mode: .ready)

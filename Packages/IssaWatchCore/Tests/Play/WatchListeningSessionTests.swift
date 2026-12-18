@@ -1403,7 +1403,7 @@ struct WatchListeningSessionTests {
         #expect(receipt.chapterNumber == 4)
         #expect(abs(receipt.bookTime - coordinator.bookTime) < 0.05)
         let queued = await rig.fakes.link.queued
-        guard case let .bookmarkAdd(mark)? = queued.first, queued.count == 1 else {
+        guard case let .bookmarkAdd(mark, _)? = queued.first, queued.count == 1 else {
             Issue.record("expected one bookmark, got \(queued)")
             return
         }

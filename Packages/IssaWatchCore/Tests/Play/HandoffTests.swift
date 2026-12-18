@@ -160,7 +160,7 @@ struct BookmarkTransferTests {
         #expect(!first.id.isEmpty)
         let transfer = WatchTransfer.bookmarkAdd(first)
         for _ in 0 ..< 3 {
-            guard case let .bookmarkAdd(arrived) = try WatchTransfer(propertyList: transfer.propertyList) else {
+            guard case let .bookmarkAdd(arrived, _) = try WatchTransfer(propertyList: transfer.propertyList) else {
                 Issue.record("not a bookmark")
                 return
             }
@@ -208,7 +208,7 @@ struct BookmarkTransferTests {
         let queued = try #require(await fakes.link.queued.first)
         for _ in 0 ..< 2 {
             let delivered = try WatchTransfer(propertyList: queued.propertyList)
-            guard case let .bookmarkAdd(arrived) = delivered else {
+            guard case let .bookmarkAdd(arrived, _) = delivered else {
                 Issue.record("not a bookmark: \(delivered)")
                 return
             }

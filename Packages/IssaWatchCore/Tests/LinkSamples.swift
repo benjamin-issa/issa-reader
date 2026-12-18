@@ -140,6 +140,12 @@ enum LinkSamples {
             updatedAt: Date(timeIntervalSinceReferenceDate: 818_192_800.123456))
     }
 
+    /// The library and account a bookmark was made under, as a Watch from
+    /// 1.12.1 (85) on says it: `BridgeRig`'s default sign-in.
+    static var bookmarkOwner: BookmarkOwner {
+        BookmarkOwner(server: server, account: "account-1")!
+    }
+
     // MARK: - By channel
 
     /// Every payload that may rest on disk: the two contexts and each kind of
@@ -151,6 +157,7 @@ enum LinkSamples {
             ("phone-context-added", phoneContextAdded),
             ("watch-context", watchContext),
             ("bookmark-add", WatchTransfer.bookmarkAdd(bookmark)),
+            ("bookmark-add-owned", WatchTransfer.bookmarkAdd(bookmark, owner: bookmarkOwner)),
             ("handoff-ready", WatchTransfer.handoffReady(handoff)),
             ("command-remove", PhoneTransfer.remove(bookID: "book-dracula")),
             ("command-remove-at", PhoneTransfer.remove(bookID: "book-dracula", revision: 7)),
