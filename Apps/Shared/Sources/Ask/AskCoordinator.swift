@@ -661,6 +661,15 @@ final class AskCoordinator {
         // the mode decides whether there is one.
         embeddingDownloadMode = mode
         automaticDownloadLeftTheFront = false
+        // A download the app started is waited on until it has finished: if
+        // iOS ends the app part-way, the next launch finds the wait and
+        // carries on over Wi-Fi, where nothing else would start it again.
+        // While it runs the card and Downloads & storage say it is
+        // downloading, whatever the flag; finishing clears it, and so does a
+        // failure no wait would help.
+        if mode == .automatic, let settings, !settings.askSearchModelWaiting {
+            settings.askSearchModelWaiting = true
+        }
         embeddingModelState = .downloading(progress: 0)
         IssaLog.info("ask embedding model download started", ["how": mode.rawValue])
 

@@ -90,16 +90,20 @@ struct AskSearchModelAutoDownloadTests {
         let settings: PlaybackSettings
         let files: ScriptedFiles
         let network: FixedAskNetwork
-        private let suite: String
+        /// The defaults suite the settings are saved in.
+        let suite: String
         private let directory: URL
 
+        /// - Parameter savedIn: the suite of an earlier rig, for the same
+        ///   reader's next launch; a new one when nil.
         init(
             network: SearchModelAutoDownload.Network = .unmetered, hardware: Bool = true,
-            installed: Bool = false, configure: (PlaybackSettings, AIKeys) -> Void = { _, _ in },
+            installed: Bool = false, savedIn earlier: String? = nil,
+            configure: (PlaybackSettings, AIKeys) -> Void = { _, _ in },
         ) throws {
             directory = URL.temporaryDirectory.appending(path: "issa-ask-auto-\(UUID().uuidString)")
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            let (defaults, suite) = SharedFixtures.scratchDefaults()
+            let (defaults, suite) = earlier.map { (UserDefaults(suiteName: $0)!, $0) } ?? SharedFixtures.scratchDefaults()
             self.suite = suite
             settings = PlaybackSettings(suiteName: suite, centre: NotificationCenter())
             settings.askEnabled = true
@@ -460,6 +464,35 @@ struct AskSearchModelAutoDownloadTests {
         await Self.settle()
         #expect(rig.files.downloads.count == 2, "it went round again with no trip away")
         #expect(rig.settings.askSearchModelWaiting)
+    }
+
+    @Test("a download the app started carries on at the next launch if iOS ended the app part-way")
+    func endedMidDownloadCarriesOn() async throws {
+        let first = try Rig(network: .unmetered)
+        defer { first.cleanUp() }
+        first.launch()
+        first.settings.askAppleServersOn = true
+        #expect(await Self.eventually { first.files.running == 1 })
+        // Saved as a wait while it runs, and still shown as a download.
+        #expect(first.settings.askSearchModelWaiting)
+        #expect(first.coordinator.embeddingModelState == .downloading(progress: 0))
+        #expect(first.coordinator.searchModelStatus == .downloading(progress: 0), "it says Waiting while it downloads")
+
+        // Ended part-way: of that run, only its saved settings are left.
+        let next = try Rig(network: .unmetered, savedIn: first.suite)
+        defer { next.cleanUp() }
+        next.launch()
+        #expect(await Self.eventually { next.isDownloading }, "the model never came")
+        #expect(next.coordinator.embeddingDownloadMode == .automatic)
+        #expect(await Self.eventually { next.files.downloads == [.unmeteredOnly] })
+        next.files.end(.finish)
+        #expect(await Self.eventually { next.coordinator.embeddingModelState == .ready })
+        #expect(!next.settings.askSearchModelWaiting)
+
+        // The first run's scripted transfer is let go, so nothing outlives the test.
+        first.files.end(.fail)
+        #expect(await Self.eventually { first.files.running == 0 })
+        await Self.settle()
     }
 
     @Test("a download the app started stops when the network turns metered, waits without a no, and goes on over Wi-Fi")
