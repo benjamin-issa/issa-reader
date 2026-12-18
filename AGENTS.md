@@ -44,6 +44,7 @@ These come from the maintainer. A change that breaks one will be sent back.
    checklist are in `.agents/skills/privacy-wording/SKILL.md`.
 4. **Ask AI never spoils the book.** It reads only what the reader has read
    and answers only from the book. No request carries text past their place.
+   How that is held is in `.agents/skills/ask-ai/SKILL.md`.
 5. **Nothing is collected.** No analytics, no crash reporting, no advertising,
    no tracking, nothing sent to the developer. Ask in an issue before adding an
    SDK or a service the app would contact.
