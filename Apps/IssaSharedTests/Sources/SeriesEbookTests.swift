@@ -740,6 +740,141 @@ extension WidgetStorage {
 
             #expect(rig.app.seriesEbookQueue.isEmpty)
         }
+
+        // MARK: - The reader's own download of the ebook
+
+        @Test("a failed download of the reader's own ebook is not planned over: no mark, no transfer, and its row stays theirs")
+        func theReadersFailedDownloadIsLeftAlone() async throws {
+            let rig = try await Rig()
+            defer { rig.tearDown() }
+            let app = rig.app
+            let job = DownloadManager.Job(bookUUID: rig.b1.uuid, format: .ebook)
+            rig.server.refuse { $0.contains("format=ebook") }
+            #expect(await app.download(rig.b1, format: .ebook))
+            let failed = await Self.until { rig.manager.state(for: job)?.isFailure == true }
+            try #require(failed, "the reader's download has to have failed")
+            rig.server.refuse { _ in false }
+            let asked = rig.server.requests.count
+
+            try rig.land(rig.b2, .readaloud)
+            try await Task.sleep(for: .milliseconds(400))
+
+            #expect(!rig.marked(rig.b1))
+            #expect(app.seriesEbookQueue.isEmpty)
+            #expect(rig.server.requests.count == asked, "the reader's transfer was started again, hidden")
+            #expect(app.transferState(for: job)?.isFailure == true, "the reader's row, still theirs to retry")
+            #expect(app.downloadsPending.contains { $0.job == job })
+        }
+
+        @Test("a paused download of the reader's own ebook leaves the queue, and is not resumed under a mark")
+        func theReadersPausedDownloadLeavesTheQueue() async throws {
+            let rig = try await Rig()
+            defer { rig.tearDown() }
+            let app = rig.app
+            let job = DownloadManager.Job(bookUUID: rig.b1.uuid, format: .ebook)
+            try rig.plant(rig.b2, .readaloud)
+            app.refreshDownloadedSet()
+            rig.server.delay = .seconds(5)
+            #expect(await app.download(rig.b1, format: .ebook))
+            let asked = await Self.until { rig.server.requests.contains { $0.book == rig.b1.uuid } }
+            try #require(asked)
+            rig.manager.pause(job)
+            let paused = await Self.until {
+                if case .paused? = rig.manager.state(for: job) { return true }
+                return false
+            }
+            try #require(paused, "\(String(describing: rig.manager.state(for: job)))")
+            // Planned before the reader's download, say, and held for Wi-Fi
+            // since: the queue goes on with the book in it.
+            app.seriesEbookQueue = [rig.b1.uuid]
+
+            app.resumeSeriesEbooks()
+            try await Task.sleep(for: .milliseconds(400))
+
+            #expect(!rig.marked(rig.b1))
+            #expect(app.seriesEbookQueue.isEmpty)
+            #expect(rig.server.requests.filter { $0.book == rig.b1.uuid }.count == 1)
+            if case .paused? = app.transferState(for: job) {} else {
+                Issue.record("the reader's paused row: \(String(describing: app.transferState(for: job)))")
+            }
+        }
+
+        @Test("an ebook the Wi-Fi rule held back for the reader is neither planned nor fetched hidden, and their retry brings it visibly")
+        func theReadersRefusedDownloadIsLeftAlone() async throws {
+            let rig = try await Rig()
+            defer { rig.tearDown() }
+            let app = rig.app
+            let job = DownloadManager.Job(bookUUID: rig.b1.uuid, format: .ebook)
+            rig.manager.wifiOnly = true
+            app.meteredNetworkOverride = true
+            var asked = rig.b1
+            asked.ebook?.fileSize = 25_000_000 // one the Wi-Fi rule holds back
+            #expect(await app.download(asked, format: .ebook) == false)
+            try #require(app.downloadRefusals[job] != nil)
+            // The rule lifted, and the series heard of it before the refusals
+            // were retried (coming back online is handled before the metering
+            // change): neither a landing nor the queue may take the book.
+            rig.manager.wifiOnly = false
+
+            try rig.land(rig.b2, .readaloud)
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(app.seriesEbookQueue.isEmpty, "planned over a refusal")
+            app.seriesEbookQueue = [rig.b1.uuid]
+            app.resumeSeriesEbooks()
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(app.seriesEbookQueue.isEmpty, "kept in the queue over a refusal")
+            #expect(!rig.marked(rig.b1))
+            #expect(rig.server.requests.isEmpty)
+
+            await app.resumeDownload(job)
+            let landed = await Self.until { app.isDownloaded(rig.b1, format: .ebook) }
+            #expect(landed)
+            #expect(!rig.marked(rig.b1))
+            #expect(app.downloadRefusals.isEmpty)
+            #expect(app.downloadedUUIDs.contains(rig.b1.uuid))
+        }
+
+        @Test("taking on a hidden copy answers a refusal left for the same ebook")
+        func adoptingClearsARefusal() async throws {
+            let rig = try await Rig()
+            defer { rig.tearDown() }
+            let app = rig.app
+            let job = DownloadManager.Job(bookUUID: rig.b1.uuid, format: .ebook)
+            rig.manager.wifiOnly = true
+            app.meteredNetworkOverride = true
+            var asked = rig.b1
+            asked.ebook?.fileSize = 25_000_000
+            #expect(await app.download(asked, format: .ebook) == false)
+            try #require(app.downloadRefusals[job] != nil)
+            try rig.hide(rig.b1)
+            app.refreshDownloadedSet()
+
+            #expect(await app.download(asked, format: .ebook))
+
+            #expect(app.isDownloaded(rig.b1, format: .ebook))
+            #expect(app.downloadRefusals.isEmpty, "\"Waiting for Wi-Fi\" over a file that is here")
+            #expect(!app.downloadsPending.contains { $0.job == job })
+        }
+
+        @Test("an ebook on the disk is never marked, even before the app has read the disk again")
+        func anEbookOnTheDiskIsNeverMarked() async throws {
+            let rig = try await Rig()
+            defer { rig.tearDown() }
+            let app = rig.app
+            try rig.plant(rig.b2, .readaloud)
+            app.refreshDownloadedSet()
+            // The reader's own ebook, landed since the last read of the disk.
+            try rig.plant(rig.b1, .ebook)
+            app.seriesEbookQueue = [rig.b1.uuid]
+
+            app.resumeSeriesEbooks()
+            try await Task.sleep(for: .milliseconds(400))
+
+            #expect(!rig.marked(rig.b1))
+            #expect(app.seriesEbookQueue.isEmpty)
+            #expect(rig.server.requests.isEmpty)
+            #expect(rig.exists(rig.b1, .ebook))
+        }
     }
 }
 

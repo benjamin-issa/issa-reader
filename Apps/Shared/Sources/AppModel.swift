@@ -5160,7 +5160,13 @@ public final class AppModel {
         // The reader wanting an ebook a series fetched on its own: the copy,
         // or the transfer still bringing it, becomes theirs with no transfer
         // of its own. Ahead of the Wi-Fi rule, which has nothing to hold back.
-        if format == .ebook, adoptSeriesEbook(book) { return true }
+        // A refusal the Wi-Fi rule left for this ebook is answered too: its
+        // row would otherwise go on saying "Waiting for Wi-Fi" over a file
+        // that is here.
+        if format == .ebook, adoptSeriesEbook(book) {
+            downloadRefusals[job] = nil
+            return true
+        }
         if downloads.wifiOnly, isOnMeteredNetwork, expected.map({ $0 > 20_000_000 }) ?? true {
             // On a Mac this fires *while on Wi-Fi* — a Low Data Mode network is
             // constrained, and constrained counts as expensive — so naming

@@ -175,6 +175,19 @@ extension AppModel {
             mayDownload: mayDownload)
     }
 
+    /// Books whose ebook the reader asked for themselves and does not have
+    /// yet: a transfer in any state but finished (on its way, paused, failed
+    /// and waiting for a tap), or one the Wi-Fi rule held back.
+    ///
+    /// The series leaves these alone. A fetch of its own would start the
+    /// reader's transfer, resume data and all, under a mark: their row gone
+    /// from Downloads, the file hidden when it lands, and deleted by a later
+    /// clean-up. A book with a mark is the series' own fetch, not one of these.
+    private var ebooksTheReaderAskedFor: Set<String> {
+        let jobs = (downloads?.pending ?? []).map(\.job) + downloadRefusals.keys
+        return Set(jobs.filter { $0.format == .ebook }.map(\.bookUUID)).subtracting(seriesHiddenMarks)
+    }
+
     /// Books whose text is on the device, the reader's own files included.
     private func seriesTextOnDevice() -> Set<String> {
         textOnDisk.union((seriesEbooks?.localBooks() ?? []).map(\.uuid))
@@ -219,7 +232,8 @@ extension AppModel {
             .map(\.job.bookUUID))
         let items = SeriesEbookPlan.items(for: SeriesEbookPlan.Inputs(
             landed: landed, catalogue: seriesCatalogue, textOnDevice: seriesTextOnDevice(),
-            underWay: Set(seriesEbookQueue).union(seriesHiddenMarks).union(arriving),
+            underWay: Set(seriesEbookQueue).union(seriesHiddenMarks).union(arriving)
+                .union(ebooksTheReaderAskedFor),
             removedByHand: context.removedByHand(), gate: gate,
             wifiOnly: downloads?.wifiOnly ?? false, metered: isOnMeteredNetwork))
         guard !items.isEmpty else { return }
@@ -269,12 +283,10 @@ extension AppModel {
                 dropFromSeriesQueue(uuid)
                 continue
             }
-            // The reader's own download of it, or of its read-along, which
-            // needs nothing from here.
+            // The reader's own download of it, in any state, or of its
+            // read-along, which needs nothing from here.
             let readAlong = DownloadManager.Job(bookUUID: uuid, format: .readaloud)
-            if (downloads.state(for: job)?.isActive == true && !seriesHiddenMarks.contains(uuid))
-                || downloads.state(for: readAlong)?.isActive == true
-            {
+            if ebooksTheReaderAskedFor.contains(uuid) || downloads.state(for: readAlong)?.isActive == true {
                 dropFromSeriesQueue(uuid)
                 continue
             }
@@ -284,6 +296,13 @@ extension AppModel {
             }
             guard hasRoomForSeriesEbook(bytes) else {
                 IssaLog.warning("series ebook skipped: not enough room", ["book": uuid, "bytes": String(bytes)])
+                dropFromSeriesQueue(uuid)
+                continue
+            }
+            // Asked of the disk, not only of the set last read from it: a
+            // mark on an ebook the reader already has would hide it, and a
+            // failed fetch would then delete it.
+            if BookContentService.hasDownloadedText(bookUUID: uuid) {
                 dropFromSeriesQueue(uuid)
                 continue
             }
