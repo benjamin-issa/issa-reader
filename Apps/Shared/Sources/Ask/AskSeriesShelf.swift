@@ -304,7 +304,12 @@ struct AskSeriesResolution: Equatable, Sendable {
         let result = SeriesGroup.earlierBooks(for: book, in: catalogue) { candidate in
             onDeviceTextURL(for: candidate, app: app, local: local)
         }
+        // Not a book whose ebook is being fetched on its own already, held
+        // for Wi-Fi or waiting to be tried again: the card would offer a
+        // second download of a copy that is on its way.
+        let fetching = Set(app?.seriesEbookQueue ?? []).union(app?.seriesHiddenMarks ?? [])
         let downloadable = result.missingBooks.compactMap(Self.downloadItem(for:))
+            .filter { !fetching.contains($0.book.uuid) }
         guard !result.usable.isEmpty || !downloadable.isEmpty else { return .empty }
 
         return AskSeriesResolution(
@@ -380,7 +385,9 @@ struct AskSeriesResolution: Equatable, Sendable {
         guard let app else { return nil }
         let directory = BookContentService.defaultDirectory()
         return downloadedTextURL(
-            isDownloaded: { app.isDownloaded(book, format: $0) },
+            // A copy fetched on its own for this is not one the reader
+            // downloaded, so `isDownloaded` does not count it; here it counts.
+            isDownloaded: { app.isDownloaded(book, format: $0) || ($0 == .ebook && app.hasSeriesEbook(book.uuid)) },
             localURL: { BookContentService.localURL(in: directory, bookUUID: book.uuid, format: $0) },
         )
     }

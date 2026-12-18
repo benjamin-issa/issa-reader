@@ -160,6 +160,7 @@ struct AskAISettingsPage: View {
                     .padding(.vertical, 12)
                     .askRowGroup()
                     AskSectionNote(text: AskAICopy.skipParatextNote)
+                    AskSeriesSwitchRow()
                 } else {
                     AskSectionNote(text: AskAICopy.masterOffNote)
                         .accessibilityIdentifier("settings.ask.offNote")

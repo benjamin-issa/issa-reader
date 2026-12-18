@@ -64,6 +64,9 @@ struct AskCopyRulesTests {
             AskAICopy.modelFooterServer, AskAICopy.manageFooterServer,
             AskAICopy.removeServerBody, AskAICopy.sheetCaptionServer("localhost:11434"),
             AskAICopy.chipServer("localhost:11434"),
+            AskAICopy.seriesSwitchTitle, AskAICopy.seriesSwitchNote, AskAICopy.seriesHiddenHeader,
+            AskAICopy.seriesHiddenNote, AskAICopy.seriesHiddenWaiting, AskAICopy.seriesHiddenWaitingForWiFi,
+            AskAICopy.seriesHiddenDownloading(42),
         ]
         // The line that says what each place is sent, in the picker and in
         // the cards' bands, and the bands as VoiceOver reads them with it.

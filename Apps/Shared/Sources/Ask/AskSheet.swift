@@ -688,7 +688,7 @@ struct AskSheet: View {
     /// earlier-volume embedding).
     private func refreshSeries() {
         seriesLoadTask?.cancel()
-        let resolved = settings.askEnabled && choices.contains(where: { $0 != .device })
+        let resolved = settings.askEnabled && settings.askSeries && choices.contains(where: { $0 != .device })
             ? AskSeriesResolution.resolve(for: model.book, app: app, local: local)
             : .empty
         guard !resolved.isEmpty else {
@@ -721,7 +721,9 @@ struct AskSheet: View {
     /// Bumped or changed whenever a book lands on the device or leaves it,
     /// which is when the earlier books of the series have to be resolved again.
     private var downloadsKey: [Int] {
-        [app?.downloadsRevision ?? 0, app?.downloadedUUIDs.count ?? 0]
+        // And the series' queue, which hides a book from the card while its
+        // ebook is fetched on its own and offers it again when that is given up.
+        [app?.downloadsRevision ?? 0, app?.downloadedUUIDs.count ?? 0, app?.seriesEbookQueue.count ?? 0]
     }
 
     /// Where the missing earlier books' downloads stand, or nil when the card
@@ -730,12 +732,12 @@ struct AskSheet: View {
     /// offer was dismissed (or cannot be taken up offline) with nothing under
     /// way.
     private var seriesDownloads: AskSeriesResolution.DownloadStatus? {
-        guard settings.askEnabled, choice != .device, let app,
+        guard settings.askEnabled, settings.askSeries, choice != .device, let app,
               case .signedIn(let user)? = app.session?.state,
               user.permissions?.bookDownload != false
         else { return nil }
         let status = seriesResolution.downloadStatus(
-            state: { app.downloads?.state(for: $0) },
+            state: { app.transferState(for: $0) },
             refusal: { app.downloadRefusals[$0] },
         )
         guard !status.pending.isEmpty else { return nil }

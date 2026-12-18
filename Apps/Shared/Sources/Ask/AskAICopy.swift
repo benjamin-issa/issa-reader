@@ -493,5 +493,37 @@ enum AskAICopy {
         #endif
     }
     static func voiceDidYouMean(_ name: String) -> String { "Did you mean \(name)?" }
+
+    // MARK: - Ask across a series (Book extras, and the Downloads screen)
+
+    static let seriesSwitchTitle = "Ask across a series"
+    /// What the switch does, and the one place in Settings that says earlier
+    /// books are sent: "the earlier books", the most a question across a
+    /// series can send of them.
+    static var seriesSwitchNote: String {
+        "When you download a book in a series, the ebooks of the books before it download too, if each is under 30 MB. They’re listed only in \(downloadsScreen). When you ask across a series, the earlier books are sent too."
+    }
+    /// The Downloads screen, by the name the platform's Settings gives it.
+    static var downloadsScreen: String {
+        #if os(macOS)
+        "Downloads"
+        #else
+        "Downloads & storage"
+        #endif
+    }
+    /// The Downloads screen's heading over those ebooks, and its band.
+    static let seriesHiddenHeader = "For Ask across a series"
+    static let seriesHiddenNote = "Downloaded so you can ask across a series, and shown nowhere else. One you remove isn’t downloaded this way again."
+    static let seriesHiddenRemove = "Remove"
+    static let seriesHiddenWaiting = "Ebook · Waiting"
+    static var seriesHiddenWaitingForWiFi: String {
+        #if os(macOS)
+        "Ebook · Waiting for an unmetered connection"
+        #else
+        "Ebook · Waiting for Wi-Fi"
+        #endif
+    }
+    static func seriesHiddenDownloading(_ percent: Int) -> String { "Ebook · Downloading · \(percent)%" }
+    static let searchModelBand = "Search model"
 }
 #endif
