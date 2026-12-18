@@ -9,6 +9,7 @@
 #   scripts/android-fold-walk.sh <label> --book current               # the book open on screen
 #   scripts/android-fold-walk.sh <label> --serial <serial> ...         # a foldable already attached
 #   scripts/android-fold-walk.sh <label> --install                     # a fresh debug build first
+#   scripts/android-fold-walk.sh --states-self-test                    # the fold-state lookup, on canned lists
 #
 # On a foldable emulator it starts itself (the AVD issa-fold-walk, a Pixel 9
 # Pro Fold on the installed API 36 image, made with --create if it is not
@@ -48,7 +49,65 @@ SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 ROOT="$PWD"
 
-usage() { sed -n '7,11p' "$SELF" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '7,12p' "$SELF" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+
+# The device-state service's id for a pose, from its list of states
+# (`cmd device_state print-states`, in $STATES): the first state whose whole
+# name is one of the words given, case aside, or with --containing the first
+# whose name holds one of them. Whole names for open and closed: AOSP's
+# foldables list CLOSED, HALF_OPENED and OPENED, and "opened" is inside
+# HALF_OPENED, which a search by containing found first, so the walk's "open
+# flat" was half open; a list naming UNFOLDED before FOLDED would have made
+# "folded" find the open state.
+STATES=""
+state_id() {
+  python3 - "$STATES" "$@" <<'PY'
+import re, sys
+path, *args = sys.argv[1:]
+containing = args[:1] == ["--containing"]
+words = [w.lower() for w in (args[1:] if containing else args)]
+text = open(path).read()
+for match in re.finditer(r"identifier=(\d+)[^\n]*?name='([^']*)'", text):
+    name = match.group(2).lower()
+    if any(w in name for w in words) if containing else name in words:
+        print(match.group(1)); break
+PY
+}
+
+# The lookup tried on two canned lists, AOSP's (the emulator's foldables) and
+# one named the other way round, without a device.
+states_self_test() {
+  local dir status=0 list want got
+  dir="$(mktemp -d "${TMPDIR:-/tmp}/issa-fold-states.XXXXXX")"
+  cat > "$dir/aosp.txt" <<'EOF'
+Supported states: [
+  DeviceState{identifier=0, name='CLOSED', app_accessible=true, cancel_when_requester_not_on_top=false},
+  DeviceState{identifier=1, name='HALF_OPENED', app_accessible=true, cancel_when_requester_not_on_top=false},
+  DeviceState{identifier=2, name='OPENED', app_accessible=true, cancel_when_requester_not_on_top=false},
+  DeviceState{identifier=3, name='REAR_DISPLAY', app_accessible=true, cancel_when_requester_not_on_top=true},
+  DeviceState{identifier=4, name='CONCURRENT_INNER_DEFAULT', app_accessible=true, cancel_when_requester_not_on_top=true},
+]
+EOF
+  cat > "$dir/folded.txt" <<'EOF'
+Supported states: [
+  DeviceState{identifier=0, name='UNFOLDED', app_accessible=true},
+  DeviceState{identifier=1, name='HALF_FOLDED', app_accessible=true},
+  DeviceState{identifier=2, name='FOLDED', app_accessible=true},
+]
+EOF
+  for list in "aosp:0 1 2" "folded:2 1 0"; do
+    want="${list#*:}"; list="${list%%:*}"
+    STATES="$dir/$list.txt"
+    got="$(state_id closed folded) $(state_id --containing half tent) $(state_id opened unfolded open)"
+    if [ "$got" = "$want" ]; then
+      echo "  PASS $list: closed, half open, open are $got"
+    else
+      echo "  FAIL $list: closed, half open, open are $got, not $want"; status=1
+    fi
+  done
+  rm -rf "$dir"
+  return $status
+}
 
 LABEL="" SERIAL="" BOOK="" NARRATED="" INSTALL=0 CREATE=0 KEEP=0 BAD=""
 AVD="${ISSA_FOLD_AVD:-issa-fold-walk}"
@@ -61,6 +120,7 @@ while [ $# -gt 0 ]; do
     --install) INSTALL=1 ;;
     --create) CREATE=1 ;;
     --keep) KEEP=1 ;;
+    --states-self-test) states_self_test; exit $? ;;
     --*) BAD="unknown option $1" ;;
     *) if [ -z "$LABEL" ]; then LABEL="$1"; else BAD="unexpected argument $1"; fi ;;
   esac
@@ -174,21 +234,16 @@ fi
 # are the fallback where the service will not be told.
 
 adb shell cmd device_state print-states > "$OUT/device-states.txt" 2>&1 || true
-state_id() {
-  # The first state whose name has any of the words given, case aside.
-  python3 - "$OUT/device-states.txt" "$@" <<'PY'
-import re, sys
-text = open(sys.argv[1]).read()
-words = [w.lower() for w in sys.argv[2:]]
-for match in re.finditer(r"identifier=(\d+)[^\n]*?name='([^']*)'", text):
-    if any(w in match.group(2).lower() for w in words):
-        print(match.group(1)); break
-PY
-}
+STATES="$OUT/device-states.txt"
 CLOSED=$(state_id closed folded)
-HALF=$(state_id half tent)
+HALF=$(state_id --containing half tent)
 OPEN=$(state_id opened unfolded open)
 [ -n "$CLOSED" ] && [ -n "$OPEN" ] || die "$SERIAL lists no closed and open states (see $OUT/device-states.txt): is it a foldable?"
+# Three poses, three states: one standing for two would walk the same pose
+# twice under two names.
+if [ "$OPEN" = "$CLOSED" ] || [ "$OPEN" = "$HALF" ] || [ "$CLOSED" = "$HALF" ]; then
+  die "$SERIAL's closed ($CLOSED), half open (${HALF:-none}) and open ($OPEN) states are not three (see $OUT/device-states.txt)"
+fi
 
 pose() {
   local id
