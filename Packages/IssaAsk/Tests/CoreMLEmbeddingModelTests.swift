@@ -65,6 +65,19 @@ private final class MockDownloadURLProtocol: URLProtocol, @unchecked Sendable {
     override func stopLoading() {}
 }
 
+/// Refuses every request, as a session closed to Low Data Mode does on such
+/// a network.
+private final class RefusingURLProtocol: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
+    }
+
+    override func stopLoading() {}
+}
+
 @Suite("CoreMLEmbeddingModelTests", .serialized)
 struct CoreMLEmbeddingModelTests {
     private static func sha256Hex(_ data: Data) -> String {
@@ -260,6 +273,60 @@ struct CoreMLEmbeddingModelTests {
         #expect(model.bytesOnDisk() > 0, "Downloads & storage would not count the model")
         await model.removeModel()
         #expect(model.bytesOnDisk() == 0)
+    }
+
+    @Test("Download Now goes through a session open to Low Data Mode; the app's own and Download's do not")
+    func sessionForEachKindOfDownload() async throws {
+        let root = try AskFixture.temporaryDirectory()
+        defer { AskFixture.remove(root) }
+
+        // The model's own sessions, as the app has them.
+        let own = CoreMLEmbeddingModel(
+            modelDirectory: root.appending(path: "own-model", directoryHint: .isDirectory), modelID: "own-model",
+        )
+        for networks in [EmbeddingDownloadNetworks.unmeteredOnly, .notConstrained, .any] {
+            let configuration = own.downloadSession(for: networks).configuration
+            #expect(configuration.allowsConstrainedNetworkAccess == (networks == .any), "\(networks)")
+            #expect(configuration.allowsExpensiveNetworkAccess, "\(networks)")
+            #expect(configuration.timeoutIntervalForRequest == 60)
+            #expect(configuration.timeoutIntervalForResource == 1_800)
+        }
+        #expect(own.downloadSession(for: .unmeteredOnly) === own.downloadSession(for: .notConstrained))
+
+        // And each download goes through its own: here the closed session
+        // refuses everything, as it would on a network in Low Data Mode.
+        let payload = Data("config-bytes".utf8)
+        let baseURL = URL(string: "https://example.invalid/model/")!
+        let closedConfiguration = URLSessionConfiguration.ephemeral
+        closedConfiguration.protocolClasses = [RefusingURLProtocol.self]
+        let openConfiguration = URLSessionConfiguration.ephemeral
+        openConfiguration.protocolClasses = [MockDownloadURLProtocol.self]
+        let closedSession = URLSession(configuration: closedConfiguration)
+        let openSession = URLSession(configuration: openConfiguration)
+        defer {
+            closedSession.invalidateAndCancel()
+            openSession.invalidateAndCancel()
+        }
+        let model = CoreMLEmbeddingModel(
+            modelDirectory: root.appending(path: "test-model", directoryHint: .isDirectory),
+            modelID: "test-model",
+            baseURL: baseURL,
+            manifest: [.init(relativePath: "config.json", sizeBytes: Int64(payload.count), sha256: Self.sha256Hex(payload))],
+            session: closedSession,
+            confirmedSession: openSession,
+        )
+        MockDownloadURLProtocol.register([
+            baseURL.appending(path: "config.json").absoluteString: .init(statusCode: 200, body: payload),
+        ])
+        for networks in [EmbeddingDownloadNetworks.unmeteredOnly, .notConstrained] {
+            await #expect(throws: URLError.self, "\(networks)") {
+                try await model.downloadModel(networks: networks)
+            }
+        }
+        #expect(MockDownloadURLProtocol.requests.isEmpty)
+        try await model.downloadModel(networks: .any)
+        #expect(model.isInstalledOnDisk(), "Download Now was refused in Low Data Mode")
+        #expect(MockDownloadURLProtocol.networks == [.init(expensive: true, constrained: true)])
     }
 
     // MARK: - The store's pack, tried before the download

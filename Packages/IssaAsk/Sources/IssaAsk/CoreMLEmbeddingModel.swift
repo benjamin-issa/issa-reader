@@ -246,8 +246,17 @@ public actor CoreMLEmbeddingModel: EmbeddingModel {
     public nonisolated let installMarkerName: String
     private let baseURL: URL
     private let manifest: [ManifestFile]
+    /// The session the app's own downloads and the Download button's go
+    /// through: closed to Low Data Mode.
     private let session: URLSession
     private let ownsSession: Bool
+    /// The session a download the reader confirmed on a metered network goes
+    /// through (`.any`, "Download Now"): open to Low Data Mode, since that is
+    /// one of the networks they were asked about. A session of its own,
+    /// because whether a request's setting can open what its session's
+    /// configuration closes is not something to depend on.
+    private let confirmedSession: URLSession
+    private let ownsConfirmedSession: Bool
     private let packSource: (any EmbeddingModelPackSource)?
     private let packStallTimeout: Duration
     /// The store's copy being dropped after an attempt, successful or not. A
@@ -286,6 +295,7 @@ public actor CoreMLEmbeddingModel: EmbeddingModel {
         baseURL: URL = CoreMLEmbeddingModel.defaultBaseURL,
         manifest: [ManifestFile] = CoreMLEmbeddingModel.textManifest,
         session: URLSession? = nil,
+        confirmedSession: URLSession? = nil,
         packSource: (any EmbeddingModelPackSource)? = nil,
         packStallTimeout: Duration = .seconds(45),
     ) {
@@ -301,18 +311,44 @@ public actor CoreMLEmbeddingModel: EmbeddingModel {
             self.session = session
             self.ownsSession = false
         } else {
-            let config = URLSessionConfiguration.default
-            config.timeoutIntervalForRequest = 60
-            config.timeoutIntervalForResource = 1_800
-            config.allowsConstrainedNetworkAccess = false
-            self.session = URLSession(configuration: config)
+            self.session = URLSession(configuration: Self.sessionConfiguration(allowsConstrained: false))
             self.ownsSession = true
+        }
+        // A test's one session serves every kind of download, unless it
+        // hands over a second.
+        if let confirmed = confirmedSession ?? session {
+            self.confirmedSession = confirmed
+            self.ownsConfirmedSession = false
+        } else {
+            self.confirmedSession = URLSession(configuration: Self.sessionConfiguration(allowsConstrained: true))
+            self.ownsConfirmedSession = true
         }
     }
 
     deinit {
         if ownsSession {
             session.finishTasksAndInvalidate()
+        }
+        if ownsConfirmedSession {
+            confirmedSession.finishTasksAndInvalidate()
+        }
+    }
+
+    /// The configuration of the model's own sessions: the same timeouts for
+    /// both, and Low Data Mode open only to the confirmed one's.
+    static func sessionConfiguration(allowsConstrained: Bool) -> URLSessionConfiguration {
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 60
+        config.timeoutIntervalForResource = 1_800
+        config.allowsConstrainedNetworkAccess = allowsConstrained
+        return config
+    }
+
+    /// The session a download that may use `networks` goes through.
+    nonisolated func downloadSession(for networks: EmbeddingDownloadNetworks) -> URLSession {
+        switch networks {
+        case .unmeteredOnly, .notConstrained: session
+        case .any: confirmedSession
         }
     }
 
@@ -538,7 +574,7 @@ public actor CoreMLEmbeddingModel: EmbeddingModel {
             baseURL: baseURL,
             into: staging,
             totalBytes: totalBytes,
-            session: session,
+            session: downloadSession(for: networks),
             networks: networks,
             progress: progress,
         )
@@ -1137,9 +1173,10 @@ public actor CoreMLEmbeddingModel: EmbeddingModel {
 
     /// The request for one file, held to the networks the download may use.
     ///
-    /// A request's own setting overrides its session's, so the session's
-    /// refusal of Low Data Mode stands only where nothing is set here: the
-    /// Download button's download, as it always was.
+    /// Read with its session (`downloadSession(for:)`): the Download button's
+    /// requests set nothing, and its session refuses Low Data Mode, as it
+    /// always has; a confirmed download's request and its session both allow
+    /// it, so it does not matter which of the two has the last word.
     static func fileRequest(for url: URL, networks: EmbeddingDownloadNetworks) -> URLRequest {
         var request = URLRequest(url: url)
         switch networks {
