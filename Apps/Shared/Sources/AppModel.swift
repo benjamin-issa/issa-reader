@@ -3228,6 +3228,14 @@ public final class AppModel {
         // A reader arriving on the book the car is playing is the commonest way
         // a drive ends.
         if visible { considerListeningHandoff(trigger: .readerVisible) }
+        // Then whether another device has read on since. A reader kept while
+        // its read-along was paused comes back ready, on the page it was left
+        // at, and nothing asked the server again: its next page turn saved
+        // that older place over the newer one. After the hand-off, which owns
+        // the place when the car's engine has this book; the check stands
+        // aside for that book (`checkLatestPlace(of:)`). A model still opening
+        // is passed over, as its open asks the server itself.
+        if visible, let model = readers[uuid] { checkLatestPlace(of: model) }
     }
 
     /// Whether the app is frontmost, pushed in by each target's scene-phase
@@ -3286,13 +3294,56 @@ public final class AppModel {
         updateScreenAwake()
         guard foreground else { return }
         // The phone being picked up, with the reader already where it was left.
+        // First, so that a hand-off of the car's book owns that reader and the
+        // check below passes it over.
         considerListeningHandoff(trigger: .foreground)
         // A session whose identity call got no answer at launch, on a network
         // that never went away to come back (`retryIdentityIfFailed`).
         retryIdentityIfFailed()
+        // Every reader on screen asks whether another device has read on
+        // while the app was away. A reader left open is not dismissed by the
+        // app going to the background, so it came back to the page it was
+        // left at and its next turn saved that place over the newer one.
+        for model in readers.values where model.isOnScreen {
+            checkLatestPlace(of: model)
+        }
         // And the series' ebooks held for Wi-Fi or a failed fetch, which wait
         // for the app to be in front.
         resumeSeriesEbooks()
+    }
+
+    /// How long a reader's check for a newer place waits for the server
+    /// (`fetchLatestPosition`, installed in `reader(for:session:)`) before
+    /// the reader carries on with the place it has. A property so a test can
+    /// shorten it.
+    @ObservationIgnored var latestPlaceWait: Duration = .seconds(3)
+
+    /// What a trigger below does to a reader that passes it: the reader's own
+    /// check. A test seam, as `logFlush` is: which readers the app asks, and
+    /// when, is the app's half, and the reader's answer is tested on its own.
+    @ObservationIgnored var latestPlaceCheck: @MainActor (ReaderModel) -> Void = {
+        $0.checkLatestPlace()
+    }
+
+    /// Has a ready reader on screen ask the server whether another device has
+    /// saved a newer place, unless the answer is already somebody else's.
+    ///
+    /// Passed over: no session or a book the catalogue does not hold, since
+    /// `refresh(book:)` would fetch nothing; no network; a reader the account
+    /// has left; a book from the reader's own files, which no other device
+    /// writes; and a book the audiobook engine has, is starting or is handing
+    /// over, since the engine's place is the live one and the hand-off moves
+    /// the page itself. The reader declines for its own reasons as well
+    /// (`ReaderModel.checkLatestPlace`).
+    private func checkLatestPlace(of model: ReaderModel) {
+        let uuid = model.book.uuid
+        guard session != nil, !model.isLocal, model.isOnScreen, model.phase == .ready,
+              reachability.isOnline, !hasLeft(model),
+              books.contains(where: { $0.uuid == uuid }),
+              listeningBook?.uuid != uuid, startingListening?.bookUUID != uuid,
+              !isHandingOffToReader(uuid)
+        else { return }
+        latestPlaceCheck(model)
     }
 
     /// Recomputes whether the display should be held awake, and holds or
@@ -3506,6 +3557,24 @@ public final class AppModel {
             guard let self, self.catalogueGeneration == generation else { return }
             snapshot.publish(book: book, session: session, to: self.currentBookPublisher)
         }
+        // Where the server says the reader is now, for the reader's check for
+        // a newer place on another device (`ReaderModel.checkLatestPlace`).
+        //
+        // Through this app's own refresh of the book, as the Watch's Continue
+        // asks (`WatchCompanion.keepPlace`), so the shelf and the position
+        // guards learn the same answer the reader does. A request that fails
+        // leaves this app's copy as it was, which is no newer than the place
+        // the reader knows, so a server out of reach lets the reader carry
+        // on. Nil when the wait runs out, or once the account it was opened
+        // under has gone.
+        model.fetchLatestPosition = { [weak self, book] in
+            guard let self, self.catalogueGeneration == generation else { return nil }
+            let answered = await BoundedWait.run(for: self.latestPlaceWait) { [weak self] in
+                await self?.refresh(book: book)
+            }
+            guard answered, self.catalogueGeneration == generation else { return nil }
+            return self.books.first { $0.uuid == bookUUID }?.position
+        }
         model.accountGeneration = generation
         installSharedHooks(on: model, generation: generation)
         readers[bookUUID] = model
@@ -3616,6 +3685,12 @@ public final class AppModel {
                     // Play pressed after the sleep timer ran out: the reader
                     // is back, and so is their open book's screen.
                     sleepTimerRanOut = false
+                    // The voice playing here is the live place. A check for a
+                    // newer one elsewhere, or the question it put up, no
+                    // longer applies, and the saves it was holding go out: an
+                    // hour of listening must not go unsaved behind an alert
+                    // nobody answered.
+                    readers[bookUUID]?.withdrawLatestPlaceCheck(releasingHold: true)
                     narrationDidStart(for: bookUUID)
                 }
                 // Not inside the `rate > 0` branch, which is what this observer
@@ -3743,6 +3818,10 @@ public final class AppModel {
         for uuid in departing {
             guard let model = readers.removeValue(forKey: uuid) else { continue }
             model.cancelPendingSave()
+            // And a check for a newer place, whose answer would be the
+            // departed account's. Its hold is kept: the screen closes on
+            // `hasLeft`, and nothing of this account's is to be saved now.
+            model.withdrawLatestPlaceCheck(releasingHold: false)
             model.readalong?.player.pause()
         }
     }
