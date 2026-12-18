@@ -439,7 +439,12 @@ public actor CoreMLEmbeddingModel: EmbeddingModel {
     /// An attempt that fails leaves the files it had checked in the staging
     /// folder, and the next fetches only the rest. One the reader cancels
     /// leaves nothing.
+    ///
+    /// - Parameter networks: which networks the download may use. Applied to
+    ///   each request to this project's release; the store's pack is fetched
+    ///   by the system, under its own rules.
     public func downloadModel(
+        networks: EmbeddingDownloadNetworks = .notConstrained,
         progress: (@Sendable (Double) -> Void)? = nil,
     ) async throws {
         activeDownloads += 1
@@ -469,7 +474,7 @@ public actor CoreMLEmbeddingModel: EmbeddingModel {
 
         let fromStore: Bool
         do {
-            fromStore = try await stage(into: staging, totalBytes: totalBytes, progress: progress)
+            fromStore = try await stage(into: staging, totalBytes: totalBytes, networks: networks, progress: progress)
             try Task.checkCancellation()
             // Every file has passed its SHA-256 by here, whichever way it came.
             try Data().write(to: staging.appending(path: installMarkerName))
@@ -508,6 +513,7 @@ public actor CoreMLEmbeddingModel: EmbeddingModel {
     private func stage(
         into staging: URL,
         totalBytes: Int64,
+        networks: EmbeddingDownloadNetworks,
         progress: (@Sendable (Double) -> Void)?,
     ) async throws -> Bool {
         // The store first. A miss falls through to the download, which skips
@@ -525,6 +531,7 @@ public actor CoreMLEmbeddingModel: EmbeddingModel {
             into: staging,
             totalBytes: totalBytes,
             session: session,
+            networks: networks,
             progress: progress,
         )
         return false
@@ -1069,6 +1076,7 @@ public actor CoreMLEmbeddingModel: EmbeddingModel {
         into staging: URL,
         totalBytes: Int64,
         session: URLSession,
+        networks: EmbeddingDownloadNetworks,
         progress: (@Sendable (Double) -> Void)?,
     ) async throws {
         let fm = FileManager.default
@@ -1095,7 +1103,7 @@ public actor CoreMLEmbeddingModel: EmbeddingModel {
                 progress?(min(0.99, Double(current) / Double(totalBytes)))
             }
 
-            let request = URLRequest(url: remoteURL)
+            let request = Self.fileRequest(for: remoteURL, networks: networks)
             let (tempFileURL, response) = try await session.download(for: request, delegate: delegate)
             defer { try? fm.removeItem(at: tempFileURL) }
 
@@ -1117,6 +1125,25 @@ public actor CoreMLEmbeddingModel: EmbeddingModel {
             completedBytes += item.sizeBytes
             progress?(min(0.99, Double(completedBytes) / Double(totalBytes)))
         }
+    }
+
+    /// The request for one file, held to the networks the download may use.
+    ///
+    /// A request's own setting overrides its session's, so the session's
+    /// refusal of Low Data Mode stands only where nothing is set here: the
+    /// Download button's download, as it always was.
+    static func fileRequest(for url: URL, networks: EmbeddingDownloadNetworks) -> URLRequest {
+        var request = URLRequest(url: url)
+        switch networks {
+        case .unmeteredOnly:
+            request.allowsExpensiveNetworkAccess = false
+            request.allowsConstrainedNetworkAccess = false
+        case .notConstrained:
+            break
+        case .any:
+            request.allowsConstrainedNetworkAccess = true
+        }
+        return request
     }
 
     /// Whether `item` is at `url` with its expected size and SHA-256. A file
@@ -1160,6 +1187,14 @@ public actor CoreMLEmbeddingModel: EmbeddingModel {
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         try? mutable.setResourceValues(values)
+    }
+}
+
+extension CoreMLEmbeddingModel: SearchModelFiles {
+    /// The whole of `AskModels/`: the model, a download's staged files, and
+    /// anything an earlier build left there that a launch has not yet swept.
+    public nonisolated func bytesOnDisk() -> Int64 {
+        Self.allocatedBytes(under: modelDirectory.deletingLastPathComponent())
     }
 }
 
