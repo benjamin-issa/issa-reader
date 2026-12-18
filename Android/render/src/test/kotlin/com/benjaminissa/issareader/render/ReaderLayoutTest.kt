@@ -120,7 +120,30 @@ class ReaderLayoutTest {
         // Read in this window, they count.
         val settled = stale.copy(window = cover)
         assertEquals(Pose.TABLE, ReaderLayout.resolve(settled, cover, Insets(bottom = 34.0), margin = 24.0).pose)
-        assertEquals(fold.frame, ReaderLayout.tableFold(settled, cover))
+        // The table pose itself wants an expanded window, which a cover
+        // display is not (a flip phone's, below): the same staleness on the
+        // inner display, a moment after its window changed size.
+        val expanded = Signals(horizontal = SizeClass.REGULAR, vertical = SizeClass.REGULAR, folds = listOf(fold), window = inner)
+        val resized = Size(900.0, 669.0)
+        assertNull(ReaderLayout.tableFold(expanded, resized))
+        assertEquals(fold.frame, ReaderLayout.tableFold(expanded.copy(window = resized), resized))
+    }
+
+    /**
+     * A flip phone half-folded, a Galaxy Z Flip or a Razr: an active fold
+     * across a window about 411 dp wide, compact, where the player's row
+     * would get half the room its transport needs. Android's own rule: it
+     * keeps the ordinary reader, one page and no table pose.
+     */
+    @Test
+    fun `a flip phone half-folded keeps the ordinary reader`() {
+        val flip = Size(411.0, 1005.0)
+        val signals = Signals.of(flip, listOf(Region(PageRect(0.0, 502.5, 411.0, 0.0), isActive = true)))
+        assertEquals("the pose is still the table's", Pose.TABLE, signals.pose)
+        assertNull(ReaderLayout.tableFold(signals, flip))
+        val layout = ReaderLayout.resolve(signals, flip, Insets(top = 32.0, bottom = 24.0), margin = 24.0)
+        assertNull(layout.spread)
+        assertEquals(1, layout.pagesShown)
     }
 
     // Android's foldables

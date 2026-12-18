@@ -231,6 +231,23 @@ class TablePoseTest {
         assertTrue("and its footer", heard("reader.progress"))
     }
 
+    /**
+     * A flip phone half-folded, a Galaxy Z Flip or a Razr: the fold across a
+     * window about 411 dp wide, where the player's row would not fit. It
+     * keeps the reader it has today (Android's own rule; iPhone Duo folds
+     * like a book).
+     */
+    @Test
+    @Config(qualifiers = "w411dp-h1005dp-xxhdpi")
+    fun `a flip phone half-folded keeps the ordinary reader`() {
+        show(narratedBook(), narrated = true, halfOpened = false)
+        val flip = AdaptiveLayout.Size(411.0, 1005.0)
+        signals = AdaptiveLayout.Signals.of(flip, listOf(AdaptiveLayout.Region(PageRect(0.0, 502.5, 411.0, 0.0), isActive = true)))
+        compose.waitForIdle()
+        assertFalse("a flip phone got the table pose", shows("reader.tablePose"))
+        assertTrue(shows("reader.page"))
+    }
+
     @Test
     fun `a book with no narration keeps its page in the table pose`() {
         show(Fixtures.epub("alice.epub").readBytes(), narrated = false)

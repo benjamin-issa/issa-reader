@@ -73,10 +73,17 @@ data class ReaderLayout(
          * The fold across the window when it is propped open like a laptop:
          * the read-along stands above it and the player below. Null in any
          * other pose, and for a fold read in another window.
+         *
+         * Only in an expanded window, a Galaxy Z Fold's or a Pixel Fold's
+         * inner display turned on its side. A flip phone half-folded (a
+         * Galaxy Z Flip, a Razr) reports the same pose in a window about 411
+         * dp wide, where the player's row does not fit, and keeps the
+         * ordinary reader: iPhone Duo folds like a book, so Swift never met
+         * one.
          */
         fun tableFold(signals: AdaptiveLayout.Signals, window: AdaptiveLayout.Size): PageRect? {
             val current = current(signals, window)
-            if (current.pose != AdaptiveLayout.Pose.TABLE) return null
+            if (current.pose != AdaptiveLayout.Pose.TABLE || current.mode != AdaptiveLayout.Mode.EXPANDED) return null
             return current.folds.firstOrNull { it.isActive && !it.isVertical }?.frame
         }
 
