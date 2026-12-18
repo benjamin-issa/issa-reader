@@ -803,3 +803,177 @@ class DownloadFenceTest {
         subject.shutDown()
     }
 }
+
+/**
+ * A transfer carried over from an earlier launch, as the backend hands it
+ * back: it no longer says what it was made with, only how far it got.
+ */
+private class CarriedTransfer(override var description: String?, override val bytesReceived: Long) : Transfer {
+    override val request: TransferRequest? = null
+    override val bytesExpected: Long = -1
+    override val fractionCompleted: Double = 0.0
+    override val response: TransferResponse? = null
+    override fun cancel() {}
+    override fun cancelProducingResumeData(onCancelled: (ByteArray?) -> Unit) {}
+}
+
+/**
+ * "Download over Wi-Fi only" on a metered network, and the size of what is
+ * downloaded. Ported from `DownloadWiFiOnlyTests` in `DownloadManagerTests.swift`.
+ *
+ * The app's refusal let a book of 20 MB or less through on mobile data, and
+ * the transfer, made with `allowsMeteredNetwork = !wifiOnly`, then waited for
+ * Wi-Fi: the reader looked at "Starting…" for as long as they stayed on mobile
+ * data. The two now ask one rule, [DownloadManager.holdsForWiFi], and what the
+ * reader did not ask for themselves — the hidden copies for Ask across a
+ * series — still waits whatever its size.
+ */
+class DownloadWiFiOnlyTest {
+    /**
+     * Each size, and whether the reader's own download of it goes onto a
+     * metered network under Wi-Fi only. 20,000,000 bytes exactly goes, as it
+     * did under the refusal's `> 20_000_000`; zero and unknown do not.
+     */
+    private val sizes: List<Pair<Long?, Boolean>> = listOf(
+        null to false, -1L to false, 0L to false, 1L to true, 4_000_000L to true,
+        20_000_000L to true, 20_000_001L to false, 25_000_000L to false,
+    )
+
+    private fun TestScope.underWiFiOnly(on: Boolean = true): DownloadManager = downloadManager().also { it.wifiOnly = on }
+
+    @Test
+    fun `the rule - under Wi-Fi only, the reader's own book of 20 MB or less goes, and nothing else`() {
+        assertEquals(20_000_000L, DownloadManager.METERED_ALLOWANCE_BYTES)
+        for ((bytes, goes) in sizes) {
+            val size = bytes?.toString() ?: "unknown"
+            assertEquals("the reader's own, $size bytes", !goes, DownloadManager.holdsForWiFi(true, bytes, readersOwn = true))
+            assertTrue("fetched for the reader, $size bytes: held whatever its size", DownloadManager.holdsForWiFi(true, bytes, readersOwn = false))
+            assertFalse("the switch off holds nothing: the reader's own, $size bytes", DownloadManager.holdsForWiFi(false, bytes, readersOwn = true))
+            assertFalse("the switch off holds nothing: fetched for the reader, $size bytes", DownloadManager.holdsForWiFi(false, bytes, readersOwn = false))
+        }
+    }
+
+    @Test
+    fun `a manager asks the rule under its own switch`() = runTest {
+        val subject = underWiFiOnly()
+        assertFalse(subject.holdsForWiFi(4_000_000L, readersOwn = true))
+        assertTrue(subject.holdsForWiFi(4_000_000L, readersOwn = false))
+        subject.wifiOnly = false
+        assertFalse(subject.holdsForWiFi(4_000_000L, readersOwn = false))
+    }
+
+    /** The bug itself: let through by the refusal, barred by the transfer. */
+    @Test
+    fun `under Wi-Fi only, the reader's own small book may use a metered network`() = runTest {
+        val subject = underWiFiOnly()
+        val small = Job("small", readaloud)
+        subject.start(small, 4_000_000L, readersOwn = true)
+        assertEquals(DownloadManager.State.Queued, subject.state(small))
+        assertEquals("the small book the refusal let through waited for Wi-Fi", true, subject.request(small)?.allowsMeteredNetwork)
+        assertFalse(subject.isHeldOffMetered(small))
+        subject.shutDown()
+    }
+
+    /** The hidden series copy starts with its size, quietly; keyed on size alone it would go onto mobile data. */
+    @Test
+    fun `under Wi-Fi only, what the reader did not ask for stays off metered networks, whatever its size`() = runTest {
+        val subject = underWiFiOnly()
+        val series = Job("series", ebook)
+        val sized = Job("sized", ebook)
+        val bare = Job("bare", readaloud)
+        subject.start(series, 4_000_000L, quiet = true)
+        subject.start(sized, 4_000_000L)
+        subject.start(bare)
+        assertEquals("the hidden series copy went onto a metered network", false, subject.request(series)?.allowsMeteredNetwork)
+        assertEquals(false, subject.request(sized)?.allowsMeteredNetwork)
+        assertEquals(false, subject.request(bare)?.allowsMeteredNetwork)
+        assertTrue(subject.isHeldOffMetered(series))
+        assertTrue(subject.isHeldOffMetered(bare))
+        subject.shutDown()
+    }
+
+    /** A quiet transfer is fetched for the reader, whatever its caller says. */
+    @Test
+    fun `under Wi-Fi only, a quiet transfer stays off metered networks even when called the reader's own`() = runTest {
+        val subject = underWiFiOnly()
+        val job = Job("quiet", ebook)
+        subject.start(job, 4_000_000L, quiet = true, readersOwn = true)
+        assertEquals(false, subject.request(job)?.allowsMeteredNetwork)
+        subject.shutDown()
+    }
+
+    @Test
+    fun `under Wi-Fi only, the reader's own book of unknown size or over 20 MB stays off metered networks`() = runTest {
+        val subject = underWiFiOnly()
+        val unknown = Job("unknown", readaloud)
+        val large = Job("large", readaloud)
+        subject.start(unknown, readersOwn = true)
+        subject.start(large, 25_000_000L, readersOwn = true)
+        assertEquals("a size the server did not state is not a small one", false, subject.request(unknown)?.allowsMeteredNetwork)
+        assertEquals(false, subject.request(large)?.allowsMeteredNetwork)
+        subject.shutDown()
+    }
+
+    /** The control: with the switch off, everything may use a metered network, as before. */
+    @Test
+    fun `with Wi-Fi only off, every transfer may use a metered network`() = runTest {
+        val subject = underWiFiOnly(on = false)
+        val series = Job("series", ebook)
+        val large = Job("large", readaloud)
+        subject.start(series, 4_000_000L, quiet = true)
+        subject.start(large, 25_000_000L, readersOwn = true)
+        assertEquals(true, subject.request(series)?.allowsMeteredNetwork)
+        assertEquals(true, subject.request(large)?.allowsMeteredNetwork)
+        assertFalse(subject.isHeldOffMetered(series))
+        subject.shutDown()
+    }
+
+    @Test
+    fun `a job with no transfer is not held off metered networks`() = runTest {
+        assertFalse(underWiFiOnly().isHeldOffMetered(Job("never", readaloud)))
+    }
+
+    /**
+     * A transfer an earlier launch made no longer says how: one that has
+     * received nothing counts as held, since that is where the ones left
+     * stuck come from; one under way does not.
+     */
+    @Test
+    fun `a transfer carried over from an earlier launch is held only while it has received nothing`() = runTest {
+        val subject = underWiFiOnly()
+        val waiting = Job("waiting", readaloud)
+        val moving = Job("moving", readaloud)
+        subject.adopt(listOf(CarriedTransfer(DownloadManager.encode(waiting), 0), CarriedTransfer(DownloadManager.encode(moving), 4_096)))
+        assertTrue("adopted", subject.hasTask(waiting) && subject.hasTask(moving))
+        assertTrue(subject.isHeldOffMetered(waiting))
+        assertFalse("a transfer that has bytes is moving: restarting it throws them away", subject.isHeldOffMetered(moving))
+    }
+
+    /**
+     * What an older build left in the field, and what the app does when the
+     * reader asks again: cancelled and started afresh, the new transfer may
+     * use a metered network.
+     */
+    @Test
+    fun `a transfer held off metered networks, cancelled and started again as the reader's own, may use one`() = runTest {
+        val backends = mutableListOf<FakeBackend>()
+        val subject = downloadManager(backends = backends).also { it.wifiOnly = true }
+        val job = Job("stuck", readaloud)
+        subject.start(job, 4_000_000L)
+        assertTrue(subject.isHeldOffMetered(job))
+
+        // Asked again without the cancel, `start` finds it under way.
+        subject.start(job, 4_000_000L, readersOwn = true)
+        assertEquals("a second start replaced a transfer under way", false, subject.request(job)?.allowsMeteredNetwork)
+
+        subject.cancel(job)
+        subject.start(job, 4_000_000L, readersOwn = true)
+        assertEquals(DownloadManager.State.Queued, subject.state(job))
+        assertEquals(true, subject.request(job)?.allowsMeteredNetwork)
+        assertFalse(subject.isHeldOffMetered(job))
+        val started = backends.single().started
+        assertEquals(2, started.size)
+        assertNotEquals("the old transfer was left running", FakeTransfer.State.RUNNING, started.first().state)
+        subject.shutDown()
+    }
+}

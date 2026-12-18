@@ -3816,7 +3816,12 @@ class AppModel(
             BookContentService.Format.AUDIOBOOK -> book.audiobook?.fileSize
             BookContentService.Format.EBOOK -> book.ebook?.fileSize
         }
-        // An unknown size is not a known-small one: assumed large.
+        // Which downloads Wi-Fi only holds back on a metered network is
+        // `DownloadManager.holdsForWiFi`'s to say: the refusal below and the
+        // transfer's own network constraint both ask it, as the reader's own.
+        // Two rules once disagreed, and a small book let through here waited
+        // for Wi-Fi at "Starting…". An unknown size, or zero, is not a
+        // known-small one: assumed large.
         val job = DownloadManager.Job(book.uuid, format)
         // The ebook wanted for itself while it is a hidden copy for Ask
         // across a series (1.12.1): it becomes an ordinary download. A whole
@@ -3825,7 +3830,7 @@ class AppModel(
         if (format == BookContentService.Format.EBOOK && promoteSeriesCopy(book.uuid)) {
             if (isDownloaded(book, format) || downloads.state(job)?.isActive == true) return true
         }
-        if (downloads.wifiOnly && isOnMeteredNetwork && (expected?.let { it > 20_000_000 } ?: true)) {
+        if (isOnMeteredNetwork && downloads.holdsForWiFi(expected, readersOwn = true)) {
             downloadRefusals = downloadRefusals + (job to "Waiting for Wi-Fi to download this.")
             return false
         }
@@ -3834,7 +3839,19 @@ class AppModel(
         val tookBack = cancelPendingRemoval(job)
         // A removal taken back deleted nothing.
         if (tookBack && isDownloaded(book, format)) return true
-        downloads.start(job, expected)
+        // A transfer an earlier build kept off metered networks, for a book
+        // the rule now lets through: on mobile data it waits for Wi-Fi however
+        // long the reader looks at "Starting…", and `start` would only find it
+        // under way and leave it. Made again, the new one may use mobile data,
+        // and takes the old one's place in WorkManager. Only one that has
+        // received nothing, so restarting costs at most the allowance. Nothing
+        // suspends between the cancel and `start` claiming the job again, so a
+        // reader waiting on the job never sees it gone.
+        if (isOnMeteredNetwork && downloads.isHeldOffMetered(job) && !downloads.holdsForWiFi(expected, readersOwn = true)) {
+            IssaLog.info("restarting a download held off metered networks", mapOf("format" to format.rawValue))
+            downloads.cancel(job)
+        }
+        downloads.start(job, expected, readersOwn = true)
         return true
     }
 

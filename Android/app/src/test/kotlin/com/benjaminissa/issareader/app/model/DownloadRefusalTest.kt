@@ -1,6 +1,8 @@
 package com.benjaminissa.issareader.app.model
 
 import com.benjaminissa.issareader.app.AppSuite
+import com.benjaminissa.issareader.app.HeldTransfer
+import com.benjaminissa.issareader.app.HeldTransfers
 import com.benjaminissa.issareader.app.ScriptedServer
 import com.benjaminissa.issareader.app.SharedFixtures
 import com.benjaminissa.issareader.app.TestTokens
@@ -19,6 +21,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -43,6 +46,8 @@ class DownloadRefusalTest : AppSuite() {
         val manager: DownloadManager,
         val scope: CoroutineScope,
         val directory: File,
+        /** The manager's backend, whose [HeldTransfers.started] are the transfers it made, in order. */
+        val backends: List<HeldTransfers>,
     ) {
         fun tearDown() {
             manager.stop()
@@ -65,13 +70,14 @@ class DownloadRefusalTest : AppSuite() {
             val session = server.session(storing = "token-A", keychain = tokens)
             app.session = session
             val scratch = temporaryDirectory("download-refusal")
-            val manager = testDownloads(server.url, session.tokenProvider, scope, scratch)
+            val backends = mutableListOf<HeldTransfers>()
+            val manager = testDownloads(server.url, session.tokenProvider, scope, scratch, backends = backends)
             manager.wifiOnly = true
             app.useDownloads(manager)
             app.meteredNetworkOverride = true
             app.books = listOf(SharedFixtures.book("Dracula", uuid = uuid, readaloud = true))
             app.rebuildDerived()
-            return Fixture(app, server, manager, scope, scratch)
+            return Fixture(app, server, manager, scope, scratch, backends)
         }
 
         /**
@@ -221,6 +227,117 @@ class DownloadRefusalTest : AppSuite() {
 
             assertNull(fixture.manager.state(job))
             assertEquals(expectedReason, app.downloadRefusals[job])
+        } finally {
+            fixture.tearDown()
+        }
+    }
+
+    // A small book goes, and its transfer is let go
+
+    /** The fixture's book, reporting [bytes] for its read-along. */
+    private fun sized(app: AppModel, bytes: Long): Book {
+        val book = checkNotNull(app.bookByUuid[uuid])
+        val sized = book.copy(readaloud = book.readaloud?.copy(fileSize = bytes))
+        app.books = listOf(sized)
+        app.rebuildDerived()
+        return sized
+    }
+
+    /**
+     * The bug: the refusal let a 4 MB read-along through on mobile data, and
+     * the transfer it started was kept off metered networks, so the reader
+     * looked at "Starting…" until the next Wi-Fi.
+     */
+    @Test
+    fun `under Wi-Fi only on a metered network, a small book starts, and its transfer may use the metered network`() = mainTest {
+        val fixture = fixture(testScope())
+        try {
+            val app = fixture.app
+            val book = sized(app, 4_000_000)
+
+            val started = app.download(book, BookContentService.Format.READALOUD)
+
+            assertTrue(started)
+            assertNull(app.downloadRefusals[job])
+            assertEquals(DownloadManager.State.Queued, app.downloadsPending.firstOrNull { it.first == job }?.second)
+            val transfer = fixture.backends.single().started.single()
+            assertEquals(
+                "let through by the refusal, then held for Wi-Fi by the transfer",
+                true, transfer.request?.allowsMeteredNetwork,
+            )
+            assertFalse(fixture.manager.isHeldOffMetered(job))
+        } finally {
+            fixture.tearDown()
+        }
+    }
+
+    /** Over the allowance, and at zero (a size the server did not measure), the rule holds as it did. Unknown is the fixture's own book, above. */
+    @Test
+    fun `under Wi-Fi only on a metered network, a book over 20 MB or of no stated size is refused`() = mainTest {
+        for (bytes in listOf(25_000_000L, 0L)) {
+            val fixture = fixture(testScope())
+            try {
+                val app = fixture.app
+                val book = sized(app, bytes)
+
+                val started = app.download(book, BookContentService.Format.READALOUD)
+
+                assertFalse("$bytes bytes", started)
+                assertEquals("$bytes bytes", expectedReason, app.downloadRefusals[job])
+                assertNull("$bytes bytes: and nothing was started", fixture.manager.state(job))
+                assertTrue("$bytes bytes", fixture.backends.single().started.isEmpty())
+            } finally {
+                fixture.tearDown()
+            }
+        }
+    }
+
+    /**
+     * What 1.12.0 left in the field: the reader's tap on a small book started
+     * a transfer kept off metered networks, and every tap after found it under
+     * way. Asked for again on mobile data, it is made again.
+     */
+    @Test
+    fun `a small book's transfer an older build held off metered networks is made again when the reader asks for it`() = mainTest {
+        val fixture = fixture(testScope())
+        try {
+            val app = fixture.app
+            val book = sized(app, 4_000_000)
+            // As 1.12.0 started it: with its size, and not as the reader's own.
+            fixture.manager.start(job, 4_000_000)
+            assertTrue(fixture.manager.isHeldOffMetered(job))
+
+            val started = app.download(book, BookContentService.Format.READALOUD)
+
+            assertTrue(started)
+            assertEquals(DownloadManager.State.Queued, fixture.manager.state(job))
+            val transfers = fixture.backends.single().started
+            assertEquals("made again", 2, transfers.size)
+            assertNotEquals("the old transfer was left waiting for Wi-Fi", HeldTransfer.State.RUNNING, transfers.first().state)
+            assertEquals(true, transfers.last().request?.allowsMeteredNetwork)
+            assertFalse(fixture.manager.isHeldOffMetered(job))
+        } finally {
+            fixture.tearDown()
+        }
+    }
+
+    /** The control: on Wi-Fi the old transfer can run as it is, so it is not thrown away. */
+    @Test
+    fun `on an unmetered network, a transfer held off metered networks is left to run`() = mainTest {
+        val fixture = fixture(testScope())
+        try {
+            val app = fixture.app
+            val book = sized(app, 4_000_000)
+            app.meteredNetworkOverride = false
+            fixture.manager.start(job, 4_000_000)
+            assertTrue(fixture.manager.isHeldOffMetered(job))
+
+            val started = app.download(book, BookContentService.Format.READALOUD)
+
+            assertTrue(started)
+            val transfers = fixture.backends.single().started
+            assertEquals("a transfer with nothing to wait for was made again", 1, transfers.size)
+            assertEquals(HeldTransfer.State.RUNNING, transfers.single().state)
         } finally {
             fixture.tearDown()
         }
