@@ -43,8 +43,10 @@ while [ $# -gt 0 ]; do
 done
 
 # The Android SDK this checkout builds with (Android/local.properties), for
-# the tools the edge-to-edge guard reads the bundle with.
-SDK=$(sed -n 's/^sdk\.dir=//p' "$ROOT/Android/local.properties" 2>/dev/null | tail -1)
+# the tools the edge-to-edge guard reads the bundle with. With no
+# local.properties sed fails, and under pipefail that would end the script
+# here, silently, before the environment's SDK is looked for.
+SDK=$(sed -n 's/^sdk\.dir=//p' "$ROOT/Android/local.properties" 2>/dev/null | tail -1 || true)
 [ -n "$SDK" ] || SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}"
 # The newest copy of a build tool, or nothing.
 sdk_tool() { ls "$SDK"/build-tools/*/"$1" 2>/dev/null | sort -V | tail -1 || true; }
@@ -147,7 +149,7 @@ edge_to_edge_guard_selftest() {
   d8=$(sdk_tool d8)
   javac="${JAVA_HOME:+$JAVA_HOME/bin/}javac"
   if [ -z "$platform" ] || [ -z "$d8" ] || ! "$javac" -version >/dev/null 2>&1; then
-    echo "error: the edge-to-edge guard's self-test needs a JDK (set JAVA_HOME, as for the build) and the SDK's platform and d8" >&2
+    echo "error: the edge-to-edge guard's self-test needs a JDK (set JAVA_HOME, as for the build) and the SDK's platform and d8 (looked in $SDK)" >&2
     return 1
   fi
   work="$(mktemp -d "${TMPDIR:-/tmp}/issa-edge-probe.XXXXXX")"
