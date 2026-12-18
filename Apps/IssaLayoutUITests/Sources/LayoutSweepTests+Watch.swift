@@ -208,7 +208,9 @@ extension LayoutSweepTests {
             .matching(NSPredicate(
                 format: "label CONTAINS %@", "Couldn't download. Open Issa Reader on your Watch to see why."))
             .firstMatch
-        watchReveal(couldNot, in: app)
+        // At the top of the list, where build 80 moved the books that need
+        // the wearer: above the rows just revealed.
+        watchReveal(couldNot, in: app, downwards: false)
         XCTAssertTrue(couldNot.exists, "the book that could not arrive does not say so")
         watchReveal(peterRow, in: app, downwards: false)
         let books = try app.snapshot()
