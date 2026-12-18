@@ -98,6 +98,11 @@ final class AppServices {
         // Deleting a download has to take that book's question index with it.
         app.ask = ask
         ask.setSkipParatext(settings.askSkipParatext)
+        // From launch, not from the first visit to Ask AI: a wait for Wi-Fi
+        // left by an earlier session has to be able to end, and a search
+        // model removed from Downloads & storage has to be remembered as
+        // removed, before the reader has opened that page.
+        ask.observe(settings: settings)
         // Set at launch rather than when the first question is asked: a
         // notification tapped from a cold launch arrives before any sheet has
         // ever been opened, and a delegate set later would miss it.
