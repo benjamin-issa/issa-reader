@@ -17,6 +17,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.benjaminissa.issareader.app.ui.shell.AppEnvironment
 import com.benjaminissa.issareader.app.ui.shell.IssaRoot
+import com.benjaminissa.issareader.app.ui.shell.ProvideAdaptiveSignals
 import com.benjaminissa.issareader.ui.IssaTheme
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -75,7 +76,7 @@ class MainActivity : ComponentActivity() {
                 // Test tags as resource ids, so UI Automator — the live check
                 // driving the real app — finds what Swift's identifiers name.
                 Box(Modifier.semantics { testTagsAsResourceId = true }) {
-                    IssaRoot(environment)
+                    ProvideAdaptiveSignals { IssaRoot(environment) }
                 }
             }
         }
