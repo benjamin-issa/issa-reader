@@ -82,6 +82,8 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.KSerializer
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -935,6 +937,7 @@ class AppModel(
         seriesFetching = null
         seriesFailedSinceFront.clear()
         ask?.seriesEbooks?.pending = emptyList()
+        seriesFetchFailures = emptyMap()
         coverCache().clear()
         currentBookPublisher.clear()
         shortcuts?.clear()
@@ -1463,8 +1466,17 @@ class AppModel(
         arrangedBooks = arrangement.apply(books) { it.uuid in downloaded }
     }
 
-    /** Deletes one downloaded edition, everything that came with it, and the record that it was ever downloading. */
-    fun removeDownload(book: Book, format: BookContentService.Format) = removeDownload(book.uuid, format)
+    /**
+     * Deletes one downloaded edition, everything that came with it, and the
+     * record that it was ever downloading: the book page's Remove download,
+     * which has no undo window. The removal is real at once, so the hidden
+     * copies for Ask across a series no book still needs go with it
+     * (1.12.1), as they do when a removal's window closes.
+     */
+    fun removeDownload(book: Book, format: BookContentService.Format) {
+        removeDownload(book.uuid, format)
+        removeUnneededSeriesCopies()
+    }
 
     /**
      * The same, named by uuid, for a file whose book is no longer in the
@@ -1782,6 +1794,28 @@ class AppModel(
     private val seriesFailedSinceFront = mutableSetOf<String>()
 
     /**
+     * How many times each hidden fetch on the list has failed, kept across
+     * launches beside the list itself, so a fetch the server can never
+     * answer leaves the list after [SERIES_FETCH_ATTEMPTS] rather than being
+     * made again at every return to the front. Only books still on the list
+     * are kept. A wait for Wi-Fi is not a failure.
+     */
+    private var seriesFetchFailures: Map<String, Int>
+        get() {
+            val text = defaults.getString(SERIES_FETCH_FAILURES_KEY) ?: return emptyMap()
+            return runCatching { IssaJson.decodeFromString(SERIES_FETCH_FAILURES_SERIALIZER, text) }.getOrDefault(emptyMap())
+        }
+        set(value) {
+            val listed = ask?.seriesEbooks?.pending.orEmpty().toSet()
+            val kept = value.filterKeys { it in listed }
+            if (kept.isEmpty()) {
+                defaults.remove(SERIES_FETCH_FAILURES_KEY)
+            } else {
+                defaults.putString(SERIES_FETCH_FAILURES_KEY, IssaJson.encodeToString(SERIES_FETCH_FAILURES_SERIALIZER, kept))
+            }
+        }
+
+    /**
      * Whether the transfers the last run left are known: until then a marker
      * with no file may be a fetch about to be adopted, and nothing is swept
      * or started.
@@ -1924,6 +1958,8 @@ class AppModel(
         val fetches = plan.fetches.filterNot { isTheReadersDownload(it.book.uuid) }
         if (fetches.isEmpty()) return
         IssaLog.info("series ebooks planned", mapOf("count" to fetches.size.toString(), "held" to plan.held.toString()))
+        // Planned afresh, counted afresh.
+        if (seriesFetchFailures.isNotEmpty()) seriesFetchFailures = seriesFetchFailures - fetches.map { it.book.uuid }.toSet()
         host.pending = host.pending + fetches.map { it.book.uuid }
         pumpSeriesEbooks()
     }
@@ -1954,14 +1990,26 @@ class AppModel(
 
     private fun seriesFetchFailed(bookUuid: String, reason: String) {
         if (seriesFetching == bookUuid) seriesFetching = null
-        seriesFailedSinceFront += bookUuid
         val job = DownloadManager.Job(bookUuid, BookContentService.Format.EBOOK)
         // The partial goes, and the state with it: no row anywhere shows it.
         downloads?.cancel(job)
         downloads?.clear(job)
         BookContentService.unmarkSeriesHidden(bookUuid)
         seriesHiddenUuids = seriesHiddenUuids - bookUuid
-        IssaLog.info("series ebook fetch failed; tried again in front", mapOf("reason" to reason))
+        // Counted across launches: after the last attempt the book leaves
+        // the list, and the Ask sheet's card offers it again, as it does any
+        // book not on its way.
+        val failures = (seriesFetchFailures[bookUuid] ?: 0) + 1
+        if (failures >= SERIES_FETCH_ATTEMPTS) {
+            seriesFailedSinceFront -= bookUuid
+            ask?.seriesEbooks?.let { host -> if (bookUuid in host.pending) host.pending = host.pending - bookUuid }
+            seriesFetchFailures = seriesFetchFailures - bookUuid
+            IssaLog.info("series ebook fetch failed again; off the list", mapOf("reason" to reason, "failures" to failures.toString()))
+        } else {
+            seriesFailedSinceFront += bookUuid
+            seriesFetchFailures = seriesFetchFailures + (bookUuid to failures)
+            IssaLog.info("series ebook fetch failed; tried again in front", mapOf("reason" to reason, "failures" to failures.toString()))
+        }
         pumpSeriesEbooks()
     }
 
@@ -2154,6 +2202,7 @@ class AppModel(
     /** "Ask across a series" went off: every hidden copy goes, and every fetch still to make. */
     private fun removeEverySeriesCopy() {
         ask?.seriesEbooks?.pending = emptyList()
+        seriesFetchFailures = emptyMap()
         seriesFailedSinceFront.clear()
         val current = seriesFetching
         seriesFetching = null
@@ -4155,6 +4204,13 @@ class AppModel(
     companion object {
         internal const val LAST_SERVER_KEY = "issa.lastServer"
         private const val LIBRARY_MODE_KEY = "issa.library.mode"
+
+        /** How many times a hidden fetch for Ask across a series is made before its book leaves the list. */
+        internal const val SERIES_FETCH_ATTEMPTS = 3
+
+        /** [seriesFetchFailures], by book (1.12.1). Emptied with the list, on every account's exit. */
+        private const val SERIES_FETCH_FAILURES_KEY = "issa.ask.seriesHiddenFailures"
+        private val SERIES_FETCH_FAILURES_SERIALIZER = MapSerializer(String.serializer(), Int.serializer())
 
         /** How long the removal toast stands, in milliseconds. */
         const val REMOVAL_UNDO_WINDOW_MILLIS = 6_000L

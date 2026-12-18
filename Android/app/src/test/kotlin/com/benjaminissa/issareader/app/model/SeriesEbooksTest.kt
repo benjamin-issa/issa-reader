@@ -450,6 +450,72 @@ class SeriesEbooksTest : AppSuite() {
         assertTrue(stage.marker(second).exists())
     }
 
+    /**
+     * A fetch the server can never answer (a 404, a 500) is not made again
+     * at every return to the front for ever: after three failures, counted
+     * across launches, the book leaves the list, and the Ask sheet's card
+     * offers it as before. A wait for Wi-Fi is not a failure.
+     */
+    @Test
+    fun `a hidden fetch that fails three times, across a relaunch, leaves the list, and the card offers the book again`() {
+        val defaults = SharedFixtures.scratchDefaults()
+        val books = series()
+        val (first, second, third) = books.map(::uuid)
+        mainTest {
+            val before = Stage(books, defaults).start()
+            try {
+                landLast(before, third)
+                hiddenFetch(before, second).fail("The server returned 404.")
+                assertTrue(waitUntil(10.seconds) { !before.marker(second).exists() })
+                // Book 1 goes meanwhile; Book 2 is tried again at the next return to the front.
+                before.finish(hiddenFetch(before, first))
+                assertTrue(waitUntil(10.seconds) { before.ebook(first).exists() })
+                before.app.setForeground(false)
+                before.app.setForeground(true)
+                hiddenFetch(before, second).fail("The server returned 404.")
+                assertTrue(waitUntil(10.seconds) { !before.marker(second).exists() })
+                settle()
+                assertEquals("two failures: still on the list", listOf(second), before.host.pending)
+            } finally {
+                before.tearDown()
+            }
+
+            // The next run starts on a metered network with Wi-Fi only on:
+            // held, however often the app comes to the front, and none of it counts.
+            val after = Stage(books, defaults, metered = true, wifiOnly = true).start()
+            try {
+                repeat(3) {
+                    after.app.setForeground(false)
+                    after.app.setForeground(true)
+                }
+                settle()
+                assertTrue("held, not tried", after.running().none { second in it.request?.url.toString() })
+                assertEquals(listOf(second), after.host.pending)
+
+                // On Wi-Fi, the third try; its failure takes the book off the list.
+                after.app.meteredNetworkOverride = false
+                hiddenFetch(after, second).fail("The server returned 404.")
+                assertTrue(
+                    "after three failures the book leaves the list",
+                    waitUntil(10.seconds) { second !in after.host.pending },
+                )
+                assertFalse(after.marker(second).exists())
+                val tries = after.transfers.count { second in it.request?.url.toString() }
+                after.app.setForeground(false)
+                after.app.setForeground(true)
+                settle()
+                assertEquals("not tried again", tries, after.transfers.count { second in it.request?.url.toString() })
+                assertEquals(
+                    "the card offers it, as for any book not on its way",
+                    listOf(second),
+                    AskSeriesResolution.resolve(after.book(third), after.app, local = null).downloadableMissing.map { it.book.uuid },
+                )
+            } finally {
+                after.tearDown()
+            }
+        }
+    }
+
     @Test
     fun `wanting the ebook itself promotes a whole hidden copy, with no transfer`() = stage { stage ->
         val (first, second, third) = stage.books.map(::uuid)
@@ -784,6 +850,66 @@ class SeriesEbooksTest : AppSuite() {
             app.commitPendingRemoval()
             assertFalse(stage.ebook(first).exists())
             assertFalse(stage.ebook(second).exists())
+        }
+    }
+
+    /**
+     * The book page's Remove download has no undo window: the removal is
+     * real at once, and the hidden copies no book still needs go with it,
+     * as they do when a window closes.
+     */
+    @Test
+    fun `Remove download on a book's page takes the hidden copies only that book needed`() = stage { stage ->
+        val (first, second, third) = stage.books.map(::uuid)
+        val app = stage.app
+        landLast(stage, third)
+        stage.finish(hiddenFetch(stage, second))
+        stage.finish(hiddenFetch(stage, first))
+        assertTrue(waitUntil(10.seconds) { stage.ebook(first).exists() && stage.ebook(second).exists() })
+        settle()
+
+        app.removeDownload(stage.book(third), BookContentService.Format.READALOUD)
+        assertFalse(app.isDownloaded(third, BookContentService.Format.READALOUD))
+        for (uuid in listOf(first, second)) {
+            assertFalse("a copy needed only by Book 3 stayed", stage.ebook(uuid).exists())
+            assertFalse(stage.marker(uuid).exists())
+        }
+        assertTrue("and each copy's index went with it", stage.host.removedIndexes.containsAll(listOf(first, second)))
+        assertTrue(app.seriesHiddenUuids.isEmpty())
+    }
+
+    /**
+     * The same while another removal can still be taken back: that book is
+     * still on the disk, so the copies it needs stay for Undo to find.
+     */
+    @Test
+    fun `Remove download on another book's page while a removal can still be taken back keeps the copies Undo brings back`() {
+        val books = series() + ScriptedServer.book(UUID.randomUUID().toString(), "A Book of Its Own")
+        stage(books) { stage ->
+            val (first, second, third, standalone) = stage.books.map(::uuid)
+            val app = stage.app
+            landLast(stage, third)
+            stage.finish(hiddenFetch(stage, second))
+            stage.finish(hiddenFetch(stage, first))
+            assertTrue(waitUntil(10.seconds) { stage.ebook(first).exists() && stage.ebook(second).exists() })
+            stage.ebook(standalone).writeBytes(ebookBytes)
+            app.refreshDownloadedSet()
+            settle()
+
+            app.removeDownload(third, BookContentService.Format.READALOUD, "Book 3", undoWindowMillis = 600_000)
+            app.removeDownload(stage.book(standalone), BookContentService.Format.EBOOK)
+            assertFalse(stage.ebook(standalone).exists())
+            assertTrue(
+                "Book 3 can still be taken back, and needs them",
+                stage.ebook(first).exists() && stage.ebook(second).exists(),
+            )
+
+            app.undoPendingRemoval()
+            assertTrue(app.isDownloaded(third, BookContentService.Format.READALOUD))
+            for (uuid in listOf(first, second)) {
+                assertTrue(stage.ebook(uuid).exists())
+                assertTrue(stage.marker(uuid).exists())
+            }
         }
     }
 
