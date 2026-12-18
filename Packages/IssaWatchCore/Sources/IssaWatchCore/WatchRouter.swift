@@ -1,4 +1,5 @@
 import Foundation
+import IssaCore
 import Observation
 
 /// Takes the Watch app to what is playing (`WatchListeningRoute`), and
@@ -181,6 +182,7 @@ public final class WatchRouter<Route: Equatable> {
         else { return }
         // One route at a time: the newest, whichever said it.
         overtake()
+        IssaLog.info("watch going to what is playing", ["to": Self.name(destination), "on": Self.name(moment)])
         let mine = ticket
         let sheets = ports.sheets()
         held.hold(finishedBookID: sheets.finishedBookID, notice: sheets.notice, under: destination)
@@ -214,8 +216,25 @@ public final class WatchRouter<Route: Equatable> {
             looks += 1
         }
         guard ticket == mine, !Task.isCancelled else { return }
+        if ports.coversOpen() { IssaLog.warning("watch covers still up after asking twice; going regardless") }
         routing = nil
         go(to: destination)
+    }
+
+    /// For the log: what kind of screen, and never which book.
+    private static func name(_ destination: WatchListeningRoute.Destination) -> String {
+        switch destination {
+        case .phoneNowPlaying: "phoneNowPlaying"
+        case .watchPlayer: "watchPlayer"
+        }
+    }
+
+    private static func name(_ moment: WatchListeningRoute.Moment) -> String {
+        switch moment {
+        case .activation: "activation"
+        case .phoneStartedAudio: "phoneStartedAudio"
+        case .change: "change"
+        }
     }
 
     private func go(to destination: WatchListeningRoute.Destination) {
