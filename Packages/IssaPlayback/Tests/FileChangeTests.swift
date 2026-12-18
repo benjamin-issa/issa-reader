@@ -168,8 +168,12 @@ struct FileChangeTests {
 
         #expect(subject.player.isPlaying)
         #expect(asked == 1, "the session was asked for again at the file change")
-        #expect(!lines("audio playing", about: hrefs[1], as: "tag").isEmpty,
-                "the next file's start was not written to the log")
+        let started = lines("audio playing", about: hrefs[1], as: "tag")
+        #expect(!started.isEmpty, "the next file's start was not written to the log")
+        // By tag alone: a file's name can carry the book's title, and this
+        // line is written at every boundary of a long book.
+        #expect(started.allSatisfy { !$0.contains(hrefs[1]) && !$0.contains(" file=") },
+                "the next file's start wrote the file's own name")
     }
 
     @Test("a file change asks again once the player has heard of the session being taken")
@@ -327,6 +331,10 @@ struct FileChangeTests {
         player.gainTap.sourceErrors.wrappingAdd(40, ordering: .relaxed)
         clock.time += 2
         player.checkTap()
+        #expect(player.tapAttached, "one look with errors was taken for starvation")
+        player.gainTap.sourceErrors.wrappingAdd(40, ordering: .relaxed)
+        clock.time += 2
+        player.checkTap()
 
         #expect(!player.tapAttached, "a tap passing on silence was left on the item")
         #expect(player.boostStoodDown)
@@ -342,6 +350,31 @@ struct FileChangeTests {
 
         // Until the app is next in front.
         player.appCameToFront()
+        #expect(player.tapAttached)
+        #expect(!player.boostStoodDown)
+    }
+
+    @Test("one refused block, with the audio flowing again after it, leaves the boost on")
+    func oneBadBlockIsNotStarvation() async throws {
+        let (player, _, directory, clock) = try await boosted()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        player.checkTap()
+        // A block refused while the output changed hands, and none after it.
+        player.gainTap.sourceErrors.wrappingAdd(1, ordering: .relaxed)
+        clock.time += 2
+        player.checkTap()
+        for _ in 0 ..< 4 {
+            clock.time += 2
+            player.checkTap()
+        }
+        // And another, long after: each alone is still one look.
+        player.gainTap.sourceErrors.wrappingAdd(1, ordering: .relaxed)
+        clock.time += 2
+        player.checkTap()
+        clock.time += 2
+        player.checkTap()
+
         #expect(player.tapAttached)
         #expect(!player.boostStoodDown)
     }

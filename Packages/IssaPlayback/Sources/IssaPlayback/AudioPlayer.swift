@@ -1226,11 +1226,15 @@ public final class AudioPlayer {
         // and until 1.12.1 the log had no line for it.
         if !isPlaying || reason == .nextFile {
             var fields: [String: String] = [
-                "file": currentAudioHref ?? "",
                 "tag": Self.fileTag(currentAudioHref),
                 "at": String(format: "%.1f", currentTime),
                 "why": reason.rawValue,
             ]
+            // The file's own name only where it always has been written, at a
+            // start the listener made. The line a file change adds, at every
+            // boundary of a long book, names the file by its tag alone: a
+            // name can carry the book's title, and the log is made to be sent.
+            if reason != .nextFile { fields["file"] = currentAudioHref ?? "" }
             fields.merge(levelFields()) { _, new in new }
             fields.merge(Self.outputFields()) { _, new in new }
             IssaLog.info("audio playing", fields)
@@ -2251,13 +2255,19 @@ public final class AudioPlayer {
     /// What the taps had counted at the last look, the playhead it was taken
     /// under, and where the engine's clock was.
     private var tapWatch: (readings: TapReadings, playhead: Int, time: TimeInterval)?
+    /// How many looks in a row have found new errors. One look can catch a
+    /// single block refused while the output changes hands — earphones
+    /// connecting — with the audio flowing again a moment later; a tap that is
+    /// being starved shows errors at the next look as well.
+    private var tapFaultStreak = 0
+    static let tapFaultLooks = 2
 
     /// One look at the tap, on the watchdog's tick.
     ///
     /// A tap that asks for the book's audio and is given an error passes on
     /// silence, and nothing else notices: the item is ready, the clock runs,
     /// the start check and the watchdog are satisfied. If the count of those
-    /// errors has risen since the last look while the clock moved, the tap is
+    /// errors has risen at two looks in a row while the clock moved, the tap is
     /// taken off the item, live, and the book plays on without it.
     ///
     /// Only errors. Frames that stop arriving are not a fault by themselves —
@@ -2267,13 +2277,24 @@ public final class AudioPlayer {
     func checkTap() {
         guard tapAttached, isPlaying, !placing else {
             tapWatch = nil
+            tapFaultStreak = 0
             return
         }
         let readings = gainTap.readings()
         let time = engineNow
         defer { tapWatch = (readings, playheadGeneration, time) }
-        guard let last = tapWatch, last.playhead == playheadGeneration else { return }
-        guard readings.errors > last.readings.errors, time.isFinite, time - last.time >= 0.1 else { return }
+        guard let last = tapWatch, last.playhead == playheadGeneration else {
+            tapFaultStreak = 0
+            return
+        }
+        guard time.isFinite, time - last.time >= 0.1 else { return }
+        guard readings.errors > last.readings.errors else {
+            tapFaultStreak = 0
+            return
+        }
+        tapFaultStreak += 1
+        guard tapFaultStreak >= Self.tapFaultLooks else { return }
+        tapFaultStreak = 0
         standDownBoost(errors: readings.errors - last.readings.errors,
                        frames: readings.frames - last.readings.frames)
     }
