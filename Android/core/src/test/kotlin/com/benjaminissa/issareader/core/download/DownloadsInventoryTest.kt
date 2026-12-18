@@ -1,5 +1,6 @@
 package com.benjaminissa.issareader.core.download
 
+import com.benjaminissa.issareader.core.StorageRoot
 import com.benjaminissa.issareader.core.bookJson
 import com.benjaminissa.issareader.core.decodeBook
 import com.benjaminissa.issareader.core.download.BookContentService.Format
@@ -396,6 +397,68 @@ class DownloadsInventoryTest {
             assertEquals(40L, DownloadsInventory.subdirectorySize(root))
             assertEquals("the whole tree, for comparison", 1040L, DownloadsInventory.directorySize(root))
         } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    // 1.12.1
+
+    /**
+     * A hidden copy for Ask across a series is listed apart, never among the
+     * rows, and is not "unaccounted": the bytes are an ebook's, in the ebook
+     * band.
+     */
+    @Test
+    fun aHiddenCopyIsListedApartAndCountedAsAnEbook() {
+        val dracula = book("d", title = "Dracula")
+        val frankenstein = book("f", title = "Frankenstein")
+        val inventory = DownloadsInventory.make(
+            books = listOf(dracula, frankenstein),
+            downloaded = setOf("d", "f"),
+            sizes = Sizes(
+                files = mapOf(key("d", Format.READALOUD) to 600L, key("f", Format.EBOOK) to 40L),
+                booksDirectoryBytes = 640,
+                hidden = setOf("f"),
+            ),
+        )
+        assertEquals(listOf("d"), inventory.items.map { it.book.uuid })
+        assertEquals(listOf("f"), inventory.hiddenItems.map { it.book.uuid })
+        assertEquals(40L, inventory.byFormat[Format.EBOOK])
+        assertEquals(0L, inventory.unaccountedBytes)
+        assertTrue(inventory.orphans.isEmpty())
+    }
+
+    /** The on-device search model has its own figure, and is in the headline. */
+    @Test
+    fun theSearchModelIsCountedInTheHeadline() {
+        val inventory = DownloadsInventory.make(
+            books = emptyList(), downloaded = emptySet(),
+            sizes = Sizes(booksDirectoryBytes = 0, askIndexBytes = 10, searchModelBytes = 164_626_432),
+        )
+        assertEquals(164_626_432L, inventory.searchModelBytes)
+        assertEquals(164_626_442L, inventory.totalBytes)
+    }
+
+    /** The scan reads the model's folder and its compiled copy in the caches, and a series marker beside an ebook. */
+    @Test
+    fun theScanFindsTheSearchModelAndTheSeriesMarkers() = runBlocking {
+        val root = temporaryDirectory("inventory-model")
+        // The process's root, put back after: other suites read it.
+        val previous = Triple(StorageRoot.url, StorageRoot.caches, StorageRoot.isPurgeable)
+        try {
+            StorageRoot.configure(File(root, "files"), File(root, "caches"), isPurgeable = false)
+            File(StorageRoot.directory("AskModels"), "model-id").apply { mkdirs() }.resolve("model.bin").writeBytes(ByteArray(1_000))
+            File(StorageRoot.caches, "AskModels/model-id").apply { mkdirs() }.resolve("compiled.bin").writeBytes(ByteArray(250))
+            val books = File(root, "Books").apply { mkdirs() }
+            val uuid = "44444444-4444-4444-8444-444444444444"
+            BookContentService.localUrl(books, uuid, Format.EBOOK).writeBytes(ByteArray(40))
+            BookContentService.seriesHiddenMarker(books, uuid).createNewFile()
+            val inventory = DownloadsInventory.scan(listOf(book(uuid, title = "Dracula")), setOf(uuid), booksDirectory = books)
+            assertEquals(1_250L, inventory.searchModelBytes)
+            assertEquals(listOf(uuid), inventory.hiddenItems.map { it.book.uuid })
+            assertTrue(inventory.items.isEmpty())
+        } finally {
+            StorageRoot.configure(previous.first, previous.second, previous.third)
             root.deleteRecursively()
         }
     }

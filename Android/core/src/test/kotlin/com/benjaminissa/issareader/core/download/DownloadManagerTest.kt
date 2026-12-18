@@ -592,6 +592,34 @@ class DownloadFenceTest {
         }
     }
 
+    /**
+     * A transfer that finished before anything listened — carried to its end
+     * by WorkManager while the app was away, and told as the next process
+     * starts, before its session is opened — is told to the first listener
+     * (1.12.1): what the app does when a book lands is owed for it too.
+     */
+    @Test
+    fun aFinishWithNoListenerIsToldToTheFirstOne() = runTest {
+        val root = temporaryDirectory("issa-undelivered")
+        try {
+            val books = File(root, "Books")
+            val subject = manager(books, InMemoryKeyValueStore())
+            val early = Job("e", readaloud)
+            deliverFinished(DownloadManager.encode(early), subject, root)
+            settle { subject.state(early) == DownloadManager.State.Finished }
+
+            val finished = mutableListOf<Job>()
+            subject.onFinished = { finished.add(it) }
+            assertEquals("told as soon as something listens", listOf(early), finished)
+            // Once.
+            subject.onFinished = { finished.add(it) }
+            assertEquals(listOf(early), finished)
+            subject.shutDown()
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
     /** Every stop and cancel writes the fence down, so a launch that ends without warning has kept it. */
     @Test
     fun theFenceIsKeptAsItMoves() = runTest {

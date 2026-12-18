@@ -127,6 +127,8 @@ internal data class AskAIPageState(
     val skipParatext: Boolean = false,
     /** Whether "Ask across a series" is on (1.12.1). */
     val askSeries: Boolean = true,
+    /** Whether to ask Download now or Wait for Wi-Fi, for a place turned on away from Wi-Fi (1.12.1). */
+    val searchModelQuestion: Boolean = false,
 ) {
     companion object {
         /** The page as the coordinator stands. */
@@ -166,6 +168,7 @@ internal data class AskAIPageState(
                 noun = noun,
                 skipParatext = coordinator.skipParatext,
                 askSeries = coordinator.askSeries,
+                searchModelQuestion = coordinator.searchModelQuestion,
             )
         }
 
@@ -266,6 +269,7 @@ internal class AskAIPageActions(
     val searchModel: SearchModelActions = SearchModelActions(),
     val setSkipParatext: (Boolean) -> Unit = {},
     val setAskSeries: (Boolean) -> Unit = {},
+    val answerSearchModelQuestion: (Boolean?) -> Unit = {},
 )
 
 /**
@@ -317,6 +321,7 @@ internal fun AskAISettingsPage(coordinator: AskCoordinator, onBack: () -> Unit, 
             howItWorks = { onNavigate(SettingsRoutes.ASK_AI_SEARCH) },
             setSkipParatext = coordinator::setSkipParatext,
             setAskSeries = coordinator::setAskSeries,
+            answerSearchModelQuestion = coordinator::answerSearchModelQuestion,
             searchModel = SearchModelActions(
                 needsMobileDataConsent = coordinator::searchModelNeedsMobileDataConsent,
                 download = coordinator::downloadSearchModel,
@@ -374,6 +379,8 @@ internal fun AskAISettingsContent(state: AskAIPageState, actions: AskAIPageActio
         askAIContent(state, actions, flow)
     }
     flow.Dialogs(state.searchModel)
+    val question = state.searchModel
+    if (state.searchModelQuestion && question != null) SearchModelQuestion(question.size, actions.answerSearchModelQuestion)
 }
 
 private fun LazyListScope.askAIContent(state: AskAIPageState, actions: AskAIPageActions, flow: SearchModelFlow) {

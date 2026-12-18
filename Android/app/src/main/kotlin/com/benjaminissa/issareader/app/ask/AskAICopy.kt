@@ -191,8 +191,16 @@ object AskAICopy {
      */
     const val SERIES_TITLE = "Ask across a series"
     const val SERIES_NOTE =
-        "When a book in a series downloads, the ebooks of the books before it download too if each is under 30 MB. " +
+        "When you download a book in a series, the ebooks of the books before it download too, if each is under 30 MB. " +
             "They’re listed only in Downloads & storage. When you ask across a series, the earlier books are sent too."
+
+    /** Under "For Ask across a series" on Downloads & storage: why they are there, and that a removal holds. */
+    const val SERIES_HIDDEN_NOTE = "Downloaded so you can ask across a series, and shown nowhere else. One you remove isn’t downloaded this way again."
+
+    /** A hidden fetch's line while it waits its turn, waits for Wi-Fi, or is on its way. */
+    const val SERIES_HIDDEN_WAITING = "Ebook · Waiting"
+    const val SERIES_HIDDEN_WAITING_FOR_WIFI = "Ebook · Waiting for Wi-Fi"
+    fun seriesHiddenDownloading(percent: Int): String = "Ebook · Downloading · $percent%"
 
     // 06 Default picker
 
@@ -535,7 +543,9 @@ object AskAICopy {
             AskCopy.promise(noun),
             SearchModelCopy.factLeaves(noun), SearchModelCopy.FACT_TOKENS, SearchModelCopy.pageLeaves(noun),
             SearchModelCopy.PAGE_TOKENS, SearchModelCopy.SOURCE, SearchModelCopy.MOBILE_DATA_NOTE,
-            SKIP_PARATEXT_NOTE, SERIES_TITLE, SERIES_NOTE,
+            SearchModelCopy.disclosure("164.6 MB"), SearchModelCopy.readyWhy(noun), SearchModelCopy.removeMessage("164.6 MB", noun),
+            SearchModelCopy.autoMessage("164.6 MB"),
+            SKIP_PARATEXT_NOTE, SERIES_TITLE, SERIES_NOTE, SERIES_HIDDEN_NOTE,
             ADD_SERVER_SUB, bandServer("192.168.1.20:11434"), SERVER_GOVERNED_BY, serverFooter(noun), serverAddressHelp(noun),
             SERVER_INVALID_URL, SERVER_HTTP_WARNING, SERVER_FACT_COST, serverConsent("192.168.1.20:11434", noun),
             MODEL_FOOTER_SERVER, manageFooterServer(noun), removeServerTitle(noun), REMOVE_SERVER_BODY,

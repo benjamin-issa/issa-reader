@@ -1889,7 +1889,11 @@ class AppModel(
             landed = book,
             landedWasHidden = false,
             catalogue = books,
-            gate = seriesGate(host),
+            // A session still being restored counts here: a book that landed
+            // while the app was away is told as the next launch opens its
+            // session, before the server has said who it is. The fetches
+            // wait on the list until it has ([pumpSeriesEbooks] asks).
+            gate = seriesGate(host).let { if (session != null) it.copy(signedIn = true) else it },
             textOnDevice = ::textOnDevice,
             removedByHand = host.removedByHand.toSet(),
             planned = planned,
@@ -2027,6 +2031,53 @@ class AppModel(
         } finally {
             if (remaining != host.pending) host.pending = remaining
         }
+    }
+
+    /**
+     * A hidden fetch still to finish, as Downloads & storage lists it under
+     * "For Ask across a series": its book, and the transfer's state while it
+     * is on its way (null while it waits its turn, or for Wi-Fi).
+     */
+    data class SeriesFetch(val book: Book, val state: DownloadManager.State?)
+
+    /**
+     * The hidden fetches still to finish, in the order they are made: the one
+     * on its way first, then the list. Shown on Downloads & storage only,
+     * where each can be removed ([removeSeriesFetch]); a copy that has landed
+     * is a row of the inventory's instead.
+     */
+    val seriesFetches: List<SeriesFetch>
+        get() {
+            val host = ask?.seriesEbooks ?: return emptyList()
+            val order = (listOfNotNull(seriesFetching) + host.pending).distinct()
+            return order.mapNotNull { bookUuid ->
+                val book = bookByUuid[bookUuid] ?: return@mapNotNull null
+                if (BookContentService.Format.EBOOK in BookContentService.downloadedFormats(bookUuid)) return@mapNotNull null
+                val state = downloads?.state(DownloadManager.Job(bookUuid, BookContentService.Format.EBOOK))?.takeIf { bookUuid == seriesFetching }
+                SeriesFetch(book, state)
+            }
+        }
+
+    /** Whether the hidden fetches are held for Wi-Fi now: "Download over Wi-Fi only" on, on a metered connection. */
+    val seriesFetchesHeld: Boolean get() = SeriesEbookPlan.holds(downloads?.wifiOnly == true, isOnMeteredNetwork)
+
+    /**
+     * Removes a hidden fetch still to finish, by hand: it leaves the list, a
+     * transfer on its way stops and its marker goes, and the book is
+     * remembered, so it is not fetched unseen again.
+     */
+    fun removeSeriesFetch(bookUuid: String) {
+        val host = ask?.seriesEbooks
+        if (host != null) {
+            if (bookUuid !in host.removedByHand) host.removedByHand = host.removedByHand + bookUuid
+            if (bookUuid in host.pending) host.pending = host.pending - bookUuid
+        }
+        seriesFailedSinceFront -= bookUuid
+        if (seriesFetching == bookUuid) {
+            seriesFetching = null
+            removeDownload(bookUuid, BookContentService.Format.EBOOK)
+        }
+        pumpSeriesEbooks()
     }
 
     /**

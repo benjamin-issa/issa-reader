@@ -54,6 +54,13 @@ data class DownloadsInventory(
      * [byFormat]'s ebook band, as the ebooks they are.
      */
     val hiddenItems: List<DownloadedItem> = emptyList(),
+    /**
+     * The on-device search model (1.12.1): its file and anything staged for
+     * it under `AskModels/`, and the runtime's compiled copy in the caches.
+     * Its own band and row, since it may have arrived with an account rather
+     * than from a tap.
+     */
+    val searchModelBytes: Long = 0,
 ) {
     /** One downloaded edition: which book, which format, how big. */
     data class DownloadedItem(val book: Book, val format: BookContentService.Format, val bytes: Long) {
@@ -97,6 +104,8 @@ data class DownloadsInventory(
         val freeBytes: Long = 0,
         /** The books whose ebook is a hidden copy: a series marker beside it (`BookContentService.seriesHiddenMarker`). */
         val hidden: Set<String> = emptySet(),
+        /** The on-device search model's files, its compiled copy included. */
+        val searchModelBytes: Long = 0,
     )
 
     /** How much of the disk [scan] walks. */
@@ -109,7 +118,7 @@ data class DownloadsInventory(
     }
 
     /** Everything this app is using, which is what the headline reports. */
-    val totalBytes: Long get() = bookFileBytes + extractedAudioBytes + coverBytes + publisherFontBytes + askIndexBytes
+    val totalBytes: Long get() = bookFileBytes + extractedAudioBytes + coverBytes + publisherFontBytes + askIndexBytes + searchModelBytes
 
     /** The rows' own total — "4 books · 1.4 GB" counts these, not the caches. */
     val itemBytes: Long get() = bytes(items)
@@ -178,6 +187,7 @@ data class DownloadsInventory(
                 freeBytes = sizes.freeBytes,
                 bookFileBytes = sizes.booksDirectoryBytes,
                 hiddenItems = hiddenFound.sortedWith(order),
+                searchModelBytes = sizes.searchModelBytes,
             )
         }
 
@@ -240,6 +250,9 @@ data class DownloadsInventory(
                     publisherFontBytes = subdirectorySize(StorageRoot.directory("Fonts")),
                     // Where the question indexes live.
                     askIndexBytes = directorySize(StorageRoot.directory("Ask")),
+                    // The search model's file and what is staged for it, and
+                    // the runtime's compiled copy, which lives in the caches.
+                    searchModelBytes = directorySize(StorageRoot.directory("AskModels")) + directorySize(File(StorageRoot.caches, "AskModels")),
                     freeBytes = DiskSpace.available(StorageRoot.url) ?: 0,
                 )
             }

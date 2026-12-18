@@ -143,6 +143,40 @@ internal class SearchModelFlow(
     }
 }
 
+/**
+ * The question put when a place was turned on away from Wi-Fi (1.12.1):
+ * Download now spends the reader's data, Wait for Wi-Fi queues the download
+ * to start on Wi-Fi. Put away, it starts nothing.
+ */
+@Composable
+internal fun SearchModelQuestion(size: String, onAnswer: (Boolean?) -> Unit) {
+    PaperAlertDialog(
+        onDismissRequest = { onAnswer(null) },
+        title = { Text(SearchModelCopy.AUTO_TITLE, style = SystemText.title3, color = Palette.ink) },
+        text = { Text(SearchModelCopy.autoMessage(size), style = SystemText.subheadline, color = Palette.inkSecondary) },
+        confirmButton = {
+            DialogTextButton(onClick = { onAnswer(true) }) {
+                Text(
+                    SearchModelCopy.DOWNLOAD_NOW,
+                    style = SystemText.subheadline.copy(fontWeight = FontWeight.SemiBold),
+                    color = dialogButtonColor(destructive = false),
+                    modifier = Modifier.testTag("settings.ask.searchModel.question.now"),
+                )
+            }
+        },
+        dismissButton = {
+            DialogTextButton(onClick = { onAnswer(false) }) {
+                Text(
+                    SearchModelCopy.WAIT_FOR_WIFI,
+                    style = SystemText.subheadline.copy(fontWeight = FontWeight.SemiBold),
+                    color = dialogButtonColor(destructive = false),
+                    modifier = Modifier.testTag("settings.ask.searchModel.question.wait"),
+                )
+            }
+        },
+    )
+}
+
 /** The flow for one screen, its questions surviving a rotation. */
 @Composable
 internal fun rememberSearchModelFlow(actions: SearchModelActions): SearchModelFlow {
@@ -207,7 +241,14 @@ internal fun SearchModelCard(
             modifier = modifier.testTag("settings.ask.searchModel.downloading"),
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Metrics.spacing8)) {
-                Text(SearchModelCopy.DOWNLOADING_ROW, style = SystemText.subheadline, color = Palette.ink, modifier = Modifier.weight(1f))
+                // An automatic download waiting for Wi-Fi, or to go on after
+                // stopping short, says so, and never that it failed (1.12.1).
+                Text(
+                    if (row.waiting) SearchModelCopy.WAITING else SearchModelCopy.DOWNLOADING_ROW,
+                    style = SystemText.subheadline,
+                    color = Palette.ink,
+                    modifier = Modifier.weight(1f).testTag(if (row.waiting) "settings.ask.searchModel.waiting" else "settings.ask.searchModel.downloadingLine"),
+                )
                 Text(
                     SearchModelCopy.percent(state.progress),
                     style = SystemText.footnote.copy(fontFeatureSettings = "tnum"),
@@ -250,6 +291,16 @@ internal fun SearchModelCard(
                     }
                     Spacer(Modifier.weight(1f))
                     TextAction(SearchModelCopy.REMOVE, flow::askToRemove, Modifier.testTag("settings.ask.searchModel.remove"), color = Palette.alert, weight = FontWeight.Normal)
+                }
+                // Why it is here, for a reader who never tapped Download: it
+                // may have come with an account (1.12.1).
+                if (row.usable) {
+                    Text(
+                        SearchModelCopy.readyWhy(noun),
+                        style = SystemText.footnote,
+                        color = Palette.inkSecondary,
+                        modifier = Modifier.testTag("settings.ask.searchModel.why"),
+                    )
                 }
             }
         }

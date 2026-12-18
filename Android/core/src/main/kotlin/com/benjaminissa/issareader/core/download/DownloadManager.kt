@@ -120,7 +120,24 @@ class DownloadManager(
             preferences.putBoolean(WIFI_ONLY_KEY, value)
         }
 
+    /**
+     * Told of every job that finished. One that finished before anything was
+     * listening — a transfer WorkManager carried to its end while the app
+     * was away, delivered as the next process starts, before its session is
+     * opened — is told as soon as something is (1.12.1): what the app does
+     * when a book lands is owed for it too.
+     */
     var onFinished: ((Job) -> Unit)? = null
+        set(value) {
+            field = value
+            if (value == null || undelivered.isEmpty()) return
+            val held = undelivered.toList()
+            undelivered.clear()
+            held.forEach(value)
+        }
+
+    /** Jobs that finished while nothing listened, in order, for the next [onFinished]. */
+    private val undelivered = mutableListOf<Job>()
 
     @Volatile private var baseUrl: URI = baseUrl
 
@@ -602,7 +619,8 @@ class DownloadManager(
                 setState(job, State.Failed(failure))
             } else {
                 setState(job, State.Finished)
-                onFinished?.invoke(job)
+                val listener = onFinished
+                if (listener != null) listener(job) else undelivered += job
             }
         }
     }

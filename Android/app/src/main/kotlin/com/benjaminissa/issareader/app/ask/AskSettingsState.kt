@@ -77,5 +77,8 @@ sealed interface AskSettingsState {
  * @param usable whether the runtime can run here. Where it cannot, a model
  *   that is on the device all the same is shown as not used, and can only be
  *   removed.
+ * @param waiting whether an automatic download is waiting for Wi-Fi, or to
+ *   go on after stopping short (1.12.1): the card says so, and never that it
+ *   failed.
  */
-data class SearchModelRow(val state: EmbeddingModelState, val size: String, val usable: Boolean = true)
+data class SearchModelRow(val state: EmbeddingModelState, val size: String, val usable: Boolean = true, val waiting: Boolean = false)

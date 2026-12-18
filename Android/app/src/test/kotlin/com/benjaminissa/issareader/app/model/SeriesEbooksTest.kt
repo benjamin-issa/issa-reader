@@ -553,6 +553,55 @@ class SeriesEbooksTest : AppSuite() {
         assertEquals("the row goes while it can be taken back", listOf(second), DownloadsScreen.seriesCopies(manage, app.pendingRemoval).map { it.book.uuid })
     }
 
+    @Test
+    fun `fetches held for Wi-Fi are listed as waiting, and Remove on the middle and the last drops that book for good`() =
+        stage(books = series(4), metered = true, wifiOnly = true) { stage ->
+            val (first, second, third, fourth) = stage.books.map(::uuid)
+            landLast(stage, fourth)
+            settle()
+            assertEquals("nearest first", listOf(third, second, first), stage.app.seriesFetches.map { it.book.uuid })
+            assertTrue(stage.app.seriesFetchesHeld)
+            assertTrue(stage.app.seriesFetches.all { it.state == null })
+            assertEquals("Ebook · Waiting for Wi-Fi", com.benjaminissa.issareader.app.ui.settings.seriesFetchLine(null, held = true))
+            assertEquals("Ebook · Waiting", com.benjaminissa.issareader.app.ui.settings.seriesFetchLine(null, held = false))
+
+            // The middle row, by identity: that book goes, and only it.
+            stage.app.removeSeriesFetch(second)
+            assertEquals(listOf(third, first), stage.app.seriesFetches.map { it.book.uuid })
+            assertEquals(listOf(second), stage.host.removedByHand)
+            // The last row.
+            stage.app.removeSeriesFetch(first)
+            assertEquals(listOf(third), stage.app.seriesFetches.map { it.book.uuid })
+            assertEquals(listOf(second, first), stage.host.removedByHand)
+
+            // On Wi-Fi only the one left is fetched.
+            stage.app.meteredNetworkOverride = false
+            stage.finish(hiddenFetch(stage, third))
+            settle()
+            assertTrue(stage.running().none { second in it.request?.url.toString() || first in it.request?.url.toString() })
+        }
+
+    @Test
+    fun `a fetch on its way is listed with how far it has come, and its Remove stops it and starts the next`() = stage { stage ->
+        val (first, second, third) = stage.books.map(::uuid)
+        landLast(stage, third)
+        val two = hiddenFetch(stage, second)
+        val row = stage.app.seriesFetches.first()
+        assertEquals(second, row.book.uuid)
+        assertTrue("on its way", row.state?.isActive == true)
+        assertEquals(
+            "Ebook · Downloading · 42%",
+            com.benjaminissa.issareader.app.ui.settings.seriesFetchLine(DownloadManager.State.Downloading(0.42, 42, 100), held = false),
+        )
+
+        stage.app.removeSeriesFetch(second)
+        assertFalse("its marker goes", stage.marker(second).exists())
+        assertTrue("the transfer stops", waitUntil(10.seconds) { two.state != HeldTransfer.State.RUNNING })
+        assertEquals(listOf(second), stage.host.removedByHand)
+        hiddenFetch(stage, first)
+        assertEquals(listOf(first), stage.app.seriesFetches.map { it.book.uuid })
+    }
+
     // Rule 10: the Ask sheet
 
     @Test
