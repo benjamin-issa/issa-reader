@@ -111,6 +111,9 @@ struct LatestPlaceAppTests {
         #expect(fetched == nil)
         #expect(waited < .seconds(2), "the hook waited \(waited), past the wait it was given")
         #expect(ScriptedServer.held(Endpoint.book(book.uuid), on: server) == 1)
+        // Read after the fetch, which also keeps the app alive through it:
+        // the hook holds the app weakly, and an app gone gives nil as well.
+        #expect(app.bookByUUID[book.uuid]?.position?.timestamp == 1_000)
         ScriptedServer.release(Endpoint.book(book.uuid), on: server)
     }
 
@@ -119,7 +122,7 @@ struct LatestPlaceAppTests {
     /// on, by construction.
     @Test("a failed request gives back the place the app already had")
     func aFailedRequestGivesBackTheLocalPlace() async throws {
-        let (_, server, book, model) = Self.hooked("latest-hook-failed", local: 0.2, at: 1_000)
+        let (app, server, book, model) = Self.hooked("latest-hook-failed", local: 0.2, at: 1_000)
         defer { ScriptedServer.forget(server) }
         ScriptedServer.answer(Endpoint.book(book.uuid), on: server, status: 500, json: [:])
 
@@ -127,6 +130,8 @@ struct LatestPlaceAppTests {
         let fetched = await fetch()
 
         #expect(fetched?.timestamp == 1_000)
+        // After the fetch, as above: the hook holds the app weakly.
+        #expect(app.bookByUUID[book.uuid]?.position?.timestamp == 1_000, "a failed request cost the shelf its place")
     }
 
     /// A reader the account has left asks nothing on the arriving account's
