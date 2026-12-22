@@ -94,14 +94,21 @@ extension ReaderModel {
     var isVisiting: Bool { visit.map { !$0.isAdopted } ?? false }
 
     /// Whether the voice may turn the page and load the chapter it crosses
-    /// into. While it may not, the page on screen is not the reader's place
-    /// either, or need not be: see `readersPlace()`.
-    var voiceMovesPage: Bool { !followSuspended && !isVisiting }
+    /// into. Not under a note either: the page is behind it, with the mark the
+    /// reader is coming back to.
+    var voiceMovesPage: Bool { !followSuspended && !isVisiting && openNote == nil }
+
+    /// Whether the page on screen is not the reader's place, or need not be:
+    /// see `readersPlace()`.
+    ///
+    /// Under an open note it is, unless the voice is reading on and would have
+    /// turned it.
+    var pageIsAway: Bool { followSuspended || isVisiting || (openNote != nil && style.followNarration) }
 
     /// Whether the voice has gone on by itself since the page stopped
     /// following it. Its sentence is then the reader's place: an hour of
     /// listening is an hour read, whatever is on screen.
-    private var voiceHasCarriedOn: Bool {
+    var voiceHasCarriedOn: Bool {
         guard let entry = readalong?.activeEntry else { return false }
         return isPlaying || entry != entryWhenKept
     }
@@ -113,7 +120,7 @@ extension ReaderModel {
     /// voice's sentence if the voice is speaking or has read on, and otherwise
     /// the page they left.
     func readersPlace() -> ReaderPlace? {
-        guard !voiceMovesPage else { return placeOnScreen() }
+        guard pageIsAway else { return placeOnScreen() }
         if voiceHasCarriedOn, let place = voicesPlace() { return place }
         return placeKept ?? placeOnScreen()
     }
@@ -121,20 +128,20 @@ extension ReaderModel {
     /// The chapter the reader's place is in, by name, for the lock screen, the
     /// widget and the player.
     public var placeTitle: String {
-        guard !voiceMovesPage else { return chapterTitle }
+        guard pageIsAway else { return chapterTitle }
         return readersPlace().map { $0.locator.title ?? book.title } ?? chapterTitle
     }
 
     /// How far through the book the reader's place is, for Handoff.
     public var placeProgress: Double {
-        guard !voiceMovesPage else { return bookProgress }
+        guard pageIsAway else { return bookProgress }
         return readersPlace()?.overall ?? bookProgress
     }
 
     /// The spine item the reader's place is in, and where in it: for the car's
     /// list of chapters, several of which can share one file.
     var placeInSpine: (chapter: Int, offset: Int, location: (String) -> Int?) {
-        if !voiceMovesPage, let place = readersPlace() {
+        if pageIsAway, let place = readersPlace() {
             let words = words(ofChapter: place.chapter)
             return (place.chapter, place.offset ?? 0, { words?.fragmentRanges[$0]?.location })
         }
@@ -199,7 +206,7 @@ extension ReaderModel {
     /// Keeps the words of a chapter being left, when the reader's place or the
     /// voice is still in it. Called as another chapter takes its place.
     func keepWords(of layout: ChapterLayout, chapter: Int) {
-        guard !voiceMovesPage else { return }
+        guard pageIsAway else { return }
         let voices = readalong?.activeEntry?.textHref
         guard placeKept?.chapter == chapter
             || (voices != nil && package?.spine.indices.contains(chapter) == true
@@ -226,8 +233,8 @@ extension ReaderModel {
     /// of the same visit, and Back still returns to the first.
     ///
     /// - Parameters:
-    ///   - fragment: the element, by the id it has in the chapter; nil for the
-    ///     chapter's beginning.
+    ///   - fragment: the element, as the link names it; nil for the chapter's
+    ///     beginning.
     ///   - isNote: whether it is a note's own page; see `LinkVisit.isNote`.
     /// - Returns: whether the place is on screen now. False when the chapter
     ///   will not open, which has been said over the page, or this chapter has
@@ -236,7 +243,7 @@ extension ReaderModel {
     func visit(chapter index: Int, fragment: String?, isNote: Bool = false) async -> Bool {
         guard package?.spine.indices.contains(index) == true, var left = placeOnScreen() else { return false }
         if index == chapterIndex, let layout {
-            let page = fragment.map { layout.page(containingFragment: $0) } ?? layout.pages.first
+            let page = fragment.map { idHere($0).flatMap(layout.page(containingFragment:)) } ?? layout.pages.first
             guard let page else { return false }
             // Already in front of the reader. On a spread it can be the right
             // page, and landing on that would shift both.
@@ -249,7 +256,8 @@ extension ReaderModel {
         } else {
             left.readTo = endOfPage()
             // The voice's own place, where the page had already let go of it.
-            let place = voiceMovesPage ? left : readersPlace() ?? left
+            var place = voiceMovesPage ? left : readersPlace() ?? left
+            place.readTo = place.readTo ?? left.readTo
             if voiceMovesPage { entryWhenKept = readalong?.activeEntry }
             placeKept = place
             visit = LinkVisit(left: left, pageLabel: pageNumberInFooter, isNote: isNote)
@@ -257,7 +265,7 @@ extension ReaderModel {
         let landed: Bool
         if index == chapterIndex {
             if let fragment {
-                landed = land(onFragment: fragment, because: .link)
+                landed = idHere(fragment).map { land(onFragment: $0, because: .link) } ?? false
             } else {
                 land(on: 0, because: .link)
                 landed = true
@@ -266,7 +274,7 @@ extension ReaderModel {
             landed = await loadChapter(index, because: .link)
             // An id the chapter does not have leaves the reader at its top,
             // as a browser would.
-            if landed, let fragment { land(onFragment: fragment, because: .link) }
+            if landed, let id = fragment.flatMap(idHere) { land(onFragment: id, because: .link) }
         }
         guard landed else {
             (visit, placeKept, entryWhenKept, wordsLeft) = (before.visit, before.kept, before.entry, before.words)
@@ -279,6 +287,12 @@ extension ReaderModel {
         ])
         endVisitIfBack()
         return true
+    }
+
+    /// The id a link's fragment names in the chapter on screen, which the book
+    /// may have written with escapes.
+    private func idHere(_ fragment: String) -> String? {
+        IssaEPUB.BookLink.identifier(for: fragment) { layout?.fragmentRange(for: $0) != nil }
     }
 
     /// Takes the reader back to the page the first link was on, exactly.
@@ -397,27 +411,29 @@ extension ReaderModel {
     private func endVisit() {
         if visit != nil { visit = nil }
         // The voice may still be reading on away from the page.
-        guard !followSuspended else { return }
+        guard voiceMovesPage else { return }
         forgetPlaceKept()
     }
 
     /// The page on screen is the reader's place, or is about to be: they have
     /// chosen one, or gone to the voice.
     func releasePage() {
+        linkSerial &+= 1
         if followSuspended { followSuspended = false }
+        if openNote != nil { openNote = nil }
         endVisit()
     }
 
     /// `followSuspended` changed: holds the voice's place as the page lets go
     /// of it, and drops it once the page follows again.
     func followSuspensionChanged() {
-        guard !isVisiting else { return }
+        guard !isVisiting, openNote == nil else { return }
         guard followSuspended else { return forgetPlaceKept() }
         placeKept = isPlaying ? voicesPlace() : nil
         entryWhenKept = readalong?.activeEntry
     }
 
-    private func forgetPlaceKept() {
+    func forgetPlaceKept() {
         if placeKept != nil { placeKept = nil }
         entryWhenKept = nil
         wordsLeft = nil
@@ -425,7 +441,7 @@ extension ReaderModel {
 
     /// The narration is about to be forgotten: what it had read is not.
     func keepVoicesPlaceBeforeClearing() {
-        guard !voiceMovesPage else { return }
+        guard pageIsAway else { return }
         if voiceHasCarriedOn, let place = voicesPlace() {
             placeKept = place
         }
@@ -438,8 +454,13 @@ extension ReaderModel {
     /// Not the page of a reader who has turned Follow narration off, unless a
     /// link took them away or the voice is in another chapter. Those are the
     /// moves the voice makes whatever the setting.
-    func bringPageToVoice(origin: PositionOrigin) async {
+    ///
+    /// - Parameter named: whether the reader named the place, or only pressed
+    ///   Play. A note stays open for that, as it does over a voice that never
+    ///   stopped, and the page goes when it is closed.
+    func bringPageToVoice(origin: PositionOrigin, named: Bool) async {
         guard !voiceMovesPage else { return releasePage() }
+        guard named || followSuspended || isVisiting else { return }
         let goes = isVisiting || style.followNarration || readalong?.activeEntry?.textHref != currentSpineHref
         releasePage()
         if goes { await turnToNarration(origin: origin) }
@@ -450,7 +471,7 @@ extension ReaderModel {
     /// The model is kept while the voice reads on, and opening the book again
     /// must not find it where a link led.
     func closeOnReadersPlace() {
-        if !voiceMovesPage, let place = readersPlace(), !isShown(place) { land(on: place) }
+        if pageIsAway, let place = readersPlace(), !isShown(place) { land(on: place) }
         releasePage()
     }
 

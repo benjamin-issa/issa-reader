@@ -266,7 +266,7 @@ public final class ReaderModel {
     /// agreeing with that page would mark the reader's own place, somewhere
     /// else, as the one the server has.
     private func isWhereTheReaderIs(_ landing: Landing, chapter index: Int) -> Bool {
-        guard !voiceMovesPage else {
+        guard pageIsAway else {
             guard index == chapterIndex, let layout else { return false }
             return isShown(page: Self.pageIndex(restoring: landing.restoring, in: layout))
         }
@@ -465,7 +465,7 @@ public final class ReaderModel {
     /// the reader's preferences — and so it must stay out of the `style`
     /// observer above, which would otherwise reparse the chapter whenever
     /// nothing about it had changed.
-    private var styleSheets: [String: EPUBStyleSheet] = [:]
+    private(set) var styleSheets: [String: EPUBStyleSheet] = [:]
     public private(set) var timeline: SMILTimeline?
     public private(set) var layout: ChapterLayout?
     public private(set) var chapterIndex = 0
@@ -529,7 +529,12 @@ public final class ReaderModel {
             reason: reason, key: pageKey, offset: offset, serial: (landing?.serial ?? 0) &+ 1)
         // By the reason and not by counting landings: a jump into another
         // chapter lands twice, at its top and then at what it was for.
-        if reason.makesPageTheReaders { releasePage() }
+        if reason.makesPageTheReaders {
+            releasePage()
+        } else if reason != .reflow {
+            // A note belongs to the page its mark is on.
+            closeNote()
+        }
     }
 
     /// Lands on the page an element of this chapter is on.
@@ -624,6 +629,33 @@ public final class ReaderModel {
     @ObservationIgnored var entryWhenKept: SMILEntry?
     /// The words of the chapter the reader's place, or the voice, was left in.
     @ObservationIgnored var wordsLeft: ChapterWords?
+
+    /// Whether the links in the book's text are marked, and can be followed.
+    ///
+    /// The reader's "Links and footnotes" (`PlaybackSettings.followsLinks`),
+    /// handed on by the screen. Not part of `ReaderStyle`, which each book can
+    /// depart from: this is one choice for all of them. Never on the
+    /// television, which has nothing to press a link with.
+    var followsLinks: Bool = {
+        #if os(tvOS)
+        false
+        #else
+        true
+        #endif
+    }() {
+        didSet { if followsLinks != oldValue { linksSettingChanged() } }
+    }
+
+    /// The note open over the page; see `ReaderModel+Links.swift`.
+    var openNote: OpenNote? {
+        didSet { if (openNote == nil) != (oldValue == nil) { noteOpennessChanged() } }
+    }
+    /// The open note's text as it was last set, so that drawing it again does
+    /// not set it again.
+    @ObservationIgnored var noteLayout: NoteLayout?
+    /// Counts links followed, and pages chosen some other way: an answer about
+    /// a link that is no longer the last thing the reader did is dropped.
+    @ObservationIgnored var linkSerial = 0
 
     /// The sentence the voice is on, by id, and the document that id is in.
     private var narratedFragment: String?
@@ -819,7 +851,7 @@ public final class ReaderModel {
             // redraw that was meant to show it, and nothing observable would
             // ask for another.
             if style.theme != oldValue.theme {
-                layout?.recolour(to: style.textColor)
+                layout?.recolour(to: style.textColor, linkColour: style.linkColor)
             }
             // A change of colour or footer display mode is now finished: the
             // page repaints because `style` changed, and neither the glyphs nor
@@ -845,15 +877,21 @@ public final class ReaderModel {
                 || style.lineSpacing != oldValue.lineSpacing
                 || style.justification != oldValue.justification
 
-            pendingReparse = pendingReparse || needsReparse
-            styleTask?.cancel()
-            styleTask = Task { [weak self] in
-                try? await Task.sleep(for: Self.styleCoalesce)
-                guard !Task.isCancelled, let self else { return }
-                let reparse = pendingReparse
-                pendingReparse = false
-                await reparse ? reloadCurrentChapter() : relayoutCurrentChapter()
-            }
+            setAgain(reparsing: needsReparse)
+        }
+    }
+
+    /// Sets the chapter on screen again, on the words it is on, once the
+    /// changes that ask for it have stopped coming.
+    func setAgain(reparsing: Bool) {
+        pendingReparse = pendingReparse || reparsing
+        styleTask?.cancel()
+        styleTask = Task { [weak self] in
+            try? await Task.sleep(for: Self.styleCoalesce)
+            guard !Task.isCancelled, let self else { return }
+            let reparse = pendingReparse
+            pendingReparse = false
+            await reparse ? reloadCurrentChapter() : relayoutCurrentChapter()
         }
     }
 
@@ -2379,9 +2417,9 @@ public final class ReaderModel {
             // consumed here; a seek that moved nothing left it armed, and it
             // then laundered the next genuine drift into a chosen position.
             //
-            // The same while the voice may not move the page: what is saved
-            // then is its sentence, which has just moved.
-            if moved || !voiceMovesPage {
+            // The same while the page is not the reader's place: what is saved
+            // then is the voice's sentence, which has just moved.
+            if moved || pageIsAway {
                 positionOrigin = .derived
             }
             // Listening moves the position as surely as turning pages does;
@@ -2411,7 +2449,7 @@ public final class ReaderModel {
             // place to the voice comes through here: a skip in the footer or on
             // the lock screen, the player's bar, a sentence tapped.
             guard !voiceMovesPage else { return releasePage() }
-            Task { [weak self] in await self?.bringPageToVoice(origin: .chosen) }
+            Task { [weak self] in await self?.bringPageToVoice(origin: .chosen, named: true) }
         }
         // Failures nobody is waiting on: the audio stopping a second after a
         // press had already returned, the watchdog giving up, a file dying
@@ -3167,7 +3205,7 @@ public final class ReaderModel {
             guard await !readalong.resume() else {
                 // Heard from where the voice stopped, and shown there, if the
                 // reader was looking at something else.
-                await bringPageToVoice(origin: .derived)
+                await bringPageToVoice(origin: .derived, named: false)
                 return
             }
             // `resume` reopens a file that would not play rather than pressing
@@ -3462,8 +3500,9 @@ public final class ReaderModel {
             columnWidth: max(pageSize.width, 1),
             loadImage: { images.image(for: $0) },
             loadStyleSheet: { sheets[$0] },
+            isLiveLink: followsLinks ? { package.link($0, from: item.href) != nil } : nil,
         ).parse(xhtml: data, baseHref: item.href)
-        let layout = ChapterLayout(text: parsed.text, fragmentRanges: parsed.fragmentRanges)
+        let layout = ChapterLayout(text: parsed.text, fragmentRanges: parsed.fragmentRanges, links: parsed.links)
         layout.layout(pageSize: pageSize)
         return layout
     }
@@ -3732,6 +3771,8 @@ public final class ReaderModel {
         /// Without the highlighters, which colour the read-along block at draw
         /// time and are never laid out.
         let style: ReaderStyle
+        /// Whether its links are marked, which is not part of its style.
+        let links: Bool
         let open: Int
     }
 
@@ -3754,7 +3795,8 @@ public final class ReaderModel {
     }
 
     var neighbourKey: NeighbourKey {
-        NeighbourKey(pageSize: pageSize, style: style.layoutProjection, open: openGeneration)
+        NeighbourKey(
+            pageSize: pageSize, style: style.layoutProjection, links: followsLinks, open: openGeneration)
     }
 
     /// The neighbour on one side, when it still belongs to the chapter on
@@ -3836,12 +3878,14 @@ public final class ReaderModel {
         let sheets = styleSheets
         let size = pageSize
         let style = style
+        let linked = followsLinks ? package : nil
         var landing: PreparedChapter?
         let walk = await ChapterWalk.walk(
             from: origin + (forward ? 1 : -1), step: forward ? 1 : -1, spineCount: spine.count,
         ) { index in
             let parsed = await Self.parseChapter(
-                spine[index], in: archive, style: style, pageSize: size, styleSheets: sheets)
+                spine[index], in: archive, linksIn: linked, style: style, pageSize: size,
+                styleSheets: sheets)
             if let seam = whilePreparingNeighbour {
                 whilePreparingNeighbour = nil
                 await seam()
@@ -3853,7 +3897,8 @@ public final class ReaderModel {
                                 ["book": book.title, "chapter": String(index)])
                 return .unreadable
             case let .success(result):
-                let layout = ChapterLayout(text: result.text, fragmentRanges: result.fragmentRanges)
+                let layout = ChapterLayout(
+                    text: result.text, fragmentRanges: result.fragmentRanges, links: result.links)
                 layout.layout(pageSize: size)
                 landing = PreparedChapter(index: index, layout: layout)
                 return ChapterWalk.isEmpty(layout.attributedText.string) ? .empty : .content
@@ -3871,9 +3916,13 @@ public final class ReaderModel {
 
     /// One chapter's text, read and parsed off the main actor — the same parse
     /// `prepareChapter` does, with the same limits on its plates.
+    ///
+    /// - Parameter package: the book, to say which of the chapter's links lead
+    ///   anywhere; nil when none are to be marked.
     private nonisolated static func parseChapter(
         _ item: EPUBPackage.SpineItem,
         in archive: EPUBArchive,
+        linksIn package: EPUBPackage?,
         style: ReaderStyle,
         pageSize: CGSize,
         styleSheets: [String: EPUBStyleSheet],
@@ -3888,6 +3937,7 @@ public final class ReaderModel {
                 columnWidth: max(pageSize.width, 1),
                 loadImage: { images.image(for: $0) },
                 loadStyleSheet: { styleSheets[$0] },
+                isLiveLink: package.map { book in { book.link($0, from: item.href) != nil } },
             ).parse(xhtml: data, baseHref: item.href)
         }
     }

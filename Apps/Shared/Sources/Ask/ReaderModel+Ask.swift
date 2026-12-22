@@ -31,7 +31,7 @@ extension ReaderModel {
     /// they have read, and so is anything a cross-reference points on to: the
     /// line stays where they left off, and nothing selected there moves it.
     func readingBoundary(reaching highlight: AskHighlight? = nil) -> ReadingBoundary? {
-        if !voiceMovesPage {
+        if pageIsAway {
             let place = voiceIsHeard ? voicesPlace() ?? readersPlace() : readersPlace()
             if let place, let readTo = place.readTo {
                 let base = ReadingBoundary(

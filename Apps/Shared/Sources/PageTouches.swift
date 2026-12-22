@@ -47,6 +47,7 @@ final class PageTouches {
 
     /// Two taps: reads aloud from the sentence under them.
     func doubleTapped(at location: CGPoint, in placement: PagePlacement) {
+        guard model.openNote == nil else { return model.closeNote() }
         // The sentence under the finger, on a page at rest.
         turner.finish()
         model.clearSelection()
@@ -54,18 +55,38 @@ final class PageTouches {
         Task { await model.playSentence(at: placed.point, facing: placed.facing) }
     }
 
-    /// One tap: lets go of a selection, or turns the page from its edges.
+    /// One tap: lets go of a selection, follows a link, or turns the page from
+    /// its edges.
+    ///
+    /// A link comes before the edges, because a note's number can stand at the
+    /// end of any line; `ReaderModel.linkReach` gives it less room there.
     ///
     /// - Parameters:
     ///   - zone: the part of the page it landed in. A page with no edges to
     ///     turn it by says `.middle` wherever it was.
+    ///   - location: where that was, to find a link by; nil where there are
+    ///     none to find.
+    ///   - onLink: follows one. Nil while something is up over the page: it is
+    ///     not the page the reader is touching then.
     ///   - onMiddle: a tap in the middle, with nothing selected.
-    func tapped(in zone: ReaderTapZone, onMiddle: () -> Void) {
+    func tapped(
+        in zone: ReaderTapZone, at location: CGPoint? = nil, placement: PagePlacement? = nil,
+        onLink: ((ChapterLink) -> Void)? = nil, onMiddle: () -> Void,
+    ) {
         guard !movedPage else { return }
+        // Beside an open note a tap is how it is put away.
+        guard model.openNote == nil else { return model.closeNote() }
         // A tap with something selected dismisses it, the way it does
         // everywhere else, and does nothing more.
         if model.selection != nil {
             model.clearSelection()
+            return
+        }
+        if let onLink, let location, let placement,
+           let link = model.link(at: placement.pagePoint(location), reach: ReaderModel.linkReach(in: zone)) {
+            // On a page at rest: what the link leads to is about to cover it.
+            turner.finish()
+            onLink(link)
             return
         }
         switch zone {
@@ -79,7 +100,7 @@ final class PageTouches {
 
     /// Held in one place: selects the sentence there, for the finger to adjust.
     func held(at location: CGPoint, in placement: PagePlacement) {
-        guard !movedPage else { return }
+        guard !movedPage, model.openNote == nil else { return }
         // Selecting on a page still sliding would select what is under the
         // finger now, which is not where the words will be.
         turner.finish()
@@ -188,10 +209,13 @@ extension View {
     ///   - readsAloud: whether two taps mean anything here; see
     ///     `ReadAloudDoubleTap` for what offering them costs.
     ///   - zone: the part of the page a tap is in.
+    ///   - onLink: a tap on a link, or nil while none are to be followed. In a
+    ///     read-along it waits for a second tap like every other.
     ///   - onMiddle: a tap in the middle, with nothing selected.
     func pageTaps(
         _ touches: PageTouches, placement: PagePlacement, readsAloud: Bool,
-        zone: @escaping (CGPoint) -> ReaderTapZone, onMiddle: @escaping (CGPoint) -> Void,
+        zone: @escaping (CGPoint) -> ReaderTapZone, onLink: ((ChapterLink) -> Void)? = nil,
+        onMiddle: @escaping (CGPoint) -> Void,
     ) -> some View {
         // Double tap first: SwiftUI gives the higher count priority, and this
         // is the gesture that used to be a single tap — which made every tap
@@ -199,7 +223,9 @@ extension View {
         // "tap left to go back" unreachable over any narrated text.
         modifier(ReadAloudDoubleTap(enabled: readsAloud) { touches.doubleTapped(at: $0, in: placement) })
             .onTapGesture { location in
-                touches.tapped(in: zone(location)) { onMiddle(location) }
+                touches.tapped(in: zone(location), at: location, placement: placement, onLink: onLink) {
+                    onMiddle(location)
+                }
             }
     }
 

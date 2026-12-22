@@ -223,6 +223,16 @@ public final class PlaybackSettings {
         didSet { defaults.set(showsBookTitle, forKey: Self.showsBookTitleKey) }
     }
 
+    /// Whether links in a book's text are marked and can be tapped, notes
+    /// among them.
+    ///
+    /// Beside `showsBookTitle` and not in `readerStyle`: a book can depart from
+    /// the style, and this is one choice for all of them. The reader screen
+    /// hands it to the open book (`ReaderModel.followsLinks`).
+    public var followsLinks: Bool {
+        didSet { defaults.set(followsLinks, forKey: Self.followsLinksKey) }
+    }
+
     /// Per-book departures from `readerStyle`, keyed by book uuid.
     ///
     /// Device-local and deliberately not synced: a size that suits a phone is
@@ -299,6 +309,7 @@ public final class PlaybackSettings {
     static let legacyDefaultProviderKey = "issa.ask.defaultProvider"
     private static let pageTurnKey = "issa.pageTurn"
     private static let showsBookTitleKey = "issa.showBookTitle"
+    private static let followsLinksKey = "issa.followLinks"
     private static let faceMigrationKey = "issa.migratedDefaultFaceToLiterata"
 
     /// The observer token, in a box `deinit` can reach.
@@ -408,6 +419,7 @@ public final class PlaybackSettings {
         // On unless the reader turned it off. `bool(forKey:)` would read an
         // absent key as off, and the title is a default, not a choice.
         showsBookTitle = store.object(forKey: Self.showsBookTitleKey) as? Bool ?? true
+        followsLinks = store.object(forKey: Self.followsLinksKey) as? Bool ?? true
         moveOffTheOldDefaultFace()
         // Assignments in `init` do not fire `didSet`, so the levels this build
         // just converted are written back by hand — once, and only when they
