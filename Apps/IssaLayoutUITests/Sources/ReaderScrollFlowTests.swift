@@ -84,7 +84,9 @@ final class ReaderScrollFlowTests: XCTestCase {
 
     /// Throws the page to the end of its chapter.
     private func throwToTheEnd(_ page: XCUIElement) {
-        for _ in 0 ..< 30 where place(page).page < place(page).count {
+        // On an iPad a throw can come to less than a page of type this large,
+        // so it is the page's own count that says when to stop.
+        for _ in 0 ..< max(30, place(page).count * 2) where place(page).page < place(page).count {
             page.swipeUp(velocity: .fast)
             rest()
         }
