@@ -165,17 +165,18 @@ public struct ReaderView: View {
     @State private var showsAsk = false
     /// Fresh identifier per presentation so multi-window voice sessions stay isolated.
     @State private var askSheetID = UUID()
-    /// Text highlighted on the page to ask about when opened from `selectionMenu`.
+    /// Text highlighted on the page to ask about when opened from the
+    /// `SelectionCapsule`.
     @State private var askHighlight: AskHighlight?
     /// Whether the answer has outgrown the half sheet. Measured rather than
     /// guessed: a two-line answer and a nine-line one are different failures in
     /// a medium detent.
     @State private var askDetent: PresentationDetent = .medium
     #endif
-    /// The last place a finger was, so a long press that never moves still
-    /// knows where it happened.
-    @State private var touchPoint: CGPoint = .zero
-    @State private var selecting = false
+    #if !os(tvOS)
+    /// What the touches on the page do; see `PageTouches`.
+    @State private var touches: PageTouches
+    #endif
     /// The device's unsafe edges, sampled once. See `ReaderInsets`.
     ///
     /// Sampled at construction rather than left empty until the first
@@ -209,18 +210,20 @@ public struct ReaderView: View {
         #endif
     }
 
-    /// Whether a finger is currently down, so `selecting` can be cleared at the
-    /// start of a touch rather than the end of one.
-    @State private var touching = false
-    /// Whether this touch moved the page. A quick, slightly sloppy tap can
-    /// travel the ten points that make it a drag and lift fast enough to be a
-    /// throw; it has turned the page already, and must not turn it again as a
-    /// tap.
-    @State private var touchMovedPage = false
     /// True while a finger is on the page. SwiftUI resets it when the touch
     /// ends — including when the system takes the touch away and calls no
     /// `onEnded`, which is the case it is here for.
     @GestureState private var fingerDown = false
+    /// Whether a page UIKit curls may take the touch: not while the finger on
+    /// it is adjusting a selection.
+    private var allowsCurlGestures: Bool {
+        #if os(tvOS)
+        true
+        #else
+        !touches.selecting || !fingerDown
+        #endif
+    }
+
     #if !os(tvOS)
     // First-run gesture guide. Persisted so it never returns once dismissed,
     // and split in two so the narrated tip can still appear the first time a
@@ -312,7 +315,14 @@ public struct ReaderView: View {
     /// audio off mid-sentence.
     public init(model: ReaderModel) {
         _model = State(initialValue: model)
-        _turner = State(initialValue: PageTurner(model: model))
+        // The turner and what turns it, made together: SwiftUI keeps the first
+        // of each and drops the ones a later pass makes, so the pair it keeps
+        // is a pair.
+        let turner = PageTurner(model: model)
+        _turner = State(initialValue: turner)
+        #if !os(tvOS)
+        _touches = State(initialValue: PageTouches(model: model, turner: turner))
+        #endif
     }
 
     public var body: some View {
@@ -831,14 +841,15 @@ public struct ReaderView: View {
     #if !os(tvOS)
     /// Where the margin bands stand: at the page's two sides, or on a spread
     /// at the outer edge of each page's real text box.
-    private func marginBands(layout: ReaderLayout, width: CGFloat) -> [ClosedRange<CGFloat>] {
+    private func marginBands(
+        layout: ReaderLayout, placement: PagePlacement, width: CGFloat,
+    ) -> [ClosedRange<CGFloat>] {
         let margin = model.style.pageMargin
-        guard let spread = layout.spread else {
+        guard let spread = layout.spread, let facing = placement.facingOrigin else {
             return MarginBands.page(width: width, margin: margin)
         }
-        let start = layout.railSide == .leading ? layout.railWidth : 0
         return MarginBands.spread(
-            leftX: spread.leftX - start, rightX: spread.rightX - start,
+            leftX: placement.origin.x, rightX: facing.x,
             pageWidth: spread.pageWidth, margin: margin)
     }
     #endif
@@ -1054,6 +1065,13 @@ public struct ReaderView: View {
             askSheetID = UUID()
             showsAsk = true
         }
+    }
+
+    /// The Ask in the `SelectionCapsule`: about the words selected when it is
+    /// pressed. Nil where Ask is not offered.
+    private var askAboutSelection: (@MainActor () -> Void)? {
+        guard showsAskPill else { return nil }
+        return { presentAskSheet(about: model.askHighlight()) }
     }
 
     private func openAskByVoice() {
@@ -1450,6 +1468,8 @@ public struct ReaderView: View {
     private func pageContent(
         size: CGSize, layout: ReaderLayout, chrome: ReaderChrome, width: CGFloat,
     ) -> some View {
+        let placement = PagePlacement(
+            layout: layout, sideMargin: model.style.pageMargin, topMargin: pageTopMargin(in: layout))
         VStack(spacing: 0) {
             // The top bar's reserve, held whether or not the chrome is showing,
             // exactly as the footer holds its own — so toggling can never
@@ -1470,47 +1490,23 @@ public struct ReaderView: View {
                 Color.clear.frame(height: ReaderChrome.barHeight)
             }
 
-            Group {
-                if let spread = layout.spread {
-                    // Two pages, mirrored around the fold rather than the
-                    // window. The spread is placed in window coordinates and
-                    // this view begins after a leading rail, if there is one.
-                    let start = layout.railSide == .leading ? layout.railWidth : 0
-                    ReaderSpreadView(
-                        model: model, pageSize: size,
-                        leftX: spread.leftX - start, rightX: spread.rightX - start, width: width,
-                        insets: EdgeInsets(
-                            top: pageTopMargin(in: layout), leading: 0,
-                            bottom: pageBottomMargin, trailing: 0),
-                    )
-                } else {
-                    // Each page carries its margins with it, so a turning page
-                    // takes the whole width of the reader across rather than
-                    // being cut by a margin that stays put.
-                    PageTrackView(
-                        model: model,
-                        turner: turner,
-                        pageSize: size,
-                        // And the top margin, where there is no bar standing in
-                        // for it — which is the Mac, and iPhone Duo's rail. It
-                        // has to be drawn as well as reserved:
-                        // `ReaderChrome.topReserve` takes it out of the page's
-                        // height budget, and if nothing then puts it on screen
-                        // the page simply sits that much higher, back under the
-                        // toolbar with the space spent at the bottom instead.
-                        insets: EdgeInsets(
-                            top: pageTopMargin(in: layout), leading: model.style.pageMargin,
-                            bottom: pageBottomMargin, trailing: model.style.pageMargin),
-                        allowsCurlGestures: !selecting || !fingerDown,
-                        curlTopExtension: Self.drawsTopBar(in: layout)
-                            ? chrome.hardwareTop + (model.style.fillsScreen ? 0 : ReaderChrome.barHeight) : 0,
-                        curlBottomExtension: chrome.hardwareBottom
-                            + (model.style.fillsScreen ? 0 : ReaderChrome.barHeight),
-                        curlToolbar: curlToolbar(in: layout),
-                        curlFooter: curlFooter(in: chrome),
-                    )
-                }
-            }
+            ReaderPageContainer(
+                model: model,
+                turner: turner,
+                placement: placement,
+                pageSize: size,
+                width: width,
+                margins: EdgeInsets(
+                    top: pageTopMargin(in: layout), leading: model.style.pageMargin,
+                    bottom: pageBottomMargin, trailing: model.style.pageMargin),
+                allowsCurlGestures: allowsCurlGestures,
+                curlTopExtension: Self.drawsTopBar(in: layout)
+                    ? chrome.hardwareTop + (model.style.fillsScreen ? 0 : ReaderChrome.barHeight) : 0,
+                curlBottomExtension: chrome.hardwareBottom
+                    + (model.style.fillsScreen ? 0 : ReaderChrome.barHeight),
+                curlToolbar: curlToolbar(in: layout),
+                curlFooter: curlFooter(in: chrome),
+            )
             .modifier(PageAccessibility(model: model) { forward in
                 turner.requestTurn(forward: forward, carriesNarration: true) {
                     PageAccessibility.announcePage(model)
@@ -1520,7 +1516,7 @@ public struct ReaderView: View {
             // The margins, drawn while the Aa sheet's control is moving them.
             .overlay {
                 if marginPreview.isShowing {
-                    MarginBands(bands: marginBands(layout: layout, width: width))
+                    MarginBands(bands: marginBands(layout: layout, placement: placement, width: width))
                         .transition(.opacity)
                 }
             }
@@ -1553,40 +1549,20 @@ public struct ReaderView: View {
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { turner.width = $0 }
             .contentShape(Rectangle())
                 #if !os(tvOS)
-                // Double tap first: SwiftUI gives the higher count priority,
-                // and this is the gesture that used to be a single tap — which
-                // made every tap ambiguous, and because it was tested before the
-                // page zones it left "tap left to go back" unreachable over any
-                // narrated text.
-                .modifier(
-                    ReadAloudDoubleTap(
-                        enabled: model.hasNarration && model.style.tapToPlay,
-                    ) { location in
-                        // The sentence under the finger, on a page at rest.
-                        turner.finish()
-                        model.clearSelection()
-                        let point = pagePoint(location)
-                        Task { await model.playSentence(at: point.point, facing: point.facing) }
+                // Taps, then the drag, then the hold: the order is part of
+                // what they do. See `PageTouches`.
+                .pageTaps(
+                    touches, placement: placement,
+                    readsAloud: model.hasNarration && model.style.tapToPlay,
+                    zone: { location in
+                        // A spread's edges are the whole width's: back on the far
+                        // left, forward on the far right, the chrome between.
+                        ReaderTapZone.of(
+                            x: location.x,
+                            pageWidth: layout.spread == nil ? size.width : width - model.style.pageMargin * 2,
+                            margin: model.style.pageMargin)
                     },
-                )
-                .onTapGesture { location in
-                    guard !touchMovedPage else { return }
-                    // A tap with something selected dismisses it, the way it
-                    // does everywhere else, and does nothing more.
-                    if model.selection != nil {
-                        model.clearSelection()
-                        return
-                    }
-                    // A spread's edges are the whole width's: back on the far
-                    // left, forward on the far right, the chrome between.
-                    switch ReaderTapZone.of(
-                        x: location.x,
-                        pageWidth: layout.spread == nil ? size.width : width - model.style.pageMargin * 2,
-                        margin: model.style.pageMargin,
-                    ) {
-                    case .back: turner.requestTurn(forward: false)
-                    case .forward: turner.requestTurn(forward: true)
-                    case .middle:
+                    onMiddle: { location in
                         // The third of a burst of taps on an ebook whose
                         // read-along is a download away is answered with the
                         // tip; every other tap here is the toggle it was.
@@ -1595,124 +1571,20 @@ public struct ReaderView: View {
                         } else {
                             model.toggleChrome()
                         }
-                    }
-                }
-                // One drag recogniser for the whole page: it tracks the
-                // finger for selection, and on lift-off decides whether the
-                // movement was a page turn. A second DragGesture(minimumDistance:
-                // 24) alongside this one never fired at all — SwiftUI gave the
-                // touch to whichever drag claimed it first — which is why
-                // swiping to turn a page did nothing.
-                //
-                // Press and hold selects the sentence under the finger, then
-                // dragging adjusts it. Simultaneous with the long press rather
-                // than sequenced after it: a hold that never moves produces no
-                // drag value at all, so a sequenced pair would select nothing
-                // until the finger happened to slide.
-                .simultaneousGesture(
-                    DragGesture(minimumDistance: 0)
-                        .updating($fingerDown) { _, down, _ in down = true }
-                        .onChanged { value in
-                            // Cleared at the START of a touch rather than on
-                            // lift-off, because `onEnded` below has to be able
-                            // to tell whether THIS finger made a selection —
-                            // and it cannot do that if the flag is reset by the
-                            // same lift it wants to read.
-                            if !touching {
-                                touching = true
-                                selecting = false
-                                touchMovedPage = false
-                            }
-                            touchPoint = value.location
-                            guard selecting else {
-                                if turner.style == .curl {
-                                    if abs(value.translation.width) > abs(value.translation.height),
-                                       PageTurn.beginsTracking(startX: value.startLocation.x,
-                                                               translation: value.translation.width) {
-                                        touchMovedPage = true
-                                    }
-                                    return
-                                }
-                                // The page follows the finger, once it has
-                                // moved far enough to be a drag. Starting to
-                                // move it lets go of a selection, as a swipe
-                                // always has.
-                                if turner.dragChanged(
-                                    startX: value.startLocation.x, translation: value.translation.width,
-                                ) {
-                                    touchMovedPage = true
-                                    if model.selection != nil { model.clearSelection() }
-                                }
-                                return
-                            }
-                            let point = pagePoint(value.location)
-                            model.extendSelection(to: point.point, facing: point.facing)
-                        }
-                        .onEnded { value in
-                            touching = false
-                            guard turner.style != .curl else { return }
-                            // A press-and-drag that was adjusting a selection is
-                            // not a page turn.
-                            if selecting {
-                                turner.dragCancelled()
-                                return
-                            }
-                            // Slide and Cover: the page was following the
-                            // finger, and where it lands is the turner's.
-                            guard turner.style == .instant else {
-                                turner.dragEnded(velocity: value.velocity.width)
-                                return
-                            }
-                            // The leading edge belongs to the system's own
-                            // dismiss gesture — the reader is presented as a
-                            // full-screen cover — so a back-swipe starting
-                            // there shuts the book. Unguarded it did that AND
-                            // turned the page on the way out.
-                            guard let direction = PageTurn.liftOffSwipe(
-                                startX: value.startLocation.x, translation: value.translation.width,
-                            ) else { return }
-                            // Clear a selection and turn the page in one motion.
-                            // Guarding on `selection == nil` meant that once
-                            // anything was selected, swiping silently did
-                            // nothing at all and nothing said why.
-                            if model.selection != nil { model.clearSelection() }
-                            turner.requestTurn(forward: direction == .forward)
-                        },
+                    },
                 )
-                .simultaneousGesture(
-                    LongPressGesture(minimumDuration: 0.35)
-                        .onEnded { _ in
-                            guard !touchMovedPage else { return }
-                            // Selecting on a page still sliding would select
-                            // what is under the finger now, which is not where
-                            // the words will be.
-                            turner.finish()
-                            let point = pagePoint(touchPoint)
-                            model.beginSelection(at: point.point, facing: point.facing)
-                            // Claim the touch only if there was text under it.
-                            // A long press on an illustration or a margin
-                            // selects nothing, and the finger should still be
-                            // free to turn the page — otherwise a slow swipe
-                            // over a plate is silently swallowed.
-                            selecting = model.selection != nil
-                            // This touch is a selection now, not a drag.
-                            if selecting { turner.dragCancelled() }
-                        },
-                )
-                // The touch was taken away — no `onEnded` will come — or it
-                // ended and `onEnded` has already let go, when this does
-                // nothing.
+                .pageDrag(touches, placement: placement, fingerDown: $fingerDown)
+                .pageHold(touches, placement: placement)
                 .onChange(of: fingerDown) { _, down in
-                    guard !down else { return }
-                    touching = false
-                    turner.dragCancelled()
+                    if !down { touches.released() }
                 }
                 .overlay(alignment: .bottom) {
                     if model.selection != nil {
                         // With the footer drawn over the page's bottom, the
                         // menu would sit under it: lift it clear while the
                         // footer shows, and with the footer's own fade.
-                        selectionMenu
+                        SelectionCapsule(model: model, onAsk: askAboutSelection)
+                            .transition(.opacity)
                             .padding(.bottom, model.style.fillsScreen && model.chromeVisible
                                 ? ReaderChrome.barHeight + chrome.safeAreaBottom - chrome.hardwareBottom : 0)
                             .animation(.easeInOut(duration: 0.2), value: model.chromeVisible)
@@ -1923,80 +1795,6 @@ public struct ReaderView: View {
         // whenever the phase merely leaves `.ready`.
     }
 
-    /// What to do with the selected text. Copy first, because that is what a
-    /// selection is usually for.
-    #if !os(tvOS)
-    @ViewBuilder
-    private var selectionMenu: some View {
-        HStack(spacing: Metrics.spacing16) {
-            Button {
-                if let text = model.selectedText { Clipboard.copy(text) }
-                model.clearSelection()
-            } label: {
-                Label("Copy", systemImage: "doc.on.doc")
-            }
-
-            Menu {
-                ForEach(Annotation.Tint.allCases, id: \.self) { tint in
-                    Button {
-                        model.annotate(kind: .highlight, tint: tint)
-                    } label: {
-                        // The tint's own colour as a bitmap, not a symbol: a
-                        // menu paints a template symbol in the accent, which
-                        // made all five swatches tangerine.
-                        Label {
-                            Text(tint.title)
-                        } icon: {
-                            ReaderPalette.swatchIcon(for: tint)
-                        }
-                    }
-                }
-            } label: {
-                Label("Highlight", systemImage: "highlighter")
-            }
-
-            if model.hasNarration {
-                Button {
-                    Task {
-                        await model.playSelection()
-                        model.clearSelection()
-                    }
-                } label: {
-                    Label("Play", systemImage: "play.circle")
-                }
-            }
-
-            if showsAskPill {
-                Button {
-                    presentAskSheet(about: model.askHighlight())
-                } label: {
-                    Label("Ask", systemImage: "sparkles")
-                }
-                .accessibilityIdentifier("reader.selection.ask")
-            }
-
-            Button {
-                model.clearSelection()
-            } label: {
-                Label("Done", systemImage: "xmark")
-            }
-        }
-        .labelStyle(.iconOnly)
-        .font(.system(size: 18))
-        .foregroundStyle(model.style.theme.text)
-        .padding(.horizontal, Metrics.spacing16)
-        .padding(.vertical, Metrics.spacing12)
-        // The page's own surface, not `.regularMaterial`. A system material
-        // goes dark against a light page whenever the device is in Dark Mode,
-        // and the reader's theme has nothing to do with the device's.
-        .background(model.style.theme.background, in: Capsule())
-        .overlay(Capsule().stroke(model.style.theme.text.opacity(0.15), lineWidth: 1))
-        .shadow(color: .black.opacity(0.15), radius: 12, y: 4)
-        .padding(.bottom, Metrics.spacing24)
-        .transition(.opacity)
-    }
-    #endif
-
     /// What a book looks like while it is still arriving.
     ///
     /// Real bytes and a way out. This used to be a bare spinner reading
@@ -2072,7 +1870,7 @@ public struct ReaderView: View {
     /// beside the page rather than above it.
     ///
     /// One value because two things must agree about it: the padding that puts
-    /// it on screen, and `pagePoint`, which has to take it back off again.
+    /// it on screen, and `PagePlacement`, which has to take it back off again.
     ///
     /// Also where the reader has given the top bar's band to the text: the bar
     /// then stands over the page, not above it, and the margin is spent.
@@ -2089,27 +1887,6 @@ public struct ReaderView: View {
     /// there is one: the vertical margin filling the screen, else the sides'.
     private var pageBottomMargin: CGFloat {
         model.style.fillsScreen ? model.style.effectiveVerticalMargin : model.style.pageMargin
-    }
-
-    /// A point in the padded page's coordinates, in the canvas's own, and
-    /// which page of a spread it is on.
-    ///
-    /// Tap coordinates arrive in the padded frame's space; the layout speaks in
-    /// the canvas's, which starts one margin in from the side — and, where the
-    /// reader draws no top bar, one `pageTopMargin` down as well. Off the Mac
-    /// and the rail that term is zero: there the top margin is the bar's
-    /// reserve sitting above this view entirely. In a spread the canvas is
-    /// whichever page the point is beside: the right one past the fold.
-    private func pagePoint(_ point: CGPoint) -> (point: CGPoint, facing: Bool) {
-        let layout = readerLayout
-        let y = point.y - pageTopMargin(in: layout)
-        guard let spread = layout.spread else {
-            return (CGPoint(x: point.x - model.style.pageMargin, y: y), false)
-        }
-        let start = layout.railSide == .leading ? layout.railWidth : 0
-        let facing = point.x >= spread.divider - start
-        let origin = (facing ? spread.rightX : spread.leftX) - start
-        return (CGPoint(x: point.x - origin, y: y), facing)
     }
 
     /// Whether this book is playing, by whichever engine happens to own it.
@@ -2543,144 +2320,6 @@ private struct NarrationMarkerReporter: View {
 }
 #endif
 
-/// Installs the read-aloud double tap only where it could actually fire.
-///
-/// SwiftUI resolves the higher-count gesture first, so merely having a double
-/// tap on the page makes every single tap wait for the double-tap window to
-/// lapse. Applied unconditionally — with the narration check inside the closure,
-/// as it was — that delay was charged to every page turn and every chrome
-/// toggle in every plain ebook, for a gesture that had nothing to play.
-#if !os(tvOS)
-private struct ReadAloudDoubleTap: ViewModifier {
-    let enabled: Bool
-    let action: (CGPoint) -> Void
-
-    func body(content: Content) -> some View {
-        if enabled {
-            content.onTapGesture(count: 2) { action($0) }
-        } else {
-            content
-        }
-    }
-}
-#endif
-
-// MARK: - The page
-
-/// One page of paper: the glyphs, and everything tinted underneath them.
-///
-/// Every input is passed in rather than read from a model, which buys two
-/// things. Nothing here can change under the renderer — the television
-/// crossfades an outgoing page while the model has already moved on to the
-/// next, and a surface that re-read the model mid-fade would draw the wrong
-/// sentence — and the view redraws only when one of these values actually
-/// differs, since they are all `Equatable` or a class reference.
-///
-/// Nothing platform-specific, either: the phone, the Mac and the television
-/// draw a page with this same view.
-struct PageSurface: View {
-    /// One stored highlight's rows on this page, grouped by line and kept
-    /// together rather than flattened in with every other mark's.
-    ///
-    /// A flat list of rectangles cannot say where one highlight ends and the
-    /// next begins, and filling them one at a time is what put a doubly
-    /// composited band across every seam. Nor can it say where one *line* ends:
-    /// flattened, a tall inline run merged with the line beneath it and the
-    /// mark was painted over words the highlight does not cover.
-    struct AnnotationBlock: Equatable {
-        let lines: [[CGRect]]
-        let tint: Annotation.Tint
-    }
-
-    let layout: ChapterLayout
-    /// Which pagination of `layout`; see `PageSnapshot.revision`.
-    let revision: Int
-    let page: RenderedPage
-    let activeFragment: String?
-    let annotations: [AnnotationBlock]
-    let selection: NSRange?
-    let theme: ReaderTheme
-    /// The fill behind the sentence being narrated, which is the reader's
-    /// choice of highlighter rather than a property of the paper.
-    let highlight: Color
-    let highlightStyle: HighlightBlock.Style
-    let size: CGSize
-
-    var body: some View {
-        Canvas(rendersAsynchronously: false) { context, _ in
-            // Everything tinted is drawn beneath the glyphs so it reads as
-            // paper tint rather than a wash over the type — and each mark is
-            // filled exactly once, as one block. Filling a rounded rectangle
-            // per line composited a translucent colour over itself along the
-            // 2 pt the two pads shared at each seam, which is the dark band
-            // that used to run through every wrapped sentence.
-            for block in annotations {
-                context.fill(
-                    Path(HighlightBlock.path(lines: block.lines, style: highlightStyle)),
-                    with: .color(ReaderPalette.color(for: block.tint).opacity(0.30)),
-                )
-            }
-            if let activeFragment {
-                context.fill(
-                    Path(HighlightBlock.path(
-                        lines: layout.highlightLines(forFragment: activeFragment, on: page),
-                        style: highlightStyle,
-                    )),
-                    with: .color(highlight),
-                )
-            }
-            if let selection {
-                context.fill(
-                    Path(HighlightBlock.path(
-                        lines: layout.lines(forRange: selection, on: page),
-                        style: highlightStyle,
-                    )),
-                    with: .color(theme.selection),
-                )
-            }
-
-            context.withCGContext { cgContext in
-                layout.draw(page: page, in: cgContext)
-            }
-        }
-        .frame(width: size.width, height: size.height)
-        .clipped()
-    }
-}
-
-extension PageSurface: Equatable {
-    init(_ snapshot: PageSnapshot, size: CGSize) {
-        self.init(
-            layout: snapshot.layout,
-            revision: snapshot.revision,
-            page: snapshot.page,
-            activeFragment: snapshot.activeFragment,
-            annotations: snapshot.annotations,
-            selection: snapshot.selection,
-            theme: snapshot.theme,
-            highlight: snapshot.highlight,
-            highlightStyle: snapshot.highlightStyle,
-            size: size,
-        )
-    }
-
-    /// Equal when it would draw the same thing, the layout by identity, so a
-    /// page that has not changed is not redrawn for every frame of a turn that
-    /// only moves it.
-    nonisolated static func == (lhs: PageSurface, rhs: PageSurface) -> Bool {
-        lhs.layout === rhs.layout && lhs.revision == rhs.revision && lhs.page == rhs.page
-            && lhs.activeFragment == rhs.activeFragment
-            && lhs.annotations == rhs.annotations && lhs.selection == rhs.selection
-            && lhs.theme == rhs.theme && lhs.highlight == rhs.highlight
-            && lhs.highlightStyle == rhs.highlightStyle && lhs.size == rhs.size
-    }
-}
-
-/// What VoiceOver makes of a drawn page.
-///
-/// Split out because it is the whole accessible surface of the reader: a Canvas
-/// is a picture, so unless the text and every action are stated here, none of
-/// them exist for a reader using VoiceOver.
 #if ISSA_UITEST_FIXTURE
 /// The page's text box in global coordinates, for the margin tests' probe.
 struct TextFrameProbeKey: PreferenceKey {
@@ -2690,107 +2329,6 @@ struct TextFrameProbeKey: PreferenceKey {
     }
 }
 #endif
-
-struct PageAccessibility: ViewModifier {
-    let model: ReaderModel
-    /// Makes a turn: the page turner, so a turn from the rotor is made, carried
-    /// and announced like any other. See `turn(forward:)`.
-    let onTurn: (Bool) -> Void
-
-    func body(content: Content) -> some View {
-        content
-            .accessibilityElement()
-            .accessibilityLabel(model.spokenPageText)
-            .accessibilityValue(model.spokenPagePosition)
-            // Naming the rotor, because that is the gesture that actually works
-            // here. An earlier version promised a vertical swipe, which turns no
-            // page on any platform this ships to.
-            .accessibilityHint("Use the Actions rotor to turn pages or mark this one")
-            .accessibilityTextContentType(.narrative)
-            // A three-finger swipe is what people try in every other paged app.
-            .accessibilityScrollAction { edge in
-                switch edge {
-                case .top, .leading: turn(forward: false)
-                default: turn(forward: true)
-                }
-            }
-            // The canvas still carries a tap gesture for sighted readers, and
-            // SwiftUI would otherwise synthesise activation from it — a
-            // double-tap would start narration at the page's centre. Claiming
-            // the default action makes activation mean something sensible.
-            .accessibilityAction { turn(forward: true) }
-            .accessibilityAction(named: "Next page") { turn(forward: true) }
-            .accessibilityAction(named: "Previous page") { turn(forward: false) }
-            // Named for what it will actually do, since it is a toggle: an
-            // action offered as "Bookmark this page" that silently deletes the
-            // bookmark already there is the worst kind of surprise.
-            .accessibilityAction(named: model.isPageBookmarked ? "Remove bookmark" : "Bookmark this page") {
-                model.toggleBookmark()
-            }
-            // Not on the television, which has no pasteboard at all — see the
-            // header of `Clipboard`, where `copy` compiles to nothing. The
-            // action was offered there and silently did nothing, and a rotor
-            // entry that answers a deliberate double-tap with silence is worse
-            // than one that was never listed.
-            #if !os(tvOS)
-            .accessibilityAction(named: "Copy page") {
-                Clipboard.copy(model.spokenPageText)
-            }
-            #endif
-            .accessibilityActions {
-                // Selection is made with a long press and a drag, which
-                // VoiceOver consumes — so highlighting, and playing a sentence,
-                // are otherwise unreachable. These act on the top of the page.
-                if model.hasNarration {
-                    Button("Play from this page") { Task { await model.playFirstSentenceOnPage() } }
-                }
-                ForEach(Annotation.Tint.allCases, id: \.self) { tint in
-                    Button("Highlight page in \(tint.title)") {
-                        model.annotatePage(tint: tint)
-                    }
-                }
-            }
-    }
-
-    /// Every page turn VoiceOver can make, spelled once.
-    ///
-    /// Each caller turns with `carriesNarration: true`, not as a tap does. On
-    /// the television `TVReaderStyle` forces `followNarration` on, because
-    /// there the page *is* the scrubber — so a turn that moves the page without
-    /// seeking the voice is snapped straight back at the next sentence
-    /// boundary, and a reader using VoiceOver could not move forward at all.
-    ///
-    /// It changes the phone and the Mac in exactly one case, and deliberately: a
-    /// page turned from the rotor while narration is playing takes the voice
-    /// with it. A tap leaves the voice behind because the phone has a scrubber
-    /// and a sentence to tap, and a reader using VoiceOver has neither —
-    /// selection is a long press and a drag, which VoiceOver consumes, and that
-    /// is the very reason these actions exist. A paused book still turns
-    /// silently, here as everywhere. See
-    /// `ReaderModel.narrationTargetOnVisiblePage()`.
-    private func turn(forward: Bool) {
-        onTurn(forward)
-    }
-
-    /// Says where the reader has landed.
-    ///
-    /// A label that changes under an already-focused element is not spoken —
-    /// that is what `updatesFrequently` exists for — so a page turn made from
-    /// the rotor would otherwise be met with silence.
-    @MainActor
-    static func announcePage(_ model: ReaderModel) {
-        #if os(tvOS)
-        // `UIAccessibilityPageScrolledNotification` is declared for iOS and
-        // watchOS only, so the branch below is genuinely unavailable here and
-        // every turn on the television was silent. The Accessibility
-        // framework's own spelling of the same notification is on tvOS from 17,
-        // and this app's floor is 26.
-        AccessibilityNotification.PageScrolled(model.spokenPagePosition).post()
-        #elseif canImport(UIKit)
-        UIAccessibility.post(notification: .pageScrolled, argument: model.spokenPagePosition)
-        #endif
-    }
-}
 
 extension View {
     /// The question put when another device has read the book further than the

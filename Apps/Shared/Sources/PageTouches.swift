@@ -1,0 +1,270 @@
+#if !os(tvOS)
+import IssaRender
+import Observation
+import SwiftUI
+
+/// What a touch on the page does: a tap, a double tap, a press and hold, and a
+/// finger or a pointer moving.
+///
+/// Apart from the view that hears them, because the page is not always held in
+/// the same thing, and what a touch means does not change with it. Each has a
+/// method here that takes plain points, so a container that recognises touches
+/// some other way than SwiftUI calls the same ones; the SwiftUI recognisers are
+/// the extensions of `View` below, and a container attaches the ones it wants.
+///
+/// Points are in the page view's own coordinates, as the recognisers report
+/// them. `PagePlacement` says where the page is in it.
+@Observable
+@MainActor
+final class PageTouches {
+    private let model: ReaderModel
+    private let turner: PageTurner
+
+    /// Whether this touch has made a selection, and so moves its end rather
+    /// than the page.
+    ///
+    /// The one thing here a view draws from: a page UIKit curls lets go of the
+    /// touch while it is true.
+    private(set) var selecting = false
+    /// The last place a finger was, so a long press that never moves still
+    /// knows where it happened.
+    @ObservationIgnored private(set) var point = CGPoint.zero
+    /// Whether a finger is currently down, so `selecting` can be cleared at the
+    /// start of a touch rather than the end of one.
+    @ObservationIgnored private var touching = false
+    /// Whether this touch moved the page. A quick, slightly sloppy tap can
+    /// travel the ten points that make it a drag and lift fast enough to be a
+    /// throw; it has turned the page already, and must not turn it again as a
+    /// tap.
+    @ObservationIgnored private var movedPage = false
+
+    init(model: ReaderModel, turner: PageTurner) {
+        self.model = model
+        self.turner = turner
+    }
+
+    // MARK: - Taps
+
+    /// Two taps: reads aloud from the sentence under them.
+    func doubleTapped(at location: CGPoint, in placement: PagePlacement) {
+        // The sentence under the finger, on a page at rest.
+        turner.finish()
+        model.clearSelection()
+        let placed = placement.pagePoint(location)
+        Task { await model.playSentence(at: placed.point, facing: placed.facing) }
+    }
+
+    /// One tap: lets go of a selection, or turns the page from its edges.
+    ///
+    /// - Parameters:
+    ///   - zone: the part of the page it landed in. A page with no edges to
+    ///     turn it by says `.middle` wherever it was.
+    ///   - onMiddle: a tap in the middle, with nothing selected.
+    func tapped(in zone: ReaderTapZone, onMiddle: () -> Void) {
+        guard !movedPage else { return }
+        // A tap with something selected dismisses it, the way it does
+        // everywhere else, and does nothing more.
+        if model.selection != nil {
+            model.clearSelection()
+            return
+        }
+        switch zone {
+        case .back: turner.requestTurn(forward: false)
+        case .forward: turner.requestTurn(forward: true)
+        case .middle: onMiddle()
+        }
+    }
+
+    // MARK: - Holding, and selecting
+
+    /// Held in one place: selects the sentence there, for the finger to adjust.
+    func held(at location: CGPoint, in placement: PagePlacement) {
+        guard !movedPage else { return }
+        // Selecting on a page still sliding would select what is under the
+        // finger now, which is not where the words will be.
+        turner.finish()
+        let placed = placement.pagePoint(location)
+        model.beginSelection(at: placed.point, facing: placed.facing)
+        // Claim the touch only if there was text under it. A long press on an
+        // illustration or a margin selects nothing, and the finger should still
+        // be free to turn the page — otherwise a slow swipe over a plate is
+        // silently swallowed.
+        selecting = model.selection != nil
+        // This touch is a selection now, not a drag.
+        if selecting { turner.dragCancelled() }
+    }
+
+    /// Moves the end of the selection this touch made.
+    func select(to location: CGPoint, in placement: PagePlacement) {
+        let placed = placement.pagePoint(location)
+        model.extendSelection(to: placed.point, facing: placed.facing)
+    }
+
+    // MARK: - A finger moving
+
+    /// The finger went down, or moved.
+    func dragged(
+        from start: CGPoint, to location: CGPoint, translation: CGSize, in placement: PagePlacement,
+    ) {
+        // Cleared at the START of a touch rather than on lift-off, because
+        // `lifted` below has to be able to tell whether THIS finger made a
+        // selection — and it cannot do that if the flag is reset by the same
+        // lift it wants to read.
+        if !touching {
+            touching = true
+            selecting = false
+            movedPage = false
+        }
+        point = location
+        guard !selecting else {
+            select(to: location, in: placement)
+            return
+        }
+        if turner.style == .curl {
+            if abs(translation.width) > abs(translation.height),
+               PageTurn.beginsTracking(startX: start.x, translation: translation.width) {
+                movedPage = true
+            }
+            return
+        }
+        // The page follows the finger, once it has moved far enough to be a
+        // drag. Starting to move it lets go of a selection, as a swipe always
+        // has.
+        if turner.dragChanged(startX: start.x, translation: translation.width) {
+            movedPage = true
+            if model.selection != nil { model.clearSelection() }
+        }
+    }
+
+    /// The finger lifted.
+    ///
+    /// - Parameter velocity: points per second, negative moving left.
+    func lifted(from start: CGPoint, translation: CGSize, velocity: CGFloat) {
+        touching = false
+        guard turner.style != .curl else { return }
+        // A press-and-drag that was adjusting a selection is not a page turn.
+        if selecting {
+            turner.dragCancelled()
+            return
+        }
+        // Slide and Cover: the page was following the finger, and where it
+        // lands is the turner's.
+        guard turner.style == .instant else {
+            turner.dragEnded(velocity: velocity)
+            return
+        }
+        // The leading edge belongs to the system's own dismiss gesture — the
+        // reader is presented as a full-screen cover — so a back-swipe starting
+        // there shuts the book. Unguarded it did that AND turned the page on
+        // the way out.
+        guard let direction = PageTurn.liftOffSwipe(startX: start.x, translation: translation.width)
+        else { return }
+        // Clear a selection and turn the page in one motion. Guarding on
+        // `selection == nil` meant that once anything was selected, swiping
+        // silently did nothing at all and nothing said why.
+        if model.selection != nil { model.clearSelection() }
+        turner.requestTurn(forward: direction == .forward)
+    }
+
+    /// The touch was taken away — no `lifted` will come — or it ended and
+    /// `lifted` has already let go, when this does nothing.
+    func released() {
+        touching = false
+        turner.dragCancelled()
+    }
+}
+
+/// The page's recognisers, one to an extension so that a container can leave
+/// one out: a page that scrolls has no use for the drag, whose zero distance
+/// would take the touch the scroll is waiting for.
+///
+/// The order they are attached in is part of what they do. A page that turns
+/// has them as `ReaderView.pageContent` does: taps, then the drag, then the
+/// hold.
+extension View {
+    /// Taps on the page: twice to read aloud, once for everything else.
+    ///
+    /// - Parameters:
+    ///   - readsAloud: whether two taps mean anything here; see
+    ///     `ReadAloudDoubleTap` for what offering them costs.
+    ///   - zone: the part of the page a tap is in.
+    ///   - onMiddle: a tap in the middle, with nothing selected.
+    func pageTaps(
+        _ touches: PageTouches, placement: PagePlacement, readsAloud: Bool,
+        zone: @escaping (CGPoint) -> ReaderTapZone, onMiddle: @escaping (CGPoint) -> Void,
+    ) -> some View {
+        // Double tap first: SwiftUI gives the higher count priority, and this
+        // is the gesture that used to be a single tap — which made every tap
+        // ambiguous, and because it was tested before the page zones it left
+        // "tap left to go back" unreachable over any narrated text.
+        modifier(ReadAloudDoubleTap(enabled: readsAloud) { touches.doubleTapped(at: $0, in: placement) })
+            .onTapGesture { location in
+                touches.tapped(in: zone(location)) { onMiddle(location) }
+            }
+    }
+
+    /// The finger on the page, for turning it and for adjusting a selection.
+    ///
+    /// One drag recogniser for the whole page: it tracks the finger for
+    /// selection, and on lift-off decides whether the movement was a page turn.
+    /// A second DragGesture(minimumDistance: 24) alongside this one never fired
+    /// at all — SwiftUI gave the touch to whichever drag claimed it first —
+    /// which is why swiping to turn a page did nothing.
+    ///
+    /// - Parameter fingerDown: true while the finger is on the page. The
+    ///   view's own, handed on: SwiftUI puts it back when the touch ends or is
+    ///   taken away, and the view that declares it is the one that hears.
+    func pageDrag(
+        _ touches: PageTouches, placement: PagePlacement, fingerDown: GestureState<Bool>,
+    ) -> some View {
+        simultaneousGesture(
+            DragGesture(minimumDistance: 0)
+                .updating(fingerDown) { _, down, _ in down = true }
+                .onChanged { value in
+                    touches.dragged(
+                        from: value.startLocation, to: value.location,
+                        translation: value.translation, in: placement)
+                }
+                .onEnded { value in
+                    touches.lifted(
+                        from: value.startLocation, translation: value.translation,
+                        velocity: value.velocity.width)
+                },
+        )
+    }
+
+    /// Press and hold selects the sentence under the finger, then dragging
+    /// adjusts it. Simultaneous with the drag rather than sequenced before it:
+    /// a hold that never moves produces no drag value at all, so a sequenced
+    /// pair would select nothing until the finger happened to slide.
+    ///
+    /// A hold does not say where it was, so this goes by where `pageDrag` last
+    /// saw the finger, and is of no use without it.
+    func pageHold(_ touches: PageTouches, placement: PagePlacement) -> some View {
+        simultaneousGesture(
+            LongPressGesture(minimumDuration: 0.35)
+                .onEnded { _ in touches.held(at: touches.point, in: placement) },
+        )
+    }
+}
+
+/// Installs the read-aloud double tap only where it could actually fire.
+///
+/// SwiftUI resolves the higher-count gesture first, so merely having a double
+/// tap on the page makes every single tap wait for the double-tap window to
+/// lapse. Applied unconditionally — with the narration check inside the
+/// closure, as it was — that delay was charged to every page turn and every
+/// chrome toggle in every plain ebook, for a gesture that had nothing to play.
+private struct ReadAloudDoubleTap: ViewModifier {
+    let enabled: Bool
+    let action: (CGPoint) -> Void
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content.onTapGesture(count: 2) { action($0) }
+        } else {
+            content
+        }
+    }
+}
+#endif
