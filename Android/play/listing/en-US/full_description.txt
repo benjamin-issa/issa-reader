@@ -4,7 +4,7 @@ REQUIRES A STORYTELLER SERVER
 Issa Reader is a client, not a bookshop. It has no catalogue of its own and nothing to sell you. Point it at a Storyteller server you run, sign in, and read your own library. It also opens EPUB books from your own files, or from an OPDS catalog whose address you add, with no server at all, and keeps them on your phone.
 
 READ
-A real typesetting engine, not a web view. Pages are laid out natively, so turning one is instant and the type is properly set. Six bundled reading faces, including Literata, Source Serif 4 and OpenDyslexic, or add a font of your own. Four page colours for daylight, lamplight and the middle of the night. Size, line spacing, justification and margins are yours to set, per book or for everything. Highlights, bookmarks and Find in book are a tap away.
+A real typesetting engine, not a web view. Pages are laid out natively, so turning one is instant and the type is properly set. Six bundled reading faces, including Literata, Source Serif 4 and OpenDyslexic, or add a font of your own. Four page colours for daylight, lamplight and the middle of the night. Size, line spacing, justification and margins are yours to set, per book or for everything. Highlights, bookmarks and Find in book are a tap away. Tap a footnote to read it without leaving your page. Press and hold a word to look it up in the built-in English dictionary, with no signal needed. Prefer to scroll? Each chapter can be one long page.
 
 LISTEN
 Variable speed with pitch kept natural, chapter and sentence navigation, skip controls, a sleep timer, and media controls on the lock screen and in the notification shade.
@@ -28,6 +28,6 @@ ON AN E INK SCREEN
 E-Ink mode draws the app in black and white with no animation, in outlines rather than colour, for screens such as the Boox Palma. The sentence being read aloud can be underlined, outlined or inverted.
 
 PRIVATE BY DESIGN
-No account with us, no analytics, no advertising and no tracking. Your books and your place in them travel only between your phone and your own server, and to an AI provider only if you connect your own account and ask it a question. A catalog you add is contacted only to browse it and download from it.
+No account with us, no analytics, no advertising and no tracking. Your books and your place in them travel only between your phone and your own server, and to an AI provider only if you connect your own account and ask it a question. A web link in a book, or a word you open in another app, goes there only when you tap it. A catalog you add is contacted only to browse it and download from it.
 
 Issa Reader is an independent client and is not affiliated with the Storyteller project.

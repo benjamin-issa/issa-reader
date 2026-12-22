@@ -1,6 +1,6 @@
 # Privacy Policy — Issa Reader
 
-**Effective 18 December 2026.**
+**Effective 22 December 2026.**
 
 ## The short version
 
@@ -171,8 +171,8 @@ the app from a Mac.
 
 Two destinations, and others only if you add them or turn them on: Apple's
 servers for a question, an AI provider, the one-time download of the optional
-search model, a catalog, and your own Apple Watch. Each is described below.
-There are no others.
+search model, a catalog, your own Apple Watch, a web or email link you tap in a
+book, and a word you look up. Each is described below. There are no others.
 
 **1. The Storyteller server you configured.** The app sends your sign-in, and
 thereafter an authentication token, in order to list your library, download books
@@ -284,6 +284,14 @@ connect is what answers. If the provider or server cannot answer, the app says
 why; it never sends the question somewhere else on its own. The developer
 receives nothing.
 
+**When an answer is asked for a second time (from version 1.13.0).** The app
+checks a generated answer before you see it. If the answer uses a name or word
+the book has not used up to your place, the app may discard it and ask the same
+place once more, with the same question and the same book text and a short fixed
+instruction. That counts as a second request: to Apple's servers, against your
+daily allowance; to a provider or server you connected, under your account with
+it. It happens once at most for each question.
+
 **4. A catalog, only if you add one (from version 1.11.0).** On the sign-in
 screen and under **On this iPhone** (**On this iPad**, **Books on This Mac**)
 you can add a book catalog (OPDS) by typing its address. The app then asks that
@@ -306,6 +314,22 @@ by its operator. The developer receives nothing.
 
 **5. Your own Apple Watch, if you install the Watch app (from version 1.11.0).**
 See *On your Apple Watch*, below.
+
+**6. A link in a book, only when you tap it (from version 1.13.0).** Tapping a
+web link in a book opens its address in your browser, or in an app on your
+device that handles that site. An email link opens your mail app with the
+address filled in. The app itself fetches nothing: the site sees what any
+website sees of a visit from your browser, and its own policy governs that.
+Footnotes, and links from one part of a book to another, are read from the book
+on your device. You can turn links off in Settings › Reading.
+
+**7. A word you look up, only when you choose Look Up (from version 1.13.0).**
+The app gives the word or short phrase to Apple's dictionary, which is part of
+iOS, iPadOS and macOS. Apple says that when you use Look Up, limited information
+may be sent to it; see
+[Apple's page about this](https://www.apple.com/legal/privacy/data/en/siri-suggestions-search/).
+Apple's dictionary screen can also offer to search the web. You can turn Look Up
+off in Settings › Reading. The developer receives nothing.
 
 **If you choose to share a diagnostics log**, the export goes wherever *you* send
 it — mail, messages, a file. Credentials are redacted before they are written, but
@@ -426,13 +450,13 @@ the requirement is satisfied by there being nothing to pass on. The exceptions
 are yours to make: a question you choose to send to Apple's servers, which
 Apple's privacy policy governs; one you choose to send to an AI provider or
 OpenAI-compatible server you configured, which goes there under your account or
-server operator's terms; and the requests you make of a catalog you added. For
-completeness:
+server operator's terms; the requests you make of a catalog you added; a web
+link you tap in a book; and a word you look up. For completeness:
 
 - **GRDB** — a database library. Runs entirely on your device; sends nothing.
 - **Apple** — distributes the app and provides Handoff, Keychain, Spotlight,
-  the widget system, on-device speech recognition and the link between an
-  iPhone and its Apple Watch. Governed by Apple's own privacy policy. If you turn on
+  the widget system, on-device speech recognition, the dictionary behind Look
+  Up and the link between an iPhone and its Apple Watch. Governed by Apple's own privacy policy. If you turn on
   Apple's servers and send a question there, Apple's Private Cloud Compute
   answers it, as described above.
 - **Anthropic and OpenAI** — receive nothing unless you add your own key, or
