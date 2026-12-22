@@ -11,6 +11,7 @@ import com.benjaminissa.issareader.core.model.CoverReference
 import com.benjaminissa.issareader.core.networking.ApiClient
 import com.benjaminissa.issareader.core.networking.Endpoint
 import com.benjaminissa.issareader.core.networking.FlexibleDate
+import com.benjaminissa.issareader.core.networking.StorytellerError
 import com.benjaminissa.issareader.core.networking.TokenProviding
 import com.benjaminissa.issareader.core.sync.LibraryService
 import org.junit.Assert.assertEquals
@@ -130,12 +131,21 @@ class CoverCacheKeyTest : AppSuite() {
         }
     }
 
-    /** The hash `LibraryService` asked the images route for, on a server of its own; null when it asked for none. */
+    /**
+     * The hash `LibraryService` asked the images route for, on a server of its own; null when it asked for none.
+     *
+     * "Not found" is how the app, or the server, says there is no art. A fetch
+     * that failed any other way says nothing about which image was wanted, so
+     * it fails the test in its own words and is not read as "none".
+     */
     private suspend fun hashFetched(book: Book, shape: LibraryService.CoverShape, fallback: Boolean): String? {
         val prefix = Endpoint.V3.image("")
         StubServer { request -> if (request.path.startsWith(prefix)) Answer(200, "art") else Answer(404) }.use { server ->
             val client = ApiClient(server.url, StaticToken, server.http)
-            runCatching { LibraryService(client).coverData(book, shape, fallback = fallback) }
+            try {
+                LibraryService(client).coverData(book, shape, fallback = fallback)
+            } catch (_: StorytellerError.NotFound) {
+            }
             val images = server.requests().map { it.path }.filter { it.startsWith(prefix) }
             assertTrue("one image per fetch: $images", images.size <= 1)
             return images.firstOrNull()?.removePrefix(prefix)

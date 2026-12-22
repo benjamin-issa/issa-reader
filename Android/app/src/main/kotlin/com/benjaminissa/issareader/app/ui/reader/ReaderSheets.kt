@@ -4,13 +4,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -27,12 +25,11 @@ import androidx.compose.foundation.layout.union
 import com.benjaminissa.issareader.ui.EInk
 import com.benjaminissa.issareader.ui.PaperSheet
 import kotlinx.coroutines.launch
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -130,30 +127,45 @@ fun SheetLargeTitle(title: String, modifier: Modifier = Modifier) {
     )
 }
 
-/** A sheet's inline title, centred, with "Done" at the trailing edge: the iPhone's confirmation action. */
+/**
+ * A sheet's inline title, centred, with "Done" at the trailing edge: the iPhone's confirmation action.
+ *
+ * At a large text size "Done" is wider than [DONE_WIDTH], and takes what more
+ * it needs from the empty room before the title. The title keeps the room it
+ * had: still centred on the sheet while its words allow, and only then moved
+ * towards the leading edge.
+ */
 @Composable
 fun SheetInlineTitle(title: String, onDone: () -> Unit, modifier: Modifier = Modifier) {
-    Row(
-        modifier.fillMaxWidth().padding(horizontal = Metrics.spacing8).height(52.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        // As wide as the button, so the title is centred on the sheet.
-        Spacer(Modifier.width(DONE_WIDTH))
-        Text(
-            title,
-            style = SystemText.navigationTitle,
-            color = Palette.ink,
-            textAlign = TextAlign.Center,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
-        TextButton(onClick = onDone, modifier = Modifier.width(DONE_WIDTH)) {
-            Text("Done", style = SystemText.headline.copy(fontWeight = FontWeight.SemiBold), color = Palette.tangerine)
+    Layout(
+        modifier = modifier.fillMaxWidth().padding(horizontal = Metrics.spacing8).heightIn(min = 52.dp),
+        content = {
+            Text(
+                title,
+                style = SystemText.navigationTitle,
+                color = Palette.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            TextButton(onClick = onDone, modifier = Modifier.widthIn(min = DONE_WIDTH)) {
+                Text("Done", style = SystemText.headline.copy(fontWeight = FontWeight.SemiBold), color = Palette.tangerine, maxLines = 1)
+            }
+        },
+    ) { (words, button), constraints ->
+        val width = constraints.maxWidth
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val done = button.measure(loose)
+        val taken = maxOf(DONE_WIDTH.roundToPx() * 2, done.width)
+        val heading = words.measure(loose.copy(maxWidth = (width - taken).coerceAtLeast(0)))
+        val height = maxOf(constraints.minHeight, heading.height, done.height)
+        layout(width, height) {
+            heading.placeRelative(minOf((width - heading.width) / 2, width - done.width - heading.width), (height - heading.height) / 2)
+            done.placeRelative(width - done.width, (height - done.height) / 2)
         }
     }
 }
 
+/** "Done" at an ordinary text size, and the room left empty before the title to balance it. */
 private val DONE_WIDTH: Dp = 76.dp
 
 /**

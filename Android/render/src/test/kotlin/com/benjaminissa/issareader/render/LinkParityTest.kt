@@ -2,7 +2,6 @@ package com.benjaminissa.issareader.render
 
 import com.benjaminissa.issareader.core.IssaJson
 import com.benjaminissa.issareader.epub.BookLink
-import com.benjaminissa.issareader.epub.EpubPackage
 import com.benjaminissa.issareader.epub.EpubStyleSheet
 import com.benjaminissa.issareader.epub.NoteFinder
 import com.benjaminissa.issareader.epub.link
@@ -63,7 +62,7 @@ class LinkParityTest {
     }
 
     private fun render(path: String): Book? {
-        val book = runCatching { EpubPackage.open(File(Fixtures.repoRoot, path)) }.getOrNull() ?: return null
+        val book = runCatching { openBook(path) }.getOrNull() ?: return null
         val images = ArchiveImageSource(book.archive)
         val parser = ChapterParser(
             ReaderStyle(),
@@ -152,6 +151,6 @@ class LinkParityTest {
         val books = ParserParityTest.books().map { it.first }.toSet()
         val alone = goldenDirectory.listFiles { file -> file.extension == "json" }.orEmpty()
             .map { it.nameWithoutExtension }.filter { it !in books }
-        assertEquals("no such book; make-notes-epub.py writes the notes one", emptyList<String>(), alone)
+        assertEquals("no such book", emptyList<String>(), alone)
     }
 }

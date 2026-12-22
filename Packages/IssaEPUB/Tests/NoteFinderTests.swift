@@ -16,12 +16,6 @@ struct NoteFinderTests {
         return try EPUBPackage.open(url: root.appending(path: path))
     }
 
-    static func notes() throws -> EPUBPackage {
-        let path = "IssaEPUB/Tests/Fixtures/notes.epub"
-        return try #require(
-            try? fixture(path), "no \(path); python3 -I make-notes-epub.py, beside it, writes it")
-    }
-
     /// A document's links as `(ordinal, href)`.
     static func links(in href: String, of package: EPUBPackage) throws -> [EPUBXMLNode] {
         ChapterMarkup.links(in: try EPUBXML.parse(
@@ -214,7 +208,7 @@ struct NoteFinderTests {
 
     @Test("a marked note loses its number and keeps its italics")
     func markedNoteText() throws {
-        let note = try #require(try Self.note("#n1", in: "OEBPS/ch1.xhtml", of: Self.notes()))
+        let note = try #require(try Self.note("#n1", in: "OEBPS/ch1.xhtml", of: NotesBook.open()))
         #expect(note.marker == "1")
         #expect(Self.words(note) == "Forty by her own count. The board counted thirty-eight.")
         #expect(note.elements.first?.firstDescendant(named: "i")?.allText == "board")
@@ -225,7 +219,7 @@ struct NoteFinderTests {
 
     @Test("a note of several paragraphs is shown whole, with its picture")
     func severalParagraphs() throws {
-        let note = try #require(try Self.note("#n2", in: "OEBPS/ch1.xhtml", of: Self.notes()))
+        let note = try #require(try Self.note("#n2", in: "OEBPS/ch1.xhtml", of: NotesBook.open()))
         let words = try #require(Self.words(note))
         #expect(words.hasPrefix("The board met on the first Tuesday"))
         #expect(words.hasSuffix("Nobody else would sit in it."))
@@ -235,7 +229,7 @@ struct NoteFinderTests {
 
     @Test("an endnote in the next file is that one and not the list it is in")
     func nextFile() throws {
-        let note = try #require(try Self.note("notes.xhtml#en1", in: "OEBPS/ch1.xhtml", of: Self.notes()))
+        let note = try #require(try Self.note("notes.xhtml#en1", in: "OEBPS/ch1.xhtml", of: NotesBook.open()))
         #expect(Self.words(note) == "The inspector's report calls it \"a decorative border\".")
         #expect(note.place == .place(spineIndex: 2, fragment: "en1"))
         #expect(note.href == "OEBPS/notes.xhtml")
@@ -243,7 +237,7 @@ struct NoteFinderTests {
 
     @Test("an unmarked note is found in the same file, the next one, and at the end of a line")
     func unmarkedInFixture() throws {
-        let package = try Self.notes()
+        let package = try NotesBook.open()
         #expect(Self.words(try Self.note("ch2.xhtml#Footnote_1", in: "OEBPS/ch2.xhtml", of: package))
             == "Forty-one feet and a hand, by the builder's own stick.")
         #expect(Self.words(try Self.note("notes.xhtml#Footnote_2", in: "OEBPS/ch2.xhtml", of: package))
@@ -255,7 +249,7 @@ struct NoteFinderTests {
 
     @Test("two passages that point at each other are not a note, nor is a chapter's number")
     func crossReferences() throws {
-        let package = try Self.notes()
+        let package = try NotesBook.open()
         for href in ["#rule", "#rule-from", "notes.xhtml#h3"] {
             #expect(try Self.note(href, in: "OEBPS/ch2.xhtml", of: package) == nil, "\(href)")
         }
@@ -264,7 +258,7 @@ struct NoteFinderTests {
 
     @Test("a note in a file with no page can be read, and has no page to go to")
     func looseFile() throws {
-        let note = try #require(try Self.note("loose.xhtml#x1", in: "OEBPS/ch2.xhtml", of: Self.notes()))
+        let note = try #require(try Self.note("loose.xhtml#x1", in: "OEBPS/ch2.xhtml", of: NotesBook.open()))
         #expect(Self.words(note) == "They were found in the bucket.")
         #expect(note.place == .offSpine(href: "OEBPS/loose.xhtml", fragment: "x1"))
     }
@@ -383,7 +377,7 @@ struct NoteFinderTests {
 
     @Test("a link that is not there is nothing")
     func badOrdinal() throws {
-        let package = try Self.notes()
+        let package = try NotesBook.open()
         #expect(NoteFinder.note(forLink: 999, in: "OEBPS/ch1.xhtml", of: package) == nil)
         #expect(NoteFinder.note(forLink: -1, in: "OEBPS/ch1.xhtml", of: package) == nil)
         #expect(NoteFinder.note(forLink: 0, in: "OEBPS/none.xhtml", of: package) == nil)

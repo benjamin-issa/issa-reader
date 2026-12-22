@@ -17,7 +17,7 @@ class NoteFinderTest {
         ChapterMarkup.links(EpubXml.parse(book.archive.read(href), substitutingHtmlEntities = true))
 
     /** The note a link in the fixture leads to, found by the link's own href. */
-    private fun note(href: String, document: String, book: EpubPackage = openFixture("notes")): BookNote? {
+    private fun note(href: String, document: String, book: EpubPackage = openNotes()): BookNote? {
         val ordinal = links(document, book).indexOfFirst { it["href"] == href }
         assertTrue("no link to $href", ordinal >= 0)
         return NoteFinder.note(ordinal, document, book)
@@ -240,7 +240,7 @@ class NoteFinderTest {
 
     @Test
     fun `an unmarked note is found in the same file, the next one, and at the end of a line`() {
-        val book = openFixture("notes")
+        val book = openNotes()
         assertEquals(
             "Forty-one feet and a hand, by the builder's own stick.",
             words(note("ch2.xhtml#Footnote_1", "OEBPS/ch2.xhtml", book)),
@@ -256,7 +256,7 @@ class NoteFinderTest {
 
     @Test
     fun `two passages that point at each other are not a note, nor is a chapter's number`() {
-        val book = openFixture("notes")
+        val book = openNotes()
         for (href in listOf("#rule", "#rule-from", "notes.xhtml#h3")) {
             assertNull(href, note(href, "OEBPS/ch2.xhtml", book))
         }
@@ -392,7 +392,7 @@ class NoteFinderTest {
 
     @Test
     fun `a link that is not there is nothing`() {
-        val book = openFixture("notes")
+        val book = openNotes()
         assertNull(NoteFinder.note(999, "OEBPS/ch1.xhtml", book))
         assertNull(NoteFinder.note(-1, "OEBPS/ch1.xhtml", book))
         assertNull(NoteFinder.note(0, "OEBPS/none.xhtml", book))

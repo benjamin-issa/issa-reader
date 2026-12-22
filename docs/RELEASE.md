@@ -510,9 +510,20 @@ counter, because Play counts per app and refuses any number it has seen. Commit
 It also fails the bundle if R8's mapping lists AndroidX's `enableEdgeToEdge()`
 helper (`androidx.activity.EdgeToEdgeApi*`) or any of the app's own classes
 calls `Window.setStatusBarColor` or `setNavigationBarColor`, which Google Play
-warns about; other libraries that still call them are listed. The guard proves
-itself on three small dex files before every build
-(`scripts/android-release.sh --guard-self-test` runs that alone), and needs
+warns about; other libraries that still call them are listed.
+
+The start-up guard is the other check of this kind (from 1.13.0). It reads the
+classes the bundle's manifest names for Google's libraries to make by
+reflection, and fails if one is missing or has lost its public no-argument
+constructor, or if the manifest names none. R8 took that constructor from ML
+Kit's registrar in every release build up to 1.12.1, and Gemini Nano never
+started: ML Kit said so only in logcat, and a debug build kept the constructor.
+The rule that keeps it now is in `Android/ask-android/consumer-rules.pro`.
+`scripts/android-release.sh --check-bundle FILE.aab` runs this guard on a bundle
+already built.
+
+Both guards prove themselves on small files made for the purpose before every
+build (`scripts/android-release.sh --guard-self-test` runs that alone), and need
 `JAVA_HOME`, as the build does.
 
 **The search model's asset pack (from 1.9.0).** Ask's optional search model

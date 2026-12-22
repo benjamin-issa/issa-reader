@@ -78,27 +78,36 @@ struct ParityGoldenTests {
     }
 
     /// Every fixture book, keyed `<package>-<book>`: `alice.epub` lives in
-    /// three packages, and each copy is checked.
+    /// three packages, and each copy is checked. `NotesBook` is among them,
+    /// though it is a folder.
     static func books() throws -> [(key: String, path: String)] {
         var books: [(key: String, path: String)] = []
         for directory in fixtureDirectories {
             let url = repoRoot.appending(path: directory, directoryHint: .isDirectory)
             let package = url.deletingLastPathComponent().deletingLastPathComponent().lastPathComponent
-            let names = try FileManager.default.contentsOfDirectory(atPath: url.path)
+            var paths = Set(try FileManager.default.contentsOfDirectory(atPath: url.path)
                 .filter { $0.hasSuffix(".epub") }
-                .sorted()
-            for name in names {
-                let stem = String(name.dropLast(".epub".count))
-                books.append((key: "\(package)-\(stem)", path: "\(directory)/\(name)"))
+                .map { "\(directory)/\($0)" })
+            if NotesBook.path.hasPrefix(directory + "/") { paths.insert(NotesBook.path) }
+            for path in paths.sorted() {
+                let stem = String(path.dropFirst(directory.count + 1).dropLast(".epub".count))
+                books.append((key: "\(package)-\(stem)", path: path))
             }
         }
         return books
     }
 
+    /// A book `books()` lists.
+    static func open(_ path: String) throws -> EPUBPackage {
+        path == NotesBook.path
+            ? try NotesBook.open()
+            : try EPUBPackage.open(url: repoRoot.appending(path: path))
+    }
+
     /// One book, parsed chapter by chapter as the Ask index parses it.
     static func render(path: String) -> Book {
         var book = Book(epub: path)
-        guard let package = try? EPUBPackage.open(url: repoRoot.appending(path: path)) else {
+        guard let package = try? open(path) else {
             book.failed = true
             return book
         }
@@ -232,8 +241,7 @@ struct LinkGoldenTests {
     }
 
     static func render(path: String) -> Book? {
-        guard let package = try? EPUBPackage.open(url: ParityGoldenTests.repoRoot.appending(path: path))
-        else { return nil }
+        guard let package = try? ParityGoldenTests.open(path) else { return nil }
         var book = Book(epub: path)
         let images = ArchiveImageSource(archive: package.archive)
         // Every link marked, so that the ones that lead nowhere are here too.
@@ -336,7 +344,7 @@ struct LinkGoldenTests {
         for name in try FileManager.default.contentsOfDirectory(atPath: Self.goldenDirectory.path)
             where name.hasSuffix(".json") {
             let key = String(name.dropLast(".json".count))
-            #expect(books.contains(key), "\(key): there is no such book; make-notes-epub.py writes the notes one")
+            #expect(books.contains(key), "\(key): there is no such book")
         }
     }
 }

@@ -81,6 +81,8 @@ accommodate it.
 | Library | Whole catalogue in one fetch, cached locally; instant search, and every shelf and Explore rail derived on device |
 | Reader | Native TextKit 2 pagination, six bundled faces, four page themes, adjustable size and leading |
 | Read-along | SMIL media overlays parsed into a book timeline; the highlight tracks real narration with exact glyph rectangles and turns pages to follow it. From 1.11.0, Resume opens whichever edition is already on the device, and a book opened as its ebook offers its read-along from inside the reader: download it while you read, then switch to it on the same sentence |
+| Links and footnotes | From 1.13.0. Tap a footnote's number to read the note over the page, without leaving it. A link to another part of the book goes there, with a button to come back to the same place; a web link opens in the browser and an email link in the mail app. On unless turned off in Settings › Reading. iPhone, iPad, Mac and Android, not Apple TV |
+| Look Up | From 1.13.0. Press and hold a word in a book and choose Look Up for its meaning: from Apple's dictionary on iPhone, iPad and Mac, and on Android from an English dictionary inside the app, which needs no connection and can hand the word on to another app. On unless turned off in Settings › Reading. Not on Apple TV |
 | Playback | Variable rate with pitch correction, chapter and sentence navigation, Now Playing on the lock screen |
 | CarPlay | Shelves and chapters as CarPlay lists, Now Playing, and a resume that lands on the sentence you left — the reader and the audiobook share one position anchor |
 | Controls | Every external control remappable per surface — phone, CarPlay, headphones — including a car's steering-wheel buttons |
@@ -405,6 +407,17 @@ Six families ship with the app, all under the
 Each licence is next to the fonts in
 `Packages/IssaUI/Sources/IssaUI/Resources/Fonts/`.
 
+## Dictionary
+
+The Android app's dictionary is made from
+[Open English WordNet 2026](https://github.com/globalwordnet/english-wordnet),
+derived from Princeton WordNet, under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+[`Tools/scripts/make-english-dictionary.py`](Tools/scripts/make-english-dictionary.py)
+builds it, and its notice is in the app under Settings › Reading › Fonts &
+licences. iPhone, iPad and Mac use Apple's own dictionary, and nothing is shipped
+for them.
+
 ## Models
 
 The optional on-device semantic search helper uses Google's
@@ -430,4 +443,4 @@ digests, and how to rebuild or check it are recorded in [`Models/`](Models/).
 ## Licence
 
 MIT — see [LICENSE](LICENSE). Storyteller itself is MIT, and the EPUB fixtures
-used in the tests are Project Gutenberg texts.
+used in the tests are Project Gutenberg texts or invented for them.

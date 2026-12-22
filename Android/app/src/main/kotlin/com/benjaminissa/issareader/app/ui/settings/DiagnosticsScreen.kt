@@ -17,6 +17,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.core.content.FileProvider
+import com.benjaminissa.issareader.app.local.LocalDevice
 import com.benjaminissa.issareader.app.model.Clipboard
 import com.benjaminissa.issareader.core.diagnostics.IssaLog
 import com.benjaminissa.issareader.ui.ButtonRow
@@ -72,7 +73,7 @@ internal fun DiagnosticsScreen(onBack: (() -> Unit)?, preview: Pair<String, Int>
         }
         // Said before anything is shared, not after: what the file contains is
         // the reader's decision to make.
-        paperSection(key = "export", footer = "The file names your server and the books you opened. Sign-in codes and access tokens are never recorded.") {
+        paperSection(key = "export", footer = "The file names your server, the books you opened, and your ${LocalDevice.noun}'s make and model. Sign-in codes and access tokens are never recorded.") {
             row(dividerStart = IconRowDivider) {
                 ButtonRow("Export logs", onClick = { Diagnostics.share(context) }, icon = Symbols.squareAndArrowUp)
             }
