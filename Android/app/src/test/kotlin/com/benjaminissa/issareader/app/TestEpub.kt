@@ -63,6 +63,11 @@ object TestEpub {
             if (chapter.narrated.isEmpty()) continue
             manifest += "\n<item id=\"${chapter.id}_overlay\" href=\"${chapter.id}.smil\" media-type=\"application/smil+xml\"/>"
         }
+        // A page of the book outside its reading order is still listed, as the
+        // specification asks: a link is only followed to a file the book owns to.
+        extras.map { it.first }.filter { it.startsWith("OEBPS/") && it.endsWith(".xhtml") }.forEachIndexed { index, path ->
+            manifest += "\n<item id=\"extra$index\" href=\"${path.removePrefix("OEBPS/")}\" media-type=\"application/xhtml+xml\"/>"
+        }
         if (audio != null) manifest += "\n<item id=\"narration\" href=\"narration.wav\" media-type=\"$audioMediaType\"/>"
         val spine = chapters.joinToString("") { "<itemref idref=\"${it.id}\"/>" }
         val opf = """
