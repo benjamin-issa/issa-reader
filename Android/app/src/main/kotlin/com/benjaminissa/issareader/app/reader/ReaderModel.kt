@@ -705,7 +705,7 @@ class ReaderModel(
      * Whether the page was the voice's to move as it let go of it: the voice
      * was in the chapter on screen. One reading somewhere the reader had
      * already walked away from was moving no page, and there is nothing of
-     * theirs it could take along.
+     * theirs it could take along, until they ask for it ([voiceWasAskedFor]).
      */
     private var voiceHadThePage by mutableStateOf(false)
 
@@ -2384,20 +2384,35 @@ class ReaderModel(
      * The reader has asked for the voice, by Play, a skip, a cue or a tapped
      * sentence: the page has nowhere else to be, and goes to it.
      *
+     * Not the page of a reader who has turned following off, unless a link took
+     * them away or the voice is in another chapter: those are the moves it makes
+     * whatever the setting. Nor one with a note open over it, which goes when the
+     * note is closed.
+     *
      * Ended first and moved after, because the hook that would have moved the
      * page has already run by the time a seek says it was one.
      *
      * @param origin how the place the page goes to came about.
      */
     private fun voiceWasAskedFor(origin: PositionOrigin = PositionOrigin.DERIVED) {
+        val isInAnotherChapter = readalong?.activeEntry != null && !isVoiceInChapter
         // A chapter that scrolls can be gone on from by hand with the voice
         // paused, which suspends nothing: Play is still to go to the voice.
-        val wasElsewhere = followSuspended || scrolls && readalong?.activeEntry != null && !isVoiceInChapter
+        val goes = isVisiting || followSuspended && style.followNarration || isInAnotherChapter && (followSuspended || scrolls)
         // Play on a linked page is choosing it, and the voice begins there.
         if (isVisiting) positionOrigin = PositionOrigin.CHOSEN
         endVisit()
         followSuspended = false
-        if (wasElsewhere) services.scope.launch { if (!followSuspended) turnToNarration(origin) }
+        if (followSuspended) {
+            // Asked for under a note: the page is the voice's to move from here,
+            // whoever it was with when the note was opened.
+            voiceHadThePage = true
+            if (isInAnotherChapter) {
+                voiceWentOnAlone = true
+                voiceLeftTheChapter = true
+            }
+        }
+        if (goes) services.scope.launch { if (!followSuspended) turnToNarration(origin) }
     }
 
     /**

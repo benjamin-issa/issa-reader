@@ -729,6 +729,50 @@ class ScrollPlaceTest : AppSuite() {
         assertTrue(model.isVoiceInView)
     }
 
+    /** The moves a voice makes for a reader who has turned following off: into another chapter, and back from a link. */
+    @Test
+    fun `with following off, Play leaves the page alone in the voice's own chapter`() = run { open ->
+        val reading = narrated(open)
+        val model = reading.model
+        val readalong = checkNotNull(model.readalong)
+        model.style = model.style.copy(followNarration = false)
+        settle()
+        reading.play("c1s12", chapter = 1)
+        // From headphones, and from the page's own button.
+        for (fromThePage in listOf(false, true)) {
+            val name = "from the page $fromThePage"
+            reading.scrollTo(model.scroll.extent.furthest - 40)
+            reading.scrollTo(model.scroll.extent.furthest)
+            assertTrue(name, model.followSuspended)
+            val top = model.scroll.top
+            readalong.player.pause()
+            if (fromThePage) model.togglePlayback() else assertTrue(readalong.resume())
+            givenTimeToCross()
+            assertTrue(name, model.isPlaying)
+            assertEquals("$name: the page went to the voice", top, model.scroll.top, 0.0)
+            assertEquals(name, model.scroll.anchor, reading.place.locations?.charOffset)
+        }
+
+        reading.scrollTo(model.scroll.extent.furthest - 40)
+        assertTrue(model.followSuspended)
+        reading.play("c2s15", chapter = 2)
+        givenTimeToCross()
+        assertEquals(0, model.chapterIndex)
+        readalong.player.pause()
+        assertTrue(readalong.resume())
+        givenTimeToCross()
+        assertEquals("it plays in a chapter that is not on screen", 1, model.chapterIndex)
+        assertTrue(model.isVoiceInView)
+
+        assertTrue(model.visit(toChapter = 1, fragment = "c2s29"))
+        assertFalse(model.isVoiceInView)
+        readalong.player.pause()
+        assertTrue(readalong.resume())
+        givenTimeToCross()
+        assertFalse(model.isVisiting)
+        assertTrue("it plays, with a linked place on screen", model.isVoiceInView)
+    }
+
     // A link followed, in a chapter that scrolls.
 
     @Test

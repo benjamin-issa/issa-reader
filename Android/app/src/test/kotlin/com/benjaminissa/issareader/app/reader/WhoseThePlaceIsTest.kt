@@ -415,6 +415,78 @@ class WhoseThePlaceIsTest : AppSuite() {
         }
     }
 
+    private fun Reading.isOnScreen(sentence: String): Boolean {
+        val start = start(sentence)
+        return if (model.scrolls) model.isInView(start) else model.shownPages.any { start in it.characterRange }
+    }
+
+    /** From headphones, the lock screen or the footer. With following off the page is the reader's all through the chapter, as with no note open. */
+    @Test
+    fun `what a voice first asked for under a note reads there is the place, and the end of the note goes to it`() {
+        for (scrolling in listOf(false, true)) {
+            for (following in listOf(true, false)) {
+                for (closing in listOf(false, true)) {
+                    linked(scrolling = scrolling) { reading ->
+                        val case = "scrolling $scrolling, following $following, closing the book $closing"
+                        val model = reading.model
+                        model.style = model.style.copy(followNarration = following)
+                        settle()
+                        reading.openNote(1)
+                        assertNull(model.readalong?.activeEntry)
+                        model.togglePlayback()
+                        assertTrue(case, waitUntil { model.isPlaying })
+                        assertNotNull("$case: Play closed the note", model.links.note)
+
+                        reading.play("s18", LinkedBook.ONE)
+                        givenTimeToMove()
+                        assertFalse("$case: the page moved under the note", reading.isOnScreen("s18"))
+                        assertEquals(case, following, reading.start("s18") in checkNotNull(model.placeToSave()).range)
+
+                        if (closing) model.readerLeft() else model.links.closeNote()
+                        givenTimeToMove()
+
+                        assertNull(case, model.links.note)
+                        assertEquals(case, following, reading.isOnScreen("s18"))
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `a voice paused in another chapter and asked for under a note has the place at once`() {
+        for (following in listOf(true, false)) {
+            for (closing in listOf(false, true)) {
+                linked { reading ->
+                    val case = "following $following, closing the book $closing"
+                    val model = reading.model
+                    model.style = model.style.copy(followNarration = following)
+                    settle()
+                    reading.play("s18", LinkedBook.ONE)
+                    checkNotNull(model.readalong).player.pause()
+                    model.go(toChapter = LinkedBook.TWO, because = PageMove.CONTENTS)
+                    repeat(3) { if (model.links.onPage().none { it.first == "Note *" }) model.nextPage() }
+                    assertEquals(LinkedBook.TWO, model.chapterIndex)
+                    reading.openNote(model.links.onPage().indexOfFirst { it.first == "Note *" })
+                    assertEquals("$case: it is silent", LinkedBook.TWO, checkNotNull(model.placeToSave()).chapter)
+
+                    model.togglePlayback()
+                    assertTrue(case, model.isPlaying)
+                    givenTimeToMove()
+                    assertNotNull("$case: Play closed the note", model.links.note)
+                    assertEquals("$case: the page under the note is saved", LinkedBook.ONE, checkNotNull(model.placeToSave()).chapter)
+
+                    if (closing) model.readerLeft() else model.links.closeNote()
+                    givenTimeToMove()
+
+                    assertEquals("$case: the page stays behind", LinkedBook.ONE, model.chapterIndex)
+                    assertTrue(case, reading.isOnScreen("s18"))
+                    assertFalse(case, model.followSuspended)
+                }
+            }
+        }
+    }
+
     @Test
     fun `closing a note leaves the page to a reader the voice was not with`() {
         for (following in listOf(true, false)) {
