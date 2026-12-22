@@ -673,6 +673,49 @@ struct ScrollViewTests {
         model.cancelPendingSave()
         #expect(saves.made.count == written)
     }
+
+    @Test("a page the window changes shape under is left where the reader had got to, and that is saved")
+    func caughtByAResize() async throws {
+        let (model, opening, saves) = try await Scrolling.opened()
+        defer { opening.tearDown() }
+        let (window, scrollView) = try shown(model)
+        defer { window.isHidden = true }
+        scrollView.delegate?.scrollViewWillBeginDragging?(scrollView)
+        scrollView.contentOffset.y = 900 - Scrolling.setting.above
+        try #require(model.scrollIsHeld)
+
+        window.frame.size.height += 40
+        window.layoutIfNeeded()
+        #expect(await waitUntil { !model.scrollIsHeld }, "nothing would move the page again")
+        #expect(model.scrollTop == 900)
+        await model.saveProgress()
+        let line = try Scrolling.firstLine(model)
+        #expect(saves.made.last?.locator.locations?.charOffset == line)
+    }
+
+    @Test("a throw that runs past the end comes to rest there, and the chapter is the same")
+    func thrownPastTheEnd() async throws {
+        let (model, opening, saves) = try await Scrolling.opened()
+        defer { opening.tearDown() }
+        let (window, scrollView) = try shown(model)
+        defer { window.isHidden = true }
+        let end = model.scrollExtent.furthest - Scrolling.setting.above
+        let delegate = try #require(scrollView.delegate)
+        delegate.scrollViewWillBeginDragging?(scrollView)
+        scrollView.contentOffset.y = end - 300
+        var target = CGPoint(x: 0, y: end)
+        delegate.scrollViewWillEndDragging?(
+            scrollView, withVelocity: CGPoint(x: 0, y: 6), targetContentOffset: &target)
+        delegate.scrollViewDidEndDragging?(scrollView, willDecelerate: true)
+        // Well past what a pull would take.
+        for past in [40.0, 160, 90, 0] { scrollView.contentOffset.y = end + past }
+        delegate.scrollViewDidEndDecelerating?(scrollView)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(model.chapterIndex == 0)
+        #expect(model.scrollTop == model.scrollExtent.furthest)
+        await model.saveProgress()
+        #expect(saves.made.last?.locator.href == PageMoveTests.href(1))
+    }
 }
 
 /// The chapter is drawn a page at a time, and nothing may show where one ends

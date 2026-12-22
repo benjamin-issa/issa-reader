@@ -169,9 +169,12 @@ final class MacChapterScroller: NSObject {
         let landing = model.landing
         guard shape != appliedShape || landing?.serial != appliedLanding else { return }
         let reshaped = shape != appliedShape
+        settling?.cancel()
+        // The same place on a window of another shape: where the reader had got
+        // to is theirs, and is said before the page is laid out again.
+        if landing?.serial == appliedLanding { settle() }
         appliedShape = shape
         appliedLanding = landing?.serial
-        settling?.cancel()
 
         isPlacing = true
         defer { isPlacing = false }

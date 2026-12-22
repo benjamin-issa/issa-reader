@@ -1398,6 +1398,7 @@ public struct ReaderView: View {
             // independent of the device appearance, and a system material
             // goes dark over a light page.
             model.style.theme.background.opacity(barBacking)
+                .overlay(alignment: .bottom) { barEdge(below: true) }
         }
     }
 
@@ -2015,8 +2016,9 @@ public struct ReaderView: View {
 
     private var footerOnPaper: some View {
         footer.background {
-            model.style.theme.background
-                .opacity(pageIsUnderBars && model.chromeVisible ? barBacking : 0)
+            model.style.theme.background.opacity(barBacking)
+                .overlay(alignment: .top) { barEdge(below: false) }
+                .opacity(pageIsUnderBars && model.chromeVisible ? 1 : 0)
                 // A chapter that scrolls runs on to the foot of the window, and
                 // would show again under the controls.
                 .padding(.bottom, model.isScrolling ? -deviceInsets.bottom : 0)
@@ -2027,6 +2029,23 @@ public struct ReaderView: View {
     /// is always text behind the bars there, on its way past, and even the
     /// little of it that showed was enough to read the controls through.
     private var barBacking: Double { model.isScrolling ? 1 : 0.94 }
+
+    /// The page going out of sight as it comes to a bar, in a chapter that
+    /// scrolls. A line cut straight across, always at the same height, reads as
+    /// the edge of something. It stands in the page's margin, so the first and
+    /// last whole lines are clear of it at the margins the app starts with.
+    @ViewBuilder
+    private func barEdge(below: Bool) -> some View {
+        if model.isScrolling {
+            let paper = model.style.theme.background
+            LinearGradient(
+                colors: [paper, paper.opacity(0)],
+                startPoint: below ? .top : .bottom, endPoint: below ? .bottom : .top)
+                .frame(height: Metrics.spacing16)
+                .offset(y: below ? Metrics.spacing16 : -Metrics.spacing16)
+                .allowsHitTesting(false)
+        }
+    }
 
     /// The footer the reader touches. While UIKit curls a page it steps
     /// aside for the still copy on the sheet (`curlFooter`); otherwise it

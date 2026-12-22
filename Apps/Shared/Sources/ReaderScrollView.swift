@@ -181,6 +181,8 @@ final class ChapterScroller: NSObject, UIScrollViewDelegate, UIGestureRecognizer
     /// Set while the page is being put somewhere, which it hears of as it does
     /// of the reader.
     private var isPlacing = false
+    /// Whether it is moving to where it was put, which takes a moment.
+    private var isGliding = false
     private var pull = ChapterPull()
     /// When the page last moved, on the clock touches are timed by.
     private var lastMoved: TimeInterval = 0
@@ -282,9 +284,12 @@ final class ChapterScroller: NSObject, UIScrollViewDelegate, UIGestureRecognizer
         let landing = model.landing
         guard shape != appliedShape || landing?.serial != appliedLanding else { return }
         let reshaped = shape != appliedShape
+        // The same place on a screen of another shape: where the reader had got
+        // to is theirs, and is said before the page is taken from under them.
+        if landing?.serial == appliedLanding { settle() }
         appliedShape = shape
         appliedLanding = landing?.serial
-        // Whatever the reader had hold of is not there any more.
+        // Whatever they had hold of is not there any more.
         letGo()
 
         isPlacing = true
@@ -308,8 +313,21 @@ final class ChapterScroller: NSObject, UIScrollViewDelegate, UIGestureRecognizer
         draw(from: min(top, glides ? from : top), to: max(top, glides ? from : top))
         hosting.view.setNeedsLayout()
         hosting.view.layoutIfNeeded()
-        scrollView.setContentOffset(CGPoint(x: 0, y: top - reader.scroll.above), animated: glides)
+        isGliding = glides && abs(top - from) > ScrollExtent.edgeTolerance
+        scrollView.setContentOffset(CGPoint(x: 0, y: top - reader.scroll.above), animated: isGliding)
         findFooter()
+    }
+
+    /// Puts a page that is on its way somewhere there at once, for a finger that
+    /// has come down on it: UIKit would stop it short, at a place that is
+    /// neither the one it was sent to nor one the reader chose.
+    private func finishGliding() {
+        guard isGliding, let scrollView else { return }
+        isGliding = false
+        isPlacing = true
+        defer { isPlacing = false }
+        draw(from: model.scrollTop, to: model.scrollTop)
+        scrollView.setContentOffset(CGPoint(x: 0, y: model.scrollTop - reader.scroll.above), animated: false)
     }
 
     private static func glides(_ reason: PageMove) -> Bool {
@@ -394,7 +412,10 @@ final class ChapterScroller: NSObject, UIScrollViewDelegate, UIGestureRecognizer
 
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { settle() }
 
-    func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) { findFooter() }
+    func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
+        isGliding = false
+        findFooter()
+    }
 
     /// The page has come to rest, and that is the reader's place.
     private func settle() {
@@ -423,6 +444,7 @@ final class ChapterScroller: NSObject, UIScrollViewDelegate, UIGestureRecognizer
         let now = CACurrentMediaTime()
         let moving = scrollView?.isDecelerating == true || now - lastMoved < 0.05
         stoppedPage = moving
+        finishGliding()
         let extent = model.scrollExtent, top = model.scrollTop
         var ends: Set<ChapterPull.Edge> = []
         if turning == nil {

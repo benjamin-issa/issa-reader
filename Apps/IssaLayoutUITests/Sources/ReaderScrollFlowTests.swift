@@ -200,6 +200,28 @@ final class ReaderScrollFlowTests: XCTestCase {
         capture(app, "aa-sheet")
     }
 
+    /// Held, the page is for selecting: the same drag that scrolls it moves the
+    /// end of the selection, and the page stays where it is.
+    func testHoldingSelectsAndDoesNotScroll() throws {
+        let (app, page) = try openReader(style(#"{"fontSize":60}"#))
+        rest()
+        openFirstChapter(page)
+        let start = place(page)
+        page.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.88))
+            .press(forDuration: 0.8, thenDragTo: page.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.4)),
+                   withVelocity: .slow, thenHoldForDuration: 0.2)
+        let highlight = app.buttons["Highlight"].firstMatch
+        XCTAssertTrue(highlight.waitForExistence(timeout: 5), "holding selected nothing")
+        capture(app, "selecting")
+        XCTAssertEqual(place(page).page, start.page, "selecting scrolled the page")
+        page.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()
+        XCTAssertTrue(highlight.waitForNonExistence(timeout: 5), "a tap did not let go of the selection")
+        drag(page, from: 0.8, to: 0.2, hold: 0.2)
+        drag(page, from: 0.8, to: 0.2, hold: 0.2)
+        rest()
+        XCTAssertGreaterThan(place(page).page, start.page, "the page does not scroll after a selection")
+    }
+
     /// The choice itself, made while reading, in the sheet: the page stays on
     /// its words, there and back.
     func testChoosingScrollWhileReading() throws {
