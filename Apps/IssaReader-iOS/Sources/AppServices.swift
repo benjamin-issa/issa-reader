@@ -210,12 +210,12 @@ final class AppServices {
             if let coordinator = app.listening { return coordinator.chapterIndex }
             guard let reader = app.reader, let package = reader.package else { return nil }
             // By the page's place in its file, not the file alone: several
-            // chapters can share one, and each has its own row.
-            let layout = reader.layout
+            // chapters can share one, and each has its own row. The reader's
+            // place, which a link they are looking at has not moved.
+            let place = reader.placeInSpine
             return CarPlayChapters.currentIndex(
-                in: CarPlayChapters.entries(for: package), spineIndex: reader.chapterIndex,
-                offset: reader.currentPage?.characterRange.location ?? 0,
-            ) { layout?.fragmentRange(for: $0)?.location }
+                in: CarPlayChapters.entries(for: package), spineIndex: place.chapter,
+                offset: place.offset, location: place.location)
         }
         bridge.onPlayChapter = { [app] index in
             if let coordinator = app.listening {

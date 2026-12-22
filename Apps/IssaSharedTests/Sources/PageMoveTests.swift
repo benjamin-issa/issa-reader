@@ -158,10 +158,14 @@ struct PageMoveTests {
             return Arrival(chapter: 0, page: 3, offset: model.currentPage?.characterRange.location)
 
         case .link:
-            // Nothing in the app follows a link yet. This is the call that
-            // will be made when it does.
-            #expect(model.land(onFragment: "c1s28", because: .link))
-            return try Arrival(chapter: 0, page: nil, offset: Self.start(of: "c1s28", in: model))
+            #expect(await model.visit(chapter: 1, fragment: "c2s20"))
+            return try Arrival(chapter: 1, page: nil, offset: Self.start(of: "c2s20", in: model))
+
+        case .linkBack:
+            let words = try #require(model.currentPage).characterRange.location
+            #expect(await model.visit(chapter: 1, fragment: "c2s20"))
+            await model.returnFromVisit()
+            return Arrival(chapter: 0, page: nil, offset: words)
         }
     }
 
@@ -285,9 +289,10 @@ struct PageMoveTests {
 
 /// The voice reads on while the page stays where the reader has put it.
 ///
-/// Nothing in the app asks for this yet. Links and the scrolling page will,
-/// and both need the same two things held: a sentence that moves the page
-/// within the chapter, and a chapter's end that loads the next one over it.
+/// The scrolling page will ask for this, and a link that takes the reader away
+/// has it too (`LinkVisitTests`). Both need the same two things held: a
+/// sentence that moves the page within the chapter, and a chapter's end that
+/// loads the next one over it.
 @Suite("The voice stops moving the page", .serialized)
 @MainActor
 struct FollowSuspendedTests {

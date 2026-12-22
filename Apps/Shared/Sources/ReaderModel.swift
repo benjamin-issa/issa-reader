@@ -237,11 +237,9 @@ public final class ReaderModel {
             finishLatestPlaceCheck("nowhereToLand")
             return
         }
-        if index == chapterIndex, let layout,
-           isShown(page: Self.pageIndex(restoring: landing.restoring, in: layout))
-        {
+        if isWhereTheReaderIs(landing, chapter: index) {
             adoptPlaceStamp(fetched.timestamp)
-            settlePageOnScreen()
+            settleReadersPlace()
             finishLatestPlaceCheck("onThisPage")
             return
         }
@@ -260,6 +258,24 @@ public final class ReaderModel {
             "book": book.uuid, "outcome": "offered", "landing": landing.how.rawValue,
             "chapter": String(index),
         ])
+    }
+
+    /// Whether another device's place is the one this reader is at already.
+    ///
+    /// On screen, except while the page on screen is only being looked at:
+    /// agreeing with that page would mark the reader's own place, somewhere
+    /// else, as the one the server has.
+    private func isWhereTheReaderIs(_ landing: Landing, chapter index: Int) -> Bool {
+        guard !voiceMovesPage else {
+            guard index == chapterIndex, let layout else { return false }
+            return isShown(page: Self.pageIndex(restoring: landing.restoring, in: layout))
+        }
+        guard let place = readersPlace(), place.chapter == index, let words = words(ofChapter: index)
+        else { return false }
+        let offset = landing.restoring.flatMap {
+            LocatorAnchoring.characterOffset(for: $0, in: words.text, fragmentRanges: words.fragmentRanges)
+        } ?? 0
+        return NSLocationInRange(offset, place.characters)
     }
 
     /// A check that ends without a question: said once in the log, and the
@@ -335,7 +351,7 @@ public final class ReaderModel {
         // landed on adds its anchor to the place, the settled place no longer
         // covers it, and closing the reader writes.
         if let readalong, !readalong.player.isPlaying { clearNarration() }
-        settlePageOnScreen()
+        settleReadersPlace()
         positionOrigin = .chosen
         publishSnapshot(progress: bookProgress)
         IssaLog.info("latest place answered", [
@@ -402,18 +418,15 @@ public final class ReaderModel {
         knownPlaceStamp = max(knownPlaceStamp ?? timestamp, timestamp)
     }
 
-    /// Marks the page on screen as the place the server holds, judged as
+    /// Marks the reader's place as the one the server holds, judged as
     /// `saveProgress` would judge it, so that saving it writes nothing. Takes
     /// a write's number, so the rollback of a refused write already in flight
     /// cannot put back the place before.
-    private func settlePageOnScreen() {
-        guard let shown = placeOnScreen() else { return }
-        let narrationBelongs = isPlaying
-            || narrationIsOn(page: shown.page, of: shown.layout, inDocument: shown.href)
+    private func settleReadersPlace() {
+        guard let shown = readersPlace() else { return }
         placeWrites += 1
         settledPlace = SettledPlace(
-            chapter: chapterIndex, offset: shown.page.characterRange.location,
-            anchor: narrationBelongs ? readalong?.currentAnchor : nil)
+            shown, anchor: isPlaying || shown.hasVoice ? readalong?.currentAnchor : nil)
     }
 
     /// The alert's message: where the other device got to, as far as it can
@@ -500,10 +513,11 @@ public final class ReaderModel {
     /// Puts the reader on a page of the chapter on screen, and says why.
     ///
     /// The one door every move of the page comes through: a turn, a jump, the
-    /// voice, a reflow. It decides nothing. Whether the page should move, what
-    /// the move makes of the saved position (`positionOrigin`) and whether it
-    /// is saved are the caller's, because they differ between moves that land
-    /// the same way.
+    /// voice, a reflow. It decides one thing, which follows from the reason
+    /// alone: whether a visit is over (`PageMove.makesPageTheReaders`). Whether
+    /// the page should move, what the move makes of the saved position
+    /// (`positionOrigin`) and whether it is saved are the caller's, because
+    /// they differ between moves that land the same way.
     ///
     /// - Parameters:
     ///   - page: the page, or in a spread the left one.
@@ -513,6 +527,9 @@ public final class ReaderModel {
         pageIndex = page
         landing = PageLanding(
             reason: reason, key: pageKey, offset: offset, serial: (landing?.serial ?? 0) &+ 1)
+        // By the reason and not by counting landings: a jump into another
+        // chapter lands twice, at its top and then at what it was for.
+        if reason.makesPageTheReaders { releasePage() }
     }
 
     /// Lands on the page an element of this chapter is on.
@@ -583,19 +600,30 @@ public final class ReaderModel {
     /// off; while this is true the voice moves nothing on screen, neither
     /// within the chapter nor across its end.
     ///
-    /// Clear it before the reader names a place to the voice: Play, a cue, a
-    /// tapped sentence, a skip. Those move the voice first and hear of it
-    /// through the same hook, so within the chapter they too would leave the
-    /// page where it is. Clearing it moves nothing by itself; `turnToNarration`
-    /// is what brings the page back.
+    /// Cleared here when the reader names a place to the voice or asks it to
+    /// speak: Play, a cue, a tapped sentence, a skip (`bringPageToVoice`). So
+    /// is it when they choose a page some other way, and when the book is
+    /// closed. Clearing it moves nothing by itself; `turnToNarration` is what
+    /// brings the page back.
     ///
     /// Only the screen stops. The sentence is still lit where it can be seen,
-    /// and every sentence still asks for a save. Nothing in the app sets this
-    /// yet, and whatever first does must also have `placeOnScreen` give the
-    /// voice's place while it is true: a save today is of the page on screen,
-    /// and an hour's listening would otherwise be saved as the page the reader
-    /// had wandered to.
-    @ObservationIgnored var followSuspended = false
+    /// and every sentence still asks for a save, which is then of the voice's
+    /// sentence and not of the page: see `readersPlace()`. Nothing in the app
+    /// sets this yet; the scrolling page is what will.
+    @ObservationIgnored var followSuspended = false {
+        didSet { if followSuspended != oldValue { followSuspensionChanged() } }
+    }
+
+    /// The link the reader followed out of their page, until they are back or
+    /// have chosen another place; see `LinkVisit`.
+    var visit: LinkVisit?
+    /// The reader's place while the page on screen is not it; see
+    /// `readersPlace()`, which is what to ask.
+    var placeKept: ReaderPlace?
+    /// The sentence the voice was on when the page stopped following it.
+    @ObservationIgnored var entryWhenKept: SMILEntry?
+    /// The words of the chapter the reader's place, or the voice, was left in.
+    @ObservationIgnored var wordsLeft: ChapterWords?
 
     /// The sentence the voice is on, by id, and the document that id is in.
     private var narratedFragment: String?
@@ -641,6 +669,12 @@ public final class ReaderModel {
             self.offset = offset
             audioHref = anchor?.audioHref
             audioOffset = anchor?.offset
+        }
+
+        /// A sentence in a chapter that is not laid out has no character to
+        /// give. Two of those are told apart by their anchors, which each has.
+        init(_ place: ReaderPlace, anchor: AudioAnchor?) {
+            self.init(chapter: place.chapter, offset: place.offset ?? -1, anchor: anchor)
         }
 
         /// Whether writing `other` would tell the server nothing this place
@@ -1070,19 +1104,22 @@ public final class ReaderModel {
     /// navigation entry whose anchor appears at or before the offset — which is
     /// the chapter the reader is actually in.
     func title(inSpineItem index: Int, atOffset offset: Int) -> String? {
+        // Only the loaded chapter has ranges to compare against; for any other
+        // spine item the first entry is the best available answer.
+        title(inSpineItem: index, atOffset: offset, among: index == chapterIndex ? layout?.fragmentRanges : nil)
+    }
+
+    /// The same, for a chapter whose elements the caller knows the places of.
+    func title(inSpineItem index: Int, atOffset offset: Int, among ranges: [String: NSRange]?) -> String? {
         guard let package, package.spine.indices.contains(index) else { return nil }
         let href = package.spine[index].href
         let entries = package.navigation.filter { $0.href == href }
         guard !entries.isEmpty else { return nil }
-
-        // Only the loaded chapter has ranges to compare against; for any other
-        // spine item the first entry is the best available answer.
-        guard index == chapterIndex, let layout else { return entries.first?.title }
+        guard let ranges else { return entries.first?.title }
 
         var best: (title: String, location: Int)?
         for entry in entries {
-            guard let fragment = entry.fragment,
-                  let range = layout.fragmentRange(for: fragment) else { continue }
+            guard let fragment = entry.fragment, let range = ranges[fragment] else { continue }
             if range.location <= offset, range.location >= (best?.location ?? -1) {
                 best = (entry.title, range.location)
             }
@@ -1261,8 +1298,10 @@ public final class ReaderModel {
 
     public func open(pageSize: CGSize) async {
         // A question about a newer place is answered by the open itself,
-        // which asks for the stored place again.
+        // which asks for the stored place again. And whatever the page was
+        // away looking at belongs to the book as it was open before.
         withdrawLatestPlaceCheck(releasingHold: true)
+        releasePage()
         self.pageSize = pageSize
         openGeneration &+= 1
         bookPagesTask?.cancel()
@@ -1944,7 +1983,7 @@ public final class ReaderModel {
     /// narration to play is still the edition left open.
     public func switchToReadAlong() async {
         guard readAlongOffer.intent == .switchToReadAlong, phase == .ready,
-              pageSize != .zero, placeOnScreen() != nil
+              pageSize != .zero, readersPlace() != nil
         else { return }
         IssaLog.info("switching to read-along", ["book": book.uuid])
         // The reader has asked to listen from this page, and the open below
@@ -1955,7 +1994,7 @@ public final class ReaderModel {
         // Asked again after the save, which waits on the queue: the reader
         // can have turned a page meanwhile, and a second press of Listen can
         // have got here first.
-        guard phase == .ready, let place = placeOnScreen() else { return }
+        guard phase == .ready, let place = readersPlace() else { return }
         switchLanding = StoredPosition(locator: place.locator, timestamp: ProgressService.now())
         listensWhenOpened = true
         // The ebook's chapter is let go of before the read-along's package
@@ -2314,9 +2353,9 @@ public final class ReaderModel {
             // the new chapter's first sentence turned the old one's page before
             // the new chapter had loaded.
             //
-            // And only while the page is following at all: see `followSuspended`.
+            // And only while the page is following at all: see `voiceMovesPage`.
             var moved = false
-            if style.followNarration, !followSuspended, let layout, document == currentSpineHref,
+            if style.followNarration, voiceMovesPage, let layout, document == currentSpineHref,
                let page = layout.page(containingFragment: fragment),
                !isShown(page: page.index) {
                 land(on: page.index, at: layout.fragmentRange(for: fragment)?.location, because: .narration)
@@ -2339,7 +2378,10 @@ public final class ReaderModel {
             // wins. There used to be a one-shot latch armed by `onSeek` and
             // consumed here; a seek that moved nothing left it armed, and it
             // then laundered the next genuine drift into a chosen position.
-            if moved {
+            //
+            // The same while the voice may not move the page: what is saved
+            // then is its sentence, which has just moved.
+            if moved || !voiceMovesPage {
                 positionOrigin = .derived
             }
             // Listening moves the position as surely as turning pages does;
@@ -2357,12 +2399,19 @@ public final class ReaderModel {
                 // Asked here and not as the hook fires, because the reader can
                 // look away in between. `followNarration` itself does not ask:
                 // Play and a cue go through it too, and those are the reader's.
-                guard let self, !followSuspended else { return }
+                guard let self, voiceMovesPage else { return }
                 await followNarration(toDocument: href, fragment: fragment)
             }
         }
         coordinator.onSeek = { [weak self] in
-            self?.positionOrigin = .chosen
+            guard let self else { return }
+            positionOrigin = .chosen
+            // Announced once the voice has moved, so if the page was not
+            // following it then, it has yet to go there. Every way of naming a
+            // place to the voice comes through here: a skip in the footer or on
+            // the lock screen, the player's bar, a sentence tapped.
+            guard !voiceMovesPage else { return releasePage() }
+            Task { [weak self] in await self?.bringPageToVoice(origin: .chosen) }
         }
         // Failures nobody is waiting on: the audio stopping a second after a
         // press had already returned, the watchdog giving up, a file dying
@@ -2389,7 +2438,7 @@ public final class ReaderModel {
     ///
     /// - Parameter facing: the point is on the right page of a spread.
     public func playSentence(at point: CGPoint, facing: Bool = false) async -> Bool {
-        positionOrigin = .chosen
+        if !isVisiting { positionOrigin = .chosen }
         guard let readalong, let layout, let page = page(facing: facing) else {
             IssaLog.warning("tap to play refused", ["why": "noReadalongOrPage"])
             return false
@@ -2464,7 +2513,7 @@ public final class ReaderModel {
 
     /// Plays the narration for whatever is selected.
     public func playSelection() async {
-        positionOrigin = .chosen
+        if !isVisiting { positionOrigin = .chosen }
         guard let selection, let layout, let readalong else { return }
         // The bound `selectedText` and `annotate` both carry, and this one did
         // not. `attribute(at:)` raises NSRangeException — an Objective-C
@@ -2505,13 +2554,17 @@ public final class ReaderModel {
     ) -> Double? {
         guard let index = package.spine.firstIndex(where: { $0.href == entry.textHref })
         else { return nil }
-        var within = 0.0
-        if let span = timeline.span(ofDocumentContaining: entry),
-           let time = timeline.bookTime(forFragment: entry.fragmentID, inDocument: entry.textHref),
-           span.duration > 0 {
-            within = (((time - span.start) / span.duration).asProgression ?? 0)
-        }
-        return package.bookProgress(spineIndex: index, within: within)
+        return package.bookProgress(
+            spineIndex: index, within: chapterProgress(of: entry, timeline: timeline))
+    }
+
+    /// How far through its own document an entry is, by the audio.
+    static func chapterProgress(of entry: SMILEntry, timeline: SMILTimeline) -> Double {
+        guard let span = timeline.span(ofDocumentContaining: entry),
+              let time = timeline.bookTime(forFragment: entry.fragmentID, inDocument: entry.textHref),
+              span.duration > 0
+        else { return 0 }
+        return ((time - span.start) / span.duration).asProgression ?? 0
     }
 
     /// Where narration should begin for a reader who is here.
@@ -2709,10 +2762,21 @@ public final class ReaderModel {
             "page": String(pageIndex), "fragment": entry.fragmentID,
             "distance": String(format: "%.4f", distance ?? -1),
         ])
+        // The reader has asked to hear this page, so it is their place now,
+        // and the voice turns it: a visit to it is over. Before the voice
+        // starts, which announces its first sentence as it does; and undone if
+        // it will not, since then nothing has been chosen.
+        let away = (suspended: followSuspended, visit: visit, kept: placeKept,
+                    entry: entryWhenKept, words: wordsLeft)
+        releasePage()
         // `play(from:)`, not `seek(toFragment:)`: a seek is the reader naming a
         // place, and pressing play is not. Keeping this on the derived side of
         // the line is what leaves the position guard armed.
         guard await readalong.play(from: entry) else {
+            if away.visit != nil || away.suspended {
+                followSuspended = away.suspended
+                (visit, placeKept, entryWhenKept, wordsLeft) = (away.visit, away.kept, away.entry, away.words)
+            }
             // Not a file that would not play when a stop landed while it was
             // opening: the coordinator declined to finish the move the stop
             // overtook, and the reader has just asked for that. Nothing to say,
@@ -2788,6 +2852,7 @@ public final class ReaderModel {
     /// already overtaken by the time the coordinator is emptied beneath it.
     public func clearNarration() {
         narrationGeneration += 1
+        keepVoicesPlaceBeforeClearing()
         readalong?.clearPosition()
         narratedFragment = nil
         narratedDocument = nil
@@ -2845,8 +2910,13 @@ public final class ReaderModel {
     /// reached.
     public func syncToNarration() async {
         guard let readalong, let entry = readalong.activeEntry,
-              readalong.player.isPlaying || entry != entryWhenHidden
+              readalong.player.isPlaying || entry != entryWhenHidden,
+              // The screen drew itself again while the reader was looking at
+              // where a link led. They have not come back to the book: closing
+              // it would have ended the visit.
+              !isVisiting
         else { return }
+        releasePage()
         await turnToNarration()
     }
 
@@ -2858,10 +2928,12 @@ public final class ReaderModel {
     @ObservationIgnored private var entryWhenHidden: SMILEntry?
 
     /// Puts the page on the sentence the voice is on.
-    func turnToNarration() async {
+    ///
+    /// - Parameter origin: `.chosen` when the reader named that sentence.
+    func turnToNarration(origin: PositionOrigin = .derived) async {
         guard let entry = readalong?.activeEntry else { return }
         await followNarration(
-            toDocument: entry.textHref, fragment: entry.fragmentID, because: .returnToVoice)
+            toDocument: entry.textHref, fragment: entry.fragmentID, origin: origin, because: .returnToVoice)
         // `followNarration` returns early when the chapter is already loaded,
         // which is the common case — the page still has to move.
         //
@@ -2879,7 +2951,7 @@ public final class ReaderModel {
         // left behind — with the guard disarmed. It also has to be saved: an
         // hour of playing while the reader was elsewhere in the app moved the
         // position and told no one.
-        positionOrigin = .derived
+        positionOrigin = origin
         scheduleSave()
         IssaLog.info("returned to narration", [
             "book": book.title, "chapter": String(chapterIndex),
@@ -2922,6 +2994,7 @@ public final class ReaderModel {
             ? await readalong.play(from: entry, because: .handOff)
             : await readalong.prepare(at: entry)
         guard reached else { return false }
+        releasePage()
         positionOrigin = .derived
         await turnToNarration()
         return true
@@ -3039,9 +3112,11 @@ public final class ReaderModel {
     /// press and a drag, which VoiceOver consumes.
     ///
     /// A paused book turns silently: pressing right on a paused book is
-    /// reading ahead, not asking to be read to.
+    /// reading ahead, not asking to be read to. And so do the pages where a
+    /// link led, which the reader is looking at while the voice reads them
+    /// their own.
     func narrationTargetOnVisiblePage() -> String? {
-        guard isPlaying, let page = currentPage else { return nil }
+        guard isPlaying, !isVisiting, let page = currentPage else { return nil }
         return firstNarratedFragment(beginningOn: page)
     }
 
@@ -3089,7 +3164,12 @@ public final class ReaderModel {
             await startNarration()
         } else {
             let failuresBefore = readalong.player.startFailureSerial
-            guard await !readalong.resume() else { return }
+            guard await !readalong.resume() else {
+                // Heard from where the voice stopped, and shown there, if the
+                // reader was looking at something else.
+                await bringPageToVoice(origin: .derived)
+                return
+            }
             // `resume` reopens a file that would not play rather than pressing
             // play over it, and says when it still will not. A failure the
             // player recorded during this press has already been said, through
@@ -3231,6 +3311,9 @@ public final class ReaderModel {
     /// the hold lifts here, rather than keep every later page turn unsaved.
     public func setReaderVisible(_ visible: Bool) {
         isReaderVisible = visible
+        // First, while the voice's sentence and the page can still be told
+        // apart: what is noted below is about the page the book is left on.
+        if !visible { closeOnReadersPlace() }
         if !visible { dropNeighbours() }
         if !visible { entryWhenHidden = readalong?.activeEntry }
         if !visible { listensWhenOpened = false }
@@ -3351,7 +3434,7 @@ public final class ReaderModel {
     /// in one step so that nothing a closing screen does can come between the
     /// chapter loading and the page being settled.
     @discardableResult
-    private func loadChapterNow(
+    func loadChapterNow(
         _ index: Int, restoring locator: ReadiumLocator? = nil, because reason: PageMove,
     ) -> Bool {
         guard let package, package.spine.indices.contains(index) else { return false }
@@ -3404,6 +3487,7 @@ public final class ReaderModel {
         let left = self.layout.map {
             LeftChapter(layout: $0, chapter: chapterIndex, key: layoutKey, ranges: anchoredRanges)
         }
+        if let left { keepWords(of: left.layout, chapter: left.chapter) }
         self.layout = layout
         chapterIndex = index
         layoutRevision &+= 1
@@ -3432,7 +3516,7 @@ public final class ReaderModel {
 
     /// The character of a laid-out chapter a locator restores to, or nil when
     /// it cannot be placed in it.
-    private static func offset(restoring locator: ReadiumLocator?, in layout: ChapterLayout) -> Int? {
+    static func offset(restoring locator: ReadiumLocator?, in layout: ChapterLayout) -> Int? {
         locator.flatMap {
             LocatorAnchoring.characterOffset(
                 for: $0, in: layout.attributedText.string, fragmentRanges: layout.fragmentRanges)
@@ -3473,26 +3557,28 @@ public final class ReaderModel {
     // flush on closing the screen, a narration tick — carried that label.
     public func nextPage() async {
         guard let layout else { return }
-        positionOrigin = .chosen
+        let before = pageKey
+        if !isVisiting { positionOrigin = .chosen }
         if pageIndex + max(pagesShown, 1) < layout.pages.count {
             land(on: pageIndex + max(pagesShown, 1), because: .pageTurn)
         } else if hasChapter(forward: true) {
             await move(toChapter: chapterIndex + 1, landingOnLastPage: false)
         }
         logPageTurn("next")
-        scheduleSave()
+        if readerTurned(1, from: before) { scheduleSave() }
     }
 
     public func previousPage() async {
         guard layout != nil else { return }
-        positionOrigin = .chosen
+        let before = pageKey
+        if !isVisiting { positionOrigin = .chosen }
         if pageIndex > 0 {
             land(on: max(pageIndex - max(pagesShown, 1), 0), because: .pageTurn)
         } else if hasChapter(forward: false) {
             await move(toChapter: chapterIndex - 1, landingOnLastPage: true)
         }
         logPageTurn("previous")
-        scheduleSave()
+        if readerTurned(-1, from: before) { scheduleSave() }
     }
 
     /// Whether the book has a chapter on that side of this one.
@@ -3520,14 +3606,18 @@ public final class ReaderModel {
     func turnChapter(forward: Bool) async -> Bool {
         guard layout != nil, hasChapter(forward: forward) else { return false }
         let origin = chapterIndex
+        let before = pageKey
         await neighbourSettled(forward: forward)
         guard chapterIndex == origin else { return false }
         await move(toChapter: origin + (forward ? 1 : -1), landingOnLastPage: !forward)
         guard chapterIndex != origin else { return false }
         // Labelled now it has happened, as every deliberate move is.
-        positionOrigin = .chosen
+        if !isVisiting { positionOrigin = .chosen }
         logPageTurn(forward ? "nextChapter" : "previousChapter")
-        scheduleSave()
+        // Nothing that was on screen still is, so after a link it counts as
+        // reading on from there by itself.
+        let turns = LinkVisit.turnsToAdopt
+        if readerTurned(forward ? turns : -turns, from: before) { scheduleSave() }
         return true
     }
 
@@ -4623,18 +4713,10 @@ public final class ReaderModel {
         firstUnsavedChangeAt = nil
     }
 
-    /// The page on screen as a position: what a save writes, and what a
-    /// change of edition lands on.
-    struct PlaceOnScreen {
-        var locator: ReadiumLocator
-        var href: String
-        var layout: ChapterLayout
-        var page: RenderedPage
-        /// How far through the whole book the page is.
-        var overall: Double
-    }
-
-    func placeOnScreen() -> PlaceOnScreen? {
+    /// The page on screen as a position. The reader's place, except while the
+    /// page is showing them something else: anything that says where the
+    /// reader is asks `readersPlace()`.
+    func placeOnScreen() -> ReaderPlace? {
         // `spine.indices` alongside the rest, like every other reader of this
         // pair: `chapterIndex` and `package` are set independently, and a bare
         // subscript here is the one place that would trap rather than log.
@@ -4671,7 +4753,9 @@ public final class ReaderModel {
             ),
             text: LocatorAnchoring.quote(from: layout.attributedText.string, at: offset),
         )
-        return PlaceOnScreen(locator: locator, href: href, layout: layout, page: page, overall: overall)
+        return ReaderPlace(
+            locator: locator, chapter: chapterIndex, offset: offset, characters: page.characterRange,
+            overall: overall, hasVoice: narrationIsOn(page: page, of: layout, inDocument: href))
     }
 
     public func saveProgress() async {
@@ -4700,27 +4784,22 @@ public final class ReaderModel {
             holdsSavesForLatestPlace = false
             saveWaitingOnLatestPlace = false
         }
-        guard let shown = placeOnScreen() else {
+        guard let shown = readersPlace() else {
             IssaLog.info("position not saved", ["book": book.title, "reason": "noPage"])
             return
         }
-        let (locator, href, layout, page, overall) = (
-            shown.locator, shown.href, shown.layout, shown.page, shown.overall)
-        let offset = page.characterRange.location
+        let (locator, overall) = (shown.locator, shown.overall)
         // Decided now, against the page being saved, rather than after the
         // write below: the reader can turn the page while it is in flight, and
         // the anchor has to be judged against the place this save is about.
-        let narrationBelongsToSave = isPlaying
-            || narrationIsOn(page: page, of: layout, inDocument: href)
+        let narrationBelongsToSave = isPlaying || shown.hasVoice
         // The page that was last written or restored, with the narration where
         // it was left, is not news: writing it again would only give it a newer
         // stamp than whatever another device has read since. A page the voice
         // is moving through goes on being saved, for the anchor that moves
         // within it; one the voice is paused on is saved once.
-        let place = SettledPlace(
-            chapter: chapterIndex, offset: offset,
-            anchor: narrationBelongsToSave ? readalong?.currentAnchor : nil)
-        if settledPlace?.covers(place, page: page.characterRange) == true {
+        let place = SettledPlace(shown, anchor: narrationBelongsToSave ? readalong?.currentAnchor : nil)
+        if settledPlace?.covers(place, page: shown.characters) == true {
             IssaLog.info("position not saved", ["book": book.title, "reason": "unmoved"])
             // The widget still learns what changed besides the place, such as
             // the voice having stopped, which nothing else tells it for a
@@ -4804,7 +4883,7 @@ public final class ReaderModel {
         guard publishesToSystem else { return }
         let snapshot = ReadingSnapshot(
             progress: progress,
-            chapter: chapterTitle,
+            chapter: placeTitle,
             remaining: book.narrationDuration.map { $0 * (1 - progress) },
             isPlaying: isPlaying,
         )

@@ -1039,7 +1039,7 @@ final class AskCoordinator {
     /// the book).
     func indexEmbeddingsInBackground(for model: ReaderModel) {
         guard model.phase == .ready, let source = model.askSource() else { return }
-        indexEmbeddingsInBackground(source: source, upToSpine: model.chapterIndex)
+        indexEmbeddingsInBackground(source: source, upToSpine: model.placeInSpine.chapter)
     }
 
     /// True while Tier 1 catch-up is actively embedding unindexed read spans

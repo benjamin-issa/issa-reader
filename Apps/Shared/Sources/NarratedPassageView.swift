@@ -14,8 +14,8 @@ struct NarratedPassageView: View {
     var body: some View {
         let theme = model.style.theme
         VStack(alignment: .leading, spacing: Metrics.spacing12) {
-            if !model.chapterTitle.isEmpty {
-                Text(model.chapterTitle.uppercased())
+            if !model.placeTitle.isEmpty {
+                Text(model.placeTitle.uppercased())
                     .font(Typography.caption.weight(.semibold))
                     .kerning(1.6)
                     .foregroundStyle(theme.text.opacity(0.55))
