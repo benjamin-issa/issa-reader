@@ -42,11 +42,18 @@ before it:
 
     u8 bytes shared with the word before, u8 length and bytes of the rest,
     u8 flags: 1 noun, 2 verb, 4 adjective, 8 adverb, 16 irregular form,
-              32 has capitals,
+              32 has capitals, 64 is also written another way,
     varint of the capitals, bit n for character n (flag 32),
     for each part of speech: u8 senses, and a varint gloss number for each,
     u8 count, then for each base form: u8 part of speech (1, 2, 4 or 8), u8
-              length and bytes (flag 16)
+              length and bytes (flag 16),
+    the same again, from the flags on, for the next way it is written (flag 64)
+
+A word with and without capitals is two words to a reader: "cat" is an animal
+and "CAT" a way of taking X-rays. WordNet's index has them as one, in lower
+case, with either's meanings first. So the ways a word is written each keep
+their own senses here, in the order WordNet first has them, and the app shows
+the one the page has.
 
 A gloss block is definitions in WordNet's own order, each a varint length and
 UTF-8: definition n is number n % (glosses to a block) in block n / (the same).
@@ -71,17 +78,18 @@ SOURCE_URL = "https://github.com/globalwordnet/english-wordnet/releases/download
 SOURCE_SHA256 = "8a53511788bc8c93192bb4abb27a9a0bc257cebe09bfece2a1f6b364d350fb20"
 
 MAGIC = b"IWND"
-VERSION = 1
+VERSION = 2
 EDITION = 2026
 #: What a block unpacks to, at most, before one more entry is added to it.
 WORD_BLOCK = 16 * 1024
 GLOSSES_PER_BLOCK = 192
 
-#: The parts of speech in the order a word's senses are shown, with the bit
-#: each has in an entry's flags.
+#: The parts of speech in the order the file has them, with the bit each has
+#: in an entry's flags.
 PARTS = (("noun", 1), ("verb", 2), ("adj", 4), ("adv", 8))
 IRREGULAR = 16
 CAPITALS = 32
+ANOTHER_SPELLING = 64
 
 
 def varint(value: int) -> bytes:
@@ -105,15 +113,28 @@ def plain(lemma: str) -> str:
     return "".join(letter for letter in letters if not unicodedata.combining(letter))
 
 
+#: The words the 2026 edition classifies a pronoun with, after its meaning:
+#: "there" is "a location other than here; that place; location, medial
+#: pronoun; demonstrative pronoun, location; quantifier: ...".
+PRONOUN_CLASSES = frozenset(
+    "another demonstrative determiner distal dual elective entity existential kind location medial negative object "
+    "other plural pronoun proximal quantifier singular thing universal".split()
+)
+
+
 def definition(gloss: str) -> str:
     """A gloss without its examples.
 
     WordNet writes `the meaning; "an example"; "another"`, so the meaning ends
     at the first quotation that starts a part of its own. A quotation inside
-    the meaning, which one definition has, does not.
+    the meaning, which one definition has, does not. Nor do the notes that
+    classify a pronoun belong to its meaning, or the punctuation left before
+    an example that is gone.
     """
     example = re.search(r'(?:^|;\s*)"', gloss)
-    return (gloss[: example.start()] if example else gloss).strip()
+    first, *rest = (gloss[: example.start()] if example else gloss).split(";")
+    rest = [part for part in rest if not PRONOUN_CLASSES.issuperset(re.findall(r"[^\W\d_]+", part))]
+    return ";".join([first, *rest]).strip().rstrip(";:,")
 
 
 class Source:
@@ -173,12 +194,15 @@ def parse(source: Source):
             fields = line.split()
             lemma, senses = fields[0], int(fields[2])
             offsets = [int(offset) for offset in fields[-senses:]]
-            word = words.setdefault(plain(lemma), {"senses": {}, "bases": [], "display": None})
-            known = word["senses"].setdefault(bit, [])
-            known += [numbers[offset] for offset in offsets if numbers[offset] not in known]
-            if word["display"] is None:
-                written = next((m for m in members[offsets[0]] if m.lower() == lemma), lemma)
-                word["display"] = plain(written)
+            key = plain(lemma)
+            word = words.setdefault(key, {"spellings": {}, "bases": []})
+            for offset in offsets:
+                written = [plain(member) for member in members[offset] if member.lower() == lemma]
+                # A meaning listed with and without capitals is the plain word's.
+                spelling = key if key in written or not written else written[0]
+                known = word["spellings"].setdefault(spelling, {}).setdefault(bit, [])
+                if numbers[offset] not in known:
+                    known.append(numbers[offset])
     for part, bit in PARTS:
         for line in source.read(f"{part}.exc").decode("ascii").splitlines():
             inflected, *bases = line.split()
@@ -186,16 +210,16 @@ def parse(source: Source):
                 known = words.get(plain(base))
                 # "saw saw" says a word is its own base form, which is no news,
                 # and a base WordNet does not define has nothing to show.
-                if base == inflected or not known or bit not in known["senses"]:
+                if base == inflected or not known or not any(bit in senses for senses in known["spellings"].values()):
                     continue
-                entry = words.setdefault(plain(inflected), {"senses": {}, "bases": [], "display": None})
+                entry = words.setdefault(plain(inflected), {"spellings": {}, "bases": []})
                 if (bit, plain(base)) not in entry["bases"]:
                     entry["bases"].append((bit, plain(base)))
     return words, glosses
 
 
-def capitals(key: str, display: str | None) -> int:
-    if not display or display == key:
+def capitals(key: str, display: str) -> int:
+    if display == key:
         return 0
     if len(display) != len(key):
         sys.exit(f"{display!r} is not {key!r} with capitals")
@@ -210,22 +234,30 @@ def word_entry(previous: bytes, key: str, word: dict) -> bytes:
     while shared < min(len(previous), len(raw), 255) and previous[shared] == raw[shared]:
         shared += 1
     rest = raw[shared:]
-    upper = capitals(key, word["display"])
-    flags = sum(word["senses"].keys()) | (IRREGULAR if word["bases"] else 0) | (CAPITALS if upper else 0)
     out = bytearray((shared, len(rest))) + rest
-    out.append(flags)
-    if upper:
-        out += varint(upper)
-    for _, bit in PARTS:
-        senses = word["senses"].get(bit)
-        if senses:
-            out.append(len(senses))
-            for number in senses:
-                out += varint(number)
-    if word["bases"]:
-        out.append(len(word["bases"]))
-        for bit, base in word["bases"]:
-            out += bytes((bit, len(base))) + base.encode("ascii")
+    # A word that is only a form of another has no senses, and is written once.
+    spellings = list(word["spellings"].items()) or [(key, {})]
+    for number, (written, parts) in enumerate(spellings):
+        bases = word["bases"] if number == 0 else []
+        upper = capitals(key, written)
+        out.append(
+            sum(parts)
+            | (IRREGULAR if bases else 0)
+            | (CAPITALS if upper else 0)
+            | (ANOTHER_SPELLING if number + 1 < len(spellings) else 0)
+        )
+        if upper:
+            out += varint(upper)
+        for _, bit in PARTS:
+            senses = parts.get(bit)
+            if senses:
+                out.append(len(senses))
+                for sense in senses:
+                    out += varint(sense)
+        if bases:
+            out.append(len(bases))
+            for bit, base in bases:
+                out += bytes((bit, len(base))) + base.encode("ascii")
     return bytes(out)
 
 
@@ -310,8 +342,9 @@ whose SHA-256 is
 
 Changed for this app: only the words, their definitions, their order and the
 lists of irregular forms are kept, {words:,} words and phrases and {glosses:,}
-definitions. The examples and the links between words are left out, and what
-is kept is packed into one file.
+definitions. The examples, the notes that classify a pronoun and the links
+between words are left out, the meanings a word has with capitals are listed
+apart from those it has without, and what is kept is packed into one file.
 
 The source's own licence, word for word:
 
@@ -326,7 +359,7 @@ def main() -> None:
     source = Source(arguments.zip)
     words, glosses = parse(source)
     file = build(words, glosses)
-    text = notice(source, sum(1 for word in words.values() if word["senses"]), len(glosses))
+    text = notice(source, sum(1 for word in words.values() if word["spellings"]), len(glosses))
     if arguments.check:
         if unpacked(DICTIONARY.read_bytes()) != unpacked(file):
             sys.exit(f"{DICTIONARY.name} does not hold what this script writes")

@@ -16,8 +16,9 @@ whose SHA-256 is
 
 Changed for this app: only the words, their definitions, their order and the
 lists of irregular forms are kept, 127,360 words and phrases and 107,535
-definitions. The examples and the links between words are left out, and what
-is kept is packed into one file.
+definitions. The examples, the notes that classify a pronoun and the links
+between words are left out, the meanings a word has with capitals are listed
+apart from those it has without, and what is kept is packed into one file.
 
 The source's own licence, word for word:
 

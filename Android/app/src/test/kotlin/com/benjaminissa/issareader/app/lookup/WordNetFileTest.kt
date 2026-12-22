@@ -35,8 +35,7 @@ class WordNetFileTest {
             for ((word, record) in listOf(words.first(), words[words.size / 2], words.last())) {
                 val found = file.record(word)
                 assertNotNull(word, found)
-                assertEquals(word, record.senses, found?.senses)
-                assertEquals(word, record.bases, found?.bases)
+                assertEquals(word, record, found)
             }
         }
     }
@@ -47,11 +46,31 @@ class WordNetFileTest {
         var count = 0
         for ((word, record) in index.wordBlocks.asSequence().flatMap(file::words)) {
             assertTrue("“$word” after “$before”", word > before)
-            assertTrue("“$word” has neither a meaning nor a base form", record.senses.isNotEmpty() || record.bases.isNotEmpty())
+            assertTrue("“$word” has neither a meaning nor a base form", record.spellings.isNotEmpty() || record.bases.isNotEmpty())
             before = word
             count += 1
         }
         assertEquals(131_142, count)
+    }
+
+    @Test
+    fun `each way a word is written keeps its own meanings, and no other word's`() = shipped { index, file ->
+        for ((word, record) in index.wordBlocks.asSequence().flatMap(file::words)) {
+            for (spelling in record.spellings) {
+                assertEquals(word, spelling.written.lowercase())
+                assertTrue(word, spelling.senses.isNotEmpty() && spelling.senses.values.all { it.isNotEmpty() })
+            }
+            assertEquals(word, record.spellings.size, record.spellings.distinctBy { it.written }.size)
+        }
+        fun written(word: String) = file.record(word)?.spellings?.map { it.written }
+        // The first, a middle one and the last of the ways a word is written
+        // are read as they were packed, and so are the base forms beside them.
+        assertEquals(listOf("RAM", "Ram", "ram"), written("ram"))
+        assertEquals(listOf("cat"), file.record("cat")?.spellings?.filter { PartOfSpeech.VERB in it.senses }?.map { it.written })
+        assertEquals(listOf(PartOfSpeech.VERB to "sit"), file.record("sat")?.bases)
+        assertEquals(listOf("Sat"), written("sat"))
+        assertEquals(emptyList<String>(), written("ran"))
+        assertEquals(listOf(PartOfSpeech.VERB to "run"), file.record("ran")?.bases)
     }
 
     @Test
@@ -69,7 +88,7 @@ class WordNetFileTest {
 
     @Test
     fun `every definition a word names is there, the first and last of a block among them`() = shipped { index, file ->
-        val numbers = index.wordBlocks.asSequence().flatMap(file::words).flatMap { it.second.senses.values.flatten() }.toSet()
+        val numbers = index.wordBlocks.asSequence().flatMap(file::words).flatMap { (_, record) -> record.spellings.flatMap { it.senses.values.flatten() } }.toSet()
         assertEquals("every definition is some word's", (0..<107_535).toSet(), numbers)
         for (number in listOf(0, 1, 191, 192, 193, 383, 384, 107_534)) {
             assertTrue("$number", file.definition(number).isNotBlank())

@@ -20,27 +20,40 @@ internal object Inflection {
     }
 
     private fun bases(word: String, part: PartOfSpeech, file: WordNetFile): List<String> {
+        if (word in notForms) return emptyList()
         val record = file.record(word)
         val irregular = record?.bases?.filter { it.first == part }?.map { it.second }.orEmpty()
         if (irregular.isNotEmpty()) return irregular
-        val own = record?.senses?.keys.orEmpty()
+        val own = record?.parts.orEmpty()
         val shortest = when {
             own.isEmpty() -> 2
             // A word of its own that ends like a form of another: "alas" is
             // not two of anything, "seed" is not the past of "see", "forest"
             // is not the most fore. A longer base is safer to believe:
-            // "stranger" is a noun, and more strange.
+            // "stranger" is a noun, and more strange, and "agreed" is the past
+            // of "agree".
             part == PartOfSpeech.NOUN && PartOfSpeech.NOUN !in own -> return emptyList()
-            part == PartOfSpeech.VERB && word.endsWith("eed") -> return emptyList()
+            part == PartOfSpeech.VERB && word.endsWith("eed") -> 4
+            // No word of its own but "going" and "being" ends in "-ing" after
+            // a verb of two letters.
+            part == PartOfSpeech.VERB && word.endsWith("ing") -> 2
             part == PartOfSpeech.ADJECTIVE -> 5
             else -> 3
         }
         return listOfNotNull(regular(word, part).firstOrNull { it.length >= shortest && file.has(it, part) })
     }
 
+    /**
+     * The words that are spelled like a form of another and are not one to a
+     * reader: an evening levels nothing, a species is not a coin, and cola is
+     * not two colons.
+     */
+    private val notForms = setOf("cola", "corps", "dive", "evening", "genus", "offer", "offing", "shilling", "species")
+
     /** The words a regular ending could have been added to, likeliest first. */
     private fun regular(word: String, part: PartOfSpeech): List<String> = when (part) {
-        PartOfSpeech.NOUN -> if (word.endsWith("men")) listOf(word.dropLast(2) + "an") else withoutS(word)
+        // "amen" is not two of an "aman".
+        PartOfSpeech.NOUN -> if (word.endsWith("men") && word.length > 4) listOf(word.dropLast(2) + "an") else withoutS(word)
         PartOfSpeech.VERB -> when {
             word.endsWith("ied") -> listOf(word.dropLast(1), word.dropLast(3) + "y")
             word.endsWith("eed") -> listOf(word.dropLast(1))
@@ -97,5 +110,5 @@ internal object Inflection {
     private fun compared(stem: String): List<String> =
         if (stem.length > 2 && stem.last() == stem[stem.length - 2]) listOf(stem, stem.dropLast(1)) else stems(stem)
 
-    private fun WordNetFile.has(word: String, part: PartOfSpeech): Boolean = record(word)?.senses?.containsKey(part) == true
+    private fun WordNetFile.has(word: String, part: PartOfSpeech): Boolean = record(word)?.parts.orEmpty().contains(part)
 }

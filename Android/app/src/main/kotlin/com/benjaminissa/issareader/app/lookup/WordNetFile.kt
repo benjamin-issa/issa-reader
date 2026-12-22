@@ -10,8 +10,8 @@ import java.util.zip.CRC32
 import java.util.zip.Inflater
 
 /**
- * The parts of speech WordNet has, in the order a word's senses are shown,
- * with the bit each has in the dictionary file.
+ * The parts of speech WordNet has, in the order the dictionary file has them,
+ * with the bit each has there.
  */
 enum class PartOfSpeech(internal val bit: Int, val title: String) {
     NOUN(1, "noun"),
@@ -89,7 +89,7 @@ internal class WordNetIndex private constructor(
 
     companion object {
         private const val MAGIC = 0x49574E44
-        private const val VERSION = 1
+        private const val VERSION = 2
         private const val HEADER_LENGTH = 28
         private const val LONGEST_INDEX = 1 shl 20
 
@@ -132,13 +132,24 @@ internal class WordNetFile(private val bytes: DictionaryBytes, private val index
     /**
      * What the file says of one word.
      *
-     * @property written the word with its capitals: "Londoner".
-     * @property senses the numbers of its definitions, commonest first. Empty
-     *   for a word that is only a form of another, like "ran".
+     * @property spellings the ways it is written, in WordNet's order: "march"
+     *   is a walk and "March" a month. Empty for a word that is only a form of
+     *   another, like "ran".
      * @property bases the irregular forms it may be: "saw" is a form of the
      *   verb "see".
      */
-    class Record(val written: String, val senses: Map<PartOfSpeech, List<Int>>, val bases: List<Pair<PartOfSpeech, String>>)
+    data class Record(val spellings: List<Spelling>, val bases: List<Pair<PartOfSpeech, String>>) {
+        /** The parts of speech it is, however it is written. */
+        val parts: Set<PartOfSpeech> get() = spellings.flatMapTo(LinkedHashSet()) { it.senses.keys }
+    }
+
+    /**
+     * One way a word is written, and what it means written so.
+     *
+     * @property written the word with its capitals: "Londoner".
+     * @property senses the numbers of its definitions, commonest first.
+     */
+    data class Spelling(val written: String, val senses: Map<PartOfSpeech, List<Int>>)
 
     private val blocks = HashMap<Long, ByteArray>()
 
@@ -163,26 +174,34 @@ internal class WordNetFile(private val bytes: DictionaryBytes, private val index
     }
 
     private fun record(word: String, block: ByteBuffer): Record {
-        val flags = block.unsignedByte()
+        val spellings = mutableListOf<Spelling>()
+        val bases = mutableListOf<Pair<PartOfSpeech, String>>()
+        do {
+            val flags = block.unsignedByte()
+            val spelling = spelling(word, flags, block)
+            if (spelling.senses.isNotEmpty()) spellings += spelling
+            if (flags and IRREGULAR != 0) {
+                repeat(block.unsignedByte()) {
+                    val bit = block.unsignedByte()
+                    bases += PartOfSpeech.entries.first { it.bit == bit } to block.ascii(block.unsignedByte())
+                }
+            }
+        } while (flags and ANOTHER_SPELLING != 0)
+        return Record(spellings, bases)
+    }
+
+    private fun spelling(word: String, flags: Int, block: ByteBuffer): Spelling {
         val capitals = if (flags and CAPITALS != 0) block.varint() else 0L
         val senses = LinkedHashMap<PartOfSpeech, List<Int>>()
         for (part in PartOfSpeech.entries) {
             if (flags and part.bit != 0) senses[part] = List(block.unsignedByte()) { block.varint().toInt() }
-        }
-        val bases = if (flags and IRREGULAR == 0) {
-            emptyList()
-        } else {
-            List(block.unsignedByte()) {
-                val bit = block.unsignedByte()
-                PartOfSpeech.entries.first { it.bit == bit } to block.ascii(block.unsignedByte())
-            }
         }
         val written = if (capitals == 0L) {
             word
         } else {
             String(CharArray(word.length) { if (it < 63 && capitals shr it and 1L != 0L) word[it].uppercaseChar() else word[it] })
         }
-        return Record(written, senses, bases)
+        return Spelling(written, senses)
     }
 
     fun definition(number: Int): String {
@@ -219,6 +238,7 @@ internal class WordNetFile(private val bytes: DictionaryBytes, private val index
     private companion object {
         const val IRREGULAR = 16
         const val CAPITALS = 32
+        const val ANOTHER_SPELLING = 64
     }
 }
 
