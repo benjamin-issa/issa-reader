@@ -81,10 +81,12 @@ class EnglishDictionary internal constructor(
          * Whether a book's words are ones an English dictionary can answer
          * for: the book says it is in English, or does not say. "chair" in a
          * French book is not something to sit on.
+         *
+         * A book should give the code, and some a hand has made give the name.
          */
         fun covers(language: String?): Boolean {
             val primary = language.orEmpty().trim().lowercase(Locale.ROOT).split('-', '_').first()
-            return primary in setOf("", "en", "eng", "und")
+            return primary in setOf("", "en", "eng", "und") || primary.startsWith("english")
         }
 
         /** What the dictionary has for a word or a phrase as a book writes it. */

@@ -174,10 +174,10 @@ class EnglishDictionaryTest {
 
     @Test
     fun `English books, and books that do not say, are the ones it covers`() {
-        for (language in listOf("en", "en-GB", "EN_us", "eng", " en ", "", null, "und")) {
+        for (language in listOf("en", "en-GB", "EN_us", "eng", " en ", "", null, "und", "English", "english", "English (UK)", "English-GB")) {
             assertTrue("$language", EnglishDictionary.covers(language))
         }
-        for (language in listOf("fr", "de-DE", "enm", "x-klingon", "es", "ang")) {
+        for (language in listOf("fr", "de-DE", "enm", "x-klingon", "es", "ang", "French", "français", "Old English", "englisch")) {
             assertFalse(language, EnglishDictionary.covers(language))
         }
     }
