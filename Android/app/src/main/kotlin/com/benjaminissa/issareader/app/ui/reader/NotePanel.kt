@@ -131,10 +131,13 @@ internal fun PaperNotePanel(
     val paper = theme.background.color
     val edge = if (theme.isEInk) EInk.dialogOutline else 1.dp
     // The bars' own places whether or not they are showing: the panel must not
-    // jump when the controls come back over the page behind it.
+    // jump when the controls come back over the page behind it. What is at the
+    // sides moves the panel, and what is below is under its last line.
     val insets = WindowInsets.systemBarsIgnoringVisibility.union(WindowInsets.displayCutout)
-        .only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+    Box(
+        Modifier.fillMaxSize().windowInsetsPadding(insets.only(WindowInsetsSides.Horizontal)),
+        contentAlignment = Alignment.TopCenter,
+    ) {
         BottomSheet(
             state = state,
             onDismissRequest = onDismiss,
@@ -158,7 +161,7 @@ internal fun PaperNotePanel(
                     .background(paper, BottomSheetDefaults.ExpandedShape)
                     .semantics { paneTitle = title }
                     .testTag("reader.note")
-                    .windowInsetsPadding(insets),
+                    .windowInsetsPadding(insets.only(WindowInsetsSides.Bottom)),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 BottomSheetDefaults.DragHandle(
