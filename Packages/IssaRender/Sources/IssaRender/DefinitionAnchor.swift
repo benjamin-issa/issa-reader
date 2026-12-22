@@ -7,6 +7,11 @@ import Foundation
 public struct DefinitionAnchor {
     public let font: PlatformFont
     public let baseline: CGPoint
+
+    public init(font: PlatformFont, baseline: CGPoint) {
+        self.font = font
+        self.baseline = baseline
+    }
 }
 
 public extension ChapterLayout {

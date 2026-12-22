@@ -26,6 +26,10 @@ struct ReaderPlace {
     var offset: Int?
     /// The characters it covers: a page's, or a sentence's.
     var characters: NSRange
+    /// The first line of them alone, in a chapter that scrolls: a place already
+    /// saved is still this one only from inside that. Half a screen back is a
+    /// place of its own there, though the line saved before it is in view.
+    var line: NSRange?
     /// How far through the whole book it is.
     var overall: Double
     /// Whether the voice is there, playing or paused, so that its sentence is
@@ -247,10 +251,11 @@ extension ReaderModel {
             guard let page else { return false }
             // Already in front of the reader. On a spread it can be the right
             // page, and landing on that would shift both.
-            guard !isShown(page: page.index) else { return true }
+            guard !isInFront(fragment.flatMap(idHere), on: page) else { return true }
         }
         let before = (visit: visit, kept: placeKept, entry: entryWhenKept, words: wordsLeft)
-        if isVisiting {
+        let wasVisiting = isVisiting
+        if wasVisiting {
             visit?.turns = 0
             visit?.isNote = isNote
         } else {
@@ -279,6 +284,14 @@ extension ReaderModel {
         guard landed else {
             (visit, placeKept, entryWhenKept, wordsLeft) = (before.visit, before.kept, before.entry, before.words)
             return false
+        }
+        // A note's own link back leads to its mark, which was somewhere on the
+        // screen they left. A page that scrolls would put that at the top, and
+        // the reader a little way down from where they were.
+        if wasVisiting, isScrolling, let left = visit?.left, let offset = left.offset, let linkLanding,
+           left.chapter == chapterIndex, NSLocationInRange(linkLanding.character, left.characters)
+        {
+            land(onOffset: offset, because: .link)
         }
         // By place only: neither the link nor its words.
         IssaLog.info("link followed", [
@@ -350,22 +363,28 @@ extension ReaderModel {
         guard isVisiting else { return pageIsReadersAgain() }
         // Past either end of the book, or into a chapter that will not open.
         guard pageKey != before else { return false }
-        if endVisitIfBack() { return false }
+        if endVisitIfBack() {
+            // On their page, which is where it was. In a chapter that scrolls,
+            // near their line, and then it is where they have put it.
+            if isScrolling { positionOrigin = .chosen }
+            return isScrolling
+        }
         visit?.turns += turns
         guard let visit, abs(visit.turns) >= LinkVisit.turnsToAdopt else { return false }
         return adoptVisit()
     }
 
     /// The reader's finger has moved a page that scrolls, and it has come to
-    /// rest. For the scrolling page, which has no turns to count; nothing calls
-    /// it until there is one.
+    /// rest. For the scrolling page, which has no turns to count.
     ///
-    /// - Parameter screens: how far that is from where the last link landed.
-    ///   A full screen is what two turns are to a page.
+    /// - Parameters:
+    ///   - screens: how far that is from where the last link landed. A full
+    ///     screen is what two turns are to a page.
+    ///   - before: the height they took it from; see `isBack(at:from:)`.
     /// - Returns: as `readerTurned` does.
-    func readerScrolled(screensFromLanding screens: Double) -> Bool {
+    func readerScrolled(screensFromLanding screens: Double, from before: CGFloat? = nil) -> Bool {
         guard isVisiting else { return pageIsReadersAgain() }
-        if endVisitIfBack() { return false }
+        if endVisitIfBack(from: before) { return isScrolling }
         guard abs(screens) >= 1 else { return false }
         return adoptVisit()
     }
@@ -401,8 +420,8 @@ extension ReaderModel {
     /// Ends the visit if the reader's own place is on screen again, however
     /// they came by it: turned back to it, or followed a note's link back.
     @discardableResult
-    private func endVisitIfBack() -> Bool {
-        guard isVisiting, let place = readersPlace(), isShown(place) else { return false }
+    private func endVisitIfBack(from before: CGFloat? = nil) -> Bool {
+        guard isVisiting, let place = readersPlace(), isBack(at: place, from: before) else { return false }
         endVisit()
         return true
     }
@@ -471,7 +490,7 @@ extension ReaderModel {
     /// The model is kept while the voice reads on, and opening the book again
     /// must not find it where a link led.
     func closeOnReadersPlace() {
-        if pageIsAway, let place = readersPlace(), !isShown(place) { land(on: place) }
+        if pageIsAway, let place = readersPlace(), !isAt(place) { land(on: place) }
         releasePage()
     }
 

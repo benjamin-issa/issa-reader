@@ -35,7 +35,9 @@ enum TestEPUB {
     ///   at; needed whenever a chapter is narrated.
     /// - Parameter audioMediaType: what the manifest declares that file to be.
     /// - Parameter metadata: further `<metadata>` children, as markup.
-    /// - Parameter extras: further archive members — a DRM licence, say.
+    /// - Parameter extras: further archive members — a DRM licence, say. A page
+    ///   among them is in the manifest and not in the reading order, as a real
+    ///   book's is: a link is followed only to a file the manifest lists.
     static func data(
         title: String = "A Test Book", chapters: [Chapter], audio: Data? = nil,
         audioMediaType: String = "audio/wav", metadata: String = "",
@@ -58,6 +60,11 @@ enum TestEPUB {
         }
         if audio != nil {
             manifest += "\n<item id=\"narration\" href=\"narration.wav\" media-type=\"\(audioMediaType)\"/>"
+        }
+        for (index, extra) in extras.enumerated()
+        where extra.0.hasPrefix("OEBPS/") && extra.0.hasSuffix(".xhtml") {
+            manifest += "\n<item id=\"extra\(index)\" href=\"\(extra.0.dropFirst("OEBPS/".count))\" "
+                + "media-type=\"application/xhtml+xml\"/>"
         }
         let spine = chapters.map { "<itemref idref=\"\($0.id)\"/>" }.joined()
         let opf = """

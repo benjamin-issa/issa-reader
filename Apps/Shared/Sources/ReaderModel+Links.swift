@@ -133,7 +133,8 @@ extension ReaderModel {
         let note = await Task.detached(priority: .userInitiated) {
             NoteFinder.note(forLink: ordinal, in: document, of: package)
         }.value
-        guard asked.serial == linkSerial, asked.page == pageKey, asked.note == openNote else { return nil }
+        guard asked.serial == linkSerial, asked.page == pageKey, asked.note == openNote, !scrollIsHeld
+        else { return nil }
         if let note {
             open(note, at: mark)
         } else if case let .place(index, fragment) = target {
@@ -155,14 +156,40 @@ extension ReaderModel {
     /// The voice may have read on under it, and the page then goes where it
     /// would have been turned to.
     func closeNote() {
-        guard openNote != nil else { return }
+        if putNoteAway() { catchUpWithVoice() }
+    }
+
+    /// Takes the note off the page, and leaves the page where it is.
+    ///
+    /// - Returns: whether the voice has read on under it.
+    @discardableResult
+    func putNoteAway() -> Bool {
+        guard openNote != nil else { return false }
         let goes = voiceHasCarriedOn && !followSuspended && !isVisiting
         openNote = nil
-        guard goes, let entry = readalong?.activeEntry else { return }
-        let elsewhere = entry.textHref != currentSpineHref
-        let shown = layout?.page(containingFragment: entry.fragmentID).map { isShown(page: $0.index) } ?? false
-        guard elsewhere || (style.followNarration && !shown) else { return }
+        return goes
+    }
+
+    /// Sends the page after a voice that read on while something held it still.
+    ///
+    /// Into another chapter only when the voice crossed into it meanwhile. A
+    /// reader who had gone to another chapter by themselves is reading that.
+    func catchUpWithVoice() {
+        guard let entry = readalong?.activeEntry else { return }
+        if entry.textHref != currentSpineHref {
+            guard voiceWasHere else { return }
+        } else {
+            let shown = layout?.page(containingFragment: entry.fragmentID)
+                .map { isShown(fragment: entry.fragmentID, on: $0) } ?? false
+            guard style.followNarration, !shown else { return }
+        }
         Task { await turnToNarration() }
+    }
+
+    /// Keeps whether the voice is in the chapter on screen, as something begins
+    /// to hold the page still.
+    func noteWhetherVoiceIsHere() {
+        voiceWasHere = readalong?.activeEntry.map { $0.textHref == currentSpineHref } ?? false
     }
 
     /// Goes to the page the open note is printed on, which is a visit like any
@@ -176,7 +203,7 @@ extension ReaderModel {
 
     /// A note opened, or the last one closed.
     func noteOpennessChanged() {
-        if openNote == nil { noteLayout = nil }
+        if openNote == nil { noteLayout = nil } else { noteWhetherVoiceIsHere() }
         // Already away from the page for another reason, or still.
         guard !followSuspended, !isVisiting else { return }
         if openNote == nil { forgetPlaceKept() } else { entryWhenKept = readalong?.activeEntry }

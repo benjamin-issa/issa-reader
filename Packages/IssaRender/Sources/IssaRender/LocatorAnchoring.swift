@@ -80,6 +80,34 @@ public enum LocatorAnchoring {
         return nil
     }
 
+    /// The same, to the line: for a page that scrolls, where the place is the
+    /// line at the top and not whichever page a line is on.
+    ///
+    /// A place this app saves names the first sentence to *begin* on its page
+    /// and quotes from the top of it, some lines before. A page is found by
+    /// either. A line is not: going by the sentence, a book put down on one line
+    /// opened on another further on, every time. So the words at the place come
+    /// first here, looked for where the place says they were; and only a place
+    /// without both, which another app wrote, goes by its sentence.
+    public static func lineOffset(
+        for locator: ReadiumLocator, in text: String, fragmentRanges: [String: NSRange],
+    ) -> Int? {
+        if let offset = locator.locations?.charOffset, let quote = locator.text?.highlight,
+           let found = nearestOccurrence(of: quote, in: text, near: offset, before: locator.text?.before)
+        {
+            // The quote was trimmed. When there is nothing but the space that
+            // was trimmed between the two, the offset is the exact one.
+            let string = text as NSString
+            if offset >= 0, offset < found.location,
+               skippingWhitespace(from: offset, in: string, upTo: found.location) == found.location
+            {
+                return offset
+            }
+            return found.location
+        }
+        return characterOffset(for: locator, in: text, fragmentRanges: fragmentRanges)
+    }
+
     /// The character a progression names in text of `length`, or nil when the
     /// progression cannot name one.
     ///

@@ -20,7 +20,7 @@ extension ReaderModel {
     /// - Parameter hasEntry: whether the dictionary knows a term. Asked when
     ///   the reader presses the button and not before, as it takes a moment.
     func lookUp(where hasEntry: (String) -> Bool) -> LookUpTerm.Candidate? {
-        guard let found = lookUpTerm?.chosen(where: hasEntry) else { return nil }
+        guard let found = lookUpTerm?.chosen(drawn: selectionIsDrawn, where: hasEntry) else { return nil }
         narrowSelection(to: found.range)
         return found
     }
