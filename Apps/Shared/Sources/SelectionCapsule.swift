@@ -11,6 +11,10 @@ import SwiftUI
 /// decides how it comes and goes.
 struct SelectionCapsule: View {
     let model: ReaderModel
+    /// Shows what a dictionary says of the word pressed. Nil where there is no
+    /// one word, or the reader has turned Look Up off, and then its button is
+    /// not here either.
+    let onLookUp: (@MainActor () -> Void)?
     /// Opens Ask about the words selected. Nil where Ask is not offered, and
     /// then its button is not here either.
     let onAsk: (@MainActor () -> Void)?
@@ -41,6 +45,17 @@ struct SelectionCapsule: View {
                 }
             } label: {
                 Label("Highlight", systemImage: "highlighter")
+            }
+
+            if let onLookUp {
+                Button(action: onLookUp) {
+                    Label("Look Up", systemImage: "character.book.closed")
+                }
+                #if os(macOS)
+                // The keys every Mac app looks a word up with.
+                .keyboardShortcut("d", modifiers: [.control, .command])
+                #endif
+                .accessibilityIdentifier("reader.selection.lookUp")
             }
 
             if model.hasNarration {

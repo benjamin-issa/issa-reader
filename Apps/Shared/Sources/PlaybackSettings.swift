@@ -233,6 +233,14 @@ public final class PlaybackSettings {
         didSet { defaults.set(followsLinks, forKey: Self.followsLinksKey) }
     }
 
+    /// Whether the menu over selected text has Look Up in it.
+    ///
+    /// On from the start: it sends nothing until it is pressed, and what it
+    /// gives a word to is Apple's own dictionary.
+    public var showsLookUp: Bool {
+        didSet { defaults.set(showsLookUp, forKey: Self.showsLookUpKey) }
+    }
+
     /// Per-book departures from `readerStyle`, keyed by book uuid.
     ///
     /// Device-local and deliberately not synced: a size that suits a phone is
@@ -310,6 +318,7 @@ public final class PlaybackSettings {
     private static let pageTurnKey = "issa.pageTurn"
     private static let showsBookTitleKey = "issa.showBookTitle"
     private static let followsLinksKey = "issa.followLinks"
+    private static let showsLookUpKey = "issa.showLookUp"
     private static let faceMigrationKey = "issa.migratedDefaultFaceToLiterata"
 
     /// The observer token, in a box `deinit` can reach.
@@ -420,6 +429,7 @@ public final class PlaybackSettings {
         // absent key as off, and the title is a default, not a choice.
         showsBookTitle = store.object(forKey: Self.showsBookTitleKey) as? Bool ?? true
         followsLinks = store.object(forKey: Self.followsLinksKey) as? Bool ?? true
+        showsLookUp = store.object(forKey: Self.showsLookUpKey) as? Bool ?? true
         moveOffTheOldDefaultFace()
         // Assignments in `init` do not fire `didSet`, so the levels this build
         // just converted are written back by hand — once, and only when they

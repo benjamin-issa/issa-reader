@@ -95,8 +95,9 @@ public struct ReadingSettingsView: View {
             .paperRowBackground()
 
             #if !os(tvOS)
-            SettingsSection(note: "Tap a footnote to read it without leaving your page. Web links open in your browser.") {
+            SettingsSection(note: "Tap a footnote to read it without leaving your page. Web links open in your browser. Look Up gives the word to Apple's dictionary.") {
                 Toggle("Links and footnotes", isOn: $settings.followsLinks)
+                Toggle("Look Up", isOn: $settings.showsLookUp)
             } header: {
                 Text("In the text")
             }

@@ -276,12 +276,14 @@ struct VisitReturnButton: View {
 
 #if os(macOS)
 /// What the pointer and the keyboard add to a page with links in it: a hand
-/// over a link, and a ring round the one Tab has reached.
+/// over a link, a ring round the one Tab has reached, and the dictionary's
+/// definition where the word stands.
 struct PageLinkMarks: ViewModifier {
     let model: ReaderModel
     let placement: PagePlacement
     /// The link the keyboard is on.
     let keyed: ChapterLink?
+    let definition: DefinitionOverlay.Request?
 
     /// Whether the pointer is over a link in the text.
     @State private var isOverLink = false
@@ -303,6 +305,7 @@ struct PageLinkMarks: ViewModifier {
                 }
             }
             .pointerStyle(isOverLink ? .link : nil)
+            .overlay { DefinitionOverlay(definition).accessibilityHidden(true) }
             .overlay(alignment: .topLeading) {
                 ZStack(alignment: .topLeading) {
                     ForEach(Array(ring.enumerated()), id: \.offset) { _, rect in

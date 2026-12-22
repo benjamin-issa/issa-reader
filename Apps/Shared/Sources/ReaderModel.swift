@@ -4351,6 +4351,14 @@ public final class ReaderModel {
         return text.substring(with: selection).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// Draws the selection in to a part of itself; see `lookUp(where:)`. The
+    /// place that was pressed is still the place that was pressed.
+    func narrowSelection(to range: NSRange) {
+        guard let selection, range.length > 0,
+              NSEqualRanges(NSIntersectionRange(selection, range), range) else { return }
+        self.selection = range
+    }
+
     /// Starts a selection at a point, selecting the sentence there.
     ///
     /// A long press that selected one character would be useless, and a word is

@@ -253,7 +253,14 @@ public struct ReaderView: View {
     /// VoiceOver's place on the screen is the page.
     @AccessibilityFocusState private var pageIsSpokenTo: Bool
     #endif
+    #if os(iOS)
+    /// The dictionary's sheet, and what it was opened for.
+    @State private var showsDefinition = false
+    @State private var definedTerm = ""
+    #endif
     #if os(macOS)
+    /// The word the dictionary is showing at its place on the page.
+    @State private var definition: DefinitionOverlay.Request?
     /// The link the keyboard is on, reached with Tab.
     @State private var keyedLink: ChapterLink?
     #endif
@@ -314,7 +321,7 @@ public struct ReaderView: View {
         showsContents || showsSearch || showsAnnotations || showsTypography
         #else
         showsContents || showsPlayer || showsSearch || showsAnnotations || showsTypography || showsAsk
-            || model.openNote != nil
+            || showsDefinition || model.openNote != nil
         #endif
     }
 
@@ -674,6 +681,14 @@ public struct ReaderView: View {
         // A note in a window too narrow for a popover beside its mark, which is
         // the page's to hang; see `pageContent`.
         .sheet(item: openNote(shownAs: .panel)) { noteView($0) }
+        // Whether or not a dictionary knows the word: the system's own screen
+        // is where a reader who has none is offered one to download.
+        .sheet(isPresented: $showsDefinition) {
+            DefinitionView(term: definedTerm) { showsDefinition = false }
+                .ignoresSafeArea()
+                .presentationDetents([.medium, .large])
+                .latestPlaceAlert(model: model)
+        }
         #endif
         .onChange(of: model.openNote == nil) { _, closed in
             guard closed else { return }
@@ -1105,6 +1120,31 @@ public struct ReaderView: View {
         return { presentAskSheet(about: model.askHighlight()) }
     }
 
+    // MARK: - Look Up
+
+    /// The Look Up in the `SelectionCapsule`: about the word pressed, or a
+    /// selection drawn down to a phrase. Nil where there is no one thing to
+    /// look up.
+    private func lookUpSelection(placedBy placement: PagePlacement) -> (@MainActor () -> Void)? {
+        guard settings.showsLookUp, model.lookUpTerm != nil else { return nil }
+        return {
+            #if os(iOS)
+            guard let found = model.lookUp(where: DefinitionView.hasEntry(for:)) else { return }
+            definedTerm = found.text
+            showsDefinition = true
+            #elseif os(macOS)
+            guard let found = model.lookUp(where: DefinitionOverlay.hasEntry(for:)) else { return }
+            for (page, facing) in zip(model.shownPages, [false, true]) {
+                guard let anchor = model.layout?.definitionAnchor(for: found.range, on: page) else { continue }
+                definition = DefinitionOverlay.Request(
+                    word: found.text, font: anchor.font,
+                    baseline: placement.viewPoint(.init(point: anchor.baseline, facing: facing)))
+                break
+            }
+            #endif
+        }
+    }
+
     // MARK: - Links
 
     /// Follows a link in the text. Taken whether or not it can be opened: a
@@ -1120,7 +1160,10 @@ public struct ReaderView: View {
     /// Whether a tap on the page may follow a link: not with anything open over
     /// it, the Aa sheet at half height among them.
     private var followsTaps: Bool {
-        !(showsContents || showsPlayer || showsSearch || showsAnnotations || showsTypography || showsAsk
+        #if os(iOS)
+        if showsDefinition { return false }
+        #endif
+        return !(showsContents || showsPlayer || showsSearch || showsAnnotations || showsTypography || showsAsk
             || model.openNote != nil || model.latestPlaceOffer != nil)
     }
 
@@ -1668,14 +1711,17 @@ public struct ReaderView: View {
                     attachmentAnchor: .rect(.rect(markRect(placedBy: placement))), arrowEdge: .bottom
                 ) { noteView($0) }
                 #if os(macOS)
-                .modifier(PageLinkMarks(model: model, placement: placement, keyed: keyedLink))
+                .modifier(PageLinkMarks(
+                    model: model, placement: placement, keyed: keyedLink, definition: definition))
                 #endif
                 .overlay(alignment: .bottom) {
                     if model.selection != nil {
                         // With the footer drawn over the page's bottom, the
                         // menu would sit under it: lift it clear while the
                         // footer shows, and with the footer's own fade.
-                        SelectionCapsule(model: model, onAsk: askAboutSelection)
+                        SelectionCapsule(
+                            model: model, onLookUp: lookUpSelection(placedBy: placement),
+                            onAsk: askAboutSelection)
                             .transition(.opacity)
                             .padding(.bottom, model.style.fillsScreen && model.chromeVisible
                                 ? ReaderChrome.barHeight + chrome.safeAreaBottom - chrome.hardwareBottom : 0)
