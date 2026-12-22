@@ -47,6 +47,7 @@ object TestEpub {
         metadata: String = "",
         extras: List<Pair<String, ByteArray>> = emptyList(),
         navExtra: String = "",
+        language: String = "en",
     ): ByteArray {
         val container = """
             <?xml version="1.0" encoding="utf-8"?>
@@ -69,7 +70,7 @@ object TestEpub {
             |<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
             |<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
             |<dc:identifier id="uid">urn:uuid:issa-test-epub</dc:identifier>
-            |<dc:title>$title</dc:title><dc:language>en</dc:language>
+            |<dc:title>$title</dc:title><dc:language>$language</dc:language>
             |$metadata
             |</metadata>
             |<manifest>

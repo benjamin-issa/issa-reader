@@ -238,9 +238,12 @@ size of its input and output, the feature's version, event types and error codes
 They are sent over HTTPS. They do not include your questions, the answers or your
 books, and the developer receives none of it. Until you turn the feature on, the
 app does not start ML Kit at all, not even to check whether your device can run
-the model. If the model is not yet on your device, turning the feature on asks
-Android to download it from Google. What Google does with what it receives is
-governed by [Google's Privacy Policy](https://policies.google.com/privacy), and
+the model. If the model is not yet on your device, the app asks Android to
+download it from Google once this device is where your questions go: when you
+turn the feature on, unless an AI account you connected is your default; and
+otherwise when you choose this device to answer, in Settings › Ask AI or for a
+single question, or when that account is switched off, removed or no longer your
+default. What Google does with what it receives is governed by [Google's Privacy Policy](https://policies.google.com/privacy), and
 all of this stops when you turn the feature off.
 
 **Books you add from your files, or download from a catalog, are not sent to

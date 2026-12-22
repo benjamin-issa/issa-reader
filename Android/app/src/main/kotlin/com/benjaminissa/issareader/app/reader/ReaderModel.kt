@@ -3556,6 +3556,14 @@ class ReaderModel(
         private set
 
     /**
+     * Whether the reader drew the selection, rather than pressed and had the
+     * sentence chosen for them. Look Up hands a drawn phrase on whole when no
+     * dictionary here knows it.
+     */
+    internal var selectionIsDrawn: Boolean = false
+        private set
+
+    /**
      * Whether the selection on the page is one the reader made with their own
      * press, rather than one a Find-in-Book or cited-passage jump left marked.
      */
@@ -3579,6 +3587,7 @@ class ReaderModel(
         val index = layout.characterIndex(x, y, page) ?: return
         val range = layout.sentenceRange(index) { narratedEntry(it) != null } ?: layout.wordRange(index)
         selectionAnchor = index
+        selectionIsDrawn = false
         selection = range
         selectionChapter = chapterIndex
     }
@@ -3594,6 +3603,7 @@ class ReaderModel(
         val start = layout.wordRange(lower)?.location ?: lower
         val end = layout.wordRange(upper)?.end ?: upper
         selection = TextRange(start, maxOf(end - start, 1))
+        selectionIsDrawn = true
     }
 
     fun clearSelection() {

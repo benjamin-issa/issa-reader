@@ -75,12 +75,13 @@ class ReaderLookUpTest {
         narrated: Boolean = false,
         fontScale: Float = 1f,
         dictionary: EnglishDictionary? = dictionary(),
+        language: String = "en",
     ): ReaderModel {
         val ids = (0 until 40).map { "s$it" }
         val chapters = listOf("one", "two").map { name ->
             TestEpub.Chapter(name, name, ids.joinToString("") { "<p><span id=\"$it\">$sentence.</span></p>" }, narrated = if (narrated) ids else emptyList())
         }
-        val opening = ReaderOpening(TestEpub.data(chapters = chapters, audio = SilentAudio.wav(90)), narrated = narrated)
+        val opening = ReaderOpening(TestEpub.data(chapters = chapters, audio = SilentAudio.wav(90), language = language), narrated = narrated)
             .also { openings += it }
         val density = compose.activity.resources.displayMetrics.density.toDouble()
         val model = opening.model(scope, Dispatchers.Main, scale = density)
@@ -146,6 +147,39 @@ class ReaderLookUpTest {
             compose.waitUntil(5_000) { !shown("screen.lookUp") }
             compose.runOnIdle { model.clearSelection() }
         }
+    }
+
+    /**
+     * No dictionary here knows a French book's words, so the sheet can only say
+     * what was asked and hand it on. "harbour wall" stands for "pomme de terre":
+     * a phrase the reader drew is one thing, and its first word another.
+     */
+    @Test
+    fun `a phrase the reader drew is looked up whole, and one chosen for them is not`() {
+        val model = show(language = "fr")
+        val (id, word) = presses(model).first()
+        fun lookedUp(expected: String) {
+            compose.waitForIdle()
+            compose.onNodeWithTag("reader.selection.lookUp").performClick()
+            compose.waitUntil(5_000) { selected(model) == expected }
+            compose.onNode(hasText("Done")).performClick()
+            compose.waitUntil(5_000) { !shown("screen.lookUp") }
+        }
+        press(model, id, word)
+        compose.runOnIdle {
+            assertFalse(model.selectionIsDrawn)
+            val layout = checkNotNull(model.layout)
+            val start = checkNotNull(layout.fragmentRange(id)).location + sentence.indexOf("wall")
+            val rect = layout.rects(TextRange(start, 4), checkNotNull(model.currentPage)).first()
+            model.extendSelection(rect.x + rect.width / 2, rect.y + rect.height / 2)
+            assertEquals("harbour wall", model.selectedText)
+            assertTrue(model.selectionIsDrawn)
+        }
+        lookedUp("harbour wall")
+
+        press(model, id, word)
+        compose.runOnIdle { assertFalse(model.selectionIsDrawn) }
+        lookedUp(word)
     }
 
     @Test

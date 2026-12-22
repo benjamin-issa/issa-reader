@@ -633,6 +633,7 @@ fun ReaderView(
                     term, model.language, dictionary,
                     // Over the reader's own window, which is where another app comes back to.
                     remember(context) { DefinitionHandOff(context) },
+                    drawn = model.selectionIsDrawn,
                     onFound = { model.narrowSelection(it.range) },
                 ) { sheet = null }
             } else {
