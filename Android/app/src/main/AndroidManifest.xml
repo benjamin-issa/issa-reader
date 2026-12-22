@@ -50,6 +50,24 @@
         <intent>
             <action android:name="android.support.customtabs.action.CustomTabsService" />
         </intent>
+        <!--
+            Look Up's "Open in another app": the apps that define a word, asked
+            for with and without a type because a filter answers only one of
+            the two, and the apps that take text selected anywhere
+            (DefinitionHandOff). Without these the answer is none, and the
+            button is never offered.
+        -->
+        <intent>
+            <action android:name="android.intent.action.DEFINE" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.DEFINE" />
+            <data android:mimeType="text/plain" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.PROCESS_TEXT" />
+            <data android:mimeType="text/plain" />
+        </intent>
     </queries>
 
     <application
