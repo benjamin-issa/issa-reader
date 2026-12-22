@@ -193,12 +193,15 @@ fun ReaderModel.scrollBy(delta: Double): Double {
     if (to == scroll.top) return 0.0
     scroll.put(to, layout.characterAtOrBelow(to), layout)
     pageIndex = pageOfFirstLine(layout)
+    // Before a note open over the page goes, which had let go of the voice
+    // already: from the one to the other it is still the same letting go, and
+    // where the voice has got to meanwhile counts.
+    seeWhetherVoiceIsInView()
     links.pageScrolled()
     // The reader's own move, whenever it comes to be saved, and nothing for
     // the next reflow to hold on to but where they stop.
     positionOrigin = PositionOrigin.CHOSEN
     reflowPlace = null
-    seeWhetherVoiceIsInView()
     // The whole of it, exactly, unless an end stopped it: what is left over is
     // what a pull or a bounce is made of, and arithmetic is neither.
     return if (to == from + delta) delta else to - from
@@ -225,12 +228,14 @@ fun ReaderModel.scrollSettled() {
 private fun ReaderModel.scrolledFromLink() {
     val origin = wayBack ?: return
     val visit = visit
-    if (visit == null || hasScrolledBackTo(origin)) {
-        // Reading on from a place that is already theirs; or back at their own,
-        // by hand, and so not to the very line: where they stop is their move.
+    if (visit == null) {
+        // Reading on from a place that is already theirs.
         endVisit()
         return
     }
+    // Back at their own, by hand, and so not to the very line: where they stop
+    // is their move.
+    if (endVisitIfBack(origin, byHand = true) { hasScrolledBackTo(origin) }) return
     val landed = visit.landed.takeIf { it.chapter == chapterIndex }?.let { topOfLine(it.offset) }
     if (landed == null || abs(scroll.top - landed) >= scroll.extent.viewport) stayAtLinkedPlace()
 }
@@ -299,12 +304,15 @@ internal val ReaderModel.isVoiceInView: Boolean
  *
  * Only a voice that is speaking. One that is paused has no claim on the page
  * the reader goes on from by eye: see [ReaderModel.followSuspended].
+ *
+ * @param voiceWasHere whether the voice was in the chapter on screen before
+ *   the move this is asked after, for a move that went to another.
  */
-internal fun ReaderModel.seeWhetherVoiceIsInView() {
+internal fun ReaderModel.seeWhetherVoiceIsInView(voiceWasHere: Boolean = isVoiceInChapter) {
     // At a linked place the voice is let go of already, and that is not a
     // scroll's to change.
     if (!scrolls || isVisiting || readalong?.activeEntry == null) return
-    followSuspended = isPlaying && !isVoiceInView
+    lookAway(isPlaying && !isVoiceInView, voiceWasHere)
 }
 
 // The place.

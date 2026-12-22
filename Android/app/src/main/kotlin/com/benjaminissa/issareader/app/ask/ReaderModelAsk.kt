@@ -44,6 +44,9 @@ fun ReaderModel.askBoundary(): ReadingBoundary? = readingBoundary()?.let(::askBo
 fun ReaderModel.askBoundary(reaching: AskHighlight?): ReadingBoundary? {
     val base = askBoundary() ?: return null
     val highlight = reaching ?: return base
+    // Nothing lifts it past a place that is the voice's: what is on screen then
+    // is somewhere they have scrolled to, and may be in another chapter.
+    if (voiceHasThePlace) return base
     val pageEnd = visiblePageEnd() ?: return base
     val onScreen = highlight.clamped(base.copy(charOffset = maxOf(base.charOffset, pageEnd))) ?: return base
     return base.reaching(onScreen)

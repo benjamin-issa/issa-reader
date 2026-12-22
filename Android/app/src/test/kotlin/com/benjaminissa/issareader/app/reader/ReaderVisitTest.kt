@@ -566,8 +566,7 @@ class ReaderVisitTest : AppSuite() {
     }
 
     @Test
-    fun `Play on a linked page stays there and reads from it`() {
-        // With no voice yet, and with one paused back where the reader was.
+    fun `Play on a linked page reads from it with no voice yet, and else goes back to where the voice was paused`() {
         for (paused in listOf(false, true)) {
             ThreeNarratedChapters.run { open ->
                 val reading = open(null)
@@ -576,14 +575,21 @@ class ReaderVisitTest : AppSuite() {
                 reading.follow(2, "c2s15")
                 val linked = model.at
 
-                model.playFromVisiblePage()
+                // What the button on the page does.
+                model.togglePlayback()
                 assertTrue(waitUntil { model.isPlaying && !model.isVisiting })
                 givenTimeToMove()
 
-                assertEquals("paused $paused", linked, model.at)
-                assertEquals("paused $paused", href(2), model.readalong?.activeEntry?.textHref)
+                if (paused) {
+                    assertEquals(0 to reading.pageOf("c1s12"), model.chapterIndex to model.pageIndex)
+                    assertEquals("c1s12", model.readalong?.activeEntry?.fragmentId)
+                } else {
+                    assertEquals(linked, model.at)
+                    assertEquals(href(2), model.readalong?.activeEntry?.textHref)
+                    assertEquals(href(2), checkNotNull(reading.save()).locator.href)
+                }
                 assertNull("paused $paused", model.wayBack)
-                assertEquals("paused $paused", href(2), checkNotNull(reading.save()).locator.href)
+                assertFalse("paused $paused", model.followSuspended)
             }
         }
     }

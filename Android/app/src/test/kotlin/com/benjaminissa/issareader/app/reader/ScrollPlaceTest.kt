@@ -2,6 +2,7 @@ package com.benjaminissa.issareader.app.reader
 
 import com.benjaminissa.issareader.app.AppSuite
 import com.benjaminissa.issareader.app.ReaderOpening
+import com.benjaminissa.issareader.app.SilentAudio
 import com.benjaminissa.issareader.app.TestEpub
 import com.benjaminissa.issareader.app.close
 import com.benjaminissa.issareader.app.mainTest
@@ -164,10 +165,26 @@ class ScrollPlaceTest : AppSuite() {
             val place = checkNotNull(scrolling.save()).locator
             val back = open(epub, stored(place), false)
             val shown = checkNotNull(back.model.currentPage).characterRange
-            val sentence = place.sentenceId?.let { back.model.layout?.fragmentRange(it)?.location }
-            assertTrue("$shown has neither ${scrolling.model.scroll.anchor} nor $sentence", scrolling.model.scroll.anchor in shown || sentence != null && sentence in shown)
+            assertTrue("$shown has not ${scrolling.model.scroll.anchor}", scrolling.model.scroll.anchor in shown)
             assertNull(back.save())
         }
+    }
+
+    /** What pages go by first is the element a place names, and the first one to begin can be most of a screen further down. */
+    @Test
+    fun `a place saved scrolling in the middle of a long paragraph opens there by pages, and not at the next one`() = run { open ->
+        val long = (1..60).joinToString(" ") { "Sentence $it of a very long paragraph about the harbour." }
+        val epub = TestEpub.data(chapters = listOf(TestEpub.Chapter("ch1", "Chapter 1", "<p id=\"first\">$long</p><p id=\"last\">$long</p>")))
+        val scrolling = open(epub, null, true)
+        val next = scrolling.offsetOf("last")
+        // With the second paragraph beginning low on the screen.
+        scrolling.scrollTo(scrolling.lineOf(next) - pageSize.height * 0.9)
+        val anchor = scrolling.model.scroll.anchor
+        val place = checkNotNull(scrolling.save()).locator
+        assertEquals("first", place.sentenceId)
+        val back = open(epub, stored(place), false)
+        assertTrue(anchor in checkNotNull(back.model.currentPage).characterRange)
+        assertNull(back.save())
     }
 
     @Test
@@ -385,8 +402,6 @@ class ScrollPlaceTest : AppSuite() {
         val model = reading.model
         reading.play("c1s12", chapter = 1)
         assertTrue(model.turnChapter(forward = true))
-        // As the view does once the next chapter is on screen.
-        model.seeWhetherVoiceIsInView()
         assertTrue(model.followSuspended)
         reading.putVoice("c1s13", chapter = 1)
         givenTimeToCross()
@@ -420,6 +435,154 @@ class ScrollPlaceTest : AppSuite() {
         model.scroll.isMoving = true
         reading.putVoice("c1s22", chapter = 1)
         assertEquals(top, model.scroll.top, 0.0)
+    }
+
+    /** A sentence half off the screen was brought down into it from under the reader's eyes. */
+    @Test
+    fun `the voice coming to a sentence cut by the edge moves nothing, and is followed from the next`() = run { open ->
+        val reading = narrated(open)
+        val model = reading.model
+        reading.play("c1s1", chapter = 1)
+        val cut = checkNotNull(model.layout?.fragmentRange("c1s15"))
+        reading.scrollTo(checkNotNull(model.layout).lines.first { it.end > cut.location }.bottom + 1)
+        assertTrue(model.followSuspended)
+        val top = model.scroll.top
+        assertTrue("some of it has to be in view", model.isInView(cut.end - 2))
+
+        reading.putVoice("c1s15", chapter = 1)
+        assertEquals("the page moved", top, model.scroll.top, 0.0)
+        assertTrue(model.followSuspended)
+        reading.putVoice("c1s16", chapter = 1)
+        assertEquals(top, model.scroll.top, 0.0)
+        assertFalse("all of this one is there", model.followSuspended)
+    }
+
+    @Test
+    fun `closing the book scrolled away from the voice leaves the place with it`() {
+        for ((sentence, chapter) in listOf("c1s22" to 1, "c2s15" to 2)) {
+            for (playing in listOf(true, false)) {
+                run { open ->
+                    val case = "$sentence, playing $playing"
+                    val reading = narrated(open)
+                    val model = reading.model
+                    reading.play("c1s12", chapter = 1)
+                    model.scrollBy(-1_000_000.0)
+                    model.scrollSettled()
+                    reading.play(sentence, chapter)
+                    if (!playing) checkNotNull(model.readalong).player.pause()
+
+                    model.readerLeft()
+                    val written = reading.save()
+
+                    assertEquals(case, ThreeNarratedChapters.href(chapter), checkNotNull(written).locator.href)
+                    assertEquals(case, chapter - 1, model.chapterIndex)
+                    assertTrue("$case: the page is not at the voice", model.isVoiceInView)
+                    assertFalse(case, model.followSuspended)
+                }
+            }
+        }
+    }
+
+    /** Ask reads what they have read, and what they have scrolled to see is not that. */
+    @Test
+    fun `Ask stops at the voice for a reader who has scrolled away from it`() = run { open ->
+        val reading = narrated(open)
+        val model = reading.model
+        reading.play("c1s12", chapter = 1)
+        val sentence = checkNotNull(model.layout?.fragmentRange("c1s12"))
+        assertEquals(sentence.end, checkNotNull(model.readingBoundary()).charOffset)
+        // On past it in this chapter, and into the next.
+        model.scrollBy(1_000_000.0)
+        model.scrollSettled()
+        assertTrue(model.followSuspended)
+        assertEquals(sentence.end, checkNotNull(model.readingBoundary()).charOffset)
+        assertTrue(checkNotNull(model.visiblePageEnd()) <= sentence.end)
+        assertTrue(model.turnChapter(forward = true))
+        val boundary = checkNotNull(model.readingBoundary())
+        assertTrue("$boundary is past the voice", boundary.spineIndex == 0)
+        assertNull(model.visiblePageEnd())
+        assertEquals(0, model.placeChapterIndex)
+
+        // Read on to by the voice, and paused there: it is still theirs.
+        reading.play("c1s13", chapter = 1)
+        checkNotNull(model.readalong).player.pause()
+        assertEquals(0, checkNotNull(model.readingBoundary()).spineIndex)
+        assertEquals(ThreeNarratedChapters.href(1), checkNotNull(reading.save()).locator.href)
+    }
+
+    @Test
+    fun `pages chosen after scrolling away from the voice go to it while it speaks, and are the reader's once it does not`() {
+        for (playing in listOf(true, false)) {
+            run { open ->
+                val reading = narrated(open)
+                val model = reading.model
+                reading.play("c1s22", chapter = 1)
+                model.scrollBy(-1_000_000.0)
+                model.scrollSettled()
+                reading.play("c1s23", chapter = 1)
+                if (!playing) checkNotNull(model.readalong).player.pause()
+
+                model.showAs(scrolling = false)
+                givenTimeToCross()
+                if (playing) {
+                    assertFalse("the page is stuck, with nothing to scroll it by", model.followSuspended)
+                    assertEquals(model.layout?.pageContainingFragment("c1s23")?.index, model.pageIndex)
+                    checkNotNull(model.readalong).player.pause()
+                }
+                model.nextPage()
+                model.nextPage()
+                assertFalse("playing $playing", model.followSuspended)
+                assertEquals("playing $playing", model.placeOffset, checkNotNull(model.placeToSave()).range.location)
+                val page = checkNotNull(model.currentPage)
+                assertEquals(model.layout?.firstFragment(page), checkNotNull(reading.save()).locator.sentenceId)
+            }
+        }
+    }
+
+    @Test
+    fun `pages given their own width after the layout is changed are not a move`() = run { open ->
+        for (epub in listOf(plain, ThreeNarratedChapters.epub())) {
+            val reading = open(epub, null, true)
+            reading.scrollTo(reading.model.scroll.extent.furthest * 0.4 + 5)
+            assertNotNull(reading.save())
+            reading.model.showAs(scrolling = false)
+            // As a wide window does, whose column is narrower than its scroll.
+            for (size in listOf(PageSize(300.0, 420.0), PageSize(620.0, 380.0), pageSize)) {
+                reading.model.resize(size)
+                assertNull("$size", reading.save())
+            }
+        }
+    }
+
+    @Test
+    fun `Play goes to the voice wherever the reader has gone on to in silence`() = run { open ->
+        val reading = narrated(open)
+        val model = reading.model
+        reading.play("c1s22", chapter = 1)
+        checkNotNull(model.readalong).player.pause()
+        assertTrue(model.turnChapter(forward = true))
+        reading.scrollTo(pageSize.height * 2)
+        assertFalse(model.followSuspended)
+
+        assertTrue(checkNotNull(model.readalong).resume())
+        givenTimeToCross()
+
+        assertEquals("it plays in a chapter that is not on screen", 0, model.chapterIndex)
+        assertTrue(model.isVoiceInView)
+    }
+
+    @Test
+    fun `gone back a chapter with the voice playing, the place is still the voice's`() = run { open ->
+        val reading = narrated(open)
+        val model = reading.model
+        reading.play("c1s22", chapter = 1)
+        reading.play("c2s1", chapter = 2)
+        givenTimeToCross()
+        assertEquals(1, model.chapterIndex)
+        assertTrue(model.turnChapter(forward = false))
+        assertEquals(0, model.chapterIndex)
+        assertTrue(model.followSuspended)
+        assertEquals(ThreeNarratedChapters.href(2), checkNotNull(model.placeToSave()).locator.href)
     }
 
     @Test
@@ -754,6 +917,34 @@ class ScrollPlaceTest : AppSuite() {
         assertTrue("it is the reader's hand that moved the page", model.followSuspended)
         givenTimeToCross()
         assertEquals("and they are left where they went", top + 9, model.scroll.top, 0.5)
+    }
+
+    @Test
+    fun `a scroll that puts a note away does not lose a voice that crossed into another chapter meanwhile`() = run { open ->
+        val epub = TestEpub.data(
+            chapters = listOf("one", "two").map { name ->
+                TestEpub.Chapter(
+                    name, name,
+                    (0 until 30).joinToString("") { "<p><span id=\"$name$it\">Sentence $it of chapter $name, long enough to run to a line or two of the page.</span><a href=\"notes.xhtml#n1\">1</a></p>" },
+                    narrated = (0 until 30).map { "$name$it" },
+                )
+            } + TestEpub.Chapter("notes", "Notes", "<p id=\"n1\"><a href=\"one.xhtml#one1\">1</a> What is said of it in the note.</p><p>Another.</p>"),
+            audio = SilentAudio.wav(70),
+        )
+        val reading = open(epub, null, true)
+        val model = reading.model
+        reading.playHere("one2")
+        reading.openNote(1)
+        val next = checkNotNull(model.epubPackage).spine[1].href
+        assertTrue(checkNotNull(model.readalong).play(checkNotNull(model.timeline?.exactEntryForFragment("two3", next))))
+        assertEquals(next, reading.place.href)
+
+        reading.scrollTo(model.scroll.top + 40)
+
+        assertNull(model.links.note)
+        assertTrue(model.followSuspended)
+        assertEquals("what was heard is thrown away", next, reading.place.href)
+        assertEquals(0, model.chapterIndex)
     }
 
     @Test

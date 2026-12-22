@@ -151,8 +151,15 @@ class FollowSuspendedTest : AppSuite() {
 
         val reading = open(null)
         val here = reading.model.pageKey
+        // The page is the voice's to move as the reader looks away, and it is
+        // speaking: one that is paused leaves the place to the pages they turn.
+        suspend fun voiceOn(sentence: String) {
+            val entry = checkNotNull(reading.model.timeline?.exactEntryForFragment(sentence, href(1)))
+            assertTrue(checkNotNull(reading.model.readalong).play(entry))
+        }
+        voiceOn("c1s12")
         reading.model.followSuspended = true
-        reading.putVoice(on = "c1s28", chapter = 1)
+        voiceOn("c1s28")
         // The reader looks about, on the page and off it.
         reading.model.previousPage()
 
@@ -164,6 +171,7 @@ class FollowSuspendedTest : AppSuite() {
     @Test
     fun `a voice in another chapter is where the book is next opened`() = ThreeNarratedChapters.run { open ->
         val reading = open(null)
+        reading.putVoice(on = "c1s12", chapter = 1)
         reading.model.followSuspended = true
         reading.putVoice(on = "c2s20", chapter = 2)
 
@@ -180,10 +188,31 @@ class FollowSuspendedTest : AppSuite() {
         assertEquals(again.pageOf("c2s20"), again.model.pageIndex)
     }
 
+    /** It was moving no page of theirs when they looked away, so there is none for it to take along. */
+    @Test
+    fun `a voice that was not on the page has no claim on the place`() {
+        // In no chapter yet, and in another than the one on screen.
+        for (elsewhere in listOf(false, true)) {
+            ThreeNarratedChapters.run { open ->
+                val reading = open(null)
+                val model = reading.model
+                if (elsewhere) {
+                    reading.putVoice(on = "c2s3", chapter = 2)
+                    givenTimeToCross()
+                    model.go(toChapter = 0, fragment = "c1s12")
+                }
+                model.followSuspended = true
+                reading.putVoice(on = "c2s20", chapter = 2)
+                assertEquals("elsewhere $elsewhere", href(1), checkNotNull(model.placeToSave()).locator.href)
+            }
+        }
+    }
+
     /** One sentence after another, in a chapter with no page here to tell them apart by. */
     @Test
     fun `each sentence of another chapter is a place of its own`() = ThreeNarratedChapters.run { open ->
         val reading = open(null)
+        reading.putVoice(on = "c1s12", chapter = 1)
         reading.model.followSuspended = true
         for (sentence in listOf("c2s0", "c2s15", "c2s29")) {
             reading.putVoice(on = sentence, chapter = 2)
@@ -228,6 +257,7 @@ class FollowSuspendedTest : AppSuite() {
     fun `following again, the page is the place`() = ThreeNarratedChapters.run { open ->
         val reading = open(null)
         val model = reading.model
+        reading.putVoice(on = "c1s12", chapter = 1)
         model.followSuspended = true
         reading.putVoice(on = "c2s20", chapter = 2)
         checkNotNull(reading.save())
