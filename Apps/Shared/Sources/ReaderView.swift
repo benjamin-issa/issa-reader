@@ -1706,9 +1706,12 @@ public struct ReaderView: View {
                     if !down { touches.released() }
                 }
                 // A note at its mark, where the window has room for it there.
+                // On whichever side of it the system finds that room: a side
+                // named here is kept to, over a mark in the page's first line
+                // too, and the note is cut off at the top of the screen.
                 .popover(
                     item: openNote(shownAs: .popover),
-                    attachmentAnchor: .rect(.rect(markRect(placedBy: placement))), arrowEdge: .bottom
+                    attachmentAnchor: .rect(.rect(markRect(placedBy: placement))),
                 ) { noteView($0) }
                 #if os(macOS)
                 .modifier(PageLinkMarks(
@@ -1980,12 +1983,20 @@ public struct ReaderView: View {
                     .transition(.opacity)
             }
         }
-        .padding(.bottom, (model.chromeVisible ? ReaderChrome.barHeight : 0)
-            + (model.style.fillsScreen ? chrome.safeAreaBottom - chrome.hardwareBottom : 0))
+        .padding(.bottom, visitReturnClearance(in: chrome))
         .allowsHitTesting(chromeTakesTouches && !turner.curlIsAnimating)
         .animation(.easeInOut(duration: 0.2), value: shows)
         .animation(.easeInOut(duration: 0.2), value: model.chromeVisible)
         .animation(.easeInOut(duration: 0.2), value: model.visit == nil)
+    }
+
+    /// How far above the foot of the page the way back stands.
+    private func visitReturnClearance(in chrome: ReaderChrome) -> CGFloat {
+        let below: CGFloat = model.style.fillsScreen ? chrome.safeAreaBottom - chrome.hardwareBottom : 0
+        if model.chromeVisible { return below + ReaderChrome.barHeight }
+        // Off the very edge of a phone with a Home button, or a Mac's window,
+        // where nothing is kept clear.
+        return chrome.safeAreaBottom == 0 ? below + Metrics.spacing8 : below
     }
     #endif
 

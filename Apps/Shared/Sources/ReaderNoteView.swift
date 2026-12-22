@@ -43,8 +43,10 @@ struct ReaderNoteView: View {
 
     /// A popover's width, or the window's where that is less.
     private static let popoverWidth: CGFloat = 400
-    /// How much of the window a note may cover to begin with.
-    private static let share: CGFloat = 0.5
+    /// How much of the window's height a note may cover to begin with. A
+    /// popover stands above its mark or below it, so less than half always
+    /// fits on one side or the other.
+    private var share: CGFloat { presentation == .panel ? 0.5 : 0.4 }
 
     private var width: CGFloat {
         switch presentation {
@@ -63,7 +65,7 @@ struct ReaderNoteView: View {
     var body: some View {
         let layout = model.layout(of: open, width: column)
         let natural = naturalHeight(layout)
-        let start = max(min(natural, window.height * Self.share), 1)
+        let start = max(min(natural, window.height * share), 1)
         VStack(spacing: 0) {
             header
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerHeight = $0 }
@@ -232,7 +234,10 @@ private struct NotePanelStyle: ViewModifier {
                 .presentationBackground(background)
         case .popover:
             content
-                .frame(width: width, height: start)
+                .frame(width: width)
+                // Asked for and not insisted on: in a window short of room the
+                // system gives it less, and the note scrolls in that.
+                .frame(idealHeight: start, maxHeight: start)
                 .presentationBackground(background)
                 #if os(iOS)
                 // A phone on its side has the width for one and is still a
