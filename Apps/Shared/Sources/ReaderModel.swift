@@ -321,7 +321,9 @@ public final class ReaderModel {
         }
         // A chapter that will not open says so over the page
         // (`reportUnloadable`), and the reader stays where they were.
-        guard let index = landing?.index, loadChapterNow(index, restoring: landing?.restoring) else {
+        guard let index = landing?.index,
+              loadChapterNow(index, restoring: landing?.restoring, because: .latestPlace)
+        else {
             IssaLog.info("latest place answered", ["book": book.uuid, "answer": "goThereFailed"])
             latestPlaceBusy = false
             releaseLatestPlaceHold()
@@ -460,7 +462,13 @@ public final class ReaderModel {
     /// re-found after a re-pagination, exactly as the one page is everywhere
     /// else. A spread is any two pages side by side, not only an even and an
     /// odd one, so opening the phone never moves the reader to make a pair.
+    ///
+    /// Moved by `land(on:at:because:)` and by nothing else in the app, so that
+    /// every move says why it was made. Settable because a test stands the
+    /// reader on a page by setting it.
     public var pageIndex = 0
+    /// The last landing: which page, why, and the character it was found from.
+    private(set) var landing: PageLanding?
     /// How many pages stand side by side: two in a spread on iPhone Duo's inner
     /// display held wide (`ReaderLayout`), one everywhere else. Set by the view
     /// before it lays the chapter out, and every turn steps by it.
@@ -487,6 +495,44 @@ public final class ReaderModel {
 
     public var pageKey: PageKey {
         PageKey(chapter: chapterIndex, page: pageIndex, revision: layoutRevision)
+    }
+
+    /// Puts the reader on a page of the chapter on screen, and says why.
+    ///
+    /// The one door every move of the page comes through: a turn, a jump, the
+    /// voice, a reflow. It decides nothing. Whether the page should move, what
+    /// the move makes of the saved position (`positionOrigin`) and whether it
+    /// is saved are the caller's, because they differ between moves that land
+    /// the same way.
+    ///
+    /// - Parameters:
+    ///   - page: the page, or in a spread the left one.
+    ///   - offset: the character the page was found from, when there was one;
+    ///     see `PageLanding.offset`.
+    func land(on page: Int, at offset: Int? = nil, because reason: PageMove) {
+        pageIndex = page
+        landing = PageLanding(
+            reason: reason, key: pageKey, offset: offset, serial: (landing?.serial ?? 0) &+ 1)
+    }
+
+    /// Lands on the page an element of this chapter is on.
+    ///
+    /// - Returns: whether it is in this chapter. Nothing moves when it is not.
+    @discardableResult
+    func land(onFragment fragment: String, because reason: PageMove) -> Bool {
+        guard let layout, let page = layout.page(containingFragment: fragment) else { return false }
+        land(on: page.index, at: layout.fragmentRange(for: fragment)?.location, because: reason)
+        return true
+    }
+
+    /// Lands on the page a character of this chapter is on.
+    ///
+    /// - Returns: whether there was a page to land on. Nothing moves when not.
+    @discardableResult
+    func land(onOffset offset: Int, because reason: PageMove) -> Bool {
+        guard let page = layout?.page(containingOffset: offset) else { return false }
+        land(on: page.index, at: offset, because: reason)
+        return true
     }
 
     /// The chapters either side of this one, laid out before anyone turns to
@@ -1375,7 +1421,7 @@ public final class ReaderModel {
 
             // A chapter that failed to parse already set `.failed`; overwriting
             // it with `.ready` showed a blank page and no explanation at all.
-            var loaded = await loadChapter(chapterIndex, restoring: restoring)
+            var loaded = await loadChapter(chapterIndex, restoring: restoring, because: .opened)
 
             // A resolved landing chapter can still be unreadable — a resume by
             // progression names the byte-weighted spine item without checking
@@ -1396,7 +1442,7 @@ public final class ReaderModel {
                     ])
                     chapterIndex = fallback
                     restoring = nil
-                    loaded = await loadChapter(chapterIndex, restoring: restoring)
+                    loaded = await loadChapter(chapterIndex, restoring: restoring, because: .opened)
                     // The landing chapter's failure set `.failed`, and the book
                     // has now opened after all: still opening, not failed.
                     // Left alone, the reader showed "Couldn't open this book"
@@ -2249,7 +2295,7 @@ public final class ReaderModel {
             if style.followNarration, let layout, document == currentSpineHref,
                let page = layout.page(containingFragment: fragment),
                !isShown(page: page.index) {
-                pageIndex = page.index
+                land(on: page.index, at: layout.fragmentRange(for: fragment)?.location, because: .narration)
                 moved = true
             }
             // Narration arriving somewhere is not the reader choosing to be
@@ -2722,10 +2768,14 @@ public final class ReaderModel {
 
     /// Turns the book to the page a narrated fragment is on, loading its chapter.
     ///
-    /// - Parameter origin: `.derived` for a chapter the voice crossed into;
-    ///   `.chosen` when the reader named the place, as a cue does.
+    /// - Parameters:
+    ///   - origin: `.derived` for a chapter the voice crossed into; `.chosen`
+    ///     when the reader named the place, as a cue does.
+    ///   - reason: `.returnToVoice` when it is the reader who has come back to
+    ///     the voice, and not the voice that has gone on.
     private func followNarration(
         toDocument href: String, fragment: String?, origin: PositionOrigin = .derived,
+        because reason: PageMove = .narration,
     ) async {
         guard let package,
               let index = package.spine.firstIndex(where: { $0.href == href }),
@@ -2736,7 +2786,7 @@ public final class ReaderModel {
                 locations: .init(fragments: [$0]),
             )
         }
-        guard await loadChapter(index, restoring: anchor) else { return }
+        guard await loadChapter(index, restoring: anchor, because: reason) else { return }
         // By default a chapter the voice crossed into, not one the reader
         // picked. The fragment change that precedes this cannot classify it —
         // the sentence belongs to the *next* document, so it never resolves in
@@ -2782,7 +2832,8 @@ public final class ReaderModel {
     /// Puts the page on the sentence the voice is on.
     private func turnToNarration() async {
         guard let entry = readalong?.activeEntry else { return }
-        await followNarration(toDocument: entry.textHref, fragment: entry.fragmentID)
+        await followNarration(
+            toDocument: entry.textHref, fragment: entry.fragmentID, because: .returnToVoice)
         // `followNarration` returns early when the chapter is already loaded,
         // which is the common case — the page still has to move.
         //
@@ -2793,7 +2844,8 @@ public final class ReaderModel {
               let page = layout.page(containingFragment: entry.fragmentID),
               !isShown(page: page.index)
         else { return }
-        pageIndex = page.index
+        land(on: page.index, at: layout.fragmentRange(for: entry.fragmentID)?.location,
+             because: .returnToVoice)
         // Catching up with the voice is the textbook derived move, and it was
         // being written under whatever label the reader's last deliberate one
         // left behind — with the guard disarmed. It also has to be saved: an
@@ -3201,12 +3253,9 @@ public final class ReaderModel {
         let fragment = currentPage.flatMap { layout?.firstFragment(beginningOn: $0) }
             ?? firstFragmentOnCurrentPage()
         let anchor = currentPage?.characterRange.location ?? 0
-        guard await loadChapter(chapterIndex), let layout else { return }
-        if let fragment, let page = layout.page(containingFragment: fragment) {
-            pageIndex = page.index
-        } else {
-            pageIndex = Self.pageIndex(holding: anchor, in: layout)
-        }
+        guard await loadChapter(chapterIndex, because: .reflow), let layout else { return }
+        if let fragment, land(onFragment: fragment, because: .reflow) { return }
+        land(on: Self.pageIndex(holding: anchor, in: layout), at: anchor, because: .reflow)
     }
 
     /// The page an anchor is on.
@@ -3249,7 +3298,7 @@ public final class ReaderModel {
         // what a fresh one at the new size would be, and must not be kept as a
         // neighbour once the reader turns away from it.
         layoutKey = nil
-        pageIndex = Self.pageIndex(holding: anchor, in: layout)
+        land(on: Self.pageIndex(holding: anchor, in: layout), at: anchor, because: .reflow)
         reflowPlace = (anchor, chapterIndex, pageIndex)
     }
 
@@ -3264,19 +3313,23 @@ public final class ReaderModel {
     /// and quoted the old chapter's text, then persisted it. Turning back a page
     /// from that state moved the reader forwards.
     @discardableResult
-    private func loadChapter(_ index: Int, restoring locator: ReadiumLocator? = nil) async -> Bool {
-        loadChapterNow(index, restoring: locator)
+    private func loadChapter(
+        _ index: Int, restoring locator: ReadiumLocator? = nil, because reason: PageMove,
+    ) async -> Bool {
+        loadChapterNow(index, restoring: locator, because: reason)
     }
 
     /// `loadChapter`, without a suspension: for Go There, which has to land
     /// in one step so that nothing a closing screen does can come between the
     /// chapter loading and the page being settled.
     @discardableResult
-    private func loadChapterNow(_ index: Int, restoring locator: ReadiumLocator? = nil) -> Bool {
+    private func loadChapterNow(
+        _ index: Int, restoring locator: ReadiumLocator? = nil, because reason: PageMove,
+    ) -> Bool {
         guard let package, package.spine.indices.contains(index) else { return false }
         let key = neighbourKey
         guard let layout = prepareOrReport(index) else { return false }
-        commit(layout, chapter: index, key: key, restoring: locator)
+        commit(layout, chapter: index, key: key, restoring: locator, because: reason)
         return true
     }
 
@@ -3318,7 +3371,7 @@ public final class ReaderModel {
     /// together, once nothing can still throw.
     private func commit(
         _ layout: ChapterLayout, chapter index: Int, key: NeighbourKey?,
-        restoring locator: ReadiumLocator? = nil,
+        restoring locator: ReadiumLocator? = nil, because reason: PageMove,
     ) {
         let left = self.layout.map {
             LeftChapter(layout: $0, chapter: chapterIndex, key: layoutKey, ranges: anchoredRanges)
@@ -3332,7 +3385,11 @@ public final class ReaderModel {
         // that failed to load must leave the one on screen — and its anchors —
         // alone.
         anchorAnnotations()
-        pageIndex = Self.pageIndex(restoring: locator, in: layout)
+        if let offset = Self.offset(restoring: locator, in: layout) {
+            land(on: layout.page(containingOffset: offset)?.index ?? 0, at: offset, because: reason)
+        } else {
+            land(on: 0, because: reason)
+        }
         keepNeighbours(leaving: left)
     }
 
@@ -3340,10 +3397,18 @@ public final class ReaderModel {
     /// when the locator cannot be placed in it. One rule for the chapter load
     /// and for a check asking whether a newer place is already on screen.
     static func pageIndex(restoring locator: ReadiumLocator?, in layout: ChapterLayout) -> Int {
-        guard let locator, let offset = LocatorAnchoring.characterOffset(
-            for: locator, in: layout.attributedText.string, fragmentRanges: layout.fragmentRanges,
-        ), let page = layout.page(containingOffset: offset) else { return 0 }
+        guard let offset = offset(restoring: locator, in: layout),
+              let page = layout.page(containingOffset: offset) else { return 0 }
         return page.index
+    }
+
+    /// The character of a laid-out chapter a locator restores to, or nil when
+    /// it cannot be placed in it.
+    private static func offset(restoring locator: ReadiumLocator?, in layout: ChapterLayout) -> Int? {
+        locator.flatMap {
+            LocatorAnchoring.characterOffset(
+                for: $0, in: layout.attributedText.string, fragmentRanges: layout.fragmentRanges)
+        }
     }
 
     /// Says that a chapter would not open.
@@ -3382,7 +3447,7 @@ public final class ReaderModel {
         guard let layout else { return }
         positionOrigin = .chosen
         if pageIndex + max(pagesShown, 1) < layout.pages.count {
-            pageIndex += max(pagesShown, 1)
+            land(on: pageIndex + max(pagesShown, 1), because: .pageTurn)
         } else if let package, chapterIndex + 1 < package.spine.count {
             await move(toChapter: chapterIndex + 1, landingOnLastPage: false)
         }
@@ -3394,7 +3459,7 @@ public final class ReaderModel {
         guard layout != nil else { return }
         positionOrigin = .chosen
         if pageIndex > 0 {
-            pageIndex = max(pageIndex - max(pagesShown, 1), 0)
+            land(on: max(pageIndex - max(pagesShown, 1), 0), because: .pageTurn)
         } else if chapterIndex > 0 {
             await move(toChapter: chapterIndex - 1, landingOnLastPage: true)
         }
@@ -3432,11 +3497,12 @@ public final class ReaderModel {
         // A prepared neighbour is the next chapter or the one before, which is
         // all `nextPage` and `previousPage` ever ask for.
         assert(index == chapterIndex + (landingOnLastPage ? -1 : 1))
+        let reason: PageMove = landingOnLastPage ? .previousChapter : .nextChapter
         if let neighbour = usableNeighbour(forward: !landingOnLastPage) {
             switch neighbour.state {
             case let .ready(prepared, skipped):
-                commit(prepared.layout, chapter: prepared.index, key: neighbour.key)
-                land(onLastPage: landingOnLastPage, skipped: skipped)
+                commit(prepared.layout, chapter: prepared.index, key: neighbour.key, because: reason)
+                arrive(onLastPage: landingOnLastPage, skipped: skipped, because: reason)
                 return
             case let .nowhere(skipped):
                 cannotLand(skipped: skipped)
@@ -3460,14 +3526,14 @@ public final class ReaderModel {
             cannotLand(skipped: walk.skipped)
             return
         }
-        commit(landing.layout, chapter: landing.index, key: key)
-        land(onLastPage: landingOnLastPage, skipped: walk.skipped)
+        commit(landing.layout, chapter: landing.index, key: key, because: reason)
+        arrive(onLastPage: landingOnLastPage, skipped: walk.skipped, because: reason)
     }
 
     /// The page a turn across a chapter boundary arrives on, and what it says
     /// about any chapter it had to step over.
-    private func land(onLastPage: Bool, skipped: [Int]) {
-        pageIndex = onLastPage ? max((layout?.pages.count ?? 1) - max(pagesShown, 1), 0) : 0
+    private func arrive(onLastPage: Bool, skipped: [Int], because reason: PageMove) {
+        land(on: onLastPage ? max((layout?.pages.count ?? 1) - max(pagesShown, 1), 0) : 0, because: reason)
         if let first = skipped.first {
             let title = title(inSpineItem: first, atOffset: 0)
             postNotice(ChapterNotice(message: title.map {
@@ -3808,17 +3874,20 @@ public final class ReaderModel {
     }
 
     public func go(toChapter index: Int, fragment: String? = nil) async {
+        await go(toChapter: index, fragment: fragment, because: .contents)
+    }
+
+    /// The same jump, for a caller that is not the contents list.
+    func go(toChapter index: Int, fragment: String?, because reason: PageMove) async {
         // On failure `layout` still holds the previous chapter, and every
         // offset below would resolve against it — and then be saved as the
         // reader's own choice, which is the one write the guard may not
         // refuse. Same for the other two jumps below.
-        guard await loadChapter(index) else { return }
+        guard await loadChapter(index, because: reason) else { return }
         positionOrigin = .chosen
         // Books that pack many chapters into one spine file need the fragment to
         // land anywhere useful; without it every entry opens page one.
-        if let fragment, let layout, let page = layout.page(containingFragment: fragment) {
-            pageIndex = page.index
-        }
+        if let fragment { land(onFragment: fragment, because: reason) }
         scheduleSave()
     }
 
@@ -3829,17 +3898,14 @@ public final class ReaderModel {
         guard let target = bookPages?.target(for: query), let package else { return false }
         switch target {
         case let .fragment(spineIndex, fragment):
-            if spineIndex == chapterIndex, let layout {
+            if spineIndex == chapterIndex, layout != nil {
                 positionOrigin = .chosen
-                if let fragment, let page = layout.page(containingFragment: fragment) {
-                    pageIndex = page.index
-                } else {
-                    pageIndex = 0
-                }
+                let found = fragment.map { land(onFragment: $0, because: .pageNumber) } ?? false
+                if !found { land(on: 0, because: .pageNumber) }
                 scheduleSave()
                 return true
             }
-            await go(toChapter: spineIndex, fragment: fragment)
+            await go(toChapter: spineIndex, fragment: fragment, because: .pageNumber)
             return true
         case let .progression(spineIndex, progression):
             guard package.spine.indices.contains(spineIndex) else { return false }
@@ -3849,15 +3915,12 @@ public final class ReaderModel {
                 locations: .init(progression: progression),
             )
             if spineIndex == chapterIndex, let layout {
-                if let offset = LocatorAnchoring.characterOffset(
-                    for: locator, in: layout.attributedText.string, fragmentRanges: layout.fragmentRanges,
-                ), let page = layout.page(containingOffset: offset) {
-                    pageIndex = page.index
-                } else {
-                    pageIndex = 0
-                }
+                let found = Self.offset(restoring: locator, in: layout)
+                    .map { land(onOffset: $0, because: .pageNumber) } ?? false
+                if !found { land(on: 0, because: .pageNumber) }
             } else {
-                guard await loadChapter(spineIndex, restoring: locator) else { return false }
+                guard await loadChapter(spineIndex, restoring: locator, because: .pageNumber)
+                else { return false }
             }
             positionOrigin = .chosen
             scheduleSave()
@@ -3988,10 +4051,9 @@ public final class ReaderModel {
     /// Jumps to a hit and leaves the matched text selected, so the reader can
     /// see what was found without hunting for it.
     public func go(to hit: SearchHit, matching query: String) async {
-        guard await loadChapter(hit.chapterIndex),
-              let layout, let page = layout.page(containingOffset: hit.charOffset) else { return }
+        guard await loadChapter(hit.chapterIndex, because: .search),
+              land(onOffset: hit.charOffset, because: .search) else { return }
         positionOrigin = .chosen
-        pageIndex = page.index
         selection = NSRange(location: hit.charOffset, length: (query as NSString).length)
         selectionAnchor = nil
         selectionChapter = chapterIndex
@@ -4005,7 +4067,7 @@ public final class ReaderModel {
     /// `ReaderModel.swift` must not import IssaAsk — the whole feature is fenced
     /// off the television, and this file is compiled there. `ReaderModel+Ask`
     /// spells the Ask-shaped version over this one; everything the jump needs
-    /// (`loadChapter`, `positionOrigin`, `pageIndex`, `selection`,
+    /// (`loadChapter`, `positionOrigin`, `selection`,
     /// `selectionChapter`, `scheduleSave`) is private to this file, which is why
     /// it cannot live there.
     ///
@@ -4018,10 +4080,9 @@ public final class ReaderModel {
     ///     selection menu over it, which is the same thing a search jump does
     ///     and is a free "here is the sentence" for nothing.
     public func go(toChapter index: Int, charOffset: Int, marking length: Int) async {
-        guard await loadChapter(index),
-              let layout, let page = layout.page(containingOffset: charOffset) else { return }
+        guard await loadChapter(index, because: .askSource),
+              land(onOffset: charOffset, because: .askSource) else { return }
         positionOrigin = .chosen
-        pageIndex = page.index
         selection = NSRange(location: charOffset, length: length)
         selectionAnchor = nil
         selectionChapter = chapterIndex
@@ -4250,7 +4311,7 @@ public final class ReaderModel {
             return
         }
         if index != chapterIndex {
-            guard await loadChapter(index, restoring: annotation.locator) else { return }
+            guard await loadChapter(index, restoring: annotation.locator, because: .mark) else { return }
         }
         // The page the mark is anchored on — the page a highlight is painted
         // on — and not the one its stored offset names. A mark made under the
@@ -4259,9 +4320,8 @@ public final class ReaderModel {
         // after the one it was drawn on, with nothing marked on it, and that
         // page was then saved as the reader's own choice. The chapter load
         // above has already anchored this chapter's marks.
-        if let layout, let anchored = anchoredRanges[annotation.id],
-           let page = layout.page(containingOffset: anchored.location) {
-            pageIndex = page.index
+        if let anchored = anchoredRanges[annotation.id] {
+            land(onOffset: anchored.location, because: .mark)
         }
         positionOrigin = .chosen
         scheduleSave()
