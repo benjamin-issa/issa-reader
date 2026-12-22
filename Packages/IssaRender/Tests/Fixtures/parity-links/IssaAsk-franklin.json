@@ -1,0 +1,4067 @@
+{
+  "chapters" : [
+    {
+      "href" : "OEBPS/8835135823442127762_20203-h-0.htm.html",
+      "links" : [
+        {
+          "href" : "https://www.gutenberg.org",
+          "isMarkedNote" : false,
+          "ordinal" : 0,
+          "range" : [
+            351,
+            17
+          ],
+          "to" : "web https://www.gutenberg.org"
+        },
+        {
+          "href" : "https://www.gutenberg.org/ebooks/20203",
+          "isMarkedNote" : false,
+          "ordinal" : 1,
+          "range" : [
+            771,
+            30
+          ],
+          "to" : "web https://www.gutenberg.org/ebooks/20203"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-0.htm.html#INTRODUCTION",
+          "isMarkedNote" : false,
+          "ordinal" : 2,
+          "range" : [
+            1752,
+            3
+          ],
+          "to" : "place 1 INTRODUCTION"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-0.htm.html#AUTOBIOGRAPHY",
+          "isMarkedNote" : false,
+          "ordinal" : 3,
+          "range" : [
+            1775,
+            1
+          ],
+          "to" : "place 1 AUTOBIOGRAPHY"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-0.htm.html#I",
+          "isMarkedNote" : false,
+          "ordinal" : 4,
+          "range" : [
+            1816,
+            1
+          ],
+          "to" : "place 1 I"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-1.htm.html#II",
+          "isMarkedNote" : false,
+          "ordinal" : 5,
+          "range" : [
+            1852,
+            2
+          ],
+          "to" : "place 2 II"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-1.htm.html#III",
+          "isMarkedNote" : false,
+          "ordinal" : 6,
+          "range" : [
+            1886,
+            2
+          ],
+          "to" : "place 2 III"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-1.htm.html#III",
+          "isMarkedNote" : false,
+          "ordinal" : 7,
+          "range" : [
+            1917,
+            2
+          ],
+          "to" : "place 2 III"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-2.htm.html#V",
+          "isMarkedNote" : false,
+          "ordinal" : 8,
+          "range" : [
+            1955,
+            2
+          ],
+          "to" : "place 3 V"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-2.htm.html#VI",
+          "isMarkedNote" : false,
+          "ordinal" : 9,
+          "range" : [
+            1986,
+            2
+          ],
+          "to" : "place 3 VI"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-3.htm.html#VII",
+          "isMarkedNote" : false,
+          "ordinal" : 10,
+          "range" : [
+            2031,
+            2
+          ],
+          "to" : "place 4 VII"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-4.htm.html#VIII",
+          "isMarkedNote" : false,
+          "ordinal" : 11,
+          "range" : [
+            2084,
+            3
+          ],
+          "to" : "place 5 VIII"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-4.htm.html#IX",
+          "isMarkedNote" : false,
+          "ordinal" : 12,
+          "range" : [
+            2130,
+            3
+          ],
+          "to" : "place 5 IX"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-5.htm.html#X",
+          "isMarkedNote" : false,
+          "ordinal" : 13,
+          "range" : [
+            2183,
+            3
+          ],
+          "to" : "place 6 X"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-5.htm.html#XI",
+          "isMarkedNote" : false,
+          "ordinal" : 14,
+          "range" : [
+            2220,
+            3
+          ],
+          "to" : "place 6 XI"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-6.htm.html#XII",
+          "isMarkedNote" : false,
+          "ordinal" : 15,
+          "range" : [
+            2255,
+            3
+          ],
+          "to" : "place 7 XII"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-6.htm.html#XIII",
+          "isMarkedNote" : false,
+          "ordinal" : 16,
+          "range" : [
+            2294,
+            3
+          ],
+          "to" : "place 7 XIII"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-7.htm.html#XIV",
+          "isMarkedNote" : false,
+          "ordinal" : 17,
+          "range" : [
+            2326,
+            3
+          ],
+          "to" : "place 8 XIV"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-7.htm.html#XV",
+          "isMarkedNote" : false,
+          "ordinal" : 18,
+          "range" : [
+            2376,
+            3
+          ],
+          "to" : "place 8 XV"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-7.htm.html#XVI",
+          "isMarkedNote" : false,
+          "ordinal" : 19,
+          "range" : [
+            2409,
+            3
+          ],
+          "to" : "place 8 XVI"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-7.htm.html#XVII",
+          "isMarkedNote" : false,
+          "ordinal" : 20,
+          "range" : [
+            2456,
+            3
+          ],
+          "to" : "place 8 XVII"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-8.htm.html#XVIII",
+          "isMarkedNote" : false,
+          "ordinal" : 21,
+          "range" : [
+            2492,
+            3
+          ],
+          "to" : "place 9 XVIII"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-8.htm.html#XIX",
+          "isMarkedNote" : false,
+          "ordinal" : 22,
+          "range" : [
+            2535,
+            3
+          ],
+          "to" : "place 9 XIX"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-9.htm.html#ELECTRICAL_KITE",
+          "isMarkedNote" : false,
+          "ordinal" : 23,
+          "range" : [
+            2568,
+            3
+          ],
+          "to" : "place 10 ELECTRICAL_KITE"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-9.htm.html#THE_WAY_TO_WEALTH",
+          "isMarkedNote" : false,
+          "ordinal" : 24,
+          "range" : [
+            2591,
+            3
+          ],
+          "to" : "place 10 THE_WAY_TO_WEALTH"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-9.htm.html#THE_WHISTLE",
+          "isMarkedNote" : false,
+          "ordinal" : 25,
+          "range" : [
+            2608,
+            3
+          ],
+          "to" : "place 10 THE_WHISTLE"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-9.htm.html#A_LETTER_TO_SAMUEL_MATHER",
+          "isMarkedNote" : false,
+          "ordinal" : 26,
+          "range" : [
+            2639,
+            3
+          ],
+          "to" : "place 10 A_LETTER_TO_SAMUEL_MATHER"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-9.htm.html#BIBLIOGRAPHY",
+          "isMarkedNote" : false,
+          "ordinal" : 27,
+          "range" : [
+            2658,
+            3
+          ],
+          "to" : "place 10 BIBLIOGRAPHY"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-0.htm.html#FRONTISPIECE",
+          "isMarkedNote" : false,
+          "ordinal" : 28,
+          "range" : [
+            2712,
+            12
+          ],
+          "to" : "place 1 FRONTISPIECE"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-0.htm.html#vii",
+          "isMarkedNote" : false,
+          "ordinal" : 29,
+          "range" : [
+            3119,
+            3
+          ],
+          "to" : "place 1 vii"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-0.htm.html#xxi",
+          "isMarkedNote" : false,
+          "ordinal" : 30,
+          "range" : [
+            3223,
+            3
+          ],
+          "to" : "place 1 xxi"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-1.htm.html#p33",
+          "isMarkedNote" : false,
+          "ordinal" : 31,
+          "range" : [
+            3289,
+            2
+          ],
+          "to" : "place 2 p33"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-1.htm.html#p36",
+          "isMarkedNote" : false,
+          "ordinal" : 32,
+          "range" : [
+            3365,
+            2
+          ],
+          "to" : "place 2 p36"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-2.htm.html#p48",
+          "isMarkedNote" : false,
+          "ordinal" : 33,
+          "range" : [
+            3484,
+            2
+          ],
+          "to" : "place 3 p48"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-3.htm.html#p88",
+          "isMarkedNote" : false,
+          "ordinal" : 34,
+          "range" : [
+            3517,
+            2
+          ],
+          "to" : "place 4 p88"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-3.htm.html#p120",
+          "isMarkedNote" : false,
+          "ordinal" : 35,
+          "range" : [
+            3572,
+            3
+          ],
+          "to" : "place 4 p120"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-5.htm.html#p171",
+          "isMarkedNote" : false,
+          "ordinal" : 36,
+          "range" : [
+            3624,
+            3
+          ],
+          "to" : "place 6 p171"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-6.htm.html#p204",
+          "isMarkedNote" : false,
+          "ordinal" : 37,
+          "range" : [
+            3690,
+            3
+          ],
+          "to" : "place 7 p204"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-6.htm.html#p224",
+          "isMarkedNote" : false,
+          "ordinal" : 38,
+          "range" : [
+            3803,
+            3
+          ],
+          "to" : "place 7 p224"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-8.htm.html#p278",
+          "isMarkedNote" : false,
+          "ordinal" : 39,
+          "range" : [
+            3870,
+            3
+          ],
+          "to" : "place 9 p278"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-9.htm.html#p318",
+          "isMarkedNote" : false,
+          "ordinal" : 40,
+          "range" : [
+            3986,
+            3
+          ],
+          "to" : "place 10 p318"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-9.htm.html#p328",
+          "isMarkedNote" : false,
+          "ordinal" : 41,
+          "range" : [
+            4078,
+            3
+          ],
+          "to" : "place 10 p328"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-9.htm.html#p330",
+          "isMarkedNote" : false,
+          "ordinal" : 42,
+          "range" : [
+            4111,
+            3
+          ],
+          "to" : "place 10 p330"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-0.htm.html#Footnote_1",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "1",
+            "text" : "The Many-Sided Franklin. Paul L. Ford."
+          },
+          "ordinal" : 43,
+          "range" : [
+            13563,
+            3
+          ],
+          "to" : "place 1 Footnote_1"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-0.htm.html#Footnote_2",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "2",
+            "text" : "For the division into chapters and the chapter titles, however, the present editor is responsible."
+          },
+          "ordinal" : 44,
+          "range" : [
+            20296,
+            3
+          ],
+          "to" : "place 1 Footnote_2"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-0.htm.html#FNanchor_1",
+          "isMarkedNote" : false,
+          "ordinal" : 45,
+          "range" : [
+            21818,
+            3
+          ],
+          "to" : "place 1 FNanchor_1"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-0.htm.html#FNanchor_2",
+          "isMarkedNote" : false,
+          "ordinal" : 46,
+          "range" : [
+            21862,
+            3
+          ],
+          "to" : "place 1 FNanchor_2"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-1.htm.html#Footnote_3",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "3",
+            "text" : "A small village not far from Winchester in Hampshire, southern England. Here was the country seat of the Bishop of St. Asaph, Dr. Jonathan Shipley, the \"good Bishop,\" as Dr. Franklin used to style him. Their relations were intimate and confidential. In his pulpit, and in the House of Lords, as well as in society, the bishop always opposed the harsh measures of the Crown toward the Colonies.—Bigelow."
+          },
+          "ordinal" : 47,
+          "range" : [
+            22047,
+            3
+          ],
+          "to" : "place 2 Footnote_3"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-1.htm.html#Footnote_4",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "4",
+            "text" : "In this connection Woodrow Wilson says, \"And yet the surprising and delightful thing about this book (the Autobiography) is that, take it all in all, it has not the low tone of conceit, but is a staunch man's sober and unaffected assessment of himself and the circumstances of his career.\""
+          },
+          "ordinal" : 48,
+          "range" : [
+            24217,
+            3
+          ],
+          "to" : "place 2 Footnote_4"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-1.htm.html#Footnote_5",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "5",
+            "text" : "See Introduction."
+          },
+          "ordinal" : 49,
+          "range" : [
+            25773,
+            3
+          ],
+          "to" : "place 2 Footnote_5"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-1.htm.html#Footnote_6",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "6",
+            "text" : "A small landowner."
+          },
+          "ordinal" : 50,
+          "range" : [
+            25931,
+            3
+          ],
+          "to" : "place 2 Footnote_6"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-1.htm.html#Footnote_7",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "7",
+            "text" : "January 17, new style. This change in the calendar was made in 1582 by Pope Gregory XIII, and adopted in England in 1752. Every year whose number in the common reckoning since Christ is not divisible by 4, as well as every year whose number is divisible by 100 but not by 400, shall have 365 days, and all other years shall have 366 days. In the eighteenth century there was a difference of eleven days between the old and the new style of reckoning, which the English Parliament canceled by making the 3rd of September, 1752, the 14th. The Julian calendar, or \"old style,\" is still retained in Russia and Greece, whose dates consequently are now 13 days behind those of other Christian countries."
+          },
+          "ordinal" : 51,
+          "range" : [
+            27851,
+            3
+          ],
+          "to" : "place 2 Footnote_7"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-1.htm.html#Footnote_8",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "8",
+            "text" : "The specimen is not in the manuscript of the Autobiography."
+          },
+          "ordinal" : 52,
+          "range" : [
+            28691,
+            3
+          ],
+          "to" : "place 2 Footnote_8"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-1.htm.html#Footnote_9",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "9",
+            "text" : "Secret gatherings of dissenters from the established Church."
+          },
+          "ordinal" : 53,
+          "range" : [
+            30621,
+            3
+          ],
+          "to" : "place 2 Footnote_9"
+        }
+      ],
+      "lowered" : [
+
+      ],
+      "raised" : [
+        [
+          13563,
+          3
+        ],
+        [
+          20296,
+          3
+        ],
+        [
+          22047,
+          3
+        ],
+        [
+          24217,
+          3
+        ],
+        [
+          25773,
+          3
+        ],
+        [
+          25931,
+          3
+        ],
+        [
+          27851,
+          3
+        ],
+        [
+          28691,
+          3
+        ],
+        [
+          30621,
+          3
+        ]
+      ],
+      "spineIndex" : 1
+    },
+    {
+      "href" : "OEBPS/8835135823442127762_20203-h-1.htm.html",
+      "links" : [
+        {
+          "href" : "8835135823442127762_20203-h-1.htm.html#Footnote_10",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "10",
+            "text" : "Franklin was born on Sunday, January 6, old style, 1706, in a house on Milk Street, opposite the Old South Meeting House, where he was baptized on the day of his birth, during a snowstorm. The house where he was born was burned in 1810.—Griffin."
+          },
+          "ordinal" : 0,
+          "range" : [
+            772,
+            4
+          ],
+          "to" : "place 2 Footnote_10"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-1.htm.html#Footnote_11",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "11",
+            "text" : "Cotton Mather (1663-1728), clergyman, author, and scholar. Pastor of the North Church, Boston. He took an active part in the persecution of witchcraft."
+          },
+          "ordinal" : 1,
+          "range" : [
+            942,
+            4
+          ],
+          "to" : "place 2 Footnote_11"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-1.htm.html#Footnote_12",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "12",
+            "text" : "Nantucket."
+          },
+          "ordinal" : 2,
+          "range" : [
+            2088,
+            4
+          ],
+          "to" : "place 2 Footnote_12"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-1.htm.html#Footnote_13",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "13",
+            "text" : "Tenth."
+          },
+          "ordinal" : 3,
+          "range" : [
+            2356,
+            4
+          ],
+          "to" : "place 2 Footnote_13"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-1.htm.html#Footnote_14",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "14",
+            "text" : "System of short-hand."
+          },
+          "ordinal" : 4,
+          "range" : [
+            2813,
+            4
+          ],
+          "to" : "place 2 Footnote_14"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-1.htm.html#Footnote_15",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "15",
+            "text" : "This marble having decayed, the citizens of Boston in 1827 erected in its place a granite obelisk, twenty-one feet high, bearing the original inscription quoted in the text and another explaining the erection of the monument."
+          },
+          "ordinal" : 5,
+          "range" : [
+            8229,
+            4
+          ],
+          "to" : "place 2 Footnote_15"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-0.htm.html#FNanchor_3",
+          "isMarkedNote" : false,
+          "ordinal" : 6,
+          "range" : [
+            10508,
+            3
+          ],
+          "to" : "place 1 FNanchor_3"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-0.htm.html#FNanchor_4",
+          "isMarkedNote" : false,
+          "ordinal" : 7,
+          "range" : [
+            10916,
+            3
+          ],
+          "to" : "place 1 FNanchor_4"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-0.htm.html#FNanchor_5",
+          "isMarkedNote" : false,
+          "ordinal" : 8,
+          "range" : [
+            11211,
+            3
+          ],
+          "to" : "place 1 FNanchor_5"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-0.htm.html#INTRODUCTION",
+          "isMarkedNote" : false,
+          "ordinal" : 9,
+          "range" : [
+            11219,
+            12
+          ],
+          "to" : "place 1 INTRODUCTION"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-0.htm.html#FNanchor_6",
+          "isMarkedNote" : false,
+          "ordinal" : 10,
+          "range" : [
+            11234,
+            3
+          ],
+          "to" : "place 1 FNanchor_6"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-0.htm.html#FNanchor_7",
+          "isMarkedNote" : false,
+          "ordinal" : 11,
+          "range" : [
+            11258,
+            3
+          ],
+          "to" : "place 1 FNanchor_7"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-0.htm.html#FNanchor_8",
+          "isMarkedNote" : false,
+          "ordinal" : 12,
+          "range" : [
+            11961,
+            3
+          ],
+          "to" : "place 1 FNanchor_8"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-0.htm.html#FNanchor_9",
+          "isMarkedNote" : false,
+          "ordinal" : 13,
+          "range" : [
+            12026,
+            3
+          ],
+          "to" : "place 1 FNanchor_9"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-1.htm.html#FNanchor_10",
+          "isMarkedNote" : false,
+          "ordinal" : 14,
+          "range" : [
+            12092,
+            4
+          ],
+          "to" : "place 2 FNanchor_10"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-1.htm.html#FNanchor_11",
+          "isMarkedNote" : false,
+          "ordinal" : 15,
+          "range" : [
+            12344,
+            4
+          ],
+          "to" : "place 2 FNanchor_11"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-1.htm.html#FNanchor_12",
+          "isMarkedNote" : false,
+          "ordinal" : 16,
+          "range" : [
+            12502,
+            4
+          ],
+          "to" : "place 2 FNanchor_12"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-1.htm.html#FNanchor_13",
+          "isMarkedNote" : false,
+          "ordinal" : 17,
+          "range" : [
+            12519,
+            4
+          ],
+          "to" : "place 2 FNanchor_13"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-1.htm.html#FNanchor_14",
+          "isMarkedNote" : false,
+          "ordinal" : 18,
+          "range" : [
+            12532,
+            4
+          ],
+          "to" : "place 2 FNanchor_14"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-1.htm.html#FNanchor_15",
+          "isMarkedNote" : false,
+          "ordinal" : 19,
+          "range" : [
+            12560,
+            4
+          ],
+          "to" : "place 2 FNanchor_15"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-1.htm.html#Footnote_16",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "16",
+            "text" : "Small books, sold by chapmen or peddlers."
+          },
+          "ordinal" : 20,
+          "range" : [
+            13166,
+            4
+          ],
+          "to" : "place 2 Footnote_16"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-1.htm.html#Footnote_17",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "17",
+            "text" : "Grub-street: famous in English literature as the home of poor writers."
+          },
+          "ordinal" : 21,
+          "range" : [
+            15645,
+            4
+          ],
+          "to" : "place 2 Footnote_17"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-1.htm.html#Footnote_18",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "18",
+            "text" : "A daily London journal, comprising satirical essays on social subjects, published by Addison and Steele in 1711-1712. The Spectator and its predecessor, the Tatler (1709), marked the beginning of periodical literature."
+          },
+          "ordinal" : 22,
+          "range" : [
+            18296,
+            4
+          ],
+          "to" : "place 2 Footnote_18"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-1.htm.html#Footnote_19",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "19",
+            "text" : "John Locke (1632-1704), a celebrated English philosopher, founder of the so-called \"common-sense\" school of philosophers. He drew up a constitution for the colonists of Carolina."
+          },
+          "ordinal" : 23,
+          "range" : [
+            22329,
+            4
+          ],
+          "to" : "place 2 Footnote_19"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-1.htm.html#Footnote_20",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "20",
+            "text" : "A noted society of scholarly and devout men occupying the abbey of Port Royal near Paris, who published learned works, among them the one here referred to, better known as the Port Royal Logic."
+          },
+          "ordinal" : 24,
+          "range" : [
+            22384,
+            4
+          ],
+          "to" : "place 2 Footnote_20"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-1.htm.html#Footnote_21",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "21",
+            "text" : "Socrates confuted his opponents in argument by asking questions so skillfully devised that the answers would confirm the questioner's position or show the error of the opponent."
+          },
+          "ordinal" : 25,
+          "range" : [
+            22645,
+            4
+          ],
+          "to" : "place 2 Footnote_21"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-1.htm.html#Footnote_22",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "22",
+            "text" : "Alexander Pope (1688-1744), the greatest English poet of the first half of the eighteenth century."
+          },
+          "ordinal" : 26,
+          "range" : [
+            25152,
+            4
+          ],
+          "to" : "place 2 Footnote_22"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-1.htm.html#Footnote_23",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "23",
+            "text" : "Franklin's memory does not serve him correctly here. The Courant was really the fifth newspaper established in America, although generally called the fourth, because the first, Public Occurrences, published in Boston in 1690, was suppressed after the first issue. Following is the order in which the other four papers were published: Boston News Letter, 1704; Boston Gazette, December 21, 1719; The American Weekly Mercury, Philadelphia, December 22, 1719; The New England Courant, 1721."
+          },
+          "ordinal" : 27,
+          "range" : [
+            26023,
+            4
+          ],
+          "to" : "place 2 Footnote_23"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-1.htm.html#Footnote_24",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "24",
+            "text" : "Disclosed."
+          },
+          "ordinal" : 28,
+          "range" : [
+            28072,
+            4
+          ],
+          "to" : "place 2 Footnote_24"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-1.htm.html#FNanchor_16",
+          "isMarkedNote" : false,
+          "ordinal" : 29,
+          "range" : [
+            32958,
+            4
+          ],
+          "to" : "place 2 FNanchor_16"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-1.htm.html#FNanchor_17",
+          "isMarkedNote" : false,
+          "ordinal" : 30,
+          "range" : [
+            33006,
+            4
+          ],
+          "to" : "place 2 FNanchor_17"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-1.htm.html#FNanchor_18",
+          "isMarkedNote" : false,
+          "ordinal" : 31,
+          "range" : [
+            33083,
+            4
+          ],
+          "to" : "place 2 FNanchor_18"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-1.htm.html#FNanchor_19",
+          "isMarkedNote" : false,
+          "ordinal" : 32,
+          "range" : [
+            33308,
+            4
+          ],
+          "to" : "place 2 FNanchor_19"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-1.htm.html#FNanchor_20",
+          "isMarkedNote" : false,
+          "ordinal" : 33,
+          "range" : [
+            33493,
+            4
+          ],
+          "to" : "place 2 FNanchor_20"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-1.htm.html#FNanchor_21",
+          "isMarkedNote" : false,
+          "ordinal" : 34,
+          "range" : [
+            33693,
+            4
+          ],
+          "to" : "place 2 FNanchor_21"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-1.htm.html#FNanchor_22",
+          "isMarkedNote" : false,
+          "ordinal" : 35,
+          "range" : [
+            33877,
+            4
+          ],
+          "to" : "place 2 FNanchor_22"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-1.htm.html#FNanchor_23",
+          "isMarkedNote" : false,
+          "ordinal" : 36,
+          "range" : [
+            33982,
+            4
+          ],
+          "to" : "place 2 FNanchor_23"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-1.htm.html#FNanchor_24",
+          "isMarkedNote" : false,
+          "ordinal" : 37,
+          "range" : [
+            34476,
+            4
+          ],
+          "to" : "place 2 FNanchor_24"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-2.htm.html#Footnote_25",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "25",
+            "text" : "Kill van Kull, the channel separating Staten Island from New Jersey on the north."
+          },
+          "ordinal" : 38,
+          "range" : [
+            35356,
+            4
+          ],
+          "to" : "place 3 Footnote_25"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-2.htm.html#Footnote_26",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "26",
+            "text" : "Samuel Richardson, the father of the English novel, wrote Pamela, Clarissa Harlowe, and the History of Sir Charles Grandison, novels published in the form of letters."
+          },
+          "ordinal" : 39,
+          "range" : [
+            36462,
+            4
+          ],
+          "to" : "place 3 Footnote_26"
+        }
+      ],
+      "lowered" : [
+
+      ],
+      "raised" : [
+        [
+          772,
+          4
+        ],
+        [
+          942,
+          4
+        ],
+        [
+          2088,
+          4
+        ],
+        [
+          2356,
+          4
+        ],
+        [
+          2813,
+          4
+        ],
+        [
+          8229,
+          4
+        ],
+        [
+          13166,
+          4
+        ],
+        [
+          15645,
+          4
+        ],
+        [
+          18296,
+          4
+        ],
+        [
+          22329,
+          4
+        ],
+        [
+          22384,
+          4
+        ],
+        [
+          22645,
+          4
+        ],
+        [
+          25152,
+          4
+        ],
+        [
+          26023,
+          4
+        ],
+        [
+          28072,
+          4
+        ],
+        [
+          35356,
+          4
+        ],
+        [
+          36462,
+          4
+        ]
+      ],
+      "spineIndex" : 2
+    },
+    {
+      "href" : "OEBPS/8835135823442127762_20203-h-2.htm.html",
+      "links" : [
+        {
+          "href" : "8835135823442127762_20203-h-2.htm.html#Footnote_27",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "27",
+            "text" : "Manuscript."
+          },
+          "ordinal" : 0,
+          "range" : [
+            8940,
+            4
+          ],
+          "to" : "place 3 Footnote_27"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-2.htm.html#Footnote_28",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "28",
+            "text" : "The frames for holding type are in two sections, the upper for capitals and the lower for small letters."
+          },
+          "ordinal" : 1,
+          "range" : [
+            9462,
+            4
+          ],
+          "to" : "place 3 Footnote_28"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-2.htm.html#Footnote_29",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "29",
+            "text" : "Protestants of the South of France, who became fanatical under the persecutions of Louis XIV, and thought they had the gift of prophecy. They had as mottoes \"No Taxes\" and \"Liberty of Conscience.\""
+          },
+          "ordinal" : 2,
+          "range" : [
+            9778,
+            4
+          ],
+          "to" : "place 3 Footnote_29"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-1.htm.html#FNanchor_25",
+          "isMarkedNote" : false,
+          "ordinal" : 3,
+          "range" : [
+            11550,
+            4
+          ],
+          "to" : "place 2 FNanchor_25"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-1.htm.html#FNanchor_26",
+          "isMarkedNote" : false,
+          "ordinal" : 4,
+          "range" : [
+            11638,
+            4
+          ],
+          "to" : "place 2 FNanchor_26"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-2.htm.html#FNanchor_27",
+          "isMarkedNote" : false,
+          "ordinal" : 5,
+          "range" : [
+            11811,
+            4
+          ],
+          "to" : "place 3 FNanchor_27"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-2.htm.html#FNanchor_28",
+          "isMarkedNote" : false,
+          "ordinal" : 6,
+          "range" : [
+            11829,
+            4
+          ],
+          "to" : "place 3 FNanchor_28"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-2.htm.html#FNanchor_29",
+          "isMarkedNote" : false,
+          "ordinal" : 7,
+          "range" : [
+            11940,
+            4
+          ],
+          "to" : "place 3 FNanchor_29"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-2.htm.html#Footnote_30",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "30",
+            "text" : "Temple Franklin considered this specific figure vulgar and changed it to \"stared with astonishment.\""
+          },
+          "ordinal" : 8,
+          "range" : [
+            13596,
+            4
+          ],
+          "to" : "place 3 Footnote_30"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-2.htm.html#Footnote_31",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "31",
+            "text" : "Pennsylvania and Delaware."
+          },
+          "ordinal" : 9,
+          "range" : [
+            13942,
+            4
+          ],
+          "to" : "place 3 Footnote_31"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-2.htm.html#Footnote_32",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "32",
+            "text" : "A peep-show in a box."
+          },
+          "ordinal" : 10,
+          "range" : [
+            16025,
+            4
+          ],
+          "to" : "place 3 Footnote_32"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-2.htm.html#Footnote_33",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "33",
+            "text" : "There were no mints in the colonies, so the metal money was of foreign coinage and not nearly so common as paper money, which was printed in large quantities in America, even in small denominations."
+          },
+          "ordinal" : 11,
+          "range" : [
+            16089,
+            4
+          ],
+          "to" : "place 3 Footnote_33"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-2.htm.html#Footnote_34",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "34",
+            "text" : "Spanish dollar about equivalent to our dollar."
+          },
+          "ordinal" : 12,
+          "range" : [
+            16227,
+            4
+          ],
+          "to" : "place 3 Footnote_34"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-2.htm.html#FNanchor_30",
+          "isMarkedNote" : false,
+          "ordinal" : 13,
+          "range" : [
+            27942,
+            4
+          ],
+          "to" : "place 3 FNanchor_30"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-2.htm.html#FNanchor_31",
+          "isMarkedNote" : false,
+          "ordinal" : 14,
+          "range" : [
+            28049,
+            4
+          ],
+          "to" : "place 3 FNanchor_31"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-2.htm.html#FNanchor_32",
+          "isMarkedNote" : false,
+          "ordinal" : 15,
+          "range" : [
+            28082,
+            4
+          ],
+          "to" : "place 3 FNanchor_32"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-2.htm.html#FNanchor_33",
+          "isMarkedNote" : false,
+          "ordinal" : 16,
+          "range" : [
+            28110,
+            4
+          ],
+          "to" : "place 3 FNanchor_33"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-2.htm.html#FNanchor_34",
+          "isMarkedNote" : false,
+          "ordinal" : 17,
+          "range" : [
+            28315,
+            4
+          ],
+          "to" : "place 3 FNanchor_34"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-2.htm.html#Footnote_35",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : true,
+            "marker" : "35",
+            "text" : "\"In one of the later editions of the Dunciad occur the following lines:"
+          },
+          "ordinal" : 18,
+          "range" : [
+            35754,
+            4
+          ],
+          "to" : "place 3 Footnote_35"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-2.htm.html#FNanchor_35",
+          "isMarkedNote" : false,
+          "ordinal" : 19,
+          "range" : [
+            36340,
+            4
+          ],
+          "to" : "place 3 FNanchor_35"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-3.htm.html#Footnote_36",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "36",
+            "text" : "One of the oldest parts of London, north of St. Paul's Cathedral, called \"Little Britain\" because the Dukes of Brittany used to live there. See the essay entitled \"Little Britain\" in Washington Irving's Sketch Book."
+          },
+          "ordinal" : 20,
+          "range" : [
+            43002,
+            4
+          ],
+          "to" : "place 4 Footnote_36"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-3.htm.html#Footnote_37",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "37",
+            "text" : "A gold coin worth about four dollars in our money."
+          },
+          "ordinal" : 21,
+          "range" : [
+            43386,
+            4
+          ],
+          "to" : "place 4 Footnote_37"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-3.htm.html#Footnote_38",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "38",
+            "text" : "A popular comedian, manager of Drury Lane Theater."
+          },
+          "ordinal" : 22,
+          "range" : [
+            43578,
+            4
+          ],
+          "to" : "place 4 Footnote_38"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-3.htm.html#Footnote_39",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "39",
+            "text" : "Street north of St. Paul's, occupied by publishing houses."
+          },
+          "ordinal" : 23,
+          "range" : [
+            43763,
+            4
+          ],
+          "to" : "place 4 Footnote_39"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-3.htm.html#Footnote_40",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "40",
+            "text" : "Law schools and lawyers' residences situated southwest of St. Paul's, between Fleet Street and the Thames."
+          },
+          "ordinal" : 24,
+          "range" : [
+            43989,
+            4
+          ],
+          "to" : "place 4 Footnote_40"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-3.htm.html#Footnote_41",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "41",
+            "text" : "Edward Young (1681-1765), an English poet. See his satires, Vol. III, Epist. ii, page 70."
+          },
+          "ordinal" : 25,
+          "range" : [
+            48267,
+            4
+          ],
+          "to" : "place 4 Footnote_41"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-3.htm.html#Footnote_42",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "42",
+            "text" : "The printing press at which Franklin worked is preserved in the Patent Office at Washington."
+          },
+          "ordinal" : 26,
+          "range" : [
+            49516,
+            4
+          ],
+          "to" : "place 4 Footnote_42"
+        }
+      ],
+      "lowered" : [
+
+      ],
+      "raised" : [
+        [
+          8940,
+          4
+        ],
+        [
+          9462,
+          4
+        ],
+        [
+          9778,
+          4
+        ],
+        [
+          13596,
+          4
+        ],
+        [
+          13942,
+          4
+        ],
+        [
+          16025,
+          4
+        ],
+        [
+          16089,
+          4
+        ],
+        [
+          16227,
+          4
+        ],
+        [
+          35754,
+          4
+        ],
+        [
+          43002,
+          4
+        ],
+        [
+          43386,
+          4
+        ],
+        [
+          43578,
+          4
+        ],
+        [
+          43763,
+          4
+        ],
+        [
+          43989,
+          4
+        ],
+        [
+          48267,
+          4
+        ],
+        [
+          49516,
+          4
+        ]
+      ],
+      "spineIndex" : 3
+    },
+    {
+      "href" : "OEBPS/8835135823442127762_20203-h-3.htm.html",
+      "links" : [
+        {
+          "href" : "8835135823442127762_20203-h-3.htm.html#Footnote_43",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "43",
+            "text" : "Franklin now left the work of operating the printing presses, which was largely a matter of manual labor, and began setting type, which required more skill and intelligence."
+          },
+          "ordinal" : 0,
+          "range" : [
+            123,
+            4
+          ],
+          "to" : "place 4 Footnote_43"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-3.htm.html#Footnote_44",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "44",
+            "text" : "A printing house is called a chapel because Caxton, the first English printer, did his printing in a chapel connected with Westminster Abbey."
+          },
+          "ordinal" : 1,
+          "range" : [
+            1029,
+            4
+          ],
+          "to" : "place 4 Footnote_44"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-3.htm.html#Footnote_45",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "45",
+            "text" : "A holiday taken to prolong the dissipation of Saturday's wages."
+          },
+          "ordinal" : 2,
+          "range" : [
+            2034,
+            4
+          ],
+          "to" : "place 4 Footnote_45"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-3.htm.html#Footnote_46",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "46",
+            "text" : "The story is that she met Christ on His way to crucifixion and offered Him her handkerchief to wipe the blood from His face, after which the handkerchief always bore the image of Christ's bleeding face."
+          },
+          "ordinal" : 3,
+          "range" : [
+            5346,
+            4
+          ],
+          "to" : "place 4 Footnote_46"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-3.htm.html#Footnote_47",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "47",
+            "text" : "James Salter, a former servant of Hans Sloane, lived in Cheyne Walk, Chelsea. \"His house, a barber-shop, was known as 'Don Saltero's Coffee-House.' The curiosities were in glass cases and constituted an amazing and motley collection—a petrified crab from China, a 'lignified hog,' Job's tears, Madagascar lances, William the Conqueror's flaming sword, and Henry the Eighth's coat of mail.\"—Smyth."
+          },
+          "ordinal" : 4,
+          "range" : [
+            6002,
+            4
+          ],
+          "to" : "place 4 Footnote_47"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-3.htm.html#Footnote_48",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "48",
+            "text" : "About three miles."
+          },
+          "ordinal" : 5,
+          "range" : [
+            6170,
+            4
+          ],
+          "to" : "place 4 Footnote_48"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-3.htm.html#Footnote_49",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "49",
+            "text" : "About $167."
+          },
+          "ordinal" : 6,
+          "range" : [
+            8532,
+            4
+          ],
+          "to" : "place 4 Footnote_49"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-2.htm.html#FNanchor_36",
+          "isMarkedNote" : false,
+          "ordinal" : 7,
+          "range" : [
+            10496,
+            4
+          ],
+          "to" : "place 3 FNanchor_36"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-2.htm.html#FNanchor_37",
+          "isMarkedNote" : false,
+          "ordinal" : 8,
+          "range" : [
+            10718,
+            4
+          ],
+          "to" : "place 3 FNanchor_37"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-2.htm.html#FNanchor_38",
+          "isMarkedNote" : false,
+          "ordinal" : 9,
+          "range" : [
+            10775,
+            4
+          ],
+          "to" : "place 3 FNanchor_38"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-2.htm.html#FNanchor_39",
+          "isMarkedNote" : false,
+          "ordinal" : 10,
+          "range" : [
+            10832,
+            4
+          ],
+          "to" : "place 3 FNanchor_39"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-2.htm.html#FNanchor_40",
+          "isMarkedNote" : false,
+          "ordinal" : 11,
+          "range" : [
+            10897,
+            4
+          ],
+          "to" : "place 3 FNanchor_40"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-2.htm.html#FNanchor_41",
+          "isMarkedNote" : false,
+          "ordinal" : 12,
+          "range" : [
+            11010,
+            4
+          ],
+          "to" : "place 3 FNanchor_41"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-2.htm.html#FNanchor_42",
+          "isMarkedNote" : false,
+          "ordinal" : 13,
+          "range" : [
+            11106,
+            4
+          ],
+          "to" : "place 3 FNanchor_42"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-3.htm.html#FNanchor_43",
+          "isMarkedNote" : false,
+          "ordinal" : 14,
+          "range" : [
+            11205,
+            4
+          ],
+          "to" : "place 4 FNanchor_43"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-3.htm.html#FNanchor_44",
+          "isMarkedNote" : false,
+          "ordinal" : 15,
+          "range" : [
+            11385,
+            4
+          ],
+          "to" : "place 4 FNanchor_44"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-3.htm.html#FNanchor_45",
+          "isMarkedNote" : false,
+          "ordinal" : 16,
+          "range" : [
+            11533,
+            4
+          ],
+          "to" : "place 4 FNanchor_45"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-3.htm.html#FNanchor_46",
+          "isMarkedNote" : false,
+          "ordinal" : 17,
+          "range" : [
+            11603,
+            4
+          ],
+          "to" : "place 4 FNanchor_46"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-3.htm.html#FNanchor_47",
+          "isMarkedNote" : false,
+          "ordinal" : 18,
+          "range" : [
+            11812,
+            4
+          ],
+          "to" : "place 4 FNanchor_47"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-3.htm.html#FNanchor_48",
+          "isMarkedNote" : false,
+          "ordinal" : 19,
+          "range" : [
+            12215,
+            4
+          ],
+          "to" : "place 4 FNanchor_48"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-3.htm.html#FNanchor_49",
+          "isMarkedNote" : false,
+          "ordinal" : 20,
+          "range" : [
+            12240,
+            4
+          ],
+          "to" : "place 4 FNanchor_49"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-4.htm.html#Footnote_50",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "50",
+            "text" : "\"Not found in the manuscript journal, which was left among Franklin's papers.\"—Bigelow."
+          },
+          "ordinal" : 21,
+          "range" : [
+            12521,
+            4
+          ],
+          "to" : "place 5 Footnote_50"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-4.htm.html#Footnote_51",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "51",
+            "text" : "A crimp was the agent of a shipping company. Crimps were sometimes employed to decoy men into such service as is here mentioned."
+          },
+          "ordinal" : 22,
+          "range" : [
+            18008,
+            4
+          ],
+          "to" : "place 5 Footnote_51"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-4.htm.html#Footnote_52",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "52",
+            "text" : "The creed of an eighteenth century theological sect which, while believing in God, refused to credit the possibility of miracles and to acknowledge the validity of revelation."
+          },
+          "ordinal" : 23,
+          "range" : [
+            25759,
+            4
+          ],
+          "to" : "place 5 Footnote_52"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-4.htm.html#Footnote_53",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "53",
+            "text" : "A great English poet, dramatist, and critic (1631-1700). The lines are inaccurately quoted from Dryden's Œdipus, Act III, Scene I, line 293."
+          },
+          "ordinal" : 24,
+          "range" : [
+            26568,
+            4
+          ],
+          "to" : "place 5 Footnote_53"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-4.htm.html#Footnote_54",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "54",
+            "text" : "A Spanish term meaning a combination for political intrigue; here a club or society."
+          },
+          "ordinal" : 25,
+          "range" : [
+            30983,
+            4
+          ],
+          "to" : "place 5 Footnote_54"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-4.htm.html#Footnote_55",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "55",
+            "text" : "A sheet 8-1/2 by 13-1/2 inches, having the words pro patria in translucent letters in the body of the paper. Pica—a size of type; as, A B C D: Long Primer—a smaller size of type; as, A B C D."
+          },
+          "ordinal" : 26,
+          "range" : [
+            34281,
+            4
+          ],
+          "to" : "place 5 Footnote_55"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-4.htm.html#Footnote_56",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "56",
+            "text" : "To arrange and lock up pages or columns of type in a rectangular iron frame, ready for printing."
+          },
+          "ordinal" : 27,
+          "range" : [
+            34651,
+            4
+          ],
+          "to" : "place 5 Footnote_56"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-4.htm.html#Footnote_57",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "57",
+            "text" : "Reduced to complete disorder."
+          },
+          "ordinal" : 28,
+          "range" : [
+            34760,
+            4
+          ],
+          "to" : "place 5 Footnote_57"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-4.htm.html#Footnote_58",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "58",
+            "text" : "I got his son once £500.—Marg. note."
+          },
+          "ordinal" : 29,
+          "range" : [
+            39082,
+            4
+          ],
+          "to" : "place 5 Footnote_58"
+        }
+      ],
+      "lowered" : [
+
+      ],
+      "raised" : [
+        [
+          123,
+          4
+        ],
+        [
+          1029,
+          4
+        ],
+        [
+          2034,
+          4
+        ],
+        [
+          5346,
+          4
+        ],
+        [
+          6002,
+          4
+        ],
+        [
+          6170,
+          4
+        ],
+        [
+          8532,
+          4
+        ],
+        [
+          12521,
+          4
+        ],
+        [
+          18008,
+          4
+        ],
+        [
+          25759,
+          4
+        ],
+        [
+          26568,
+          4
+        ],
+        [
+          30983,
+          4
+        ],
+        [
+          34281,
+          4
+        ],
+        [
+          34651,
+          4
+        ],
+        [
+          34760,
+          4
+        ],
+        [
+          39082,
+          4
+        ]
+      ],
+      "spineIndex" : 4
+    },
+    {
+      "href" : "OEBPS/8835135823442127762_20203-h-4.htm.html",
+      "links" : [
+        {
+          "href" : "8835135823442127762_20203-h-3.htm.html#FNanchor_50",
+          "isMarkedNote" : false,
+          "ordinal" : 0,
+          "range" : [
+            0,
+            4
+          ],
+          "to" : "place 4 FNanchor_50"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-3.htm.html#FNanchor_51",
+          "isMarkedNote" : false,
+          "ordinal" : 1,
+          "range" : [
+            94,
+            4
+          ],
+          "to" : "place 4 FNanchor_51"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-3.htm.html#FNanchor_52",
+          "isMarkedNote" : false,
+          "ordinal" : 2,
+          "range" : [
+            229,
+            4
+          ],
+          "to" : "place 4 FNanchor_52"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-3.htm.html#FNanchor_53",
+          "isMarkedNote" : false,
+          "ordinal" : 3,
+          "range" : [
+            411,
+            4
+          ],
+          "to" : "place 4 FNanchor_53"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-3.htm.html#FNanchor_54",
+          "isMarkedNote" : false,
+          "ordinal" : 4,
+          "range" : [
+            558,
+            4
+          ],
+          "to" : "place 4 FNanchor_54"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-3.htm.html#FNanchor_55",
+          "isMarkedNote" : false,
+          "ordinal" : 5,
+          "range" : [
+            649,
+            4
+          ],
+          "to" : "place 4 FNanchor_55"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-3.htm.html#FNanchor_56",
+          "isMarkedNote" : false,
+          "ordinal" : 6,
+          "range" : [
+            847,
+            4
+          ],
+          "to" : "place 4 FNanchor_56"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-3.htm.html#FNanchor_57",
+          "isMarkedNote" : false,
+          "ordinal" : 7,
+          "range" : [
+            950,
+            4
+          ],
+          "to" : "place 4 FNanchor_57"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-3.htm.html#FNanchor_58",
+          "isMarkedNote" : false,
+          "ordinal" : 8,
+          "range" : [
+            986,
+            4
+          ],
+          "to" : "place 4 FNanchor_58"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-4.htm.html#Footnote_59",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "59",
+            "text" : "Recalled to be redeemed."
+          },
+          "ordinal" : 9,
+          "range" : [
+            1237,
+            4
+          ],
+          "to" : "place 5 Footnote_59"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-4.htm.html#Footnote_60",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "60",
+            "text" : "This part of Philadelphia is now the center of the wholesale business district."
+          },
+          "ordinal" : 10,
+          "range" : [
+            1925,
+            4
+          ],
+          "to" : "place 5 Footnote_60"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-4.htm.html#Footnote_61",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "61",
+            "text" : "Paper money is a promise to pay its face value in gold or silver. When a state or nation issues more such promises than there is a likelihood of its being able to redeem, the paper representing the promises depreciates in value. Before the success of the Colonies in the Revolution was assured, it took hundreds of dollars of their paper money to buy a pair of boots."
+          },
+          "ordinal" : 11,
+          "range" : [
+            3237,
+            4
+          ],
+          "to" : "place 5 Footnote_61"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-4.htm.html#Footnote_62",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : true,
+            "marker" : "62",
+            "text" : "Mrs. Franklin survived her marriage over forty years. Franklin's correspondence abounds with evidence that their union was a happy one. \"We are grown old together, and if she has any faults, I am so used to them that I don't perceive them.\" The following is a stanza from one of Franklin's own songs written for the Junto:"
+          },
+          "ordinal" : 12,
+          "range" : [
+            10487,
+            4
+          ],
+          "to" : "place 5 Footnote_62"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-4.htm.html#Footnote_63",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "63",
+            "text" : "Here the first part of the Autobiography, written at Twyford in 1771, ends. The second part, which follows, was written at Passy in 1784."
+          },
+          "ordinal" : 13,
+          "range" : [
+            12474,
+            4
+          ],
+          "to" : "place 5 Footnote_63"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-4.htm.html#Footnote_64",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "64",
+            "text" : "After this memorandum, Franklin inserted letters from Abel James and Benjamin Vaughan, urging him to continue his Autobiography."
+          },
+          "ordinal" : 14,
+          "range" : [
+            12834,
+            4
+          ],
+          "to" : "place 5 Footnote_64"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-4.htm.html#Footnote_65",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "65",
+            "text" : "Franklin expressed a different view about the duty of attending church later."
+          },
+          "ordinal" : 15,
+          "range" : [
+            21775,
+            4
+          ],
+          "to" : "place 5 Footnote_65"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-4.htm.html#FNanchor_59",
+          "isMarkedNote" : false,
+          "ordinal" : 16,
+          "range" : [
+            23389,
+            4
+          ],
+          "to" : "place 5 FNanchor_59"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-4.htm.html#FNanchor_60",
+          "isMarkedNote" : false,
+          "ordinal" : 17,
+          "range" : [
+            23420,
+            4
+          ],
+          "to" : "place 5 FNanchor_60"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-4.htm.html#FNanchor_61",
+          "isMarkedNote" : false,
+          "ordinal" : 18,
+          "range" : [
+            23506,
+            4
+          ],
+          "to" : "place 5 FNanchor_61"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-4.htm.html#FNanchor_62",
+          "isMarkedNote" : false,
+          "ordinal" : 19,
+          "range" : [
+            23880,
+            4
+          ],
+          "to" : "place 5 FNanchor_62"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-4.htm.html#FNanchor_63",
+          "isMarkedNote" : false,
+          "ordinal" : 20,
+          "range" : [
+            24376,
+            4
+          ],
+          "to" : "place 5 FNanchor_63"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-4.htm.html#FNanchor_64",
+          "isMarkedNote" : false,
+          "ordinal" : 21,
+          "range" : [
+            24520,
+            4
+          ],
+          "to" : "place 5 FNanchor_64"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-4.htm.html#FNanchor_65",
+          "isMarkedNote" : false,
+          "ordinal" : 22,
+          "range" : [
+            24655,
+            4
+          ],
+          "to" : "place 5 FNanchor_65"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-5.htm.html#Footnote_66",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "66",
+            "text" : "Compare Philippians iv, 8."
+          },
+          "ordinal" : 23,
+          "range" : [
+            25237,
+            4
+          ],
+          "to" : "place 6 Footnote_66"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-5.htm.html#Footnote_67",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "67",
+            "text" : "A famous Greek philosopher, who lived about 582-500 B. C. The Golden Verses here ascribed to him are probably of later origin. \"The time which he recommends for this work is about even or bed-time, that we may conclude the action of the day with the judgment of conscience, making the examination of our conversation an evening song to God.\""
+          },
+          "ordinal" : 24,
+          "range" : [
+            29385,
+            4
+          ],
+          "to" : "place 6 Footnote_67"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-5.htm.html#Footnote_68",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "68",
+            "text" : "This \"little book\" is dated July 1, 1733.—W. T. F."
+          },
+          "ordinal" : 25,
+          "range" : [
+            29589,
+            4
+          ],
+          "to" : "place 6 Footnote_68"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-5.htm.html#Footnote_69",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "69",
+            "text" : "\"O philosophy, guide of life! O searcher out of virtue and exterminator of vice! One day spent well and in accordance with thy precepts is worth an immortality of sin.\"—Tusculan Inquiries, Book V."
+          },
+          "ordinal" : 26,
+          "range" : [
+            32038,
+            4
+          ],
+          "to" : "place 6 Footnote_69"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-5.htm.html#Footnote_70",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "70",
+            "text" : "Professor McMaster tells us that when Franklin was American Agent in France, his lack of business order was a source of annoyance to his colleagues and friends. \"Strangers who came to see him were amazed to behold papers of the greatest importance scattered in the most careless way over the table and floor.\""
+          },
+          "ordinal" : 27,
+          "range" : [
+            34982,
+            4
+          ],
+          "to" : "place 6 Footnote_70"
+        }
+      ],
+      "lowered" : [
+
+      ],
+      "raised" : [
+        [
+          1237,
+          4
+        ],
+        [
+          1925,
+          4
+        ],
+        [
+          3237,
+          4
+        ],
+        [
+          10487,
+          4
+        ],
+        [
+          12474,
+          4
+        ],
+        [
+          12834,
+          4
+        ],
+        [
+          21775,
+          4
+        ],
+        [
+          25237,
+          4
+        ],
+        [
+          29385,
+          4
+        ],
+        [
+          29589,
+          4
+        ],
+        [
+          32038,
+          4
+        ],
+        [
+          34982,
+          4
+        ]
+      ],
+      "spineIndex" : 5
+    },
+    {
+      "href" : "OEBPS/8835135823442127762_20203-h-5.htm.html",
+      "links" : [
+        {
+          "href" : "8835135823442127762_20203-h-5.htm.html#Footnote_71",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "71",
+            "text" : "While there can be no question that Franklin's moral improvement and happiness were due to the practice of these virtues, yet most people will agree that we shall have to go back of his plan for the impelling motive to a virtuous life. Franklin's own suggestion that the scheme smacks of \"foppery in morals\" seems justified. Woodrow Wilson well puts it: \"Men do not take fire from such thoughts, unless something deeper, which is missing here, shine through them. What may have seemed to the eighteenth century a system of morals seems to us nothing more vital than a collection of the precepts of good sense and sound conduct. What redeems it from pettiness in this book is the scope of power and of usefulness to be seen in Franklin himself, who set these standards up in all seriousness and candor for his own life.\" See Galatians, chapter V, for the Christian plan of moral perfection."
+          },
+          "ordinal" : 0,
+          "range" : [
+            1577,
+            4
+          ],
+          "to" : "place 6 Footnote_71"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-5.htm.html#Footnote_72",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "72",
+            "text" : "Nothing so likely to make a man's fortune as virtue.—Marg. note."
+          },
+          "ordinal" : 1,
+          "range" : [
+            2555,
+            4
+          ],
+          "to" : "place 6 Footnote_72"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-5.htm.html#Footnote_73",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "73",
+            "text" : "This is a marginal memorandum.—B."
+          },
+          "ordinal" : 2,
+          "range" : [
+            7369,
+            4
+          ],
+          "to" : "place 6 Footnote_73"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-4.htm.html#FNanchor_66",
+          "isMarkedNote" : false,
+          "ordinal" : 3,
+          "range" : [
+            12173,
+            4
+          ],
+          "to" : "place 5 FNanchor_66"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-4.htm.html#FNanchor_67",
+          "isMarkedNote" : false,
+          "ordinal" : 4,
+          "range" : [
+            12206,
+            4
+          ],
+          "to" : "place 5 FNanchor_67"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-4.htm.html#FNanchor_68",
+          "isMarkedNote" : false,
+          "ordinal" : 5,
+          "range" : [
+            12554,
+            4
+          ],
+          "to" : "place 5 FNanchor_68"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-4.htm.html#FNanchor_69",
+          "isMarkedNote" : false,
+          "ordinal" : 6,
+          "range" : [
+            12611,
+            4
+          ],
+          "to" : "place 5 FNanchor_69"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-4.htm.html#FNanchor_70",
+          "isMarkedNote" : false,
+          "ordinal" : 7,
+          "range" : [
+            12814,
+            4
+          ],
+          "to" : "place 5 FNanchor_70"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-5.htm.html#FNanchor_71",
+          "isMarkedNote" : false,
+          "ordinal" : 8,
+          "range" : [
+            13130,
+            4
+          ],
+          "to" : "place 6 FNanchor_71"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-5.htm.html#FNanchor_72",
+          "isMarkedNote" : false,
+          "ordinal" : 9,
+          "range" : [
+            14026,
+            4
+          ],
+          "to" : "place 6 FNanchor_72"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-5.htm.html#FNanchor_73",
+          "isMarkedNote" : false,
+          "ordinal" : 10,
+          "range" : [
+            14097,
+            4
+          ],
+          "to" : "place 6 FNanchor_73"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-5.htm.html#Footnote_74",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "74",
+            "text" : "The almanac at that time was a kind of periodical as well as a guide to natural phenomena and the weather. Franklin took his title from Poor Robin, a famous English almanac, and from Richard Saunders, a well-known almanac publisher. For the maxims of Poor Richard, see pages 331-335."
+          },
+          "ordinal" : 11,
+          "range" : [
+            14351,
+            4
+          ],
+          "to" : "place 6 Footnote_74"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-5.htm.html#Footnote_75",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "75",
+            "text" : "June 23 and July 7, 1730.—Smyth."
+          },
+          "ordinal" : 12,
+          "range" : [
+            16900,
+            4
+          ],
+          "to" : "place 6 Footnote_75"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-5.htm.html#Footnote_76",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "76",
+            "text" : "See \"A List of Books written by, or relating to Benjamin Franklin,\" by Paul Leicester Ford. 1889. p. 15.—Smyth."
+          },
+          "ordinal" : 13,
+          "range" : [
+            21328,
+            4
+          ],
+          "to" : "place 6 Footnote_76"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-5.htm.html#Footnote_77",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : true,
+            "marker" : "77",
+            "text" : "Dr. James Foster (1697-1753):—"
+          },
+          "ordinal" : 14,
+          "range" : [
+            21668,
+            4
+          ],
+          "to" : "place 6 Footnote_77"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-5.htm.html#Footnote_78",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : true,
+            "marker" : "78",
+            "text" : "\"The authority of Franklin, the most eminently practical man of his age, in favor of reserving the study of the dead languages until the mind has reached a certain maturity, is confirmed by the confession of one of the most eminent scholars of any age."
+          },
+          "ordinal" : 15,
+          "range" : [
+            24940,
+            4
+          ],
+          "to" : "place 6 Footnote_78"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-5.htm.html#FNanchor_74",
+          "isMarkedNote" : false,
+          "ordinal" : 16,
+          "range" : [
+            31368,
+            4
+          ],
+          "to" : "place 6 FNanchor_74"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-9.htm.html#THE_WAY_TO_WEALTH",
+          "isMarkedNote" : false,
+          "ordinal" : 17,
+          "range" : [
+            31648,
+            3
+          ],
+          "to" : "place 10 THE_WAY_TO_WEALTH"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-5.htm.html#FNanchor_75",
+          "isMarkedNote" : false,
+          "ordinal" : 18,
+          "range" : [
+            31658,
+            4
+          ],
+          "to" : "place 6 FNanchor_75"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-5.htm.html#FNanchor_76",
+          "isMarkedNote" : false,
+          "ordinal" : 19,
+          "range" : [
+            31697,
+            4
+          ],
+          "to" : "place 6 FNanchor_76"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-5.htm.html#FNanchor_77",
+          "isMarkedNote" : false,
+          "ordinal" : 20,
+          "range" : [
+            31815,
+            4
+          ],
+          "to" : "place 6 FNanchor_77"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-5.htm.html#FNanchor_78",
+          "isMarkedNote" : false,
+          "ordinal" : 21,
+          "range" : [
+            32113,
+            4
+          ],
+          "to" : "place 6 FNanchor_78"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-6.htm.html#Footnote_79",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "79",
+            "text" : "George Whitefield, pronounced Hwit'field (1714-1770), a celebrated English clergyman and pulpit orator, one of the founders of Methodism."
+          },
+          "ordinal" : 22,
+          "range" : [
+            37014,
+            4
+          ],
+          "to" : "place 7 Footnote_79"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-6.htm.html#Footnote_80",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "80",
+            "text" : "A part of the palace of Westminster, now forming the vestibule to the Houses of Parliament in London."
+          },
+          "ordinal" : 23,
+          "range" : [
+            38317,
+            4
+          ],
+          "to" : "place 7 Footnote_80"
+        }
+      ],
+      "lowered" : [
+
+      ],
+      "raised" : [
+        [
+          1577,
+          4
+        ],
+        [
+          2555,
+          4
+        ],
+        [
+          7369,
+          4
+        ],
+        [
+          14351,
+          4
+        ],
+        [
+          16900,
+          4
+        ],
+        [
+          21328,
+          4
+        ],
+        [
+          21668,
+          4
+        ],
+        [
+          24940,
+          4
+        ],
+        [
+          37014,
+          4
+        ],
+        [
+          38317,
+          4
+        ]
+      ],
+      "spineIndex" : 6
+    },
+    {
+      "href" : "OEBPS/8835135823442127762_20203-h-6.htm.html",
+      "links" : [
+        {
+          "href" : "8835135823442127762_20203-h-5.htm.html#FNanchor_79",
+          "isMarkedNote" : false,
+          "ordinal" : 0,
+          "range" : [
+            0,
+            4
+          ],
+          "to" : "place 6 FNanchor_79"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-5.htm.html#FNanchor_80",
+          "isMarkedNote" : false,
+          "ordinal" : 1,
+          "range" : [
+            144,
+            4
+          ],
+          "to" : "place 6 FNanchor_80"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-6.htm.html#Footnote_81",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "81",
+            "text" : "Wm. Penn's agents sought recruits for the colony of Pennsylvania in the low countries of Germany, and there are still in eastern Pennsylvania many Germans, inaccurately called Pennsylvania Dutch. Many of them use a Germanized English."
+          },
+          "ordinal" : 2,
+          "range" : [
+            5559,
+            4
+          ],
+          "to" : "place 7 Footnote_81"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-6.htm.html#Footnote_82",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "82",
+            "text" : "James Logan (1674-1751) came to America with William Penn in 1699, and was the business agent for the Penn family. He bequeathed his valuable library, preserved at his country seat, \"Senton,\" to the city of Philadelphia.—Smyth."
+          },
+          "ordinal" : 3,
+          "range" : [
+            11140,
+            4
+          ],
+          "to" : "place 7 Footnote_82"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-6.htm.html#Footnote_83",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "83",
+            "text" : "See the votes.—Marg. note."
+          },
+          "ordinal" : 4,
+          "range" : [
+            13435,
+            4
+          ],
+          "to" : "place 7 Footnote_83"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-6.htm.html#Footnote_84",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "84",
+            "text" : "The Franklin stove is still in use."
+          },
+          "ordinal" : 5,
+          "range" : [
+            16551,
+            4
+          ],
+          "to" : "place 7 Footnote_84"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-6.htm.html#Footnote_85",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "85",
+            "text" : "Warwick Furnace, Chester County, Pennsylvania, across the Schuylkill River from Pottstown."
+          },
+          "ordinal" : 6,
+          "range" : [
+            16777,
+            4
+          ],
+          "to" : "place 7 Footnote_85"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-6.htm.html#FNanchor_81",
+          "isMarkedNote" : false,
+          "ordinal" : 7,
+          "range" : [
+            18369,
+            4
+          ],
+          "to" : "place 7 FNanchor_81"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-6.htm.html#FNanchor_82",
+          "isMarkedNote" : false,
+          "ordinal" : 8,
+          "range" : [
+            18610,
+            4
+          ],
+          "to" : "place 7 FNanchor_82"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-6.htm.html#FNanchor_83",
+          "isMarkedNote" : false,
+          "ordinal" : 9,
+          "range" : [
+            18844,
+            4
+          ],
+          "to" : "place 7 FNanchor_83"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-6.htm.html#FNanchor_84",
+          "isMarkedNote" : false,
+          "ordinal" : 10,
+          "range" : [
+            18877,
+            4
+          ],
+          "to" : "place 7 FNanchor_84"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-6.htm.html#FNanchor_85",
+          "isMarkedNote" : false,
+          "ordinal" : 11,
+          "range" : [
+            18919,
+            4
+          ],
+          "to" : "place 7 FNanchor_85"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-7.htm.html#Footnote_86",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "86",
+            "text" : "Tench Francis, uncle of Sir Philip Francis, emigrated from England to Maryland, and became attorney for Lord Baltimore. He removed to Philadelphia and was attorney-general of Pennsylvania from 1741 to 1755. He died in Philadelphia August 16, 1758.—Smyth."
+          },
+          "ordinal" : 12,
+          "range" : [
+            20275,
+            4
+          ],
+          "to" : "place 8 Footnote_86"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-7.htm.html#Footnote_87",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "87",
+            "text" : "Later called the University of Pennsylvania."
+          },
+          "ordinal" : 13,
+          "range" : [
+            23931,
+            4
+          ],
+          "to" : "place 8 Footnote_87"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-7.htm.html#Footnote_88",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "88",
+            "text" : "See the votes to have this more correctly.—Marg. note."
+          },
+          "ordinal" : 14,
+          "range" : [
+            26587,
+            4
+          ],
+          "to" : "place 8 Footnote_88"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-7.htm.html#Footnote_89",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "89",
+            "text" : "Gilbert Tennent (1703-1764) came to America with his father, Rev. William Tennent, and taught for a time in the \"Log College,\" from which sprang the College of New Jersey.—Smyth."
+          },
+          "ordinal" : 15,
+          "range" : [
+            33281,
+            4
+          ],
+          "to" : "place 8 Footnote_89"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-7.htm.html#Footnote_90",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "90",
+            "text" : "See votes."
+          },
+          "ordinal" : 16,
+          "range" : [
+            37128,
+            4
+          ],
+          "to" : "place 8 Footnote_90"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-7.htm.html#Footnote_91",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "91",
+            "text" : "Vauxhall Gardens, once a popular and fashionable London resort, situated on the Thames above Lambeth. The Gardens were closed in 1859, but they will always be remembered because of Sir Roger de Coverley's visit to them in the Spectator and from the descriptions in Smollett's Humphry Clinker and Thackeray's Vanity Fair."
+          },
+          "ordinal" : 17,
+          "range" : [
+            38726,
+            4
+          ],
+          "to" : "place 8 Footnote_91"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-7.htm.html#Footnote_92",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "92",
+            "text" : "A short street near Charing Cross, London."
+          },
+          "ordinal" : 18,
+          "range" : [
+            40137,
+            4
+          ],
+          "to" : "place 8 Footnote_92"
+        }
+      ],
+      "lowered" : [
+
+      ],
+      "raised" : [
+        [
+          5559,
+          4
+        ],
+        [
+          11140,
+          4
+        ],
+        [
+          13435,
+          4
+        ],
+        [
+          16551,
+          4
+        ],
+        [
+          16777,
+          4
+        ],
+        [
+          20275,
+          4
+        ],
+        [
+          23931,
+          4
+        ],
+        [
+          26587,
+          4
+        ],
+        [
+          33281,
+          4
+        ],
+        [
+          37128,
+          4
+        ],
+        [
+          38726,
+          4
+        ],
+        [
+          40137,
+          4
+        ]
+      ],
+      "spineIndex" : 7
+    },
+    {
+      "href" : "OEBPS/8835135823442127762_20203-h-7.htm.html",
+      "links" : [
+        {
+          "href" : "8835135823442127762_20203-h-6.htm.html#FNanchor_86",
+          "isMarkedNote" : false,
+          "ordinal" : 0,
+          "range" : [
+            0,
+            4
+          ],
+          "to" : "place 7 FNanchor_86"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-6.htm.html#FNanchor_87",
+          "isMarkedNote" : false,
+          "ordinal" : 1,
+          "range" : [
+            261,
+            4
+          ],
+          "to" : "place 7 FNanchor_87"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-6.htm.html#FNanchor_88",
+          "isMarkedNote" : false,
+          "ordinal" : 2,
+          "range" : [
+            312,
+            4
+          ],
+          "to" : "place 7 FNanchor_88"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-6.htm.html#FNanchor_89",
+          "isMarkedNote" : false,
+          "ordinal" : 3,
+          "range" : [
+            373,
+            4
+          ],
+          "to" : "place 7 FNanchor_89"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-6.htm.html#FNanchor_90",
+          "isMarkedNote" : false,
+          "ordinal" : 4,
+          "range" : [
+            558,
+            4
+          ],
+          "to" : "place 7 FNanchor_90"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-6.htm.html#FNanchor_91",
+          "isMarkedNote" : false,
+          "ordinal" : 5,
+          "range" : [
+            575,
+            4
+          ],
+          "to" : "place 7 FNanchor_91"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-6.htm.html#FNanchor_92",
+          "isMarkedNote" : false,
+          "ordinal" : 6,
+          "range" : [
+            902,
+            4
+          ],
+          "to" : "place 7 FNanchor_92"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-7.htm.html#Footnote_93",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "93",
+            "text" : "The \"round, selfish, and self-important\" squire of Don Quixote in Cervantes' romance of that name."
+          },
+          "ordinal" : 7,
+          "range" : [
+            8283,
+            4
+          ],
+          "to" : "place 8 Footnote_93"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-7.htm.html#Footnote_94",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "94",
+            "text" : "My acts in Morris's time, military, etc.—Marg. note."
+          },
+          "ordinal" : 8,
+          "range" : [
+            9046,
+            4
+          ],
+          "to" : "place 8 Footnote_94"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-7.htm.html#Footnote_95",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "95",
+            "text" : "On Lake Champlain, ninety miles north of Albany. It was captured by the French in 1731, attacked by the English in 1755 and 1756, and abandoned by the French in 1759. It was finally captured from the English by the Americans in 1775."
+          },
+          "ordinal" : 9,
+          "range" : [
+            9967,
+            4
+          ],
+          "to" : "place 8 Footnote_95"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-7.htm.html#FNanchor_93",
+          "isMarkedNote" : false,
+          "ordinal" : 10,
+          "range" : [
+            12212,
+            4
+          ],
+          "to" : "place 8 FNanchor_93"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-7.htm.html#FNanchor_94",
+          "isMarkedNote" : false,
+          "ordinal" : 11,
+          "range" : [
+            12317,
+            4
+          ],
+          "to" : "place 8 FNanchor_94"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-7.htm.html#FNanchor_95",
+          "isMarkedNote" : false,
+          "ordinal" : 12,
+          "range" : [
+            12376,
+            4
+          ],
+          "to" : "place 8 FNanchor_95"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-7.htm.html#Footnote_96",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "96",
+            "text" : "By chance."
+          },
+          "ordinal" : 13,
+          "range" : [
+            17840,
+            4
+          ],
+          "to" : "place 8 Footnote_96"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-7.htm.html#Footnote_97",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "97",
+            "text" : "Pittsburg."
+          },
+          "ordinal" : 14,
+          "range" : [
+            24963,
+            4
+          ],
+          "to" : "place 8 Footnote_97"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-7.htm.html#Footnote_98",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "98",
+            "text" : "Kingston, at the eastern end of Lake Ontario."
+          },
+          "ordinal" : 15,
+          "range" : [
+            25043,
+            4
+          ],
+          "to" : "place 8 Footnote_98"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-7.htm.html#Footnote_99",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "99",
+            "text" : "Other accounts of this expedition and defeat may be found in Fiske's Washington and his Country, or Lodge's George Washington, Vol. 1."
+          },
+          "ordinal" : 16,
+          "range" : [
+            29366,
+            4
+          ],
+          "to" : "place 8 Footnote_99"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-7.htm.html#Footnote_100",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "100",
+            "text" : "A famous Scotch philosopher and historian (1711-1776)."
+          },
+          "ordinal" : 17,
+          "range" : [
+            30887,
+            5
+          ],
+          "to" : "place 8 Footnote_100"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-7.htm.html#Footnote_101",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "101",
+            "text" : "Governor of Massachusetts and commander of the British forces in America."
+          },
+          "ordinal" : 18,
+          "range" : [
+            32548,
+            5
+          ],
+          "to" : "place 8 Footnote_101"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-7.htm.html#Footnote_102",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "102",
+            "text" : "This dialogue and the militia act are in the Gentleman's Magazine for February and March, 1756.—Marg. note."
+          },
+          "ordinal" : 19,
+          "range" : [
+            36100,
+            5
+          ],
+          "to" : "place 8 Footnote_102"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-7.htm.html#FNanchor_96",
+          "isMarkedNote" : false,
+          "ordinal" : 20,
+          "range" : [
+            36239,
+            4
+          ],
+          "to" : "place 8 FNanchor_96"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-7.htm.html#FNanchor_97",
+          "isMarkedNote" : false,
+          "ordinal" : 21,
+          "range" : [
+            36256,
+            4
+          ],
+          "to" : "place 8 FNanchor_97"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-7.htm.html#FNanchor_98",
+          "isMarkedNote" : false,
+          "ordinal" : 22,
+          "range" : [
+            36273,
+            4
+          ],
+          "to" : "place 8 FNanchor_98"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-7.htm.html#FNanchor_99",
+          "isMarkedNote" : false,
+          "ordinal" : 23,
+          "range" : [
+            36325,
+            4
+          ],
+          "to" : "place 8 FNanchor_99"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-7.htm.html#FNanchor_100",
+          "isMarkedNote" : false,
+          "ordinal" : 24,
+          "range" : [
+            36466,
+            5
+          ],
+          "to" : "place 8 FNanchor_100"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-7.htm.html#FNanchor_101",
+          "isMarkedNote" : false,
+          "ordinal" : 25,
+          "range" : [
+            36528,
+            5
+          ],
+          "to" : "place 8 FNanchor_101"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-7.htm.html#FNanchor_102",
+          "isMarkedNote" : false,
+          "ordinal" : 26,
+          "range" : [
+            36609,
+            5
+          ],
+          "to" : "place 8 FNanchor_102"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-8.htm.html#Footnote_103",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "103",
+            "text" : "Pronounced Gna´-den-hoot."
+          },
+          "ordinal" : 27,
+          "range" : [
+            37547,
+            5
+          ],
+          "to" : "place 9 Footnote_103"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-8.htm.html#Footnote_104",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "104",
+            "text" : "Flint-lock guns, discharged by means of a spark struck from flint and steel into powder (priming) in an open pan."
+          },
+          "ordinal" : 28,
+          "range" : [
+            40145,
+            5
+          ],
+          "to" : "place 9 Footnote_104"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-8.htm.html#Footnote_105",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "105",
+            "text" : "Here the pole connecting the front and rear wheels of a wagon."
+          },
+          "ordinal" : 29,
+          "range" : [
+            41806,
+            5
+          ],
+          "to" : "place 9 Footnote_105"
+        }
+      ],
+      "lowered" : [
+
+      ],
+      "raised" : [
+        [
+          8283,
+          4
+        ],
+        [
+          9046,
+          4
+        ],
+        [
+          9967,
+          4
+        ],
+        [
+          17840,
+          4
+        ],
+        [
+          24963,
+          4
+        ],
+        [
+          25043,
+          4
+        ],
+        [
+          29366,
+          4
+        ],
+        [
+          30887,
+          5
+        ],
+        [
+          32548,
+          5
+        ],
+        [
+          36100,
+          5
+        ],
+        [
+          37547,
+          5
+        ],
+        [
+          40145,
+          5
+        ],
+        [
+          41806,
+          5
+        ]
+      ],
+      "spineIndex" : 8
+    },
+    {
+      "href" : "OEBPS/8835135823442127762_20203-h-8.htm.html",
+      "links" : [
+        {
+          "href" : "8835135823442127762_20203-h-7.htm.html#FNanchor_103",
+          "isMarkedNote" : false,
+          "ordinal" : 0,
+          "range" : [
+            11681,
+            5
+          ],
+          "to" : "place 8 FNanchor_103"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-7.htm.html#FNanchor_104",
+          "isMarkedNote" : false,
+          "ordinal" : 1,
+          "range" : [
+            11714,
+            5
+          ],
+          "to" : "place 8 FNanchor_104"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-7.htm.html#FNanchor_105",
+          "isMarkedNote" : false,
+          "ordinal" : 2,
+          "range" : [
+            11835,
+            5
+          ],
+          "to" : "place 8 FNanchor_105"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-8.htm.html#Footnote_106",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "106",
+            "text" : "The Royal Society of London for Improving Natural Knowledge was founded in 1660 and holds the foremost place among English societies for the advancement of science."
+          },
+          "ordinal" : 3,
+          "range" : [
+            12540,
+            5
+          ],
+          "to" : "place 9 Footnote_106"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-8.htm.html#Footnote_107",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "107",
+            "text" : "See page"
+          },
+          "ordinal" : 4,
+          "range" : [
+            14455,
+            5
+          ],
+          "to" : "place 9 Footnote_107"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-8.htm.html#Footnote_108",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "108",
+            "text" : "A celebrated French naturalist (1707-1788)."
+          },
+          "ordinal" : 5,
+          "range" : [
+            15290,
+            5
+          ],
+          "to" : "place 9 Footnote_108"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-8.htm.html#Footnote_109",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "109",
+            "text" : "Dalibard, who had translated Franklin's letters to Collinson into French, was the first to demonstrate, in a practical application of Franklin's experiment, that lightning and electricity are the same. \"This was May 10th, 1752, one month before Franklin flew his famous kite at Philadelphia and proved the fact himself.\"—McMaster."
+          },
+          "ordinal" : 6,
+          "range" : [
+            15411,
+            5
+          ],
+          "to" : "place 9 Footnote_109"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-8.htm.html#Footnote_110",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "110",
+            "text" : "An English baronet (died in 1709), donator of a fund of £100, \"in trust for the Royal Society of London for improving natural knowledge.\""
+          },
+          "ordinal" : 7,
+          "range" : [
+            19420,
+            5
+          ],
+          "to" : "place 9 Footnote_110"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-8.htm.html#FNanchor_106",
+          "isMarkedNote" : false,
+          "ordinal" : 8,
+          "range" : [
+            19577,
+            5
+          ],
+          "to" : "place 9 FNanchor_106"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-8.htm.html#FNanchor_107",
+          "isMarkedNote" : false,
+          "ordinal" : 9,
+          "range" : [
+            19749,
+            5
+          ],
+          "to" : "place 9 FNanchor_107"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-9.htm.html#ELECTRICAL_KITE",
+          "isMarkedNote" : false,
+          "ordinal" : 10,
+          "range" : [
+            19763,
+            4
+          ],
+          "to" : "place 10 ELECTRICAL_KITE"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-8.htm.html#FNanchor_108",
+          "isMarkedNote" : false,
+          "ordinal" : 11,
+          "range" : [
+            19769,
+            5
+          ],
+          "to" : "place 9 FNanchor_108"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-8.htm.html#FNanchor_109",
+          "isMarkedNote" : false,
+          "ordinal" : 12,
+          "range" : [
+            19820,
+            5
+          ],
+          "to" : "place 9 FNanchor_109"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-8.htm.html#FNanchor_110",
+          "isMarkedNote" : false,
+          "ordinal" : 13,
+          "range" : [
+            20158,
+            5
+          ],
+          "to" : "place 9 FNanchor_110"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-9.htm.html#Footnote_111",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "111",
+            "text" : "Quarrel between George II and his son, Frederick, Prince of Wales, who died before his father."
+          },
+          "ordinal" : 14,
+          "range" : [
+            23592,
+            5
+          ],
+          "to" : "place 10 Footnote_111"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-9.htm.html#Footnote_112",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "112",
+            "text" : "A satirical poem by Alexander Pope directed against various contemporary writers."
+          },
+          "ordinal" : 15,
+          "range" : [
+            23781,
+            5
+          ],
+          "to" : "place 10 Footnote_112"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-9.htm.html#Footnote_113",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "113",
+            "text" : "William Pitt, first Earl of Chatham (1708-1778), a great English statesman and orator. Under his able administration, England won Canada from France. He was a friend of America at the time of our Revolution."
+          },
+          "ordinal" : 16,
+          "range" : [
+            29343,
+            5
+          ],
+          "to" : "place 10 Footnote_113"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-9.htm.html#Footnote_114",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "114",
+            "text" : "This relation illustrates the corruption that characterized English public life in the eighteenth century. (See page 308). It was gradually overcome in the early part of the next century."
+          },
+          "ordinal" : 17,
+          "range" : [
+            31823,
+            5
+          ],
+          "to" : "place 10 Footnote_114"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-9.htm.html#Footnote_115",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "115",
+            "text" : "A piece of wood shaped and weighted so as to keep it stable when in the water. To this is attached a line knotted at regular distances. By these devices it is possible to tell the speed of a ship."
+          },
+          "ordinal" : 18,
+          "range" : [
+            36976,
+            5
+          ],
+          "to" : "place 10 Footnote_115"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-9.htm.html#Footnote_116",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "116",
+            "text" : "A celebrated prehistoric ruin, probably of a temple built by the early Britons, near Salisbury, England. It consists of inner and outer circles of enormous stones, some of which are connected by stone slabs."
+          },
+          "ordinal" : 19,
+          "range" : [
+            41917,
+            5
+          ],
+          "to" : "place 10 Footnote_116"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-9.htm.html#Footnote_117",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "117",
+            "text" : "\"Here terminates the Autobiography, as published by Wm. Temple Franklin and his successors. What follows was written in the last year of Dr. Franklin's life, and was never before printed in English.\"—Mr. Bigelow's note in his edition of 1868."
+          },
+          "ordinal" : 20,
+          "range" : [
+            42071,
+            5
+          ],
+          "to" : "place 10 Footnote_117"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-9.htm.html#Footnote_118",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "118",
+            "text" : "George Granville or Grenville (1712-1770). As English premier from 1763 to 1765, he introduced the direct taxation of the American Colonies and has sometimes been called the immediate cause of the Revolution."
+          },
+          "ordinal" : 21,
+          "range" : [
+            42756,
+            5
+          ],
+          "to" : "place 10 Footnote_118"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-9.htm.html#Footnote_119",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "119",
+            "text" : "This whole passage shows how hopelessly divergent were the English and American views on the relations between the mother country and her colonies. Grenville here made clear that the Americans were to have no voice in making or amending their laws. Parliament and the king were to have absolute power over the colonies. No wonder Franklin was alarmed by this new doctrine."
+          },
+          "ordinal" : 22,
+          "range" : [
+            43781,
+            5
+          ],
+          "to" : "place 10 Footnote_119"
+        }
+      ],
+      "lowered" : [
+
+      ],
+      "raised" : [
+        [
+          12540,
+          5
+        ],
+        [
+          14455,
+          5
+        ],
+        [
+          15290,
+          5
+        ],
+        [
+          15411,
+          5
+        ],
+        [
+          19420,
+          5
+        ],
+        [
+          23592,
+          5
+        ],
+        [
+          23781,
+          5
+        ],
+        [
+          29343,
+          5
+        ],
+        [
+          31823,
+          5
+        ],
+        [
+          36976,
+          5
+        ],
+        [
+          41917,
+          5
+        ],
+        [
+          42071,
+          5
+        ],
+        [
+          42756,
+          5
+        ],
+        [
+          43781,
+          5
+        ]
+      ],
+      "spineIndex" : 9
+    },
+    {
+      "href" : "OEBPS/8835135823442127762_20203-h-9.htm.html",
+      "links" : [
+        {
+          "href" : "8835135823442127762_20203-h-8.htm.html#FNanchor_111",
+          "isMarkedNote" : false,
+          "ordinal" : 0,
+          "range" : [
+            4253,
+            5
+          ],
+          "to" : "place 9 FNanchor_111"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-8.htm.html#FNanchor_112",
+          "isMarkedNote" : false,
+          "ordinal" : 1,
+          "range" : [
+            4355,
+            5
+          ],
+          "to" : "place 9 FNanchor_112"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-8.htm.html#FNanchor_113",
+          "isMarkedNote" : false,
+          "ordinal" : 2,
+          "range" : [
+            4444,
+            5
+          ],
+          "to" : "place 9 FNanchor_113"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-8.htm.html#FNanchor_114",
+          "isMarkedNote" : false,
+          "ordinal" : 3,
+          "range" : [
+            4659,
+            5
+          ],
+          "to" : "place 9 FNanchor_114"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-8.htm.html#pg308",
+          "isMarkedNote" : false,
+          "ordinal" : 4,
+          "range" : [
+            4782,
+            3
+          ],
+          "to" : "place 9 pg308"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-8.htm.html#FNanchor_115",
+          "isMarkedNote" : false,
+          "ordinal" : 5,
+          "range" : [
+            4854,
+            5
+          ],
+          "to" : "place 9 FNanchor_115"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-8.htm.html#FNanchor_116",
+          "isMarkedNote" : false,
+          "ordinal" : 6,
+          "range" : [
+            5058,
+            5
+          ],
+          "to" : "place 9 FNanchor_116"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-8.htm.html#FNanchor_117",
+          "isMarkedNote" : false,
+          "ordinal" : 7,
+          "range" : [
+            5273,
+            5
+          ],
+          "to" : "place 9 FNanchor_117"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-8.htm.html#FNanchor_118",
+          "isMarkedNote" : false,
+          "ordinal" : 8,
+          "range" : [
+            5523,
+            5
+          ],
+          "to" : "place 9 FNanchor_118"
+        },
+        {
+          "href" : "8835135823442127762_20203-h-8.htm.html#FNanchor_119",
+          "isMarkedNote" : false,
+          "ordinal" : 9,
+          "range" : [
+            5739,
+            5
+          ],
+          "to" : "place 9 FNanchor_119"
+        },
+        {
+          "href" : "https://www.gutenberg.org",
+          "isMarkedNote" : false,
+          "ordinal" : 10,
+          "range" : [
+            30452,
+            17
+          ],
+          "to" : "web https://www.gutenberg.org"
+        },
+        {
+          "href" : "https://www.gutenberg.org/donate/",
+          "isMarkedNote" : false,
+          "ordinal" : 11,
+          "range" : [
+            41502,
+            24
+          ],
+          "to" : "web https://www.gutenberg.org/donate/"
+        },
+        {
+          "href" : "https://www.gutenberg.org",
+          "isMarkedNote" : false,
+          "ordinal" : 12,
+          "range" : [
+            42917,
+            17
+          ],
+          "to" : "web https://www.gutenberg.org"
+        }
+      ],
+      "lowered" : [
+
+      ],
+      "raised" : [
+
+      ],
+      "spineIndex" : 10
+    }
+  ],
+  "epub" : "Packages/IssaAsk/Tests/Fixtures/franklin.epub"
+}

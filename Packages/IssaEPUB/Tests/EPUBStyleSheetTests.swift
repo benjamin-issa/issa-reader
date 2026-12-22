@@ -350,4 +350,33 @@ struct EPUBStyleSheetTests {
     func importantOnlySheetIsNotEmpty() {
         #expect(!sheet(".a {font-style: italic !important}").isEmpty)
     }
+
+    /// A note's number is raised by a class as often as by a `<sup>`: the
+    /// Franklin fixture's 119 are all `.fnanchor {vertical-align: super}`.
+    @Test("a class can raise or lower a mark, and a later one can put it back")
+    func verticalAlign() {
+        let sheet = sheet("""
+        .up {vertical-align: super}
+        .down {VERTICAL-ALIGN: Sub !important}
+        .flat {vertical-align: baseline}
+        .cell {vertical-align: top}
+        .nudged {vertical-align: 0.3em}
+        .share {vertical-align: 30%}
+        """)
+        func found(_ classes: String) -> EPUBStyleSheet.VerticalAlign? {
+            sheet.declarations(tag: "span", classes: classes, identifier: nil).verticalAlign
+        }
+        #expect(found("up") == .superscript)
+        #expect(found("down") == .subscript)
+        #expect(found("up flat") == .baseline)
+        #expect(found("cell") == .baseline)
+        // A length says how far to move a word and nothing about its size, and
+        // half of them are nudging an icon by a pixel.
+        #expect(found("nudged") == nil)
+        #expect(found("share") == nil)
+        #expect(EPUBStyleSheet().declarations(
+            tag: "span", classes: nil, identifier: nil,
+            inlineStyle: "vertical-align: super").verticalAlign == .superscript)
+        #expect(!self.sheet(".up {vertical-align: super}").isEmpty)
+    }
 }

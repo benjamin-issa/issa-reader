@@ -1,0 +1,199 @@
+{
+  "chapters" : [
+    {
+      "href" : "OEBPS/6260297267691793459_11-h-0.htm.xhtml",
+      "links" : [
+        {
+          "href" : "https://www.gutenberg.org",
+          "isMarkedNote" : false,
+          "ordinal" : 0,
+          "range" : [
+            349,
+            17
+          ],
+          "to" : "web https://www.gutenberg.org"
+        },
+        {
+          "href" : "https://www.gutenberg.org/ebooks/11",
+          "isMarkedNote" : false,
+          "ordinal" : 1,
+          "range" : [
+            697,
+            27
+          ],
+          "to" : "web https://www.gutenberg.org/ebooks/11"
+        },
+        {
+          "href" : "6260297267691793459_11-h-1.htm.xhtml#chap01",
+          "isMarkedNote" : false,
+          "ordinal" : 2,
+          "range" : [
+            943,
+            10
+          ],
+          "to" : "place 2 chap01"
+        },
+        {
+          "href" : "6260297267691793459_11-h-2.htm.xhtml#chap02",
+          "isMarkedNote" : false,
+          "ordinal" : 3,
+          "range" : [
+            975,
+            11
+          ],
+          "to" : "place 3 chap02"
+        },
+        {
+          "href" : "6260297267691793459_11-h-3.htm.xhtml#chap03",
+          "isMarkedNote" : false,
+          "ordinal" : 4,
+          "range" : [
+            1005,
+            12
+          ],
+          "to" : "place 4 chap03"
+        },
+        {
+          "href" : "6260297267691793459_11-h-4.htm.xhtml#chap04",
+          "isMarkedNote" : false,
+          "ordinal" : 5,
+          "range" : [
+            1048,
+            11
+          ],
+          "to" : "place 5 chap04"
+        },
+        {
+          "href" : "6260297267691793459_11-h-5.htm.xhtml#chap05",
+          "isMarkedNote" : false,
+          "ordinal" : 6,
+          "range" : [
+            1094,
+            10
+          ],
+          "to" : "place 6 chap05"
+        },
+        {
+          "href" : "6260297267691793459_11-h-6.htm.xhtml#chap06",
+          "isMarkedNote" : false,
+          "ordinal" : 7,
+          "range" : [
+            1131,
+            11
+          ],
+          "to" : "place 7 chap06"
+        },
+        {
+          "href" : "6260297267691793459_11-h-7.htm.xhtml#chap07",
+          "isMarkedNote" : false,
+          "ordinal" : 8,
+          "range" : [
+            1158,
+            12
+          ],
+          "to" : "place 8 chap07"
+        },
+        {
+          "href" : "6260297267691793459_11-h-8.htm.xhtml#chap08",
+          "isMarkedNote" : false,
+          "ordinal" : 9,
+          "range" : [
+            1187,
+            13
+          ],
+          "to" : "place 9 chap08"
+        },
+        {
+          "href" : "6260297267691793459_11-h-9.htm.xhtml#chap09",
+          "isMarkedNote" : false,
+          "ordinal" : 10,
+          "range" : [
+            1228,
+            11
+          ],
+          "to" : "place 10 chap09"
+        },
+        {
+          "href" : "6260297267691793459_11-h-10.htm.xhtml#chap10",
+          "isMarkedNote" : false,
+          "ordinal" : 11,
+          "range" : [
+            1264,
+            10
+          ],
+          "to" : "place 11 chap10"
+        },
+        {
+          "href" : "6260297267691793459_11-h-11.htm.xhtml#chap11",
+          "isMarkedNote" : false,
+          "ordinal" : 12,
+          "range" : [
+            1297,
+            11
+          ],
+          "to" : "place 12 chap11"
+        },
+        {
+          "href" : "6260297267691793459_11-h-12.htm.xhtml#chap12",
+          "isMarkedNote" : false,
+          "ordinal" : 13,
+          "range" : [
+            1330,
+            12
+          ],
+          "to" : "place 13 chap12"
+        }
+      ],
+      "lowered" : [
+
+      ],
+      "raised" : [
+
+      ],
+      "spineIndex" : 1
+    },
+    {
+      "href" : "OEBPS/6260297267691793459_11-h-13.htm.xhtml",
+      "links" : [
+        {
+          "href" : "https://www.gutenberg.org",
+          "isMarkedNote" : false,
+          "ordinal" : 0,
+          "range" : [
+            5486,
+            17
+          ],
+          "to" : "web https://www.gutenberg.org"
+        },
+        {
+          "href" : "https://www.gutenberg.org/donate/",
+          "isMarkedNote" : false,
+          "ordinal" : 1,
+          "range" : [
+            16536,
+            24
+          ],
+          "to" : "web https://www.gutenberg.org/donate/"
+        },
+        {
+          "href" : "https://www.gutenberg.org",
+          "isMarkedNote" : false,
+          "ordinal" : 2,
+          "range" : [
+            17951,
+            17
+          ],
+          "to" : "web https://www.gutenberg.org"
+        }
+      ],
+      "lowered" : [
+
+      ],
+      "raised" : [
+
+      ],
+      "spineIndex" : 14
+    }
+  ],
+  "epub" : "Packages/IssaEPUB/Tests/Fixtures/alice.epub"
+}

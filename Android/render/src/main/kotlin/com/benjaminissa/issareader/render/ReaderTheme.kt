@@ -17,18 +17,19 @@ enum class ReaderTheme(
     private val backgroundHex: Int,
     private val textHex: Int,
     private val accentHex: Int,
+    private val linkHex: Int,
 ) {
-    @SerialName("paper") PAPER(0xFFFDF8, 0x221F1A, 0xE2853A),
-    @SerialName("sepia") SEPIA(0xF4EFE3, 0x221F1A, 0xE2853A),
-    @SerialName("night") NIGHT(0x17150F, 0xE0D6C6, 0xEE9B57),
-    @SerialName("slate") SLATE(0x1C2422, 0x9FB3AF, 0xEE9B57),
+    @SerialName("paper") PAPER(0xFFFDF8, 0x221F1A, 0xE2853A, 0x9A4E14),
+    @SerialName("sepia") SEPIA(0xF4EFE3, 0x221F1A, 0xE2853A, 0x9A4E14),
+    @SerialName("night") NIGHT(0x17150F, 0xE0D6C6, 0xEE9B57, 0xF0AC74),
+    @SerialName("slate") SLATE(0x1C2422, 0x9FB3AF, 0xEE9B57, 0xF0AC74),
 
     /**
      * E-Ink mode's page, which stands in for the reader's choice and is never
      * offered or stored: [offered] leaves it out, and a stored style goes on
      * holding the page colour the reader chose. Android only.
      */
-    @SerialName("eink") EINK(0xFFFFFF, 0x000000, 0x000000),
+    @SerialName("eink") EINK(0xFFFFFF, 0x000000, 0x000000, 0x000000),
     ;
 
     /** The persisted spelling, shared with the Swift client's `rawValue`. */
@@ -56,6 +57,16 @@ enum class ReaderTheme(
 
     /** The accent for anything interactive drawn on the page. */
     val accent: Rgba get() = Rgba.hex(accentHex)
+
+    /**
+     * The ink of a link in the book's own text: the palette's `tangerineText`,
+     * taken for the page's colour and not the system's, and black on an E Ink
+     * page, where the line under the words is what says it is a link.
+     *
+     * [accent] is for a button. It is 2.7:1 on paper, and these are words the
+     * reader has to be able to read: at least 5:1 on every page.
+     */
+    val link: Rgba get() = Rgba.hex(linkHex)
 
     /**
      * Fill behind the currently-narrated sentence, when the reader has not

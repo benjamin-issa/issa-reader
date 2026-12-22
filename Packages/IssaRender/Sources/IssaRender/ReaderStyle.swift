@@ -463,6 +463,9 @@ public struct ReaderStyle: Sendable, Hashable, Codable {
 
     public var textColor: PlatformColor { PlatformColor(theme.text) }
 
+    /// The ink of a link in the book's text. See `ReaderTheme.link`.
+    public var linkColor: PlatformColor { PlatformColor(theme.link) }
+
     /// The fill behind the narrated sentence, for the page colour in force.
     ///
     /// Resolved here rather than at each call site so the phone, the Mac and

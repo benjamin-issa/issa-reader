@@ -50,7 +50,7 @@ struct PaletteTests {
           arguments: ReaderTheme.allCases)
     func themesIgnoreAppearance(_ theme: ReaderTheme) {
         for (name, color) in [("background", theme.background), ("text", theme.text),
-                              ("highlight", theme.highlight)] {
+                              ("highlight", theme.highlight), ("link", theme.link)] {
             let light = Self.srgb(color, dark: false)
             let dark = Self.srgb(color, dark: true)
             #expect(light == dark, "\(theme).\(name) followed the system appearance")
@@ -73,6 +73,14 @@ struct PaletteTests {
                 #expect(text < background, "\(theme) needs dark text on its light page")
             }
         }
+    }
+
+    /// A link is words, so it is held to what words are held to, on its own page.
+    @Test("a link in the book can be read on every page", arguments: ReaderTheme.allCases)
+    func linksAreLegible(_ theme: ReaderTheme) {
+        let ratio = ColorPair.contrast(theme.linkHex, Self.hex(theme.background, dark: false))
+        #expect(ratio >= 4.5, "\(theme): \(ratio)")
+        #expect(theme.linkHex != Self.hex(theme.text, dark: false))
     }
 
     /// The other half: the app's own chrome *must* follow the system, which is

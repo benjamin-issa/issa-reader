@@ -11,8 +11,11 @@ import android.text.StaticLayout
 import android.text.TextDirectionHeuristics
 import android.text.TextPaint
 import android.text.style.LeadingMarginSpan
+import com.benjaminissa.issareader.render.ChapterColumn
+import com.benjaminissa.issareader.render.ChapterLink
 import com.benjaminissa.issareader.render.HighlightBlock
 import com.benjaminissa.issareader.render.LineBox
+import com.benjaminissa.issareader.render.LinkHits
 import com.benjaminissa.issareader.render.PageRect
 import com.benjaminissa.issareader.render.Paginator
 import com.benjaminissa.issareader.render.ParagraphAttributes
@@ -72,6 +75,9 @@ class ChapterLayout(
     val text: String get() = chapter.text
     val fragmentRanges: Map<String, TextRange> get() = chapter.fragmentRanges
 
+    /** The links a tap can follow, in reading order. See [link]. */
+    val links: List<ChapterLink> get() = chapter.links
+
     var pages: List<RenderedPage> = emptyList()
         private set
 
@@ -118,7 +124,10 @@ class ChapterLayout(
     }
 
     private val paragraphs: List<Paragraph> = splitParagraphs(chapter.text)
-    private var lines: List<LineBox> = emptyList()
+
+    /** Every line of the chapter, top to bottom. */
+    var lines: List<LineBox> = emptyList()
+        private set
 
     /**
      * Bumped by every [layout]. The same layout can be re-paginated in place,
@@ -160,6 +169,7 @@ class ChapterLayout(
             y = paragraph.frameBottom
         }
         lines = lineBoxes()
+        column = ChapterColumn(lines, text.length)
         pages = Paginator.computePages(lines, height, text.length)
     }
 
@@ -264,9 +274,15 @@ class ChapterLayout(
      * [pages] is deliberately left alone: recomputing it would produce the same
      * boundaries from the same line metrics, and keeping it means the reader
      * does not move. Only the paint changes; the layouts draw with it.
+     *
+     * @param linkColour the ink for the links, which have one of their own
+     *   (`ReaderTheme.link`). Left out, they take the page's ink and keep the
+     *   line under them: legible on any page, where the old page's link ink
+     *   might not be.
      */
-    fun recolour(colour: Rgba) {
+    fun recolour(colour: Rgba, linkColour: Rgba? = null) {
         paint.color = colour.argb
+        spans.linkInk.colour = linkColour?.argb
     }
 
     /** The column width the first-line indents were last resolved against; `null` until the first layout. */
@@ -448,6 +464,42 @@ class ChapterLayout(
     }
 
     /**
+     * The link a tap is meant for, or null when it is meant for none. See
+     * [LinkHits.link] for what [reach] is; it is in pixels, like the point.
+     */
+    fun link(x: Double, y: Double, page: RenderedPage, reach: Double): ChapterLink? =
+        LinkHits.link(x, y, reach, links(page)) { rects(it, page) }
+
+    /** The links with any of their words on a page, in reading order: what TalkBack offers for it. */
+    fun links(page: RenderedPage): List<ChapterLink> = LinkHits.links(links, page)
+
+    /**
+     * The rectangles a link's words cover on a page, one or more to a line:
+     * only this page's part of a link that runs over the turn.
+     */
+    fun rects(link: ChapterLink, page: RenderedPage): List<PageRect> =
+        rects(link.range.intersection(page.characterRange), page)
+
+    // One tall column
+
+    private var column = ChapterColumn(emptyList(), 0)
+
+    /** The height of the whole chapter, to the foot of its last line. */
+    val contentHeight: Double get() = column.contentHeight
+
+    /** The height of what a page has on it, finite for the last page too. See [ChapterColumn.contentHeight]. */
+    fun contentHeight(page: RenderedPage): Double = column.contentHeight(page)
+
+    /** The lines that are whole within a stretch of the column, as a page. See [ChapterColumn.page]. */
+    fun pageForViewport(top: Double, height: Double): RenderedPage = column.page(top, height)
+
+    /** The top of the line holding a character. See [ChapterColumn.offsetOfCharacter]. */
+    fun offsetOfCharacter(index: Int): Double = column.offsetOfCharacter(index)
+
+    /** The character that opens the first whole line at or below a height. See [ChapterColumn.characterAtOrBelow]. */
+    fun characterAtOrBelow(y: Double): Int = column.characterAtOrBelow(y)
+
+    /**
      * The narrated sentence under a point, for tap-to-play: nearest-enclosing,
      * among the ids [isUsable] accepts, and the nearest on the page when the
      * point encloses none. See [Paginator.fragmentId].
@@ -545,11 +597,13 @@ class ChapterLayout(
         }
         val ownInk = paint.color
         paint.color = ink
+        spans.linkInk.yields = true
         plateSpans.forEach { it.isHidden = true }
         try {
             drawParagraphs(page, canvas)
         } finally {
             paint.color = ownInk
+            spans.linkInk.yields = false
             plateSpans.forEach { it.isHidden = false }
         }
     }
