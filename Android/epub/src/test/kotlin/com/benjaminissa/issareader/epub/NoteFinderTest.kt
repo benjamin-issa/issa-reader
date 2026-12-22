@@ -311,6 +311,232 @@ class NoteFinderTest {
         assertEquals("Second.", words(follow(body, link = 1, others = others)))
     }
 
+    // Where a note begins and ends
+
+    /**
+     * Files of notes with their ids on empty anchors between the paragraphs, and
+     * the chapter's own box with the same notes at the end of it.
+     */
+    private class Layout(val name: String, val isInChapter: Boolean = false, val notes: (String) -> String)
+
+    private val idsBetween = listOf(
+        Layout("under a heading") { """<div class="notes"><h2>Notes</h2>$it</div>""" },
+        Layout("first in their box") { """<div class="notes">$it</div>""" },
+        Layout("in no box") { "<h2>Notes</h2>$it" },
+        Layout("in a section") { "<section>$it</section>" },
+        Layout("in the chapter's box", isInChapter = true) { it },
+    )
+
+    private val marks = listOf("", "role=\"doc-noteref\"")
+
+    @Test
+    fun `an id printed between two paragraphs names the one after it`() {
+        val said = listOf("One.", "Two.", "A penny.")
+        for (mark in marks) {
+            for (layout in idsBetween) {
+                val file = if (layout.isInChapter) "ch.xhtml" else "notes.xhtml"
+                val story = (1..3).joinToString("") {
+                    """<p class="s">Said<a $mark id="r$it" href="$file#n$it">[$it]</a>.</p>"""
+                }
+                fun follow(index: Int, written: List<String>, separator: String): String? {
+                    val notes = layout.notes(
+                        written.withIndex().joinToString("\n") { (place, note) ->
+                            separator.replace("#", "${place + 1}") + note
+                        },
+                    )
+                    val inChapter = if (layout.isInChapter) notes else ""
+                    val body = """<div class="chapter"><h1>The Quay</h1>$story$inChapter</div>"""
+                    return words(follow(body, link = index, others = mapOf("notes.xhtml" to notes)))
+                }
+                val linked = said.withIndex().map { (index, words) ->
+                    """<p><a href="ch.xhtml#r${index + 1}">[${index + 1}]</a> $words</p>"""
+                }
+                // With no way back in them, only the publisher's word makes them notes.
+                val plain = said.withIndex().map { (index, words) -> "<p>${index + 1}. $words</p>" }
+                for ((index, words) in said.withIndex()) {
+                    val name = "$mark ${layout.name}, $index"
+                    assertEquals(name, words, follow(index, linked, """<a id="n#"/>"""))
+                    // The anchor in a paragraph by itself is the same thing.
+                    assertEquals(name, words, follow(index, linked, """<p><a id="n#"/></p>"""))
+                    assertEquals(name, words.takeIf { mark.isNotEmpty() }, follow(index, plain, """<a id="n#"/>"""))
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `an id with nothing after it, or with words before the next paragraph, is a jump`() {
+        for (notes in listOf(
+            """<div><p>1. One.</p><a id="n"/></div>""",
+            """<div><p>1. One.</p><a id="n"/>Loose. <p>2. Two.</p></div>""",
+        )) {
+            val body = """<p>Said<a role="doc-noteref" href="n.xhtml#n">2</a>.</p>"""
+            assertNull(notes, follow(body, others = mapOf("n.xhtml" to notes)))
+        }
+    }
+
+    @Test
+    fun `an anchor that opens the box round one note still shows all of it`() {
+        for (box in listOf("div", "li", "aside")) {
+            val note = follow(
+                """<p>Said<a role="doc-noteref" id="r" href="n.xhtml#n2">2</a>.</p>""",
+                others = mapOf(
+                    "n.xhtml" to """
+                        <h2>Notes</h2><$box><a id="n1"/><p>1. One.</p></$box>
+                        <$box><a id="n2"/><p>2. Two.</p><p>More. <a href="ch.xhtml#r">back</a></p></$box>
+                        <$box><a id="n3"/><p>3. Three.</p></$box>
+                    """,
+                ),
+            )
+            assertEquals(box, "Two.More.", words(note))
+        }
+    }
+
+    /**
+     * Shown from its start, the paragraph would be the first note, and cut
+     * before the one that was tapped.
+     */
+    @Test
+    fun `one paragraph that holds many notes is none of them`() {
+        for (mark in marks) {
+            for (written in listOf(
+                """<a id="n#" href="ch.xhtml~r#">#</a> Note #.<br/>""",
+                """<a id="n#"/><a href="ch.xhtml~r#">[#]</a> Note #.<br/>""",
+                """<span id="n#">#. Note #. <a href="ch.xhtml~r#">#</a></span><br/>""",
+                """#. Note #. <a id="n#" href="ch.xhtml~r#">back</a><br/>""",
+                """<a id="n#"/>#. Note #.<br/>""",
+                // One after another on the same line.
+                """<a id="n#" href="ch.xhtml~r#">#</a> Note #.""",
+                """<a id="n#"/><a href="ch.xhtml~r#">[#]</a> Note #.""",
+            )) {
+                val story = (1..5).map { """<p>Said<a $mark id="r$it" href="n.xhtml#n$it">$it</a>.</p>""" }
+                val notes = (1..5).joinToString("\n") { written.replace("#", "$it").replace("~", "#") }
+                for (body in listOf(story, listOf(story[0]), listOf(story[2]), listOf(story[4]))) {
+                    // Whether or not this chapter refers to the others.
+                    for (link in body.indices) {
+                        val others = mapOf("n.xhtml" to "<h2>Notes</h2><p>$notes</p>")
+                        assertNull("$written $link", follow(body.joinToString(""), link, others))
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `a note of two lines, or named by the way back it ends with, is still one note`() {
+        for ((written, shown) in listOf(
+            """1. Text of it. <a id="n" href="ch.xhtml#r">back</a>""" to "Text of it.",
+            """<a id="n"/><a href="ch.xhtml#r">1</a> He wrote:<br/>two lines,<br/>1. and a list.""" to
+                "He wrote:two lines,1. and a list.",
+            """<a href="ch.xhtml#r">1</a> He wrote:<br/>two lines. <a id="n" href="ch.xhtml#r">back</a>""" to
+                "He wrote:two lines.",
+            """<a id="n"/><a href="ch.xhtml#r">1</a> See <a href="#m">2</a> and page <a href="ch9.xhtml#p">30</a>.""" to
+                "See 2 and page 30.",
+        )) {
+            val note = follow(
+                """<p>Said<a role="doc-noteref" id="r" href="n.xhtml#n">1</a>.</p>""",
+                others = mapOf("n.xhtml" to """<h2>Notes</h2><p class="n">$written</p><p id="m">2. Other.</p>"""),
+            )
+            assertEquals(written, shown, words(note))
+        }
+    }
+
+    /**
+     * A file of notes for the whole book, tapped in a chapter that refers to one
+     * of them. The ones after it are to chapters not yet read.
+     */
+    @Test
+    fun `a chapter's last note does not run on into the next chapter's`() {
+        for (number in listOf("#. ", "[#] ", "(#) ", "#) ", "#: ", "#\u00A0", "<sup>#</sup> ", "<b>#</b>. ")) {
+            fun note(index: Int, words: String) =
+                """<p class="n" id="n$index">${number.replace("#", "$index")}$words</p>"""
+            val notes = note(11, "Eleven.") + note(12, "Twelve.") + """<p class="n">More of twelve.</p>""" +
+                note(13, "Thirteen.") + note(14, "Fourteen.")
+            fun body(id: String) = """<p>Said<a role="doc-noteref" href="n.xhtml#$id">12</a>.</p>"""
+            for ((index, words) in listOf(11 to "Eleven.", 12 to "Twelve. | More of twelve.", 14 to "Fourteen.")) {
+                for (file in listOf(notes, """<h2>Notes</h2><div class="notes">$notes</div>""")) {
+                    val said = body("n$index").replace(">12<", ">$index<")
+                    assertEquals("$number $index", words, words(follow(said, others = mapOf("n.xhtml" to file))))
+                }
+            }
+            // The first in the box, where the box opens with it.
+            val box = "<h2>Notes</h2><div>${note(12, "Twelve.")}${note(13, "Thirteen.")}</div>"
+            assertEquals(number, "Twelve.", words(follow(body("n12"), others = mapOf("n.xhtml" to box))))
+            // The list of them is not a note, though this chapter refers to none.
+            val list = """<section id="all">$notes</section>"""
+            assertNull(number, follow(body("all"), others = mapOf("n.xhtml" to list)))
+        }
+    }
+
+    @Test
+    fun `a note's own paragraph may open with a number, when nothing names it`() {
+        val note = follow(
+            """<p>Said<a role="doc-noteref" href="n.xhtml#n4">4</a>.</p>""",
+            others = mapOf(
+                "n.xhtml" to """
+                    <p class="n" id="n4">4. The rules:</p><p class="n">1. Pay.</p><p class="n" id="x">2 May was a Tuesday.</p>
+                    <p class="n" id="n5">5. Other.</p>
+                """,
+            ),
+        )
+        assertEquals("The rules: | 1. Pay. | 2 May was a Tuesday.", words(note))
+    }
+
+    @Test
+    fun `a place an older book gave a name and no id is found, and an id of the same name first`() {
+        val body = """
+            <p>The quay<a href="#_ftn1" name="_ftnref1">[1]</a> at noon<a href="#_ftn2" name="_ftnref2">[2]</a>.</p>
+            <p><a href="#_ftnref1" name="_ftn1">[1]</a> A stone one.</p>
+            <p><a href="#_ftnref2" name="_ftn2">[2]</a> By the clock.</p>
+        """
+        assertEquals("A stone one.", words(follow(body)))
+        assertEquals("By the clock.", words(follow(body, link = 1)))
+        for (link in 2..3) assertNull("the way back is a jump", follow(body, link))
+
+        val both = """
+            <p>Said<a role="doc-noteref" href="#n">1</a>.</p><h2>Notes</h2>
+            <p><a name="n"/>Named.</p><h2>More</h2><p id="n">Known by its id.</p>
+        """
+        assertEquals("Known by its id.", words(follow(both)))
+    }
+
+    // A file with no page
+
+    /** There is nowhere to jump to, so whatever is marked has to open. */
+    @Test
+    fun `a link to a table in a loose file shows the table, and one to a picture is not a link`() {
+        val book = openNotes(
+            mapOf(
+                "OEBPS/ch1.xhtml" to """
+                    <html><body><p><a href="tables.xhtml#t1">Table 1</a> <a href="tables.xhtml#t2">Table 2</a>
+                    <a href="tables.xhtml#t3">Table 3</a> <a href="tables.xhtml#t4">4</a> <a href="images/plan.png#x">the plan</a>
+                    <a role="doc-backlink" href="tables.xhtml#t1">back</a></p></body></html>
+                """,
+                "OEBPS/tables.xhtml" to """
+                    <html><body><table id="t1"><tr><td>Lamps</td><td>40</td></tr></table>
+                    <h2 id="t2">Table 2</h2><table><tr id="a"><td>1.</td><td>Wicks</td></tr><tr id="b"><td>2.</td><td>Oil</td></tr></table>
+                    <h2>Another</h2>
+                    <a id="t3"/><table><tr id="c"><td>1.</td><td>Boats</td></tr><tr id="d"><td>2.</td><td>Oars</td></tr></table>
+                    <p id="t4">${"lamp ".repeat(1_100)}</p></body></html>
+                """,
+            ),
+        )
+        fun shown(href: String) = note(href, "OEBPS/ch1.xhtml", book)
+        assertEquals("Lamps40", words(shown("tables.xhtml#t1")))
+        assertEquals("Table 2 | 1.Wicks2.Oil", words(shown("tables.xhtml#t2")))
+        val last = shown("tables.xhtml#t3")!!
+        assertEquals("1.Boats2.Oars", words(last))
+        assertEquals(BookLink.OffSpine("OEBPS/tables.xhtml", "t3"), last.place)
+        assertFalse(last.isCut)
+        assertEquals(true, shown("tables.xhtml#t4")?.isCut)
+
+        assertNull(book.link("images/plan.png#x", "OEBPS/ch1.xhtml"))
+        assertNull(book.link("book.css#x", "OEBPS/ch1.xhtml"))
+        assertNull(shown("images/plan.png#x"))
+        // The way back the publisher marked is the one thing still not shown.
+        assertNull(NoteFinder.note(5, "OEBPS/ch1.xhtml", book))
+    }
+
     @Test
     fun `a note set as a term and its meaning shows the meaning`() {
         val note = follow(

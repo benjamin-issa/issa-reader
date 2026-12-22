@@ -26,10 +26,23 @@ enum NotesBook {
         "OEBPS/ch1.xhtml", "OEBPS/ch2.xhtml", "OEBPS/notes.xhtml", "OEBPS/loose.xhtml",
     ]
 
-    static func open() throws -> EPUBPackage {
+    /// - Parameter written: files to put in the book, in place of the folder's
+    ///   own or beside them. Every one of them is called a document in the
+    ///   manifest and left out of the reading order, if it is new.
+    static func open(with written: [String: String] = [:]) throws -> EPUBPackage {
         let folder = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appending(path: "Fixtures/notes")
-        var entries = try members.map { name in
-            ZIPBytes.Entry(name: name, payload: try Data(contentsOf: folder.appending(path: name)))
+        let added = written.keys.filter { !members.contains($0) }.sorted()
+        var entries = try (members + added).map { name in
+            var payload = try written[name].map { Data($0.utf8) }
+                ?? Data(contentsOf: folder.appending(path: name))
+            if name == "OEBPS/content.opf" {
+                let items = added.enumerated().map { index, name in
+                    "<item id=\"added-\(index)\" href=\"../\(name)\" media-type=\"application/xhtml+xml\"/>"
+                }
+                payload = Data(String(decoding: payload, as: UTF8.self)
+                    .replacingOccurrences(of: "</manifest>", with: items.joined() + "</manifest>").utf8)
+            }
+            return ZIPBytes.Entry(name: name, payload: payload)
         }
         // The plan of the board's room. Nothing here looks at a picture, so it
         // is a PNG's first eight bytes; the suite that draws it makes a whole one.

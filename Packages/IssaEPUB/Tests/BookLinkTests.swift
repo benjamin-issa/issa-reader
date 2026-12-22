@@ -56,9 +56,34 @@ struct BookLinkTests {
         "https://.example.org/", "https://exa mple.org/", "https://example.org\\@elsewhere.example/",
         "https://example.org:99999/", "https://example.org:80a/", "https://exam%70le.org/",
         "https://\(String(repeating: "a", count: 64)).example/",
+        // A browser reads each of these as an address on the reader's own
+        // network, or their own machine.
+        "http://192.168.1.0x1/", "http://127.0.0.0x1:8001/", "http://127.0.0.0X7F/", "http://1.0x/",
+        "http://x.localhost:8001/", "http://X.LocalHost/", "http://router.local/",
     ])
     func noRealHost(_ href: String) {
         #expect(Self.resolve(href) == nil)
+    }
+
+    @Test("a name that only looks like a number or the reader's own is a name", arguments: [
+        "https://0x1.example/", "https://example.0xyz/", "https://localhost.example/", "https://local.example/",
+        "https://example.x0/",
+    ])
+    func realHost(_ href: String) {
+        #expect(Self.web(href) == href)
+    }
+
+    /// Every link is resolved as its chapter is opened, so what one costs is
+    /// what a book can make the reader wait.
+    @Test("a host too long to be one is refused before it is spelled out")
+    func hostileHost() {
+        let long = String(String.UnicodeScalarView((0x4E00 ..< 0x4E00 + 20_000).compactMap(Unicode.Scalar.init)))
+        let began = ContinuousClock.now
+        for _ in 0 ..< 5 { #expect(Self.resolve("http://\(long).com/") == nil) }
+        let took = ContinuousClock.now - began
+        #expect(took < .seconds(2), "five links took \(took)")
+        // The longest there is room for is still followed.
+        #expect(Self.web("https://\(String(repeating: "\u{E9}", count: 50)).example/")?.hasPrefix("https://xn--") == true)
     }
 
     @Test("an address too long to have been printed is refused")

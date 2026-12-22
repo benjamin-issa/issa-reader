@@ -10,6 +10,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.lang.management.ManagementFactory
 
 /**
  * Links and raised numbers, as the parser marks them. Ported from
@@ -59,6 +60,56 @@ class ChapterLinkTest {
         assertEquals(0, link.ordinal)
         assertEquals(false, link.isMarkedNote)
         assertTrue(parse("""<p>The <a href="#quay">old quay</a>.</p>""", isLive = null).links.isEmpty())
+    }
+
+    /**
+     * In a book that is one file with a note to most of its paragraphs, a copy
+     * of the chapter for each link was gigabytes each time it was opened.
+     */
+    @Test
+    fun `a chapter's links cost no copy of the chapter each`() {
+        val threads = ManagementFactory.getThreadMXBean() as com.sun.management.ThreadMXBean
+        val body = (0 until 500).joinToString("") { """<p>${"lamp ".repeat(100)}<a href="#n$it">$it</a></p>""" }
+        fun allocated(isLive: ((String) -> Boolean)?): Pair<Long, StyledChapter> {
+            val before = threads.getThreadAllocatedBytes(Thread.currentThread().id)
+            val chapter = parse(body, isLive = isLive)
+            return threads.getThreadAllocatedBytes(Thread.currentThread().id) - before to chapter
+        }
+        allocated { true }
+        val (plain, _) = allocated(null)
+        val (linked, chapter) = allocated { true }
+        assertEquals(500, chapter.links.size)
+        assertEquals("499", chapter.words(chapter.links.last()))
+        val copies = (linked - plain) / chapter.text.length
+        assertTrue("500 links cost what $copies copies of the text would", copies < 50)
+    }
+
+    /** `<a name="_ftn1">` is how a book made with a word processor marks a note. */
+    @Test
+    fun `a place with a name and no id can be led to, and claims no characters`() {
+        val chapter = parse(
+            """
+                <p>One<a href="#_ftn1" name="_ftnref1">[1]</a>.</p><p id="p"><a href="#_ftnref1" name="_ftn1">[1]</a> Two.</p>
+                <p><a name="last"/>Three.</p><p name="no">Four.</p>
+            """,
+        )
+        val text = chapter.text
+        assertEquals(TextRange(text.indexOf("[1]"), 3), chapter.fragmentRanges["_ftnref1"])
+        assertEquals(TextRange(text.indexOf("[1] Two"), 3), chapter.fragmentRanges["_ftn1"])
+        assertEquals(TextRange(text.indexOf("Three"), 0), chapter.fragmentRanges["last"])
+        assertNull(chapter.fragmentRanges["no"])
+        assertEquals(setOf("p"), chapter.runs.mapNotNull { it.fragmentId }.toSet())
+    }
+
+    @Test
+    fun `an id is the place meant when a name is the same, before it or after`() {
+        for (body in listOf(
+            """<p><a name="n">One</a></p><p id="n">Two</p>""", """<p id="n">Two</p><p><a name="n">One</a></p>""",
+        )) {
+            val chapter = parse(body)
+            val range = chapter.fragmentRanges.getValue("n")
+            assertTrue(body, chapter.text.substring(range.location, range.end).startsWith("Two"))
+        }
     }
 
     @Test

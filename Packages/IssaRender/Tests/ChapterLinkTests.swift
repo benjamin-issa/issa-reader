@@ -112,6 +112,35 @@ struct ChapterLinkTests {
         }
     }
 
+    /// `<a name="_ftn1">` is how a book made with a word processor marks a note.
+    @Test("a place with a name and no id can be led to, and claims no characters")
+    func namedPlaces() throws {
+        let result = try Self.parse("""
+        <p>One<a href="#_ftn1" name="_ftnref1">[1]</a>.</p><p id="p"><a href="#_ftnref1" name="_ftn1">[1]</a> Two.</p>
+        <p><a name="last"/>Three.</p><p name="no">Four.</p>
+        """)
+        let text = result.text.string as NSString
+        #expect(result.fragmentRanges["_ftnref1"] == text.range(of: "[1]"))
+        #expect(result.fragmentRanges["_ftn1"] == NSRange(location: text.range(of: "[1] Two").location, length: 3))
+        #expect(result.fragmentRanges["last"] == NSRange(location: text.range(of: "Three").location, length: 0))
+        #expect(result.fragmentRanges["no"] == nil)
+        var claimed: Set<String> = []
+        result.text.enumerateAttribute(
+            .issaFragmentID, in: NSRange(location: 0, length: text.length)) { id, _, _ in
+            if let id = id as? String { claimed.insert(id) }
+        }
+        #expect(claimed == ["p"])
+    }
+
+    @Test("an id is the place meant when a name is the same, before it or after")
+    func idsBeforeNames() throws {
+        for body in ["<p><a name=\"n\">One</a></p><p id=\"n\">Two</p>", "<p id=\"n\">Two</p><p><a name=\"n\">One</a></p>"] {
+            let result = try Self.parse(body)
+            let range = try #require(result.fragmentRanges["n"])
+            #expect((result.text.string as NSString).substring(with: range).hasPrefix("Two"), "\(body)")
+        }
+    }
+
     @Test("a refused link is plain words, and the ones after it keep their numbers")
     func refusedLink() throws {
         let result = try Self.parse("""

@@ -31,8 +31,10 @@ public enum BookLink: Sendable, Hashable {
     ///   - href: as the book wrote it.
     ///   - base: archive path of the chapter it is written in.
     ///   - spineIndex: where a file is in the reading order, if it is in it.
-    ///   - exists: whether the book holds a file at all. A link to one that is
-    ///     not there is refused, so it is not drawn as something to tap.
+    ///   - exists: whether the book holds a file there that could be read. Asked
+    ///     only of one that is not in the reading order. A link to one that is
+    ///     not there, or is a picture, is refused, so it is not drawn as
+    ///     something to tap.
     public static func resolve(
         _ href: String, relativeTo base: String,
         spineIndex: (String) -> Int?, exists: (String) -> Bool,
@@ -119,7 +121,10 @@ public enum BookLink: Sendable, Hashable {
     ///
     /// So `localhost`, `192.168.1.1` and `[::1]` are refused with the empty
     /// ones. They name the reader's own machine and their own network, and a
-    /// book has no business sending a browser there.
+    /// book has no business sending a browser there. Neither has it any with
+    /// `x.localhost`, which a browser sends to the same place, `router.local`,
+    /// or `192.168.1.0x1`, where a last name written as a hexadecimal number
+    /// makes the whole of it an address.
     static func realHost(_ written: String) -> String? {
         // Composed first: `é` written as two characters is the same name.
         let host = written.precomposedStringWithCanonicalMapping.lowercased()
@@ -133,11 +138,28 @@ public enum BookLink: Sendable, Hashable {
         }) else { return nil }
         let labels = host.split(separator: ".", omittingEmptySubsequences: false)
         guard labels.count >= 2, labels.allSatisfy({ !$0.isEmpty }),
-              let last = labels.last, !last.unicodeScalars.allSatisfy(isASCIIDigit)
+              let last = labels.last, !isNumber(last), last != "localhost", last != "local"
         else { return nil }
+        // Counted before it is spelled out as well as after. Each character
+        // comes out as one or more, so none of these could fit, and spelling
+        // out a name costs the square of its length: a book could stall its own
+        // chapter with a few long ones.
+        guard labels.allSatisfy({ $0.unicodeScalars.count <= longestLabel }) else { return nil }
         let spelled = labels.map { punycoded(String($0)) }
-        guard spelled.allSatisfy({ $0.utf8.count <= 63 }) else { return nil }
+        guard spelled.allSatisfy({ $0.utf8.count <= longestLabel }) else { return nil }
         return spelled.joined(separator: ".")
+    }
+
+    /// The longest name DNS allows between two dots.
+    private static let longestLabel = 63
+
+    /// Whether a browser reads the last name of a host as a number, and so the
+    /// host as an address: all digits, or `0x` and then only hexadecimal ones,
+    /// of which there may be none.
+    private static func isNumber(_ label: Substring) -> Bool {
+        if label.unicodeScalars.allSatisfy(isASCIIDigit) { return true }
+        return label.hasPrefix("0x")
+            && label.unicodeScalars.dropFirst(2).allSatisfy { isASCIIDigit($0) || ("a" ... "f").contains($0) }
     }
 
     /// `rest` is what follows `mailto:`. A subject or a body the book wrote
@@ -263,6 +285,11 @@ public extension EPUBPackage {
         BookLink.resolve(
             href, relativeTo: base,
             spineIndex: { path in spine.firstIndex { $0.href == path } },
-            exists: { archive.contains($0) })
+            exists: { path in
+                // What is shown of a file with no page is read out of it by
+                // `NoteFinder`, and nothing can be read out of `plan.png#x`.
+                archive.contains(path)
+                    && manifest.values.contains { $0.href == path && $0.isDocument }
+            })
     }
 }

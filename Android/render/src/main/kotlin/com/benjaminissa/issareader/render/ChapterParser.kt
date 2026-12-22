@@ -153,14 +153,16 @@ class ChapterParser(
             }
             runs.add(StyleRun(start - begin, stop - begin, piece.style, piece.fragmentId, plateIndex))
         }
+        // Once, and not once for each link: every cut is a copy of the chapter.
+        val words = text.substring(begin, end)
         return StyledChapter(
-            text = text.substring(begin, end),
+            text = words,
             runs = runs,
             fragmentRanges = adjusted,
             plates = plates,
             complexity = complexity.value,
             links = links.found
-                .mapNotNull { trimmed(it, offset, text.substring(begin, end)) }
+                .mapNotNull { trimmed(it, offset, words) }
                 .sortedBy { it.ordinal },
         )
     }
@@ -408,6 +410,10 @@ class ChapterParser(
      * cover a whole chapter instead of one sentence.
      */
     private fun recordFragment(node: EpubXmlNode, start: Int, output: Output, ranges: MutableMap<String, TextRange>) {
+        // A place an older book gave a name and no id. A link can lead to it, and
+        // that is all: it claims no characters, because no narration goes by one,
+        // and an id of the same name takes its place, before it or after.
+        ChapterMarkup.anchorName(node)?.let { ranges.putIfAbsent(it, TextRange(start, output.length - start)) }
         val id = node["id"] ?: return
         // An element with no text — `<a id="chap02"/>`, how most books mark a
         // chapter or a note — is recorded where it stands, with no length, so a
