@@ -42,6 +42,8 @@ object Symbols {
     @DrawableRes val bubbleLeft: Int = R.drawable.ms_chat_bubble
     /** `building.2` */
     @DrawableRes val building2: Int = R.drawable.ms_apartment
+    /** `character.book.closed` */
+    @DrawableRes val characterBookClosed: Int = R.drawable.ms_dictionary
     /** `chart.bar.fill` */
     @DrawableRes val chartBarFill: Int = R.drawable.ms_equalizer_fill
     /** `checkmark` */

@@ -34,9 +34,10 @@ import kotlinx.coroutines.withContext
  *
  * The SIL Open Font License asks that it travel with the font software; each
  * family's own licence is an asset beside the faces, and this is where a
- * reader can actually read one. Android adds two groups the iPhone has no use
- * for: the icons, which are Google's Material Symbols rather than Apple's SF
- * Symbols, and the libraries the Android app is built on.
+ * reader can actually read one. Android adds three groups the iPhone has no
+ * use for: the icons, which are Google's Material Symbols rather than Apple's
+ * SF Symbols, the dictionary, which an iPhone has of its own, and the libraries
+ * the Android app is built on.
  */
 @Composable
 internal fun FontLicencesScreen(onBack: (() -> Unit)?, onOpen: (String) -> Unit) {
@@ -53,6 +54,11 @@ internal fun FontLicencesScreen(onBack: (() -> Unit)?, onOpen: (String) -> Unit)
         }
         paperSection(key = "icons", header = "Icons", footer = "The app’s icons are Material Symbols, by Google.") {
             for (licence in Licences.icons) {
+                row { LicenceRow(licence.title, remember(licence.id) { licence.subtitle(context) }, onClick = { onOpen(licence.id) }) }
+            }
+        }
+        paperSection(key = "dictionary", header = "Dictionary", footer = "The definitions Look Up shows.") {
+            for (licence in Licences.dictionary) {
                 row { LicenceRow(licence.title, remember(licence.id) { licence.subtitle(context) }, onClick = { onOpen(licence.id) }) }
             }
         }
@@ -140,6 +146,15 @@ internal object Licences {
         Licence("material-symbols", "Material Symbols", APACHE, fixedSubtitle = "Google · Apache License 2.0"),
     )
 
+    val dictionary: List<Licence> = listOf(
+        // Written by `make-english-dictionary.py` with the dictionary itself,
+        // so its account of what was taken and changed is the file's own.
+        Licence(
+            "english-wordnet", "Open English WordNet", "Licences/EnglishWordNet-NOTICE.txt",
+            fixedSubtitle = "Princeton University and the Open English WordNet team · CC BY 4.0",
+        ),
+    )
+
     val libraries: List<Licence> = listOf(
         Licence("androidx", "AndroidX", "Licences/AndroidX-NOTICE.txt", APACHE, fixedSubtitle = "The Android Open Source Project · Apache License 2.0"),
         Licence("media3", "Media3", "Licences/Media3-NOTICE.txt", APACHE, fixedSubtitle = "The Android Open Source Project · Apache License 2.0"),
@@ -158,5 +173,5 @@ internal object Licences {
         Licence("embeddinggemma", "EmbeddingGemma 2", "Licences/EmbeddingGemma-NOTICE.txt", APACHE, fixedSubtitle = "Google LLC · Apache License 2.0"),
     )
 
-    val all: List<Licence> get() = faces + icons + libraries
+    val all: List<Licence> get() = faces + icons + dictionary + libraries
 }
