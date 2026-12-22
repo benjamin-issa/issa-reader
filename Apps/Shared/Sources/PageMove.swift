@@ -34,8 +34,25 @@ enum PageMove: String, CaseIterable, Sendable {
     case askSource
     /// A highlight or a bookmark, from the list of them.
     case mark
-    /// A link in the book's own text. Nothing follows one yet.
+    /// A link in the book's own text: a look at another place, which is not the
+    /// reader's yet (`LinkVisit`).
     case link
+    /// Back from where a link led.
+    case linkBack
+
+    /// Whether the page it lands on is the reader's place from then on, so that
+    /// a visit is over and the page follows the voice again.
+    ///
+    /// A place they chose, or the voice's. Not a turn, which may be the first
+    /// of the two that make it so (`ReaderModel.readerTurned`), nor a reflow,
+    /// which is not a move.
+    var makesPageTheReaders: Bool {
+        switch self {
+        case .opened, .latestPlace, .contents, .pageNumber, .search, .askSource, .mark,
+             .narration, .returnToVoice: true
+        case .pageTurn, .nextChapter, .previousChapter, .reflow, .link, .linkBack: false
+        }
+    }
 }
 
 /// A page the reader was put on, and why.

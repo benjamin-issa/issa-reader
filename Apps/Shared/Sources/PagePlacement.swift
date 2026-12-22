@@ -74,11 +74,9 @@ extension ReaderModel {
     /// Where a stretch of the chapter's text stands in the page view, in
     /// reading order: a rectangle for each run of each line that is on screen.
     ///
-    /// For something hung beside words rather than drawn on the page: a
-    /// definition at the word pressed, a note at its mark. The first is where
-    /// the words begin, as far as they can be seen. Empty when none of them
-    /// can. Nothing asks yet; Look Up and the note's popover are what it is
-    /// for.
+    /// For something hung beside words rather than drawn on the page: a note's
+    /// popover at its mark. The first is where the words begin, as far as they
+    /// can be seen. Empty when none of them can.
     func viewRects(forRange range: NSRange, placedBy placement: PagePlacement) -> [CGRect] {
         guard let layout else { return [] }
         return zip(shownPages, [false, true]).flatMap { page, facing in

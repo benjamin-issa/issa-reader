@@ -5,6 +5,7 @@
 import Accessibility
 #endif
 import IssaCore
+import IssaRender
 import SwiftUI
 #if canImport(UIKit)
 import UIKit
@@ -20,6 +21,10 @@ struct PageAccessibility: ViewModifier {
     /// Makes a turn: the page turner, so a turn from the rotor is made, carried
     /// and announced like any other. See `turn(forward:)`.
     let onTurn: (Bool) -> Void
+    #if !os(tvOS)
+    /// Follows a link on the page, as a tap on it does.
+    let onLink: (ChapterLink) -> Void
+    #endif
 
     func body(content: Content) -> some View {
         content
@@ -62,6 +67,16 @@ struct PageAccessibility: ViewModifier {
             }
             #endif
             .accessibilityActions {
+                #if !os(tvOS)
+                // The page is one element, so a link in it is something nobody
+                // can touch: each is named here instead, in reading order.
+                ForEach(model.shownLinks) { link in
+                    Button(model.spokenName(of: link)) { onLink(link) }
+                }
+                if let back = model.visitReturnTitle {
+                    Button(back) { Task { await model.returnFromVisit() } }
+                }
+                #endif
                 // Selection is made with a long press and a drag, which
                 // VoiceOver consumes — so highlighting, and playing a sentence,
                 // are otherwise unreachable. These act on the top of the page.

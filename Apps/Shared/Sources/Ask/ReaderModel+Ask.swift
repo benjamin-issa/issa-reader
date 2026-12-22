@@ -25,7 +25,25 @@ extension ReaderModel {
     /// pass clips the overflow, so `characterRange` runs on past the last word
     /// the reader can see — which on a long paragraph is a page and a half of
     /// story they have not read.
+    ///
+    /// Of the reader's own place, which while they look at where a link led is
+    /// not the page on screen. A note at the back of the book is further than
+    /// they have read, and so is anything a cross-reference points on to: the
+    /// line stays where they left off, and nothing selected there moves it.
     func readingBoundary(reaching highlight: AskHighlight? = nil) -> ReadingBoundary? {
+        if pageIsAway {
+            let place = voiceIsHeard ? voicesPlace() ?? readersPlace() : readersPlace()
+            if let place, let readTo = place.readTo {
+                let base = ReadingBoundary(
+                    spineIndex: readTo.chapter, charOffset: readTo.offset,
+                    chapterTitle: place.locator.title ?? "", pageNumber: readTo.pageNumber,
+                    kind: readTo.isVoice ? .narratedSentence : .pageEnd)
+                return isVisiting ? base : highlight.map { base.reaching($0) } ?? base
+            }
+            // Never the page a link led to, whatever else is not known.
+            guard !isVisiting else { return nil }
+        }
+
         // The last page on screen, not the first. The saved position stays on
         // the left page, but the right one of a spread has been read as much,
         // and bounding here left all of it out of every answer.
@@ -34,13 +52,7 @@ extension ReaderModel {
         // The voice, when it is in this chapter. A narrated entry from another
         // spine document has no range in this layout, and taking its offset
         // would bound the answer at an arbitrary point in the wrong chapter.
-        //
-        // Still the voice while Ask by voice has it paused to listen: the
-        // reader has heard no further than the sentence it stopped on, and a
-        // question asked across that pause must not be bounded by the whole
-        // page instead.
-        let narrating = isPlaying || readalong?.player.lastStopReason == .voiceInput
-        if narrating, let entry = readalong?.activeEntry,
+        if voiceIsHeard, let entry = readalong?.activeEntry,
            let href = loadedSpineHref,
            ReadiumLocator(href: entry.textHref, type: "application/xhtml+xml").matchesHref(href),
            let range = layout.fragmentRange(for: entry.fragmentID) {
@@ -73,10 +85,22 @@ extension ReaderModel {
         return highlight.map { base.reaching($0) } ?? base
     }
 
+    /// Whether the voice is what the reader is following: it is speaking, or
+    /// Ask by voice has it paused to listen. The reader has heard no further
+    /// than the sentence it stopped on, and a question asked across that pause
+    /// must not be bounded by the whole page instead.
+    private var voiceIsHeard: Bool {
+        isPlaying || readalong?.player.lastStopReason == .voiceInput
+    }
+
     /// The text currently selected on screen, clamped to the visible painted
     /// range so a long-pressed sentence wrapping onto the next page can never
     /// include off-page words.
+    ///
+    /// None while the reader looks at where a link led. The words go with the
+    /// question, and those are past the reader's place.
     func askHighlight(userInitiatedOnly: Bool = false) -> AskHighlight? {
+        guard !isVisiting else { return nil }
         if userInitiatedOnly, !hasUserSelection { return nil }
         guard let selection, let layout, selectionChapter == chapterIndex,
               let page = shownPages.last else { return nil }

@@ -247,6 +247,23 @@ public struct ReaderView: View {
     @AppStorage(ReadAlongTipPolicy.dismissedAtKey) private var readAlongTipDismissedAt = 0.0
     #endif
     @Environment(\.dismiss) private var dismiss
+    #if !os(tvOS)
+    /// Opens a link that leaves the book, in the reader's browser or mail app.
+    @Environment(\.openURL) private var openURL
+    /// VoiceOver's place on the screen is the page.
+    @AccessibilityFocusState private var pageIsSpokenTo: Bool
+    #endif
+    #if os(iOS)
+    /// The dictionary's sheet, and what it was opened for.
+    @State private var showsDefinition = false
+    @State private var definedTerm = ""
+    #endif
+    #if os(macOS)
+    /// The word the dictionary is showing at its place on the page.
+    @State private var definition: DefinitionOverlay.Request?
+    /// The link the keyboard is on, reached with Tab.
+    @State private var keyedLink: ChapterLink?
+    #endif
     @Environment(PlaybackSettings.self) private var settings
     @Environment(AppModel.self) private var app
     // The skip buttons move the audio from the strip, so the lock screen has
@@ -287,7 +304,7 @@ public struct ReaderView: View {
     /// window, and takes the keyboard the same way.
     private var anySheetShowing: Bool {
         showsPlayer || showsContents || showsSearch || showsAnnotations || showsTypography
-            || showsAsk || model.latestPlaceOffer != nil
+            || showsAsk || model.openNote != nil || model.latestPlaceOffer != nil
     }
     #endif
 
@@ -304,6 +321,7 @@ public struct ReaderView: View {
         showsContents || showsSearch || showsAnnotations || showsTypography
         #else
         showsContents || showsPlayer || showsSearch || showsAnnotations || showsTypography || showsAsk
+            || showsDefinition || model.openNote != nil
         #endif
     }
 
@@ -421,6 +439,10 @@ public struct ReaderView: View {
                 // Before the chapter is laid out, so the first page drawn is
                 // already a spread where there is room for one.
                 model.pagesShown = layout.pagesShown
+                #if !os(tvOS)
+                // And with its links marked or not, as the reader has it.
+                model.followsLinks = settings.followsLinks
+                #endif
                 // Set before open(), not in pageContent's onAppear — that only
                 // renders once the book is already open, so the reader always
                 // fell back to the old blocking foreground download.
@@ -559,7 +581,7 @@ public struct ReaderView: View {
         // Not for a book from the reader's own files, which PRIVACY.md keeps
         // out of Handoff — and the other device could not open it anyway.
         .userActivity(BookActivity.type, isActive: model.publishesToSystem) { activity in
-            let made = BookActivity.make(book: model.book, progress: model.bookProgress)
+            let made = BookActivity.make(book: model.book, progress: model.placeProgress)
             activity.title = made.title
             activity.userInfo = made.userInfo
             activity.requiredUserInfoKeys = made.requiredUserInfoKeys
@@ -655,6 +677,29 @@ public struct ReaderView: View {
             .macSheetSize()
             .latestPlaceAlert(model: model)
         }
+        #if os(iOS)
+        // A note in a window too narrow for a popover beside its mark, which is
+        // the page's to hang; see `pageContent`.
+        .sheet(item: openNote(shownAs: .panel)) { noteView($0) }
+        // Whether or not a dictionary knows the word: the system's own screen
+        // is where a reader who has none is offered one to download.
+        .sheet(isPresented: $showsDefinition) {
+            DefinitionView(term: definedTerm) { showsDefinition = false }
+                .ignoresSafeArea()
+                .presentationDetents([.medium, .large])
+                .latestPlaceAlert(model: model)
+        }
+        #endif
+        .onChange(of: model.openNote == nil) { _, closed in
+            guard closed else { return }
+            // Back to the page, once the panel is gone: VoiceOver would go to
+            // the first thing on the screen.
+            Task {
+                try? await Task.sleep(for: .milliseconds(600))
+                pageIsSpokenTo = true
+            }
+        }
+        .onChange(of: settings.followsLinks) { _, follows in model.followsLinks = follows }
         #if !os(macOS)
         // Medium first so the page the question is about stays visible behind
         // it, growing only when an answer genuinely needs the room. The Mac
@@ -1068,10 +1113,91 @@ public struct ReaderView: View {
     }
 
     /// The Ask in the `SelectionCapsule`: about the words selected when it is
-    /// pressed. Nil where Ask is not offered.
+    /// pressed. Nil where Ask is not offered, and where the words are not ones
+    /// the reader has read up to: see `ReaderModel.askHighlight`.
     private var askAboutSelection: (@MainActor () -> Void)? {
-        guard showsAskPill else { return nil }
+        guard showsAskPill, !model.isVisiting else { return nil }
         return { presentAskSheet(about: model.askHighlight()) }
+    }
+
+    // MARK: - Look Up
+
+    /// The Look Up in the `SelectionCapsule`: about the word pressed, or a
+    /// selection drawn down to a phrase. Nil where there is no one thing to
+    /// look up.
+    private func lookUpSelection(placedBy placement: PagePlacement) -> (@MainActor () -> Void)? {
+        guard settings.showsLookUp, model.lookUpTerm != nil else { return nil }
+        return {
+            #if os(iOS)
+            guard let found = model.lookUp(where: DefinitionView.hasEntry(for:)) else { return }
+            definedTerm = found.text
+            showsDefinition = true
+            #elseif os(macOS)
+            guard let found = model.lookUp(where: DefinitionOverlay.hasEntry(for:)) else { return }
+            for (page, facing) in zip(model.shownPages, [false, true]) {
+                guard let anchor = model.layout?.definitionAnchor(for: found.range, on: page) else { continue }
+                definition = DefinitionOverlay.Request(
+                    word: found.text, font: anchor.font,
+                    baseline: placement.viewPoint(.init(point: anchor.baseline, facing: facing)))
+                break
+            }
+            #endif
+        }
+    }
+
+    // MARK: - Links
+
+    /// Follows a link in the text. Taken whether or not it can be opened: a
+    /// link that leads nowhere is nothing to interrupt a reader over.
+    private func follow(_ link: ChapterLink) {
+        Task {
+            let before = model.pageKey
+            if let address = await model.follow(link) { openURL(address) { _ in } }
+            if model.pageKey != before { PageAccessibility.announcePage(model) }
+        }
+    }
+
+    /// Whether a tap on the page may follow a link: not with anything open over
+    /// it, the Aa sheet at half height among them.
+    private var followsTaps: Bool {
+        #if os(iOS)
+        if showsDefinition { return false }
+        #endif
+        return !(showsContents || showsPlayer || showsSearch || showsAnnotations || showsTypography || showsAsk
+            || model.openNote != nil || model.latestPlaceOffer != nil)
+    }
+
+    /// What a tap on a link does, or nil while it does nothing.
+    private var linkTap: ((ChapterLink) -> Void)? {
+        guard followsTaps else { return nil }
+        return { follow($0) }
+    }
+
+    /// The open note, for the presentation this window calls for.
+    private func openNote(shownAs presentation: NotePresentation) -> Binding<ReaderModel.OpenNote?> {
+        Binding(
+            get: { NotePresentation.of(windowWidth: layoutWindow.width) == presentation ? model.openNote : nil },
+            set: { if $0 == nil { model.closeNote() } })
+    }
+
+    private func noteView(_ open: ReaderModel.OpenNote) -> some View {
+        ReaderNoteView(
+            model: model, open: open,
+            presentation: .of(windowWidth: layoutWindow.width), window: layoutWindow,
+        ) { link in
+            Task {
+                if let address = await model.followInNote(link) { openURL(address) { _ in } }
+            }
+        }
+        #if os(iOS)
+        .latestPlaceAlert(model: model)
+        #endif
+    }
+
+    /// Where the open note's mark is, for its popover to point at.
+    private func markRect(placedBy placement: PagePlacement) -> CGRect {
+        guard let mark = model.openNote?.mark else { return .zero }
+        return model.viewRects(forRange: mark, placedBy: placement).first ?? .zero
     }
 
     private func openAskByVoice() {
@@ -1114,7 +1240,7 @@ public struct ReaderView: View {
     private func readerPlayer(_ arrangement: PlayerView.Arrangement) -> PlayerView {
         PlayerView(
             book: model.book, session: model.readerSession,
-            coordinator: model.readalong, chapterTitle: model.chapterTitle,
+            coordinator: model.readalong, chapterTitle: model.placeTitle,
             // Before narration has started the coordinator holds nothing,
             // so the player is told where Play would begin and given the
             // footer's own Play to begin there.
@@ -1430,9 +1556,10 @@ public struct ReaderView: View {
     /// flag for a sheet of its own on this same view, SwiftUI presents one
     /// sheet at a time, so the second waited and came up unbidden when the
     /// Aa sheet closed. The page behind stays live; only the chrome is not.
+    /// A note's panel is the same.
     private var chromeTakesTouches: Bool {
         #if os(iOS)
-        !showsTypography
+        !showsTypography && model.openNote == nil
         #else
         true
         #endif
@@ -1507,11 +1634,10 @@ public struct ReaderView: View {
                 curlToolbar: curlToolbar(in: layout),
                 curlFooter: curlFooter(in: chrome),
             )
-            .modifier(PageAccessibility(model: model) { forward in
-                turner.requestTurn(forward: forward, carriesNarration: true) {
-                    PageAccessibility.announcePage(model)
-                }
-            })
+            .modifier(pageAccessibility)
+            #if !os(tvOS)
+            .accessibilityFocused($pageIsSpokenTo)
+            #endif
             #if !os(tvOS)
             // The margins, drawn while the Aa sheet's control is moving them.
             .overlay {
@@ -1562,6 +1688,7 @@ public struct ReaderView: View {
                             pageWidth: layout.spread == nil ? size.width : width - model.style.pageMargin * 2,
                             margin: model.style.pageMargin)
                     },
+                    onLink: linkTap,
                     onMiddle: { location in
                         // The third of a burst of taps on an ebook whose
                         // read-along is a download away is answered with the
@@ -1578,12 +1705,26 @@ public struct ReaderView: View {
                 .onChange(of: fingerDown) { _, down in
                     if !down { touches.released() }
                 }
+                // A note at its mark, where the window has room for it there.
+                // On whichever side of it the system finds that room: a side
+                // named here is kept to, over a mark in the page's first line
+                // too, and the note is cut off at the top of the screen.
+                .popover(
+                    item: openNote(shownAs: .popover),
+                    attachmentAnchor: .rect(.rect(markRect(placedBy: placement))),
+                ) { noteView($0) }
+                #if os(macOS)
+                .modifier(PageLinkMarks(
+                    model: model, placement: placement, keyed: keyedLink, definition: definition))
+                #endif
                 .overlay(alignment: .bottom) {
                     if model.selection != nil {
                         // With the footer drawn over the page's bottom, the
                         // menu would sit under it: lift it clear while the
                         // footer shows, and with the footer's own fade.
-                        SelectionCapsule(model: model, onAsk: askAboutSelection)
+                        SelectionCapsule(
+                            model: model, onLookUp: lookUpSelection(placedBy: placement),
+                            onAsk: askAboutSelection)
                             .transition(.opacity)
                             .padding(.bottom, model.style.fillsScreen && model.chromeVisible
                                 ? ReaderChrome.barHeight + chrome.safeAreaBottom - chrome.hardwareBottom : 0)
@@ -1621,6 +1762,9 @@ public struct ReaderView: View {
                     .padding(.bottom, chrome.safeAreaBottom - chrome.hardwareBottom)
             }
         }
+        #if !os(tvOS)
+        .overlay(alignment: .bottom) { visitReturn(in: chrome) }
+        #endif
         // A chapter that would not open, said over the page it left in place.
         // Below the top bar's reserve, which the bar may be drawn over.
         .overlay(alignment: .top) {
@@ -1686,6 +1830,20 @@ public struct ReaderView: View {
         }
         .onKeyPress(.rightArrow) { turner.requestTurn(forward: true); return .handled }
         .onKeyPress(.leftArrow) { turner.requestTurn(forward: false); return .handled }
+        // Tab goes from link to link down the page, and past the last of them
+        // to wherever it went before; Return follows the one it is on.
+        .onKeyPress(keys: [.tab, KeyEquivalent("\u{19}")], phases: .down) { press in
+            guard followsTaps else { return .ignored }
+            let back = press.modifiers.contains(.shift) || press.key == KeyEquivalent("\u{19}")
+            keyedLink = model.link(after: keyedLink, forward: !back)
+            return keyedLink == nil ? .ignored : .handled
+        }
+        .onKeyPress(.return) {
+            guard followsTaps, let link = keyedLink else { return .ignored }
+            follow(link)
+            return .handled
+        }
+        .onChange(of: model.pageKey) { keyedLink = nil }
         .onKeyPress(.space) {
             guard model.hasNarration else { return .ignored }
             Task { await model.togglePlayback() }
@@ -1794,6 +1952,53 @@ public struct ReaderView: View {
         // screen-level hooks' business, because this view also disappears
         // whenever the phase merely leaves `.ready`.
     }
+
+    /// What VoiceOver can do with the page, each as a touch on it would.
+    private var pageAccessibility: some ViewModifier {
+        let turn: (Bool) -> Void = { forward in
+            turner.requestTurn(forward: forward, carriesNarration: true) {
+                PageAccessibility.announcePage(model)
+            }
+        }
+        #if os(tvOS)
+        return PageAccessibility(model: model, onTurn: turn)
+        #else
+        return PageAccessibility(model: model, onTurn: turn, onLink: follow)
+        #endif
+    }
+
+    #if !os(tvOS)
+    /// The way back from where a link led.
+    ///
+    /// In the footer's band while that is empty, and above it while the
+    /// controls are there, so that it covers a line of the page only when they
+    /// were called for. Filling the screen there is no band, and it lies over
+    /// the foot of the page.
+    @ViewBuilder
+    private func visitReturn(in chrome: ReaderChrome) -> some View {
+        let shows = model.isVisiting || model.chromeVisible
+        ZStack {
+            if let title = model.visitReturnTitle, shows, model.selection == nil {
+                VisitReturnButton(model: model, title: title)
+                    .transition(.opacity)
+            }
+        }
+        .padding(.bottom, visitReturnClearance(in: chrome))
+        .allowsHitTesting(chromeTakesTouches && !turner.curlIsAnimating)
+        .animation(.easeInOut(duration: 0.2), value: shows)
+        .animation(.easeInOut(duration: 0.2), value: model.chromeVisible)
+        .animation(.easeInOut(duration: 0.2), value: model.visit == nil)
+    }
+
+    /// How far above the foot of the page the way back stands.
+    private func visitReturnClearance(in chrome: ReaderChrome) -> CGFloat {
+        let below: CGFloat = model.style.fillsScreen ? chrome.safeAreaBottom - chrome.hardwareBottom : 0
+        if model.chromeVisible { return below + ReaderChrome.barHeight }
+        // Off the very edge of a phone with a Home button, or a Mac's window,
+        // where nothing is kept clear.
+        return chrome.safeAreaBottom == 0 ? below + Metrics.spacing8 : below
+    }
+    #endif
 
     /// What a book looks like while it is still arriving.
     ///

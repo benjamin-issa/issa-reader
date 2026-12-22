@@ -94,6 +94,16 @@ public struct ReadingSettingsView: View {
             }
             .paperRowBackground()
 
+            #if !os(tvOS)
+            SettingsSection(note: "Tap a footnote to read it without leaving your page. Web links open in your browser. Look Up gives the word to Apple's dictionary.") {
+                Toggle("Links and footnotes", isOn: $settings.followsLinks)
+                Toggle("Look Up", isOn: $settings.showsLookUp)
+            } header: {
+                Text("In the text")
+            }
+            .paperRowBackground()
+            #endif
+
             SettingsSection(note: "“Follow narration” keeps the spoken sentence on screen. Double-tapping a sentence starts the narration there.") {
                 // The highlight's Word, Sentence and Line choice, and turning
                 // pages mid-sentence, are not offered: nothing reads either, so
