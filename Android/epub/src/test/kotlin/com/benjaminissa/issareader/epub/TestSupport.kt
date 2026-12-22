@@ -1,6 +1,7 @@
 package com.benjaminissa.issareader.epub
 
 import com.benjaminissa.issareader.testing.Fixtures
+import com.benjaminissa.issareader.testing.NotesBook
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.file.Files
@@ -9,6 +10,9 @@ import java.nio.file.Files
 internal fun fixture(name: String): File = Fixtures.epub("$name.epub")
 
 internal fun openFixture(name: String): EpubPackage = EpubPackage.open(fixture(name))
+
+/** The book of links and footnotes, which is a folder and not a file. */
+internal fun openNotes(): EpubPackage = EpubPackage.open(EpubArchive(NotesBook.bytes()))
 
 /** Bytes appended in order, for the suites that build archives by hand. */
 internal class ByteSink {

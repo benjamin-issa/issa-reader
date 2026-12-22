@@ -51,8 +51,7 @@ struct ChapterLinkTests {
     @Test("marking links changes no character and moves no id")
     func textIsTheSame() throws {
         for (key, path) in try ParityGoldenTests.books() {
-            guard let package = try? EPUBPackage.open(url: ParityGoldenTests.repoRoot.appending(path: path))
-            else { continue }
+            guard let package = try? ParityGoldenTests.open(path) else { continue }
             for item in package.spine {
                 guard let data = try? package.archive.read(item.href) else { continue }
                 let plain = try? HTMLContentParser(style: ReaderStyle()).parse(xhtml: data, baseHref: item.href)
@@ -255,10 +254,7 @@ struct ChapterLinkTests {
 
     @Test("a note is set as the chapter sets it, with its picture and its class")
     func noteByItself() throws {
-        let path = "Packages/IssaEPUB/Tests/Fixtures/notes.epub"
-        let package = try #require(
-            try? EPUBPackage.open(url: ParityGoldenTests.repoRoot.appending(path: path)),
-            "no \(path); python3 -I make-notes-epub.py, beside it, writes it")
+        let package = try NotesBook.open()
         let href = "OEBPS/ch1.xhtml"
         let images = ArchiveImageSource(archive: package.archive)
         let parser = HTMLContentParser(

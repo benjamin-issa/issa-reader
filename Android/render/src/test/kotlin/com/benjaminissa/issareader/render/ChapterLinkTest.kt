@@ -1,17 +1,15 @@
 package com.benjaminissa.issareader.render
 
 import com.benjaminissa.issareader.epub.ChapterMarkup
-import com.benjaminissa.issareader.epub.EpubPackage
 import com.benjaminissa.issareader.epub.EpubStyleSheet
 import com.benjaminissa.issareader.epub.EpubXml
 import com.benjaminissa.issareader.epub.NoteFinder
 import com.benjaminissa.issareader.epub.link
-import com.benjaminissa.issareader.testing.Fixtures
+import com.benjaminissa.issareader.testing.NotesBook
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.File
 
 /**
  * Links and raised numbers, as the parser marks them. Ported from
@@ -39,7 +37,7 @@ class ChapterLinkTest {
     @Test
     fun `marking links changes no character and moves no id`() {
         for ((key, path) in ParserParityTest.books()) {
-            val book = runCatching { EpubPackage.open(File(Fixtures.repoRoot, path)) }.getOrNull() ?: continue
+            val book = runCatching { openBook(path) }.getOrNull() ?: continue
             for (item in book.spine) {
                 val data = runCatching { book.archive.read(item.href) }.getOrNull() ?: continue
                 val plain = runCatching { ChapterParser(ReaderStyle()).parse(data, item.href) }.getOrNull() ?: continue
@@ -186,7 +184,7 @@ class ChapterLinkTest {
 
     @Test
     fun `a note is set as the chapter sets it, with its picture and its class`() {
-        val book = EpubPackage.open(Fixtures.epub("notes.epub"))
+        val book = openBook(NotesBook.PATH)
         val href = "OEBPS/ch1.xhtml"
         val images = ArchiveImageSource(book.archive)
         val parser = ChapterParser(

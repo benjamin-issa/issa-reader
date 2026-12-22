@@ -1,8 +1,8 @@
 package com.benjaminissa.issareader.render
 
 import com.benjaminissa.issareader.core.IssaJson
-import com.benjaminissa.issareader.epub.EpubPackage
 import com.benjaminissa.issareader.testing.Fixtures
+import com.benjaminissa.issareader.testing.NotesBook
 import com.benjaminissa.issareader.testing.ReleaseRun
 import kotlinx.serialization.Serializable
 import org.junit.Assert.assertTrue
@@ -65,19 +65,22 @@ class ParserParityTest {
 
         val goldenDirectory: File get() = File(Fixtures.repoRoot, "Packages/IssaRender/Tests/Fixtures/parity")
 
-        /** Every fixture book, keyed `<package>-<book>` as the Swift suite keys them. */
+        /**
+         * Every fixture book, keyed `<package>-<book>` as the Swift suite keys them. [NotesBook] is
+         * among them, though it is a folder.
+         */
         fun books(): List<Pair<String, String>> = fixtureDirectories.flatMap { directory ->
             val folder = File(Fixtures.repoRoot, directory)
             val pkg = folder.parentFile.parentFile.name
-            folder.list().orEmpty().filter { it.endsWith(".epub") }.sorted().map { name ->
-                "$pkg-${name.removeSuffix(".epub")}" to "$directory/$name"
-            }
+            val paths = folder.list().orEmpty().filter { it.endsWith(".epub") }.map { "$directory/$it" }.toMutableSet()
+            if (NotesBook.PATH.startsWith("$directory/")) paths += NotesBook.PATH
+            paths.sorted().map { "$pkg-${it.removePrefix("$directory/").removeSuffix(".epub")}" to it }
         }
 
         /** One book, parsed chapter by chapter as the Ask index parses it. */
         fun render(path: String): Book {
             val pkg = try {
-                EpubPackage.open(File(Fixtures.repoRoot, path))
+                openBook(path)
             } catch (_: Exception) {
                 return Book(epub = path, failed = true)
             }
