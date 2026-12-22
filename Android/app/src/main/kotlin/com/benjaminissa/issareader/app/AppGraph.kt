@@ -33,6 +33,7 @@ import com.benjaminissa.issareader.app.local.LocalBooksRoute
 import com.benjaminissa.issareader.app.local.LocalBooksWiring
 import com.benjaminissa.issareader.app.local.LocalDevice
 import com.benjaminissa.issareader.app.local.LocalLibrary
+import com.benjaminissa.issareader.app.lookup.EnglishDictionary
 import com.benjaminissa.issareader.app.media.AppMedia
 import com.benjaminissa.issareader.app.media.CarRate
 import com.benjaminissa.issareader.app.model.AppModel
@@ -127,6 +128,9 @@ class AppGraph(
 
     /** "Add a font…", for Settings and a book's own sheet alike. */
     val fontImport = com.benjaminissa.issareader.app.model.FontImport(customFonts, context.contentResolver)
+
+    /** The dictionary Look Up answers from. Read the first time a word is looked up. */
+    val dictionary: EnglishDictionary by lazy { EnglishDictionary.bundled(context) }
 
     /** What each reader needs that is not about its book. */
     val readerServices = ReaderServices(

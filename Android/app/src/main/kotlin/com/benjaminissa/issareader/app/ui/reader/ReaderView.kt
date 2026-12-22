@@ -90,6 +90,8 @@ import com.benjaminissa.issareader.app.ask.AskCoordinator
 import com.benjaminissa.issareader.app.ask.askHighlight
 import com.benjaminissa.issareader.app.ask.idleSelectionHighlight
 import com.benjaminissa.issareader.app.local.LocalLibrary
+import com.benjaminissa.issareader.app.lookup.DefinitionHandOff
+import com.benjaminissa.issareader.app.lookup.EnglishDictionary
 import com.benjaminissa.issareader.app.model.AppModel
 import com.benjaminissa.issareader.app.model.CustomFonts
 import com.benjaminissa.issareader.app.model.FontImport
@@ -98,6 +100,8 @@ import com.benjaminissa.issareader.app.model.PlaybackSettings
 import com.benjaminissa.issareader.app.reader.PageSize
 import com.benjaminissa.issareader.app.reader.ReaderModel
 import com.benjaminissa.issareader.app.reader.isVisiting
+import com.benjaminissa.issareader.app.reader.language
+import com.benjaminissa.issareader.app.reader.narrowSelection
 import com.benjaminissa.issareader.app.reader.placeChapterIndex
 import com.benjaminissa.issareader.app.reader.ReaderOverflow
 import com.benjaminissa.issareader.app.reader.TopBarFit
@@ -109,12 +113,14 @@ import com.benjaminissa.issareader.app.ui.ask.IndexingMark
 import com.benjaminissa.issareader.app.ui.ask.IndexingMarkSize
 import com.benjaminissa.issareader.app.ui.ask.pillState
 import com.benjaminissa.issareader.app.ui.ask.showsBadge
+import com.benjaminissa.issareader.app.ui.lookup.LookUpSheet
 import com.benjaminissa.issareader.app.ui.settings.ReadingSettings
 import com.benjaminissa.issareader.ask.AskHighlight
 import com.benjaminissa.issareader.core.KeyValueStore
 import com.benjaminissa.issareader.playback.PlaybackAction
 import com.benjaminissa.issareader.app.ui.shell.LocalAdaptiveSignals
 import com.benjaminissa.issareader.render.AdaptiveLayout
+import com.benjaminissa.issareader.render.LookUpTerm
 import com.benjaminissa.issareader.render.ReaderChrome
 import com.benjaminissa.issareader.render.ReaderLayout
 import com.benjaminissa.issareader.render.ReaderStyle
@@ -159,10 +165,12 @@ class ReaderEnvironment(
     val fontImport: FontImport = FontImport(CustomFonts(fonts), contentResolver = null),
     /** The reader's own books, which a series may run through as well as the server's. */
     val local: LocalLibrary? = null,
+    /** What Look Up answers from. Null where the app has no dictionary, and Look Up is not offered. */
+    val dictionary: EnglishDictionary? = null,
 )
 
 /** The sheets the reader presents, one at a time. */
-enum class ReaderSheetKind { CONTENTS, SEARCH, MARKS, TYPOGRAPHY, ASK }
+enum class ReaderSheetKind { CONTENTS, SEARCH, MARKS, TYPOGRAPHY, ASK, LOOK_UP }
 
 /** The first-run guide's flags, the iPhone's keys. */
 internal const val SEEN_COACH_KEY = "issa.hasSeenReaderCoach"
@@ -223,6 +231,9 @@ fun ReaderView(
     // A sheet asked for. Ask, from the sparkle, the voice launch or a
     // keyboard shortcut, takes the reader's own selection along unless an
     // answer is being worked out or waiting to be read.
+    // The word Look Up was asked about, while its sheet is up.
+    var lookedUp by remember { mutableStateOf<LookUpTerm?>(null) }
+
     fun present(kind: ReaderSheetKind) {
         if (kind == ReaderSheetKind.ASK) openAsk(environment.ask?.let { model.idleSelectionHighlight(it.job(uuid)) }) else sheet = kind
     }
@@ -452,6 +463,14 @@ fun ReaderView(
                     // a Find-in-Book hit's included. Not at a linked place,
                     // whose words are past the reader's own.
                     onAskAbout = if (showsAsk && !model.isVisiting) ({ openAsk(model.askHighlight()) }) else null,
+                    onLookUp = if (settings.showsLookUp && environment.dictionary != null) {
+                        { term ->
+                            lookedUp = term
+                            sheet = ReaderSheetKind.LOOK_UP
+                        }
+                    } else {
+                        null
+                    },
                 )
             }
         }
@@ -602,6 +621,20 @@ fun ReaderView(
                     sheet = null
                     attached = null
                 }
+            } else {
+                LaunchedEffect(Unit) { sheet = null }
+            }
+        }
+        ReaderSheetKind.LOOK_UP -> {
+            val term = lookedUp
+            val dictionary = environment.dictionary
+            if (term != null && dictionary != null) {
+                LookUpSheet(
+                    term, model.language, dictionary,
+                    // Over the reader's own window, which is where another app comes back to.
+                    remember(context) { DefinitionHandOff(context) },
+                    onFound = { model.narrowSelection(it.range) },
+                ) { sheet = null }
             } else {
                 LaunchedEffect(Unit) { sheet = null }
             }

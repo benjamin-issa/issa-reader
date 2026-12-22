@@ -3524,7 +3524,7 @@ class ReaderModel(
 
     /** The characters the reader has selected on this page, if any. */
     var selection: TextRange? by mutableStateOf(null)
-        private set
+        internal set
 
     /** The chapter the current selection was made in: offsets are rebased per chapter. */
     private var selectionChapter: Int? = null

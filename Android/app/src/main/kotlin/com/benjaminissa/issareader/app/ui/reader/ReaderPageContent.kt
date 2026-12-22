@@ -18,6 +18,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.benjaminissa.issareader.app.reader.ReaderModel
+import com.benjaminissa.issareader.render.LookUpTerm
 import com.benjaminissa.issareader.render.PageTurn
 import com.benjaminissa.issareader.render.ReaderLayout
 import com.benjaminissa.issareader.ui.Metrics
@@ -42,6 +43,7 @@ internal fun PageContent(
     onSheet: (ReaderSheetKind) -> Unit,
     onOpenPlayer: () -> Unit,
     onAskAbout: (() -> Unit)? = null,
+    onLookUp: ((LookUpTerm) -> Unit)? = null,
 ) {
     val settings = environment.settings
     val density = LocalDensity.current
@@ -97,6 +99,7 @@ internal fun PageContent(
                         model,
                         Modifier.align(Alignment.BottomCenter).padding(bottom = Metrics.spacing24 + clearOfFooter).testTag("reader.selectionMenu"),
                         onAsk = onAskAbout,
+                        onLookUp = onLookUp,
                     )
                 }
             }

@@ -291,6 +291,18 @@ class PlaybackSettings(
         }
 
     /**
+     * Whether the menu over a selection offers Look Up. On unless the reader
+     * turned it off, read and kept as [showsBookTitle] is.
+     */
+    private var showsLookUpState by mutableStateOf(defaults.getBooleanOrNull(SHOWS_LOOK_UP_KEY) ?: true)
+    var showsLookUp: Boolean
+        get() = showsLookUpState
+        set(value) {
+            showsLookUpState = value
+            defaults.putBoolean(SHOWS_LOOK_UP_KEY, value)
+        }
+
+    /**
      * Whether the app draws for an E Ink screen: black and white, without
      * animation. Off until asked for (an absent key reads false), and never
      * turned on by detection: the Palma 2 Pro is a colour panel.
@@ -519,6 +531,7 @@ class PlaybackSettings(
         const val PAGE_TURN_KEY = "issa.pageTurn"
         const val SHOWS_BOOK_TITLE_KEY = "issa.showBookTitle"
         const val FOLLOWS_LINKS_KEY = "issa.followLinks"
+        const val SHOWS_LOOK_UP_KEY = "issa.showLookUp"
         const val EINK_MODE_KEY = "issa.einkMode"
         const val EINK_NARRATION_MARK_KEY = "issa.einkNarrationMark"
         const val FACE_MIGRATION_KEY = "issa.migratedDefaultFaceToLiterata"
