@@ -3,7 +3,6 @@ package com.benjaminissa.issareader.ask
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -54,14 +53,16 @@ class AskEngineRecapTest {
     fun `a yes or no kinship question behind a filler is read by the model, not the table`() = runBlocking {
         val (store, source, boundary, directory) = AskFixture.syntheticStore(listOf(AskEngineTest.kinshipChapter))
         try {
-            val model = ScriptedAnswerModel()
+            // An answer this book can bear out, so it is asked for once: the
+            // script's own is about Alice, who is not in it.
+            val model = ScriptedAnswerModel(listOf(ScriptedAnswerModel.Turn.answer("Dask trained her, so yes.\nSources: 1")))
             val engine = AskEngine(model, store)
             val (events, failure) = drain(engine.ask("wait is Dask Ryn's brother?", source, boundary))
             assertNull(failure)
             assertEquals(1, model.received.size)
             assertTrue(thinking in events)
             // What matters is that the book did not claim to have said it.
-            assertNotEquals(AskAnswer.Origin.BOOK, answer(events)!!.origin)
+            assertEquals(AskAnswer.Origin.MODEL, answer(events)!!.origin)
         } finally {
             AskFixture.remove(directory)
         }

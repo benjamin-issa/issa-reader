@@ -40,6 +40,8 @@ import kotlin.math.ceil
  *   seed, threshold, temperature — is reachable at all; while it was a bare
  *   constant the only test of the seed compared two greedy option values and
  *   could not fail.
+ * @param asksAgain defaulted from its kill switch ([asksAgainAfterNameCheck])
+ *   in the same way, so a test can compare one request with two.
  * @param profile how this engine asks its model: instructions, budgets,
  *   reasoning, and whether the book's name is scrubbed from what is sent.
  *   Gemini Nano's unless the question goes to a reader's own provider.
@@ -62,6 +64,7 @@ class AskEngine(
     private val tools: List<AskTool> = emptyList(),
     private val turnstile: AskTurnstile = AskTurnstile(),
     private val usesNucleusSampling: Boolean = AskEngine.usesNucleusSampling,
+    private val asksAgain: Boolean = AskEngine.asksAgainAfterNameCheck,
     private val profile: AskProfile = AskProfile.DEVICE,
     private val scrubber: BookIdentityScrubber? = null,
     scope: AskScopeBox = AskScopeBox(null),
@@ -704,8 +707,11 @@ class AskEngine(
                     "tokens" to (built.promptTokens * scale).toInt().toString(),
                 ),
             )
-            for (tool in tools) tool.beginGeneration(built.passages.size + 1)
-            val answer = stream(built, options.copy(cacheablePrefix = built.cacheablePrefix), source.bookUuid, boundary, emit)
+            val arm: suspend () -> Unit = { for (tool in tools) tool.beginGeneration(built.passages.size + 1) }
+            arm()
+            val answer = streamAskingAgain(
+                built, options.copy(cacheablePrefix = built.cacheablePrefix), source.bookUuid, boundary, rearming = arm, emit,
+            )
             val shown = numbered(built.passages).toMutableMap()
             for (tool in tools) shown.putAll(tool.passagesShown())
             Generated(AskAnswerParser.resolving(answer, shown, priorities(ranked)), shown)
@@ -761,7 +767,9 @@ class AskEngine(
      * covers all three attempts. Around the question it queued work that never
      * reaches the model at all: the not-yet answer and the kinship fast path
      * answer from SQL in milliseconds and still waited behind another book's
-     * twenty-second generation.
+     * twenty-second generation. The second request an answer refused by the
+     * name check gets ([streamAskingAgain]) is inside it too, so no other
+     * question can take the turn between the two.
      */
     private suspend fun generate(
         question: String,
@@ -837,16 +845,19 @@ class AskEngine(
                     }
                 }
                 val nextOrdinal = numberingFrom + built.passages.size
-                for (tool in tools) {
-                    if (followsUp) {
-                        tool.beginGeneration(nextOrdinal, excluding = priorShown.values.toList() + built.passages)
-                    } else {
-                        tool.beginGeneration(nextOrdinal)
+                val arm: suspend () -> Unit = {
+                    for (tool in tools) {
+                        if (followsUp) {
+                            tool.beginGeneration(nextOrdinal, excluding = priorShown.values.toList() + built.passages)
+                        } else {
+                            tool.beginGeneration(nextOrdinal)
+                        }
                     }
                 }
+                arm()
 
                 try {
-                    val answer = stream(built, options, bookUuid, boundary, emit)
+                    val answer = streamAskingAgain(built, options, bookUuid, boundary, rearming = arm, emit)
                     // Resolved here, inside the attempt that survived: the prompt
                     // whose numbering the citations refer to is whichever one did
                     // not fail for size.
@@ -883,14 +894,111 @@ class AskEngine(
     private fun estimatedThreadTokens(): Int = ceil(threadBytes() / AskPromptBuilder.Budget.charactersPerToken * model.tokenScale).toInt()
 
     /**
+     * [stream], and once more when the name check is going to refuse what came
+     * back.
+     *
+     * The check over-catches on purpose: one word the book had not used throws
+     * away an answer that was otherwise the book's own, and the reader is told
+     * the story hasn't revealed something it has. So the same prompt goes to
+     * the same place a second time, with [AskPromptBuilder.askAgainNote] after
+     * it. The prompt has to change: Gemini Nano answers greedily, and an
+     * identical request would get the identical answer.
+     *
+     * This decides only whether to ask again. **It passes nothing.** Whatever
+     * it returns goes to [vetted], which judges the second answer by the same
+     * test as the first.
+     *
+     * Here, around [stream] and inside the caller's turn, rather than around
+     * the whole question. The excerpts and their numbering stay what the first
+     * answer was given, a provider is not asked to count the book again, no
+     * other question can take the turn in between, and an overflow on the
+     * second request cannot reach the loop that asks again with fewer
+     * passages — which is what makes this one more request and never three.
+     *
+     * An answer that says "not yet" is not asked again: it is an answer, and
+     * the right one to a question about what is still to come.
+     *
+     * If the second request fails, for any reason but the reader cancelling,
+     * the first answer comes back and is refused, as it would have been.
+     * Whatever went wrong the second time — a rate limit, a server that
+     * declined, an app no longer on screen — the reader asked one question and
+     * it has an outcome already.
+     *
+     * @param rearming gives the model's tools their searches and their
+     *   numbering back. The second request is a fresh exchange that has
+     *   searched for nothing.
+     */
+    private suspend fun streamAskingAgain(
+        built: AskPromptBuilder.Built,
+        options: AskGenerationOptions,
+        bookUuid: String,
+        boundary: ReadingBoundary,
+        rearming: suspend () -> Unit,
+        emit: suspend (AskEvent) -> Unit,
+    ): AskAnswer {
+        val first = stream(built, options, bookUuid, boundary, emit)
+        if (!asksAgain || first.notYetRevealed) return first
+        // The probe [vetted] puts the finished answer to, word for word.
+        val candidates = unvettedNames(first.text)
+        if (candidates.isEmpty()) return first
+        val unmet = unmetInScope(candidates, bookUuid, boundary)
+        if (unmet.isEmpty()) return first
+
+        // A follow-up shares the window with the turns before it, which the
+        // builder does not count. The check made before the first request kept
+        // [AskPromptBuilder.Budget.margin] clear beside them, and the note is
+        // well inside that.
+        val note = AskPromptBuilder.askAgainNote
+        val noteTokens = try {
+            model.tokenCount(note)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            AskPromptBuilder.conservativeTokens(note)
+        }
+        val again = AskPromptBuilder.askingAgain(built, noteTokens, profile.promptStyle)
+        if (again == null) {
+            IssaLog.info("ask not asked again: no room for the note", mapOf("provider" to profile.name))
+            return first
+        }
+        // Counts and the place, never the words: they are past the reader's
+        // place, and the log is exported by the reader and pasted into an email.
+        IssaLog.info(
+            "ask asked again after the name check",
+            mapOf("attempt" to "2", "unmet" to unmet.size.toString(), "provider" to profile.name),
+        )
+        // The refused turn never becomes part of the conversation.
+        thread?.drop()
+        // What was drawn of the first answer goes, and the sheet is back to
+        // waiting: one question, one wait.
+        emit(AskEvent.Partial(""))
+        emit(AskEvent.Phase(AskPhase.Thinking))
+        rearming()
+        currentCoroutineContext().ensureActive()
+        return try {
+            stream(again, options, bookUuid, boundary, emit)
+        } catch (_: Throwable) {
+            // The reader's own cancellation ends the question. A model that
+            // gave up by itself is one more way for the second try to fail.
+            currentCoroutineContext().ensureActive()
+            IssaLog.info("ask second attempt failed", mapOf("attempt" to "2", "provider" to profile.name))
+            // A wire that found the second request too large for the window has
+            // closed the conversation, which had room for the first.
+            thread?.reopen()
+            first
+        }
+    }
+
+    /**
      * Streams one attempt, drawing only what has been vetted.
      *
      * A partial is the answer so far cut back to its last whole word, put
      * through the same test the finished answer gets: every name in it must be
      * one the book has used before the boundary. The first partial that names
      * one it has not stops the drawing for the rest of the attempt — the sheet
-     * keeps the last vetted words, and the finished answer is then refused
-     * whole by [vetted] (R-16).
+     * keeps the last vetted words until the attempt ends, and the finished
+     * answer is then asked for once more ([streamAskingAgain]) or refused whole
+     * by [vetted] (R-16).
      *
      * Streaming survives: a safe answer still arrives a word at a time, one
      * token behind the model, and each name costs one indexed lookup the first
@@ -1135,6 +1243,18 @@ class AskEngine(
         const val usesNucleusSampling = false
         internal const val nucleusThreshold = 0.9
         internal const val nucleusTemperature = 0.3
+
+        /**
+         * Whether an answer the name check refuses is asked for once more
+         * ([streamAskingAgain]).
+         *
+         * A kill switch like the two above, and on. The check over-catches on
+         * purpose, so a good answer is sometimes refused for one word the book
+         * had not used; a second request that asks for the book's own words can
+         * come back without it. Nothing on screen offers this: it is here to be
+         * turned off, and to be measured against one request.
+         */
+        internal const val asksAgainAfterNameCheck = true
 
         /**
          * The seed that makes a sampled answer repeatable: the question, the

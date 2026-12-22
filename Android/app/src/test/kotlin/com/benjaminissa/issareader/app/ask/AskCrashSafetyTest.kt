@@ -3,7 +3,9 @@ package com.benjaminissa.issareader.app.ask
 import com.benjaminissa.issareader.app.ask.AskHarness.Companion.boundary
 import com.benjaminissa.issareader.app.ask.AskHarness.Companion.source
 import com.benjaminissa.issareader.ask.AskAvailability
+import com.benjaminissa.issareader.ask.AskFailure
 import com.benjaminissa.issareader.core.InMemoryKeyValueStore
+import com.benjaminissa.issareader.core.diagnostics.IssaLog
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -34,6 +36,39 @@ class AskCrashSafetyTest {
                 assertEquals(AskSettingsState.Unsupported, coordinator.settingsState)
             }
         }
+
+    /** A release build's class names are R8's: what the log said before was `reason=u30`. */
+    @Test
+    fun `the log says why Ask went off, in words, with the build and the phone, and where it was thrown`() =
+        AskHarness(askEnabled = false).use { harness ->
+            harness.run {
+                platform.phone = mapOf("build" to "22", "phoneMaker" to "Example", "phoneModel" to "One")
+                platform.availabilityThrows = NullPointerException("a message the log must not keep")
+                IssaLog.clear()
+                coordinator.setEnabled(true)
+                coordinator.checkAvailability()?.join()
+                val log = IssaLog.export()
+                val off = log.lines().single { "ask turned back off" in it }
+                assertTrue(off, off.endsWith("build=22 phoneMaker=Example phoneModel=One reason=unsupported"))
+                val thrown = log.lines().single { "ask availability failed" in it }
+                assertTrue(thrown, "error=java.lang.NullPointerException" in thrown)
+                assertTrue(thrown, "stack=at " in thrown)
+                assertFalse(log, "must not keep" in log)
+            }
+        }
+
+    @Test
+    fun `every state has a name of its own for the log`() {
+        val states = listOf(
+            AskSettingsState.Off, AskSettingsState.On, AskSettingsState.Downloading(0.5), AskSettingsState.SystemDownloading,
+            AskSettingsState.NeedsSystemUpdate, AskSettingsState.Unsupported,
+            AskSettingsState.DownloadFailed(AskFailure.Other("words for the reader")),
+        )
+        assertEquals(
+            listOf("off", "on", "downloading", "system-downloading", "needs-system-update", "unsupported", "download-failed"),
+            states.map { it.logName },
+        )
+    }
 
     @Test
     fun `an Error from the platform does not escape the coordinator`() =

@@ -6,6 +6,7 @@ import com.benjaminissa.issareader.app.model.PlaybackSettings
 import com.benjaminissa.issareader.ask.AnswerModel
 import com.benjaminissa.issareader.ask.AskFailure
 import com.benjaminissa.issareader.ask.AskIndexStore
+import com.benjaminissa.issareader.ask.AskPhase
 import com.benjaminissa.issareader.ask.ScriptedAnswerModel
 import com.benjaminissa.issareader.core.InMemoryKeyValueStore
 import com.benjaminissa.issareader.core.KeyValueStore
@@ -268,6 +269,65 @@ class AskCoordinatorTest {
                 assertFalse(resumed.isHeld)
                 assertEquals(2, model.received.size)
                 assertTrue("the banner that stood in for it is taken back", source.bookUuid in notifier.removed)
+            }
+        }
+    }
+
+    // An answer the name check refuses is asked for once more
+
+    /**
+     * The first answer names the Cheshire Cat, whom Chapter I has not met.
+     * Its words had begun to appear; while the model is asked again the sheet
+     * has none of them and says it is thinking, as it did at the start.
+     */
+    @Test
+    fun `while an answer is asked for again, the sheet is back to thinking with nothing drawn`() = AskHarness(
+        turns = listOf(
+            ScriptedAnswerModel.Turn.answer("Alice followed a white rabbit. She was later guided by the Cheshire Cat.\nSources: 1"),
+            // Held on a word that is not finished, so nothing of it is drawn yet.
+            ScriptedAnswerModel.Turn(partials = listOf("Ali", "Alice followed a rabbit.\nSources: 1"), holdsAfterPartials = 1),
+        ),
+    ).use { harness ->
+        harness.run {
+            val job = assertNotNull(coordinator.ask("What did Alice follow?", source(), boundary()))
+            // Only the second turn holds, so this is between the two answers.
+            model.waitUntilHolding()
+            while (job.partial.isNotEmpty() || job.state != AskJob.State.Working(AskPhase.Thinking)) delay(5)
+            assertEquals(2, model.received.size)
+
+            model.release()
+            settle(job)
+            assertAnswered(job)
+            assertEquals("Alice followed a rabbit.", (job.state as AskJob.State.Answered).answer.text)
+        }
+    }
+
+    /**
+     * Only a question with no outcome is held for the reader's return. This
+     * one has one: its first answer was refused, and the second try is what
+     * the background stopped.
+     */
+    @Test
+    fun `a second try the background stops leaves the refusal, and holds nothing`() {
+        val notifier = CountingNotifier()
+        AskHarness(
+            turns = listOf(
+                ScriptedAnswerModel.Turn.answer("Alice followed the Cheshire Cat.\nSources: 1"),
+                ScriptedAnswerModel.Turn(failure = AskFailure.BackgroundBlocked),
+            ),
+            notifier = notifier,
+        ).use { harness ->
+            harness.run {
+                val job = assertNotNull(coordinator.ask("What did Alice follow?", source(), boundary()))
+                coordinator.appDidEnterBackground()
+                settle(job)
+                assertAnswered(job)
+                assertTrue((job.state as AskJob.State.Answered).answer.notYetRevealed)
+                assertFalse(job.isHeld)
+                assertEquals("the answer is announced", 1, notifier.posted)
+                assertEquals("and no promise of another", 0, notifier.readyToAnswer)
+                coordinator.appDidBecomeActive()
+                assertEquals("it is not asked a third time on return", 2, model.received.size)
             }
         }
     }

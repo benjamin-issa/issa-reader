@@ -2,6 +2,7 @@ package com.benjaminissa.issareader.ask.android
 
 import com.benjaminissa.issareader.ask.AskAvailability
 import com.benjaminissa.issareader.ask.AskFailure
+import com.benjaminissa.issareader.ask.AskThrown
 import com.benjaminissa.issareader.core.diagnostics.IssaLog
 import com.google.mlkit.genai.common.DownloadStatus
 import com.google.mlkit.genai.common.FeatureStatus
@@ -23,10 +24,18 @@ object GeminiNanoAvailability {
      * downloading, or the system may have updated its AI service, since the
      * app launched — exactly the moment the copy on screen has to change.
      */
-    suspend fun current(): AskAvailability = current(MlKitPromptBackend.shared)
+    suspend fun current(): AskAvailability = current { MlKitPromptBackend.shared }
 
-    internal suspend fun current(backend: PromptBackend): AskAvailability = try {
-        availability(backend.status())
+    internal suspend fun current(backend: PromptBackend): AskAvailability = current { backend }
+
+    /**
+     * [backend] is made in here, not handed over made: making ML Kit's client
+     * is the first thing that can fail, and in every release build up to
+     * 1.12.1 (21) it did. A phone where it does cannot answer, and that is
+     * what is said of it.
+     */
+    internal suspend fun current(backend: () -> PromptBackend): AskAvailability = try {
+        availability(backend().status())
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (error: Exception) {
@@ -54,7 +63,7 @@ object GeminiNanoAvailability {
             GenAiException.ErrorCode.AICORE_INCOMPATIBLE,
             -> AskAvailability.NEEDS_SYSTEM_UPDATE
             else -> {
-                IssaLog.warning("ask availability unreadable", mapOf("code" to (code?.toString() ?: error.javaClass.simpleName)))
+                IssaLog.warning("ask availability unreadable", mapOf("code" to genAiErrorName(code)) + AskThrown.fields(error))
                 AskAvailability.UNSUPPORTED_DEVICE
             }
         }

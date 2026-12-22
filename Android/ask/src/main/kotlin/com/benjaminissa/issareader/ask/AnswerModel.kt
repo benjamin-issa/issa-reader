@@ -318,6 +318,15 @@ class AskThread(val id: String = UUID.randomUUID().toString().uppercase()) {
         }
     }
 
+    /**
+     * Takes [markFull] back, for a turn that was asked twice and whose second
+     * try alone did not fit: its first try did, so there is still room for the
+     * next question. Earlier turns were never touched.
+     */
+    internal fun reopen() {
+        synchronized(lock) { full = false }
+    }
+
     /** [items], for a wire to append to. Empty before the first kept answer. */
     internal val decoded: List<JsonElement> get() = items ?: emptyList()
 }

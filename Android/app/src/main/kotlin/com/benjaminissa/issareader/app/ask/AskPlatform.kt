@@ -2,6 +2,7 @@ package com.benjaminissa.issareader.app.ask
 
 import android.content.Context
 import android.content.pm.PackageManager
+import android.os.Build
 import com.benjaminissa.issareader.ask.AnswerModel
 import com.benjaminissa.issareader.ask.AskAvailability
 import com.benjaminissa.issareader.ask.android.GeminiNanoAnswerModel
@@ -9,6 +10,7 @@ import com.benjaminissa.issareader.ask.android.GeminiNanoAvailability
 import com.benjaminissa.issareader.ask.android.MlKitStartup
 import com.benjaminissa.issareader.ask.android.ModelDownload
 import com.benjaminissa.issareader.ask.AskFailure
+import com.benjaminissa.issareader.ask.AskThrown
 import com.benjaminissa.issareader.core.diagnostics.IssaLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -38,6 +40,14 @@ interface AskPlatform {
      */
     val hasSystemService: Boolean get() = true
 
+    /**
+     * This app's build and this phone, for the log's line about a phone that
+     * cannot answer: the build says which mapping undoes a stack's names, and
+     * the same failure on every phone is a different fault from one maker's.
+     * Asks nothing of ML Kit.
+     */
+    val phone: Map<String, String> get() = emptyMap()
+
     /** ML Kit's feature status, read fresh. */
     suspend fun availability(): AskAvailability
 
@@ -65,9 +75,18 @@ class GeminiNanoPlatform(context: Context) : AskPlatform {
         } catch (_: PackageManager.NameNotFoundException) {
             false
         } catch (error: Exception) {
-            IssaLog.warning("ask system service unreadable", mapOf("error" to error.javaClass.simpleName))
+            IssaLog.warning("ask system service unreadable", AskThrown.fields(error))
             false
         }
+
+    override val phone: Map<String, String> by lazy {
+        val build = runCatching { context.packageManager.getPackageInfo(context.packageName, 0).longVersionCode }.getOrNull()
+        mapOf(
+            "build" to (build?.toString() ?: "unknown"),
+            "phoneMaker" to Build.MANUFACTURER.orEmpty(),
+            "phoneModel" to Build.MODEL.orEmpty(),
+        )
+    }
 
     private fun start() = MlKitStartup.ensureStarted(context)
 
@@ -82,7 +101,7 @@ class GeminiNanoPlatform(context: Context) : AskPlatform {
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (error: Throwable) {
-        IssaLog.error("ask availability threw", mapOf("error" to error.javaClass.name))
+        IssaLog.error("ask availability threw", AskThrown.fields(error))
         AskAvailability.UNSUPPORTED_DEVICE
     }
 
@@ -91,7 +110,7 @@ class GeminiNanoPlatform(context: Context) : AskPlatform {
         emitAll(GeminiNanoAvailability.download())
     }.catch { error ->
         if (error is CancellationException) throw error
-        IssaLog.error("ask download threw", mapOf("error" to error.javaClass.name))
+        IssaLog.error("ask download threw", AskThrown.fields(error))
         emit(ModelDownload.Failed(AskFailure.Other(AskCopy.unsupported())))
     }
 

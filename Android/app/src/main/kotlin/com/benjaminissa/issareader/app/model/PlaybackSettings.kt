@@ -5,6 +5,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.benjaminissa.issareader.core.IssaJson
 import com.benjaminissa.issareader.core.KeyValueStore
+import com.benjaminissa.issareader.core.diagnostics.IssaLog
 import com.benjaminissa.issareader.playback.CommandMap
 import com.benjaminissa.issareader.playback.ControlSurface
 import com.benjaminissa.issareader.playback.PlaybackRate
@@ -497,6 +498,9 @@ class PlaybackSettings(
          * on. Read once, by [migrateAskDefaults], and removed.
          */
         const val LEGACY_DEFAULT_PROVIDER_KEY = "issa.ask.defaultProvider"
+
+        /** That [keepAskAccount] has had its one look at this install. */
+        const val ASK_ACCOUNT_KEPT_KEY = "issa.ask.accountKept"
         const val PAGE_TURN_KEY = "issa.pageTurn"
         const val SHOWS_BOOK_TITLE_KEY = "issa.showBookTitle"
         const val EINK_MODE_KEY = "issa.einkMode"
@@ -524,6 +528,38 @@ class PlaybackSettings(
                 store.putString(ASK_DEFAULT_ANSWERER_KEY, provider)
             }
             store.remove(LEGACY_DEFAULT_PROVIDER_KEY)
+        }
+
+        /**
+         * Keeps a reader on the account that has been answering them (1.13.0).
+         *
+         * With nothing chosen, a question starts on the phone wherever Gemini
+         * Nano can answer. In every release build before 1.13.0 it never
+         * could — its start-up was broken (`ask-android/consumer-rules.pro`) —
+         * so a reader with an account was asking that account, chosen or not.
+         * The repair alone would move their next question to another model
+         * without a word. Their account is written down as their choice
+         * instead, where it is one tap to change.
+         *
+         * Once per install, whatever it finds: [install] is the store the
+         * backup rules leave out. Only an app updated in place has a past to
+         * keep; on a fresh install the phone goes on being where a question
+         * starts, and so it does for an account connected after this has run
+         * by a reader who left "make default" off. A choice already made, the
+         * phone included, is left alone.
+         *
+         * @param account the account that answers now, by the name
+         *   [askDefaultAnswerer] stores; null when none is on.
+         */
+        fun keepAskAccount(settings: PlaybackSettings, install: KeyValueStore, isInPlaceUpgrade: () -> Boolean, account: () -> String?) {
+            if (install.getBoolean(ASK_ACCOUNT_KEPT_KEY)) return
+            if (settings.askDefaultAnswerer == null && isInPlaceUpgrade()) {
+                account()?.let {
+                    settings.askDefaultAnswerer = it
+                    IssaLog.info("ask account kept as the default", mapOf("provider" to it))
+                }
+            }
+            install.putBoolean(ASK_ACCOUNT_KEPT_KEY, true)
         }
 
         /** The stored default, read after the old setting has been carried over. */

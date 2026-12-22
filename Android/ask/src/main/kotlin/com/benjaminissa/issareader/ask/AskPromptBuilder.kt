@@ -347,7 +347,62 @@ object AskPromptBuilder {
          * at this place in the book ends — for a provider that caches.
          */
         val cacheablePrefix: Int? = null,
+        /**
+         * What the window has left with the instructions, this prompt and the
+         * answer in it, counted as [promptTokens] is: the room for a note
+         * added after the packing ([askingAgain]). The builder keeps
+         * [Budget.margin] of it clear, so it is short only when a single
+         * excerpt that did not fit was sent anyway. Zero for a prompt that
+         * nobody measured. Earlier turns of a conversation are not in it.
+         */
+        val spareTokens: Int = 0,
     )
+
+    /**
+     * Said once more, after the question, when the name check refused the
+     * first answer: the same request with this added. Swift's `askAgainNote`,
+     * byte for byte.
+     *
+     * It never says which word was refused. That word is past the reader's
+     * place, so naming it would confirm to the model the very thing the
+     * boundary withholds, and invite it to write the same spoiler round it.
+     */
+    const val askAgainNote: String =
+        "Answer only from the book text above, in its own words where you can. Leave out anything it does not state, " +
+            "and use a name only if it is written there. If that leaves no answer, reply with exactly: " +
+            "The story hasn't revealed that yet."
+
+    /** The last line of a plain prompt with no reminder. */
+    internal const val completionCue: String = "Answer:"
+
+    /**
+     * The prompt asked again with [askAgainNote], or null when the note would
+     * not fit the window.
+     *
+     * The excerpts, their numbering and everything a provider has cached stay
+     * exactly as they were: the note is added to the finished prompt, never
+     * passed through `reminder`, which would pack the book again and could
+     * drop an excerpt to make room for itself. Nothing is trimmed here for the
+     * same reason.
+     *
+     * @param noteTokens [askAgainNote], counted as the prompt was.
+     */
+    internal fun askingAgain(built: Built, noteTokens: Int, style: PromptStyle): Built? {
+        if (noteTokens > built.spareTokens) return null
+        val completion = "\n\n" + completionCue
+        // The plain style ends on the cue the model writes on from, so the
+        // note goes before it.
+        val prompt = if (style == PromptStyle.PLAIN && built.prompt.endsWith(completion)) {
+            built.prompt.removeSuffix(completion) + "\n\n" + askAgainNote + completion
+        } else {
+            built.prompt + "\n\n" + askAgainNote
+        }
+        return built.copy(
+            prompt = prompt,
+            promptTokens = built.promptTokens + noteTokens,
+            spareTokens = built.spareTokens - noteTokens,
+        )
+    }
 
     /**
      * Everything before the reader's place, oldest dropped first to fit.
@@ -394,10 +449,8 @@ object AskPromptBuilder {
     ): Built {
         val noteCost = maxOf(cutNote?.let(::conservativeTokens) ?: 0, seriesSearchNote?.let(::conservativeTokens) ?: 0)
         val framing = conservativeTokens(frame(question, "", style, reminder, contextNote = contextNote)) + noteCost
-        val totalAvailable = minOf(
-            ceiling,
-            contextSize - conservativeTokens(instructions) - responseTokens - framing - Budget.margin,
-        )
+        val room = contextSize - conservativeTokens(instructions) - responseTokens
+        val totalAvailable = minOf(ceiling, room - framing - Budget.margin)
         val separator = separator(style)
         val separatorCost = conservativeTokens(separator)
 
@@ -466,6 +519,7 @@ object AskPromptBuilder {
             promptTokens = spent + earlierSpent + framing,
             dropped = first,
             cacheablePrefix = prefixLength,
+            spareTokens = room - spent - earlierSpent - framing,
         )
     }
 
@@ -516,10 +570,8 @@ object AskPromptBuilder {
             framed("")
         }
         val framingTokenCount = counted(tokenCount, emptyFrame)
-        val available = minOf(
-            ceiling,
-            contextSize - instructionTokens - responseTokens - framingTokenCount - Budget.margin,
-        )
+        val room = contextSize - instructionTokens - responseTokens
+        val available = minOf(ceiling, room - framingTokenCount - Budget.margin)
 
         // How many, never which: `best` answers that, and it answers it the
         // same way every time round, so each pass through is a subset of the
@@ -543,6 +595,7 @@ object AskPromptBuilder {
                     passages = kept,
                     promptTokens = tokens + framingTokenCount,
                     dropped = ranked.size - count,
+                    spareTokens = room - tokens - framingTokenCount,
                 )
             }
             count -= 1
@@ -556,6 +609,7 @@ object AskPromptBuilder {
             passages = emptyList(),
             promptTokens = framingTokenCount,
             dropped = ranked.size - count,
+            spareTokens = room - framingTokenCount,
         )
     }
 
@@ -804,7 +858,7 @@ object AskPromptBuilder {
         val notes = listOfNotNull(contextNote, priorMatchNote)
         val prefix = if (notes.isEmpty()) "" else notes.joinToString("\n\n") + "\n\n"
         return when (style) {
-            PromptStyle.PLAIN -> "${prefix}Question: $question\n\n${reminder ?: "Answer:"}"
+            PromptStyle.PLAIN -> "${prefix}Question: $question\n\n${reminder ?: completionCue}"
             PromptStyle.TAGGED -> "$prefix<question>\n$question\n</question>" + (reminder?.let { "\n\n$it" } ?: "")
             PromptStyle.SANDWICH -> "${prefix}Question: $question" + (reminder?.let { "\n\n$it" } ?: "")
         }

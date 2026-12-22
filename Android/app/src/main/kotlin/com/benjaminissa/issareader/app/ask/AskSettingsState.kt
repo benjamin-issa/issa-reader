@@ -25,45 +25,59 @@ sealed interface AskSettingsState {
     /** The sentence under the section. */
     fun footer(noun: String = AskDevice.noun): String
 
+    /**
+     * This state as the log names it. Written out rather than read off the
+     * class, whose name R8 shortens: a report from a release build said only
+     * that Ask had gone off because of `u30`.
+     */
+    val logName: String
+
     /** Off, and nothing has been asked of ML Kit: the promise, neutrally. */
     data object Off : AskSettingsState {
         override val isOn: Boolean get() = false
+        override val logName: String get() = "off"
         override fun footer(noun: String): String = AskCopy.promise(noun)
     }
 
     /** On, and asking works — or is being checked, which will usually say it does. */
     data object On : AskSettingsState {
         override val isOn: Boolean get() = true
+        override val logName: String get() = "on"
         override fun footer(noun: String): String = AskCopy.promise(noun)
     }
 
     /** On, and the app is downloading the model: [fraction] is null until ML Kit says how much there is. */
     data class Downloading(val fraction: Double?) : AskSettingsState {
         override val isOn: Boolean get() = true
+        override val logName: String get() = "downloading"
         override fun footer(noun: String): String = AskCopy.downloading(fraction, noun)
     }
 
     /** On, and the system is downloading the model on its own. */
     data object SystemDownloading : AskSettingsState {
         override val isOn: Boolean get() = true
+        override val logName: String get() = "system-downloading"
         override fun footer(noun: String): String = AskCopy.stillDownloading(noun)
     }
 
     /** Turned on, and found to need a system update: back off, with the way forward. */
     data object NeedsSystemUpdate : AskSettingsState {
         override val isOn: Boolean get() = false
+        override val logName: String get() = "needs-system-update"
         override fun footer(noun: String): String = AskCopy.needsSystemUpdate(noun)
     }
 
     /** Turned on, and found to be a phone that will never run the model: back off, and said so. */
     data object Unsupported : AskSettingsState {
         override val isOn: Boolean get() = false
+        override val logName: String get() = "unsupported"
         override fun footer(noun: String): String = AskCopy.unsupported(noun)
     }
 
     /** The model's download stopped: back off, with what to do about it. Turning it on again retries. */
     data class DownloadFailed(val failure: AskFailure) : AskSettingsState {
         override val isOn: Boolean get() = false
+        override val logName: String get() = "download-failed"
         override fun footer(noun: String): String = failure.message(noun)
     }
 }
