@@ -23,7 +23,7 @@ package com.benjaminissa.issareader.epub
  * half-applied is worse than a rule ignored, because the reader cannot see
  * which half.
  *
- * Properties: the seven in [Declarations]. The cascade is specificity then
+ * Properties: the eight in [Declarations]. The cascade is specificity then
  * source order, and an element's own `style=` attribute beats all of it.
  *
  * ### What it will never support, and why
@@ -50,8 +50,10 @@ data class EpubStyleSheet internal constructor(internal val rules: List<Rule>) {
      *
      * Every field optional and inheritance left to the caller: the renderer
      * already threads a context down the element tree, and that context *is*
-     * an inheritance chain. All of these inherit in CSS, so folding a non-null
-     * value into the child context is the whole of the rule.
+     * an inheritance chain. All of these but [verticalAlign] inherit in CSS,
+     * so folding a non-null value into the child context is the whole of the
+     * rule; and what is inside a raised element is raised with it, so the same
+     * folding serves that one too.
      */
     data class Declarations(
         val italic: Boolean? = null,
@@ -73,6 +75,11 @@ data class EpubStyleSheet internal constructor(internal val rules: List<Rule>) {
          * not by the renderer, which is handed one resolved face.
          */
         val families: List<String>? = null,
+        /**
+         * Whether the element is raised above the line or lowered below it,
+         * which is how a book without `<sup>` sets its note numbers.
+         */
+        val verticalAlign: VerticalAlign? = null,
     ) {
         /** `other` folded on top of this, later and more specific winning. */
         internal fun merging(other: Declarations) = Declarations(
@@ -83,6 +90,7 @@ data class EpubStyleSheet internal constructor(internal val rules: List<Rule>) {
             fontScale = other.fontScale ?: fontScale,
             underlined = other.underlined ?: underlined,
             families = other.families ?: families,
+            verticalAlign = other.verticalAlign ?: verticalAlign,
         )
 
         val isEmpty: Boolean get() = this == Declarations()
@@ -99,6 +107,16 @@ data class EpubStyleSheet internal constructor(internal val rules: List<Rule>) {
             fun of(rawValue: String): Alignment? = entries.firstOrNull { it.rawValue == rawValue }
         }
     }
+
+    /**
+     * The `vertical-align` keywords, as far as a line of type goes.
+     *
+     * The keywords that place a box within its line without raising it (`top`,
+     * `middle`, `text-bottom` and the rest) are all [BASELINE] here: they say
+     * the text is neither a superscript nor a subscript, which a rule more
+     * specific than the one that raised it is entitled to say.
+     */
+    enum class VerticalAlign { SUPERSCRIPT, SUBSCRIPT, BASELINE }
 
     /**
      * A CSS length this reader can resolve without a layout engine.
@@ -315,6 +333,7 @@ data class EpubStyleSheet internal constructor(internal val rules: List<Rule>) {
             var fontScale: Double? = null
             var underlined: Boolean? = null
             var families: List<String>? = null
+            var verticalAlign: VerticalAlign? = null
             for (statement in body.swiftSplit(';')) {
                 val parts = statement.swiftSplit(':', maxSplits = 1)
                 if (parts.size != 2) continue
@@ -355,6 +374,14 @@ data class EpubStyleSheet internal constructor(internal val rules: List<Rule>) {
                         "none" in value -> false
                         else -> null
                     }
+                    // A length or a percentage is no opinion, like every other
+                    // length this reader cannot resolve against a line.
+                    "vertical-align" -> when (value) {
+                        "super" -> verticalAlign = VerticalAlign.SUPERSCRIPT
+                        "sub" -> verticalAlign = VerticalAlign.SUBSCRIPT
+                        "baseline", "top", "middle", "bottom", "text-top", "text-bottom" ->
+                            verticalAlign = VerticalAlign.BASELINE
+                    }
                     "font-family" -> {
                         val declared = value.swiftSplit(',')
                             .map { unquote(it.trimmingWhitespaceAndNewlines()) }
@@ -363,7 +390,7 @@ data class EpubStyleSheet internal constructor(internal val rules: List<Rule>) {
                     }
                 }
             }
-            return Declarations(italic, bold, alignment, textIndent, fontScale, underlined, families)
+            return Declarations(italic, bold, alignment, textIndent, fontScale, underlined, families, verticalAlign)
         }
 
         /**

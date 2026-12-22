@@ -373,4 +373,38 @@ class EpubStyleSheetTest {
     fun importantOnlySheetIsNotEmpty() {
         assertFalse(sheet(".a {font-style: italic !important}").isEmpty)
     }
+
+    /**
+     * A note's number is raised by a class as often as by a `<sup>`: the
+     * Franklin fixture's 119 are all `.fnanchor {vertical-align: super}`.
+     */
+    @Test
+    fun `a class can raise or lower a mark, and a later one can put it back`() {
+        val sheet = sheet(
+            """
+                .up {vertical-align: super}
+                .down {VERTICAL-ALIGN: Sub !important}
+                .flat {vertical-align: baseline}
+                .cell {vertical-align: top}
+                .nudged {vertical-align: 0.3em}
+                .share {vertical-align: 30%}
+            """.trimIndent(),
+        )
+        fun found(classes: String) = sheet.declarations(tag = "span", classes = classes, identifier = null).verticalAlign
+        assertEquals(EpubStyleSheet.VerticalAlign.SUPERSCRIPT, found("up"))
+        assertEquals(EpubStyleSheet.VerticalAlign.SUBSCRIPT, found("down"))
+        assertEquals(EpubStyleSheet.VerticalAlign.BASELINE, found("up flat"))
+        assertEquals(EpubStyleSheet.VerticalAlign.BASELINE, found("cell"))
+        // A length says how far to move a word and nothing about its size, and
+        // half of them are nudging an icon by a pixel.
+        assertNull(found("nudged"))
+        assertNull(found("share"))
+        assertEquals(
+            EpubStyleSheet.VerticalAlign.SUPERSCRIPT,
+            EpubStyleSheet().declarations(
+                tag = "span", classes = null, identifier = null, inlineStyle = "vertical-align: super",
+            ).verticalAlign,
+        )
+        assertFalse(sheet(".up {vertical-align: super}").isEmpty)
+    }
 }
