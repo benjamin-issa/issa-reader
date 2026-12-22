@@ -140,7 +140,7 @@ internal class PageTouches(
         if (model.links.isCovered || !model.followsLinks || model.layout?.links.isNullOrEmpty()) return false
         carrier.settle()
         val point = placement.pagePoint(at)
-        val page = model.shownPages.getOrNull(if (point.facing) 1 else 0) ?: return false
+        val page = model.page(point.facing) ?: return false
         val reach = placement.pixels(if (carrier.turnsPage(at)) LINK_REACH_IN_STRIP else LINK_REACH)
         val link = model.layout?.link(point.x, point.y, page, reach) ?: return false
         model.links.follow(link)

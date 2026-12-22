@@ -44,6 +44,9 @@ import com.benjaminissa.issareader.ui.color
 /** The guide's words: the phone's, which are about taps. */
 internal object CoachCopy {
     const val ZONE_HEADLINE = "Tap the page to turn it"
+
+    /** For a chapter that scrolls, where a tap on the page turns nothing. */
+    const val SCROLL_HEADLINE = "Scroll to read"
     const val SELECT_TIP = "Press and hold to select text."
     const val READ_ALOUD_TIP = "Double-tap a line to hear it."
     const val PLAYER_TIP = "Tap the waveform, or swipe up, for the player."
@@ -51,6 +54,8 @@ internal object CoachCopy {
     const val SPOKEN_ZONES = "Reading gestures. Tap the left edge to turn back, the middle to " +
         "show or hide the controls, the right edge to turn forward. " +
         "Press and hold to select text."
+    const val SPOKEN_SCROLL = "Reading gestures. Scroll to read, and tap anywhere to show or hide the controls. " +
+        "At the end of a chapter, pull up for the next. Press and hold to select text."
     const val SPOKEN_NARRATION = "This book is narrated. Double-tap a line to hear it read aloud. " +
         "The play button's Open player action shows the full player."
 }
@@ -73,6 +78,8 @@ internal object CoachCopy {
  * @param showsZones whether to name the tap zones. False once the guide has
  *   been seen, so a narrated book opened later can still show its tip alone.
  * @param showsNarrationTip whether to add the read-aloud tip.
+ * @param scrolls whether chapters scroll, and so have no edges to tap: what is
+ *   named then is the scroll, the tap, and the way to the next chapter.
  */
 @Composable
 fun ReaderCoachOverlay(
@@ -82,13 +89,14 @@ fun ReaderCoachOverlay(
     reduceMotion: Boolean,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    scrolls: Boolean = false,
 ) {
     val shown = remember { Animatable(if (reduceMotion) 1f else 0f) }
     LaunchedEffect(Unit) {
         if (!reduceMotion) shown.animateTo(1f, tween(280, easing = FastOutSlowInEasing))
     }
     val spoken = listOfNotNull(
-        CoachCopy.SPOKEN_ZONES.takeIf { showsZones },
+        (if (scrolls) CoachCopy.SPOKEN_SCROLL else CoachCopy.SPOKEN_ZONES).takeIf { showsZones },
         CoachCopy.SPOKEN_NARRATION.takeIf { showsNarrationTip },
     ).joinToString(" ")
     Box(
@@ -124,7 +132,7 @@ fun ReaderCoachOverlay(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(Metrics.spacing24),
         ) {
-            if (showsZones) ZoneGuide(theme)
+            if (showsZones) ZoneGuide(theme, scrolls)
             if (showsNarrationTip) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(Metrics.spacing12)) {
                     Tip(theme, Symbols.handTap, CoachCopy.READ_ALOUD_TIP)
@@ -140,13 +148,19 @@ fun ReaderCoachOverlay(
 }
 
 @Composable
-private fun ZoneGuide(theme: ReaderTheme) {
+private fun ZoneGuide(theme: ReaderTheme, scrolls: Boolean) {
     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(Metrics.spacing24)) {
-        Text(CoachCopy.ZONE_HEADLINE, style = Typography.headline, color = theme.text.color)
+        Text(if (scrolls) CoachCopy.SCROLL_HEADLINE else CoachCopy.ZONE_HEADLINE, style = Typography.headline, color = theme.text.color)
         Row(horizontalArrangement = Arrangement.spacedBy(Metrics.spacing12)) {
-            Zone(theme, Symbols.chevronLeft, "Back", "Left edge", Modifier.weight(1f))
-            Zone(theme, Symbols.sliderHorizontal3, "Menu", "Middle", Modifier.weight(1f))
-            Zone(theme, Symbols.chevronRight, "Forward", "Right edge", Modifier.weight(1f))
+            if (scrolls) {
+                Zone(theme, Symbols.chevronUpChevronDown, "Read", "Scroll", Modifier.weight(1f))
+                Zone(theme, Symbols.sliderHorizontal3, "Menu", "Tap", Modifier.weight(1f))
+                Zone(theme, Symbols.chevronDown, "Next", "Pull at the end", Modifier.weight(1f))
+            } else {
+                Zone(theme, Symbols.chevronLeft, "Back", "Left edge", Modifier.weight(1f))
+                Zone(theme, Symbols.sliderHorizontal3, "Menu", "Middle", Modifier.weight(1f))
+                Zone(theme, Symbols.chevronRight, "Forward", "Right edge", Modifier.weight(1f))
+            }
         }
         Tip(theme, Symbols.handPointUpLeft, CoachCopy.SELECT_TIP)
     }

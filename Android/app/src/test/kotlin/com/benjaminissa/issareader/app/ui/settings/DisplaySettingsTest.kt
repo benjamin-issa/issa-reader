@@ -13,6 +13,7 @@ import androidx.compose.ui.test.performScrollToNode
 import com.benjaminissa.issareader.app.ui.SettingsFixture
 import com.benjaminissa.issareader.app.ui.shell.LocalAppEnvironment
 import com.benjaminissa.issareader.render.EInkNarrationMark
+import com.benjaminissa.issareader.render.PageLayout
 import com.benjaminissa.issareader.render.PageTurnStyle
 import com.benjaminissa.issareader.ui.IssaTheme
 import com.benjaminissa.issareader.ui.PaperList
@@ -135,7 +136,7 @@ class DisplaySettingsTest {
         showReading()
         assertFalse(exists("Highlighter"))
         assertFalse(exists("Page colour", substring = true))
-        compose.onNodeWithText("E-Ink mode is on, so pages change instantly.", substring = true).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("E-Ink mode is on, so books stay in pages. They change instantly.", substring = true).performScrollTo().assertIsDisplayed()
         // It reads None and opens no menu to change it.
         compose.onNodeWithText("None").performScrollTo().performClick()
         assertFalse(exists("Cover"))
@@ -194,11 +195,12 @@ class DisplaySettingsTest {
     fun `the note names every style, Curl among them`() {
         val styles = "Slide moves the next page in beside the current one. Cover slides the page away over the next. " +
             "Curl turns the page over like paper. None changes the page instantly."
-        assertEquals(styles, ReadingSettings.pagesNote(animationsRemoved = false))
+        val scrolling = "Scroll shows each chapter as one long page. At the end, pull up for the next."
+        assertEquals("$scrolling $styles", ReadingSettings.pagesNote(animationsRemoved = false))
         assertTrue(ReadingSettings.pagesNote(animationsRemoved = true).endsWith(styles))
         assertTrue(ReadingSettings.pagesNote(animationsRemoved = false, einkMode = true).endsWith(styles))
         assertEquals(
-            "$styles ${ReadingSettings.BOOK_TITLE_NOTE}",
+            "$scrolling $styles ${ReadingSettings.BOOK_TITLE_NOTE}",
             ReadingSettings.pagesNote(animationsRemoved = false, showsBookTitleSwitch = true),
         )
     }
@@ -206,9 +208,33 @@ class DisplaySettingsTest {
     @Test
     fun `the note gives E-Ink mode as the reason, whatever the system says`() {
         val either = ReadingSettings.pagesNote(animationsRemoved = true, showsBookTitleSwitch = false, einkMode = true)
-        assertTrue(either.startsWith("E-Ink mode is on, so pages change instantly."))
+        assertTrue(either.startsWith("E-Ink mode is on, so books stay in pages."))
+        assertFalse("and nothing is said of a choice there is not", either.contains("Scroll"))
         assertFalse(either.contains("Remove animations"))
         assertTrue(ReadingSettings.pagesNote(animationsRemoved = true).startsWith("Remove animations is on"))
         assertFalse(ReadingSettings.pagesNote(animationsRemoved = false).contains("instantly. To choose"))
+    }
+
+    /** A control nobody can use says why, and says it whatever else is switched on. */
+    @Test
+    fun `while chapters scroll the page turn cannot be chosen, and the note says why`() {
+        settings.pageTurn = PageTurnStyle.CURL
+        showReading()
+        assertEquals(PageLayout.PAGES, settings.pageLayout)
+        compose.onNodeWithText("Layout").performScrollTo().performClick()
+        compose.onNodeWithText("Scroll").performClick()
+        assertEquals(PageLayout.SCROLL, settings.pageLayout)
+        assertTrue(settings.chaptersScroll)
+        assertTrue(exists("Page turn is for Pages, so it is off.", substring = true))
+        compose.onNodeWithText("Page turn").performScrollTo().performClick()
+        assertFalse("the picker did not open", exists("Cover"))
+        assertEquals("and the choice is kept for when it can be", PageTurnStyle.CURL, settings.pageTurn)
+        val note = ReadingSettings.pagesNote(animationsRemoved = true, scrolls = true)
+        assertTrue(note.startsWith("Scroll shows each chapter as one long page."))
+        assertFalse(note.contains("Slide moves"))
+
+        settings.einkMode = true
+        assertFalse("an E Ink screen keeps to pages", settings.chaptersScroll)
+        assertEquals("and gives the choice back after it", PageLayout.SCROLL, settings.pageLayout)
     }
 }

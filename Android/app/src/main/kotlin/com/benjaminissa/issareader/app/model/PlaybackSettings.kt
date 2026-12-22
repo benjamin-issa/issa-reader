@@ -12,6 +12,7 @@ import com.benjaminissa.issareader.playback.PlaybackRate
 import com.benjaminissa.issareader.playback.ProgressScope
 import com.benjaminissa.issareader.playback.VolumeTrim
 import com.benjaminissa.issareader.render.EInkNarrationMark
+import com.benjaminissa.issareader.render.PageLayout
 import com.benjaminissa.issareader.render.PageTurnStyle
 import com.benjaminissa.issareader.render.ReaderStyle
 import com.benjaminissa.issareader.render.ReaderStyleOverride
@@ -253,6 +254,25 @@ class PlaybackSettings(
             pageTurnState = value
             defaults.putString(PAGE_TURN_KEY, value.rawValue)
         }
+
+    /**
+     * Whether a chapter is cut into pages or is one long page to scroll. Pages
+     * unless the reader chose otherwise, and for a word this build does not
+     * know.
+     *
+     * Beside [pageTurn], which it leaves as it was for whoever goes back to
+     * pages, and out of [readerStyle], whose changes set the chapter again.
+     */
+    private var pageLayoutState by mutableStateOf(PageLayout.fromStored(defaults.getString(PAGE_LAYOUT_KEY)))
+    var pageLayout: PageLayout
+        get() = pageLayoutState
+        set(value) {
+            pageLayoutState = value
+            defaults.putString(PAGE_LAYOUT_KEY, value.rawValue)
+        }
+
+    /** Whether chapters scroll on this screen now: chosen, and not an E Ink one, which would draw every step of it. */
+    val chaptersScroll: Boolean get() = pageLayout == PageLayout.SCROLL && !einkMode
 
     /**
      * Whether the reader prints the book's title in small type under the
@@ -529,6 +549,7 @@ class PlaybackSettings(
         /** That [keepAskAccount] has had its one look at this install. */
         const val ASK_ACCOUNT_KEPT_KEY = "issa.ask.accountKept"
         const val PAGE_TURN_KEY = "issa.pageTurn"
+        const val PAGE_LAYOUT_KEY = "issa.pageLayout"
         const val SHOWS_BOOK_TITLE_KEY = "issa.showBookTitle"
         const val FOLLOWS_LINKS_KEY = "issa.followLinks"
         const val SHOWS_LOOK_UP_KEY = "issa.showLookUp"

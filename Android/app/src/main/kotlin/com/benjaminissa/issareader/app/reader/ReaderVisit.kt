@@ -137,7 +137,7 @@ private fun ReaderModel.originHere(): ReaderVisit.Origin? {
     val held = reflowPlace?.takeIf { it.chapter == chapterIndex && it.page == pageIndex }
     return ReaderVisit.Origin(
         place = place,
-        page = ReaderVisit.Page(layout, layout.pagination, layoutKey, pageIndex, held?.offset ?: page.characterRange.location),
+        page = ReaderVisit.Page(layout, layout.pagination, layoutKey, pageIndex, held?.offset ?: placeOffset ?: page.characterRange.location),
         boundary = readingBoundary(),
         voice = readalong?.activeEntry?.takeIf { narrationIsOn(page, layout, place.locator.href) },
         pageLabel = pageLabelForReturning,
@@ -179,7 +179,7 @@ internal suspend fun ReaderModel.visit(toChapter: Int, fragment: String?, isNote
     if (toChapter == chapterIndex) {
         val offset = landing() ?: return false
         val page = layout?.pageContainingOffset(offset) ?: return false
-        if (isShown(page.index)) return false
+        if (if (scrolls) isInView(offset) else isShown(page.index)) return false
         land(page.index, PageMove.LINK, offset)
     } else {
         if (!loadChapter(toChapter, PageMove.LINK)) return false
@@ -278,6 +278,7 @@ internal fun ReaderModel.isOn(origin: ReaderVisit.Origin): Boolean {
     val layout = layout ?: return false
     val page = origin.page ?: return false
     if (chapterIndex != origin.place.chapter) return false
+    if (scrolls) return isInView(page.offset)
     val index = if (layout === page.layout && layout.pagination == page.pagination) {
         page.index
     } else {
@@ -313,7 +314,9 @@ internal fun ReaderModel.landed(because: PageMove, forward: Boolean) {
                 endVisit()
                 return
             }
-            val turned = visit.copy(turns = visit.turns + if (forward) 1 else -1)
+            // Scrolling, a turn is a whole chapter, and never made by accident.
+            val far = if (scrolls) ReaderVisit.TURNS_TO_STAY else 1
+            val turned = visit.copy(turns = visit.turns + if (forward) far else -far)
             this.visit = turned
             if (turned.hasBecomeThePlace) stayAtLinkedPlace()
         }

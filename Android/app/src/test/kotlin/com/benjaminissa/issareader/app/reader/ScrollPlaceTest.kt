@@ -1,0 +1,503 @@
+package com.benjaminissa.issareader.app.reader
+
+import com.benjaminissa.issareader.app.AppSuite
+import com.benjaminissa.issareader.app.ReaderOpening
+import com.benjaminissa.issareader.app.TestEpub
+import com.benjaminissa.issareader.app.close
+import com.benjaminissa.issareader.app.mainTest
+import com.benjaminissa.issareader.app.settle
+import com.benjaminissa.issareader.app.testScope
+import com.benjaminissa.issareader.app.waitUntil
+import com.benjaminissa.issareader.core.model.ReadiumLocator
+import com.benjaminissa.issareader.core.model.StoredPosition
+import com.benjaminissa.issareader.core.sync.PositionOrigin
+import com.benjaminissa.issareader.render.TextRange
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.time.Duration.Companion.milliseconds
+
+/**
+ * The reader's place in a chapter that scrolls: the first whole line in view,
+ * kept by its character through everything that moves the lines, and written
+ * only when the reader has moved it.
+ */
+class ScrollPlaceTest : AppSuite() {
+    private val pageSize = PageSize(340.0, 420.0)
+    private val tail = 96.0
+
+    private class Reading(val model: ReaderModel, val opening: ReaderOpening) {
+        val written = ArrayList<ThreeNarratedChapters.Written>()
+
+        /** Makes the save the debounce would have made, and gives back what it wrote, or null when it wrote nothing. */
+        suspend fun save(): ThreeNarratedChapters.Written? {
+            model.cancelPendingSave()
+            written.clear()
+            model.saveProgress()
+            return written.lastOrNull()
+        }
+
+        /** What a save would write now, whether or not it is news. */
+        val place: ReadiumLocator get() = checkNotNull(model.placeToSave()).locator
+
+        val text: String get() = checkNotNull(model.layout).text
+
+        /** The first whole line in view, as words. */
+        val firstLine: String
+            get() {
+                val layout = checkNotNull(model.layout)
+                val start = checkNotNull(model.currentPage).characterRange.location
+                val line = layout.lines.first { it.end > start }
+                return text.substring(line.start, line.end)
+            }
+
+        /** Stands the reader where their finger has left the chapter. */
+        fun scrollTo(top: Double) {
+            model.scrollBy(top - model.scroll.top)
+            model.scrollSettled()
+        }
+
+        fun lineOf(offset: Int): Double = checkNotNull(model.layout).offsetOfCharacter(offset)
+
+        suspend fun putVoice(on: String, chapter: Int) {
+            val entry = checkNotNull(model.timeline?.exactEntryForFragment(on, ThreeNarratedChapters.href(chapter)))
+            assertTrue(checkNotNull(model.readalong).prepare(entry))
+        }
+
+        suspend fun play(on: String, chapter: Int) {
+            val entry = checkNotNull(model.timeline?.exactEntryForFragment(on, ThreeNarratedChapters.href(chapter)))
+            assertTrue(checkNotNull(model.readalong).play(entry))
+        }
+    }
+
+    private fun prose(name: String) = "<h1>$name</h1>" + (0 until 40).joinToString("") {
+        "<p>Paragraph $it of $name, set down at some length so that it takes a few lines, and so that no two places in it read alike.</p>"
+    }
+
+    private val plain = TestEpub.data(
+        chapters = (1..3).map { TestEpub.Chapter("ch$it", "Chapter $it", prose("chapter $it")) },
+    )
+
+    private fun stored(locator: ReadiumLocator) = StoredPosition(locator = locator, timestamp = ThreeNarratedChapters.STORED_AT)
+
+    private fun run(body: suspend (open: suspend (ByteArray, StoredPosition?, Boolean) -> Reading) -> Unit) = mainTest {
+        val scope: CoroutineScope = testScope()
+        val readings = ArrayList<Reading>()
+        try {
+            body { epub, position, scrolling ->
+                val opening = ReaderOpening(epub, position = position)
+                val model = opening.model(scope)
+                val reading = Reading(model, opening).also { readings += it }
+                model.enqueuePosition = { locator, _, origin ->
+                    reading.written.add(ThreeNarratedChapters.Written(locator, origin))
+                    true
+                }
+                model.setReaderVisible(true)
+                model.keepsNeighbours = scrolling
+                model.showAs(scrolling, tail)
+                model.open(pageSize)
+                assertEquals(ReaderModel.Phase.Ready, model.phase)
+                model.cancelPendingSave()
+                reading
+            }
+        } finally {
+            readings.forEach {
+                it.model.readalong?.player?.pause()
+                it.opening.tearDown()
+            }
+            scope.close()
+        }
+    }
+
+    /**
+     * The test the feature stands on: read somewhere, put the book down, and
+     * open it again ten times. Each opening is given what the one before it
+     * would have written, which is what walks a reader up or down a book when
+     * a place does not come back as itself.
+     */
+    @Test
+    fun `ten reopenings land on the same line, and write nothing`() = run { open ->
+        for ((name, epub) in listOf("plain" to plain, "narrated" to ThreeNarratedChapters.epub())) {
+            val first = open(epub, null, true)
+            val furthest = first.model.scroll.extent.furthest
+            assertTrue(furthest > pageSize.height * 3)
+            // The middle of the chapter, a height that cuts a line in half, its very
+            // end, and its start.
+            for (top in listOf(furthest / 2, furthest / 2 + 7.3, furthest / 3 + 11.9, furthest, 0.0)) {
+                first.scrollTo(top)
+                var place = first.place
+                val line = first.firstLine
+                val anchor = first.model.scroll.anchor
+                val stands = first.lineOf(anchor).coerceAtMost(furthest).let { if (anchor == 0) 0.0 else it }
+                repeat(10) { time ->
+                    val again = open(epub, stored(place), true)
+                    val where = "$name from $top, opening ${time + 1}"
+                    assertEquals(where, anchor, again.model.scroll.anchor)
+                    assertEquals(where, line, again.firstLine)
+                    assertEquals(where, stands, again.model.scroll.top, 0.5)
+                    assertNull("$where wrote a place", again.save())
+                    place = again.place
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `a place saved from pages opens on the page's first line, and one saved scrolling on the page that has it`() = run { open ->
+        for (epub in listOf(plain, ThreeNarratedChapters.epub())) {
+            val pages = open(epub, null, false)
+            repeat(3) { pages.model.nextPage() }
+            val page = checkNotNull(pages.model.currentPage)
+            val scrolling = open(epub, stored(pages.place), true)
+            assertEquals(page.characterRange.location, scrolling.model.scroll.anchor)
+            assertEquals(scrolling.lineOf(page.characterRange.location), scrolling.model.scroll.top, 0.5)
+            assertNull(scrolling.save())
+
+            scrolling.scrollTo(scrolling.model.scroll.top + pageSize.height * 0.6)
+            val place = checkNotNull(scrolling.save()).locator
+            val back = open(epub, stored(place), false)
+            val shown = checkNotNull(back.model.currentPage).characterRange
+            val sentence = place.sentenceId?.let { back.model.layout?.fragmentRange(it)?.location }
+            assertTrue("$shown has neither ${scrolling.model.scroll.anchor} nor $sentence", scrolling.model.scroll.anchor in shown || sentence != null && sentence in shown)
+            assertNull(back.save())
+        }
+    }
+
+    @Test
+    fun `changing the layout keeps the place, both ways and any number of times, and writes nothing`() = run { open ->
+        val reading = open(plain, null, true)
+        reading.scrollTo(reading.model.scroll.extent.furthest * 0.4 + 5)
+        assertNotNull(reading.save())
+        val anchor = reading.model.scroll.anchor
+        repeat(5) {
+            reading.model.showAs(scrolling = false)
+            assertTrue(anchor in checkNotNull(reading.model.currentPage).characterRange)
+            assertNull(reading.save())
+            reading.model.showAs(scrolling = true, tail = tail)
+            assertEquals(anchor, reading.model.scroll.anchor)
+            assertEquals(reading.lineOf(anchor), reading.model.scroll.top, 0.5)
+            assertNull(reading.save())
+        }
+    }
+
+    @Test
+    fun `a rotation, a fold and another size of type keep the line, and put back it is where it was`() = run { open ->
+        val reading = open(plain, null, true)
+        reading.scrollTo(reading.model.scroll.extent.furthest * 0.55 + 3)
+        assertNotNull(reading.save())
+        val anchor = reading.model.scroll.anchor
+        val top = reading.lineOf(anchor)
+        for (size in listOf(PageSize(640.0, 300.0), PageSize(250.0, 310.0), PageSize(300.0, 700.0), PageSize(660.0, 280.0), pageSize)) {
+            reading.model.resize(size)
+            assertEquals(anchor, reading.model.scroll.anchor)
+            assertEquals(size.height, reading.model.scroll.extent.viewport, 0.0)
+            val line = checkNotNull(reading.model.currentPage).characterRange
+            assertTrue("$anchor is not on the first line at $size", anchor in reading.firstLineRange())
+            assertTrue(anchor in line)
+        }
+        assertEquals(top, reading.model.scroll.top, 0.5)
+        for (fontSize in listOf(27.0, 14.0, 19.0)) {
+            val revision = reading.model.layoutRevision
+            reading.model.style = reading.model.style.copy(fontSize = fontSize)
+            assertTrue(waitUntil { reading.model.layoutRevision != revision })
+            settle()
+            assertEquals(anchor, reading.model.scroll.anchor)
+            assertTrue(anchor in reading.firstLineRange())
+        }
+        assertNull("nothing the reader did", reading.save())
+    }
+
+    private fun Reading.firstLineRange(): TextRange {
+        val start = checkNotNull(model.currentPage).characterRange.location
+        val line = checkNotNull(model.layout).lines.first { it.end > start }
+        return TextRange(line.start, line.end - line.start)
+    }
+
+    @Test
+    fun `half a screen up is saved, and a scroll that comes to rest on the same line is not`() = run { open ->
+        val reading = open(plain, null, true)
+        reading.scrollTo(900.0)
+        assertNotNull(reading.save())
+        val anchor = reading.model.scroll.anchor
+        // Most of what was in view still is.
+        reading.scrollTo(900.0 - pageSize.height / 2)
+        val written = checkNotNull(reading.save())
+        assertEquals(PositionOrigin.CHOSEN, written.origin)
+        assertEquals(reading.model.scroll.anchor, written.locator.locations?.charOffset)
+        assertTrue(reading.model.scroll.anchor < anchor)
+
+        val line = reading.lineOf(reading.model.scroll.anchor)
+        reading.scrollTo(line - 0.4)
+        reading.scrollTo(line)
+        assertNull(reading.save())
+    }
+
+    @Test
+    fun `a scroll goes no further than either end, and says how far it went`() = run { open ->
+        val model = open(plain, null, true).model
+        assertEquals(0.0, model.scrollBy(-50.0), 0.0)
+        assertEquals(120.0, model.scrollBy(120.0), 0.0)
+        assertEquals(-120.0, model.scrollBy(-500.0), 0.0)
+        val furthest = model.scroll.extent.furthest
+        assertEquals(furthest, model.scrollBy(1_000_000.0), 0.001)
+        assertEquals(0.0, model.scrollBy(10.0), 0.0)
+        assertEquals("a chapter at its end is on its last page", model.pageCount - 1, model.pageIndex)
+        assertEquals("nothing but a chapter's own end changes the chapter", 0, model.chapterIndex)
+    }
+
+    /** The words Ask may read stop with the last line the reader can see all of. */
+    @Test
+    fun `Ask reads up to the last whole line in view`() = run { open ->
+        val reading = open(plain, null, true)
+        val layout = checkNotNull(reading.model.layout)
+        val furthest = reading.model.scroll.extent.furthest
+        for (top in listOf(0.0, 613.0, 613.0 + 9, furthest)) {
+            reading.scrollTo(top)
+            val bottom = reading.model.scroll.top + pageSize.height
+            val last = layout.lines.last { it.bottom <= bottom + 0.5 }
+            val end = checkNotNull(reading.model.readingBoundary()).charOffset
+            // What the line paints: not the newline that ends its paragraph.
+            assertTrue("$end is not the end of $last", end in (last.end - 1)..last.end)
+            assertEquals(end, reading.model.visiblePageEnd())
+        }
+    }
+
+    @Test
+    fun `a chapter turned to is at its top, one gone back to at its end, and what is looked for is in view with what leads up to it`() = run { open ->
+        val reading = open(plain, null, true)
+        val model = reading.model
+        reading.scrollTo(700.0)
+        assertTrue(model.turnChapter(forward = true))
+        assertEquals(1, model.chapterIndex)
+        assertEquals(0.0, model.scroll.top, 0.0)
+        assertEquals(0, checkNotNull(reading.save()).locator.locations?.charOffset)
+
+        assertTrue(model.turnChapter(forward = false))
+        assertEquals(0, model.chapterIndex)
+        assertTrue(model.scroll.extent.isAtEnd(model.scroll.top))
+
+        val middle = checkNotNull(model.layout).text.indexOf("Paragraph 20")
+        model.go(toChapter = 0, charOffset = middle, marking = 12)
+        val line = reading.lineOf(middle)
+        assertTrue(line > model.scroll.top + pageSize.height * 0.1)
+        assertTrue(line < model.scroll.top + pageSize.height * 0.4)
+        assertTrue("it is marked", model.selection != null)
+        model.clearSelectionIfStale()
+        assertTrue("and in view, so it stays marked", model.selection != null)
+        reading.scrollTo(0.0)
+        assertNull("until it is scrolled away", model.selection)
+    }
+
+    @Test
+    fun `a chapter shorter than the screen stands still, and has a place`() = run { open ->
+        val epub = TestEpub.data(
+            chapters = listOf(
+                TestEpub.Chapter("ch1", "Chapter 1", "<p>A few words and no more.</p>"),
+                TestEpub.Chapter("ch2", "Chapter 2", "<p> </p>"),
+                TestEpub.Chapter("ch3", "Chapter 3", prose("chapter 3")),
+            ),
+        )
+        val reading = open(epub, null, true)
+        val model = reading.model
+        model.go(toChapter = 0)
+        assertEquals(0.0, model.scroll.extent.furthest, 0.0)
+        assertEquals(0.0, model.scrollBy(300.0), 0.0)
+        assertTrue(model.scroll.extent.isAtStart(0.0) && model.scroll.extent.isAtEnd(0.0))
+        assertNotNull(model.placeToSave())
+        assertTrue("the empty chapter is stepped over", model.turnChapter(forward = true))
+        assertEquals(2, model.chapterIndex)
+    }
+
+    // The voice.
+
+    private suspend fun narrated(open: suspend (ByteArray, StoredPosition?, Boolean) -> Reading, fragment: String = "c1s12"): Reading {
+        val reading = open(ThreeNarratedChapters.epub(), ThreeNarratedChapters.place(1, fragment, ThreeNarratedChapters.STORED_AT), true)
+        assertTrue(reading.model.hasNarration)
+        return reading
+    }
+
+    @Test
+    fun `the voice moves the chapter only when its sentence is out of view, and stands it a third down`() = run { open ->
+        val reading = narrated(open)
+        val model = reading.model
+        reading.play("c1s12", chapter = 1)
+        val top = model.scroll.top
+        reading.putVoice("c1s13", chapter = 1)
+        assertEquals("the next sentence is in view", top, model.scroll.top, 0.0)
+        reading.putVoice("c1s22", chapter = 1)
+        val line = reading.lineOf(checkNotNull(model.layout?.fragmentRange("c1s22")).location)
+        assertNotEquals(top, model.scroll.top)
+        val down = (line - model.scroll.top) / pageSize.height
+        assertTrue("$down down", down > 0.2 && down < 0.4)
+    }
+
+    @Test
+    fun `scrolling the sentence away lets go of the voice, and the place stays with it`() = run { open ->
+        val reading = narrated(open)
+        val model = reading.model
+        reading.play("c1s12", chapter = 1)
+        assertTrue(model.isPlaying)
+        assertFalse(model.followSuspended)
+        // Still in view: together.
+        model.scrollBy(-20.0)
+        assertFalse(model.followSuspended)
+
+        model.scrollBy(-1_000_000.0)
+        model.scrollSettled()
+        assertTrue(model.followSuspended)
+        val top = model.scroll.top
+        reading.putVoice("c1s22", chapter = 1)
+        assertEquals("the voice moves nothing", top, model.scroll.top, 0.0)
+        val written = checkNotNull(reading.save())
+        assertNotEquals("the place is the voice's", model.scroll.anchor, written.locator.locations?.charOffset ?: -1)
+
+        // Into the next chapter, with the reader still up there.
+        reading.putVoice("c2s1", chapter = 2)
+        givenTimeToCross()
+        assertEquals(0, model.chapterIndex)
+        assertEquals(top, model.scroll.top, 0.0)
+        assertEquals(ThreeNarratedChapters.href(2), checkNotNull(reading.save()).locator.href)
+    }
+
+    @Test
+    fun `a voice that is followed takes the page into the next chapter with it`() = run { open ->
+        val reading = narrated(open)
+        val model = reading.model
+        reading.play("c1s22", chapter = 1)
+        reading.putVoice("c2s1", chapter = 2)
+        givenTimeToCross()
+        assertEquals(1, model.chapterIndex)
+        assertFalse(model.followSuspended)
+        assertTrue(model.isVoiceInView)
+        assertEquals("a first line cannot stand lower than the top", 0.0, model.scroll.top, 0.0)
+    }
+
+    @Test
+    fun `a reader who goes on ahead of the voice leaves it reading, and its place saved`() = run { open ->
+        val reading = narrated(open)
+        val model = reading.model
+        reading.play("c1s12", chapter = 1)
+        assertTrue(model.turnChapter(forward = true))
+        // As the view does once the next chapter is on screen.
+        model.seeWhetherVoiceIsInView()
+        assertTrue(model.followSuspended)
+        reading.putVoice("c1s13", chapter = 1)
+        givenTimeToCross()
+        assertEquals("the voice takes nobody back", 1, model.chapterIndex)
+        assertEquals(ThreeNarratedChapters.href(1), checkNotNull(reading.save()).locator.href)
+    }
+
+    @Test
+    fun `the sentence back in view is followed again, whichever of them moved`() = run { open ->
+        val reading = narrated(open)
+        val model = reading.model
+        reading.play("c1s12", chapter = 1)
+        val top = model.scroll.top
+        model.scrollBy(-1_000_000.0)
+        assertTrue(model.followSuspended)
+        model.scrollBy(top - model.scroll.top)
+        assertFalse("the reader came back to it", model.followSuspended)
+
+        model.scrollBy(-1_000_000.0)
+        assertTrue(model.followSuspended)
+        reading.putVoice("c1s1", chapter = 1)
+        assertFalse("it came to the reader", model.followSuspended)
+    }
+
+    @Test
+    fun `a page in the reader's hand is not moved by the voice`() = run { open ->
+        val reading = narrated(open)
+        val model = reading.model
+        reading.play("c1s12", chapter = 1)
+        val top = model.scroll.top
+        model.scroll.isMoving = true
+        reading.putVoice("c1s22", chapter = 1)
+        assertEquals(top, model.scroll.top, 0.0)
+    }
+
+    @Test
+    fun `a paused voice has no claim on a reader who scrolls on`() = run { open ->
+        val reading = narrated(open)
+        val model = reading.model
+        reading.putVoice("c1s12", chapter = 1)
+        reading.scrollTo(model.scroll.extent.furthest)
+        assertFalse(model.followSuspended)
+        assertEquals(model.scroll.anchor, checkNotNull(reading.save()).locator.locations?.charOffset)
+    }
+
+    /** Long enough for the chapter a crossing loads. */
+    private suspend fun givenTimeToCross() {
+        settle()
+        delay(300.milliseconds)
+        settle()
+    }
+
+    @Test
+    fun `asking for the voice brings the page back to it from wherever it was scrolled`() = run { open ->
+        val reading = narrated(open)
+        val model = reading.model
+        reading.play("c1s22", chapter = 1)
+        model.scrollBy(-1_000_000.0)
+        model.scrollSettled()
+        assertTrue(model.followSuspended)
+        // Skipped on to another sentence, from the player or the headphones.
+        checkNotNull(model.readalong).seekToFragment("c1s20", ThreeNarratedChapters.href(1))
+        givenTimeToCross()
+        assertFalse(model.followSuspended)
+        assertTrue(model.isVoiceInView)
+
+        model.scrollBy(-1_000_000.0)
+        model.scrollSettled()
+        assertTrue(model.followSuspended)
+        // Play, after a pause.
+        model.readalong?.player?.pause()
+        assertTrue(checkNotNull(model.readalong).resume())
+        givenTimeToCross()
+        assertFalse(model.followSuspended)
+        assertTrue(model.isVoiceInView)
+    }
+
+    // A link followed, in a chapter that scrolls.
+
+    @Test
+    fun `a look at a linked place keeps the reader's own until a whole screen from it, and going back is to the line`() = run { open ->
+        val reading = open(plain, null, true)
+        val model = reading.model
+        reading.scrollTo(model.scroll.extent.furthest / 2)
+        val place = reading.place
+        val (top, anchor) = model.scroll.top to model.scroll.anchor
+
+        assertTrue(model.visit(toChapter = 1, fragment = null))
+        assertTrue(model.isVisiting)
+        assertEquals(1, model.chapterIndex)
+        reading.scrollTo(pageSize.height * 0.4)
+        assertTrue("a look further down is still a look", model.isVisiting)
+        assertEquals("and the place is the one they left", place, reading.place)
+        assertTrue(model.goBackFromLink())
+        assertFalse(model.isVisiting)
+        assertEquals(0, model.chapterIndex)
+        assertEquals(anchor, model.scroll.anchor)
+        assertEquals(top, model.scroll.top, model.layout!!.lines.first().let { it.bottom - it.top })
+        assertNull("nothing has changed to save", reading.save()?.takeIf { it.locator != place })
+
+        assertTrue(model.visit(toChapter = 1, fragment = null))
+        reading.scrollTo(pageSize.height * 1.2)
+        assertFalse("a whole screen on is reading on", model.isVisiting)
+        assertEquals("ch2.xhtml", reading.place.href.substringAfterLast('/'))
+    }
+
+    @Test
+    fun `scrolled back by hand to where a link was followed, the visit is over`() = run { open ->
+        val reading = open(plain, null, true)
+        val model = reading.model
+        assertTrue(model.visit(toChapter = 1, fragment = null))
+        assertTrue(model.turnChapter(forward = false))
+        assertFalse("another chapter is not a look at the linked one", model.isVisiting)
+    }
+}
