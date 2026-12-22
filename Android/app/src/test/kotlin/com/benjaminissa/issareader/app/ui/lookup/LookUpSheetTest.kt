@@ -34,6 +34,7 @@ import com.benjaminissa.issareader.ui.IssaColors
 import com.benjaminissa.issareader.ui.IssaTheme
 import com.github.takahirom.roborazzi.captureRoboImage
 import androidx.compose.ui.test.onRoot
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -70,10 +71,11 @@ class LookUpSheetTest {
         language: String? = "en",
         handOff: DefinitionHandOff = handOff(),
         term: LookUpTerm = termFor(text),
+        drawn: Boolean = false,
     ) {
         compose.setContent {
             IssaTheme(darkTheme = false) {
-                LookUpSheet(term, language, dictionary(), handOff, onFound = { found += it }, onDismiss = { dismissed += 1 })
+                LookUpSheet(term, language, dictionary(), handOff, drawn, onFound = { found += it }, onDismiss = { dismissed += 1 })
             }
         }
         compose.waitUntil(5_000) { found.isNotEmpty() }
@@ -163,6 +165,58 @@ class LookUpSheetTest {
         show("chair", language = "fr", handOff = handOff(offered = false))
         compose.onNodeWithText("No definition found").assertIsDisplayed()
         compose.onAllNodesWithTag("lookUp.sense").assertCountEquals(0)
+    }
+
+    /** A term for a phrase of a chapter, with one of its words pressed to begin it. */
+    private fun phrase(words: String, pressed: String, chapter: String): LookUpTerm =
+        checkNotNull(LookUpTerm.of(chapter, TextRange(chapter.indexOf(words), words.length), chapter.indexOf(pressed)))
+
+    private val potatoes = "Elle voulait une pomme de terre, et rien d’autre."
+
+    @Test
+    fun `a phrase drawn in a French book is shown and handed on whole`() {
+        show("", language = "fr", term = phrase("pomme de terre", "de", potatoes), drawn = true)
+        compose.onNodeWithText("pomme de terre").assertIsDisplayed()
+        compose.onNodeWithTag("lookUp.anotherApp").performClick()
+        assertEquals("pomme de terre", sent.single().getStringExtra(Intent.EXTRA_TEXT))
+        assertEquals(TextRange(potatoes.indexOf("pomme"), "pomme de terre".length), found.single().range)
+    }
+
+    @Test
+    fun `and whichever of its words was pressed to begin it`() {
+        for (pressed in listOf("pomme", "de", "terre")) {
+            val term = phrase("pomme de terre", pressed, potatoes)
+            val drawn = runBlocking { LookUpFindings.of(term, "fr", dictionary(), handOff(), drawn = true) }
+            assertEquals(pressed, "pomme de terre", drawn.candidate.text)
+            // As it was, for a caller that does not say.
+            assertEquals(pressed, runBlocking { LookUpFindings.of(term, "fr", dictionary(), handOff()) }.candidate.text)
+        }
+    }
+
+    @Test
+    fun `a short sentence nobody drew is not handed on, only the word that was pressed`() {
+        val chapter = "Il pleuvait. Elle chantait."
+        show("", language = "fr", term = phrase("Elle chantait.", "chantait", chapter))
+        compose.onNodeWithTag("lookUp.anotherApp").performClick()
+        assertEquals("chantait", sent.single().getStringExtra(Intent.EXTRA_TEXT))
+    }
+
+    @Test
+    fun `a phrase drawn in an English book that nothing is known of is shown and handed on whole`() {
+        val chapter = "He took his vorpal snicketing in hand."
+        show("", term = phrase("vorpal snicketing", "vorpal", chapter), drawn = true)
+        compose.onNodeWithText("vorpal snicketing").assertIsDisplayed()
+        compose.onNodeWithText("No definition found").assertIsDisplayed()
+        compose.onNodeWithTag("lookUp.anotherApp").performClick()
+        assertEquals("vorpal snicketing", sent.single().getStringExtra(Intent.EXTRA_TEXT))
+    }
+
+    @Test
+    fun `and the word in it, where that is what is known`() {
+        val chapter = "The slithy rabbit ran."
+        show("", term = phrase("slithy rabbit", "rabbit", chapter), drawn = true)
+        compose.onNodeWithText("rabbit").assertIsDisplayed()
+        assertEquals("rabbit", found.single().text)
     }
 
     @Test

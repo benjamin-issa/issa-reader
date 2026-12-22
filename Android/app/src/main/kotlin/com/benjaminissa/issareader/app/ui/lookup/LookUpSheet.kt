@@ -74,13 +74,23 @@ internal data class LookUpFindings(
          * Looks a term up, off the main thread.
          *
          * @param language the book's, as it states it; null where it does not.
+         * @param drawn whether the reader drew the selection, rather than
+         *   pressed and had the sentence selected for them. A phrase nothing
+         *   is known of is then shown and handed on whole; a short sentence
+         *   nobody chose is not.
          */
-        suspend fun of(term: LookUpTerm, language: String?, dictionary: EnglishDictionary, handOff: DefinitionHandOff): LookUpFindings {
+        suspend fun of(
+            term: LookUpTerm,
+            language: String?,
+            dictionary: EnglishDictionary,
+            handOff: DefinitionHandOff,
+            drawn: Boolean = false,
+        ): LookUpFindings {
             val offered = withContext(Dispatchers.IO) { handOff.isOffered() }
             if (!EnglishDictionary.covers(language)) {
-                return LookUpFindings(term.unanswered, emptyList(), noDefinition = !offered, offersAnotherApp = offered)
+                return LookUpFindings(if (drawn) term.selected else term.unanswered, emptyList(), noDefinition = !offered, offersAnotherApp = offered)
             }
-            val answer = dictionary.lookUp(term)
+            val answer = dictionary.lookUp(term, drawn)
             return LookUpFindings(answer.candidate, answer.entries, noDefinition = answer.entries.isEmpty(), offersAnotherApp = offered)
         }
     }
@@ -95,6 +105,7 @@ internal data class LookUpFindings(
  * not got, and a book that is not in English, can be sent on to another app.
  *
  * @param language the book's language as it states it, or null.
+ * @param drawn whether the reader drew the selection the term came from.
  * @param onFound the characters of the chapter that were looked up, so the
  *   page can narrow its selection to them.
  */
@@ -104,13 +115,14 @@ internal fun LookUpSheet(
     language: String?,
     dictionary: EnglishDictionary,
     handOff: DefinitionHandOff,
+    drawn: Boolean = false,
     onFound: (LookUpTerm.Candidate) -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     var findings by remember(term) { mutableStateOf<LookUpFindings?>(null) }
     val found by rememberUpdatedState(onFound)
-    LaunchedEffect(term, language) {
-        val result = LookUpFindings.of(term, language, dictionary, handOff)
+    LaunchedEffect(term, language, drawn) {
+        val result = LookUpFindings.of(term, language, dictionary, handOff, drawn)
         findings = result
         found(result.candidate)
     }
