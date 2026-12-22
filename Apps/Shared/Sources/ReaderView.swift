@@ -148,6 +148,7 @@ public struct ReaderView: View {
     @State private var model: ReaderModel
     /// Slides, covers or simply changes the page; see `PageTurner`.
     @State private var turner: PageTurner
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showsPlayer = false
     @State private var showsContents = false
@@ -335,13 +336,16 @@ public struct ReaderView: View {
             // Both bars are reserved, not just the footer. Subtracting a
             // single 44 left the top bar nothing, so every page laid its first
             // lines into the strip the toolbar paints over.
-            let layout = ReaderLayout.resolve(
+            let resolved = ReaderLayout.resolve(
                 adaptiveSignals, window: geometry.size,
                 insets: AdaptiveLayout.Insets(
                     top: deviceInsets.top, leading: deviceInsets.leading,
                     bottom: deviceInsets.bottom, trailing: deviceInsets.trailing),
                 margin: model.style.pageMargin,
             )
+            // A chapter that scrolls is one column, however wide the window.
+            let scrolls = settings.pageLayout.availableLayout == .scroll
+            let layout = scrolls ? resolved.withOneColumn : resolved
             // The sides of an iPhone on its side, where the housing is: the
             // page starts clear of them, as the Duo's spread already does.
             let sides = ReaderInsets.sideClearance(
@@ -368,9 +372,13 @@ public struct ReaderView: View {
             // A spread lays the chapter out a page at a time like any other
             // device, each page as tall as the one page would be and as wide
             // as the spread allows.
-            let pageSize = layout.spread.map {
-                CGSize(width: $0.pageWidth, height: chrome.pageSize(in: geometry.size).height)
+            let width = geometry.size.width - layout.railWidth - sides.leading - sides.trailing
+            let column = scrolls ? ScrollColumn.resolve(
+                resolved, width: width, margin: model.style.pageMargin, fontSize: model.style.fontSize) : nil
+            let pageSize = (column?.width ?? layout.spread?.pageWidth).map {
+                CGSize(width: $0, height: chrome.pageSize(in: geometry.size).height)
             } ?? chrome.pageSize(in: geometry.size)
+            let scroll = column.map { _ in scrollSetting(in: layout, chrome: chrome) }
 
             ZStack {
                 model.style.theme.background.ignoresSafeArea()
@@ -408,8 +416,7 @@ public struct ReaderView: View {
                     .padding(Metrics.spacing32)
                 case .ready:
                     pageContent(
-                        size: pageSize, layout: layout, chrome: chrome,
-                        width: geometry.size.width - layout.railWidth - sides.leading - sides.trailing)
+                        size: pageSize, layout: layout, chrome: chrome, width: width, column: column)
                 }
             }
             // Keyed on the page size rather than the window's, because the
@@ -417,7 +424,7 @@ public struct ReaderView: View {
             // the two is not defined: whichever ran second, the chapter used to
             // be laid out against whatever the first one saw, and `resize` — which
             // guards on the size having changed — could never correct it.
-            .task(id: PageGeometry(size: pageSize, pagesShown: layout.pagesShown)) {
+            .task(id: PageGeometry(size: pageSize, pagesShown: layout.pagesShown, scroll: scroll)) {
                 // Before the chapter is laid out, so the first page drawn is
                 // already a spread where there is room for one.
                 model.pagesShown = layout.pagesShown
@@ -440,9 +447,10 @@ public struct ReaderView: View {
                     // for it lived in this task, and a geometry change cancels
                     // the task. Without re-attaching, a layout pass mid-download
                     // reported "Download cancelled" over a transfer still running.
+                    model.scroll = scroll
                     await model.open(pageSize: pageSize)
                 case .ready:
-                    await model.resize(to: pageSize)
+                    await model.show(scroll, size: pageSize)
                 case .failed:
                     // resize() guards on the size having changed, and open()
                     // already assigned this one — so routing failure here was
@@ -1389,7 +1397,7 @@ public struct ReaderView: View {
             // The page's own colour, not a material: the reader's theme is
             // independent of the device appearance, and a system material
             // goes dark over a light page.
-            model.style.theme.background.opacity(0.94)
+            model.style.theme.background.opacity(barBacking)
         }
     }
 
@@ -1452,6 +1460,7 @@ public struct ReaderView: View {
             ReaderCoachOverlay(
                 theme: model.style.theme,
                 showsZones: showsZones,
+                scrolls: model.isScrolling,
                 showsNarrationTip: showsTip,
             ) {
                 // Mark seen only what was actually shown, so a plain book's
@@ -1467,9 +1476,10 @@ public struct ReaderView: View {
 
     @ViewBuilder
     private func pageContent(
-        size: CGSize, layout: ReaderLayout, chrome: ReaderChrome, width: CGFloat,
+        size: CGSize, layout: ReaderLayout, chrome: ReaderChrome, width: CGFloat, column: ScrollColumn?,
     ) -> some View {
-        let placement = PagePlacement(
+        let above = topExtension(in: layout, chrome: chrome)
+        let placement = column.map { PagePlacement(column: $0, above: above) } ?? PagePlacement(
             layout: layout, sideMargin: model.style.pageMargin, topMargin: pageTopMargin(in: layout))
         VStack(spacing: 0) {
             // The top bar's reserve, held whether or not the chrome is showing,
@@ -1579,6 +1589,23 @@ public struct ReaderView: View {
                 .onChange(of: fingerDown) { _, down in
                     if !down { touches.released() }
                 }
+                .overlay {
+                    if let column, let scroll = model.scroll {
+                        ReaderScrollView(
+                            model: model, touches: touches, column: column, placement: placement,
+                            scroll: scroll, topExtension: above,
+                            readsAloud: model.hasNarration && model.style.tapToPlay,
+                        ) { location in
+                            if tapAsksForReadAlong(at: location) {
+                                presentReadAlongTip()
+                            } else {
+                                model.toggleChrome()
+                            }
+                        }
+                        .padding(.top, -above)
+                        .padding(.bottom, -bottomExtension(chrome: chrome))
+                    }
+                }
                 .overlay(alignment: .bottom) {
                     if model.selection != nil {
                         // With the footer drawn over the page's bottom, the
@@ -1655,7 +1682,8 @@ public struct ReaderView: View {
         // jump — shows it where it now is, at once.
         .onChange(of: model.pageKey) { _, key in turner.modelKeyChanged(key) }
         .onChange(
-            of: PageTurn.effectiveStyle(
+            // Nothing slides or curls in a chapter that scrolls.
+            of: column != nil ? .instant : PageTurn.effectiveStyle(
                 settings.pageTurn.availableStyle, reduceMotion: reduceMotion, spread: layout.spread != nil),
             initial: true,
         ) {
@@ -1687,8 +1715,15 @@ public struct ReaderView: View {
         }
         .onKeyPress(.rightArrow) { turner.requestTurn(forward: true); return .handled }
         .onKeyPress(.leftArrow) { turner.requestTurn(forward: false); return .handled }
+        .onKeyPress(.pageDown) { turner.requestTurn(forward: true); return .handled }
+        .onKeyPress(.pageUp) { turner.requestTurn(forward: false); return .handled }
         .onKeyPress(.space) {
-            guard model.hasNarration else { return .ignored }
+            guard model.hasNarration else {
+                // What the space bar does to a page that scrolls anywhere else.
+                guard model.isScrolling else { return .ignored }
+                turner.requestTurn(forward: true)
+                return .handled
+            }
             Task { await model.togglePlayback() }
             return .handled
         }
@@ -1890,6 +1925,33 @@ public struct ReaderView: View {
         model.style.fillsScreen ? model.style.effectiveVerticalMargin : model.style.pageMargin
     }
 
+    /// How far a chapter that scrolls is drawn above the page's own box: behind
+    /// the bar, to the top of the window. The Mac's page stops at its toolbar.
+    private func topExtension(in layout: ReaderLayout, chrome: ReaderChrome) -> CGFloat {
+        #if os(macOS)
+        0
+        #else
+        chrome.hardwareTop
+            + (Self.drawsTopBar(in: layout) && !model.style.fillsScreen ? ReaderChrome.barHeight : 0)
+        #endif
+    }
+
+    /// And below it: behind the footer, to the bottom of the window.
+    private func bottomExtension(chrome: ReaderChrome) -> CGFloat {
+        chrome.hardwareBottom + (model.style.fillsScreen ? 0 : ReaderChrome.barHeight)
+    }
+
+    private func scrollSetting(in layout: ReaderLayout, chrome: ReaderChrome) -> ScrollSetting {
+        ScrollSetting(
+            tail: ChapterEnd.height(at: dynamicTypeSize),
+            above: topExtension(in: layout, chrome: chrome) + pageTopMargin(in: layout),
+            below: bottomExtension(chrome: chrome) + pageBottomMargin)
+    }
+
+    /// Whether the page runs on under the bars, which then have to be drawn
+    /// over it: given their bands by the reader, or scrolling through them.
+    private var pageIsUnderBars: Bool { model.style.fillsScreen || model.isScrolling }
+
     /// Whether this book is playing, by whichever engine happens to own it.
     ///
     /// The audiobook takes precedence exactly as `AppModel.playback` does, so
@@ -1952,9 +2014,19 @@ public struct ReaderView: View {
     }
 
     private var footerOnPaper: some View {
-        footer.background(model.style.theme.background.opacity(
-            model.style.fillsScreen && model.chromeVisible ? 0.94 : 0))
+        footer.background {
+            model.style.theme.background
+                .opacity(pageIsUnderBars && model.chromeVisible ? barBacking : 0)
+                // A chapter that scrolls runs on to the foot of the window, and
+                // would show again under the controls.
+                .padding(.bottom, model.isScrolling ? -deviceInsets.bottom : 0)
+        }
     }
+
+    /// How much of the page a bar over it hides. All of one that scrolls: there
+    /// is always text behind the bars there, on its way past, and even the
+    /// little of it that showed was enough to read the controls through.
+    private var barBacking: Double { model.isScrolling ? 1 : 0.94 }
 
     /// The footer the reader touches. While UIKit curls a page it steps
     /// aside for the still copy on the sheet (`curlFooter`); otherwise it
@@ -1970,7 +2042,7 @@ public struct ReaderView: View {
     /// are only there while the chrome is); drawn over the page (Fill the
     /// screen), only while the chrome shows.
     private var footerTakesTouches: Bool {
-        model.style.fillsScreen ? model.chromeVisible && chromeTakesTouches : chromeTakesTouches
+        pageIsUnderBars ? model.chromeVisible && chromeTakesTouches : chromeTakesTouches
     }
 
     /// The strip below the page.
