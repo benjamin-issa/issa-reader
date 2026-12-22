@@ -2,6 +2,7 @@ package com.benjaminissa.issareader.app.ui.reader
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -20,6 +21,7 @@ import androidx.compose.ui.unit.dp
 import com.benjaminissa.issareader.app.reader.ReaderModel
 import com.benjaminissa.issareader.render.PageTurn
 import com.benjaminissa.issareader.render.ReaderLayout
+import com.benjaminissa.issareader.render.ScrollColumn
 import com.benjaminissa.issareader.ui.Metrics
 import com.benjaminissa.issareader.ui.color
 import kotlinx.coroutines.flow.drop
@@ -33,6 +35,7 @@ internal fun PageContent(
     pageWidth: Dp,
     pageHeight: Dp,
     spread: ReaderLayout.Spread?,
+    column: ScrollColumn,
     windowWidth: Dp,
     footerLift: Dp,
     topLift: Dp,
@@ -56,7 +59,8 @@ internal fun PageContent(
 
     // A spread changes at once, whatever was chosen: a turn moves one page
     // across the width of one, and a spread is two.
-    TurnerEffects(
+    // And a chapter that scrolls has no pages to turn: its view keeps its own.
+    if (!model.scrolls) TurnerEffects(
         model, turner,
         style = PageTurn.effectiveStyle(settings.pageTurn, reduceMotion, spread = spread != null),
         width = if (spread != null) windowWidth else pageWidth + margin * 2,
@@ -82,10 +86,7 @@ internal fun PageContent(
             // re-paginate. It stands in for the page's top margin; with the
             // page filling the screen nothing stands in, so the margin is spent.
             Spacer(Modifier.height(if (fillsScreen) verticalMargin else readerBarHeight))
-            ReaderPageContainer(
-                model, turner, placement, pageWidth, pageHeight, pageInsets,
-                spread = spread, windowWidth = windowWidth, scope = scope,
-            ) {
+            val overPage: @Composable BoxScope.() -> Unit = {
                 // The margins, drawn while the Aa sheet's control is moving them.
                 MarginBandsOverlay(marginPreview, margin, reduceMotion, Modifier.matchParentSize(), spread = spread)
                 if (model.selection != null) {
@@ -99,6 +100,19 @@ internal fun PageContent(
                     )
                 }
             }
+            if (model.scrolls) {
+                ReaderScrollView(
+                    model, PagePlacement(density, pageWidth, margin = column.x.dp, windowWidth = windowWidth),
+                    pageWidth, pageHeight, column = column.x.dp, width = windowWidth, bottom = pageInsets.bottom,
+                    topBar = if (fillsScreen && model.chromeVisible) (topLift + readerBarHeight - verticalMargin).coerceAtLeast(0.dp) else 0.dp,
+                    reduceMotion = reduceMotion, scope = scope, overlay = overPage,
+                )
+            } else {
+                ReaderPageContainer(
+                    model, turner, placement, pageWidth, pageHeight, pageInsets,
+                    spread = spread, windowWidth = windowWidth, scope = scope, overlay = overPage,
+                )
+            }
             if (!fillsScreen) Footer(model, environment, onSheet = onSheet, onOpenPlayer = onOpenPlayer)
         }
         // Over the last lines, and only while the controls show: a footer
@@ -110,7 +124,9 @@ internal fun PageContent(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(bottom = footerLift)
-                    .background(model.style.theme.ground(0.94).color)
+                    // Solid over a chapter that scrolls, which stands a line
+                    // anywhere behind the words here, and never still.
+                    .background(model.style.theme.ground(if (model.scrolls) 1.0 else 0.94).color)
                     .testTag("reader.footer"),
             )
         }

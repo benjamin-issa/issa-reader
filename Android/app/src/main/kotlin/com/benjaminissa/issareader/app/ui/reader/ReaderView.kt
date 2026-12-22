@@ -117,6 +117,7 @@ import com.benjaminissa.issareader.render.ReaderChrome
 import com.benjaminissa.issareader.render.ReaderLayout
 import com.benjaminissa.issareader.render.ReaderStyle
 import com.benjaminissa.issareader.render.ReaderTheme
+import com.benjaminissa.issareader.render.ScrollColumn
 import com.benjaminissa.issareader.render.android.ReaderFonts
 import com.benjaminissa.issareader.ui.EInk
 import com.benjaminissa.issareader.ui.PaperMenu
@@ -358,9 +359,19 @@ fun ReaderView(
             AdaptiveLayout.Insets(top = edges.top.value.toDouble(), bottom = edges.bottom.value.toDouble()),
             model.style.pageMargin,
         )
-        val spread = readerLayout.spread
+        // A chapter that scrolls is one column whatever the window, and no
+        // wider than its lines can be read across.
+        val scrolls = settings.chaptersScroll
+        val column = ScrollColumn.resolve(readerLayout, maxWidth.value.toDouble(), model.style.pageMargin, model.style.fontSize)
+        // With the text under the bars, room for the last of it, and for what
+        // comes after, to stand clear of the footer. Whether or not that is
+        // showing, so that it never moves the page.
+        val underFooter = if (fillsScreen) (readerBarHeight + titleRow + edges.bottom - clearBottom - model.style.effectiveVerticalMargin.dp).coerceAtLeast(0.dp) else 0.dp
+        val foot = chapterFootHeight(density) + with(density) { underFooter.roundToPx() }
+        val spread = if (scrolls) null else readerLayout.spread
+        val pagesShown = if (scrolls) 1 else readerLayout.pagesShown
         val windowWidth = maxWidth
-        val pageWidth = spread?.pageWidth?.dp ?: size.width.dp
+        val pageWidth = if (scrolls) column.width.dp else spread?.pageWidth?.dp ?: size.width.dp
         val pageHeight = size.height.dp
         // The model lays out in pixels, whole ones, so the page's text never
         // runs a fraction past the canvas it is drawn on.
@@ -370,8 +381,9 @@ fun ReaderView(
         // the window arriving in either order lay the chapter out once; and
         // on the pages shown, set before the chapter is laid out, so the
         // first page drawn is already a spread where there is room for one.
-        LaunchedEffect(pagePixels, readerLayout.pagesShown) {
-            model.pagesShown = readerLayout.pagesShown
+        LaunchedEffect(pagePixels, pagesShown, scrolls, foot) {
+            model.pagesShown = pagesShown
+            model.showAs(scrolling = scrolls, tail = foot)
             model.downloadHost = environment.app
             // Fixed into the read-along coordinator by open(), so set first.
             model.preferredRate = settings.playbackRate
@@ -418,6 +430,7 @@ fun ReaderView(
                 ReaderModel.Phase.Ready -> PageContent(
                     model, environment, turner, pageWidth, pageHeight,
                     spread = spread,
+                    column = column,
                     windowWidth = windowWidth,
                     // Down to the window's real edge, which the text may have reached past.
                     footerLift = if (fillsScreen) titleRow + (edges.bottom - clearBottom) else 0.dp,
@@ -501,6 +514,7 @@ fun ReaderView(
                 showsZones = showsZones,
                 showsNarrationTip = showsTip,
                 reduceMotion = reduceMotion,
+                scrolls = scrolls,
                 onDismiss = {
                     // Only what was actually shown is marked seen, so a plain
                     // book's first open does not spend the narrated tip.
@@ -631,7 +645,7 @@ private fun TopBar(
         modifier
             .fillMaxWidth()
             .graphicsLayer { this.alpha = alpha }
-            .background(theme.ground(0.94).color)
+            .background(theme.ground(if (model.scrolls) 1.0 else 0.94).color)
             .padding(top = top)
             .height(readerBarHeight)
             .padding(horizontal = 10.dp)
