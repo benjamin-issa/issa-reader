@@ -77,6 +77,16 @@ struct PageAccessibility: ViewModifier {
                     Button(back) { Task { await model.returnFromVisit() } }
                 }
                 #endif
+                // The end of a chapter that scrolls is not gone past by reading
+                // on, so the way past it has a name. The page's own actions stop
+                // there.
+                if model.isScrolling {
+                    ForEach([true, false], id: \.self) { forward in
+                        if model.hasChapter(forward: forward) {
+                            Button(forward ? "Next chapter" : "Previous chapter") { turnChapter(forward: forward) }
+                        }
+                    }
+                }
                 // Selection is made with a long press and a drag, which
                 // VoiceOver consumes — so highlighting, and playing a sentence,
                 // are otherwise unreachable. These act on the top of the page.
@@ -109,6 +119,12 @@ struct PageAccessibility: ViewModifier {
     /// `ReaderModel.narrationTargetOnVisiblePage()`.
     private func turn(forward: Bool) {
         onTurn(forward)
+    }
+
+    private func turnChapter(forward: Bool) {
+        Task {
+            if await model.turnChapter(forward: forward) { Self.announcePage(model) }
+        }
     }
 
     /// Says where the reader has landed.

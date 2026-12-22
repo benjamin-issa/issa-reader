@@ -397,10 +397,12 @@ struct LinkFollowingTests {
         await model.goToOpenNote()
         #expect(model.pageKey == here)
 
-        // And a link there that is no note does nothing at all.
+        // And a link there that is no note shows what it leads to all the same:
+        // no page has it, and the link is marked.
         model.closeNote()
         #expect(try await model.follow(link(saying: "a word", in: model)) == nil)
-        #expect(model.openNote == nil)
+        #expect(words(of: model.openNote, in: model) == "A paragraph with none either.")
+        #expect(model.openNote?.hasPage == false)
         #expect(model.visit == nil)
         #expect(model.pageKey == here)
     }

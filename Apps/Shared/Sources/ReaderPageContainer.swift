@@ -27,7 +27,13 @@ struct ReaderPageContainer: View {
     let curlFooter: AnyView?
 
     var body: some View {
-        if let facing = placement.facingOrigin {
+        if model.isScrolling {
+            // Only the room for it, and what VoiceOver makes of the page, which
+            // is attached to this. The chapter itself is `ReaderScrollView`,
+            // which takes touches of its own and so is laid over the ones a
+            // page that turns has.
+            Color.clear.frame(width: width, height: pageSize.height + margins.top + margins.bottom)
+        } else if let facing = placement.facingOrigin {
             // Two pages, mirrored around the fold rather than the window.
             ReaderSpreadView(
                 model: model, pageSize: pageSize,

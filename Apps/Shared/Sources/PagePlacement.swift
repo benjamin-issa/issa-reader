@@ -46,6 +46,18 @@ struct PagePlacement: Equatable, Sendable {
         divider = spread.divider - start
     }
 
+    /// The one column of a chapter that scrolls, and the page a finger lands on
+    /// there: `ReaderModel.pageUnderFinger`, which begins where the drawing
+    /// does and not where the reading does.
+    ///
+    /// - Parameter above: how far above the page view the drawing begins, behind
+    ///   the bars.
+    init(column: ScrollColumn, above: CGFloat) {
+        origin = CGPoint(x: column.x, y: -above)
+        facingOrigin = nil
+        divider = .infinity
+    }
+
     private func origin(facing: Bool) -> CGPoint {
         facing ? facingOrigin ?? origin : origin
     }
@@ -79,7 +91,7 @@ extension ReaderModel {
     /// can be seen. Empty when none of them can.
     func viewRects(forRange range: NSRange, placedBy placement: PagePlacement) -> [CGRect] {
         guard let layout else { return [] }
-        return zip(shownPages, [false, true]).flatMap { page, facing in
+        return pagesPlaced.flatMap { page, facing in
             layout.rects(forRange: range, on: page)
                 // A line that ends exactly where the page begins is counted
                 // among the page's own, which the page's clip hides when it is
@@ -87,5 +99,25 @@ extension ReaderModel {
                 .filter { $0.maxY > 1 }
                 .map { placement.viewRect($0, facing: facing) }
         }
+    }
+
+    /// What `PagePlacement` places: the page or two on screen; and in a chapter
+    /// that scrolls everything drawn of it, whose corner is above the first
+    /// line read, and which has the lines an edge cuts.
+    private var pagesPlaced: [(page: RenderedPage, facing: Bool)] {
+        zip(pageUnderFinger.map { [$0] } ?? shownPages, [false, true]).map { (page: $0, facing: $1) }
+    }
+
+    /// Where the Mac's dictionary hangs a definition: the first letter of the
+    /// words looked up, in the page view, and the font it is in. Nil when none
+    /// of them is on screen.
+    func definitionAnchor(for range: NSRange, placedBy placement: PagePlacement) -> DefinitionAnchor? {
+        guard let layout else { return nil }
+        return pagesPlaced.lazy.compactMap { page, facing in
+            layout.definitionAnchor(for: range, on: page).map {
+                DefinitionAnchor(
+                    font: $0.font, baseline: placement.viewPoint(.init(point: $0.baseline, facing: facing)))
+            }
+        }.first
     }
 }

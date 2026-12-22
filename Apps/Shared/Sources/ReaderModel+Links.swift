@@ -133,7 +133,8 @@ extension ReaderModel {
         let note = await Task.detached(priority: .userInitiated) {
             NoteFinder.note(forLink: ordinal, in: document, of: package)
         }.value
-        guard asked.serial == linkSerial, asked.page == pageKey, asked.note == openNote else { return nil }
+        guard asked.serial == linkSerial, asked.page == pageKey, asked.note == openNote, !scrollIsHeld
+        else { return nil }
         if let note {
             open(note, at: mark)
         } else if case let .place(index, fragment) = target {
@@ -153,15 +154,43 @@ extension ReaderModel {
     /// The reader has closed the note, and is back on the page.
     ///
     /// The voice may have read on under it, and the page then goes where it
-    /// would have been turned to.
+    /// would have been turned to. The same for a voice stopped since, whose
+    /// place was kept (`keepVoicesPlaceBeforeClearing`).
     func closeNote() {
-        guard openNote != nil else { return }
+        let kept = readalong?.activeEntry == nil && !followSuspended && !isVisiting ? placeKept : nil
+        if putNoteAway() {
+            catchUpWithVoice()
+        } else if let kept, !isShown(kept), land(on: kept) {
+            positionOrigin = .derived
+            scheduleSave()
+        }
+    }
+
+    /// The reader has opened something over the page that is not a note. A link
+    /// still being looked up is not what they are waiting for any more, and its
+    /// note would come up unbidden when that is closed.
+    func forgetLinkBeingFollowed() { linkSerial &+= 1 }
+
+    /// Takes the note off the page, and leaves the page where it is.
+    ///
+    /// - Returns: whether the voice has read on under it.
+    @discardableResult
+    func putNoteAway() -> Bool {
+        guard openNote != nil else { return false }
         let goes = voiceHasCarriedOn && !followSuspended && !isVisiting
         openNote = nil
-        guard goes, let entry = readalong?.activeEntry else { return }
-        let elsewhere = entry.textHref != currentSpineHref
-        let shown = layout?.page(containingFragment: entry.fragmentID).map { isShown(page: $0.index) } ?? false
-        guard elsewhere || (style.followNarration && !shown) else { return }
+        return goes
+    }
+
+    /// Sends the page after a voice that read on while something held it still
+    /// (`voiceHasGoneOn(since:)`).
+    func catchUpWithVoice() {
+        guard let entry = readalong?.activeEntry else { return }
+        if entry.textHref == currentSpineHref {
+            let shown = layout?.page(containingFragment: entry.fragmentID)
+                .map { isShown(fragment: entry.fragmentID, on: $0) } ?? false
+            guard style.followNarration, !shown else { return }
+        }
         Task { await turnToNarration() }
     }
 
@@ -171,7 +200,7 @@ extension ReaderModel {
         guard let open = openNote, case let .place(index, fragment) = open.note.place else { return }
         await visit(chapter: index, fragment: fragment, isNote: true)
         // It may have been on the page already, under the panel.
-        if openNote == open { openNote = nil }
+        if openNote == open { closeNote() }
     }
 
     /// A note opened, or the last one closed.
@@ -179,7 +208,7 @@ extension ReaderModel {
         if openNote == nil { noteLayout = nil }
         // Already away from the page for another reason, or still.
         guard !followSuspended, !isVisiting else { return }
-        if openNote == nil { forgetPlaceKept() } else { entryWhenKept = readalong?.activeEntry }
+        if openNote == nil { forgetPlaceKept() } else { voiceWhenKept = voiceAtPage() }
     }
 
     /// The open note's text, set to a width in the reader's own type and page

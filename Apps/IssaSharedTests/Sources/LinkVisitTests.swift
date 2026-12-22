@@ -222,7 +222,16 @@ struct LinkVisitTests {
         #expect(model.readersPlace()?.locator.locations?.fragments == [stopped])
         // Back goes where the page would have been, and does not claim to go
         // to the page the link was on.
-        #expect(model.visitReturnTitle != "Back to your place" || model.visit?.pageLabel == nil)
+        #expect(model.visitReturnTitle == "Back to your place")
+
+        await model.returnFromVisit()
+
+        #expect(model.chapterIndex == 0)
+        #expect(model.layout?.page(containingFragment: stopped)?.index == model.pageIndex)
+        model.cancelPendingSave()
+        await model.saveProgress()
+        #expect(told.saves.last?.locator.href == PageMoveTests.href(1))
+        #expect(told.saves.last?.locator.locations?.charOffset == model.placeOnScreen()?.offset)
     }
 
     @Test("back, with the voice further on, is the page the voice is on")
@@ -408,12 +417,17 @@ struct LinkVisitTests {
     func backAfterAChangeOfType() async throws {
         let (model, _, opening) = try await Self.opened()
         defer { opening.tearDown() }
+        // A footer that counts the chapter's own pages, which change with it.
+        model.style.progressDisplay = .chapterPage
         let words = try #require(model.currentPage).characterRange.location
+        let number = model.pageIndex + 1
         #expect(await model.visit(chapter: 2, fragment: "c3s15"))
+        #expect(model.visitReturnTitle == "Back to page \(number)")
         let revision = model.layoutRevision
         model.style.fontSize += 4
         #expect(await waitUntil { model.layoutRevision != revision })
         #expect(model.isVisiting, "a reflow is not a move")
+        #expect(model.visitReturnTitle == "Back to your place", "that page has another number now")
 
         await model.returnFromVisit()
 
@@ -469,10 +483,32 @@ struct LinkVisitTests {
         #expect(told.saves.last?.origin == .chosen)
     }
 
-    @Test("turning back to the page they left ends the visit")
-    func turnedBackByHand() async throws {
+    /// The voice while a link is followed: none, on the page the link is on or
+    /// in another chapter, paused or playing.
+    enum Voice: CaseIterable { case none, paused, playing, pausedElsewhere, playingElsewhere }
+
+    /// Puts it there with the page where it was, and nothing left to save.
+    private static func put(_ voice: Voice, in model: ReaderModel, told: Told) async throws {
+        guard voice != .none else { return }
+        let index = model.pageIndex
+        let page = try #require(model.currentPage)
+        let shown = try #require(model.layout?.firstFragment(beginningOn: page))
+        let elsewhere = voice == .pausedElsewhere || voice == .playingElsewhere
+        try await speak(elsewhere ? "c2s4" : shown, in: elsewhere ? 2 : 1, of: model)
+        try await Task.sleep(for: .milliseconds(200))
+        if voice == .paused || voice == .pausedElsewhere { model.readalong?.player.pause() }
+        if model.chapterIndex != 0 { await model.go(toChapter: 0, fragment: shown) }
+        try #require(model.pageIndex == index)
+        model.cancelPendingSave()
+        await model.saveProgress()
+        told.saves = []
+    }
+
+    @Test("turning back to the page they left ends the visit", arguments: Voice.allCases)
+    func turnedBackByHand(voice: Voice) async throws {
         let (model, told, opening) = try await Self.opened()
         defer { opening.tearDown() }
+        try await Self.put(voice, in: model, told: told)
         let left = model.pageIndex
         let layout = try #require(model.layout)
         let next = try #require(layout.firstFragment(beginningOn: layout.pages[left + 1]))
@@ -482,14 +518,18 @@ struct LinkVisitTests {
         await model.previousPage()
 
         #expect(model.visit == nil)
+        #expect(model.pageIndex == left)
         await model.saveProgress()
-        #expect(told.saves.isEmpty)
+        // A voice that has moved on since then moves the place with it.
+        #expect(told.saves.isEmpty || voice == .playing)
+        #expect(told.saves.allSatisfy { $0.locator.href == PageMoveTests.href(1) })
     }
 
-    @Test("a note's link back to its mark ends the visit")
-    func theNotesOwnLinkBack() async throws {
-        let (model, _, opening) = try await Self.opened()
+    @Test("a note's link back to its mark ends the visit", arguments: Voice.allCases)
+    func theNotesOwnLinkBack(voice: Voice) async throws {
+        let (model, told, opening) = try await Self.opened()
         defer { opening.tearDown() }
+        try await Self.put(voice, in: model, told: told)
         let page = try #require(model.currentPage)
         let mark = try #require(model.layout?.firstFragment(beginningOn: page))
         #expect(await model.visit(chapter: 2, fragment: "c3s15", isNote: true))

@@ -44,8 +44,9 @@ struct ReaderSpreadView: View {
 }
 
 /// What the chapter is laid out for: the size of a page, and how many stand
-/// side by side. A change in either lays it out again.
+/// side by side, or that it scrolls. A change in any lays it out again.
 struct PageGeometry: Equatable {
     let size: CGSize
     let pagesShown: Int
+    var scroll: ScrollSetting?
 }

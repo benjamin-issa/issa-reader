@@ -46,6 +46,15 @@ final class PageTouches {
         self.turner = turner
     }
 
+    /// A finger went down on a page that scrolls, where no drag comes through
+    /// here to say so. What the touch before it did is over: a page swiped just
+    /// before the reader chose Scroll would otherwise have every tap after it
+    /// taken for the end of that swipe.
+    func began() {
+        selecting = false
+        movedPage = false
+    }
+
     // MARK: - Taps
 
     /// Two taps: reads aloud from the sentence under them.
