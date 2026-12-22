@@ -201,7 +201,9 @@ edge_to_edge_guard_selftest() {
 # threw on every phone and every debug build passed. The rule that keeps it is
 # in Android/ask-android/consumer-rules.pro; this reads the names from the
 # bundle's own manifest, not from a list here, and fails if any class they name
-# has lost its public no-argument constructor.
+# has lost its public no-argument constructor. It fails too if either kind of
+# entry has gone from the manifest: they belong to different libraries, and the
+# one that is left says nothing about the one that is missing.
 registrar_guard() {
   local dexdump
   dexdump=$(sdk_tool dexdump)
@@ -264,10 +266,15 @@ try:
     names = list(metadata_names(manifest))
 except (ValueError, IndexError) as error:
     sys.exit(f"error: the manifest of {bundle} could not be read ({error}), so the start-up guard checked nothing")
+# Each prefix by itself: with one library's entry gone, the other's would still
+# fill the list, and the guard would pass a bundle whose Gemini Nano cannot start.
+missing = [prefix for prefix in PREFIXES if not any(name.startswith(prefix) for name in names)]
+for prefix in missing:
+    print(f"error: the bundle's manifest names no class under '{prefix}', so the start-up guard checked nothing of the library that reads it", file=sys.stderr)
+if missing:
+    print("       That library would start without its parts and say nothing. If it has gone from the app, its prefix goes from this guard.", file=sys.stderr)
+    sys.exit(1)
 wanted = sorted({name[len(prefix):] for name in names for prefix in PREFIXES if name.startswith(prefix)})
-if not wanted:
-    sys.exit("error: the bundle's manifest names no class for a library to start by, so the start-up guard checked nothing."
-             " If ML Kit has gone from the app, this guard goes with it.")
 
 # Every wanted class the dex files define, and those that have the constructor.
 constructors, defined = set(), set()
@@ -318,7 +325,8 @@ PY
 # three classes, by both prefixes, and the dex file they are read from. With all
 # three whole it passes. With the middle one's constructor taking an argument,
 # the last one's made private, or the last one gone, it names that class and no
-# other, and fails; and it fails on a manifest that names none.
+# other, and fails; and it fails on a manifest that names none, or that names
+# only one library's, saying which is missing.
 registrar_guard_selftest() {
   local work platform d8 javac out="" status=0 kind
   platform=$(ls "$SDK"/platforms/android-*/android.jar 2>/dev/null | sort -V | tail -1 || true)
@@ -366,7 +374,10 @@ def manifest(names):
     service = element(b"service", [(b"name", b"probe.Service")], entries)
     return element(b"manifest", [(b"package", b"probe")], [element(b"application", [], [service])])
 named = ["com.google.firebase.components:probe.First", "backend:probe.Middle", "com.google.firebase.components:probe.Last"]
-for kind, dex, names in [(k, k, named) for k in ("whole", "argument", "private", "gone")] + [("nameless", "whole", ["probe.unrelated"])]:
+manifests = [(k, k, named) for k in ("whole", "argument", "private", "gone")]
+# Every class in these is whole: what is wrong is only what the manifest leaves out.
+manifests += [("nameless", "whole", ["probe.unrelated"]), ("componentless", "whole", named[1:2]), ("backendless", "whole", [named[0], named[2]])]
+for kind, dex, names in manifests:
     with zipfile.ZipFile(f"{work}/{kind}.aab", "w") as bundle:
         bundle.writestr("base/manifest/AndroidManifest.xml", manifest(names))
         bundle.write(f"{work}/{dex}/dex/classes.dex", "base/dex/classes.dex")
@@ -386,7 +397,15 @@ PY
   fi
   if [ "$status" -eq 0 ]; then
     out=$(registrar_guard "$work/nameless.aab" 2>&1) && status=1
-    grep -q 'checked nothing' <<<"$out" || status=1
+    grep -q "under 'com.google.firebase.components:'.*checked nothing" <<<"$out" && grep -q "under 'backend:'.*checked nothing" <<<"$out" || status=1
+  fi
+  if [ "$status" -eq 0 ]; then
+    out=$(registrar_guard "$work/componentless.aab" 2>&1) && status=1
+    grep -q "under 'com.google.firebase.components:'.*checked nothing" <<<"$out" && ! grep -q "under 'backend:'" <<<"$out" || status=1
+  fi
+  if [ "$status" -eq 0 ]; then
+    out=$(registrar_guard "$work/backendless.aab" 2>&1) && status=1
+    grep -q "under 'backend:'.*checked nothing" <<<"$out" && ! grep -q "under 'com.google.firebase.components:'" <<<"$out" || status=1
   fi
   rm -rf "$work"
   if [ "$status" -ne 0 ]; then
@@ -395,7 +414,7 @@ PY
     echo "$out" >&2
     return 1
   fi
-  echo "  start-up guard self-test passed: it fails on a lost constructor, a private one, a missing class, and a manifest that names none"
+  echo "  start-up guard self-test passed: it fails on a lost constructor, a private one, a missing class, and a manifest that names none or only one library's"
   return 0
 }
 

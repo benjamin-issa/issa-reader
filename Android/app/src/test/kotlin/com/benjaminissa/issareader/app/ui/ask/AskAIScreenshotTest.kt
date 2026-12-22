@@ -23,6 +23,7 @@ import com.benjaminissa.issareader.app.TestTokens
 import com.benjaminissa.issareader.app.ask.AIKeys
 import com.benjaminissa.issareader.app.ask.AskAICopy
 import com.benjaminissa.issareader.app.ask.AskCoordinator
+import com.benjaminissa.issareader.app.ask.AskCopy
 import com.benjaminissa.issareader.app.ask.AskDefaults
 import com.benjaminissa.issareader.app.ask.AskHarness
 import com.benjaminissa.issareader.app.ask.ChatGptSignIn
@@ -225,6 +226,14 @@ class AskAIScreenshotTest {
         firstTime.copy(device = DeviceCardModel(available = true, isDefault = true, note = "Gemini Nano is still downloading its model to this phone. Asking will work once it finishes.")),
         "askai-02b-device-downloading-402",
     )
+
+    /** An account answers, and the phone's model has not been fetched: the card says so, and what would bring it (1.13.0). */
+    private val notDownloaded = setUp.copy(device = DeviceCardModel(available = true, isDefault = false, note = AskCopy.notDownloaded("phone")))
+
+    @Test @Config(qualifiers = "w360dp-h2900dp-xxhdpi")
+    fun deviceNotDownloaded360() = page(notDownloaded, "askai-02c-device-not-downloaded-360")
+
+    @Test fun deviceNotDownloadedDark() = page(notDownloaded, "askai-02c-device-not-downloaded-dark-402", dark = true)
 
     // The default picker
 

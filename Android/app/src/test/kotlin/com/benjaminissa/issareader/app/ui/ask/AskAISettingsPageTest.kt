@@ -624,6 +624,45 @@ class AskAISettingsPageTest {
         compose.onNodeWithText(AskAICopy.bandDevice()).assertExists()
     }
 
+    /**
+     * 1.13.0: with an account as the default the phone's model is not fetched,
+     * and the card says so in place of "downloading". Choosing the phone in
+     * the picker is what fetches it.
+     */
+    @Test
+    fun `behind an account the phone's card says its model is not here, and choosing the phone downloads it`() {
+        val platform = CountingPlatform(availability = AskAvailability.MODEL_DOWNLOADABLE, scriptedDownload = null)
+        settings.askEnabled = true
+        settings.askDefaultAnswerer = "openai"
+        val coordinator = coordinator(platform, keysWith(ProviderKind.ANTHROPIC, ProviderKind.OPENAI))
+        coordinator.checkAvailability()
+        compose.waitUntil(5_000) { coordinator.availability == AskAvailability.MODEL_DOWNLOADABLE }
+        show(coordinator)
+        assertEquals(0, platform.downloadCalls)
+        compose.onNode(hasText(AskCopy.notDownloaded()) and hasAnyAncestor(hasTestTag("settings.ask.card.device")), useUnmergedTree = true).assertExists()
+        compose.onNodeWithText("downloading", substring = true).assertDoesNotExist()
+
+        // Another account first: the phone's model is still not wanted.
+        choosePlace("anthropic")
+        assertEquals("anthropic", settings.askDefaultAnswerer)
+        assertEquals(0, platform.downloadCalls)
+
+        choosePlace("device")
+        assertEquals("device", settings.askDefaultAnswerer)
+        assertEquals(1, platform.downloadCalls)
+        compose.onNodeWithText(AskCopy.downloading(null)).assertExists()
+        compose.onNodeWithText(AskCopy.notDownloaded()).assertDoesNotExist()
+    }
+
+    /** Picks a place in the Default row's picker, and says OK. */
+    private fun choosePlace(place: String) {
+        compose.onNodeWithTag("settings.ask.defaultAnswerer").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("settings.ask.defaultPicker.$place").performClick()
+        compose.onNodeWithTag("settings.ask.defaultPicker.ok", useUnmergedTree = true).performClick()
+        compose.waitForIdle()
+    }
+
     @Test
     fun `the disabled switch still reads in E-Ink mode`() {
         show(coordinator(CountingPlatform().also { it.hasSystemService = false }), eink = true)

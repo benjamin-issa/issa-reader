@@ -48,6 +48,14 @@ object AskCopy {
         return "$sentence $percent%"
     }
 
+    /**
+     * The model is not here and nothing is fetching it, because the reader's
+     * questions go to an account of theirs (1.13.0). What would bring it is
+     * said with it, since choosing this phone starts a download.
+     */
+    fun notDownloaded(noun: String = AskDevice.noun): String =
+        "$ASSISTANT isn't on this $noun yet. It downloads when you choose this $noun to answer."
+
     /** ML Kit's `NEEDS_SYSTEM_UPDATE`: the system's AI service is too old. The reader's to fix. */
     fun needsSystemUpdate(noun: String = AskDevice.noun): String =
         "$ASSISTANT needs a system update on this $noun before it can answer. Check for updates in Settings, then come back."
@@ -67,8 +75,11 @@ object AskCopy {
      */
     const val HIDE_BUTTON = "To hide the button, turn off $SWITCH_TITLE in Settings."
 
-    /** What the sheet says while the model is downloading or downloadable: [stillDownloading] and the way out. */
+    /** What the sheet says while the model is downloading: [stillDownloading] and the way out. */
     fun sheetStillDownloading(noun: String = AskDevice.noun): String = "${stillDownloading(noun)} $HIDE_BUTTON"
+
+    /** What the sheet says while the model is not here and not on its way: [notDownloaded] and the way out. */
+    fun sheetNotDownloaded(noun: String = AskDevice.noun): String = "${notDownloaded(noun)} $HIDE_BUTTON"
 
     /** What the sheet says when the system needs an update: [needsSystemUpdate] and the way out. */
     fun sheetNeedsSystemUpdate(noun: String = AskDevice.noun): String = "${needsSystemUpdate(noun)} $HIDE_BUTTON"

@@ -414,7 +414,10 @@ private fun AskSheetBody(
     // question, so choosing a provider once never quietly sends the next one
     // there too. Only ever more than the phone once a key is registered.
     val choice = remember(uuid) { AskChoice() }
-    val resetChoice = { choice.startOver(coordinator.defaultAnswerer ?: AskAnswerer.DEVICE) }
+    val resetChoice = {
+        choice.startOver(coordinator.defaultAnswerer ?: AskAnswerer.DEVICE)
+        coordinator.questionGoesTo(choice.answerer)
+    }
     // Ask AI's page, over the book, from the menu or the set-up prompt. Kept
     // across the activity being rebuilt, as its own stack is; a ChatGPT
     // sign-in it lost track of anyway is taken up when the page next opens.
@@ -508,7 +511,13 @@ private fun AskSheetBody(
         // The default as it now stands — unless the reader has already picked:
         // a check, or the book finishing opening, landing after their pick
         // must not move the question somewhere they did not choose.
-        if (coordinator.job(uuid) == null) choice.offerDefault(coordinator.defaultAnswerer ?: AskAnswerer.DEVICE)
+        if (coordinator.job(uuid) == null) {
+            choice.offerDefault(coordinator.defaultAnswerer ?: AskAnswerer.DEVICE)
+            // Where the question stands, said once the default is known: a
+            // choice nobody has made yet is the phone's too, and the phone
+            // fetches its model for a question that goes there.
+            coordinator.questionGoesTo(choice.answerer)
+        }
         // The index is built and the chips found wherever something can
         // answer. Nothing in this is a request to a provider: only Gemini Nano
         // is ever warmed (`AskCoordinator.prepare`).
@@ -569,7 +578,10 @@ private fun AskSheetBody(
             // Gemini Nano chosen while it cannot answer yet says why, rather
             // than the question going somewhere the reader did not pick.
             notice = if (chosen == AskAnswerer.DEVICE) coordinator.deviceNotice else null,
-            onChoose = choice::pick,
+            onChoose = {
+                choice.pick(it)
+                coordinator.questionGoesTo(it, picked = true)
+            },
             onOpenSettings = { showingSettings = true },
         )
     }
