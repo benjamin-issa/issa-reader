@@ -273,6 +273,7 @@ suspend fun ReaderModel.goBackFromLink(): Boolean {
         // They had read on from the linked place, and it had become theirs. So
         // this is a move of their own, to be kept like any other.
         positionOrigin = PositionOrigin.CHOSEN
+        readerCameToChapter()
         scheduleSave()
     }
     return true
