@@ -548,12 +548,19 @@ class PlaybackSettings(
          * by a reader who left "make default" off. A choice already made, the
          * phone included, is left alone.
          *
+         * Unless the choice is an account the reader has since switched off:
+         * their questions had moved on to the next account, and would now go
+         * to the phone, which is asked before any other account. That next
+         * account is written down in its place. One that is on and only does
+         * not read back just now is left: it will.
+         *
          * @param account the account that answers now, by the name
          *   [askDefaultAnswerer] stores; null when none is on.
          */
         fun keepAskAccount(settings: PlaybackSettings, install: KeyValueStore, isInPlaceUpgrade: () -> Boolean, account: () -> String?) {
             if (install.getBoolean(ASK_ACCOUNT_KEPT_KEY)) return
-            if (settings.askDefaultAnswerer == null && isInPlaceUpgrade()) {
+            val stored = settings.askDefaultAnswerer
+            if ((stored == null || stored in settings.askProvidersOff) && isInPlaceUpgrade()) {
                 account()?.let {
                     settings.askDefaultAnswerer = it
                     IssaLog.info("ask account kept as the default", mapOf("provider" to it))

@@ -70,7 +70,9 @@ class AskAccountKeptTest {
                 }
             }
 
-        val stored: String? get() = defaults.getString(PlaybackSettings.ASK_DEFAULT_ANSWERER_KEY)
+        var stored: String?
+            get() = defaults.getString(PlaybackSettings.ASK_DEFAULT_ANSWERER_KEY)
+            set(value) = defaults.putString(PlaybackSettings.ASK_DEFAULT_ANSWERER_KEY, value)
     }
 
     @Test
@@ -146,10 +148,70 @@ class AskAccountKeptTest {
     fun `a choice already made is left alone, the phone and an account alike`() {
         for ((stored, start) in listOf("device" to AskAnswerer.DEVICE, "openai" to AskAnswerer.OPENAI)) {
             val phone = Phone().apply { connect(anthropic, openAi) }
-            phone.defaults.putString(PlaybackSettings.ASK_DEFAULT_ANSWERER_KEY, stored)
+            phone.stored = stored
             assertEquals(start, phone.launch(inPlaceUpgrade = true))
             assertEquals(stored, phone.stored)
         }
+    }
+
+    /**
+     * Switching the default account off left it stored, and the next account
+     * answering. The phone is asked before any account that is not the stored
+     * one, so without this their questions would move to it.
+     */
+    @Test
+    fun `a default that was switched off gives way to the account that has been answering since`() {
+        val two = Phone().apply { connect(openAi, anthropic) }
+        two.stored = "openai"
+        two.switchOff("openai")
+        assertEquals(AskAnswerer.ANTHROPIC, two.launch(inPlaceUpgrade = true))
+        assertEquals("anthropic", two.stored)
+
+        // The middle one of three stored and off: the first added answers. The
+        // first two off, with the first stored: the last does.
+        val middle = Phone().apply { connect(server, anthropic, openAi) }
+        middle.stored = "anthropic"
+        middle.switchOff("anthropic")
+        assertEquals(AskAnswerer.OPENAI_COMPATIBLE, middle.launch(inPlaceUpgrade = true))
+        assertEquals("openai-compatible", middle.stored)
+
+        val last = Phone().apply { connect(server, anthropic, openAi) }
+        last.stored = "openai-compatible"
+        last.switchOff("openai-compatible", "anthropic")
+        assertEquals(AskAnswerer.OPENAI, last.launch(inPlaceUpgrade = true))
+        assertEquals("openai", last.stored)
+    }
+
+    @Test
+    fun `with every account switched off, the stored default is left as it was`() {
+        val phone = Phone().apply { connect(openAi, anthropic) }
+        phone.stored = "openai"
+        phone.switchOff("openai", "anthropic")
+        assertEquals("nothing else is on", AskAnswerer.DEVICE, phone.launch(inPlaceUpgrade = true))
+        assertEquals("and switching it on again makes it the default again", "openai", phone.stored)
+    }
+
+    @Test
+    fun `the phone chosen with accounts switched off is still the reader's choice`() {
+        val phone = Phone().apply { connect(openAi, anthropic) }
+        phone.stored = "device"
+        phone.switchOff("openai")
+        assertEquals(AskAnswerer.DEVICE, phone.launch(inPlaceUpgrade = true))
+        assertEquals("device", phone.stored)
+    }
+
+    /** A fault that passes must not replace the account they chose with another. */
+    @Test
+    fun `a chosen account whose key does not read back at that launch is not replaced`() {
+        val sealed = TestTokens()
+        val phone = Phone(sealed).apply { connect(anthropic, openAi) }
+        phone.stored = "openai"
+        val key = sealed.read("openai")!!
+        sealed.delete("openai")
+        phone.launch(inPlaceUpgrade = true)
+        assertEquals("openai", phone.stored)
+        sealed.write(key, "openai")
+        assertEquals("and it answers again once it reads", AskAnswerer.OPENAI, phone.launch(inPlaceUpgrade = true))
     }
 
     /** A Keystore fault that passes must not cost the reader the account they have been asking. */
