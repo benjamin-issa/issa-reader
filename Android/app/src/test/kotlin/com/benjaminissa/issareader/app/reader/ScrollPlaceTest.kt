@@ -4,15 +4,18 @@ import com.benjaminissa.issareader.app.AppSuite
 import com.benjaminissa.issareader.app.ReaderOpening
 import com.benjaminissa.issareader.app.SilentAudio
 import com.benjaminissa.issareader.app.TestEpub
+import com.benjaminissa.issareader.app.ask.askBoundary
 import com.benjaminissa.issareader.app.close
 import com.benjaminissa.issareader.app.mainTest
 import com.benjaminissa.issareader.app.settle
 import com.benjaminissa.issareader.app.testScope
 import com.benjaminissa.issareader.app.ui.reader.LinkedBook
 import com.benjaminissa.issareader.app.waitUntil
+import com.benjaminissa.issareader.ask.AskHighlight
 import com.benjaminissa.issareader.core.model.ReadiumLocator
 import com.benjaminissa.issareader.core.model.StoredPosition
 import com.benjaminissa.issareader.core.sync.PositionOrigin
+import com.benjaminissa.issareader.playback.AudioPlayer
 import com.benjaminissa.issareader.render.TextRange
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
@@ -23,6 +26,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.abs
 import kotlin.time.Duration.Companion.milliseconds
 
 /**
@@ -483,6 +487,100 @@ class ScrollPlaceTest : AppSuite() {
         }
     }
 
+    /** The voice playing in the middle of the first chapter, and the reader scrolled ahead of it: to the chapter's end, or into the next one. */
+    private suspend fun aheadOfTheVoice(open: suspend (ByteArray, StoredPosition?, Boolean) -> Reading, nextChapter: Boolean): Reading {
+        val reading = narrated(open)
+        reading.play("c1s20", chapter = 1)
+        if (nextChapter) assertTrue(reading.model.turnChapter(forward = true)) else reading.scrollTo(reading.model.scroll.extent.furthest)
+        assertTrue(reading.model.followSuspended)
+        assertFalse(reading.model.isVoiceInView)
+        return reading
+    }
+
+    /** Paused before it reaches another sentence, and after. */
+    @Test
+    fun `pausing the voice leaves the place with it, until the page is moved again`() {
+        for (readOn in listOf(false, true)) {
+            for (nextChapter in listOf(false, true)) {
+                run { open ->
+                    val case = "read on $readOn, next chapter $nextChapter"
+                    val reading = aheadOfTheVoice(open, nextChapter)
+                    val model = reading.model
+                    if (readOn) reading.play("c1s21", chapter = 1)
+                    val voices = reading.place
+                    val line = checkNotNull(model.readingBoundary())
+                    assertEquals(case, ThreeNarratedChapters.href(1), voices.href)
+
+                    checkNotNull(model.readalong).player.pause()
+
+                    assertEquals("$case: the pause gave the place to the page", voices, reading.place)
+                    assertEquals("$case: and Ask's line", line, model.readingBoundary())
+                    val written = checkNotNull(reading.save())
+                    assertEquals(case, voices, written.locator)
+                    assertEquals(case, PositionOrigin.DERIVED, written.origin)
+
+                    // Now they are reading in silence, and it is where they are.
+                    reading.scrollTo(model.scroll.top + if (nextChapter) 60 else -60)
+                    assertFalse(case, model.followSuspended)
+                    val theirs = checkNotNull(reading.save())
+                    assertEquals(case, ThreeNarratedChapters.href(if (nextChapter) 2 else 1), theirs.locator.href)
+                    assertEquals(case, model.scroll.anchor, theirs.locator.locations?.charOffset)
+                    assertEquals(case, PositionOrigin.CHOSEN, theirs.origin)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `closing the book is at the voice though it was paused in the sentence it was left at`() {
+        for (nextChapter in listOf(false, true)) {
+            run { open ->
+                val case = "next chapter $nextChapter"
+                val reading = aheadOfTheVoice(open, nextChapter)
+                val model = reading.model
+                checkNotNull(model.readalong).player.pause()
+
+                model.readerLeft()
+                val written = reading.save()
+
+                assertEquals(case, ThreeNarratedChapters.href(1), checkNotNull(written).locator.href)
+                assertEquals(case, 0, model.chapterIndex)
+                assertTrue("$case: the page is not at the voice", model.isVoiceInView)
+                assertFalse(case, model.followSuspended)
+            }
+        }
+    }
+
+    /** The microphone pauses the voice to listen, which is not the reader taking the place from it. */
+    @Test
+    fun `Ask by voice stops at the voice as well`() {
+        for (nextChapter in listOf(false, true)) {
+            run { open ->
+                val case = "next chapter $nextChapter"
+                val reading = aheadOfTheVoice(open, nextChapter)
+                val model = reading.model
+                val line = checkNotNull(model.askBoundary())
+                val voices = reading.place
+                val player = checkNotNull(model.readalong).player
+
+                player.pause(AudioPlayer.StopReason.VOICE_INPUT)
+
+                assertEquals(case, line, model.askBoundary())
+                val end = model.visiblePageEnd()
+                assertTrue("$case: $end is past the voice", if (nextChapter) end == null else checkNotNull(end) <= line.charOffset)
+                val ahead = AskHighlight("ahead", model.chapterIndex, checkNotNull(model.currentPage).characterRange.end)
+                assertEquals("$case: words ahead took the line with them", line, model.askBoundary(reaching = ahead))
+                assertEquals(case, voices, reading.place)
+
+                player.play(AudioPlayer.StartReason.ASK_ENDED)
+                givenTimeToCross()
+                assertTrue(case, model.isPlaying)
+                assertTrue("$case: nobody asked for the voice", model.followSuspended)
+                assertEquals(case, line, model.askBoundary())
+            }
+        }
+    }
+
     /** Ask reads what they have read, and what they have scrolled to see is not that. */
     @Test
     fun `Ask stops at the voice for a reader who has scrolled away from it`() = run { open ->
@@ -539,6 +637,43 @@ class ScrollPlaceTest : AppSuite() {
                 assertEquals("playing $playing", model.placeOffset, checkNotNull(model.placeToSave()).range.location)
                 val page = checkNotNull(model.currentPage)
                 assertEquals(model.layout?.firstFragment(page), checkNotNull(reading.save()).locator.sentenceId)
+            }
+        }
+    }
+
+    /** Set out in pages while a link had them elsewhere, which leaves nothing to scroll the voice back into view by. */
+    @Test
+    fun `pages chosen at a linked place go with the voice again once the reader is back from it`() {
+        for (playing in listOf(true, false)) {
+            run { open ->
+                val reading = narrated(open)
+                val model = reading.model
+                reading.play("c1s22", chapter = 1)
+                reading.scrollTo(0.0)
+                assertTrue(model.followSuspended)
+                assertTrue(model.visit(toChapter = 2, fragment = "c3s15"))
+                model.showAs(scrolling = false)
+                assertTrue(model.isVisiting)
+                if (!playing) checkNotNull(model.readalong).player.pause()
+
+                assertTrue(model.goBackFromLink())
+                givenTimeToCross()
+
+                assertEquals("playing $playing", 0, model.chapterIndex)
+                val voices = checkNotNull(model.layout?.pageContainingFragment("c1s22"))
+                if (playing) {
+                    assertFalse("the page is stuck, with nothing to scroll it by", model.followSuspended)
+                    assertEquals(voices.index, model.pageIndex)
+                    reading.play("c1s29", chapter = 1)
+                    givenTimeToCross()
+                    assertEquals("the voice read on without the page", model.layout?.pageContainingFragment("c1s29")?.index, model.pageIndex)
+                } else {
+                    assertEquals("a paused voice moved the page", 0, model.pageIndex)
+                    assertEquals(voices.characterRange, checkNotNull(model.placeToSave()).range)
+                    model.nextPage()
+                    assertFalse(model.followSuspended)
+                    assertEquals(model.placeOffset, checkNotNull(model.placeToSave()).range.location)
+                }
             }
         }
     }
@@ -629,6 +764,50 @@ class ScrollPlaceTest : AppSuite() {
         givenTimeToCross()
         assertFalse(model.followSuspended)
         assertTrue(model.isVoiceInView)
+    }
+
+    /** The moves a voice makes for a reader who has turned following off: into another chapter, and back from a link. */
+    @Test
+    fun `with following off, Play leaves the page alone in the voice's own chapter`() = run { open ->
+        val reading = narrated(open)
+        val model = reading.model
+        val readalong = checkNotNull(model.readalong)
+        model.style = model.style.copy(followNarration = false)
+        settle()
+        reading.play("c1s12", chapter = 1)
+        // From headphones, and from the page's own button.
+        for (fromThePage in listOf(false, true)) {
+            val name = "from the page $fromThePage"
+            reading.scrollTo(model.scroll.extent.furthest - 40)
+            reading.scrollTo(model.scroll.extent.furthest)
+            assertTrue(name, model.followSuspended)
+            val top = model.scroll.top
+            readalong.player.pause()
+            if (fromThePage) model.togglePlayback() else assertTrue(readalong.resume())
+            givenTimeToCross()
+            assertTrue(name, model.isPlaying)
+            assertEquals("$name: the page went to the voice", top, model.scroll.top, 0.0)
+            assertEquals(name, model.scroll.anchor, reading.place.locations?.charOffset)
+        }
+
+        reading.scrollTo(model.scroll.extent.furthest - 40)
+        assertTrue(model.followSuspended)
+        reading.play("c2s15", chapter = 2)
+        givenTimeToCross()
+        assertEquals(0, model.chapterIndex)
+        readalong.player.pause()
+        assertTrue(readalong.resume())
+        givenTimeToCross()
+        assertEquals("it plays in a chapter that is not on screen", 1, model.chapterIndex)
+        assertTrue(model.isVoiceInView)
+
+        assertTrue(model.visit(toChapter = 1, fragment = "c2s29"))
+        assertFalse(model.isVoiceInView)
+        readalong.player.pause()
+        assertTrue(readalong.resume())
+        givenTimeToCross()
+        assertFalse(model.isVisiting)
+        assertTrue("it plays, with a linked place on screen", model.isVoiceInView)
     }
 
     // A link followed, in a chapter that scrolls.
@@ -791,6 +970,59 @@ class ScrollPlaceTest : AppSuite() {
         assertFalse("read on past their own line", model.isVisiting)
         assertNull(model.wayBack)
         assertEquals(model.scroll.anchor, checkNotNull(reading.save()).locator.locations?.charOffset)
+    }
+
+    /**
+     * Nobody scrolls back to a line exactly, and a visit that waited for that
+     * would never save again: a note's own page is not read on from.
+     */
+    @Test
+    fun `scrolled back by hand to about where they were, the visit is over and reading is saved again`() {
+        for (isNote in listOf(false, true)) {
+            // Led far up, a little up, and to the end of the chapter; and stopped short of the line, and past it.
+            for (fragment in listOf("p0", "p18", "p39")) {
+                for (short in listOf(true, false)) {
+                    run { open ->
+                        val case = "$fragment, note $isNote, short $short"
+                        val reading = reading(open)
+                        val model = reading.model
+                        val own = reading.lineOf(model.scroll.anchor)
+                        assertTrue(case, model.visit(toChapter = 0, fragment = fragment, isNote = isNote))
+                        assertTrue(case, model.isVisiting)
+                        val off = ((model.scroll.top - own) / 5).coerceIn(-120.0, 120.0)
+                        assertTrue("$case: $off is not a line", abs(off) > 30)
+
+                        reading.scrollTo(own + if (short) off else -off)
+
+                        assertFalse("$case: the visit goes on", model.isVisiting)
+                        assertNull(case, model.wayBack)
+                        val written = checkNotNull(reading.save()) { "$case: not saved" }
+                        assertEquals(case, model.scroll.anchor, written.locator.locations?.charOffset)
+                        assertEquals(case, PositionOrigin.CHOSEN, written.origin)
+                        assertNotNull("$case: nothing may be asked about", model.visiblePageEnd())
+                        // And what they read from there.
+                        reading.scrollTo(model.scroll.top + 200)
+                        assertEquals(case, model.scroll.anchor, checkNotNull(reading.save()).locator.locations?.charOffset)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `stopping well short of their line is still a look`() = run { open ->
+        val reading = reading(open)
+        val model = reading.model
+        val own = reading.lineOf(model.scroll.anchor)
+        // More than half a screen from it; and near it, though not much nearer than the link had them.
+        for (fragment in listOf("p0", "p18")) {
+            assertTrue(fragment, model.visit(toChapter = 0, fragment = fragment, isNote = true))
+            val led = model.scroll.top - own
+            reading.scrollTo(own + if (fragment == "p0") -pageSize.height * 0.6 else led * 0.4)
+            assertTrue(fragment, model.isVisiting)
+            assertNull(fragment, reading.save())
+            assertTrue(model.goBackFromLink())
+        }
     }
 
     /** A note's own way back names the number it was called from, which stood somewhere down the page and not at the top of it. */

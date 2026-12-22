@@ -263,12 +263,14 @@ private fun ScrollEffects(model: ReaderModel, page: ScrollingPage, reduceMotion:
         var chapter = model.chapterIndex
         snapshotFlow { Triple(model.layoutRevision, model.chapterIndex, model.style.layoutProjection) }.collectLatest { (_, now, _) ->
             // One chapter giving way to the next is an animation, and laying
-            // out the one after that would be done in its frames.
-            if (now != chapter) {
+            // out the one after that would be done in its frames. Come to any
+            // other way it is simply there, perhaps at its end, where what is
+            // next is named: that is not kept waiting.
+            if (now != chapter && page.isTurning) {
                 delay(PREFETCH_AFTER_MILLIS)
                 snapshotFlow { page.leaving == null && !page.state.isScrollInProgress }.first { it }
-                chapter = now
             }
+            chapter = now
             model.prefetchNeighbours()
         }
     }

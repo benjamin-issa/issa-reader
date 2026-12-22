@@ -233,26 +233,34 @@ private fun ReaderModel.scrolledFromLink() {
         endVisit()
         return
     }
+    val landed = visit.landed.takeIf { it.chapter == chapterIndex }?.let { topOfLine(it.offset) }
     // Back at their own, by hand, and so not to the very line: where they stop
     // is their move.
-    if (endVisitIfBack(origin, byHand = true) { hasScrolledBackTo(origin) }) return
-    val landed = visit.landed.takeIf { it.chapter == chapterIndex }?.let { topOfLine(it.offset) }
+    if (endVisitIfBack(origin, byHand = true) { hasScrolledBackTo(origin, landed) }) return
     if (landed == null || abs(scroll.top - landed) >= scroll.extent.viewport) stayAtLinkedPlace()
 }
 
 /**
  * Whether the reader's own scrolling has brought them back to the line they
- * left: to the top of the view, or past it.
+ * left: to the top of the view, or past it, or near it.
  *
  * Its only being in view is not enough. A link can lead to a place less than a
  * screen above, with the line the reader left still showing under it, and the
- * first touch of the page would make that place theirs.
+ * first touch of the page would make that place theirs. But a hand that scrolls
+ * back stops a line or two short, and from a note's page, which nobody reads on
+ * from, nothing would be saved again. So near is much nearer than the link had
+ * it, and within half a screen.
+ *
+ * @param landed where the top of the view was as the link landed; null when
+ *   that was in another chapter.
  */
-private fun ReaderModel.hasScrolledBackTo(origin: ReaderVisit.Origin): Boolean {
+private fun ReaderModel.hasScrolledBackTo(origin: ReaderVisit.Origin, landed: Double?): Boolean {
     val offset = origin.page?.offset ?: return false
     if (chapterIndex != origin.place.chapter) return false
     val own = topOfLine(offset) ?: return false
-    return (scroll.restedAt - own) * (scroll.top - own) <= 0
+    if ((scroll.restedAt - own) * (scroll.top - own) <= 0) return true
+    val led = landed?.let { abs(it - own) } ?: Double.POSITIVE_INFINITY
+    return abs(scroll.top - own) <= minOf(scroll.extent.viewport / 2, led / 4)
 }
 
 /** Where the top of the view is with a character's line at it, or as near as the end of the chapter lets it be. */

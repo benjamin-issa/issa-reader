@@ -6,6 +6,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import com.benjaminissa.issareader.app.local.LocalDevice
 import com.benjaminissa.issareader.app.model.PlaybackSettings
 import com.benjaminissa.issareader.app.ui.SettingsFixture
 import com.benjaminissa.issareader.app.ui.shell.LocalAppEnvironment
@@ -53,6 +54,19 @@ class ReadingSwitchesTest {
             "Tap a footnote to read it without leaving your page. Web links open in your browser. " +
                 "Look Up's meanings come from this phone. “Open in another app” gives that app the word.",
         ).performScrollTo().assertExists()
+    }
+
+    @Test
+    fun `the note names the device in the reader's hands`() {
+        val noun = LocalDevice.noun
+        try {
+            LocalDevice.noun = "tablet"
+            show()
+            compose.onNodeWithText("Look Up's meanings come from this tablet.", substring = true).performScrollTo().assertExists()
+            compose.onNodeWithText("come from this phone", substring = true).assertDoesNotExist()
+        } finally {
+            LocalDevice.noun = noun
+        }
     }
 
     @Test

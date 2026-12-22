@@ -349,9 +349,13 @@ private fun ReaderModel.isVoiceStillOn(origin: ReaderVisit.Origin): Boolean {
  *   place came about is then what it was, whatever they turned to meanwhile.
  */
 internal fun ReaderModel.endVisit(at: ReaderVisit.Origin? = null) {
-    if (at != null && isVisiting) positionOrigin = at.place.origin
+    val wasVisiting = isVisiting
+    if (at != null && wasVisiting) positionOrigin = at.place.origin
     changingWhoMovesThePage { visit = null }
     wayBack = null
+    // Cut into pages while they were at the linked place, where nothing scrolls
+    // the voice back into view.
+    if (at != null && wasVisiting && !scrolls && lookedAway) pagesAgainAfterLookingAway()
 }
 
 /**

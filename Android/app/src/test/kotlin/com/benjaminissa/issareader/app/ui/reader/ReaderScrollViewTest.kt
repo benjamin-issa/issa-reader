@@ -7,6 +7,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -332,10 +333,7 @@ class ReaderScrollViewTest {
             runBlocking { model.go(toChapter = 0, charOffset = checkNotNull(model.layout).text.indexOf("Paragraph 6 "), marking = 5) }
             model.scroll.glide = 200.0 * density
         }
-        repeat(6) {
-            Shadows.shadowOf(Looper.getMainLooper()).idle()
-            compose.mainClock.advanceTimeByFrame()
-        }
+        frames(12) { model.scroll.glide < 200 * density }
         val gliding = model.scroll.glide
         assertTrue("$gliding", gliding > 0 && gliding < 200 * density)
         compose.runOnUiThread { model.scrollBy(10.0) }
@@ -345,6 +343,20 @@ class ReaderScrollViewTest {
             assertEquals("the glide went on under the finger", top, model.scroll.drawnTop)
         }
         compose.mainClock.autoAdvance = true
+    }
+
+    /**
+     * Goes on by up to [most] frames, and stops at the one where [until] is so.
+     * For a test that holds the clock: what was written outside a frame is only
+     * heard of once it has been given out, which nothing else here does in time.
+     */
+    private fun frames(most: Int, until: () -> Boolean) {
+        repeat(most) {
+            if (until()) return
+            Snapshot.sendApplyNotifications()
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            compose.mainClock.advanceTimeByFrame()
+        }
     }
 
     /** Long enough for whatever other threads and the main one have between them to be done with. */
@@ -404,19 +416,26 @@ class ReaderScrollViewTest {
         compose.mainClock.autoAdvance = false
         val press = compose.onNodeWithTag("reader.scroll.next").fetchSemanticsNode().config[SemanticsActions.OnClick].action
         compose.runOnUiThread { checkNotNull(press)() }
-        var frames = 0
-        while (model.chapterIndex == 0 && frames++ < 200) {
-            compose.mainClock.advanceTimeByFrame()
-            Shadows.shadowOf(Looper.getMainLooper()).idle()
-        }
+        frames(200) { model.chapterIndex == 1 }
         assertEquals(1, model.chapterIndex)
         repeat(8) {
-            compose.mainClock.advanceTimeByFrame()
-            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            frames(1) { false }
             assertNull("laid out in the frames of the turn", model.neighbours[true]?.takeIf { it.origin == 1 })
         }
         compose.mainClock.autoAdvance = true
         await { model.neighbours[true]?.origin == 1 }
+    }
+
+    /** Its foot may be on screen at once, and would say "Keep reading" there until it is known what is next. */
+    @Test
+    fun `a chapter gone to from a list has the next one got ready at once`() {
+        val model = show()
+        compose.mainClock.autoAdvance = false
+        compose.runOnUiThread { runBlocking { model.go(toChapter = 1) } }
+        // Well inside the quarter of a second a pull has to wait.
+        frames(10) { model.neighbours[true]?.origin == 1 }
+        assertEquals(1, model.neighbours[true]?.origin)
+        compose.mainClock.autoAdvance = true
     }
 
     /** What a system gesture, a call or the notification shade does to a finger. It ends in the scroll as a lift does. */
