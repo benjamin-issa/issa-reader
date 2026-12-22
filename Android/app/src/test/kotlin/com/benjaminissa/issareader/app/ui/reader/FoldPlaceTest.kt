@@ -10,6 +10,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -175,4 +176,56 @@ class FoldPlaceTest {
         }
         assertSame("never opened again", ReaderModel.Phase.Ready, model.phase)
     }
+
+    /**
+     * A fold lays the chapter out more than once, and the last of them can keep
+     * the page number while changing every word on it. The page was drawn again
+     * and TalkBack was left with the words of the layout before, for as long as
+     * the reader stayed there (1.13.0, found by the fold walk).
+     */
+    @Test
+    fun `a reflow that keeps the page number is read aloud and counted as it is drawn`() {
+        val opened = ReaderOpening(Fixtures.epub("alice.epub").readBytes()).also { opening = it }
+        val style = ReaderStyle(progressDisplay = ReaderStyle.ProgressDisplay.CHAPTER_PAGE)
+        val model = opened.model(scope, Dispatchers.Main, style = style, scale = density.toDouble())
+        val defaults = InMemoryKeyValueStore().apply {
+            putBoolean(SEEN_COACH_KEY, true)
+            putBoolean(SEEN_NARRATION_TIP_KEY, true)
+        }
+        val settings = PlaybackSettings(InMemoryKeyValueStore()).apply { readerStyle = style }
+        display = cover
+        compose.setContent {
+            IssaTheme(darkTheme = false) {
+                Box(Modifier.size(display.width, display.height)) {
+                    ReaderView(
+                        model, ReaderEnvironment(settings, testFonts, defaults, appScope = scope),
+                        onClose = {},
+                        insets = ReaderInsets.Edges(40.dp, 24.dp),
+                    )
+                }
+            }
+        }
+        compose.waitUntil(30_000) { model.phase == ReaderModel.Phase.Ready }
+        settle()
+        compose.runOnIdle { runBlocking { model.go(2) } }
+        settle()
+        val page = model.pageIndex
+        val count = model.pageCount
+        val words = model.spokenPageText
+        assertEquals(words, spoken("reader.page"))
+        assertEquals("Page ${page + 1} of $count", spoken("reader.progress"))
+
+        // The window's own last word, after the size the screen was composed at.
+        compose.runOnIdle { runBlocking { model.resize(model.pageSize.copy(height = model.pageSize.height / 2)) } }
+        settle()
+        assertEquals("the page number is kept", page, model.pageIndex)
+        assertTrue("the chapter has more pages", model.pageCount > count)
+        assertTrue("the page holds fewer words", model.spokenPageText.length < words.length)
+        assertEquals("what TalkBack reads is what is drawn", model.spokenPageText, spoken("reader.page"))
+        assertEquals("the footer counts the pages there are", "Page ${page + 1} of ${model.pageCount}", spoken("reader.progress"))
+    }
+
+    /** What TalkBack is given to say, under a tag. */
+    private fun spoken(tag: String): String = compose.onNodeWithTag(tag, useUnmergedTree = true)
+        .fetchSemanticsNode().config[SemanticsProperties.ContentDescription].single()
 }

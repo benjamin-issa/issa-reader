@@ -1382,11 +1382,24 @@ class ReaderModel(
         return PageJump.LANDED
     }
 
-    val pageCount: Int get() = layout?.pages?.size ?: 0
+    /**
+     * The chapter's pages as they are cut now. A reflow cuts new ones inside
+     * the layout it has, and can keep the page number, and then nothing Compose
+     * watches has changed: the page was drawn again, and TalkBack went on
+     * reading the words of the pages before. Reading the revision is what has
+     * everything that asks for a page ask again.
+     */
+    private val pages: List<RenderedPage>
+        get() {
+            layoutRevision
+            return layout?.pages.orEmpty()
+        }
+
+    val pageCount: Int get() = pages.size
 
     /** The page on screen; in a chapter that scrolls, the whole lines in view, which are no page of its own. */
     val currentPage: RenderedPage?
-        get() = layout?.let { if (scrolls) scroll.page else it.pages.getOrNull(pageIndex) }
+        get() = if (scrolls) layout?.let { scroll.page } else pages.getOrNull(pageIndex)
 
     /** The character a save names the reader's place by: the page's first, or the one a chapter that scrolls is held by. */
     internal val placeOffset: Int? get() = currentPage?.let { if (scrolls) scroll.anchor else it.characterRange.location }
@@ -1402,7 +1415,7 @@ class ReaderModel(
      * The right page of a spread, when there is one: null with one page
      * shown, and on a chapter's last page when it falls on the left.
      */
-    val facingPage: RenderedPage? get() = if (pagesShown > 1) layout?.pages?.getOrNull(pageIndex + 1) else null
+    val facingPage: RenderedPage? get() = if (pagesShown > 1) pages.getOrNull(pageIndex + 1) else null
 
     /** Every page on screen, left to right. */
     val shownPages: List<RenderedPage> get() = listOfNotNull(currentPage, facingPage)
