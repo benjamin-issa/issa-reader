@@ -99,7 +99,9 @@ internal fun PageContent(
                     SelectionMenu(
                         model,
                         Modifier.align(Alignment.BottomCenter).padding(bottom = Metrics.spacing24 + clearOfFooter).testTag("reader.selectionMenu"),
-                        onAsk = onAskAbout,
+                        // Not for words past a voice they have scrolled ahead
+                        // of: Ask would open without them.
+                        onAsk = onAskAbout?.takeIf { !model.voiceHasThePlace || model.askSelection() != null },
                         onLookUp = onLookUp,
                     )
                 }
