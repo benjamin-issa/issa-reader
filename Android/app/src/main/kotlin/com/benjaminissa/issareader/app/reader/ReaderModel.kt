@@ -605,9 +605,9 @@ class ReaderModel(
         private set
 
     /** Where the last reflow left the reader, in characters, and the page that landed on: see [relayoutCurrentChapter]. */
-    private var reflowPlace: ReflowPlace? = null
+    internal var reflowPlace: ReflowPlace? = null
 
-    private data class ReflowPlace(val offset: Int, val chapter: Int, val page: Int)
+    internal data class ReflowPlace(val offset: Int, val chapter: Int, val page: Int)
 
     /** Exactly which page is on screen. */
     data class PageKey(val chapter: Int, val page: Int, val revision: Int)
@@ -661,7 +661,6 @@ class ReaderModel(
      * the move that produced the position.
      */
     internal var positionOrigin: PositionOrigin = PositionOrigin.CHOSEN
-        private set
 
     /** The narrated sentence the server said we were on: the one anchor the audio clock can use directly. */
     private var restoredSentenceId: String? = null
@@ -884,7 +883,7 @@ class ReaderModel(
     private var firstUnsavedChangeAt: Double? = null
 
     /** The href of the spine item currently loaded, when there is one. */
-    private val currentSpineHref: String?
+    internal val currentSpineHref: String?
         get() {
             val epubPackage = epubPackage ?: return null
             return epubPackage.spine.getOrNull(chapterIndex)?.href
@@ -1188,7 +1187,7 @@ class ReaderModel(
     fun isShown(page: Int): Boolean = page >= pageIndex && page < pageIndex + maxOf(pagesShown, 1)
 
     /** The page a point was made on: the right page of a spread when [facing]. */
-    private fun page(facing: Boolean): RenderedPage? = if (facing) facingPage else currentPage
+    internal fun page(facing: Boolean): RenderedPage? = if (facing) facingPage else currentPage
 
     /** What `open` reads the book from: the server's edition, or the reader's own copy. */
     /**
@@ -2495,7 +2494,7 @@ class ReaderModel(
     private var entryWhenHidden: SmilEntry? = null
 
     /** Puts the page on the sentence the voice is on. */
-    private suspend fun turnToNarration() {
+    internal suspend fun turnToNarration() {
         val entry = readalong?.activeEntry ?: return
         followNarration(entry.textHref, entry.fragmentId, because = PageMove.RETURN_TO_VOICE)
         // In the voice's own chapter only.
@@ -2770,7 +2769,7 @@ class ReaderModel(
      * @param reason why, for the landing it makes: on the page holding
      *   [restoring], or the chapter's first.
      */
-    private suspend fun loadChapter(index: Int, reason: PageMove, restoring: ReadiumLocator? = null): Boolean {
+    internal suspend fun loadChapter(index: Int, reason: PageMove, restoring: ReadiumLocator? = null): Boolean {
         val epubPackage = epubPackage ?: return false
         if (index !in epubPackage.spine.indices) return false
         val key = neighbourKey
@@ -3332,7 +3331,14 @@ class ReaderModel(
      * and never rectangles, so a re-flow in place cannot leave them stale.
      */
     private var anchoredRanges: Map<String, TextRange> = emptyMap()
-    private var selectionAnchor: Int? = null
+
+    /**
+     * The character the selection was begun on: the one under the finger, not
+     * where the sentence it chose begins. Null when a jump left the words
+     * marked and nobody pressed them.
+     */
+    internal var selectionAnchor: Int? = null
+        private set
 
     /**
      * Whether the selection on the page is one the reader made with their own
@@ -3546,7 +3552,7 @@ class ReaderModel(
 
     // Progress
 
-    private fun scheduleSave() {
+    internal fun scheduleSave() {
         val now = System.nanoTime() / 1e9
         val first = firstUnsavedChangeAt
         if (first != null && now - first >= SAVE_MAXIMUM_WAIT) {
@@ -3663,7 +3669,7 @@ class ReaderModel(
      * @property isVoicesOwn whether this is the voice's place and not the
      *   page's: see [followSuspended].
      */
-    private class PlaceToSave(
+    internal class PlaceToSave(
         val locator: ReadiumLocator,
         val chapter: Int,
         val range: TextRange,
@@ -3676,7 +3682,7 @@ class ReaderModel(
      * Where the reader is, for a save: the page on screen, unless the voice
      * has gone on without the page, when it is the voice's sentence.
      */
-    private fun placeToSave(): PlaceToSave? {
+    internal fun placeToSave(): PlaceToSave? {
         voicesOwnPlace()?.let { return it }
         val layout = layout ?: return null
         val page = currentPage ?: return null
