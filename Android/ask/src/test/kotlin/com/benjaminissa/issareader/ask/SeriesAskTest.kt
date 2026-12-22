@@ -279,11 +279,52 @@ class SeriesAskTest {
         // answer that was withheld. A follow-up in a series carries the
         // follow-up reminder and then the series' search note, is asked under
         // the series' instructions, and is not told again where the reader is.
-        assertEquals(2, model.received.size)
-        val followUp = model.received.last()
+        //
+        // Three: the withheld answer was asked for once more ([AskAgainTest]),
+        // with the same prompt and the note.
+        assertEquals(3, model.received.size)
+        val followUp = model.received[1]
+        assertEquals(withAskAgainNote(followUp.prompt, plain = false), model.received.last().prompt)
         assertTrue(followUp.prompt.contains(AskPromptBuilder.followUpReminder + " " + AskPromptBuilder.seriesSearchNote))
         assertFalse(followUp.prompt.contains("partway through Book 2"))
         assertTrue(followUp.instructions.endsWith(AskPromptBuilder.seriesInstructionsAddendum))
+    }
+
+    /**
+     * Varek and Mirella are in Book 2's unread chapter, and in the preview of
+     * it at the back of Book 1. Torin is only in Book 1. Swift's is in
+     * `AskAgainTests`.
+     */
+    @Test
+    fun aSeriesQuestionsSecondAnswerIsHeldToEveryBookTheReaderHasRead() = inDirectory { dir ->
+        val (book1, book2) = makeSeriesBooks(dir)
+        val store = AskIndexStore(dir, paratextFilteringEnabled = false)
+        val boundary = ReadingBoundary(spineIndex = 0, charOffset = 100_000)
+        val scope = makeScope(book1, book2, boundary)
+
+        for ((second, isAnswered) in listOf(
+            "Torin was the captain of the Iron Watch, and taught Kestrel to read the stars.\nSources: 1" to true,
+            "Torin was a captain, and is avenged when Mirella is found.\nSources: 1" to false,
+        )) {
+            val model = ScriptedAnswerModel(
+                turns = listOf(
+                    ScriptedAnswerModel.Turn.answer("Torin warned Kestrel about Varek.\nSources: 1"),
+                    ScriptedAnswerModel.Turn.answer(second),
+                    ScriptedAnswerModel.Turn.answer("Torin had a silver compass.\nSources: 1"),
+                ),
+                contextSize = 200_000,
+                runsItsOwnToolLoop = true,
+            )
+            val engine = AskEngine.forQuestion(
+                model, store, scope, profile = AskProfile.provider(ProviderKind.OPENAI, AskProfile.ContextShape.PASSAGES),
+            )
+            val answer = answered(engine, "Who is Torin?", book2, boundary)
+            assertEquals(second, !isAnswered, answer.notYetRevealed)
+            assertEquals(second, !isAnswered, answer.sources.isEmpty())
+            val calls = model.received
+            assertEquals(second, 2, calls.size)
+            assertEquals(second, withAskAgainNote(calls[0].prompt, plain = false), calls[1].prompt)
+        }
     }
 
     /** A recap that names someone, by keyword, searches for them instead of returning the last pages read. */

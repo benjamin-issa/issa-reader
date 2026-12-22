@@ -953,7 +953,9 @@ class SemanticRetrieverTest {
             )
             val leakyEngine = AskEngine.forQuestion(leaky, store, source.bookUuid, boundary, profile = profile, embedder = embedder)
             val vetted = answer(drain(leakyEngine.ask("What did Alice follow?", source, boundary)).events)
-            assertEquals(1, leaky.received.size)
+            // Asked once more ([AskAgainTest]) with the excerpts it had, so
+            // the question is embedded once however often the model is asked.
+            assertEquals(2, leaky.received.size)
             assertEquals(queriesBefore + 1, embedder.queries)
             assertTrue(vetted!!.notYetRevealed)
             assertTrue(vetted.sources.isEmpty())
