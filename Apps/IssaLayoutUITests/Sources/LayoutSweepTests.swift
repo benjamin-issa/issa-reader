@@ -2084,8 +2084,8 @@ final class LayoutSweepTests: XCTestCase {
     ///
     /// Narration is started from the footer's own play button, which is how a
     /// reader starts it; the fixture's audio is a placeholder, so nothing is
-    /// heard, but the sentence is lit all the same. Paused again before the
-    /// menu is opened, so the marker is the only thing the item depends on.
+    /// heard, but the sentence is lit all the same. It has come to rest before
+    /// the menu is opened, so the marker is the only thing the item depends on.
     ///
     /// The enabled state is read only at standard text sizes: at an
     /// accessibility size the menu's rows are not buttons to the tree, and
@@ -2111,10 +2111,10 @@ final class LayoutSweepTests: XCTestCase {
         // the book and stop before a poll ever sees "Pause narration". It
         // failed that way on every 375-point phone, from a reader resumed in
         // the last chapter. What it leaves behind is the lit sentence, which
-        // is what this test is about, so the pause is taken if it is seen and
-        // not required.
-        let pause = app.buttons["Pause narration"].firstMatch
-        if pause.waitForExistence(timeout: 5) { pause.tap() }
+        // is what this test is about, so it is left to come to rest by itself.
+        // Tapping the pause when it was seen failed on the 17 Pro Max (22 Dec
+        // 2026): the narration ended between the look and the tap.
+        _ = app.buttons["Pause narration"].firstMatch.waitForExistence(timeout: 5)
         guard app.buttons["Play narration"].firstMatch.waitForExistence(timeout: 60) else {
             capture(app, "readerStopNotStarted")
             return XCTFail("narration never came to rest, so there is no marker to clear")
