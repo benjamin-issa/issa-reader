@@ -419,6 +419,20 @@ class ReaderScrollViewTest {
         await { model.neighbours[true]?.origin == 1 }
     }
 
+    /** Its foot may be on screen at once, and would say "Keep reading" there until it is known what is next. */
+    @Test
+    fun `a chapter gone to from a list has the next one got ready at once`() {
+        val model = show()
+        compose.mainClock.autoAdvance = false
+        compose.runOnUiThread { runBlocking { model.go(toChapter = 1) } }
+        repeat(4) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            compose.mainClock.advanceTimeByFrame()
+        }
+        assertEquals(1, model.neighbours[true]?.origin)
+        compose.mainClock.autoAdvance = true
+    }
+
     /** What a system gesture, a call or the notification shade does to a finger. It ends in the scroll as a lift does. */
     @Test
     fun `a touch the system takes away springs back, however far it was pulled`() {

@@ -311,6 +311,9 @@ internal class ScrollingPage(
     /** Whether one chapter is giving way to another, and a touch has nothing to hold. */
     private var busy = false
 
+    /** Whether it is a pull or the button that is bringing the next chapter, with an animation to keep clear of. */
+    val isTurning: Boolean get() = busy
+
     /** The turn under way, which a scroll calls off while it is only waiting. */
     private var turning: Job? = null
 
