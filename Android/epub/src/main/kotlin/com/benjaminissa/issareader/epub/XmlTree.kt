@@ -31,9 +31,36 @@ class EpubXmlNode internal constructor(
 
     var parent: EpubXmlNode? = null
 
+    /**
+     * For a link copied out of its document into a note: which of the
+     * document's links it is, so that a link in a note can be followed from the
+     * file it was written in. Null for a node in a document, whose number is
+     * where it stands. See [ChapterMarkup.links].
+     */
+    var linkOrdinal: Int? = null
+        internal set
+
     internal fun add(child: EpubXmlNode) {
         child.parent = this
         childNodes.add(child)
+    }
+
+    /**
+     * Takes a child out, leaving the words around it: its tail belongs to this
+     * element, not to the child.
+     */
+    internal fun remove(child: EpubXmlNode) {
+        val index = childNodes.indexOfFirst { it === child }
+        if (index < 0) return
+        if (index == 0) text += child.tail else childNodes[index - 1].tail += child.tail
+        child.tail = ""
+        child.parent = null
+        childNodes.removeAt(index)
+    }
+
+    /** Takes out every child from [index] on, and the words after each. */
+    internal fun removeChildren(index: Int) {
+        while (childNodes.size > index) childNodes.removeAt(childNodes.size - 1).parent = null
     }
 
     fun children(localName: String): List<EpubXmlNode> = childNodes.filter { it.name == localName }

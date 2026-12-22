@@ -1,0 +1,391 @@
+import Foundation
+import Testing
+
+@testable import IssaEPUB
+
+/// Which links are notes, and what of the book is shown for one. `NoteFinderTest`
+/// in `Android/epub` holds the Kotlin client to the same cases.
+@Suite("Telling a note from a link")
+struct NoteFinderTests {
+    // MARK: - Reaching the code
+
+    static func fixture(_ path: String) throws -> EPUBPackage {
+        // The Franklin book is IssaAsk's. Read where it lies, so there is one copy.
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        return try EPUBPackage.open(url: root.appending(path: path))
+    }
+
+    static func notes() throws -> EPUBPackage {
+        let path = "IssaEPUB/Tests/Fixtures/notes.epub"
+        return try #require(
+            try? fixture(path), "no \(path); python3 -I make-notes-epub.py, beside it, writes it")
+    }
+
+    /// A document's links as `(ordinal, href)`.
+    static func links(in href: String, of package: EPUBPackage) throws -> [EPUBXMLNode] {
+        ChapterMarkup.links(in: try EPUBXML.parse(
+            package.archive.read(href), substitutingHTMLEntities: true))
+    }
+
+    /// The note a link in the fixture leads to, found by the link's own href.
+    static func note(
+        _ href: String, in document: String, of package: EPUBPackage,
+    ) throws -> BookNote? {
+        let ordinal = try #require(links(in: document, of: package).firstIndex { $0["href"] == href })
+        return NoteFinder.note(forLink: ordinal, in: document, of: package)
+    }
+
+    /// What a note says, with a `|` between its elements.
+    static func words(_ note: BookNote?) -> String? {
+        note.map(\.elements)?
+            .map { $0.allText.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
+            .joined(separator: " | ")
+    }
+
+    /// Follows the first link in a body written here. Other files are given as
+    /// `name: body`.
+    static func follow(
+        _ body: String, link: Int = 0, others: [String: String] = [:],
+    ) throws -> BookNote? {
+        func document(_ name: String, _ body: String) -> NoteFinder.Document? {
+            let source = "<html><body>\(body)</body></html>"
+            guard let root = try? EPUBXML.parse(Data(source.utf8), substitutingHTMLEntities: true)
+            else { return nil }
+            return NoteFinder.Document(href: name, root: root)
+        }
+        let source = try #require(document("ch.xhtml", body))
+        let search = NoteFinder.Search(reference: try #require(source.links.dropFirst(link).first), in: source) {
+            name in others[name].flatMap { document(name, $0) }
+        }
+        return search?.note(at: .place(spineIndex: 0, fragment: nil))
+    }
+
+    // MARK: - The rule
+
+    @Test("a note's number, in every dress it is printed in", arguments: [
+        ("1", "1"), ("42", "42"), ("1234", "1234"), ("[3]", "3"), ("(3)", "3"), ("[ 3 ]", "3"),
+        ("327.", "327"), ("[3].", "3"), ("3)", "3"), (" 7 ", "7"), ("\u{B9}\u{B2}", "12"),
+        ("iv", "iv"), ("XIV", "XIV"), ("[xii]", "xii"), ("mdcclxxvi", "mdcclxxvi"),
+        ("a", "a"), ("B", "B"), ("*", "*"), ("**", "**"), ("\u{2020}", "\u{2020}"),
+        ("\u{2021}", "\u{2021}"), ("\u{A7}", "\u{A7}"), ("[*]", "*"),
+    ])
+    func markers(_ label: String, _ marker: String) {
+        #expect(NoteFinder.marker(in: label) == marker)
+    }
+
+    @Test("words, pages and dates are not a note's number", arguments: [
+        "", " ", "12345", "note 3", "page 3", "ab", "iiii", "vx", "here", "3a", "1, 2", "*\u{2020}", "****",
+        "[]", "()", "[3", "\u{21A9}", "1.2", "-", "Chapter",
+    ])
+    func notMarkers(_ label: String) {
+        #expect(NoteFinder.marker(in: label) == nil)
+    }
+
+    @Test("a way back the publisher marked is a jump, whatever it leads to")
+    func markedWayBack() throws {
+        #expect(try Self.follow("""
+        <aside epub:type="footnote" xmlns:epub="e" id="r"><p>Text</p></aside><p>x <a role="doc-backlink" href="#r">1</a></p>
+        """) == nil)
+    }
+
+    @Test("a reference the publisher marked is a note, whatever it is printed as", arguments: [
+        #"epub:type="noteref""#, #"role="doc-noteref""#, #"epub:type="other noteref""#,
+    ])
+    func markedReference(_ mark: String) throws {
+        let note = try Self.follow("""
+        <p xmlns:epub="e">The <a \(mark) href="#n">quay</a> at noon.</p><h2>Notes</h2><p id="n">A stone one.</p>
+        """)
+        #expect(Self.words(note) == "A stone one.")
+        #expect(note?.marker == nil)
+    }
+
+    @Test("a link into something the publisher marked as a note is one", arguments: [
+        #"epub:type="footnote""#, #"epub:type="endnote""#, #"epub:type="rearnote""#, #"epub:type="note""#,
+        #"role="doc-footnote""#, #"role="doc-endnote""#,
+    ])
+    func markedNote(_ mark: String) throws {
+        let note = try Self.follow("""
+        <p xmlns:epub="e">The quay<a href="#n">9</a></p>
+        <div xmlns:epub="e" \(mark)><p>9. <span id="n">A stone</span> one.</p> <p>Long gone.</p></div>
+        """)
+        #expect(Self.words(note) == "A stone one. Long gone.")
+        #expect(note?.marker == "9")
+        #expect(note?.isCut == false)
+    }
+
+    @Test("the list that holds the notes is not a note")
+    func listOfNotes() throws {
+        #expect(try Self.follow("""
+        <p>The quay<a href="#all">9</a></p>
+        <section xmlns:epub="e" epub:type="endnotes" id="all"><p>One.</p><p>Two.</p></section>
+        """) == nil)
+    }
+
+    @Test("without the publisher's word, a number that is led back to is a note")
+    func unmarked() throws {
+        let note = try Self.follow("""
+        <p>The quay<a id="r" href="#n">[9]</a> at noon.</p><p id="n"><a href="#r">[9]</a> A stone one.</p>
+        """)
+        #expect(Self.words(note) == "A stone one.")
+        #expect(note?.marker == "9")
+    }
+
+    /// Each of these is one thing short of the case above.
+    @Test("a number that is one thing short of a note is a jump", arguments: [
+        // Nothing leads back.
+        "<p>The quay<a id=\"r\" href=\"#n\">9</a></p><p id=\"n\">9 A stone one.</p>",
+        // It leads back to somewhere else.
+        "<p>The quay<a id=\"r\" href=\"#n\">9</a></p><p id=\"q\">Another.</p><p id=\"n\"><a href=\"#q\">9</a> A stone one.</p>",
+        // It is a word.
+        "<p>The <a id=\"r\" href=\"#n\">quay</a></p><p id=\"n\"><a href=\"#r\">9</a> A stone one.</p>",
+        // It opens its paragraph, as a note's own number does.
+        "<p><a id=\"r\" href=\"#n\">9</a> The quay.</p><p id=\"n\">Built in stone.<a href=\"#r\">9</a></p>",
+        // It leads to a heading, or to a whole section, that leads back.
+        "<p>See part <a id=\"r\" href=\"#n\">9</a></p><h2 id=\"n\"><a href=\"#r\">Part 9</a></h2>",
+        "<p>See part <a id=\"r\" href=\"#n\">9</a></p><section id=\"n\"><p><a href=\"#r\">Back</a></p></section>",
+        // It leads to the paragraph it is in.
+        "<p id=\"n\">The quay <a id=\"r\" href=\"#n\">9</a></p>",
+        // It leads nowhere, or to a file and not a place in it.
+        "<p>The quay<a href=\"#gone\">9</a></p>",
+        "<p>The quay<a href=\"ch.xhtml\">9</a></p>",
+        "<p>The quay<a href=\"https://example.org/#n\">9</a></p><p id=\"n\">x</p>",
+    ])
+    func oneThingShort(_ body: String) throws {
+        #expect(try Self.follow(body) == nil)
+    }
+
+    // MARK: - Real books
+
+    /// Counted by hand from the book's own markup: 119 notes, each with its
+    /// reference and its way back, and 43 numbers in the index and the text that
+    /// lead to a page.
+    @Test("Franklin's Autobiography: every note, no way back, no page number")
+    func franklin() throws {
+        let package = try Self.fixture("IssaAsk/Tests/Fixtures/franklin.epub")
+        // Each file read once, not once for each of its links.
+        var documents: [String: NoteFinder.Document] = [:]
+        for href in Set(package.spine.map(\.href)) {
+            documents[href] = NoteFinder.Document(href: href, root: try EPUBXML.parse(
+                package.archive.read(href), substitutingHTMLEntities: true))
+        }
+        var notes = 0
+        var waysBack = 0
+        var others = 0
+        for (href, document) in documents {
+            for (ordinal, link) in document.links.enumerated()
+                where NoteFinder.marker(in: link.allText) != nil {
+                let note = NoteFinder.note(forLink: ordinal, in: href, of: package) { documents[$0] }
+                let target = link["href"] ?? ""
+                if target.contains("#Footnote_") {
+                    notes += 1
+                    let words = try #require(Self.words(note), "\(target) is a note and was not found to be")
+                    // Its own number and its way back are gone, and there is
+                    // something left.
+                    #expect(!words.isEmpty && !words.hasPrefix("["), "\(target): \(words.prefix(20))")
+                } else if target.contains("#FNanchor_") {
+                    waysBack += 1
+                    #expect(note == nil, "\(target) is the way back")
+                } else {
+                    others += 1
+                    #expect(note == nil, "\(target) is a page")
+                }
+            }
+        }
+        #expect(notes == 119)
+        #expect(waysBack == 119)
+        #expect(others == 43)
+    }
+
+    @Test("books with no notes have none", arguments: ["alice", "time-machine"])
+    func noNotes(_ name: String) throws {
+        let package = try Self.fixture("IssaEPUB/Tests/Fixtures/\(name).epub")
+        var followed = 0
+        for href in Set(package.spine.map(\.href)) {
+            for ordinal in try Self.links(in: href, of: package).indices {
+                followed += 1
+                #expect(NoteFinder.note(forLink: ordinal, in: href, of: package) == nil)
+            }
+        }
+        #expect(followed > 10)
+    }
+
+    // MARK: - What is shown
+
+    @Test("a marked note loses its number and keeps its italics")
+    func markedNoteText() throws {
+        let note = try #require(try Self.note("#n1", in: "OEBPS/ch1.xhtml", of: Self.notes()))
+        #expect(note.marker == "1")
+        #expect(Self.words(note) == "Forty by her own count. The board counted thirty-eight.")
+        #expect(note.elements.first?.firstDescendant(named: "i")?.allText == "board")
+        #expect(note.place == .place(spineIndex: 0, fragment: "n1"))
+        #expect(note.href == "OEBPS/ch1.xhtml")
+        #expect(note.isCut == false)
+    }
+
+    @Test("a note of several paragraphs is shown whole, with its picture")
+    func severalParagraphs() throws {
+        let note = try #require(try Self.note("#n2", in: "OEBPS/ch1.xhtml", of: Self.notes()))
+        let words = try #require(Self.words(note))
+        #expect(words.hasPrefix("The board met on the first Tuesday"))
+        #expect(words.hasSuffix("Nobody else would sit in it."))
+        #expect(note.elements.first?.firstDescendant(named: "img")?["src"] == "images/plan.png")
+        #expect(note.isCut == false)
+    }
+
+    @Test("an endnote in the next file is that one and not the list it is in")
+    func nextFile() throws {
+        let note = try #require(try Self.note("notes.xhtml#en1", in: "OEBPS/ch1.xhtml", of: Self.notes()))
+        #expect(Self.words(note) == "The inspector's report calls it \"a decorative border\".")
+        #expect(note.place == .place(spineIndex: 2, fragment: "en1"))
+        #expect(note.href == "OEBPS/notes.xhtml")
+    }
+
+    @Test("an unmarked note is found in the same file, the next one, and at the end of a line")
+    func unmarkedInFixture() throws {
+        let package = try Self.notes()
+        #expect(Self.words(try Self.note("ch2.xhtml#Footnote_1", in: "OEBPS/ch2.xhtml", of: package))
+            == "Forty-one feet and a hand, by the builder's own stick.")
+        #expect(Self.words(try Self.note("notes.xhtml#Footnote_2", in: "OEBPS/ch2.xhtml", of: package))
+            == "Foul was anything the ferryman's knee said it was.")
+        let last = try Self.note("notes.xhtml#Footnote_3", in: "OEBPS/ch2.xhtml", of: package)
+        #expect(Self.words(last) == "At eleven minutes past four, in December.")
+        #expect(last?.marker == "*")
+    }
+
+    @Test("two passages that point at each other are not a note, nor is a chapter's number")
+    func crossReferences() throws {
+        let package = try Self.notes()
+        for href in ["#rule", "#rule-from", "notes.xhtml#h3"] {
+            #expect(try Self.note(href, in: "OEBPS/ch2.xhtml", of: package) == nil, "\(href)")
+        }
+        #expect(try Self.note("ch2.xhtml#to-3", in: "OEBPS/notes.xhtml", of: package) == nil)
+    }
+
+    @Test("a note in a file with no page can be read, and has no page to go to")
+    func looseFile() throws {
+        let note = try #require(try Self.note("loose.xhtml#x1", in: "OEBPS/ch2.xhtml", of: Self.notes()))
+        #expect(Self.words(note) == "They were found in the bucket.")
+        #expect(note.place == .offSpine(href: "OEBPS/loose.xhtml", fragment: "x1"))
+    }
+
+    /// The danger of the rule: two scenes that refer to each other by number.
+    @Test("a note known only by its number never shows more than its own paragraph")
+    func onlyItsOwnParagraph() throws {
+        let note = try #require(try Self.follow("""
+        <p class="a">As told before<a id="r" href="#n">2</a>.</p>
+        <div id="n"><p><a href="#r">2</a> The boat was late.</p><p>And the captain was dead.</p></div>
+        """))
+        #expect(Self.words(note) == "The boat was late.")
+        #expect(note.isCut, "there is more, and the panel has to be able to say so")
+    }
+
+    @Test("an item's second paragraph belongs to a marked reference's note, and the next item does not")
+    func listItem() throws {
+        let note = try Self.follow("""
+        <p>One<a role="doc-noteref" href="#n">1</a></p>
+        <ol><li><p id="n">First.</p> <p>Second.</p></li><li><p id="m">Other.</p></li></ol>
+        <p>Two<a role="doc-noteref" href="#m">2</a></p>
+        """)
+        #expect(Self.words(note) == "First. Second.")
+    }
+
+    @Test("a note set as plain paragraphs runs to the next one")
+    func plainParagraphs() throws {
+        let others = ["n.xhtml": """
+        <p class="n"><a id="n1"/>1. First.</p><p class="n">More of it.</p><blockquote>Quoted.</blockquote>
+        <p class="n"><a id="n2"/>2. Second.</p><p class="end">The End.</p>
+        """]
+        let body = """
+        <p>One<a role="doc-noteref" href="n.xhtml#n1">1</a>
+        and two<a role="doc-noteref" href="n.xhtml#n2">2</a></p>
+        """
+        #expect(Self.words(try Self.follow(body, others: others)) == "First. | More of it. | Quoted.")
+        #expect(Self.words(try Self.follow(body, link: 1, others: others)) == "Second.")
+    }
+
+    @Test("a note set as a term and its meaning shows the meaning")
+    func definitionList() throws {
+        let note = try Self.follow("""
+        <p>One<a role="doc-noteref" href="#n">1</a> two<a role="doc-noteref" href="#m">2</a></p>
+        <dl><dt id="n">1</dt><dd>First.</dd><dt id="m">2</dt><dd>Second.</dd></dl>
+        """)
+        #expect(Self.words(note) == "First.")
+    }
+
+    @Test("a number that opens a note is taken off only when it is the note's number", arguments: [
+        ("<sup>1</sup> Quayside.", "Quayside."), ("[1] Quayside.", "Quayside."), ("1. Quayside.", "Quayside."),
+        ("1\u{A0}Quayside.", "Quayside."), ("<b>1</b>. Quayside.", "Quayside."), ("(1) Quayside.", "Quayside."),
+        ("1 May 1790.", "1 May 1790."), ("1.5 miles.", "1.5 miles."), ("12 men.", "12 men."),
+        ("Quayside 1.", "Quayside 1."),
+    ])
+    func leadingNumber(_ written: String, _ shown: String) throws {
+        let note = try Self.follow("""
+        <p>One<a role="doc-noteref" href="#n">1</a></p><h2>Notes</h2><p id="n">\(written)</p>
+        """)
+        #expect(Self.words(note) == shown)
+    }
+
+    @Test("every way back is taken off, and a link in the middle is kept")
+    func waysBack() throws {
+        let note = try #require(try Self.follow("""
+        <p id="p">One<a role="doc-noteref" id="r" href="#n">1</a></p><h2>Notes</h2>
+        <p id="n"><a href="#r">1</a>. See <a href="#m">note 2</a>, and wait. [<a href="#r">back</a>] <a href="#p">\u{21A9}</a></p>
+        <p id="m">2. Other.</p>
+        """))
+        #expect(Self.words(note) == "See note 2, and wait.")
+        // The kept link can still be followed from the file it was written in.
+        #expect(note.elements.flatMap { ChapterMarkup.links(in: $0) }.map(\.linkOrdinal) == [2])
+    }
+
+    @Test("a note that says nothing is a jump")
+    func emptyNote() throws {
+        #expect(try Self.follow("""
+        <p>One<a role="doc-noteref" id="r" href="#n">1</a></p><h2>Notes</h2><p id="n"><a href="#r">1</a>.</p>
+        """) == nil)
+    }
+
+    @Test("a very long note is cut between two words, and says so")
+    func longNote() throws {
+        func note(_ words: Int) throws -> BookNote? {
+            let long = String(repeating: "lamp ", count: words)
+            return try Self.follow("""
+            <p>One<a role="doc-noteref" href="#n">1</a></p>
+            <aside xmlns:epub="e" epub:type="footnote" id="n"><p>\(long)</p><p>The end.</p></aside>
+            """)
+        }
+        let short = try #require(try note(500))
+        #expect(!short.isCut)
+        #expect(Self.words(short)?.hasSuffix("The end.") == true)
+
+        let long = try #require(try note(1_100))
+        #expect(long.isCut)
+        let words = try #require(Self.words(long))
+        #expect(words.utf16.count <= NoteFinder.characterLimit + 1)
+        #expect(words.utf16.count > NoteFinder.characterLimit - 10)
+        #expect(words.hasSuffix("lamp\u{2026}"))
+    }
+
+    @Test("the book is as it was after a note is lifted out of it")
+    func bookIsUntouched() throws {
+        let source = """
+        <html><body><p>One<a role="doc-noteref" id="r" href="#n">1</a></p>
+        <p id="n"><a href="#r">1</a> Quayside.</p></body></html>
+        """
+        let root = try EPUBXML.parse(Data(source.utf8), substitutingHTMLEntities: true)
+        let before = root.allText
+        let document = NoteFinder.Document(href: "a", root: root)
+        let search = NoteFinder.Search(reference: document.links[0], in: document) { _ in nil }
+        #expect(Self.words(search?.note(at: .place(spineIndex: 0, fragment: nil))) == "Quayside.")
+        #expect(root.allText == before)
+        #expect(document.links.count == 2 && document.links.allSatisfy { $0.linkOrdinal == nil })
+    }
+
+    @Test("a link that is not there is nothing")
+    func badOrdinal() throws {
+        let package = try Self.notes()
+        #expect(NoteFinder.note(forLink: 999, in: "OEBPS/ch1.xhtml", of: package) == nil)
+        #expect(NoteFinder.note(forLink: -1, in: "OEBPS/ch1.xhtml", of: package) == nil)
+        #expect(NoteFinder.note(forLink: 0, in: "OEBPS/none.xhtml", of: package) == nil)
+    }
+}
