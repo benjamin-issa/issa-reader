@@ -37,6 +37,9 @@ final class PageTouches {
     /// throw; it has turned the page already, and must not turn it again as a
     /// tap.
     @ObservationIgnored private var movedPage = false
+    /// When a hold was recognised before anything had said where the finger is;
+    /// see `held(in:)`.
+    @ObservationIgnored private var heldSomewhere: ContinuousClock.Instant?
 
     init(model: ReaderModel, turner: PageTurner) {
         self.model = model
@@ -98,6 +101,27 @@ final class PageTouches {
 
     // MARK: - Holding, and selecting
 
+    /// Held in one place, by a recogniser that does not say where.
+    ///
+    /// The drag does, and on an iPad a finger kept quite still has been held
+    /// for some time before the drag speaks at all. `point` is then where the
+    /// touch before this one was, and going by it selected a sentence somewhere
+    /// else on the page. So the hold waits to be told.
+    func held(in placement: PagePlacement) {
+        guard touching else {
+            heldSomewhere = .now
+            return
+        }
+        held(at: point, in: placement)
+    }
+
+    /// Whether this touch, only now placed, has been held already. A hold whose
+    /// drag never came is not the next touch's.
+    private func wasHeldAlready() -> Bool {
+        defer { heldSomewhere = nil }
+        return heldSomewhere.map { $0.duration(to: .now) < .seconds(1) } ?? false
+    }
+
     /// Held in one place: selects the sentence there, for the finger to adjust.
     func held(at location: CGPoint, in placement: PagePlacement) {
         guard !movedPage, model.openNote == nil else { return }
@@ -135,6 +159,12 @@ final class PageTouches {
             touching = true
             selecting = false
             movedPage = false
+            if wasHeldAlready() {
+                point = start
+                held(at: start, in: placement)
+                // Not moved yet, so there is no end to move either.
+                if location == start { return }
+            }
         }
         point = location
         guard !selecting else {
@@ -264,12 +294,12 @@ extension View {
     /// a hold that never moves produces no drag value at all, so a sequenced
     /// pair would select nothing until the finger happened to slide.
     ///
-    /// A hold does not say where it was, so this goes by where `pageDrag` last
-    /// saw the finger, and is of no use without it.
+    /// A hold does not say where it was, so this goes by where `pageDrag` sees
+    /// the finger, and is of no use without it.
     func pageHold(_ touches: PageTouches, placement: PagePlacement) -> some View {
         simultaneousGesture(
             LongPressGesture(minimumDuration: 0.35)
-                .onEnded { _ in touches.held(at: touches.point, in: placement) },
+                .onEnded { _ in touches.held(in: placement) },
         )
     }
 }
