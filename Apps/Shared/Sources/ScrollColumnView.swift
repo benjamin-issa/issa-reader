@@ -18,9 +18,13 @@ final class ScrollWindow {
     var armings = 0
     /// Where the footer is in the view at rest, when any of it is.
     var footerFrame: ClosedRange<CGFloat>?
-    /// Where the footer's words are, in the chapter's own coordinates. They are
-    /// what is pressed: the blank beside them is the page like any other.
-    @ObservationIgnored var footerWords: CGRect?
+    /// Where the footer's words are, in the chapter's own coordinates.
+    var footerWords: CGRect?
+    /// What is pressed to go on: those words, with a finger's room round them.
+    /// The blank beside them is the page like any other.
+    var footerButton: CGRect? {
+        footerWords.map { $0.insetBy(dx: -Metrics.spacing16, dy: min(($0.height - 44) / 2, 0)) }
+    }
     /// Goes past an end of the chapter, as letting go of a pull does.
     @ObservationIgnored var goPast: ((Bool) -> Void)?
 }

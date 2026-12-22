@@ -38,20 +38,19 @@ struct ReaderScrollView: View {
             // and not of the chapter.
             .accessibilityHidden(true)
             .overlay(alignment: .top) {
-                if let place = window.footerFrame, model.hasChapter(forward: true) {
+                if let place = window.footerFrame, let button = window.footerButton, model.hasChapter(forward: true) {
                     // The way on, for a reader who cannot see it or pull it: an
                     // element beside the page and not one hidden in it. The
                     // touch is the scroll view's, which knows a tap from a
-                    // finger stopping a throw.
+                    // finger stopping a throw; and it is where that hears one.
                     Color.clear
-                        .frame(height: place.upperBound - place.lowerBound)
-                        .frame(maxWidth: .infinity)
+                        .frame(width: button.width, height: button.height)
                         .accessibilityElement()
                         .accessibilityLabel(footerLabel)
                         .accessibilityAddTraits(.isButton)
                         .accessibilityIdentifier("reader.nextChapter")
                         .accessibilityAction { window.goPast?(true) }
-                        .offset(y: place.lowerBound)
+                        .offset(y: place.lowerBound + button.minY - model.scrollExtent.content)
                         .allowsHitTesting(false)
                 }
             }
@@ -491,13 +490,12 @@ final class ChapterScroller: NSObject, UIScrollViewDelegate, UIGestureRecognizer
         }
     }
 
-    /// Whether a tap is on the words at the chapter's end, with a finger's room
-    /// round them. The band they stand in is as wide as the screen, and under a
-    /// short chapter it is most of the page.
+    /// Whether a tap is on the words at the chapter's end. The band they stand
+    /// in is as wide as the screen, and under a short chapter it is most of the
+    /// page.
     private func isOnFooterWords(_ place: CGPoint) -> Bool {
-        guard window.footerFrame != nil, let words = window.footerWords, let scrollView else { return false }
-        return words.insetBy(dx: -Metrics.spacing16, dy: min((words.height - 44) / 2, 0))
-            .contains(CGPoint(x: place.x, y: place.y + scrollView.contentOffset.y))
+        guard window.footerFrame != nil, let button = window.footerButton, let scrollView else { return false }
+        return button.contains(CGPoint(x: place.x, y: place.y + scrollView.contentOffset.y))
     }
 
     @objc private func doubleTapped() {
