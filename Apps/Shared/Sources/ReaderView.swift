@@ -1884,11 +1884,12 @@ public struct ReaderView: View {
         .onChange(of: model.pageKey) { keyedLink = nil }
         .onKeyPress(.pageDown) { turner.requestTurn(forward: true); return .handled }
         .onKeyPress(.pageUp) { turner.requestTurn(forward: false); return .handled }
-        .onKeyPress(.space) {
+        .onKeyPress(keys: [.space], phases: [.down, .repeat]) { press in
             guard model.hasNarration else {
-                // What the space bar does to a page that scrolls anywhere else.
+                // What the space bar does to a page that scrolls anywhere else,
+                // and Shift with it goes back.
                 guard model.isScrolling else { return .ignored }
-                turner.requestTurn(forward: true)
+                turner.requestTurn(forward: !press.modifiers.contains(.shift))
                 return .handled
             }
             Task { await model.togglePlayback() }
