@@ -10,6 +10,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.lang.management.ManagementFactory
 
 /**
  * Links and raised numbers, as the parser marks them. Ported from
@@ -59,6 +60,28 @@ class ChapterLinkTest {
         assertEquals(0, link.ordinal)
         assertEquals(false, link.isMarkedNote)
         assertTrue(parse("""<p>The <a href="#quay">old quay</a>.</p>""", isLive = null).links.isEmpty())
+    }
+
+    /**
+     * In a book that is one file with a note to most of its paragraphs, a copy
+     * of the chapter for each link was gigabytes each time it was opened.
+     */
+    @Test
+    fun `a chapter's links cost no copy of the chapter each`() {
+        val threads = ManagementFactory.getThreadMXBean() as com.sun.management.ThreadMXBean
+        val body = (0 until 500).joinToString("") { """<p>${"lamp ".repeat(100)}<a href="#n$it">$it</a></p>""" }
+        fun allocated(isLive: ((String) -> Boolean)?): Pair<Long, StyledChapter> {
+            val before = threads.getThreadAllocatedBytes(Thread.currentThread().id)
+            val chapter = parse(body, isLive = isLive)
+            return threads.getThreadAllocatedBytes(Thread.currentThread().id) - before to chapter
+        }
+        allocated { true }
+        val (plain, _) = allocated(null)
+        val (linked, chapter) = allocated { true }
+        assertEquals(500, chapter.links.size)
+        assertEquals("499", chapter.words(chapter.links.last()))
+        val copies = (linked - plain) / chapter.text.length
+        assertTrue("500 links cost what $copies copies of the text would", copies < 50)
     }
 
     @Test

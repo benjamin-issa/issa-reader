@@ -153,14 +153,16 @@ class ChapterParser(
             }
             runs.add(StyleRun(start - begin, stop - begin, piece.style, piece.fragmentId, plateIndex))
         }
+        // Once, and not once for each link: every cut is a copy of the chapter.
+        val words = text.substring(begin, end)
         return StyledChapter(
-            text = text.substring(begin, end),
+            text = words,
             runs = runs,
             fragmentRanges = adjusted,
             plates = plates,
             complexity = complexity.value,
             links = links.found
-                .mapNotNull { trimmed(it, offset, text.substring(begin, end)) }
+                .mapNotNull { trimmed(it, offset, words) }
                 .sortedBy { it.ordinal },
         )
     }

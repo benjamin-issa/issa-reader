@@ -197,9 +197,11 @@ public struct HTMLContentParser {
                 guard location >= 0, location < trimmed.length else { return nil }
                 return NSRange(location: location, length: min(range.length, trimmed.length - location))
             }
+        // Once, and not once for each link.
+        let words = trimmed.string as NSString
         return Result(
             text: trimmed, fragmentRanges: adjusted,
-            links: links.found.compactMap { Self.trimmed($0, by: offset, in: trimmed.string as NSString) }
+            links: links.found.compactMap { Self.trimmed($0, by: offset, in: words) }
                 .sorted { $0.ordinal < $1.ordinal },
             complexity: complexity)
     }
