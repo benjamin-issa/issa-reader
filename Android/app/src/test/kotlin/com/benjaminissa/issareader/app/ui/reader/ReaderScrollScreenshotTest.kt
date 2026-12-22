@@ -50,6 +50,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import kotlin.math.abs
+import kotlin.math.ceil
 
 /**
  * A chapter that scrolls, as the phone draws it: the pictures to look at, in
@@ -280,7 +281,9 @@ class ReaderScrollScreenshotTest {
         // The lines either side of the join, and not the ones cut by the view's own edges.
         val join = seam.yOffset.toInt() - model.scroll.drawnTop
         var differing = 0
-        for (y in join - 260 until join + 260) for (x in 0 until drawn.width) {
+        // The width of the column, which is all a page draws in either layout.
+        val left = ceil(model.style.pageMargin * density).toInt()
+        for (y in join - 260 until join + 260) for (x in left until drawn.width - left) {
             if (apart(drawn.getPixel(x, y), whole.getPixel(x, y)) > 24) differing += 1
         }
         if (differing >= 40) saved(drawn, whole)

@@ -30,10 +30,8 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.key.Key
@@ -314,7 +312,7 @@ private fun Piece(tile: ScrollTile, snapshot: PageSnapshot, column: Dp, pageWidt
         Modifier
             .absoluteOffset { IntOffset(column.roundToPx(), tile.top) }
             .size(pageWidth, shown)
-            .cutToRows(),
+            .clipToBounds(),
     ) {
         PageSurface(
             snapshot, pageWidth, drawn,
@@ -323,11 +321,6 @@ private fun Piece(tile: ScrollTile, snapshot: PageSnapshot, column: Dp, pageWidt
                 .absoluteOffset { IntOffset(0, -tile.overlap) },
         )
     }
-}
-
-/** Cuts what is drawn above and below, and nothing at the sides: a highlight is a little wider than its words. */
-private fun Modifier.cutToRows(): Modifier = drawWithContent {
-    clipRect(left = -size.width, right = size.width * 2) { this@drawWithContent.drawContent() }
 }
 
 /** The chapter just left, as it stood, on its way off. */

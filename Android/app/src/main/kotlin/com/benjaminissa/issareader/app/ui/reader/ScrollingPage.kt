@@ -171,9 +171,9 @@ internal class ScrollingPage(
     private val source: ChapterPull.Source get() = ChapterPull.Source(model.chapterIndex, model.layoutRevision)
 
     /**
-     * A finger is about to be on the page, and nothing has been told yet. The
-     * scroll is told before the words are, and stops the page as it hears: by
-     * the time they ask, it would look to have been still all along.
+     * A finger is about to be on the page. Asked before the scroll hears of
+     * it, which is what stops a page that is moving: the words hear last, and
+     * may find it already still.
      */
     fun aboutToBeTouched() {
         wasMoving = state.isScrollInProgress || springing?.isActive == true || busy

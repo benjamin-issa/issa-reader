@@ -420,21 +420,30 @@ class ReaderScrollViewTest {
         }
         assertEquals(top, model.scroll.top, 0.0)
 
-        touch {
+        // By hand, or the page would be let come to rest before every touch.
+        compose.mainClock.autoAdvance = false
+        fun flick() = touch {
             down(page(200f, 600f))
             repeat(6) { moveBy(Offset(0f, -16f * density), delayMillis = 8) }
             up()
         }
-        compose.mainClock.advanceTimeBy(100)
+        flick()
+        compose.mainClock.advanceTimeBy(96)
+        val before = model.scroll.top
+        compose.mainClock.advanceTimeBy(32)
         val going = model.scroll.top
-        assertFalse("still on its way", model.scroll.extent.isAtEnd(going))
+        assertTrue("on its way, from $before to $going", going > before + 1 && !model.scroll.extent.isAtEnd(going))
         touch { click(page(200f, 300f)) }
-        compose.mainClock.advanceTimeBy(100)
+        compose.mainClock.advanceTimeBy(48)
         val stopped = model.scroll.top
-        rest()
-        assertTrue(going > 0)
+        compose.mainClock.advanceTimeBy(1_500)
         assertEquals("it stopped", stopped, model.scroll.top, 1.0)
         assertTrue("and that was all", model.chromeVisible)
+        compose.mainClock.autoAdvance = true
+        rest()
+        touch { click(page(200f, 300f)) }
+        rest()
+        assertFalse("and the next tap is a tap", model.chromeVisible)
     }
 
     @Test
@@ -645,13 +654,14 @@ class ReaderScrollViewTest {
         toEnd(model)
         drag(far)
         val height = model.scroll.extent.viewport
+        val anchor = model.scroll.anchor
         compose.runOnIdle { insetBottom = 160 }
         await { model.scroll.extent.viewport != height }
         rest()
         lift()
         rest()
         assertEquals(0, model.chapterIndex)
-        assertTrue("and the end is still where the reader is", model.scroll.extent.isAtEnd(model.scroll.top))
+        assertEquals("and the line at the top is the one that was", anchor, model.scroll.anchor)
     }
 
     private companion object {
