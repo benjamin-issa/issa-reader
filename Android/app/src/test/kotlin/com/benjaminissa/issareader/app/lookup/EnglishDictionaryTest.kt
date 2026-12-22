@@ -161,6 +161,11 @@ class EnglishDictionaryTest {
         assertEquals(listOf("better", "good", "well"), words("better"))
         assertEquals(listOf("found", "find"), words("found"))
         assertEquals(listOf("building", "build"), words("building"))
+        assertEquals(listOf("going", "go"), words("going"))
+        assertEquals(listOf("being", "be"), words("being"))
+        assertEquals(listOf("agreed", "agree"), words("agreed"))
+        assertEquals(listOf("decreed", "decree"), words("decreed"))
+        assertEquals(listOf(PartOfSpeech.VERB), parts("agreed", "agree"))
     }
 
     @Test
@@ -183,11 +188,16 @@ class EnglishDictionaryTest {
 
     @Test
     fun `a word that only looks like a form of another is not one`() {
-        for (word in listOf("alas", "seed", "forest", "liver", "number", "matter", "gas", "bus", "glass", "bed", "king", "hundred")) {
+        val words = listOf(
+            "alas", "seed", "forest", "liver", "number", "matter", "gas", "bus", "glass", "bed", "king", "hundred",
+            "need", "speed", "indeed", "evening", "shilling", "species", "genus", "cola", "offer", "dive", "thing", "string",
+        )
+        for (word in words) {
             assertEquals(listOf(word), words(word))
         }
         assertEquals(emptyList<String>(), words("Peter").filter { it == "pet" })
         assertEquals(emptyList<String>(), words("James").filter { it == "jam" })
+        assertEquals("not two of a name", emptyList<String>(), words("Amen"))
     }
 
     @Test
