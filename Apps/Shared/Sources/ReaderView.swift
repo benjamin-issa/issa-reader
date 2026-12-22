@@ -1158,7 +1158,9 @@ public struct ReaderView: View {
     private func follow(_ link: ChapterLink) {
         Task {
             let before = model.pageKey
-            if let address = await model.follow(link) { openURL(address) { _ in } }
+            // With no completion: on the Mac it is called off the main thread,
+            // and a closure written here belongs to it, so the app stopped.
+            if let address = await model.follow(link) { openURL(address) }
             if model.pageKey != before { PageAccessibility.announcePage(model) }
         }
     }
@@ -1195,7 +1197,7 @@ public struct ReaderView: View {
             presentation: .of(windowWidth: layoutWindow.width), window: layoutWindow,
         ) { link in
             Task {
-                if let address = await model.followInNote(link) { openURL(address) { _ in } }
+                if let address = await model.followInNote(link) { openURL(address) }
             }
         }
         #if os(iOS)
