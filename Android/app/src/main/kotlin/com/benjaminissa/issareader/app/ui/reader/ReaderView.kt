@@ -301,12 +301,16 @@ fun ReaderView(
         onDispose {
             // Closed, and not only built again for a change of the system's
             // theme or type size, which leaves the reader looking at it.
-            if (context.findActivity()?.isChangingConfigurations != true) model.readerLeft()
+            val isRebuilding = context.findActivity()?.isChangingConfigurations == true
+            if (!isRebuilding) model.readerLeft()
             model.setReaderVisible(false)
             environment.appScope.launch { model.saveProgress() }
             // Released only if nothing is playing it, and a turn later, so the
             // release does not land inside the update that closed this screen.
-            environment.app?.let { app -> environment.appScope.launch { app.readerDidClose(model) } }
+            // And not for a screen about to be built again, which would open the
+            // book afresh: at the reader's place, without the linked page or
+            // the note they were looking at.
+            if (!isRebuilding) environment.app?.let { app -> environment.appScope.launch { app.readerDidClose(model) } }
         }
     }
 
