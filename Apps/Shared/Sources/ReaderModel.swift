@@ -575,6 +575,28 @@ public final class ReaderModel {
         guard let narratedFragment, narratedDocument == href else { return nil }
         return narratedFragment
     }
+    /// Whether the voice has stopped moving the page, for now: the reader has
+    /// gone to look at something else while it reads on.
+    ///
+    /// Not the setting. `style.followNarration` is the reader's choice for
+    /// every book, and it lets the voice into the next chapter even when it is
+    /// off; while this is true the voice moves nothing on screen, neither
+    /// within the chapter nor across its end.
+    ///
+    /// Clear it before the reader names a place to the voice: Play, a cue, a
+    /// tapped sentence, a skip. Those move the voice first and hear of it
+    /// through the same hook, so within the chapter they too would leave the
+    /// page where it is. Clearing it moves nothing by itself; `turnToNarration`
+    /// is what brings the page back.
+    ///
+    /// Only the screen stops. The sentence is still lit where it can be seen,
+    /// and every sentence still asks for a save. Nothing in the app sets this
+    /// yet, and whatever first does must also have `placeOnScreen` give the
+    /// voice's place while it is true: a save today is of the page on screen,
+    /// and an hour's listening would otherwise be saved as the page the reader
+    /// had wandered to.
+    @ObservationIgnored var followSuspended = false
+
     /// The sentence the voice is on, by id, and the document that id is in.
     private var narratedFragment: String?
     private var narratedDocument: String?
@@ -2291,8 +2313,10 @@ public final class ReaderModel {
             // the sentence of the same number — and at every chapter boundary
             // the new chapter's first sentence turned the old one's page before
             // the new chapter had loaded.
+            //
+            // And only while the page is following at all: see `followSuspended`.
             var moved = false
-            if style.followNarration, let layout, document == currentSpineHref,
+            if style.followNarration, !followSuspended, let layout, document == currentSpineHref,
                let page = layout.page(containingFragment: fragment),
                !isShown(page: page.index) {
                 land(on: page.index, at: layout.fragmentRange(for: fragment)?.location, because: .narration)
@@ -2330,7 +2354,11 @@ public final class ReaderModel {
             // every chapter boundary, every session.
             let fragment = narratedFragment
             Task { [weak self] in
-                await self?.followNarration(toDocument: href, fragment: fragment)
+                // Asked here and not as the hook fires, because the reader can
+                // look away in between. `followNarration` itself does not ask:
+                // Play and a cue go through it too, and those are the reader's.
+                guard let self, !followSuspended else { return }
+                await followNarration(toDocument: href, fragment: fragment)
             }
         }
         coordinator.onSeek = { [weak self] in
@@ -3448,7 +3476,7 @@ public final class ReaderModel {
         positionOrigin = .chosen
         if pageIndex + max(pagesShown, 1) < layout.pages.count {
             land(on: pageIndex + max(pagesShown, 1), because: .pageTurn)
-        } else if let package, chapterIndex + 1 < package.spine.count {
+        } else if hasChapter(forward: true) {
             await move(toChapter: chapterIndex + 1, landingOnLastPage: false)
         }
         logPageTurn("next")
@@ -3460,11 +3488,47 @@ public final class ReaderModel {
         positionOrigin = .chosen
         if pageIndex > 0 {
             land(on: max(pageIndex - max(pagesShown, 1), 0), because: .pageTurn)
-        } else if chapterIndex > 0 {
+        } else if hasChapter(forward: false) {
             await move(toChapter: chapterIndex - 1, landingOnLastPage: true)
         }
         logPageTurn("previous")
         scheduleSave()
+    }
+
+    /// Whether the book has a chapter on that side of this one.
+    func hasChapter(forward: Bool) -> Bool {
+        package?.spine.indices.contains(chapterIndex + (forward ? 1 : -1)) ?? false
+    }
+
+    /// Goes to the next chapter's first page, or to the last page of the
+    /// chapter before, from wherever in this chapter the reader is.
+    ///
+    /// What `nextPage` and `previousPage` do at a chapter's edge, for a caller
+    /// that is already past it whatever the page number says: a page that
+    /// scrolls stands across several pages at once, and `nextPage` from the
+    /// foot of the chapter would step to the next of them instead. Nothing
+    /// calls this yet; the scrolling page is what it is for.
+    ///
+    /// Waits for the chapter if it is being got ready, as the page turner does
+    /// before a turn, rather than reading it a second time on the main actor.
+    ///
+    /// - Returns: whether the reader is in another chapter for it. False at
+    ///   either end of the book, when no chapter that way will open — which has
+    ///   been said over the page — and when something else changed the chapter
+    ///   during the wait.
+    @discardableResult
+    func turnChapter(forward: Bool) async -> Bool {
+        guard layout != nil, hasChapter(forward: forward) else { return false }
+        let origin = chapterIndex
+        await neighbourSettled(forward: forward)
+        guard chapterIndex == origin else { return false }
+        await move(toChapter: origin + (forward ? 1 : -1), landingOnLastPage: !forward)
+        guard chapterIndex != origin else { return false }
+        // Labelled now it has happened, as every deliberate move is.
+        positionOrigin = .chosen
+        logPageTurn(forward ? "nextChapter" : "previousChapter")
+        scheduleSave()
+        return true
     }
 
     /// Where a turn landed, so a log of narration that went wrong also says

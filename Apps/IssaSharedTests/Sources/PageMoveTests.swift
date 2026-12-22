@@ -125,8 +125,9 @@ struct PageMoveTests {
         case .returnToVoice:
             // The voice goes on while the page is not following, and then the
             // reader comes back to the book.
-            model.style.followNarration = false
+            model.followSuspended = true
             try await Self.putVoice(on: "c1s28", in: 1, of: model)
+            model.followSuspended = false
             await model.syncToNarration()
             return try Arrival(chapter: 0, page: nil, offset: Self.start(of: "c1s28", in: model))
 
@@ -279,5 +280,226 @@ struct PageMoveTests {
         #expect(!model.land(onFragment: "c3s1", because: .link))
 
         #expect(model.landing == before)
+    }
+}
+
+/// The voice reads on while the page stays where the reader has put it.
+///
+/// Nothing in the app asks for this yet. Links and the scrolling page will,
+/// and both need the same two things held: a sentence that moves the page
+/// within the chapter, and a chapter's end that loads the next one over it.
+@Suite("The voice stops moving the page", .serialized)
+@MainActor
+struct FollowSuspendedTests {
+    @Test("a book opens with the page following the voice")
+    func followingToBeginWith() async throws {
+        let (model, opening) = try await PageMoveTests.opened()
+        defer { opening.tearDown() }
+        #expect(!model.followSuspended)
+    }
+
+    @Test("a sentence on another page of the chapter does not turn to it, and is still the one lit")
+    func withinTheChapter() async throws {
+        let (model, opening) = try await PageMoveTests.opened()
+        defer { opening.tearDown() }
+        try await PageMoveTests.putVoice(on: "c1s12", in: 1, of: model)
+        let here = model.pageKey
+
+        model.followSuspended = true
+        try await PageMoveTests.putVoice(on: "c1s28", in: 1, of: model)
+
+        #expect(model.pageKey == here, "the voice turned the page")
+        #expect(model.activeFragmentID == "c1s28", "the voice's own sentence is no longer the one lit")
+
+        // And the voice moves the page again once it may.
+        model.followSuspended = false
+        try await PageMoveTests.putVoice(on: "c1s29", in: 1, of: model)
+        #expect(model.pageKey != here)
+        #expect(model.layout?.page(containingFragment: "c1s29")?.index == model.pageIndex)
+    }
+
+    @Test("the end of the voice's chapter does not load the next one over the page")
+    func acrossAChapter() async throws {
+        let (model, opening) = try await PageMoveTests.opened()
+        defer { opening.tearDown() }
+        try await PageMoveTests.putVoice(on: "c1s12", in: 1, of: model)
+        let here = model.pageKey
+
+        model.followSuspended = true
+        try await PageMoveTests.putVoice(on: "c2s0", in: 2, of: model)
+        // The chapter is loaded from a task of its own, so it is given the time
+        // it would have taken; `PageMoveTests.theVoiceCrossesAChapter` is the
+        // same crossing with nothing in the way.
+        try await Task.sleep(for: .milliseconds(300))
+
+        #expect(model.pageKey == here, "the voice loaded its own chapter over the page")
+        #expect(model.activeFragmentID == nil, "a sentence of another chapter is lit in this one")
+        #expect(model.readalong?.activeEntry?.fragmentID == "c2s0", "the voice itself went on")
+    }
+
+    /// The hook hands the chapter over to a task, and the reader can look away
+    /// between the two.
+    @Test("looking away as the voice crosses is in time to stop it")
+    func suspendedAfterTheHook() async throws {
+        let (model, opening) = try await PageMoveTests.opened()
+        defer { opening.tearDown() }
+        try await PageMoveTests.putVoice(on: "c1s12", in: 1, of: model)
+        let here = model.pageKey
+
+        model.readalong?.onChapterChange?(PageMoveTests.href(2))
+        model.followSuspended = true
+        try await Task.sleep(for: .milliseconds(300))
+
+        #expect(model.pageKey == here)
+    }
+
+    @Test("coming back to the voice by name still goes to it")
+    func theReaderStillReachesTheVoice() async throws {
+        let (model, opening) = try await PageMoveTests.opened()
+        defer { opening.tearDown() }
+        model.followSuspended = true
+        try await PageMoveTests.putVoice(on: "c2s20", in: 2, of: model)
+        try #require(model.chapterIndex == 0)
+
+        await model.syncToNarration()
+
+        #expect(model.chapterIndex == 1)
+        #expect(model.landing?.reason == .returnToVoice)
+        #expect(model.layout?.page(containingFragment: "c2s20")?.index == model.pageIndex)
+    }
+}
+
+/// Going to the next chapter from anywhere in this one.
+///
+/// Nothing in the app asks for this yet; the scrolling page will. What it must
+/// never do is arrive somewhere a turn off the chapter's edge would not, so
+/// most of this compares the two on the same book.
+@Suite("Turning a whole chapter", .serialized)
+@MainActor
+struct TurnChapterTests {
+    private let books = NeighbourChapterTests()
+
+    /// What a test's hooks saw.
+    private final class Seen {
+        var chapterWhilePreparing: Int?
+        var origins: [PositionOrigin] = []
+    }
+
+    @Test("from the middle of a chapter it goes to the next, where a page turn would step one page")
+    func forwardFromTheMiddle() async throws {
+        let (model, opening) = try await books.opened((0 ..< 3).map(NeighbourChapterTests.content))
+        defer { opening.tearDown() }
+        await model.go(toChapter: 1)
+        model.pageIndex = 2
+
+        #expect(await model.turnChapter(forward: true))
+
+        #expect(model.chapterIndex == 2)
+        #expect(model.pageIndex == 0)
+        #expect(model.landing?.reason == .nextChapter)
+    }
+
+    @Test("back from the middle of a chapter it goes to the end of the one before")
+    func backFromTheMiddle() async throws {
+        let (model, opening) = try await books.opened((0 ..< 3).map(NeighbourChapterTests.content))
+        defer { opening.tearDown() }
+        await model.go(toChapter: 1)
+        model.pageIndex = 2
+
+        #expect(await model.turnChapter(forward: false))
+
+        #expect(model.chapterIndex == 0)
+        #expect(model.pageIndex == model.pageCount - 1)
+        #expect(model.landing?.reason == .previousChapter)
+    }
+
+    @Test("it lands where a turn off the chapter's edge does", arguments: NeighbourChapterTests.shapes)
+    func landsWhereATurnDoes(shape: NeighbourChapterTests.Shape) async throws {
+        let (turned, turnedOpening) = try await books.opened(shape.chapters())
+        defer { turnedOpening.tearDown() }
+        await books.standAtEdge(turned, chapter: shape.start, forward: shape.forward)
+        if shape.forward { await turned.nextPage() } else { await turned.previousPage() }
+
+        let (model, opening) = try await books.opened(shape.chapters())
+        defer { opening.tearDown() }
+        // From the other edge, which a page turn could not cross from here.
+        await books.standAtEdge(model, chapter: shape.start, forward: !shape.forward)
+        let moved = await model.turnChapter(forward: shape.forward)
+
+        #expect(books.arrival(model) == books.arrival(turned)
+            || (!moved && turned.chapterIndex == shape.start), "it landed somewhere a turn does not")
+        #expect(moved == (turned.chapterIndex != shape.start))
+        #expect(model.chapterNotice?.message == turned.chapterNotice?.message)
+    }
+
+    @Test("at either end of the book it goes nowhere, and says so", arguments: [true, false])
+    func theEndsOfTheBook(forward: Bool) async throws {
+        let (model, opening) = try await books.opened((0 ..< 2).map(NeighbourChapterTests.content))
+        defer { opening.tearDown() }
+        await model.go(toChapter: forward ? 1 : 0)
+        model.pageIndex = 2
+        let here = model.pageKey
+
+        #expect(await model.turnChapter(forward: forward) == false)
+
+        #expect(model.pageKey == here)
+        #expect(model.hasChapter(forward: forward) == false)
+        #expect(model.hasChapter(forward: !forward))
+    }
+
+    /// The chapter is read once, off the main actor, however soon the reader
+    /// asks for it.
+    @Test("a chapter still being got ready is waited for, not read again")
+    func waitsForTheNeighbour() async throws {
+        let (model, opening) = try await books.opened((0 ..< 3).map(NeighbourChapterTests.content))
+        defer { opening.tearDown() }
+        await books.standAtEdge(model, chapter: 1, forward: true)
+        model.dropNeighbours()
+        let seen = Seen()
+        model.whilePreparingNeighbour = { seen.chapterWhilePreparing = model.chapterIndex }
+        model.prefetchNeighbours()
+
+        #expect(await model.turnChapter(forward: true))
+
+        #expect(model.chapterIndex == 2)
+        #expect(seen.chapterWhilePreparing == 1, "the chapter was turned to before it was ready")
+    }
+
+    @Test("a jump made during the wait is not turned on from")
+    func aJumpDuringTheWaitWins() async throws {
+        let (model, opening) = try await books.opened((0 ..< 4).map(NeighbourChapterTests.content))
+        defer { opening.tearDown() }
+        await books.standAtEdge(model, chapter: 0, forward: true)
+        model.dropNeighbours()
+        model.whilePreparingNeighbour = { await model.go(toChapter: 3) }
+        model.prefetchNeighbours()
+
+        #expect(await model.turnChapter(forward: true) == false)
+
+        #expect(model.chapterIndex == 3)
+        #expect(model.landing?.reason == .contents)
+    }
+
+    /// The label is the turn's own: a voice that moved the page last must not
+    /// leave the guard free to refuse where the reader has gone since.
+    @Test("where it lands is saved as the reader's choice")
+    func isSavedAsChosen() async throws {
+        let (model, opening) = try await PageMoveTests.opened()
+        defer { opening.tearDown() }
+        let seen = Seen()
+        model.enqueuePosition = { _, _, origin in
+            seen.origins.append(origin)
+            return true
+        }
+        try await PageMoveTests.putVoice(on: "c1s28", in: 1, of: model)
+        await model.saveProgress()
+        try #require(seen.origins == [.derived], "the voice's own move is what came before")
+        model.clearNarration()
+
+        #expect(await model.turnChapter(forward: true))
+        model.cancelPendingSave()
+        await model.saveProgress()
+
+        #expect(seen.origins == [.derived, .chosen])
     }
 }
