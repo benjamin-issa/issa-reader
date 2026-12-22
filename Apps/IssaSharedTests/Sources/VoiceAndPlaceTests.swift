@@ -618,6 +618,96 @@ struct ScrollVoicePlaceTests {
         #expect(saves.made.last?.locator.href == PageMoveTests.href(3))
     }
 
+    /// The page goes with the voice from its own chapter into the next, with
+    /// Follow narration off as well, and an hour of listening is saved by it.
+    @Test("one who comes back to the voice's chapter, by Back or by turning, goes on with it into the next",
+          arguments: [true, false])
+    func backWhereTheVoiceIs(fromALink: Bool) async throws {
+        let (model, opening, saves) = try await playing("c1s4", in: 1)
+        defer { opening.tearDown() }
+        let revision = model.layoutRevision
+        model.style.followNarration = false
+        #expect(await waitUntil { model.layoutRevision != revision })
+        if fromALink {
+            #expect(await model.visit(chapter: 2, fragment: "c3s4"))
+            Scrolling.hand(model, to: model.scrollTop + Scrolling.size.height + 40)
+            try #require(!model.isVisiting)
+        } else {
+            #expect(await model.turnChapter(forward: true))
+            Scrolling.hand(model, to: model.scrollTop + 300)
+        }
+        try #require(model.readsWithoutVoice)
+
+        if fromALink { await model.returnFromVisit() } else { #expect(await model.turnChapter(forward: false)) }
+
+        try #require(model.chapterIndex == 0)
+        #expect(!model.readsWithoutVoice)
+        try await ScrollNarrationTests.voice(goesTo: "c2s0", in: 2, of: model)
+        #expect(await waitUntil { model.chapterIndex == 1 }, "the voice went on without the page")
+        model.cancelPendingSave()
+        await model.saveProgress()
+        #expect(saves.made.last?.locator.href == PageMoveTests.href(2))
+    }
+
+    @Test("with pages, too: by Back, and by turning back into the voice's chapter", arguments: [true, false])
+    func backWhereTheVoiceIsWithPages(byBack: Bool) async throws {
+        let (model, told, opening) = try await LinkVisitTests.opened()
+        defer { opening.tearDown() }
+        let revision = model.layoutRevision
+        model.style.followNarration = false
+        #expect(await waitUntil { model.layoutRevision != revision })
+        await model.go(toChapter: 0, fragment: "c1s4")
+        try await LinkVisitTests.speak("c1s4", in: 1, of: model)
+        try #require(model.chapterIndex == 0)
+        #expect(await model.visit(chapter: 1, fragment: "c2s0"))
+        await model.nextPage()
+        await model.nextPage()
+        try #require(!model.isVisiting && model.readsWithoutVoice && model.chapterIndex == 1)
+
+        if byBack { await model.returnFromVisit() } else {
+            for _ in 0 ..< 40 where model.chapterIndex == 1 { await model.previousPage() }
+        }
+
+        try #require(model.chapterIndex == 0)
+        #expect(!model.readsWithoutVoice)
+        try await ScrollNarrationTests.voice(goesTo: "c2s0", in: 2, of: model)
+        #expect(await waitUntil { model.chapterIndex == 1 }, "the voice went on without the page")
+        model.cancelPendingSave()
+        await model.saveProgress()
+        #expect(told.saves.last?.locator.href == PageMoveTests.href(2))
+    }
+
+    @Test("with Follow narration on, coming to the voice's chapter does not hand it a page it was never with")
+    func turnedToWhereTheVoiceIs() async throws {
+        let (model, opening, _) = try await playing("c1s4", in: 1)
+        defer { opening.tearDown() }
+        await model.go(toChapter: 1, fragment: "c2s14")
+        Scrolling.hand(model, to: model.scrollTop + 200)
+        try #require(model.readsWithoutVoice)
+        #expect(await model.turnChapter(forward: false))
+        try #require(model.chapterIndex == 0)
+        let top = model.scrollTop
+        try await ScrollNarrationTests.voice(goesTo: "c1s6", in: 1, of: model)
+        #expect(model.readsWithoutVoice && model.scrollTop == top, "the page was pulled to the voice")
+    }
+
+    @Test("Follow narration turned on takes the page to a voice the reader was reading without")
+    func followingTurnedOn() async throws {
+        let (model, opening, _) = try await playing("c1s39", in: 1)
+        defer { opening.tearDown() }
+        model.style.followNarration = false
+        #expect(await model.turnChapter(forward: true))
+        Scrolling.hand(model, to: model.scrollTop + 900)
+        try #require(model.readsWithoutVoice)
+        model.style.followNarration = true
+        #expect(!model.readsWithoutVoice)
+        try await ScrollNarrationTests.voice(goesTo: "c2s0", in: 2, of: model)
+        #expect(await waitUntil {
+            (try? ScrollNarrationTests.lines(of: "c2s0", in: model))
+                .map { model.scrollExtent.isInView($0, from: model.scrollTop) } == true
+        }, "the page stood still")
+    }
+
     @Test("a chapter pulled past from where a link led is their place, with the voice left behind and paused")
     func pastWhereALinkLed() async throws {
         let (model, opening, _) = try await playing("c1s4", in: 1)

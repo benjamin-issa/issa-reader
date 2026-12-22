@@ -364,6 +364,7 @@ extension ReaderModel {
             guard land(on: visit.left) else { return }
         }
         endVisit()
+        readerCameToChapter()
         IssaLog.info("back from a link", [
             "book": book.uuid, "chapter": String(chapterIndex), "page": String(pageIndex),
         ])
@@ -413,6 +414,7 @@ extension ReaderModel {
     /// - Returns: whether the page on screen is their place, and so to be
     ///   saved.
     func readerTurned(_ turns: Int, from before: PageKey) -> Bool {
+        defer { if chapterIndex != before.chapter { readerCameToChapter() } }
         guard isVisiting else { return pageIsReadersAgain() }
         // Past either end of the book, or into a chapter that will not open.
         guard pageKey != before else { return false }
@@ -519,6 +521,20 @@ extension ReaderModel {
         voiceWhenKept = VoiceAtPage(entry: readalong?.activeEntry, wasHere: true)
         // The voice's sentence is the place from here, and nobody chose that.
         if placeKept != nil { positionOrigin = .derived }
+    }
+
+    /// The reader has come into another chapter themselves: turned to it, or
+    /// gone back from a link.
+    ///
+    /// With Follow narration off the page of a reader in the voice's chapter
+    /// goes with it into the next. That is so again for one who comes back to
+    /// where it is reading, or an hour of listening from there would be saved
+    /// nowhere. With it on the voice would turn the page they have just come
+    /// to, so it waits for them to be at its sentence.
+    func readerCameToChapter() {
+        guard readsWithoutVoice, !style.followNarration,
+              readalong?.activeEntry?.textHref == currentSpineHref else { return }
+        readsWithoutVoice = false
     }
 
     func forgetPlaceKept() {
