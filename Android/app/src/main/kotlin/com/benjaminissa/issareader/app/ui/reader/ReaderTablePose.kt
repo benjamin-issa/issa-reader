@@ -19,6 +19,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.benjaminissa.issareader.app.model.NowPlayingController
 import com.benjaminissa.issareader.app.reader.ReaderModel
+import com.benjaminissa.issareader.app.reader.placeTitle
 import com.benjaminissa.issareader.app.ui.player.NarrationFromPage
 import com.benjaminissa.issareader.app.ui.player.PlayerArrangement
 import com.benjaminissa.issareader.app.ui.player.PlayerView
@@ -101,7 +102,7 @@ internal fun ReaderTablePose(
             book = model.book,
             session = environment.app?.session,
             coordinator = if (readerOwnsPlayback) model.readalong else app?.playback,
-            chapterTitle = if (readerOwnsPlayback) model.chapterTitle else app?.playbackChapterTitle,
+            chapterTitle = if (readerOwnsPlayback) model.placeTitle else app?.playbackChapterTitle,
             settings = environment.settings,
             nowPlaying = nowPlaying,
             // Before narration has started the coordinator holds nothing, so

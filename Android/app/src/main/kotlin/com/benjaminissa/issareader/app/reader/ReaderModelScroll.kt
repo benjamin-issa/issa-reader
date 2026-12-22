@@ -14,6 +14,7 @@ import com.benjaminissa.issareader.render.ScrollContent
 import com.benjaminissa.issareader.render.ScrollExtent
 import com.benjaminissa.issareader.render.TextRange
 import com.benjaminissa.issareader.render.android.ChapterLayout
+import kotlin.math.abs
 import kotlin.math.round
 
 /**
@@ -160,6 +161,10 @@ private fun ReaderModel.pageOfFirstLine(layout: ChapterLayout): Int {
 internal val ReaderModel.scrollWindow: RenderedPage?
     get() = scroll.content?.pageTouching(scroll.drawnTop.toDouble(), scroll.extent.viewport)
 
+/** Whether a place in the chapter is in view of a reader who scrolls: on a whole line there, or the very one they are held by. */
+internal fun ReaderModel.isInView(offset: Int): Boolean =
+    offset == scroll.anchor || scroll.page?.characterRange?.contains(offset) == true
+
 // The reader scrolling.
 
 /**
@@ -192,8 +197,29 @@ fun ReaderModel.scrollBy(delta: Double): Double {
 fun ReaderModel.scrollSettled() {
     if (!scrolls || layout == null) return
     clearSelectionIfStale()
+    scrolledFromLink()
     scheduleSave()
     prefetchNeighbours()
+}
+
+/**
+ * What a scroll makes of a visit to a linked place: what turning pages does,
+ * by how far the reader has gone from where the link landed and not by how
+ * often they moved. A whole screen is reading on.
+ */
+private fun ReaderModel.scrolledFromLink() {
+    val origin = wayBack ?: return
+    if (isOn(origin)) {
+        endVisit(at = origin)
+        return
+    }
+    if (!isVisiting) {
+        // Reading on from a place that is already theirs.
+        endVisit()
+        return
+    }
+    val landed = landing?.offset?.let { layout?.offsetOfCharacter(it) } ?: 0.0
+    if (abs(scroll.top - scroll.extent.clamped(landed)) >= scroll.extent.viewport) stayAtLinkedPlace()
 }
 
 /** Where a screen on or back begins; null at the end it is asked to go past. */
@@ -243,7 +269,9 @@ internal val ReaderModel.isVoiceInView: Boolean
  * the reader goes on from by eye: see [ReaderModel.followSuspended].
  */
 internal fun ReaderModel.seeWhetherVoiceIsInView() {
-    if (!scrolls || readalong?.activeEntry == null) return
+    // At a linked place the voice is let go of already, and that is not a
+    // scroll's to change.
+    if (!scrolls || isVisiting || readalong?.activeEntry == null) return
     followSuspended = isPlaying && !isVoiceInView
 }
 

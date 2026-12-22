@@ -97,6 +97,7 @@ import com.benjaminissa.issareader.app.model.NowPlayingController
 import com.benjaminissa.issareader.app.model.PlaybackSettings
 import com.benjaminissa.issareader.app.reader.PageSize
 import com.benjaminissa.issareader.app.reader.ReaderModel
+import com.benjaminissa.issareader.app.reader.placeChapterIndex
 import com.benjaminissa.issareader.app.reader.ReaderOverflow
 import com.benjaminissa.issareader.app.reader.TopBarFit
 import com.benjaminissa.issareader.app.ui.ask.AskPillState
@@ -240,7 +241,7 @@ fun ReaderView(
         // chapter turned, and told when the reader leaves. Whether it is
         // indexed at all is the coordinator's to decide, each time.
         val ready = model.phase == ReaderModel.Phase.Ready
-        LaunchedEffect(ask, model, ready, model.chapterIndex) { if (ready) ask.readerShowing(model) }
+        LaunchedEffect(ask, model, ready, model.placeChapterIndex) { if (ready) ask.readerShowing(model) }
         DisposableEffect(ask, model) { onDispose { ask.readerClosed(uuid) } }
     }
 
@@ -272,6 +273,9 @@ fun ReaderView(
         model.readAlongTipStore = environment.defaults
         model.setReaderVisible(true)
         onDispose {
+            // Closed, and not only built again for a change of the system's
+            // theme or type size, which leaves the reader looking at it.
+            if (context.findActivity()?.isChangingConfigurations != true) model.readerLeft()
             model.setReaderVisible(false)
             environment.appScope.launch { model.saveProgress() }
             // Released only if nothing is playing it, and a turn later, so the

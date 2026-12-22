@@ -6,6 +6,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import com.benjaminissa.issareader.app.reader.ReaderModel
+import com.benjaminissa.issareader.app.reader.placeTitle
 import com.benjaminissa.issareader.app.reader.ReaderPersistence
 import com.benjaminissa.issareader.app.reader.ReaderServices
 import com.benjaminissa.issareader.app.reader.publish
@@ -2784,7 +2785,7 @@ class AppModel(
     /** The chapter playing now, named the way the book names it. */
     val playbackChapterTitle: String?
         get() {
-            reader?.chapterTitle?.let { if (ChapterNaming.isDisplayable(it)) return it }
+            reader?.placeTitle?.let { if (ChapterNaming.isDisplayable(it)) return it }
             return playback?.displayChapterTitle
         }
 
@@ -3027,7 +3028,7 @@ class AppModel(
             book = model.book,
             session = model.readerSession,
             artworkFile = artworkFile,
-            chapterTitle = { model.chapterTitle },
+            chapterTitle = { model.placeTitle },
         )
         updateScreenAwake()
     }
