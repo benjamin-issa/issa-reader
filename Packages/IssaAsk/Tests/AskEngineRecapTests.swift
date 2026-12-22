@@ -72,7 +72,9 @@ struct AskEngineRecapTests {
             chapters: [AskEngineTests.kinshipChapter],
         )
         defer { AskFixture.remove(directory) }
-        let model = ScriptedAnswerModel()
+        // An answer this book can bear out, so it is asked for once: the
+        // script's own is about Alice, who is not in it.
+        let model = ScriptedAnswerModel(turns: [.answer("Dask trained her, so yes.\nSources: 1")])
         let engine = AskEngine(model: model, store: store)
 
         let (events, failure) = await AskEngineTests.drain(engine.ask(
@@ -81,9 +83,8 @@ struct AskEngineRecapTests {
         #expect(failure == nil)
         #expect(await model.received.count == 1)
         #expect(events.contains(.phase(.thinking)))
-        // The answer itself is the scripted reply's fate, which is beside the
-        // point; what matters is that the book did not claim to have said it.
+        // What matters is that the book did not claim to have said it.
         let answer = try #require(AskEngineTests.answer(events))
-        #expect(answer.origin != .book)
+        #expect(answer.origin == .model)
     }
 }

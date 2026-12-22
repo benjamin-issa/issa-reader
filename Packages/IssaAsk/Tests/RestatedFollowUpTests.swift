@@ -131,6 +131,9 @@ struct RestatedFollowUpTests {
         let model = ScriptedAnswerModel(
             turns: [
                 .answer("Alice followed the White Rabbit.\nSources: 1"),
+                // Twice: a refused answer is asked for once more, and this one
+                // comes back the same.
+                .answer("Later she meets the Cheshire Cat in the wood.\nSources: 1"),
                 .answer("Later she meets the Cheshire Cat in the wood.\nSources: 1"),
                 .answer("She drank from a little bottle.\nSources: 1"),
             ],
@@ -145,11 +148,12 @@ struct RestatedFollowUpTests {
 
         _ = await AskEngineTests.drain(engine.followUp(question: "What did Alice drink?"))
         let calls = await model.received
-        try #require(calls.count == 3)
-        #expect(!calls[2].prompt.contains("Cheshire"))
-        // The withheld turn's question is not history either.
-        #expect(!calls[2].prompt.contains("What happens to Alice next?"))
-        #expect(calls[2].prompt.contains("Question: Who did Alice follow?"))
+        try #require(calls.count == 4)
+        #expect(!calls[3].prompt.contains("Cheshire"))
+        // The withheld turn's question is not history either, however many
+        // times it was asked.
+        #expect(!calls[3].prompt.contains("What happens to Alice next?"))
+        #expect(calls[3].prompt.contains("Question: Who did Alice follow?"))
     }
 
     @Test("a follow-up with no searchable words still goes, with the carried excerpt and the history")

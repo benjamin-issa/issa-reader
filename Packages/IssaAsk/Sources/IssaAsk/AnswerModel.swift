@@ -321,6 +321,13 @@ public final class AskThread: Sendable, Hashable {
         }
     }
 
+    /// Takes `markFull` back, for a turn that was asked twice and whose second
+    /// try alone did not fit: its first try did, so there is still room for the
+    /// next question. Earlier turns were never touched.
+    func reopen() {
+        state.withLock { $0.isFull = false }
+    }
+
     /// `items`, decoded for a wire to append to. Empty before the first kept
     /// answer.
     var decoded: [[String: Any]] {
