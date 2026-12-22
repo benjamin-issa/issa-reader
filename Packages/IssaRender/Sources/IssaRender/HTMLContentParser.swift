@@ -492,6 +492,12 @@ public struct HTMLContentParser {
         of node: EPUBXMLNode, from start: Int, in output: NSMutableAttributedString,
         ranges: inout [String: NSRange],
     ) {
+        // A place an older book gave a name and no id. A link can lead to it, and
+        // that is all: it claims no characters, because no narration goes by one,
+        // and an id of the same name takes its place, before it or after.
+        if let name = ChapterMarkup.anchorName(of: node), ranges[name] == nil {
+            ranges[name] = NSRange(location: start, length: output.length - start)
+        }
         guard let id = node["id"] else { return }
         // An element that rendered no text — `<a id="chap02"/>`, the way most
         // books mark where a chapter begins — still has a place: where the text

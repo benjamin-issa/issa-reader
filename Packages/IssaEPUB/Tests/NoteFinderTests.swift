@@ -298,6 +298,23 @@ struct NoteFinderTests {
         #expect(Self.words(try Self.follow(body, link: 1, others: others)) == "Second.")
     }
 
+    @Test("a place an older book gave a name and no id is found, and an id of the same name first")
+    func names() throws {
+        let body = """
+        <p>The quay<a href="#_ftn1" name="_ftnref1">[1]</a> at noon<a href="#_ftn2" name="_ftnref2">[2]</a>.</p>
+        <p><a href="#_ftnref1" name="_ftn1">[1]</a> A stone one.</p>
+        <p><a href="#_ftnref2" name="_ftn2">[2]</a> By the clock.</p>
+        """
+        #expect(Self.words(try Self.follow(body)) == "A stone one.")
+        #expect(Self.words(try Self.follow(body, link: 1)) == "By the clock.")
+        for link in [2, 3] { #expect(try Self.follow(body, link: link) == nil, "the way back is a jump") }
+
+        #expect(Self.words(try Self.follow("""
+        <p>Said<a role="doc-noteref" href="#n">1</a>.</p><h2>Notes</h2>
+        <p><a name="n"/>Named.</p><h2>More</h2><p id="n">Known by its id.</p>
+        """)) == "Known by its id.")
+    }
+
     @Test("a note set as a term and its meaning shows the meaning")
     func definitionList() throws {
         let note = try Self.follow("""

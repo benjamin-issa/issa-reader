@@ -145,11 +145,15 @@ object NoteFinder {
         private val elements = HashMap<String, EpubXmlNode>()
 
         init {
+            val named = HashMap<String, EpubXmlNode>()
             fun index(node: EpubXmlNode) {
                 node["id"]?.let { elements.putIfAbsent(it, node) }
+                ChapterMarkup.anchorName(node)?.let { named.putIfAbsent(it, node) }
                 for (child in node.children) index(child)
             }
             index(root)
+            // An older book's names after every id, so that neither hides one.
+            for ((name, node) in named) elements.putIfAbsent(name, node)
         }
 
         fun element(fragment: String): EpubXmlNode? =

@@ -84,6 +84,34 @@ class ChapterLinkTest {
         assertTrue("500 links cost what $copies copies of the text would", copies < 50)
     }
 
+    /** `<a name="_ftn1">` is how a book made with a word processor marks a note. */
+    @Test
+    fun `a place with a name and no id can be led to, and claims no characters`() {
+        val chapter = parse(
+            """
+                <p>One<a href="#_ftn1" name="_ftnref1">[1]</a>.</p><p id="p"><a href="#_ftnref1" name="_ftn1">[1]</a> Two.</p>
+                <p><a name="last"/>Three.</p><p name="no">Four.</p>
+            """,
+        )
+        val text = chapter.text
+        assertEquals(TextRange(text.indexOf("[1]"), 3), chapter.fragmentRanges["_ftnref1"])
+        assertEquals(TextRange(text.indexOf("[1] Two"), 3), chapter.fragmentRanges["_ftn1"])
+        assertEquals(TextRange(text.indexOf("Three"), 0), chapter.fragmentRanges["last"])
+        assertNull(chapter.fragmentRanges["no"])
+        assertEquals(setOf("p"), chapter.runs.mapNotNull { it.fragmentId }.toSet())
+    }
+
+    @Test
+    fun `an id is the place meant when a name is the same, before it or after`() {
+        for (body in listOf(
+            """<p><a name="n">One</a></p><p id="n">Two</p>""", """<p id="n">Two</p><p><a name="n">One</a></p>""",
+        )) {
+            val chapter = parse(body)
+            val range = chapter.fragmentRanges.getValue("n")
+            assertTrue(body, chapter.text.substring(range.location, range.end).startsWith("Two"))
+        }
+    }
+
     @Test
     fun `a refused link is plain words, and the ones after it keep their numbers`() {
         val chapter = parse(

@@ -312,6 +312,24 @@ class NoteFinderTest {
     }
 
     @Test
+    fun `a place an older book gave a name and no id is found, and an id of the same name first`() {
+        val body = """
+            <p>The quay<a href="#_ftn1" name="_ftnref1">[1]</a> at noon<a href="#_ftn2" name="_ftnref2">[2]</a>.</p>
+            <p><a href="#_ftnref1" name="_ftn1">[1]</a> A stone one.</p>
+            <p><a href="#_ftnref2" name="_ftn2">[2]</a> By the clock.</p>
+        """
+        assertEquals("A stone one.", words(follow(body)))
+        assertEquals("By the clock.", words(follow(body, link = 1)))
+        for (link in 2..3) assertNull("the way back is a jump", follow(body, link))
+
+        val both = """
+            <p>Said<a role="doc-noteref" href="#n">1</a>.</p><h2>Notes</h2>
+            <p><a name="n"/>Named.</p><h2>More</h2><p id="n">Known by its id.</p>
+        """
+        assertEquals("Known by its id.", words(follow(both)))
+    }
+
+    @Test
     fun `a note set as a term and its meaning shows the meaning`() {
         val note = follow(
             """

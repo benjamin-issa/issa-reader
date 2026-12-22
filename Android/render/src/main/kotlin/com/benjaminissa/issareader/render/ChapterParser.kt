@@ -410,6 +410,10 @@ class ChapterParser(
      * cover a whole chapter instead of one sentence.
      */
     private fun recordFragment(node: EpubXmlNode, start: Int, output: Output, ranges: MutableMap<String, TextRange>) {
+        // A place an older book gave a name and no id. A link can lead to it, and
+        // that is all: it claims no characters, because no narration goes by one,
+        // and an id of the same name takes its place, before it or after.
+        ChapterMarkup.anchorName(node)?.let { ranges.putIfAbsent(it, TextRange(start, output.length - start)) }
         val id = node["id"] ?: return
         // An element with no text — `<a id="chap02"/>`, how most books mark a
         // chapter or a note — is recorded where it stands, with no length, so a

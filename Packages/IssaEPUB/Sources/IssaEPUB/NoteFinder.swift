@@ -133,12 +133,15 @@ public enum NoteFinder {
             self.root = root
             links = ChapterMarkup.links(in: root)
             var elements: [String: EPUBXMLNode] = [:]
+            var named: [String: EPUBXMLNode] = [:]
             func index(_ node: EPUBXMLNode) {
                 if let id = node["id"], elements[id] == nil { elements[id] = node }
+                if let name = ChapterMarkup.anchorName(of: node), named[name] == nil { named[name] = node }
                 for child in node.children { index(child) }
             }
             index(root)
-            self.elements = elements
+            // An older book's names after every id, so that neither hides one.
+            self.elements = elements.merging(named) { id, _ in id }
         }
 
         func element(for fragment: String) -> EPUBXMLNode? {

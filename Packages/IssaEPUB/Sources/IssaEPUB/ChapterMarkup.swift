@@ -35,6 +35,14 @@ public enum ChapterMarkup {
         return href
     }
 
+    /// The name of a place marked as it was before an id could do it:
+    /// `<a name="_ftn1">`. Books made with a word processor still mark their
+    /// notes this way, and nothing else. An id of the same name is the one meant.
+    public static func anchorName(of node: EPUBXMLNode) -> String? {
+        guard node.name.lowercased() == "a", let name = node["name"], !name.isEmpty else { return nil }
+        return name
+    }
+
     /// Every link in a document's body, in the order the renderer numbers them.
     public static func links(in root: EPUBXMLNode) -> [EPUBXMLNode] {
         var found: [EPUBXMLNode] = []
