@@ -13,6 +13,7 @@ import com.benjaminissa.issareader.core.model.StoredPosition
 import com.benjaminissa.issareader.core.sync.PositionOrigin
 import com.benjaminissa.issareader.render.TextRange
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -20,6 +21,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.time.Duration.Companion.milliseconds
 
 /**
  * The reader's place in a chapter that scrolls: the first whole line in view,
@@ -350,14 +352,14 @@ class ScrollPlaceTest : AppSuite() {
         model.scrollSettled()
         assertTrue(model.followSuspended)
         val top = model.scroll.top
-        reading.play("c1s22", chapter = 1)
+        reading.putVoice("c1s22", chapter = 1)
         assertEquals("the voice moves nothing", top, model.scroll.top, 0.0)
         val written = checkNotNull(reading.save())
         assertNotEquals("the place is the voice's", model.scroll.anchor, written.locator.locations?.charOffset ?: -1)
 
         // Into the next chapter, with the reader still up there.
-        reading.play("c2s1", chapter = 2)
-        settle()
+        reading.putVoice("c2s1", chapter = 2)
+        givenTimeToCross()
         assertEquals(0, model.chapterIndex)
         assertEquals(top, model.scroll.top, 0.0)
         assertEquals(ThreeNarratedChapters.href(2), checkNotNull(reading.save()).locator.href)
@@ -368,8 +370,8 @@ class ScrollPlaceTest : AppSuite() {
         val reading = narrated(open)
         val model = reading.model
         reading.play("c1s22", chapter = 1)
-        reading.play("c2s1", chapter = 2)
-        settle()
+        reading.putVoice("c2s1", chapter = 2)
+        givenTimeToCross()
         assertEquals(1, model.chapterIndex)
         assertFalse(model.followSuspended)
         assertTrue(model.isVoiceInView)
@@ -385,8 +387,8 @@ class ScrollPlaceTest : AppSuite() {
         // As the view does once the next chapter is on screen.
         model.seeWhetherVoiceIsInView()
         assertTrue(model.followSuspended)
-        reading.play("c1s13", chapter = 1)
-        settle()
+        reading.putVoice("c1s13", chapter = 1)
+        givenTimeToCross()
         assertEquals("the voice takes nobody back", 1, model.chapterIndex)
         assertEquals(ThreeNarratedChapters.href(1), checkNotNull(reading.save()).locator.href)
     }
@@ -404,7 +406,7 @@ class ScrollPlaceTest : AppSuite() {
 
         model.scrollBy(-1_000_000.0)
         assertTrue(model.followSuspended)
-        reading.play("c1s1", chapter = 1)
+        reading.putVoice("c1s1", chapter = 1)
         assertFalse("it came to the reader", model.followSuspended)
     }
 
@@ -415,7 +417,7 @@ class ScrollPlaceTest : AppSuite() {
         reading.play("c1s12", chapter = 1)
         val top = model.scroll.top
         model.scroll.isMoving = true
-        reading.play("c1s22", chapter = 1)
+        reading.putVoice("c1s22", chapter = 1)
         assertEquals(top, model.scroll.top, 0.0)
     }
 
@@ -427,5 +429,75 @@ class ScrollPlaceTest : AppSuite() {
         reading.scrollTo(model.scroll.extent.furthest)
         assertFalse(model.followSuspended)
         assertEquals(model.scroll.anchor, checkNotNull(reading.save()).locator.locations?.charOffset)
+    }
+
+    /** Long enough for the chapter a crossing loads. */
+    private suspend fun givenTimeToCross() {
+        settle()
+        delay(300.milliseconds)
+        settle()
+    }
+
+    @Test
+    fun `asking for the voice brings the page back to it from wherever it was scrolled`() = run { open ->
+        val reading = narrated(open)
+        val model = reading.model
+        reading.play("c1s22", chapter = 1)
+        model.scrollBy(-1_000_000.0)
+        model.scrollSettled()
+        assertTrue(model.followSuspended)
+        // Skipped on to another sentence, from the player or the headphones.
+        checkNotNull(model.readalong).seekToFragment("c1s20", ThreeNarratedChapters.href(1))
+        givenTimeToCross()
+        assertFalse(model.followSuspended)
+        assertTrue(model.isVoiceInView)
+
+        model.scrollBy(-1_000_000.0)
+        model.scrollSettled()
+        assertTrue(model.followSuspended)
+        // Play, after a pause.
+        model.readalong?.player?.pause()
+        assertTrue(checkNotNull(model.readalong).resume())
+        givenTimeToCross()
+        assertFalse(model.followSuspended)
+        assertTrue(model.isVoiceInView)
+    }
+
+    // A link followed, in a chapter that scrolls.
+
+    @Test
+    fun `a look at a linked place keeps the reader's own until a whole screen from it, and going back is to the line`() = run { open ->
+        val reading = open(plain, null, true)
+        val model = reading.model
+        reading.scrollTo(model.scroll.extent.furthest / 2)
+        val place = reading.place
+        val (top, anchor) = model.scroll.top to model.scroll.anchor
+
+        assertTrue(model.visit(toChapter = 1, fragment = null))
+        assertTrue(model.isVisiting)
+        assertEquals(1, model.chapterIndex)
+        reading.scrollTo(pageSize.height * 0.4)
+        assertTrue("a look further down is still a look", model.isVisiting)
+        assertEquals("and the place is the one they left", place, reading.place)
+        assertTrue(model.goBackFromLink())
+        assertFalse(model.isVisiting)
+        assertEquals(0, model.chapterIndex)
+        assertEquals(anchor, model.scroll.anchor)
+        assertEquals(top, model.scroll.top, model.layout!!.lines.first().let { it.bottom - it.top })
+        assertNull("nothing has changed to save", reading.save()?.takeIf { it.locator != place })
+
+        assertTrue(model.visit(toChapter = 1, fragment = null))
+        reading.scrollTo(pageSize.height * 1.2)
+        assertFalse("a whole screen on is reading on", model.isVisiting)
+        assertEquals("ch2.xhtml", reading.place.href.substringAfterLast('/'))
+    }
+
+    @Test
+    fun `scrolled back by hand to where a link was followed, the visit is over`() = run { open ->
+        val reading = open(plain, null, true)
+        val model = reading.model
+        assertTrue(model.visit(toChapter = 1, fragment = null))
+        assertTrue(model.turnChapter(forward = false))
+        assertFalse("another chapter is not a look at the linked one", model.isVisiting)
     }
 }
