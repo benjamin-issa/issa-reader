@@ -241,7 +241,7 @@ final class ChapterScroller: NSObject, UIScrollViewDelegate, UIGestureRecognizer
         scrollView.addGestureRecognizer(finger)
         doubleTap.numberOfTapsRequired = 2
         doubleTap.addTarget(self, action: #selector(doubleTapped))
-        tap.addTarget(self, action: #selector(tapped))
+        tap.addTarget(self, action: #selector(tapRecognised))
         hold.minimumPressDuration = 0.35
         hold.addTarget(self, action: #selector(held))
         for recognizer in [doubleTap, tap, hold] {
@@ -471,7 +471,7 @@ final class ChapterScroller: NSObject, UIScrollViewDelegate, UIGestureRecognizer
         CGPoint(x: point.x, y: point.y - reader.topExtension)
     }
 
-    @objc private func tapped() { tapped(at: tap.location(in: holder)) }
+    @objc private func tapRecognised() { tapped(at: tap.location(in: holder)) }
 
     /// One tap, in this view's own coordinates.
     ///

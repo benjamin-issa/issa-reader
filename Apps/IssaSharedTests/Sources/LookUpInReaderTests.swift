@@ -58,10 +58,32 @@ struct LookUpInReaderTests {
         try #require(model.selectedText?.hasPrefix("handful") != nil)
         var asked: [String] = []
 
-        _ = model.lookUp { asked.append($0); return false }
+        let found = model.lookUp { asked.append($0); return false }
 
+        #expect(found?.text.hasPrefix("handful ") == true, "the phrase was cut to its first word")
         #expect(!asked.isEmpty)
         #expect(asked.allSatisfy { $0.split(separator: " ").count <= LookUpTerm.longestPhrase })
+    }
+
+    /// "pomme de terre" is one thing, and its first word another.
+    @Test("a phrase the reader drew is looked up whole, and one chosen for them is not")
+    func aDrawnPhrase() async throws {
+        let (model, opening) = try await PageMoveTests.opened()
+        defer { opening.tearDown() }
+        let word = try press("handful", of: "c1s13", in: model)
+        #expect(!model.selectionIsDrawn)
+        let layout = try #require(model.layout), page = try #require(model.currentPage)
+        let end = NSRange(location: NSMaxRange(word) + 1, length: 2)
+        let rect = try #require(layout.rects(forRange: end, on: page).first { $0.maxY > 1 })
+        model.extendSelection(to: CGPoint(x: rect.midX, y: rect.midY))
+        #expect(model.selectedText == "handful of")
+        #expect(model.selectionIsDrawn)
+        #expect(model.lookUp { _ in false }?.text == "handful of")
+        #expect(model.selectedText == "handful of")
+
+        _ = try press("handful", of: "c1s13", in: model)
+        #expect(!model.selectionIsDrawn)
+        #expect(model.lookUp { _ in false }?.text == "handful")
     }
 
     @Test("nothing selected, or a passage nobody pressed, has nothing to look up")
