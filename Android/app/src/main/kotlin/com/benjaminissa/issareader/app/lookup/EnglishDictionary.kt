@@ -54,7 +54,13 @@ class EnglishDictionary internal constructor(
         read { file ->
             term.candidates.firstNotNullOfOrNull { candidate ->
                 val entries = entries(candidate.text, file)
-                if (entries.isEmpty()) null else DictionaryAnswer(candidate, entries)
+                when {
+                    entries.isNotEmpty() -> DictionaryAnswer(candidate, entries)
+                    // "’em" is not to be looked up again as "em".
+                    spelling(candidate.text) in shortenedWords ->
+                        DictionaryAnswer(if (drawn && term.selected != term.unanswered) term.selected else candidate, emptyList())
+                    else -> null
+                }
             }
         } ?: DictionaryAnswer(if (drawn) term.selected else term.unanswered, emptyList())
     }
@@ -99,10 +105,13 @@ class EnglishDictionary internal constructor(
         /** What the dictionary has for a word or a phrase as a book writes it. */
         private fun entries(text: String, file: WordNetFile): List<DictionaryEntry> {
             val page = letters(text)
-            if (page.lowercase(Locale.ROOT) in functionWords) return emptyList()
+            if (page.lowercase(Locale.ROOT).let { it in functionWords || it in shortenedWords }) return emptyList()
             // As it is written, then as two words, then as one: "tea-party" is
-            // in the dictionary as "tea party" and "to-day" as "today".
-            for (spelling in listOf(page, page.replace('-', ' '), page.replace("-", "")).distinct()) {
+            // in the dictionary as "tea party" and "to-day" as "today". Last
+            // as an old book writes a past tense: "call’d". "he’d" is not
+            // "heed", nor "we’d" "weed".
+            val past = page.takeIf { it.endsWith("'d", ignoreCase = true) }?.dropLast(2)?.takeIf { it.lowercase(Locale.ROOT) !in setOf("he", "i", "we") }
+            for (spelling in listOfNotNull(page, page.replace('-', ' '), page.replace("-", ""), past?.plus("ed")).distinct()) {
                 val found = spellings(spelling, file)
                 if (found.isEmpty()) continue
                 // One entry is headed as the page has the word, accents and
@@ -238,14 +247,31 @@ class EnglishDictionary internal constructor(
                 // Prepositions.
                 "about above across after against along alongside amid amidst among amongst around as at before behind below " +
                 "beneath beside between beyond by down during for from in into of off on onto out over per since than through " +
-                "throughout to toward towards under underneath until unto up upon via with within without " +
+                "throughout till to toward towards under underneath until unto up upon via with within without despite except " +
                 // Conjunctions.
-                "and but or nor so yet if because although though unless whereas while whilst whether when whenever where wherever lest " +
+                "and but or nor so yet if because although though tho unless whereas while whilst whether when whenever where wherever lest " +
                 // Auxiliaries.
                 "be am is are was were been have has had having do does did doing will would shall should can could may might must " +
                 "ought cannot hast hath hadst doth dost didst wast wert shalt wouldst shouldst couldst canst mayst " +
                 // Two of them run together.
-                "'tis tis 'twas twas"
+                "tis twas " +
+                // And the sounds people make: "er" is not erbium, nor "ha" an
+                // astronomer's angle.
+                "er ha hm ho"
+            ).split(' ').toSet()
+
+        /**
+         * The words written short with an apostrophe before them, which have
+         * no entry either. Without the apostrophe they are other words: "em"
+         * is a printer's measure and "cause" a reason, so they are not asked
+         * for without it. One that is still the same word, like "’prentice",
+         * is.
+         */
+        private val shortenedWords: Set<String> = (
+            "'em 'er 'im 'is 'e 'un 'uns 'tis 'twas 'twere 'twill 'twould 'cause 'cos 'coz 'bout 'til 'till " +
+                "'gainst 'mongst 'neath 'pon 'twixt 'cept 'ad 'as 'ave 'n 'n' " +
+                // The ends of "it’s" and "I’ll", printed apart from them.
+                "'s 't 'd 'm 'll 're 've"
             ).split(' ').toSet()
     }
 }

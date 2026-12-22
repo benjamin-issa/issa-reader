@@ -222,6 +222,14 @@ class EnglishDictionaryTest {
         }
     }
 
+    @Test
+    fun `a past tense as an old book writes it`() {
+        val forms = mapOf("propos’d" to "propose", "call'd" to "call", "apply’d" to "apply", "Walk’d" to "walk", "us’d" to "use")
+        for ((form, base) in forms) assertEquals(form, base, words(form).last())
+        // "heed" and "weed" are other words.
+        for (word in listOf("he’d", "we’d", "I’d", "They’d")) assertEquals(word, emptyList<String>(), words(word))
+    }
+
     // Phrases and hyphens
 
     @Test
@@ -267,6 +275,37 @@ class EnglishDictionaryTest {
         for (word in listOf("he", "it", "who", "or", "can", "as", "his", "does", "was", "the", "thou", "us", "He", "IT", "tis", "’Tis", "it’s")) {
             assertEquals(word, emptyList<DictionaryEntry>(), lookUp(word).entries)
         }
+        // Glacial soil, contempt, erbium and an astronomer's angle.
+        for (word in listOf("till", "despite", "er", "Ha")) assertEquals(word, emptyList<DictionaryEntry>(), lookUp(word).entries)
+        assertEquals("and a form of one of them is still found", listOf("tilled", "till"), words("tilled"))
+    }
+
+    // An apostrophe before a word
+
+    @Test
+    fun `a word written short is not looked up as what is left of it`() {
+        // A printer's measure, a noun, a boxing match, a weave, a seed, the UN.
+        for (word in listOf("’em", "'em", "’Em", "’cause", "’bout", "’twill", "’twould", "’til", "’un", "’Tis", "’twas", "’neath", "’im", "’e")) {
+            for (chapter in listOf("Let $word go on with it at once.", "She said it was $word.")) {
+                val term = checkNotNull(LookUpTerm.of(chapter, TextRange(0, chapter.length), chapter.indexOf(word) + 1))
+                val answer = runBlocking { dictionary.lookUp(term) }
+                assertEquals(word, emptyList<DictionaryEntry>(), answer.entries)
+                assertEquals("it is said of the word as it is written", word, answer.candidate.text)
+                assertEquals(TextRange(chapter.indexOf(word), word.length), answer.candidate.range)
+            }
+        }
+        // Printed apart from the word it ends.
+        assertEquals(emptyList<DictionaryEntry>(), lookUp("’ll").entries)
+        assertEquals(emptyList<DictionaryEntry>(), lookUp("’s").entries)
+    }
+
+    @Test
+    fun `an apostrophe that leaves the same word, or opens a quotation, does not hide it`() {
+        assertEquals(listOf("prentice"), words("’prentice"))
+        assertEquals("one it has with its apostrophe", listOf("'hood"), words("'hood"))
+        assertEquals(listOf("cat"), words("'cat"))
+        assertEquals("a cause in quotation marks is a cause", "cause", words("'cause'").first())
+        assertEquals(listOf("rock ’n’ roll"), words("rock ’n’ roll"))
     }
 
     // Notes
