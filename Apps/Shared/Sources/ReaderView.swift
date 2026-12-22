@@ -2032,17 +2032,21 @@ public struct ReaderView: View {
 
     /// The page going out of sight as it comes to a bar, in a chapter that
     /// scrolls. A line cut straight across, always at the same height, reads as
-    /// the edge of something. It stands in the page's margin, so the first and
-    /// last whole lines are clear of it at the margins the app starts with.
+    /// the edge of something.
+    ///
+    /// Under the top bar it stands in the page's margin. There is none over the
+    /// footer, so there it is half as deep, and the last whole line, which
+    /// counts as read, can be.
     @ViewBuilder
     private func barEdge(below: Bool) -> some View {
         if model.isScrolling {
             let paper = model.style.theme.background
+            let depth = below ? Metrics.spacing16 : Metrics.spacing8
             LinearGradient(
                 colors: [paper, paper.opacity(0)],
                 startPoint: below ? .top : .bottom, endPoint: below ? .bottom : .top)
-                .frame(height: Metrics.spacing16)
-                .offset(y: below ? Metrics.spacing16 : -Metrics.spacing16)
+                .frame(height: depth)
+                .offset(y: below ? depth : -depth)
                 .allowsHitTesting(false)
         }
     }
