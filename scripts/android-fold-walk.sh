@@ -275,6 +275,22 @@ pose() {
   sleep 3
 }
 
+# Turned on its side, and seen to be. A foldable keeps a rotation lock for
+# each way it is held and puts that one back when it is folded, so a turn
+# asked for once can be undone by the fold after it: 1.13.0's first walk tried
+# the table pose with the screen upright, on both servers.
+turn_sideways() {
+  local _
+  for _ in 1 2 3 4 5; do
+    adb shell settings put system accelerometer_rotation 0 > /dev/null 2>&1 || true
+    adb shell cmd window user-rotation lock 1 > /dev/null 2>&1 \
+      || adb shell settings put system user_rotation 1 > /dev/null 2>&1 || true
+    sleep 3
+    if [ "$(adb shell dumpsys window displays 2>/dev/null | grep -c "mRotation=ROTATION_90")" != 0 ]; then return 0; fi
+  done
+  return 1
+}
+
 # ── Reading the screen ────────────────────────────────────────────────────
 
 # The task's top activity record, by its hash: a recreated activity is a new one.
@@ -615,10 +631,12 @@ if [ -n "$NARRATED" ]; then
   adb shell am start -W -a android.intent.action.VIEW -d "issareader://book/$NARRATED" "$PACKAGE" > "$OUT/start-narrated.log" 2>&1 || true
   past_the_guides "narrated-opening"
   if wait_for "narrated" "reader.spread"; then
-    adb shell settings put system accelerometer_rotation 0 > /dev/null 2>&1 || true
-    adb shell settings put system user_rotation 1 > /dev/null 2>&1 || true
-    sleep 2
-    if [ -n "$HALF" ] && pose half; then
+    turn_sideways || true
+    if [ -z "$HALF" ] || ! pose half; then
+      fail "table-pose: $SERIAL would not take a half-open state"
+    elif ! turn_sideways; then
+      fail "table-pose: $SERIAL would not stay turned on its side"
+    else
       look "table-pose"
       handled_in_place "table-pose" "$record" turned
       if [ -n "$(node "table-pose" "reader.tablePose" bounds)" ]; then
@@ -626,10 +644,9 @@ if [ -n "$NARRATED" ]; then
       else
         fail "table-pose: no reader.tablePose turned and half open"
       fi
-    else
-      fail "table-pose: $SERIAL would not take a half-open state"
     fi
     pose open || true
+    adb shell cmd window user-rotation lock 0 > /dev/null 2>&1 || true
     adb shell settings put system user_rotation 0 > /dev/null 2>&1 || true
   else
     fail "table-pose: the narrated book did not open as a spread; see $OUT/narrated.png"
