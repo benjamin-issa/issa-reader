@@ -98,4 +98,28 @@ public struct AskHighlight: Sendable, Hashable, Codable {
         self.spineIndex = spineIndex
         self.end = end
     }
+
+    /// The highlight as far as `boundary` reaches, or nil when none of it is
+    /// before it.
+    ///
+    /// Applied on every send, whatever the app made of the selection: one
+    /// attached at one place and sent from another would otherwise put text
+    /// past the reader's place into the prompt. A highlight in an earlier
+    /// chapter is all read and is kept whole; one in a later chapter is
+    /// dropped; one that runs past the boundary in its own chapter loses its
+    /// end. The text ends at or before `end`, having been trimmed, so cutting
+    /// the overrun's length from it cuts back to the boundary or a little
+    /// before, never past it.
+    public func clamped(to boundary: ReadingBoundary) -> AskHighlight? {
+        if spineIndex < boundary.spineIndex { return self }
+        if spineIndex > boundary.spineIndex { return nil }
+        if end <= boundary.charOffset { return self }
+        let units = text as NSString
+        let length = units.length - (end - max(boundary.charOffset, 0))
+        guard length > 0 else { return nil }
+        // Never through a character: a pair cut in two is not text.
+        let whole = units.rangeOfComposedCharacterSequence(at: length).location
+        let kept = units.substring(to: whole).trimmingCharacters(in: .whitespacesAndNewlines)
+        return kept.isEmpty ? nil : AskHighlight(text: kept, spineIndex: spineIndex, end: boundary.charOffset)
+    }
 }

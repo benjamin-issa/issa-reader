@@ -149,7 +149,8 @@ extension ReaderModel {
     /// The voice as it is now, for a page about to stop going with it.
     func voiceAtPage() -> VoiceAtPage {
         let entry = readalong?.activeEntry
-        return VoiceAtPage(entry: entry, wasHere: entry != nil && entry?.textHref == currentSpineHref)
+        return VoiceAtPage(
+            entry: entry, wasHere: entry != nil && !readsWithoutVoice && entry?.textHref == currentSpineHref)
     }
 
     /// Where the reader is in the book: what is saved, and what anything
@@ -445,8 +446,10 @@ extension ReaderModel {
     /// it is their place, unless the voice is speaking.
     private func pageIsReadersAgain() -> Bool {
         if followSuspended, !isPlaying {
+            // Both, always: a page still suspended with no place kept has no
+            // place at all, for Ask to read to.
             placeKept = nil
-            voiceWhenKept = VoiceAtPage(entry: readalong?.activeEntry, wasHere: true)
+            followSuspended = false
         }
         return true
     }
@@ -456,10 +459,19 @@ extension ReaderModel {
     ///
     /// Not from a note, and not while the voice speaks from the page they left:
     /// that is what the reader is reading, and this is only something they are
-    /// looking at.
+    /// looking at. With Follow narration off it is not, until it has gone on
+    /// into another chapter: see `voiceHasGoneOn(since:)`.
     private func adoptVisit() -> Bool {
-        guard let visit, !visit.isNote, !(isPlaying && voiceWhenKept?.wasHere == true) else { return false }
+        let isHeard = isPlaying && voiceWhenKept?.wasHere == true
+            && (style.followNarration || followSuspended || voiceHasCarriedOn)
+        guard let visit, !visit.isNote, !isHeard else { return false }
+        // A voice playing somewhere else is not to take them off it again.
+        if isPlaying, let entry = readalong?.activeEntry,
+           entry.textHref != currentSpineHref || voiceWhenKept?.wasHere == false
+        { readsWithoutVoice = true }
         self.visit?.isAdopted = true
+        // As for a page turned with no link followed.
+        if followSuspended, !isPlaying { followSuspended = false }
         placeKept = nil
         wordsLeft = nil
         voiceWhenKept = followSuspended ? VoiceAtPage(entry: readalong?.activeEntry, wasHere: true) : nil
@@ -491,6 +503,7 @@ extension ReaderModel {
     /// chosen one, or gone to the voice.
     func releasePage() {
         linkSerial &+= 1
+        readsWithoutVoice = false
         if followSuspended { followSuspended = false }
         if openNote != nil { openNote = nil }
         endVisit()
@@ -535,14 +548,14 @@ extension ReaderModel {
     ///   stopped, and the page goes when it is closed.
     func bringPageToVoice(origin: PositionOrigin, named: Bool) async {
         let elsewhere = readalong?.activeEntry?.textHref != currentSpineHref
-        guard !voiceMovesPage else {
+        guard !voiceMovesPage || readsWithoutVoice else {
             releasePage()
             // A chapter that scrolls is left by a pull, which a reader who has
             // paused may well do. Its page goes to the voice they ask for.
             if isScrolling, elsewhere { await turnToNarration(origin: origin) }
             return
         }
-        guard named || followSuspended || isVisiting else {
+        guard named || followSuspended || readsWithoutVoice || isVisiting else {
             // Asked for under a note: the page goes with it from here.
             voiceWhenKept = VoiceAtPage(entry: nil, wasHere: true)
             return

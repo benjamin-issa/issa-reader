@@ -1128,6 +1128,9 @@ public struct ReaderView: View {
     /// the reader has read up to: see `ReaderModel.askHighlight`.
     private var askAboutSelection: (@MainActor () -> Void)? {
         guard showsAskPill, !model.isVisiting else { return nil }
+        // Words past a voice they have scrolled ahead of cannot go with a
+        // question, so Ask would open without them.
+        if model.followSuspended, model.askHighlight() == nil { return nil }
         return { presentAskSheet(about: model.askHighlight()) }
     }
 
@@ -1195,6 +1198,7 @@ public struct ReaderView: View {
         ReaderNoteView(
             model: model, open: open,
             presentation: .of(windowWidth: layoutWindow.width), window: layoutWindow,
+            sides: deviceInsets.leading + deviceInsets.trailing,
         ) { link in
             Task {
                 if let address = await model.followInNote(link) { openURL(address) }

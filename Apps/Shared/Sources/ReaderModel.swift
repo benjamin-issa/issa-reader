@@ -665,6 +665,13 @@ public final class ReaderModel {
         didSet { if followSuspended != oldValue { followSuspensionChanged() } }
     }
 
+    /// Whether the reader is reading a chapter they went to without the voice,
+    /// which plays on in another: scrolling through it, or reading on from
+    /// where a link led. It is theirs, and their place: the voice may not take
+    /// them off it by coming to the end of its own, or by arriving in this one,
+    /// until they are at its sentence or ask for it.
+    @ObservationIgnored var readsWithoutVoice = false
+
     /// The link the reader followed out of their page, until they are back or
     /// have chosen another place; see `LinkVisit`.
     var visit: LinkVisit?
@@ -2457,7 +2464,7 @@ public final class ReaderModel {
             //
             // And only while the page is following at all: see `voiceMovesPage`.
             var moved = false
-            if style.followNarration, voiceMovesPage, let layout, document == currentSpineHref,
+            if style.followNarration, voiceMovesPage, !readsWithoutVoice, let layout, document == currentSpineHref,
                let page = layout.page(containingFragment: fragment),
                !isShown(fragment: fragment, on: page) {
                 land(on: page.index, at: layout.fragmentRange(for: fragment)?.location, because: .narration)
@@ -2503,7 +2510,7 @@ public final class ReaderModel {
                 // Play and a cue go through it too, and those are the reader's.
                 // A page in the reader's hand is taken there when it is let go
                 // of: see `readerScrollSettled`.
-                guard let self, voiceMovesPage, !scrollIsHeld else { return }
+                guard let self, voiceMovesPage, !readsWithoutVoice, !scrollIsHeld else { return }
                 await followNarration(toDocument: href, fragment: fragment)
             }
         }
@@ -2514,7 +2521,7 @@ public final class ReaderModel {
             // following it then, it has yet to go there. Every way of naming a
             // place to the voice comes through here: a skip in the footer or on
             // the lock screen, the player's bar, a sentence tapped.
-            guard !voiceMovesPage else { return releasePage() }
+            guard !voiceMovesPage || readsWithoutVoice else { return releasePage() }
             Task { [weak self] in await self?.bringPageToVoice(origin: .chosen, named: true) }
         }
         // Failures nobody is waiting on: the audio stopping a second after a
