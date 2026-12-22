@@ -605,8 +605,8 @@ class ReaderModel(
     /**
      * What becomes of a page scrolled away from the voice when the chapter is
      * cut into pages. Nothing scrolls it back into view there, so the voice has
-     * the page again, as in pages it always has; but a voice paused after
-     * reading on keeps the place until the reader turns a page of their own
+     * the page again, as in pages it always has; but a voice that has been
+     * paused keeps the place until the reader turns a page of their own
      * ([landed]).
      */
     private fun pagesAgainAfterLookingAway() {
@@ -664,12 +664,21 @@ class ReaderModel(
         set(value) = lookAway(value)
 
     /** @param voiceWasHere see [changingWhoMovesThePage]. */
-    internal fun lookAway(away: Boolean, voiceWasHere: Boolean = isVoiceInChapter) =
+    internal fun lookAway(away: Boolean, voiceWasHere: Boolean = isVoiceInChapter) {
         changingWhoMovesThePage(voiceWasHere) { lookedAway = away }
+        voiceWasLeftSpeaking = away && isPlaying
+    }
 
     /** Whether the reader has moved the page away from the voice by hand: see [followSuspended]. */
     internal var lookedAway by mutableStateOf(false)
         private set
+
+    /**
+     * Whether the voice was speaking as they did. The place is then its own from
+     * that moment, and stays so through a pause, theirs or the microphone's,
+     * until they next move the page.
+     */
+    private var voiceWasLeftSpeaking by mutableStateOf(false)
 
     /**
      * Makes a change to any of what [followSuspended] is made of. Each time
@@ -726,14 +735,15 @@ class ReaderModel(
      * - for a linked place or a note, once the voice has reached another
      *   sentence: until then the page they left is as good a place, and the one
      *   they know;
-     * - for a page scrolled away from it, at once, while it speaks.
+     * - for a page scrolled away from it while it spoke, at once, and still
+     *   when it is paused, until the reader scrolls or turns again.
      *
      * So a voice playing in a chapter the reader has walked away from never
      * takes their place because they followed a link, opened a note or
      * scrolled.
      */
     internal val voiceHasThePlace: Boolean
-        get() = voiceMayHaveThePlace && (voiceWentOnAlone || lookedAway && isPlaying)
+        get() = voiceMayHaveThePlace && (voiceWentOnAlone || voiceWasLeftSpeaking)
 
     /** Whether the voice is reading on for them somewhere else, so that the page on screen cannot become the place. */
     internal val voiceIsReadingOn: Boolean get() = isPlaying && voiceMayHaveThePlace

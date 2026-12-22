@@ -4,15 +4,18 @@ import com.benjaminissa.issareader.app.AppSuite
 import com.benjaminissa.issareader.app.ReaderOpening
 import com.benjaminissa.issareader.app.SilentAudio
 import com.benjaminissa.issareader.app.TestEpub
+import com.benjaminissa.issareader.app.ask.askBoundary
 import com.benjaminissa.issareader.app.close
 import com.benjaminissa.issareader.app.mainTest
 import com.benjaminissa.issareader.app.settle
 import com.benjaminissa.issareader.app.testScope
 import com.benjaminissa.issareader.app.ui.reader.LinkedBook
 import com.benjaminissa.issareader.app.waitUntil
+import com.benjaminissa.issareader.ask.AskHighlight
 import com.benjaminissa.issareader.core.model.ReadiumLocator
 import com.benjaminissa.issareader.core.model.StoredPosition
 import com.benjaminissa.issareader.core.sync.PositionOrigin
+import com.benjaminissa.issareader.playback.AudioPlayer
 import com.benjaminissa.issareader.render.TextRange
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
@@ -479,6 +482,100 @@ class ScrollPlaceTest : AppSuite() {
                     assertTrue("$case: the page is not at the voice", model.isVoiceInView)
                     assertFalse(case, model.followSuspended)
                 }
+            }
+        }
+    }
+
+    /** The voice playing in the middle of the first chapter, and the reader scrolled ahead of it: to the chapter's end, or into the next one. */
+    private suspend fun aheadOfTheVoice(open: suspend (ByteArray, StoredPosition?, Boolean) -> Reading, nextChapter: Boolean): Reading {
+        val reading = narrated(open)
+        reading.play("c1s20", chapter = 1)
+        if (nextChapter) assertTrue(reading.model.turnChapter(forward = true)) else reading.scrollTo(reading.model.scroll.extent.furthest)
+        assertTrue(reading.model.followSuspended)
+        assertFalse(reading.model.isVoiceInView)
+        return reading
+    }
+
+    /** Paused before it reaches another sentence, and after. */
+    @Test
+    fun `pausing the voice leaves the place with it, until the page is moved again`() {
+        for (readOn in listOf(false, true)) {
+            for (nextChapter in listOf(false, true)) {
+                run { open ->
+                    val case = "read on $readOn, next chapter $nextChapter"
+                    val reading = aheadOfTheVoice(open, nextChapter)
+                    val model = reading.model
+                    if (readOn) reading.play("c1s21", chapter = 1)
+                    val voices = reading.place
+                    val line = checkNotNull(model.readingBoundary())
+                    assertEquals(case, ThreeNarratedChapters.href(1), voices.href)
+
+                    checkNotNull(model.readalong).player.pause()
+
+                    assertEquals("$case: the pause gave the place to the page", voices, reading.place)
+                    assertEquals("$case: and Ask's line", line, model.readingBoundary())
+                    val written = checkNotNull(reading.save())
+                    assertEquals(case, voices, written.locator)
+                    assertEquals(case, PositionOrigin.DERIVED, written.origin)
+
+                    // Now they are reading in silence, and it is where they are.
+                    reading.scrollTo(model.scroll.top + if (nextChapter) 60 else -60)
+                    assertFalse(case, model.followSuspended)
+                    val theirs = checkNotNull(reading.save())
+                    assertEquals(case, ThreeNarratedChapters.href(if (nextChapter) 2 else 1), theirs.locator.href)
+                    assertEquals(case, model.scroll.anchor, theirs.locator.locations?.charOffset)
+                    assertEquals(case, PositionOrigin.CHOSEN, theirs.origin)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `closing the book is at the voice though it was paused in the sentence it was left at`() {
+        for (nextChapter in listOf(false, true)) {
+            run { open ->
+                val case = "next chapter $nextChapter"
+                val reading = aheadOfTheVoice(open, nextChapter)
+                val model = reading.model
+                checkNotNull(model.readalong).player.pause()
+
+                model.readerLeft()
+                val written = reading.save()
+
+                assertEquals(case, ThreeNarratedChapters.href(1), checkNotNull(written).locator.href)
+                assertEquals(case, 0, model.chapterIndex)
+                assertTrue("$case: the page is not at the voice", model.isVoiceInView)
+                assertFalse(case, model.followSuspended)
+            }
+        }
+    }
+
+    /** The microphone pauses the voice to listen, which is not the reader taking the place from it. */
+    @Test
+    fun `Ask by voice stops at the voice as well`() {
+        for (nextChapter in listOf(false, true)) {
+            run { open ->
+                val case = "next chapter $nextChapter"
+                val reading = aheadOfTheVoice(open, nextChapter)
+                val model = reading.model
+                val line = checkNotNull(model.askBoundary())
+                val voices = reading.place
+                val player = checkNotNull(model.readalong).player
+
+                player.pause(AudioPlayer.StopReason.VOICE_INPUT)
+
+                assertEquals(case, line, model.askBoundary())
+                val end = model.visiblePageEnd()
+                assertTrue("$case: $end is past the voice", if (nextChapter) end == null else checkNotNull(end) <= line.charOffset)
+                val ahead = AskHighlight("ahead", model.chapterIndex, checkNotNull(model.currentPage).characterRange.end)
+                assertEquals("$case: words ahead took the line with them", line, model.askBoundary(reaching = ahead))
+                assertEquals(case, voices, reading.place)
+
+                player.play(AudioPlayer.StartReason.ASK_ENDED)
+                givenTimeToCross()
+                assertTrue(case, model.isPlaying)
+                assertTrue("$case: nobody asked for the voice", model.followSuspended)
+                assertEquals(case, line, model.askBoundary())
             }
         }
     }
