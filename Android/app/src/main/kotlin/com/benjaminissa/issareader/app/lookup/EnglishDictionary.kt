@@ -157,7 +157,13 @@ class EnglishDictionary internal constructor(
                     // two of the Axis, while "londoners" can be nothing else.
                     written.filterNot(::hasCapitals).takeIf { page == word && it.isNotEmpty() } ?: written
                 }
-            val all = own + bases
+            val isForm = own.isNotEmpty() && when {
+                // "shopping" is the noun as much as the verb.
+                word.endsWith("ing") -> false
+                record?.bases.orEmpty().isNotEmpty() -> isRareNoun(own.first(), bases)
+                else -> isRarePlural(own.first(), bases)
+            }
+            val all = if (isForm) bases + own else own + bases
             val (meant, others) = all.partition { !hasCapitals(it) || hasCapitalsOf(page, it.written) }
             return if (meant.isEmpty() || page != word) meant + others else meant + others.filterNot(::isAbbreviation)
         }
@@ -177,6 +183,31 @@ class EnglishDictionary internal constructor(
             val isDescribing = (part == PartOfSpeech.ADJECTIVE || part == PartOfSpeech.ADVERB) &&
                 plain.senses.getValue(part).size > 2 && part !in spellings.first().senses
             return if (isDescribing || page.none(Char::isLowerCase)) spellings.sortedBy(::hasCapitals) else spellings
+        }
+
+        /**
+         * Whether an irregular form is also a noun few readers will meet, which
+         * comes after the word it is a form of: "sent" is a coin in Estonia,
+         * "sang" a herb and "men" a workforce. "saw" and "rose" mean enough
+         * of their own to come first.
+         */
+        private fun isRareNoun(own: WordNetFile.Spelling, bases: List<WordNetFile.Spelling>): Boolean {
+            if (hasCapitals(own) || inOrder(own).first() != PartOfSpeech.NOUN || own.senses.values.sumOf { it.size } > 3) return false
+            val nouns = own.senses.getValue(PartOfSpeech.NOUN).size
+            return bases.any { base ->
+                base.senses[PartOfSpeech.VERB].orEmpty().size > nouns || base.senses[PartOfSpeech.NOUN].orEmpty().size > 2 * nouns
+            }
+        }
+
+        /**
+         * The same for a plural with a meaning of its own beside a word of
+         * many: "eyes" are an opinion, "hands" guardianship and "legs" staying
+         * power, but on a page they are mostly two of each.
+         */
+        private fun isRarePlural(own: WordNetFile.Spelling, bases: List<WordNetFile.Spelling>): Boolean {
+            if (hasCapitals(own) || own.senses.keys != setOf(PartOfSpeech.NOUN)) return false
+            val nouns = own.senses.getValue(PartOfSpeech.NOUN).size
+            return nouns <= 3 && bases.any { it.senses[PartOfSpeech.NOUN].orEmpty().size > 4 * nouns }
         }
 
         private fun hasCapitals(spelling: WordNetFile.Spelling): Boolean = spelling.written.any(Char::isUpperCase)

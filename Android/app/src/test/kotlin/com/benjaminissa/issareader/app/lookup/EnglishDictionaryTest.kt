@@ -169,6 +169,21 @@ class EnglishDictionaryTest {
     }
 
     @Test
+    fun `a form that is also a noun few would meet shows the word it is a form of first`() {
+        // A coin of Estonia, a herb, a scarf, the money of Korea, a workforce.
+        for ((form, base) in mapOf("sent" to "send", "sang" to "sing", "stole" to "steal", "won" to "win", "men" to "man", "teeth" to "tooth")) {
+            assertEquals(listOf(base, form), words(form))
+        }
+        // An opinion, guardianship, staying power, a record, abuse, a golf course and a game.
+        val plurals = mapOf(
+            "eyes" to "eye", "hands" to "hand", "legs" to "leg", "minutes" to "minute", "names" to "name", "links" to "link", "cards" to "card",
+        )
+        for ((form, base) in plurals) assertEquals(listOf(base, form), words(form))
+        // A noun with as much to it as that comes first, and so does a gerund.
+        for (word in listOf("rose", "ground", "left", "cola", "lei", "data", "shopping", "clothes", "woods", "manners", "spectacles", "words", "news")) assertEquals(word, words(word).first())
+    }
+
+    @Test
     fun `two words it may be a form of are both shown, each once`() {
         assertEquals(listOf("leaf", "leave"), words("leaves"))
         assertEquals(listOf("ax", "axis", "axe").toSet(), words("axes").toSet())
@@ -177,7 +192,7 @@ class EnglishDictionaryTest {
     @Test
     fun `a regular ending is taken off`() {
         val forms = mapOf(
-            "cards" to "card", "cries" to "cry", "boxes" to "box", "roses" to "rose", "potatoes" to "potato",
+            "doors" to "door", "cries" to "cry", "boxes" to "box", "roses" to "rose", "potatoes" to "potato",
             "matches" to "match", "jurymen" to "juryman", "hoped" to "hope", "hopped" to "hop", "hoping" to "hope",
             "hopping" to "hop", "visiting" to "visit", "danced" to "dance", "called" to "call", "replied" to "reply",
             "used" to "use", "curiouser" to "curious", "prettiest" to "pretty", "taller" to "tall", "wider" to "wide",
