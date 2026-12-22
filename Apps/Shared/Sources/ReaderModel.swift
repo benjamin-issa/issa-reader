@@ -895,6 +895,9 @@ public final class ReaderModel {
         didSet {
             guard style != oldValue else { return }
 
+            // Turned on, it asks for the voice wherever the reader is.
+            if style.followNarration, !oldValue.followNarration { readsWithoutVoice = false }
+
             // A neighbour laid out in the old type, or the old ink, is of no
             // use — everything but display-only chrome is in its text.
             if style.layoutProjection != oldValue.layoutProjection { dropNeighbours() }
