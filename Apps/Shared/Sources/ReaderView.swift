@@ -559,7 +559,7 @@ public struct ReaderView: View {
         // Not for a book from the reader's own files, which PRIVACY.md keeps
         // out of Handoff — and the other device could not open it anyway.
         .userActivity(BookActivity.type, isActive: model.publishesToSystem) { activity in
-            let made = BookActivity.make(book: model.book, progress: model.bookProgress)
+            let made = BookActivity.make(book: model.book, progress: model.placeProgress)
             activity.title = made.title
             activity.userInfo = made.userInfo
             activity.requiredUserInfoKeys = made.requiredUserInfoKeys
@@ -1068,9 +1068,10 @@ public struct ReaderView: View {
     }
 
     /// The Ask in the `SelectionCapsule`: about the words selected when it is
-    /// pressed. Nil where Ask is not offered.
+    /// pressed. Nil where Ask is not offered, and where the words are not ones
+    /// the reader has read up to: see `ReaderModel.askHighlight`.
     private var askAboutSelection: (@MainActor () -> Void)? {
-        guard showsAskPill else { return nil }
+        guard showsAskPill, !model.isVisiting else { return nil }
         return { presentAskSheet(about: model.askHighlight()) }
     }
 
@@ -1114,7 +1115,7 @@ public struct ReaderView: View {
     private func readerPlayer(_ arrangement: PlayerView.Arrangement) -> PlayerView {
         PlayerView(
             book: model.book, session: model.readerSession,
-            coordinator: model.readalong, chapterTitle: model.chapterTitle,
+            coordinator: model.readalong, chapterTitle: model.placeTitle,
             // Before narration has started the coordinator holds nothing,
             // so the player is told where Play would begin and given the
             // footer's own Play to begin there.
