@@ -68,7 +68,7 @@ internal class ReaderLinks(private val model: ReaderModel) {
         val layout = model.layout ?: return emptyList()
         if (!model.followsLinks) return emptyList()
         return model.shownPages.flatMap { layout.links(it) }.distinct()
-            .map { spokenName(it, layout.text.substring(it.range.location, it.range.end)) to it }
+            .map { spokenName(it, layout.chapter) to it }
     }
 
     /** Follows a link on the page. */
@@ -101,7 +101,7 @@ internal class ReaderLinks(private val model: ReaderModel) {
                     if (model.pageKey != page || note !== from) return@launch
                     when {
                         found != null -> open(found)
-                        target is BookLink.Place -> goTo(target, isNote = false)
+                        target is BookLink.Place -> goTo(target, isNote = link.isMarkedNote)
                     }
                 }
             }
@@ -176,19 +176,30 @@ internal class ReaderLinks(private val model: ReaderModel) {
     }
 
     companion object {
+        /** What TalkBack calls a link in [chapter], by its own words there. */
+        fun spokenName(link: ChapterLink, chapter: StyledChapter): String {
+            val style = chapter.runAt(link.range.location)?.style
+            val words = chapter.text.substring(link.range.location, link.range.end)
+            return spokenName(link, words, isRaised = style?.script?.isRaised == true, alt = style?.imageAlt)
+        }
+
         /**
-         * What TalkBack calls a link: "Note 3" for the number of a note, and
-         * otherwise the words of the link.
+         * "Note 3" for the number of a note, and otherwise the words of the
+         * link.
          *
          * @param words the link's own, as the page has them.
+         * @param isRaised whether they stand above the line, as a note's number
+         *   does whether or not the publisher said it was one.
+         * @param alt what a picture that is a link shows, in the book's words.
          */
-        fun spokenName(link: ChapterLink, words: String): String {
+        fun spokenName(link: ChapterLink, words: String, isRaised: Boolean = false, alt: String? = null): String {
             val said = words.replace(PICTURE, ' ').split(Regex("\\s+")).filter { it.isNotEmpty() }.joinToString(" ")
-            if (said.isEmpty()) return if (link.isMarkedNote) "Note" else "Link: picture"
+            if (said.isEmpty()) return if (link.isMarkedNote) "Note" else "Link: ${alt?.take(LONGEST_NAME) ?: "image"}"
             val mark = said.trim('[', ']', '(', ')', '.', ' ')
-            val isNumber = mark.length in 1..4 && (mark.all { it.isDigit() } || mark.all { it in "*†‡§" })
-            val name = if (isNumber || (link.isMarkedNote && mark.isNotEmpty())) mark else said
-            return (if (link.isMarkedNote || isNumber) "Note " else "Link: ") + name.take(LONGEST_NAME)
+            // Up to three figures: "1984" is a year, and more likely a chapter.
+            val isNumber = mark.length in 1..3 && (mark.all { it.isDigit() } || mark.all { it in "*†‡§" })
+            val isNote = link.isMarkedNote || isRaised || isNumber
+            return (if (isNote) "Note ${mark.ifEmpty { said }}" else "Link: $said").take(LONGEST_NAME)
         }
 
         /**
@@ -201,7 +212,7 @@ internal class ReaderLinks(private val model: ReaderModel) {
         /** What stands for a picture in the page's text. */
         private const val PICTURE = '\uFFFC'
 
-        /** An action's name is read whole before the next one is, and a link can be a paragraph. */
+        /** A name is read whole before the next one is, and a link can be a paragraph. */
         private const val LONGEST_NAME = 60
     }
 }

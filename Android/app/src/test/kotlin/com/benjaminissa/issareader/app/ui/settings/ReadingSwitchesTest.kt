@@ -22,7 +22,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
-/** "Links and footnotes" and "Look Up" in Reading: on from the start, each with its note, each its own. */
+/** "Links and footnotes" and "Look Up" in Reading: on from the start, under a note on both, each its own. */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(qualifiers = "w402dp-h1960dp-xxhdpi")
@@ -49,8 +49,10 @@ class ReadingSwitchesTest {
         assertTrue(fixture.settings.followsLinks)
         assertTrue(fixture.settings.showsLookUp)
         compose.onRoot().captureRoboImage("build/reader-shots/settings-reading.png")
-        compose.onNodeWithText("Tap a footnote to read it without leaving your page. Web links open in your browser.").performScrollTo().assertExists()
-        compose.onNodeWithText("Meanings come from this phone. “Open in another app” gives that app the word.").performScrollTo().assertExists()
+        compose.onNodeWithText(
+            "Tap a footnote to read it without leaving your page. Web links open in your browser. " +
+                "Look Up's meanings come from this phone. “Open in another app” gives that app the word.",
+        ).performScrollTo().assertExists()
     }
 
     @Test

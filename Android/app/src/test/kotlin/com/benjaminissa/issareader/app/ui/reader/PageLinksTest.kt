@@ -184,11 +184,11 @@ class PageLinksTest : AppSuite() {
         val rect = page.rect(link)
         fun beside(dp: Float) = Offset(rect.right + dp, rect.center.y)
 
-        page.tap(beside(20f))
+        page.tap(beside(18f))
         page.note()
         page.model.links.closeNote()
 
-        assertEquals("a strip's tap is for the page", 1, page.tap(beside(20f), Carrier(strips = true)).taps)
+        assertEquals("a strip's tap is for the page", 1, page.tap(beside(18f), Carrier(strips = true)).taps)
         page.nothingMore()
         assertNull(page.model.links.note)
 
@@ -506,7 +506,10 @@ class PageLinksTest : AppSuite() {
         assertEquals("Note *", ReaderLinks.spokenName(link(false), "*"))
         assertEquals("Note", ReaderLinks.spokenName(link(true), "\uFFFC"))
         assertEquals("Link: the third chapter", ReaderLinks.spokenName(link(false), "the\nthird  chapter"))
-        assertEquals("Link: picture", ReaderLinks.spokenName(link(false), "\uFFFC"))
+        assertEquals("Link: image", ReaderLinks.spokenName(link(false), "\uFFFC"))
+        assertEquals("Link: a map of the harbour", ReaderLinks.spokenName(link(false), "\uFFFC", alt = "a map of the harbour"))
+        assertEquals("Note a", ReaderLinks.spokenName(link(false), "a", isRaised = true))
+        assertEquals("Link: 1984", ReaderLinks.spokenName(link(false), "1984"))
         assertEquals("Link: 1984 and after", ReaderLinks.spokenName(link(false), "1984 and after"))
         assertTrue(ReaderLinks.spokenName(link(false), "a".repeat(400)).length < 80)
     }

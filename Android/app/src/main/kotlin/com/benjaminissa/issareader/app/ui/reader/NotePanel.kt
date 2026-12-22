@@ -65,9 +65,7 @@ import androidx.compose.ui.unit.dp
 import com.benjaminissa.issareader.app.reader.OpenNote
 import com.benjaminissa.issareader.app.reader.ReaderLinks
 import com.benjaminissa.issareader.app.reader.ReaderModel
-import com.benjaminissa.issareader.render.ChapterLink
 import com.benjaminissa.issareader.render.ReaderTheme
-import com.benjaminissa.issareader.render.android.ChapterLayout
 import com.benjaminissa.issareader.render.android.PageDrawing
 import com.benjaminissa.issareader.ui.EInk
 import com.benjaminissa.issareader.ui.Metrics
@@ -234,7 +232,7 @@ internal fun NotePanel(model: ReaderModel, windowHeight: Dp) {
 }
 
 /** Said under a note longer than is shown here. */
-internal const val NOTE_GOES_ON = "This note goes on in the book."
+internal const val NOTE_GOES_ON = "There is more of this note in the book."
 
 /** Material's handle, with its own padding. */
 private val HandleHeight = 48.dp
@@ -276,7 +274,7 @@ private fun NoteText(model: ReaderModel, note: OpenNote, links: ReaderLinks) {
                 .clearAndSetSemantics {
                     contentDescription = layout.spokenText(page)
                     customActions = layout.links.take(ReaderLinks.MOST_SPOKEN).map { link ->
-                        CustomAccessibilityAction(spokenName(link, layout)) {
+                        CustomAccessibilityAction(ReaderLinks.spokenName(link, layout.chapter)) {
                             links.followFromNote(link)
                             true
                         }
@@ -292,7 +290,3 @@ private fun NoteText(model: ReaderModel, note: OpenNote, links: ReaderLinks) {
         }
     }
 }
-
-/** A link by its own words in the text it stands in: see [ReaderLinks.spokenName]. */
-internal fun spokenName(link: ChapterLink, layout: ChapterLayout): String =
-    ReaderLinks.spokenName(link, layout.text.substring(link.range.location, link.range.end))

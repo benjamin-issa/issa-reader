@@ -33,8 +33,8 @@ internal interface PageCarrier {
     fun turnsPage(at: Offset): Boolean = false
 }
 
-/** How far outside a link's own words a finger still means it: a note's number is six points wide, and a target is 48. */
-internal val LINK_REACH = 24.dp
+/** How far outside a link's own words a finger still means it. A note's number is some eight across, so this makes it the 48 of any target. */
+internal val LINK_REACH = 20.dp
 
 /** And in the strips where a tap turns the page, which is what most taps there are for. */
 internal val LINK_REACH_IN_STRIP = 8.dp
