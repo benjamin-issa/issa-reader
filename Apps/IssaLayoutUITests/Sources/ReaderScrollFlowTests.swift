@@ -100,7 +100,10 @@ final class ReaderScrollFlowTests: XCTestCase {
     /// this device left it.
     private func openFirstChapter(_ page: XCUIElement) {
         for _ in 0 ..< 4 {
-            for _ in 0 ..< 30 where place(page).page > 1 {
+            // By the page's own count, as in `throwToTheEnd`: type this large
+            // makes a chapter of a hundred pages on a phone, and giving up part
+            // of the way left the pull below scrolling and taken for the start.
+            for _ in 0 ..< max(30, place(page).count * 2) where place(page).page > 1 {
                 page.swipeDown(velocity: .fast)
                 rest()
             }
