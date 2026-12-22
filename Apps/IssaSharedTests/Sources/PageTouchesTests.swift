@@ -99,7 +99,7 @@ struct PageTouchesTests {
         var handedOn = false
 
         touches.tapped(in: .middle) { handedOn = true }
-        touches.held(at: touches.point, in: placement)
+        touches.held(in: placement)
 
         #expect(!handedOn)
         #expect(model.selection == nil)
@@ -125,10 +125,38 @@ struct PageTouchesTests {
         let finger = try point(on: sentence, in: model)
         touches.dragged(from: finger, to: finger, translation: .zero, in: placement)
 
-        touches.held(at: touches.point, in: placement)
+        touches.held(in: placement)
 
         #expect(model.selection == model.layout?.fragmentRange(for: sentence))
         #expect(touches.selecting)
+    }
+
+    /// The order an iPad has them in for a finger that keeps quite still. Going
+    /// by the last place a finger was selected the sentence tapped before.
+    @Test("a hold recognised before the finger is placed selects where it is, not where the last one was",
+          arguments: [false, true])
+    func aHoldBeforeItsPlace(last: Bool) async throws {
+        let (model, _, touches, opening) = try await opened()
+        defer { opening.tearDown() }
+        let sentences = try sentencesShown(model)
+        let before = try point(on: sentences[0], in: model)
+        touches.dragged(from: before, to: before, translation: .zero, in: placement)
+        touches.lifted(from: before, translation: .zero, velocity: 0)
+        touches.released()
+        let sentence = last ? sentences[sentences.count - 1] : sentences[sentences.count / 2]
+        let finger = try point(on: sentence, in: model)
+
+        touches.held(in: placement)
+        #expect(model.selection == nil, "nobody has said where it is")
+        touches.dragged(from: finger, to: finger, translation: .zero, in: placement)
+
+        #expect(model.selection == model.layout?.fragmentRange(for: sentence))
+        #expect(touches.selecting)
+        // Said once: the next touch is not a hold.
+        touches.released()
+        model.clearSelection()
+        touches.dragged(from: before, to: before, translation: .zero, in: placement)
+        #expect(model.selection == nil)
     }
 
     @Test("dragging on after a hold moves the selection's end, and lifting leaves both alone")
@@ -140,7 +168,7 @@ struct PageTouchesTests {
         let start = try point(on: sentences[0], in: model)
         let end = try point(on: sentences[2], in: model)
         touches.dragged(from: start, to: start, translation: .zero, in: placement)
-        touches.held(at: touches.point, in: placement)
+        touches.held(in: placement)
 
         let moved = CGSize(width: end.x - start.x - 60, height: end.y - start.y)
         touches.dragged(from: start, to: end, translation: moved, in: placement)
@@ -166,7 +194,7 @@ struct PageTouchesTests {
             sideMargin: 24, topMargin: 0)
         touches.dragged(from: CGPoint(x: 600, y: 100), to: CGPoint(x: 600, y: 100), translation: .zero, in: spread)
 
-        touches.held(at: touches.point, in: spread)
+        touches.held(in: spread)
 
         #expect(model.selection == nil)
         #expect(!touches.selecting)
