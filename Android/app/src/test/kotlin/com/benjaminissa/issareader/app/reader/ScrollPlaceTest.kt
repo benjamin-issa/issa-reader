@@ -26,6 +26,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.abs
 import kotlin.time.Duration.Companion.milliseconds
 
 /**
@@ -888,6 +889,59 @@ class ScrollPlaceTest : AppSuite() {
         assertFalse("read on past their own line", model.isVisiting)
         assertNull(model.wayBack)
         assertEquals(model.scroll.anchor, checkNotNull(reading.save()).locator.locations?.charOffset)
+    }
+
+    /**
+     * Nobody scrolls back to a line exactly, and a visit that waited for that
+     * would never save again: a note's own page is not read on from.
+     */
+    @Test
+    fun `scrolled back by hand to about where they were, the visit is over and reading is saved again`() {
+        for (isNote in listOf(false, true)) {
+            // Led far up, a little up, and to the end of the chapter; and stopped short of the line, and past it.
+            for (fragment in listOf("p0", "p18", "p39")) {
+                for (short in listOf(true, false)) {
+                    run { open ->
+                        val case = "$fragment, note $isNote, short $short"
+                        val reading = reading(open)
+                        val model = reading.model
+                        val own = reading.lineOf(model.scroll.anchor)
+                        assertTrue(case, model.visit(toChapter = 0, fragment = fragment, isNote = isNote))
+                        assertTrue(case, model.isVisiting)
+                        val off = ((model.scroll.top - own) / 5).coerceIn(-120.0, 120.0)
+                        assertTrue("$case: $off is not a line", abs(off) > 30)
+
+                        reading.scrollTo(own + if (short) off else -off)
+
+                        assertFalse("$case: the visit goes on", model.isVisiting)
+                        assertNull(case, model.wayBack)
+                        val written = checkNotNull(reading.save()) { "$case: not saved" }
+                        assertEquals(case, model.scroll.anchor, written.locator.locations?.charOffset)
+                        assertEquals(case, PositionOrigin.CHOSEN, written.origin)
+                        assertNotNull("$case: nothing may be asked about", model.visiblePageEnd())
+                        // And what they read from there.
+                        reading.scrollTo(model.scroll.top + 200)
+                        assertEquals(case, model.scroll.anchor, checkNotNull(reading.save()).locator.locations?.charOffset)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `stopping well short of their line is still a look`() = run { open ->
+        val reading = reading(open)
+        val model = reading.model
+        val own = reading.lineOf(model.scroll.anchor)
+        // More than half a screen from it; and near it, though not much nearer than the link had them.
+        for (fragment in listOf("p0", "p18")) {
+            assertTrue(fragment, model.visit(toChapter = 0, fragment = fragment, isNote = true))
+            val led = model.scroll.top - own
+            reading.scrollTo(own + if (fragment == "p0") -pageSize.height * 0.6 else led * 0.4)
+            assertTrue(fragment, model.isVisiting)
+            assertNull(fragment, reading.save())
+            assertTrue(model.goBackFromLink())
+        }
     }
 
     /** A note's own way back names the number it was called from, which stood somewhere down the page and not at the top of it. */
