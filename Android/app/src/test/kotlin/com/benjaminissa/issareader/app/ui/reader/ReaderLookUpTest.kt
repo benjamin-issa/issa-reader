@@ -9,7 +9,6 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
-import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onChildren
 import androidx.compose.ui.test.onNodeWithTag
@@ -184,9 +183,13 @@ class ReaderLookUpTest {
                     ((40 + ReaderChrome.BAR_HEIGHT) * density + rect.y + rect.height / 2).toFloat(),
                 )
             }
-            compose.onRoot().performTouchInput { longClick(at, durationMillis = 600) }
+            compose.onRoot().performTouchInput {
+                down(at)
+                advanceEventTime(600)
+                up()
+            }
             compose.waitForIdle()
-            assertTrue(checkNotNull(selected(model)).startsWith(sentence))
+            assertTrue("$id, $word: ${selected(model)}", checkNotNull(selected(model)).startsWith(sentence))
             compose.onNodeWithTag("reader.selection.lookUp").performClick()
             compose.waitUntil(5_000) { selected(model) == word }
             compose.waitForIdle()
