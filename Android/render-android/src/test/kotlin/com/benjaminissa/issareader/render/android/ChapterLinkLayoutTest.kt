@@ -140,22 +140,35 @@ class ChapterLinkLayoutTest {
         }
     }
 
+    /**
+     * The only test that draws the shift. Beside a letter of the body's own size,
+     * which is what gives the line its height, so all three stand on one line at
+     * one place, and what is measured is the mark and not the letter.
+     */
     @Test
-    fun `a raised mark is drawn above where the same mark stands on the line`() {
+    fun `a raised mark is drawn above where the same mark stands on the line, and a lowered one below`() {
+        val style = ReaderStyle(fontSize = 32.0)
+        fun drawn(body: String): Bitmap {
+            val layout = laid("<p>$body</p>", style)
+            return render(layout, layout.pages.first(), 120, 80)
+        }
+        fun hasInk(bitmap: Bitmap, x: Int, y: Int) = Color.red(bitmap.getPixel(x, y)) < 128
+        val letter = drawn("H")
+        val edge = (0 until 120).last { x -> (0 until 80).any { y -> hasInk(letter, x, y) } }
         fun inkRows(mark: String): IntRange {
-            val layout = laid("<p>$mark</p>")
-            val bitmap = render(layout, layout.pages.first(), 100, 60)
-            val rows = (0 until 60).filter { rowHasInk(bitmap, it) }
+            val bitmap = drawn("H$mark")
+            val rows = (0 until 80).filter { y -> (edge + 1 until 120).any { x -> hasInk(bitmap, x, y) } }
             return rows.first()..rows.last()
         }
         // Small type each time, so that only the shift is being compared.
-        val level = inkRows("""<span style="font-size: 70%">1</span><span style="font-size: 70%">1</span>""")
-        val raised = inkRows("<sup>1</sup><sup>1</sup>")
-        val lowered = inkRows("<sub>1</sub><sub>1</sub>")
-        // The line of a mark by itself is the body's height, not the mark's own,
-        // so rows are compared from the raised mark to the lowered one.
-        assertTrue("raised $raised, lowered $lowered", raised.last < lowered.last)
-        assertEquals("a mark is one size, wherever it stands", level.last - level.first, raised.last - raised.first)
+        val level = inkRows("""<span style="font-size: 70%">1</span>""")
+        val raised = inkRows("<sup>1</sup>")
+        val lowered = inkRows("<sub>1</sub>")
+        assertTrue("raised $raised, level $level", raised.last <= level.last - 2)
+        assertTrue("lowered $lowered, level $level", lowered.last > level.last)
+        for (mark in listOf(raised, lowered)) {
+            assertEquals("a mark is one size, wherever it stands", level.last - level.first, mark.last - mark.first)
+        }
     }
 
     @Test
