@@ -32,7 +32,11 @@ extension ReaderModel {
     /// line stays where they left off, and nothing selected there moves it.
     func readingBoundary(reaching highlight: AskHighlight? = nil) -> ReadingBoundary? {
         if pageIsAway {
-            let place = voiceIsHeard ? voicesPlace() ?? readersPlace() : readersPlace()
+            // To the end of the sentence being heard, and only of a voice the
+            // page was going with. One reading further on somewhere else is no
+            // more what they have read than it was before they tapped a link.
+            let hears = voiceIsHeard && voiceWhenKept?.wasHere == true
+            let place = hears ? voicesPlace() ?? readersPlace() : readersPlace()
             if let place, let readTo = place.readTo {
                 let base = ReadingBoundary(
                     spineIndex: readTo.chapter, charOffset: readTo.offset,

@@ -72,10 +72,17 @@ extension ReaderModel {
         // is what is kept: how far they read on is counted from here now.
         if scroll == nil, setting != nil, isVisiting { linkLanding = (chapterIndex, character) }
         scroll = setting
+        // Pages have no scrolling back to the voice, which is what brings it to
+        // the page again here. So the page goes to it now; and a paused one's
+        // place is kept until the reader turns a page, or asks for it.
+        let goesToVoice = setting == nil && followSuspended && isPlaying
         if setting == nil {
             scrolled = nil
-            scrollIsHeld = false
-            if followSuspended { followSuspended = false }
+            forgetHold()
+            if goesToVoice { followSuspended = false }
+        }
+        defer {
+            if goesToVoice, voiceMovesPage { Task { await turnToNarration() } }
         }
         if size != pageSize {
             pageSize = size
@@ -114,9 +121,24 @@ extension ReaderModel {
             scrollTop = extent.clamped(layout.top(openingOn: character))
             scrolled = place(at: scrollTop, holding: character)
         }
-        scrollIsHeld = false
+        forgetHold()
         pageIndex = pageNumber(at: scrollTop)
         getNeighboursReady()
+    }
+
+    /// The page is not in the reader's hand any more, and what it was like when
+    /// they took hold of it is of no more use.
+    private func forgetHold() {
+        scrollIsHeld = false
+        scrollRest = nil
+        voiceWhenHeld = nil
+    }
+
+    /// The voice as the reader takes hold of the page: from when a note that is
+    /// open was opened, and nil when the page had let go of it already.
+    private var voiceAsHoldBegins: VoiceAtPage? {
+        if voiceMovesPage { return voiceAtPage() }
+        return openNote != nil && !followSuspended && !isVisiting ? voiceWhenKept : nil
     }
 
     /// Where a height puts the reader: on the first whole line at or below it.
@@ -179,11 +201,11 @@ extension ReaderModel {
         if !scrollIsHeld {
             scrollIsHeld = true
             scrollRest = scrolled
+            voiceWhenHeld = voiceAsHoldBegins
             // A note stays with its mark, which is on its way somewhere. Put
             // away and not closed: closing it can send the page to the voice,
             // and the page is in the reader's hand.
-            if openNote == nil { noteWhetherVoiceIsHere() }
-            voiceLeftUnderNote = putNoteAway()
+            putNoteAway()
         }
         scrollTop = scrollExtent.clamped(top)
         // On every frame, so only what the screen shows of it: the number of
@@ -198,21 +220,41 @@ extension ReaderModel {
     /// The page came to rest where the reader left it, and that is their place.
     func readerScrollSettled() {
         guard scrollIsHeld else { return }
-        scrollIsHeld = false
-        let rest = scrollRest
-        scrollRest = nil
+        let rest = scrollRest, voice = voiceWhenHeld
+        forgetHold()
         guard scrolled != nil else { return }
         defer { getNeighboursReady() }
-        if let rest, abs(rest.top - scrollTop) <= ScrollExtent.edgeTolerance {
+        let isBack = rest.map { abs($0.top - scrollTop) <= ScrollExtent.edgeTolerance } ?? false
+        if let rest, isBack {
             // Back where it was, or never away: pulled past an end and let go.
+            // The reader has not gone anywhere, whatever a save made meanwhile
+            // had to make of it.
             scrolled = rest
             pageIndex = pageNumber(at: rest.top)
-            // The voice could move nothing meanwhile, nor under the note that
-            // was open before, and the reader has not gone anywhere.
-            if voiceLeftUnderNote || isPlaying, voiceMovesPage { catchUpWithVoice() }
-            return
+            guard voice != nil else { return voiceReachedScreen() }
+            if followSuspended { followSuspended = false }
+        } else if voiceHasFinishedHere(since: voice) {
+            // They were moving the end of the chapter as the voice left it.
+            scrolled = place(at: scrollTop)
+            pageIndex = pageNumber(at: scrollTop)
+            if followSuspended { followSuspended = false }
+        } else {
+            return readerMoved(from: rest?.top, voice: voice)
         }
-        readerMoved(from: rest?.top)
+        // The voice could move nothing meanwhile, and its crossing into another
+        // chapter is said only once.
+        if voiceMovesPage, voiceHasGoneOn(since: voice) { catchUpWithVoice() }
+    }
+
+    /// Whether the voice went on into another chapter while the page was held,
+    /// from words that are still in view: the last it had to read in this one.
+    private func voiceHasFinishedHere(since voice: VoiceAtPage?) -> Bool {
+        guard isPlaying, voiceHasGoneOn(since: voice), let href = currentSpineHref,
+              readalong?.activeEntry?.textHref != href, let layout,
+              let last = timeline?.entries.last(where: { $0.textHref == href }),
+              let lines = layout.fragmentRange(for: last.fragmentID).flatMap({ layout.heights(of: $0) })
+        else { return false }
+        return scrollExtent.isInView(lines, from: scrollTop)
     }
 
     /// A screen on or back, less a line: Page Down, the space bar, VoiceOver's
@@ -222,24 +264,30 @@ extension ReaderModel {
               let top = layout.top(steppingFrom: scrollTop, forward: forward, in: scrollExtent)
         else { return }
         let before = scrollTop
+        // The page may be running still from a throw. This is a landing, and
+        // ends that as any other does.
+        let voice = scrollIsHeld ? voiceWhenHeld : voiceAsHoldBegins
+        forgetHold()
         // As a finger's scroll puts it away.
         putNoteAway()
         scrollTop = top
-        readerMoved(from: before)
+        readerMoved(from: before, voice: voice)
         // The view is told of it as a landing: its own scrolling did not do it.
         noteLanding(because: .pageTurn)
         getNeighboursReady()
     }
 
-    /// - Parameter before: the height the reader took the page from.
-    private func readerMoved(from before: CGFloat?) {
+    /// - Parameters:
+    ///   - before: the height the reader took the page from.
+    ///   - voice: the voice as they did.
+    private func readerMoved(from before: CGFloat?, voice: VoiceAtPage?) {
         scrolled = place(at: scrollTop)
         pageIndex = pageNumber(at: scrollTop)
         // A place kept through a turned phone is not the reader's any more.
         reflowPlace = nil
         // Where a link led is only being looked at, until they have read on.
         guard readerScrolled(screensFromLanding: screensFromLink, from: before) else { return }
-        suspendFollowingIfScrolledAway()
+        suspendFollowingIfScrolledAway(from: voice)
         // Still the voice's sentence, which nothing has moved.
         guard voiceMovesPage else { return }
         positionOrigin = .chosen
@@ -325,12 +373,20 @@ extension ReaderModel {
     }
 
     /// Takes the place from wherever the page has got to, when something needs
-    /// it while a finger is still on it: the app going to the background.
+    /// it while a finger is still on it, or while it runs from one: a save that
+    /// has come due, the app going to the background.
+    ///
+    /// Whose place that is is settled as it is when the page comes to rest. The
+    /// voice's sentence may have been left behind, and is the place then.
     func catchUpWithScroll() {
-        guard scrollIsHeld, let scrolled, scrolled.top != scrollTop else { return }
+        guard scrollIsHeld, let scrolled else { return }
         if let rest = scrollRest, abs(rest.top - scrollTop) <= ScrollExtent.edgeTolerance { return }
-        self.scrolled = place(at: scrollTop)
-        pageIndex = pageNumber(at: scrollTop)
+        if scrolled.top != scrollTop {
+            self.scrolled = place(at: scrollTop)
+            pageIndex = pageNumber(at: scrollTop)
+        }
+        guard !isVisiting else { return }
+        suspendFollowingIfScrolledAway(from: voiceWhenHeld)
         if voiceMovesPage { positionOrigin = .chosen }
     }
 
@@ -352,11 +408,16 @@ extension ReaderModel {
         return scrollExtent.top(following: lines, from: scrollTop) == nil
     }
 
-    /// The reader has scrolled the voice's sentence off the screen, or back on
-    /// to it: whether the voice may move the page from here.
-    private func suspendFollowingIfScrolledAway() {
-        let inView = narratedLines.map { scrollExtent.isInView($0, from: scrollTop) } ?? false
-        let away = isPlaying && style.followNarration && !inView
+    /// The reader has moved the voice's sentence off the screen, or back on to
+    /// it: whether the voice may move the page from here.
+    ///
+    /// - Parameter voice: the voice as they began. One in another chapter by
+    ///   now was left behind only if the page was going with it then; a reader
+    ///   who had gone to this chapter without it is reading this one.
+    func suspendFollowingIfScrolledAway(from voice: VoiceAtPage?) {
+        let isLeft = narratedLines.map { !scrollExtent.isInView($0, from: scrollTop) }
+            ?? (followSuspended || voice?.wasHere == true)
+        let away = isPlaying && style.followNarration && isLeft
         if followSuspended != away { followSuspended = away }
     }
 

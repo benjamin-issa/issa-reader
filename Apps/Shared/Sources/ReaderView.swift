@@ -708,6 +708,9 @@ public struct ReaderView: View {
             }
         }
         .onChange(of: settings.followsLinks) { _, follows in model.followsLinks = follows }
+        .onChange(of: hasSomethingOpen) { _, opens in
+            if opens { model.forgetLinkBeingFollowed() }
+        }
         #if !os(macOS)
         // Medium first so the page the question is about stays visible behind
         // it, growing only when an answer genuinely needs the room. The Mac
@@ -1162,12 +1165,15 @@ public struct ReaderView: View {
 
     /// Whether a tap on the page may follow a link: not with anything open over
     /// it, the Aa sheet at half height among them.
-    private var followsTaps: Bool {
+    private var followsTaps: Bool { !hasSomethingOpen && model.openNote == nil }
+
+    /// Whether the reader has opened something over the page, a note apart.
+    private var hasSomethingOpen: Bool {
         #if os(iOS)
-        if showsDefinition { return false }
+        if showsDefinition { return true }
         #endif
-        return !(showsContents || showsPlayer || showsSearch || showsAnnotations || showsTypography || showsAsk
-            || model.openNote != nil || model.latestPlaceOffer != nil)
+        return showsContents || showsPlayer || showsSearch || showsAnnotations || showsTypography || showsAsk
+            || model.latestPlaceOffer != nil
     }
 
     /// What a tap on a link does, or nil while it does nothing.

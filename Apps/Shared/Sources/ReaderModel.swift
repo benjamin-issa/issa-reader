@@ -519,12 +519,9 @@ public final class ReaderModel {
     /// is measured from. Kept for pages too: the reader can choose Scroll while
     /// they are looking.
     @ObservationIgnored var linkLanding: (chapter: Int, character: Int)?
-    /// Whether the voice was in the chapter on screen when a note, or the
-    /// reader's hand, last stopped it moving the page. Only then has it left
-    /// them behind by crossing into another.
-    @ObservationIgnored var voiceWasHere = false
-    /// Whether the voice read on under a note that a scroll has put away.
-    @ObservationIgnored var voiceLeftUnderNote = false
+    /// The voice as the reader took hold of the page, or as the note that was
+    /// open then was opened. Nil when it had been let go of already.
+    @ObservationIgnored var voiceWhenHeld: VoiceAtPage?
     @ObservationIgnored var scrollIdle: Task<Void, Never>?
 
     /// Exactly which page is on screen.
@@ -574,9 +571,9 @@ public final class ReaderModel {
         // chapter lands twice, at its top and then at what it was for.
         if reason.makesPageTheReaders {
             releasePage()
-        } else if reason != .reflow {
+        } else if reason != .reflow, putNoteAway() {
             // A note belongs to the page its mark is on.
-            closeNote()
+            catchUpWithVoice()
         }
     }
 
@@ -674,8 +671,9 @@ public final class ReaderModel {
     /// The reader's place while the page on screen is not it; see
     /// `readersPlace()`, which is what to ask.
     var placeKept: ReaderPlace?
-    /// The sentence the voice was on when the page stopped following it.
-    @ObservationIgnored var entryWhenKept: SMILEntry?
+    /// The voice as it was when the page stopped following it. Nil while the
+    /// page follows, and once the voice has been forgotten.
+    @ObservationIgnored var voiceWhenKept: VoiceAtPage?
     /// The words of the chapter the reader's place, or the voice, was left in.
     @ObservationIgnored var wordsLeft: ChapterWords?
 
@@ -1335,11 +1333,19 @@ public final class ReaderModel {
     /// The paragraph the voice is in, and where its sentence sits in it: what
     /// iPhone Duo's inner display shows above the fold when it is propped open
     /// like a laptop, large enough to follow from across a desk. Nil when no
-    /// sentence is lit, or the lit one is not in the chapter on screen.
+    /// sentence is lit, or the lit one is in a chapter whose words are not at
+    /// hand: neither the one on screen nor the one it was left in.
     public var narratedPassage: (text: String, sentence: NSRange)? {
-        guard let layout, let id = activeFragmentID, narratedDocument == nil || narratedDocument == currentSpineHref,
-              let range = layout.fragmentRange(for: id) else { return nil }
-        let string = layout.attributedText.string as NSString
+        guard let id = narratedFragment, let href = narratedDocument ?? currentSpineHref else { return nil }
+        let string: NSString, range: NSRange
+        if href == currentSpineHref {
+            guard let layout, let here = layout.fragmentRange(for: id) else { return nil }
+            (string, range) = (layout.attributedText.string as NSString, here)
+        } else {
+            guard let index = package?.spine.firstIndex(where: { $0.href == href }),
+                  let words = words(ofChapter: index), let there = words.fragmentRanges[id] else { return nil }
+            (string, range) = (words.text as NSString, there)
+        }
         let paragraph = string.paragraphRange(for: range)
         var text = string.substring(with: paragraph)
         while text.last?.isNewline == true { text.removeLast() }
@@ -1650,6 +1656,9 @@ public final class ReaderModel {
                 try await prepareNarration(package: package, generation: generation)
             }
             phase = .ready
+            // The landing asked for them, and nothing is got ready for a book
+            // still opening: unpacking its audio can outlast that.
+            if scroll != nil { getNeighboursReady() }
             // Over the page, once there is one: `reportUnloadable` said
             // nothing while the book was still opening.
             if keptPlace { postNotice(ChapterNotice(message: Self.placeKeptNotice)) }
@@ -2472,9 +2481,9 @@ public final class ReaderModel {
             // consumed here; a seek that moved nothing left it armed, and it
             // then laundered the next genuine drift into a chosen position.
             //
-            // The same while the page is not the reader's place: what is saved
-            // then is the voice's sentence, which has just moved.
-            if moved || pageIsAway {
+            // The same while the voice's sentence is the reader's place and the
+            // page is not: that is what is saved then, and it has just moved.
+            if moved || (pageIsAway && voiceHasCarriedOn) {
                 positionOrigin = .derived
             }
             // Listening moves the position as surely as turning pages does;
@@ -2492,6 +2501,8 @@ public final class ReaderModel {
                 // Asked here and not as the hook fires, because the reader can
                 // look away in between. `followNarration` itself does not ask:
                 // Play and a cue go through it too, and those are the reader's.
+                // A page in the reader's hand is taken there when it is let go
+                // of: see `readerScrollSettled`.
                 guard let self, voiceMovesPage, !scrollIsHeld else { return }
                 await followNarration(toDocument: href, fragment: fragment)
             }
@@ -2860,7 +2871,7 @@ public final class ReaderModel {
         // starts, which announces its first sentence as it does; and undone if
         // it will not, since then nothing has been chosen.
         let away = (suspended: followSuspended, visit: visit, kept: placeKept,
-                    entry: entryWhenKept, words: wordsLeft)
+                    voice: voiceWhenKept, words: wordsLeft)
         releasePage()
         // `play(from:)`, not `seek(toFragment:)`: a seek is the reader naming a
         // place, and pressing play is not. Keeping this on the derived side of
@@ -2868,7 +2879,13 @@ public final class ReaderModel {
         guard await readalong.play(from: entry) else {
             if away.visit != nil || away.suspended {
                 followSuspended = away.suspended
-                (visit, placeKept, entryWhenKept, wordsLeft) = (away.visit, away.kept, away.entry, away.words)
+                (visit, placeKept, voiceWhenKept, wordsLeft) = (away.visit, away.kept, away.voice, away.words)
+                // It announced its first sentence before the file would not
+                // open. Left on it, the next Play would go to this page again,
+                // from wherever the reader had gone back to.
+                readalong.clearPosition()
+                narratedFragment = nil
+                narratedDocument = nil
             }
             // Not a file that would not play when a stop landed while it was
             // opening: the coordinator declined to finish the move the stop
@@ -3413,6 +3430,8 @@ public final class ReaderModel {
         if !visible { withdrawLatestPlaceCheck(releasingHold: false) }
         readalong?.player.setHighFrequencyUpdates(visible)
         onVisibilityChanged?(visible)
+        // They were let go of as it was left, and coming back lands nowhere.
+        if visible, scroll != nil { getNeighboursReady() }
         // After the app has been told, which is where the check is started.
         if visible, holdsSavesForLatestPlace, !latestPlaceBusy, latestPlaceOffer == nil {
             IssaLog.info("latest place hold lifted", ["book": book.uuid, "reason": "noCheck"])
@@ -3713,10 +3732,18 @@ public final class ReaderModel {
         let before = pageKey
         await neighbourSettled(forward: forward)
         guard chapterIndex == origin else { return false }
+        // Where it scrolls this takes the voice's sentence off the screen as a
+        // scroll does, and is held to the same rule. Its chapter's words are
+        // what say exactly where the sentence is, once the chapter is left.
+        let voice = scroll != nil && voiceMovesPage ? voiceAtPage() : nil
+        if voice?.wasHere == true, isPlaying, let layout {
+            wordsLeft = ChapterWords(chapter: origin, layout: layout)
+        }
         await move(toChapter: origin + (forward ? 1 : -1), landingOnLastPage: !forward)
         guard chapterIndex != origin else { return false }
+        if scroll != nil, !isVisiting { suspendFollowingIfScrolledAway(from: voice) }
         // Labelled now it has happened, as every deliberate move is.
-        if !isVisiting { positionOrigin = .chosen }
+        if !isVisiting, scroll == nil || voiceMovesPage { positionOrigin = .chosen }
         logPageTurn(forward ? "nextChapter" : "previousChapter")
         // Nothing that was on screen still is, so after a link it counts as
         // reading on from there by itself.
