@@ -16,14 +16,18 @@ import java.text.Normalizer
  * Pure, and a port of `LookUpTerm.swift` with the same tests.
  *
  * @property candidates what to try, in order: the phrase, then the word, each
- *   whole and then without its possessive. Never empty, and never the same
- *   text twice.
+ *   whole and then without the number of a note or its possessive, and first of
+ *   all with the apostrophe before it: "’em" is not "em". Never empty, and
+ *   never the same text twice.
  * @property unanswered what to show when no candidate has an entry: the
  *   pressed word, or the phrase where no word was pressed, in its plainest
  *   form. "Pemberley" rather than "Pemberley’s" is what the next dictionary
  *   along may know.
+ * @property selected the same for a selection the reader drew: the whole of it
+ *   where it is a phrase, in its plainest form. "pomme de terre" is not the
+ *   apple that was pressed to begin it.
  */
-data class LookUpTerm(val candidates: List<Candidate>, val unanswered: Candidate) {
+data class LookUpTerm(val candidates: List<Candidate>, val unanswered: Candidate, val selected: Candidate = unanswered) {
     /**
      * One thing to ask for, and the characters of the chapter it came from.
      *
@@ -35,11 +39,21 @@ data class LookUpTerm(val candidates: List<Candidate>, val unanswered: Candidate
      */
     data class Candidate(val text: String, val range: TextRange)
 
-    /** The first candidate a dictionary has an entry for, or [unanswered]. */
-    inline fun chosen(hasEntry: (String) -> Boolean): Candidate = candidates.firstOrNull { hasEntry(it.text) } ?: unanswered
+    /**
+     * The first candidate a dictionary has an entry for. Where none has one,
+     * [selected] if the reader drew the selection, and [unanswered] if it is
+     * the sentence a press selects by itself.
+     */
+    inline fun chosen(drawn: Boolean = false, hasEntry: (String) -> Boolean): Candidate =
+        candidates.firstOrNull { hasEntry(it.text) } ?: if (drawn) selected else unanswered
 
-    /** A word's characters, counted from the start of the selection. */
-    private data class Span(val start: Int, val end: Int)
+    /**
+     * A word's characters, counted from the start of the selection.
+     *
+     * @property apostrophe where the one apostrophe directly before the word
+     *   is, which may be the start of it ("’em") or an opening quotation mark.
+     */
+    private data class Span(val start: Int, val end: Int, val apostrophe: Int? = null)
 
     private enum class Kind {
         /** Part of a word. */
@@ -78,11 +92,9 @@ data class LookUpTerm(val candidates: List<Candidate>, val unanswered: Candidate
             val words = words(text)
             val phrase = phrase(words, text)
             val word = pressed?.let { word(it - selection.location, words, text.length) }
-            val found = listOfNotNull(phrase, word)
-                .flatMap { candidates(it, text, selection.location) }
-                .distinctBy { it.text }
-            val plainest = candidates(word ?: phrase ?: return null, text, selection.location).last()
-            return LookUpTerm(found, plainest)
+            val found = listOfNotNull(phrase, word).map { candidates(it, text, selection.location) }
+            if (found.isEmpty()) return null
+            return LookUpTerm(found.flatten().distinctBy { it.text }, unanswered = found.last().last(), selected = found.first().last())
         }
 
         // Words
@@ -117,13 +129,16 @@ data class LookUpTerm(val candidates: List<Candidate>, val unanswered: Candidate
                 // Quotation marks and dashes round the word go. One apostrophe
                 // after it stays for now: it may be the end of the word
                 // ("goin’") or a closing quotation mark, and which is settled
-                // by trying both.
+                // by trying both. One directly before it is remembered for the
+                // same reason.
+                val lead = run.takeWhile { it.kind != Kind.LETTER }.filter { it.kind != Kind.UNSEEN }
+                val apostrophe = lead.lastOrNull()?.takeIf { it.kind == Kind.APOSTROPHE && lead.getOrNull(lead.size - 2)?.kind != Kind.APOSTROPHE }
                 while (run.isNotEmpty() && run.first().kind != Kind.LETTER) run.removeFirst()
                 val closing = run.indexOfLast { it.kind == Kind.LETTER }
                 if (run.any { isWordlike(it.codePoint) }) {
                     val tail = run.drop(closing + 1).filter { it.kind != Kind.UNSEEN }
                     val last = tail.singleOrNull()?.takeIf { it.kind == Kind.APOSTROPHE } ?: run[closing]
-                    found += Span(run.first().at, last.at + last.length)
+                    found += Span(run.first().at, last.at + last.length, apostrophe?.at)
                 }
                 run.clear()
             }
@@ -201,9 +216,9 @@ data class LookUpTerm(val candidates: List<Candidate>, val unanswered: Candidate
         private fun phrase(words: List<Span>, text: String): Span? {
             if (words.isEmpty() || words.size > LONGEST_PHRASE) return null
             val apart = words.zipWithNext().any { (word, next) ->
-                text.substring(word.end, next.start).codePoints().anyMatch { !isSpace(it) && kind(it) != Kind.UNSEEN }
+                text.substring(word.end, next.apostrophe ?: next.start).codePoints().anyMatch { !isSpace(it) && kind(it) != Kind.UNSEEN }
             }
-            return if (apart) null else Span(words.first().start, words.last().end)
+            return if (apart) null else Span(words.first().start, words.last().end, words.first().apostrophe)
         }
 
         /** A space that does not end a line or a paragraph. */
@@ -213,15 +228,79 @@ data class LookUpTerm(val candidates: List<Candidate>, val unanswered: Candidate
         // Candidates
 
         /**
-         * A span as it stands, and then without ’s, 's or a trailing
-         * apostrophe. "n’t" is no possessive: "don’t" is asked for as it is
-         * written.
+         * A span as it stands, then without the number of a note, and then
+         * without ’s, 's or a trailing apostrophe. "n’t" is no possessive:
+         * "don’t" is asked for as it is written.
+         *
+         * Where an apostrophe stands before it, all of those with the
+         * apostrophe come first: "’em" is short for "them", and "em" is a
+         * printer's measure. No dictionary has "'jam", so an opening quotation
+         * mark costs a question and the word is found all the same.
          */
         private fun candidates(span: Span, text: String, origin: Int): List<Candidate> {
             val raw = text.substring(span.start, span.end)
-            val whole = Candidate(clean(raw), TextRange(origin + span.start, raw.length))
-            val kept = lengthWithoutPossessive(raw) ?: return listOf(whole)
-            return listOf(whole, Candidate(clean(raw.substring(0, kept)), TextRange(origin + span.start, kept)))
+            fun forms(lengths: List<Int>, start: Int) = lengths.map { kept ->
+                val end = span.start + kept
+                Candidate(clean(text.substring(start, end)), TextRange(origin + start, end - start))
+            }
+            val lengths = lengths(raw)
+            val apostrophe = span.apostrophe ?: return forms(lengths, span.start)
+            // A straight mark at both ends is a word in quotation marks, and
+            // "cause" in them is not short for "because".
+            val isQuoted = text[apostrophe] == '\'' && raw.endsWith('\'')
+            return forms(if (isQuoted) lengths.take(1) else lengths, apostrophe) + forms(lengths, span.start)
+        }
+
+        /**
+         * How many UTF-16 units there are in a word as it stands, and in each
+         * plainer form of it, plainest last.
+         */
+        private fun lengths(raw: String): List<Int> {
+            val found = mutableListOf(raw.length)
+            val endings = mutableListOf(::lengthWithoutNoteNumber, ::lengthWithoutPossessive)
+            // Whichever ending is outermost goes first, and each goes once:
+            // "lamp’s1" is "lamp’s" and then "lamp".
+            while (true) {
+                val word = raw.substring(0, found.last())
+                val (ending, kept) = endings.firstNotNullOfOrNull { ending -> ending(word)?.let { ending to it } } ?: return found
+                found += kept
+                endings -= ending
+            }
+        }
+
+        /**
+         * How many UTF-16 units of a word are left without the number of a
+         * note, or null where it has none. A note's number is raised on the
+         * page and not in its text, where "lamps" and note 1 are "lamps1".
+         *
+         * Two letters at least before the digits, so that "F16" is left alone.
+         * "mp3" is not, but is asked for whole before it is asked for without.
+         */
+        private fun lengthWithoutNoteNumber(raw: String): Int? {
+            var end = raw.length
+            fun dropUnseen() {
+                while (end > 0 && kind(raw[end - 1].code) == Kind.UNSEEN) end -= 1
+            }
+            dropUnseen()
+            val whole = end
+            while (end > 0 && isNoteDigit(raw[end - 1])) end -= 1
+            if (end == whole) return null
+            dropUnseen()
+            val rest = raw.substring(0, end).codePoints().toArray()
+            if (rest.isEmpty() || kind(rest.last()).let { it != Kind.LETTER && it != Kind.APOSTROPHE }) return null
+            val word = rest.takeLastWhile { kind(it) == Kind.LETTER || kind(it) == Kind.APOSTROPHE || kind(it) == Kind.UNSEEN }
+            return end.takeIf { word.none(::isDigit) && word.count(::isWordlike) >= 2 }
+        }
+
+        /** The figures a note is numbered with: plain, or raised in the text itself. */
+        private fun isNoteDigit(char: Char): Boolean = when (char.code) {
+            in 0x30..0x39, 0xB2, 0xB3, 0xB9, 0x2070, in 0x2074..0x2079 -> true
+            else -> false
+        }
+
+        private fun isDigit(codePoint: Int): Boolean = when (Character.getType(codePoint).toByte()) {
+            Character.DECIMAL_DIGIT_NUMBER, Character.LETTER_NUMBER, Character.OTHER_NUMBER -> true
+            else -> false
         }
 
         /**

@@ -28,13 +28,20 @@ public struct LookUpTerm: Equatable, Sendable {
     }
 
     /// What to try, in order: the phrase, then the word, each whole and then
-    /// without its possessive. Never empty, and never the same text twice.
+    /// without the number of a note or its possessive, and first of all with
+    /// the apostrophe before it: "’em" is not "em". Never empty, and never the
+    /// same text twice.
     public let candidates: [Candidate]
 
     /// What to show when no candidate has an entry: the pressed word, or the
     /// phrase where no word was pressed, in its plainest form. "Pemberley"
     /// rather than "Pemberley’s" is what the next dictionary along may know.
     public let unanswered: Candidate
+
+    /// The same for a selection the reader drew: the whole of it where it is a
+    /// phrase, in its plainest form. "pomme de terre" is not the apple that
+    /// was pressed to begin it.
+    public let selected: Candidate
 
     /// The longest selection that is tried as a phrase.
     public static let longestPhrase = 3
@@ -58,22 +65,25 @@ public struct LookUpTerm: Equatable, Sendable {
         let word = pressed.flatMap { Self.word(at: $0 - selection.location, of: words, length: text.length) }
 
         var found: [Candidate] = []
+        var plainest: [Candidate] = []
         for span in [phrase, word].compactMap(\.self) {
-            for candidate in Self.candidates(for: span, in: text, startingAt: selection.location)
-                where !found.contains(where: { $0.text == candidate.text }) {
+            let forms = Self.candidates(for: span, in: text, startingAt: selection.location)
+            plainest += forms.suffix(1)
+            for candidate in forms where !found.contains(where: { $0.text == candidate.text }) {
                 found.append(candidate)
             }
         }
-        guard let span = word ?? phrase,
-              let plainest = Self.candidates(for: span, in: text, startingAt: selection.location).last
-        else { return nil }
+        guard let first = plainest.first, let last = plainest.last else { return nil }
         candidates = found
-        unanswered = plainest
+        unanswered = last
+        selected = first
     }
 
-    /// The first candidate a dictionary has an entry for, or `unanswered`.
-    public func chosen(where hasEntry: (String) -> Bool) -> Candidate {
-        candidates.first { hasEntry($0.text) } ?? unanswered
+    /// The first candidate a dictionary has an entry for. Where none has one,
+    /// `selected` if the reader drew the selection, and `unanswered` if it is
+    /// the sentence a press selects by itself.
+    public func chosen(drawn: Bool = false, where hasEntry: (String) -> Bool) -> Candidate {
+        candidates.first { hasEntry($0.text) } ?? (drawn ? selected : unanswered)
     }
 
     // MARK: - Words
@@ -82,6 +92,9 @@ public struct LookUpTerm: Equatable, Sendable {
     private struct Span: Equatable {
         var start: Int
         var end: Int
+        /// Where the one apostrophe directly before the word is, which may be
+        /// the start of it ("’em") or an opening quotation mark.
+        var apostrophe: Int?
     }
 
     private enum Kind {
@@ -124,6 +137,9 @@ public struct LookUpTerm: Equatable, Sendable {
             // Quotation marks and dashes round the word go. One apostrophe
             // after it stays for now: it may be the end of the word ("goin’")
             // or a closing quotation mark, and which is settled by trying both.
+            // One directly before it is remembered for the same reason.
+            let lead = run.prefix { $0.kind != .letter }.filter { $0.kind != .unseen }
+            let apostrophe = lead.last?.kind == .apostrophe && lead.dropLast().last?.kind != .apostrophe ? lead.last?.at : nil
             while let first = run.first, first.kind != .letter { run.removeFirst() }
             var closing = run.endIndex
             while closing > run.startIndex, run[closing - 1].kind != .letter { closing -= 1 }
@@ -131,7 +147,7 @@ public struct LookUpTerm: Equatable, Sendable {
             let keepsApostrophe = tail.count == 1 && tail[tail.startIndex].kind == .apostrophe
             if let first = run.first, run.contains(where: { isWordlike($0.scalar) }) {
                 let last = keepsApostrophe ? tail[tail.startIndex] : run[closing - 1]
-                found.append(Span(start: first.at, end: last.at + last.length))
+                found.append(Span(start: first.at, end: last.at + last.length, apostrophe: apostrophe))
             }
             run.removeAll(keepingCapacity: true)
         }
@@ -209,10 +225,10 @@ public struct LookUpTerm: Equatable, Sendable {
     private static func phrase(of words: [Span], in text: NSString) -> Span? {
         guard let first = words.first, let last = words.last, words.count <= longestPhrase else { return nil }
         for (word, next) in zip(words, words.dropFirst()) {
-            let gap = text.substring(with: NSRange(location: word.end, length: next.start - word.end))
+            let gap = text.substring(with: NSRange(location: word.end, length: (next.apostrophe ?? next.start) - word.end))
             guard gap.unicodeScalars.allSatisfy({ isSpace($0) || kind(of: $0) == .unseen }) else { return nil }
         }
-        return Span(start: first.start, end: last.end)
+        return Span(start: first.start, end: last.end, apostrophe: first.apostrophe)
     }
 
     /// A space that does not end a line or a paragraph.
@@ -222,16 +238,75 @@ public struct LookUpTerm: Equatable, Sendable {
 
     // MARK: - Candidates
 
-    /// A span as it stands, and then without ’s, 's or a trailing apostrophe.
-    /// "n’t" is no possessive: "don’t" is asked for as it is written.
+    /// A span as it stands, then without the number of a note, and then
+    /// without ’s, 's or a trailing apostrophe. "n’t" is no possessive: "don’t"
+    /// is asked for as it is written.
+    ///
+    /// Where an apostrophe stands before it, all of those with the apostrophe
+    /// come first: "’em" is short for "them", and "em" is a printer's measure.
+    /// No dictionary has "'jam", so an opening quotation mark costs a question
+    /// and the word is found all the same.
     private static func candidates(for span: Span, in text: NSString, startingAt origin: Int) -> [Candidate] {
         let raw = text.substring(with: NSRange(location: span.start, length: span.end - span.start))
-        var found = [Candidate(text: clean(raw), range: NSRange(location: origin + span.start, length: span.end - span.start))]
-        if let kept = lengthWithoutPossessive(raw) {
-            let base = (raw as NSString).substring(to: kept)
-            found.append(Candidate(text: clean(base), range: NSRange(location: origin + span.start, length: kept)))
+        func forms(_ lengths: [Int], from start: Int) -> [Candidate] {
+            lengths.map { kept in
+                let range = NSRange(location: start, length: span.start + kept - start)
+                return Candidate(text: clean(text.substring(with: range)), range: NSRange(location: origin + start, length: range.length))
+            }
         }
-        return found
+        let lengths = lengths(of: raw)
+        guard let apostrophe = span.apostrophe else { return forms(lengths, from: span.start) }
+        // A straight mark at both ends is a word in quotation marks, and
+        // "cause" in them is not short for "because".
+        let isQuoted = text.character(at: apostrophe) == 0x27 && raw.hasSuffix("'")
+        return forms(isQuoted ? [lengths[0]] : lengths, from: apostrophe) + forms(lengths, from: span.start)
+    }
+
+    /// How many UTF-16 units there are in a word as it stands, and in each
+    /// plainer form of it, plainest last.
+    private static func lengths(of raw: String) -> [Int] {
+        var found = [(raw as NSString).length]
+        var endings = [lengthWithoutNoteNumber, lengthWithoutPossessive]
+        // Whichever ending is outermost goes first, and each goes once:
+        // "lamp’s1" is "lamp’s" and then "lamp".
+        while true {
+            let word = (raw as NSString).substring(to: found[found.count - 1])
+            guard let index = endings.firstIndex(where: { $0(word) != nil }), let kept = endings[index](word) else { return found }
+            found.append(kept)
+            endings.remove(at: index)
+        }
+    }
+
+    /// How many UTF-16 units of a word are left without the number of a note,
+    /// or `nil` where it has none. A note's number is raised on the page and
+    /// not in its text, where "lamps" and note 1 are "lamps1".
+    ///
+    /// Two letters at least before the digits, so that "F16" is left alone.
+    /// "mp3" is not, but is asked for whole before it is asked for without.
+    private static func lengthWithoutNoteNumber(_ raw: String) -> Int? {
+        var rest = Array(raw.unicodeScalars)
+        func dropUnseen() { while let last = rest.last, kind(of: last) == .unseen { rest.removeLast() } }
+        dropUnseen()
+        let whole = rest.count
+        while let last = rest.last, isNoteDigit(last) { rest.removeLast() }
+        guard rest.count < whole else { return nil }
+        dropUnseen()
+        guard let last = rest.last, kind(of: last) == .letter || kind(of: last) == .apostrophe else { return nil }
+        let word = rest.reversed().prefix { [.letter, .apostrophe, .unseen].contains(kind(of: $0)) }
+        guard !word.contains(where: isDigit), word.filter(isWordlike).count >= 2 else { return nil }
+        return rest.reduce(0) { $0 + ($1.value > 0xFFFF ? 2 : 1) }
+    }
+
+    /// The figures a note is numbered with: plain, or raised in the text itself.
+    private static func isNoteDigit(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.value {
+        case 0x30...0x39, 0xB2, 0xB3, 0xB9, 0x2070, 0x2074...0x2079: true
+        default: false
+        }
+    }
+
+    private static func isDigit(_ scalar: Unicode.Scalar) -> Bool {
+        [.decimalNumber, .letterNumber, .otherNumber].contains(scalar.properties.generalCategory)
     }
 
     /// How many UTF-16 units of a word are left without its possessive, or

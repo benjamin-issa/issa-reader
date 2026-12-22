@@ -147,6 +147,83 @@ class LookUpTermTest {
         assertEquals(listOf("cards"), texts(term(chapter, "cards", chapter)))
     }
 
+    // An apostrophe before a word
+
+    @Test
+    fun `a word that begins with an apostrophe is tried with it first`() {
+        for (written in listOf("’em", "'em", "’Tis", "’cause", "’twill", "’prentice")) {
+            // Pressed in the middle of the sentence and as its last word.
+            for (chapter in listOf("Tell $written all to sit down at once.", "The Hatter said $written.")) {
+                val term = term(chapter, written, chapter)
+                val plain = written.drop(1)
+                assertEquals(listOf(written, plain), texts(term))
+                assertEquals(listOf(written, plain), term?.candidates?.map { covered(it, chapter) })
+                assertEquals(plain, term?.unanswered?.text)
+                assertEquals(written, term?.chosen { it == written }?.text)
+                assertEquals(plain, term?.chosen { it == plain }?.text)
+            }
+        }
+    }
+
+    @Test
+    fun `an apostrophe at each end, and a possessive, are both tried`() {
+        val chapter = "It was the ’prentice’s own work, and rock ’n’ roll besides."
+        assertEquals(listOf("’prentice’s", "’prentice", "prentice’s", "prentice"), texts(term(chapter, "prentice", chapter)))
+        assertEquals(listOf("’n’", "’n", "n’", "n"), texts(term(chapter, "n’", chapter)))
+        assertEquals(listOf("rock ’n’ roll", "roll"), texts(term("rock ’n’ roll", "roll", chapter)))
+    }
+
+    @Test
+    fun `a phrase that begins with an apostrophe is tried with it first`() {
+        val chapter = "’Twas brillig, and the slithy toves were out."
+        val term = term("’Twas brillig", "Twas", chapter)
+        assertEquals(listOf("’Twas brillig", "Twas brillig", "’Twas", "Twas"), texts(term))
+        assertEquals(listOf("’Twas brillig", "Twas brillig", "’Twas", "Twas"), term?.candidates?.map { covered(it, chapter) })
+    }
+
+    // The number of a note
+
+    @Test
+    fun `the number of a note is not part of the word`() {
+        for (number in listOf("1", "12", "¹", "¹²", "⁴")) {
+            for ((chapter, word) in listOf("He kept forty lamps$number burning by night." to "lamps", "He was as dead as a dodo$number." to "dodo")) {
+                // The press lands on the word, or on the number itself.
+                for (pressed in listOf(word, "${word.last()}$number", number)) {
+                    val term = term(chapter, pressed, chapter)
+                    assertEquals(listOf(word + number, word), texts(term))
+                    assertEquals(listOf(word + number, word), term?.candidates?.map { covered(it, chapter) })
+                    assertEquals(term?.candidates?.last(), term?.unanswered)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `a note after a possessive, a quotation or a phrase is taken off too`() {
+        val chapter = "The keeper’s2 ‘hearth’3 stood by forty lamps1 and the inn’s well-lit4 door."
+        assertEquals(listOf("keeper’s2", "keeper’s", "keeper"), texts(term(chapter, "keeper", chapter)))
+        assertEquals(listOf("hearth’3", "hearth’", "hearth"), texts(term(chapter, "hearth", chapter)))
+        assertEquals(listOf("well-lit4", "well-lit"), texts(term(chapter, "lit", chapter)))
+        val phrase = term("forty lamps1", "lamps", chapter)
+        assertEquals(listOf("forty lamps1", "forty lamps", "lamps1", "lamps"), texts(phrase))
+        assertEquals("forty lamps", phrase?.selected?.text)
+    }
+
+    @Test
+    fun `digits that are part of the word stay`() {
+        for (written in listOf("1st", "F16", "1865", "covid-19", "H2O", "24")) {
+            val chapter = "They wrote of $written in the letter that evening."
+            assertEquals(listOf(written), texts(term(chapter, written, chapter)))
+        }
+    }
+
+    @Test
+    fun `a word that ends in a digit is asked for whole first`() {
+        val chapter = "They sent an mp3 of the song that evening."
+        assertEquals(listOf("mp3", "mp"), texts(term(chapter, "mp3", chapter)))
+        assertEquals(listOf("an mp3", "an mp", "mp3", "mp"), texts(term("an mp3", "mp3", chapter)))
+    }
+
     // Quotation marks
 
     @Test
@@ -158,9 +235,18 @@ class LookUpTermTest {
             assertEquals("jam", term?.unanswered?.text)
             assertEquals("jam", covered(term?.unanswered, chapter))
             // A single closing mark could be the word's own apostrophe, so it
-            // is tried; a double one could not.
-            assertEquals(if (close == "’" || close == "'") "jam$close" else "jam", texts(term)?.first())
+            // is tried, and so could a straight opening one; a double one
+            // could not.
+            val tried = listOfNotNull("'jam'".takeIf { open == "'" }, "jam$close".takeIf { close == "’" || close == "'" }, "jam")
+            assertEquals(tried, texts(term))
         }
+    }
+
+    @Test
+    fun `a word in straight quotation marks is not taken for one that begins with an apostrophe`() {
+        val chapter = "She called it the 'cause' of all their trouble, and 'only a cat'."
+        assertEquals(listOf("'cause'", "cause'", "cause"), texts(term(chapter, "cause", chapter)))
+        assertEquals(listOf("'only", "only"), texts(term(chapter, "only", chapter)))
     }
 
     @Test
@@ -221,6 +307,22 @@ class LookUpTermTest {
         assertEquals("ice cream", term?.chosen { it == "ice cream" }?.text)
         assertEquals("cream", term?.chosen { it == "cream" }?.text)
         assertEquals("cream", term?.chosen { false }?.text)
+    }
+
+    @Test
+    fun `a phrase the reader drew is what is shown when nothing has an entry`() {
+        val chapter = "Elle voulait une pomme de terre, et rien d’autre."
+        val drawn = term("pomme de terre", "pomme", chapter)
+        assertEquals("pomme de terre", drawn?.selected?.text)
+        assertEquals("pomme de terre", covered(drawn?.selected, chapter))
+        assertEquals("pomme de terre", drawn?.chosen(drawn = true) { false }?.text)
+        assertEquals("pomme", drawn?.chosen(drawn = false) { false }?.text)
+        assertEquals("pomme", drawn?.chosen(drawn = true) { it == "pomme" }?.text)
+        // Pressed on its last word, and on one in the middle.
+        assertEquals("pomme de terre", term("pomme de terre", "terre", chapter)?.selected?.text)
+        assertEquals("pomme de terre", term("pomme de terre", "de", chapter)?.selected?.text)
+        // More than a phrase is never handed on whole, drawn or not.
+        assertEquals("pomme", term("voulait une pomme de terre", "pomme", chapter)?.chosen(drawn = true) { false }?.text)
     }
 
     @Test

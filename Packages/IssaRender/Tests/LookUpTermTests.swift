@@ -145,6 +145,77 @@ struct LookUpTermTests {
         #expect(texts(term(chapter, pressed: "cards", in: chapter)) == ["cards"])
     }
 
+    // MARK: - An apostrophe before a word
+
+    @Test("a word that begins with an apostrophe is tried with it first", arguments: ["’em", "'em", "’Tis", "’cause", "’twill", "’prentice"])
+    func leadingApostrophe(written: String) {
+        // Pressed in the middle of the sentence and as its last word.
+        for chapter in ["Tell \(written) all to sit down at once.", "The Hatter said \(written)."] {
+            let term = term(chapter, pressed: written, in: chapter)
+            let plain = String(written.dropFirst())
+            #expect(texts(term) == [written, plain])
+            #expect(term?.candidates.map { covered($0, in: chapter) } == [written, plain])
+            #expect(term?.unanswered.text == plain)
+            #expect(term?.chosen { $0 == written }.text == written)
+            #expect(term?.chosen { $0 == plain }.text == plain)
+        }
+    }
+
+    @Test("an apostrophe at each end, and a possessive, are both tried")
+    func leadingApostropheAndEnding() {
+        let chapter = "It was the ’prentice’s own work, and rock ’n’ roll besides."
+        #expect(texts(term(chapter, pressed: "prentice", in: chapter)) == ["’prentice’s", "’prentice", "prentice’s", "prentice"])
+        #expect(texts(term(chapter, pressed: "n’", in: chapter)) == ["’n’", "’n", "n’", "n"])
+        #expect(texts(term("rock ’n’ roll", pressed: "roll", in: chapter)) == ["rock ’n’ roll", "roll"])
+    }
+
+    @Test("a phrase that begins with an apostrophe is tried with it first")
+    func leadingApostropheOfAPhrase() {
+        let chapter = "’Twas brillig, and the slithy toves were out."
+        let term = term("’Twas brillig", pressed: "Twas", in: chapter)
+        #expect(texts(term) == ["’Twas brillig", "Twas brillig", "’Twas", "Twas"])
+        #expect(term?.candidates.map { covered($0, in: chapter) } == ["’Twas brillig", "Twas brillig", "’Twas", "Twas"])
+    }
+
+    // MARK: - The number of a note
+
+    @Test("the number of a note is not part of the word", arguments: ["1", "12", "¹", "¹²", "⁴"])
+    func noteNumber(number: String) {
+        for (chapter, word) in [("He kept forty lamps\(number) burning by night.", "lamps"), ("He was as dead as a dodo\(number).", "dodo")] {
+            // The press lands on the word, or on the number itself.
+            for pressed in [word, "\(word.last!)\(number)", number] {
+                let term = term(chapter, pressed: pressed, in: chapter)
+                #expect(texts(term) == [word + number, word])
+                #expect(term?.candidates.map { covered($0, in: chapter) } == [word + number, word])
+                #expect(term?.unanswered == term?.candidates.last)
+            }
+        }
+    }
+
+    @Test("a note after a possessive, a quotation or a phrase is taken off too")
+    func noteNumberAndEndings() {
+        let chapter = "The keeper’s2 ‘hearth’3 stood by forty lamps1 and the inn’s well-lit4 door."
+        #expect(texts(term(chapter, pressed: "keeper", in: chapter)) == ["keeper’s2", "keeper’s", "keeper"])
+        #expect(texts(term(chapter, pressed: "hearth", in: chapter)) == ["hearth’3", "hearth’", "hearth"])
+        #expect(texts(term(chapter, pressed: "lit", in: chapter)) == ["well-lit4", "well-lit"])
+        let phrase = term("forty lamps1", pressed: "lamps", in: chapter)
+        #expect(texts(phrase) == ["forty lamps1", "forty lamps", "lamps1", "lamps"])
+        #expect(phrase?.selected.text == "forty lamps")
+    }
+
+    @Test("digits that are part of the word stay", arguments: ["1st", "F16", "1865", "covid-19", "H2O", "24"])
+    func digitsOfTheWord(written: String) {
+        let chapter = "They wrote of \(written) in the letter that evening."
+        #expect(texts(term(chapter, pressed: written, in: chapter)) == [written])
+    }
+
+    @Test("a word that ends in a digit is asked for whole first")
+    func wordEndingInADigit() {
+        let chapter = "They sent an mp3 of the song that evening."
+        #expect(texts(term(chapter, pressed: "mp3", in: chapter)) == ["mp3", "mp"])
+        #expect(texts(term("an mp3", pressed: "mp3", in: chapter)) == ["an mp3", "an mp", "mp3", "mp"])
+    }
+
     // MARK: - Quotation marks
 
     @Test("quotation marks go, curly and straight", arguments: [("“", "”"), ("\"", "\""), ("‘", "’"), ("'", "'"), ("«", "»"), ("`", "'"), ("„", "“")])
@@ -154,8 +225,16 @@ struct LookUpTermTests {
         #expect(term?.unanswered.text == "jam")
         #expect(covered(term?.unanswered, in: chapter) == "jam")
         // A single closing mark could be the word's own apostrophe, so it is
-        // tried; a double one could not.
-        #expect(texts(term)?.first == (["’", "'"].contains(close) ? "jam\(close)" : "jam"))
+        // tried, and so could a straight opening one; a double one could not.
+        let tried = (open == "'" ? ["'jam'"] : []) + (["’", "'"].contains(close) ? ["jam\(close)"] : []) + ["jam"]
+        #expect(texts(term) == tried)
+    }
+
+    @Test("a word in straight quotation marks is not taken for one that begins with an apostrophe")
+    func straightlyQuoted() {
+        let chapter = "She called it the 'cause' of all their trouble, and 'only a cat'."
+        #expect(texts(term(chapter, pressed: "cause", in: chapter)) == ["'cause'", "cause'", "cause"])
+        #expect(texts(term(chapter, pressed: "only", in: chapter)) == ["'only", "only"])
     }
 
     @Test("two single marks are a double one")
@@ -216,6 +295,23 @@ struct LookUpTermTests {
         #expect(term?.chosen { $0 == "ice cream" }.text == "ice cream")
         #expect(term?.chosen { $0 == "cream" }.text == "cream")
         #expect(term?.chosen { _ in false }.text == "cream")
+    }
+
+    @Test("a phrase the reader drew is what is shown when nothing has an entry")
+    func drawnPhrase() {
+        let chapter = "Elle voulait une pomme de terre, et rien d’autre."
+        let drawn = term("pomme de terre", pressed: "pomme", in: chapter)
+        #expect(drawn?.selected.text == "pomme de terre")
+        #expect(covered(drawn?.selected, in: chapter) == "pomme de terre")
+        #expect(drawn?.chosen(drawn: true) { _ in false }.text == "pomme de terre")
+        #expect(drawn?.chosen(drawn: false) { _ in false }.text == "pomme")
+        #expect(drawn?.chosen(drawn: true) { $0 == "pomme" }.text == "pomme")
+        // Pressed on its last word, and on one in the middle.
+        #expect(term("pomme de terre", pressed: "terre", in: chapter)?.selected.text == "pomme de terre")
+        #expect(term("pomme de terre", pressed: "de", in: chapter)?.selected.text == "pomme de terre")
+        // More than a phrase is never handed on whole, drawn or not.
+        let long = term("voulait une pomme de terre", pressed: "pomme", in: chapter)
+        #expect(long?.chosen(drawn: true) { _ in false }.text == "pomme")
     }
 
     @Test("a phrase's possessive is tried without it, before the word")
