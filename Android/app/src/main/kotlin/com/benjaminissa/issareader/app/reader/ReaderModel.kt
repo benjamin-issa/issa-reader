@@ -722,6 +722,22 @@ class ReaderModel(
     /** Whether it has gone into another chapter since, which takes the page along even for a reader who has turned following off. */
     private var voiceLeftTheChapter by mutableStateOf(false)
 
+    /**
+     * The reader has come into another chapter that scrolls themselves: pulled
+     * to it, or gone back from a link.
+     *
+     * With following off, the voice has the page of a reader who is in its
+     * chapter, as it goes into the next. So it has again for one who comes back
+     * to where it is reading: an hour of listening from there would be saved
+     * nowhere otherwise. With following on the place would be the voice's at
+     * once, and it waits until its sentence is in view.
+     */
+    internal fun readerCameToChapter() {
+        if (!lookedAway || voiceHadThePage || style.followNarration || !isVoiceInChapter) return
+        lookAway(false)
+        seeWhetherVoiceIsInView()
+    }
+
     /** Whether the voice may come to have the reader's place, or has it: it had the page, and following it would have moved it. */
     private val voiceMayHaveThePlace: Boolean
         get() = followSuspended && voiceHadThePage && (style.followNarration || voiceLeftTheChapter)
@@ -3337,6 +3353,7 @@ class ReaderModel(
         // It takes the voice's sentence off the screen as surely as a scroll
         // does, and leaves the voice reading, and the place with it.
         seeWhetherVoiceIsInView(voiceWasHere)
+        readerCameToChapter()
         scheduleSave()
         return true
     }

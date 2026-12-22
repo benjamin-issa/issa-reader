@@ -810,6 +810,36 @@ class ScrollPlaceTest : AppSuite() {
         assertTrue("it plays, with a linked place on screen", model.isVoiceInView)
     }
 
+    /** Its going into another chapter is what counts for them, and every hour of listening after that is the place. */
+    @Test
+    fun `with following off, back in the voice's chapter the place goes on with it into the next`() {
+        for (byBack in listOf(true, false)) {
+            run { open ->
+                val name = "by Back $byBack"
+                val reading = narrated(open)
+                val model = reading.model
+                model.style = model.style.copy(followNarration = false)
+                settle()
+                reading.play("c1s12", chapter = 1)
+                assertTrue(model.visit(toChapter = 1, fragment = "c2s4"))
+                reading.scrollTo(model.scroll.top + pageSize.height * 1.2)
+                assertFalse("$name: a whole screen on is reading on", model.isVisiting)
+                reading.play("c1s20", chapter = 1)
+                assertEquals("$name: it has no claim on them there", ThreeNarratedChapters.href(2), reading.place.href)
+
+                if (byBack) assertTrue(model.goBackFromLink()) else assertTrue(model.turnChapter(forward = false))
+                assertEquals(name, 0, model.chapterIndex)
+                assertEquals("$name: the page is theirs yet", model.scroll.anchor, reading.place.locations?.charOffset)
+                reading.play("c2s15", chapter = 2)
+                givenTimeToCross()
+
+                val saved = reading.place
+                assertEquals("$name: what was heard is saved nowhere", ThreeNarratedChapters.href(2), saved.href)
+                assertEquals(name, "c2s15", saved.locations?.fragments?.firstOrNull())
+            }
+        }
+    }
+
     // A link followed, in a chapter that scrolls.
 
     @Test
