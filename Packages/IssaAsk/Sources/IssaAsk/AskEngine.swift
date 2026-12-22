@@ -41,6 +41,9 @@ public actor AskEngine {
     /// a temperature, and every one of them was unreachable while the flag was
     /// `false` — including from the test written to prove the seed works.
     private let usesNucleusSampling: Bool
+    /// This engine's answer to `asksAgainAfterNameCheck`, stored for the same
+    /// reason.
+    private let asksAgain: Bool
     /// How this engine asks its model: instructions, budgets, tool, reasoning.
     public nonisolated let profile: AskProfile
     /// Takes the book's name off what the model is sent, for a profile that
@@ -105,12 +108,15 @@ public actor AskEngine {
     ///   sampled path — seed, threshold, temperature — is reachable at all;
     ///   while it was a bare constant the only test of the seed compared two
     ///   greedy option values and could not fail.
+    /// - Parameter asksAgain: defaulted from its kill switch in the same way,
+    ///   so a test can compare one request with two.
     public init(
         model: any AnswerModel,
         store: AskIndexStore,
         tools: [any AskTool] = [],
         turnstile: AskTurnstile = AskTurnstile(),
         usesNucleusSampling: Bool = AskEngine.usesNucleusSampling,
+        asksAgain: Bool = AskEngine.asksAgainAfterNameCheck,
         profile: AskProfile = .shipped,
         scrubber: BookIdentityScrubber? = nil,
         scope: AskScopeBox = AskScopeBox(nil),
@@ -123,6 +129,7 @@ public actor AskEngine {
         self.tools = tools
         self.turnstile = turnstile
         self.usesNucleusSampling = usesNucleusSampling
+        self.asksAgain = asksAgain
         self.profile = profile
         self.scrubber = scrubber
         self.scopeBox = scope
@@ -930,14 +937,18 @@ public actor AskEngine {
             // long book came about, and the model, shown only its later
             // part, could only say it hadn't.
             let tools = self.tools
-            for tool in tools {
-                await tool.beginGeneration(numberingFrom: built.passages.count + 1)
+            let nextOrdinal = built.passages.count + 1
+            let arm = {
+                for tool in tools {
+                    await tool.beginGeneration(numberingFrom: nextOrdinal)
+                }
             }
+            await arm()
             var cached = options
             cached.cacheablePrefix = built.cacheablePrefix
-            let answer = try await self.stream(
+            let answer = try await self.streamAskingAgain(
                 built, options: cached, bookUUID: source.bookUUID, boundary: boundary,
-                tools: tools, into: continuation,
+                tools: tools, rearming: arm, into: continuation,
             )
             var shown = Self.numbered(built.passages)
             for tool in tools {
@@ -985,6 +996,17 @@ public actor AskEngine {
     public static let usesNucleusSampling = false
     static let nucleusThreshold = 0.9
     static let nucleusTemperature = 0.3
+
+    /// Whether an answer the name check refuses is asked for once more
+    /// (`streamAskingAgain`).
+    ///
+    /// A kill switch like the two above, and on. The check over-catches on
+    /// purpose, so a good answer is sometimes refused for one word the book had
+    /// not used; a second request that asks for the book's own words can come
+    /// back without it. Nothing on screen offers this: it is here to be turned
+    /// off, and to be measured against one request. `public` because it is a
+    /// public initialiser's default, like the one above.
+    public static let asksAgainAfterNameCheck = true
 
     /// The seed that makes a sampled answer repeatable.
     ///
@@ -1235,6 +1257,8 @@ public actor AskEngine {
     /// from SQL in milliseconds and still waited behind another book's
     /// twenty-second generation. Re-acquiring per attempt would be worse than
     /// either — another question could take the turn in the middle of a retry.
+    /// The second request an answer refused by the name check gets
+    /// (`streamAskingAgain`) is inside it for the same reason.
     private func generate(
         question: String,
         ranked: [PassageRanker.Ranked],
@@ -1318,21 +1342,24 @@ public actor AskEngine {
                     }
                 }
                 let nextOrdinal = firstOrdinal + built.passages.count
-                for tool in self.tools {
-                    if followsUp {
-                        await tool.beginGeneration(
-                            numberingFrom: nextOrdinal,
-                            excluding: Array(priorShown.values) + built.passages,
-                        )
-                    } else {
-                        await tool.beginGeneration(numberingFrom: nextOrdinal)
+                let arm = {
+                    for tool in self.tools {
+                        if followsUp {
+                            await tool.beginGeneration(
+                                numberingFrom: nextOrdinal,
+                                excluding: Array(priorShown.values) + built.passages,
+                            )
+                        } else {
+                            await tool.beginGeneration(numberingFrom: nextOrdinal)
+                        }
                     }
                 }
+                await arm()
 
                 do {
-                    let answer = try await self.stream(
+                    let answer = try await self.streamAskingAgain(
                         built, options: options, bookUUID: bookUUID, boundary: boundary,
-                        into: continuation,
+                        rearming: arm, into: continuation,
                     )
                     // Resolved here, inside the attempt that survived: the retry
                     // loop means the prompt whose numbering the citations refer
@@ -1389,6 +1416,101 @@ public actor AskEngine {
         return sizes.map { PassageRanker.best(ranked, count: $0) }
     }
 
+    /// `stream`, and once more when the name check is going to refuse what came
+    /// back.
+    ///
+    /// The check over-catches on purpose: one word the book had not used throws
+    /// away an answer that was otherwise the book's own, and the reader is told
+    /// the story hasn't revealed something it has. So the same prompt goes to
+    /// the same place a second time, with `AskPromptBuilder.askAgainNote` after
+    /// it. The prompt has to change: Apple's models answer greedily, and an
+    /// identical request would get the identical answer.
+    ///
+    /// This decides only whether to ask again. **It passes nothing.** Whatever
+    /// it returns goes to `vetted`, which judges the second answer by the same
+    /// test as the first.
+    ///
+    /// Here, around `stream` and inside the caller's turn, rather than around
+    /// the whole question. The excerpts and their numbering stay what the first
+    /// answer was given, a provider is not asked to count the book again, no
+    /// other question can take the turn in between, and an overflow on the
+    /// second request cannot reach the loop that asks again with fewer
+    /// passages — which is what makes this one more request and never three.
+    ///
+    /// An answer that says "not yet" is not asked again: it is an answer, and
+    /// the right one to a question about what is still to come.
+    ///
+    /// If the second request fails, for any reason but the reader cancelling,
+    /// the first answer comes back and is refused, as it would have been.
+    /// Whatever went wrong the second time — a spent allowance, a rate limit,
+    /// a server that declined — the reader asked one question and it has an
+    /// outcome already. Nothing is asked of another place on the strength of
+    /// it.
+    ///
+    /// - Parameter rearming: gives the model's tools their searches and their
+    ///   numbering back. The second request is a fresh session that has
+    ///   searched for nothing.
+    private func streamAskingAgain(
+        _ built: AskPromptBuilder.Built,
+        options: AskGenerationOptions,
+        bookUUID: String,
+        boundary: ReadingBoundary,
+        tools streamTools: [any AskTool]? = nil,
+        rearming: () async -> Void,
+        into continuation: AsyncThrowingStream<AskEvent, any Error>.Continuation,
+    ) async throws -> AskAnswer {
+        let first = try await stream(
+            built, options: options, bookUUID: bookUUID, boundary: boundary,
+            tools: streamTools, into: continuation,
+        )
+        guard asksAgain, !first.notYetRevealed else { return first }
+        // The probe `vetted` puts the finished answer to, word for word.
+        let candidates = Self.unvettedNames(in: first.text)
+        guard !candidates.isEmpty else { return first }
+        let unmet = try await unmetInScope(candidates, bookUUID: bookUUID, boundary: boundary)
+        guard !unmet.isEmpty else { return first }
+
+        // A follow-up shares the window with the turns before it, which the
+        // builder does not count. The check made before the first request kept
+        // `Budget.margin` clear beside them, and the note is well inside that.
+        let note = AskPromptBuilder.askAgainNote
+        let noteTokens = (try? await model.tokenCount(for: note)) ?? AskPromptBuilder.conservativeTokens(note)
+        guard let again = AskPromptBuilder.askingAgain(
+            built, noteTokens: noteTokens, style: profile.promptStyle,
+        ) else {
+            IssaLog.info("ask not asked again: no room for the note", ["provider": profile.name])
+            return first
+        }
+        // Counts and the place, never the words: they are past the reader's
+        // place, and the log is exported by the reader and pasted into an email.
+        IssaLog.info("ask asked again after the name check", [
+            "attempt": "2", "unmet": String(unmet.count), "provider": profile.name,
+        ])
+        // The refused turn never becomes part of the conversation.
+        thread?.drop()
+        // What was drawn of the first answer goes, and the sheet is back to
+        // waiting: one question, one wait.
+        continuation.yield(.partial(""))
+        continuation.yield(.phase(.thinking))
+        await rearming()
+        try Task.checkCancellation()
+        do {
+            return try await stream(
+                again, options: options, bookUUID: bookUUID, boundary: boundary,
+                tools: streamTools, into: continuation,
+            )
+        } catch {
+            // The reader's own cancellation ends the question. A model that
+            // gave up by itself is one more way for the second try to fail.
+            try Task.checkCancellation()
+            IssaLog.info("ask second attempt failed", ["attempt": "2", "provider": profile.name])
+            // A wire that found the second request too large for the window has
+            // closed the conversation, which had room for the first.
+            thread?.reopen()
+            return first
+        }
+    }
+
     /// Streams one attempt, drawing only what has been vetted.
     ///
     /// Every snapshot used to go to the sheet as it arrived, and the vetting
@@ -1399,8 +1521,9 @@ public actor AskEngine {
     /// whole word, put through the same test the finished answer gets: every
     /// name in it must be one the book has used before the boundary. The first
     /// partial that names one it has not stops the drawing for the rest of the
-    /// attempt — the sheet keeps the last vetted words, and the finished answer
-    /// is then refused whole by `vetted` exactly as before.
+    /// attempt — the sheet keeps the last vetted words until the attempt ends,
+    /// and the finished answer is then asked for once more
+    /// (`streamAskingAgain`) or refused whole by `vetted`.
     ///
     /// Streaming survives: a safe answer still arrives a word at a time, one
     /// token behind the model, and each name costs one indexed lookup the first

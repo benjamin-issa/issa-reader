@@ -186,16 +186,24 @@ public enum AskPromptBuilder {
         /// Where, in UTF-16 units, the part of the prompt that stays the same
         /// at this place in the book ends — for a provider that caches.
         public var cacheablePrefix: Int?
+        /// What the window has left with the instructions, this prompt and the
+        /// answer in it, counted as `promptTokens` is: the room for a note
+        /// added after the packing (`askingAgain`). The builder keeps
+        /// `Budget.margin` of it clear, so it is short only when a single
+        /// excerpt that did not fit was sent anyway. Zero for a prompt that
+        /// nobody measured. Earlier turns of a conversation are not in it.
+        public var spareTokens: Int
 
         public init(
             prompt: String, passages: [Passage], promptTokens: Int, dropped: Int,
-            cacheablePrefix: Int? = nil,
+            cacheablePrefix: Int? = nil, spareTokens: Int = 0,
         ) {
             self.prompt = prompt
             self.passages = passages
             self.promptTokens = promptTokens
             self.dropped = dropped
             self.cacheablePrefix = cacheablePrefix
+            self.spareTokens = spareTokens
         }
     }
 
@@ -314,6 +322,44 @@ public enum AskPromptBuilder {
     public static let seriesSearchNote =
         "If these passages don't answer the question, search with the searchBook tool before replying that the story hasn't revealed it."
 
+    /// Said once more, after the question, when the name check refused the
+    /// first answer: the same request with this added.
+    ///
+    /// It never says which word was refused. That word is past the reader's
+    /// place, so naming it would confirm to the model the very thing the
+    /// boundary withholds, and invite it to write the same spoiler round it.
+    public static let askAgainNote =
+        "Answer only from the book text above, in its own words where you can. Leave out anything it does not state, and use a name only if it is written there. If that leaves no answer, reply with exactly: The story hasn't revealed that yet."
+
+    /// The prompt asked again with `askAgainNote`, or nil when the note would
+    /// not fit the window.
+    ///
+    /// The excerpts, their numbering and everything a provider has cached stay
+    /// exactly as they were: the note is added to the finished prompt, never
+    /// passed through `reminder`, which would pack the book again and could
+    /// drop an excerpt to make room for itself. Nothing is trimmed here for the
+    /// same reason.
+    ///
+    /// - Parameter noteTokens: `askAgainNote`, counted as the prompt was.
+    static func askingAgain(_ built: Built, noteTokens: Int, style: PromptStyle) -> Built? {
+        guard noteTokens <= built.spareTokens else { return nil }
+        var again = built
+        let completion = "\n\n" + completionCue
+        if style == .plain, built.prompt.hasSuffix(completion) {
+            // The plain style ends on the cue the model writes on from, so the
+            // note goes before it.
+            again.prompt = String(built.prompt.dropLast(completion.count)) + "\n\n" + askAgainNote + completion
+        } else {
+            again.prompt += "\n\n" + askAgainNote
+        }
+        again.promptTokens += noteTokens
+        again.spareTokens -= noteTokens
+        return again
+    }
+
+    /// The last line of a plain prompt with no reminder.
+    static let completionCue = "Answer:"
+
     /// The passage's text as the model is shown it. Apple's models see the
     /// text as stored; a reader's own provider sees it scrubbed of the book's
     /// name (`BookIdentityScrubber`).
@@ -359,10 +405,8 @@ public enum AskPromptBuilder {
         let framing = conservativeTokens(
             frame(question: question, excerpts: "", style: style, reminder: reminder, contextNote: contextNote),
         ) + noteCost
-        let totalAvailable = min(
-            ceiling,
-            contextSize - conservativeTokens(instructions) - responseTokens - framing - Budget.margin,
-        )
+        let room = contextSize - conservativeTokens(instructions) - responseTokens
+        let totalAvailable = min(ceiling, room - framing - Budget.margin)
         let separator = Self.separator(style)
         let separatorCost = conservativeTokens(separator)
 
@@ -444,6 +488,7 @@ public enum AskPromptBuilder {
             promptTokens: spent + earlierSpent + framing,
             dropped: first,
             cacheablePrefix: prefixLength,
+            spareTokens: room - spent - earlierSpent - framing,
         )
     }
 
@@ -503,11 +548,8 @@ public enum AskPromptBuilder {
             : framed(question, "")
         let framingTokenCount = (try? await tokenCount(emptyFrame))
             ?? estimatedTokens(emptyFrame)
-        let available = min(
-            ceiling,
-            contextSize - instructionTokens - responseTokens
-                - framingTokenCount - Budget.margin,
-        )
+        let room = contextSize - instructionTokens - responseTokens
+        let available = min(ceiling, room - framingTokenCount - Budget.margin)
 
         // How many, never which: `best` answers that, and it answers it the
         // same way every time round, so each pass through is a subset of the
@@ -531,6 +573,7 @@ public enum AskPromptBuilder {
                     passages: kept,
                     promptTokens: tokens + framingTokenCount,
                     dropped: ranked.count - count,
+                    spareTokens: room - tokens - framingTokenCount,
                 )
             }
             count -= 1
@@ -550,6 +593,7 @@ public enum AskPromptBuilder {
             passages: [],
             promptTokens: framingTokenCount,
             dropped: ranked.count - count,
+            spareTokens: room - framingTokenCount,
         )
     }
 
@@ -730,7 +774,7 @@ public enum AskPromptBuilder {
             """
             \(prefix)Question: \(question)
 
-            \(reminder ?? "Answer:")
+            \(reminder ?? completionCue)
             """
         case .tagged:
             """
