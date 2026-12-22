@@ -276,6 +276,8 @@ internal fun ReaderModel.isOn(origin: ReaderVisit.Origin): Boolean {
  * @param forward for a turn, which way.
  */
 internal fun ReaderModel.landed(because: PageMove, forward: Boolean) {
+    // A note, and the way back's own moment, are about the page that was left.
+    if (because != PageMove.LINK && because != PageMove.REFLOW) links.pageMoved()
     when (because) {
         // Following a link is [visit]'s to deal with. A reflow moves nobody.
         PageMove.LINK, PageMove.REFLOW -> Unit

@@ -25,6 +25,7 @@ import com.benjaminissa.issareader.core.model.asProgression
 import com.benjaminissa.issareader.core.networking.StorytellerError
 import com.benjaminissa.issareader.core.sync.PositionOrigin
 import com.benjaminissa.issareader.core.sync.ProgressService
+import com.benjaminissa.issareader.epub.BookNote
 import com.benjaminissa.issareader.epub.BookPages
 import com.benjaminissa.issareader.epub.EpubFontResolver
 import com.benjaminissa.issareader.epub.EpubPackage
@@ -32,6 +33,7 @@ import com.benjaminissa.issareader.epub.EpubStyleSheet
 import com.benjaminissa.issareader.epub.SmilEntry
 import com.benjaminissa.issareader.epub.SmilParser
 import com.benjaminissa.issareader.epub.SmilTimeline
+import com.benjaminissa.issareader.epub.link
 import com.benjaminissa.issareader.playback.AudioExtraction
 import com.benjaminissa.issareader.playback.AudioFileLength
 import com.benjaminissa.issareader.playback.AudioPlayer
@@ -121,7 +123,7 @@ class ReaderServices(
 class ReaderModel(
     val book: Book,
     val source: Source,
-    private val services: ReaderServices,
+    internal val services: ReaderServices,
     style: ReaderStyle = ReaderStyle(),
 ) {
     constructor(book: Book, session: Session, services: ReaderServices, style: ReaderStyle = ReaderStyle()) :
@@ -588,8 +590,9 @@ class ReaderModel(
      * every sentence still asks for a save, and what is saved is the voice's
      * place and not the page's ([placeToSave]).
      *
-     * True all through a visit to a linked place, whatever this is set to. Set
-     * it for a reader who has moved the page away by hand. What ends either is
+     * True all through a visit to a linked place, and while a note is open over
+     * the page, whatever this is set to. Set it for a reader who has moved the
+     * page away by hand. What ends either is
      * the reader asking for the voice, by Play, a skip, a cue, a tapped
      * sentence or the car ([voiceWasAskedFor]), their choosing a place
      * ([landed]), and their leaving the book ([readerLeft]). Setting it to false
@@ -597,7 +600,7 @@ class ReaderModel(
      * where it is until the next one, so follow it with [turnToNarration].
      */
     var followSuspended: Boolean
-        get() = lookedAway || visit != null
+        get() = lookedAway || visit != null || links.note != null
         set(value) = changingWhoMovesThePage { lookedAway = value }
 
     /** Whether the reader has moved the page away from the voice by hand: see [followSuspended]. */
@@ -797,7 +800,7 @@ class ReaderModel(
             if (value.layoutProjection != oldValue.layoutProjection) dropNeighbours()
             // Synchronously, inside the mutation: the page redraws because the
             // style changed, and it has to find the repainted text when it does.
-            if (value.theme != oldValue.theme) layout?.recolour(value.theme.text)
+            if (value.theme != oldValue.theme) layout?.recolour(value.theme.text, value.theme.link)
             // A change of colour, or of what the footer's readout shows, is now
             // finished: neither the glyphs nor where they sit have moved. A tap
             // on the readout flips the second, and must not re-flow the
@@ -812,15 +815,42 @@ class ReaderModel(
                 value.fontSize != oldValue.fontSize ||
                 value.lineSpacing != oldValue.lineSpacing ||
                 value.justification != oldValue.justification
-            pendingReparse = pendingReparse || needsReparse
-            styleTask?.cancel()
-            styleTask = services.scope.launch {
-                delay(STYLE_COALESCE_MILLIS)
-                val reparse = pendingReparse
-                pendingReparse = false
-                if (reparse) reloadCurrentChapter() else relayoutCurrentChapter()
-            }
+            setAgainSoon(needsReparse)
         }
+
+    /** Sets the chapter on screen again, once a burst of changes to how it is set has settled. */
+    private fun setAgainSoon(needsReparse: Boolean) {
+        pendingReparse = pendingReparse || needsReparse
+        styleTask?.cancel()
+        styleTask = services.scope.launch {
+            delay(STYLE_COALESCE_MILLIS)
+            val reparse = pendingReparse
+            pendingReparse = false
+            if (reparse) reloadCurrentChapter() else relayoutCurrentChapter()
+        }
+    }
+
+    private var followsLinksState by mutableStateOf(true)
+
+    /**
+     * Whether the book's own links are marked on the page and can be followed:
+     * the reader's setting, "Links and footnotes".
+     *
+     * Not part of [style], which is how a page is set and is shared with
+     * Swift, and which a book can have of its own. Turning it over sets the
+     * chapter again on the same words, since the marks are in its text.
+     */
+    var followsLinks: Boolean
+        get() = followsLinksState
+        set(value) {
+            if (value == followsLinksState) return
+            followsLinksState = value
+            dropNeighbours()
+            if (layout != null) setAgainSoon(needsReparse = true)
+        }
+
+    /** What a tap on one of the book's links does, and the note it opened. */
+    internal val links = ReaderLinks(this)
 
     /** How an E Ink page marks the narrated sentence: a setting of the mode's, not of [style]. */
     var narrationMark: EInkNarrationMark by mutableStateOf(EInkNarrationMark.UNDERLINE)
@@ -877,6 +907,7 @@ class ReaderModel(
 
     fun toggleChrome() {
         chromeVisible = !chromeVisible
+        links.controlsToggled()
     }
 
     /** Brings the chrome back if it was away, for something that points at it: the read-along tip hangs from the menu button. */
@@ -1253,6 +1284,7 @@ class ReaderModel(
         withdrawLatestPlaceCheck(releasingHold = true)
         // And a linked place looked at in the book as it was is not one in the
         // book being opened, which opens at the reader's own.
+        links.pageMoved()
         endVisit()
         this.pageSize = pageSize
         openGeneration += 1
@@ -2224,6 +2256,7 @@ class ReaderModel(
      * system's theme or type size: the reader is still looking at it.
      */
     fun readerLeft() {
+        links.closeNote()
         followSuspended = false
         if (!isVisiting) {
             wayBack = null
@@ -2945,9 +2978,27 @@ class ReaderModel(
     private fun prepareChapter(index: Int): ChapterLayout {
         val epubPackage = epubPackage ?: throw IllegalStateException("no book")
         val item = epubPackage.spine.getOrNull(index) ?: throw java.io.FileNotFoundException("no spine item $index")
-        val parsed = parse(item, epubPackage, style, pageSize, styleSheets, services.scale)
+        val parsed = parse(item, epubPackage, style, pageSize, styleSheets, services.scale, followsLinks)
         return layOut(parsed, style)
     }
+
+    /**
+     * Sets a note's words as the page's are. Asked for on the main thread,
+     * where the style and the page's size are; what it gives back is run off it.
+     */
+    internal fun noteParser(book: EpubPackage): (BookNote) -> StyledChapter {
+        // A picture in a note has half a page at the most, as the note has.
+        val size = PageSize(pageSize.width, pageSize.height / 2)
+        val style = style
+        val sheets = styleSheets
+        val follows = followsLinks
+        val scale = services.scale
+        return { note -> parser(note.href, book, style, size, sheets, scale, follows).parse(note.elements, note.document, note.href) }
+    }
+
+    /** Lays a note out at a panel's width, as one page as tall as it needs. */
+    internal fun layOutNote(note: OpenNote, width: Double): ChapterLayout =
+        ChapterLayout(note.chapter, style, services.fonts, services.scale, bookLocale).also { it.layout(width, UNBROKEN) }
 
     private fun layOut(chapter: StyledChapter, style: ReaderStyle): ChapterLayout {
         val layout = ChapterLayout(chapter, style, services.fonts, services.scale, bookLocale)
@@ -3145,8 +3196,8 @@ class ReaderModel(
         data class Nowhere(val skipped: List<Int>) : NeighbourState
     }
 
-    /** Everything a laid-out chapter depends on: the style's [ReaderStyle.layoutProjection], without the display-only chrome. */
-    internal data class NeighbourKey(val pageSize: PageSize, val style: ReaderStyle, val open: Int)
+    /** Everything a laid-out chapter depends on: the style's [ReaderStyle.layoutProjection], without the display-only chrome, and whether its links are marked. */
+    internal data class NeighbourKey(val pageSize: PageSize, val style: ReaderStyle, val followsLinks: Boolean, val open: Int)
 
     internal data class Neighbour(
         /** The chapter it neighbours. Turned away from that, it is stale. */
@@ -3160,7 +3211,7 @@ class ReaderModel(
     /** The chapter a commit replaced, and what it was laid out under. */
     private class LeftChapter(val layout: ChapterLayout, val chapter: Int, val key: NeighbourKey?, val ranges: Map<String, TextRange>)
 
-    internal val neighbourKey: NeighbourKey get() = NeighbourKey(pageSize, style.layoutProjection, openGeneration)
+    internal val neighbourKey: NeighbourKey get() = NeighbourKey(pageSize, style.layoutProjection, followsLinks, openGeneration)
 
     /** The neighbour on one side, when it still belongs to the chapter on screen and to the way it is set. */
     private fun usableNeighbour(forward: Boolean): Neighbour? {
@@ -3221,10 +3272,11 @@ class ReaderModel(
         val size = pageSize
         val style = style
         val scale = services.scale
+        val follows = followsLinks
         var landing: PreparedChapter? = null
         val walk = ChapterWalk.walk(origin + if (forward) 1 else -1, if (forward) 1 else -1, spine.size) { index ->
             val parsed = withContext(services.io) {
-                runCatching { parse(spine[index], epubPackage, style, size, sheets, scale) }
+                runCatching { parse(spine[index], epubPackage, style, size, sheets, scale, follows) }
             }
             whilePreparingNeighbour?.let { seam ->
                 whilePreparingNeighbour = null
@@ -4254,8 +4306,28 @@ class ReaderModel(
             pageSize: PageSize,
             styleSheets: Map<String, EpubStyleSheet>,
             scale: Double,
-        ): StyledChapter {
-            val data = epubPackage.archive.read(item.href)
+            followsLinks: Boolean,
+        ): StyledChapter = parser(item.href, epubPackage, style, pageSize, styleSheets, scale, followsLinks)
+            .parse(epubPackage.archive.read(item.href), item.href)
+
+        /**
+         * What sets a file of the book for the page: a chapter, or a note
+         * lifted out of one.
+         *
+         * @param href the file's archive path, which its links are written
+         *   relative to.
+         * @param followsLinks whether to mark the links a tap could follow, and
+         *   list them. Never a character's difference to the text.
+         */
+        private fun parser(
+            href: String,
+            epubPackage: EpubPackage,
+            style: ReaderStyle,
+            pageSize: PageSize,
+            styleSheets: Map<String, EpubStyleSheet>,
+            scale: Double,
+            followsLinks: Boolean,
+        ): ChapterParser {
             val images = ArchiveImageSource(epubPackage.archive)
             val width = maxOf(pageSize.width / scale, 1.0)
             val height = maxOf(pageSize.height / scale, 1.0)
@@ -4266,8 +4338,12 @@ class ReaderModel(
                 columnWidth = width,
                 loadImage = { images.image(it) },
                 loadStyleSheet = { styleSheets[it] },
-            ).parse(data, item.href)
+                isLiveLink = if (followsLinks) ({ link -> epubPackage.link(link, href) != null }) else null,
+            )
         }
+
+        /** Taller than any note, in pixels: a note is one page, and scrolls. */
+        private const val UNBROKEN = 1_000_000.0
 
         /**
          * The first spine item with actual prose: real books routinely open

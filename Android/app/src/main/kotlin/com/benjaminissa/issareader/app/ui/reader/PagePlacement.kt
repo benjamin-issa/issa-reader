@@ -52,6 +52,9 @@ internal class PagePlacement(
         }
     }
 
+    /** A length in the page area, in the canvas's own pixels. */
+    fun pixels(length: Dp): Double = with(density) { length.toPx().toDouble() }
+
     /** The way back: a rectangle on a page's canvas, in the page area, in dp. */
     fun viewRect(rect: PageRect, facing: Boolean): Rect = with(density) {
         val origin = when {

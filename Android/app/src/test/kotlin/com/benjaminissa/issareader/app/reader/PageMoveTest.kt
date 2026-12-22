@@ -134,9 +134,7 @@ class PageMoveTest : AppSuite() {
             }
 
             PageMove.LINK -> {
-                // Nothing in the app follows a link yet. This is the call that
-                // will be made when it does.
-                assertTrue(model.landOnFragment("c1s28", PageMove.LINK))
+                assertTrue(model.visit(toChapter = 0, fragment = "c1s28"))
                 Arrival(chapter = 0, page = null, offset = reading.start("c1s28"))
             }
         }

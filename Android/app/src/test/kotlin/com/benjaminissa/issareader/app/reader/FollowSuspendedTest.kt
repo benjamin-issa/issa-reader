@@ -20,8 +20,8 @@ import kotlin.time.Duration.Companion.milliseconds
  * Android twin of `FollowSuspendedTests` in `PageMoveTests.swift`, with the
  * place that is saved meanwhile.
  *
- * Nothing in the app asks for this yet. Links and the scrolling page will, and
- * both need the same things held: a sentence that moves the page within the
+ * An open note and a visit to a linked place ask for it, and the scrolling page
+ * will. All need the same things held: a sentence that moves the page within the
  * chapter, a chapter's end that loads the next one over it, and the reader's
  * place, which goes on with the voice.
  */

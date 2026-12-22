@@ -151,6 +151,12 @@ internal fun ReadingSettingsScreen(
             }
         }
 
+        paperSection(key = "links", footer = ReadingSettings.LINKS_NOTE) {
+            row {
+                ToggleRow("Links and footnotes", settings.followsLinks, { settings.followsLinks = it })
+            }
+        }
+
         paperSection(
             key = "readAlong",
             header = "Read-along",
@@ -217,6 +223,8 @@ internal object ReadingSettings {
     }
 
     const val BOOK_TITLE_NOTE = "Show book title prints the title in small type under the controls at the foot of the page, wherever there is room for it."
+
+    const val LINKS_NOTE = "Tap a footnote to read it without leaving your page. Web links open in your browser."
 
     /** Phones only: from 600 dp of smallest width a screen is a tablet, as `LocalDevice.noun` decides. */
     fun offersBookTitle(smallestScreenWidthDp: Int): Boolean = smallestScreenWidthDp < 600

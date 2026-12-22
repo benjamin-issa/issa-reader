@@ -54,7 +54,7 @@ enum class PageMove {
     /** A highlight, a note or a bookmark, from the list of them. */
     MARK,
 
-    /** A link in the book's own text. Nothing follows one yet. */
+    /** A link in the book's own text, and the way back from one. */
     LINK,
 }
 

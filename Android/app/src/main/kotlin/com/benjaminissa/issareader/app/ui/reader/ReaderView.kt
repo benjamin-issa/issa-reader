@@ -97,6 +97,7 @@ import com.benjaminissa.issareader.app.model.NowPlayingController
 import com.benjaminissa.issareader.app.model.PlaybackSettings
 import com.benjaminissa.issareader.app.reader.PageSize
 import com.benjaminissa.issareader.app.reader.ReaderModel
+import com.benjaminissa.issareader.app.reader.isVisiting
 import com.benjaminissa.issareader.app.reader.placeChapterIndex
 import com.benjaminissa.issareader.app.reader.ReaderOverflow
 import com.benjaminissa.issareader.app.reader.TopBarFit
@@ -250,12 +251,17 @@ fun ReaderView(
     // settings survive a change of default.
     fun applyStyle() = model.followPage(settings)
     LaunchedEffect(model) {
-        snapshotFlow { settings.pageStyle(uuid) to settings.einkNarrationMark }.collect { applyStyle() }
+        snapshotFlow { Triple(settings.pageStyle(uuid), settings.einkNarrationMark, settings.followsLinks) }.collect { applyStyle() }
     }
 
     // The back gesture closes the book, as the iPhone's swipe from the edge
     // dismisses its cover. A sheet takes the gesture first.
-    BackHandler(enabled = sheet == null) { onClose() }
+    BackHandler(enabled = sheet == null && model.links.note == null) { onClose() }
+    // From a linked place it goes back to the reader's own first.
+    BackHandler(enabled = sheet == null && model.links.note == null && model.isVisiting) { model.links.goBack() }
+    // An open note's panel takes the gesture itself, once it is up. Until then
+    // it is this one's, or it would close the book.
+    BackHandler(enabled = model.links.note != null) { model.links.closeNote() }
     // And the question about a newer place before either: back is Stay Here,
     // never closing the book. Registered after the reader's own, so it is
     // asked first; the dialog's window takes the gesture itself while it has
@@ -264,6 +270,15 @@ fun ReaderView(
     BackHandler(enabled = latestPlaceOffer != null) {
         latestPlaceOffer?.let { model.answerLatestPlace(it, goThere = false) }
     }
+
+    // A sheet takes the place a note has over the page, so the note gives way to
+    // it. And a link that leaves the book needs a window to open its app from.
+    LaunchedEffect(sheet) { if (sheet != null) model.links.closeNote() }
+    DisposableEffect(model, context) {
+        model.links.openOutside = context::openOutside
+        onDispose { model.links.openOutside = null }
+    }
+    LinkAnnouncements(model)
 
     // Visibility is the whole screen's: the app learns which book is on screen
     // — which is what holds the display awake — while it is still opening.
@@ -291,6 +306,8 @@ fun ReaderView(
     val showsZones = !seenCoach
     val showsTip = model.hasNarration && !seenTip
     val coachShowing = model.phase == ReaderModel.Phase.Ready && (showsZones || showsTip)
+    // A tap that gets to the page past any of these is not meant for a link under it.
+    SideEffect { model.links.isCovered = sheet != null || latestPlaceOffer != null || coachShowing }
 
     // The setting *and* the device: the sparkle shows only where Ask can run.
     val showsAsk = environment.ask?.isOffered == true
@@ -432,8 +449,9 @@ fun ReaderView(
                     onSheet = ::present,
                     onOpenPlayer = onOpenPlayer,
                     // Ask in the selection menu: about the selection itself,
-                    // a Find-in-Book hit's included.
-                    onAskAbout = if (showsAsk) ({ openAsk(model.askHighlight()) }) else null,
+                    // a Find-in-Book hit's included. Not at a linked place,
+                    // whose words are past the reader's own.
+                    onAskAbout = if (showsAsk && !model.isVisiting) ({ openAsk(model.askHighlight()) }) else null,
                 )
             }
         }
@@ -498,6 +516,8 @@ fun ReaderView(
         }
 
         BookTitleCaption(model, titlePlacement, band = edges.bottom, row = titleRow, overPage = fillsScreen, Modifier.align(Alignment.BottomCenter))
+
+        NotePanel(model, windowHeight = maxHeight)
 
         if (coachShowing) {
             ReaderCoachOverlay(
@@ -1092,6 +1112,7 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 internal fun ReaderModel.followPage(settings: PlaybackSettings) {
     style = settings.pageStyle(book.uuid).copy(publisherFamily = style.publisherFamily)
     narrationMark = settings.einkNarrationMark
+    followsLinks = settings.followsLinks
 }
 
 /**

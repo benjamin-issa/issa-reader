@@ -276,6 +276,21 @@ class PlaybackSettings(
         }
 
     /**
+     * Whether the book's own links are marked and can be followed: a footnote
+     * opened over the page, a link to elsewhere in the book, a web page opened
+     * in the browser. On unless the reader turned it off, and out of
+     * [readerStyle] for the same reasons as [showsBookTitle]: it is not how a
+     * page is set, and no book has one of its own.
+     */
+    private var followsLinksState by mutableStateOf(defaults.getBooleanOrNull(FOLLOWS_LINKS_KEY) ?: true)
+    var followsLinks: Boolean
+        get() = followsLinksState
+        set(value) {
+            followsLinksState = value
+            defaults.putBoolean(FOLLOWS_LINKS_KEY, value)
+        }
+
+    /**
      * Whether the app draws for an E Ink screen: black and white, without
      * animation. Off until asked for (an absent key reads false), and never
      * turned on by detection: the Palma 2 Pro is a colour panel.
@@ -503,6 +518,7 @@ class PlaybackSettings(
         const val ASK_ACCOUNT_KEPT_KEY = "issa.ask.accountKept"
         const val PAGE_TURN_KEY = "issa.pageTurn"
         const val SHOWS_BOOK_TITLE_KEY = "issa.showBookTitle"
+        const val FOLLOWS_LINKS_KEY = "issa.followLinks"
         const val EINK_MODE_KEY = "issa.einkMode"
         const val EINK_NARRATION_MARK_KEY = "issa.einkNarrationMark"
         const val FACE_MIGRATION_KEY = "issa.migratedDefaultFaceToLiterata"

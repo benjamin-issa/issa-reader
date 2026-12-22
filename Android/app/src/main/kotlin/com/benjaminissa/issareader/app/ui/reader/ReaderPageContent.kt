@@ -88,10 +88,11 @@ internal fun PageContent(
             ) {
                 // The margins, drawn while the Aa sheet's control is moving them.
                 MarginBandsOverlay(marginPreview, margin, reduceMotion, Modifier.matchParentSize(), spread = spread)
+                // With the page filling the screen the footer is drawn over its bottom: lift what
+                // hangs there clear of it, or the footer takes its taps.
+                val clearOfFooter = if (fillsScreen && model.chromeVisible) readerBarHeight + footerLift else 0.dp
+                WayBackPill(model, Modifier.align(Alignment.BottomCenter).padding(bottom = Metrics.spacing12 + clearOfFooter))
                 if (model.selection != null) {
-                    // With the page filling the screen the footer is drawn over its bottom: lift the
-                    // menu clear of it, or the footer takes the menu's taps.
-                    val clearOfFooter = if (fillsScreen && model.chromeVisible) readerBarHeight + footerLift else 0.dp
                     SelectionMenu(
                         model,
                         Modifier.align(Alignment.BottomCenter).padding(bottom = Metrics.spacing24 + clearOfFooter).testTag("reader.selectionMenu"),

@@ -1,6 +1,7 @@
 package com.benjaminissa.issareader.app.ui.reader
 
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.unit.dp
 import com.benjaminissa.issareader.app.reader.ReaderModel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -27,7 +28,16 @@ internal interface PageCarrier {
 
     /** A tap that neither the selection nor the text wanted. True when it moved the page; false leaves it to the controls. */
     fun tapped(at: Offset): Boolean
+
+    /** Whether a tap here would move the page, so that a link has to be pressed more nearly on its words. False where taps never do. */
+    fun turnsPage(at: Offset): Boolean = false
 }
+
+/** How far outside a link's own words a finger still means it: a note's number is six points wide, and a target is 48. */
+internal val LINK_REACH = 24.dp
+
+/** And in the strips where a tap turns the page, which is what most taps there are for. */
+internal val LINK_REACH_IN_STRIP = 8.dp
 
 /**
  * What one touch has done so far. Whether it moved the page: a quick,
@@ -41,8 +51,9 @@ internal class TouchState {
 
 /**
  * What a finger on the page's text means, whatever carries the page: press
- * and hold to select, drag to adjust it, a tap to dismiss it, a double tap to
- * hear the sentence. How the page itself moves is [carrier]'s.
+ * and hold to select, drag to adjust it, a tap to dismiss it or to follow a
+ * link, a double tap to hear the sentence. How the page itself moves is
+ * [carrier]'s.
  *
  * Made afresh with each composition, over the placement of that moment;
  * [touch] is what outlives it.
@@ -73,6 +84,11 @@ internal class PageTouches(
         // Selecting on a page still sliding would select what is under
         // the finger now, which is not where the words will be.
         carrier.settle()
+        // Behind an open note any press puts the note away, and that is all.
+        if (model.links.note != null) {
+            model.links.closeNote()
+            return false
+        }
         val point = placement.pagePoint(at)
         model.beginSelection(point.x, point.y, point.facing)
         // Claimed only if there was text under it: a long press on an
@@ -96,11 +112,18 @@ internal class PageTouches(
 
     override fun tapped(at: Offset) {
         if (touch.movedPage) return
+        // A tap on the page behind an open note puts the note away, and does
+        // nothing more.
+        if (model.links.note != null) {
+            model.links.closeNote()
+            return
+        }
         // A tap with something selected dismisses it, and does nothing more.
         if (model.selection != null) {
             model.clearSelection()
             return
         }
+        if (followedLink(at)) return
         if (carrier.tapped(at)) return
         // The third of a burst of taps on an ebook whose read-along is a
         // download away is answered with the tip; every other tap here is the
@@ -112,9 +135,22 @@ internal class PageTouches(
         }
     }
 
+    /** Follows the link under a tap, on a page at rest. False when there is none. */
+    private fun followedLink(at: Offset): Boolean {
+        if (model.links.isCovered || !model.followsLinks || model.layout?.links.isNullOrEmpty()) return false
+        carrier.settle()
+        val point = placement.pagePoint(at)
+        val page = model.shownPages.getOrNull(if (point.facing) 1 else 0) ?: return false
+        val reach = placement.pixels(if (carrier.turnsPage(at)) LINK_REACH_IN_STRIP else LINK_REACH)
+        val link = model.layout?.link(point.x, point.y, page, reach) ?: return false
+        model.links.follow(link)
+        return true
+    }
+
     override fun doubleTapped(at: Offset) {
         // The sentence under the finger, on a page at rest.
         carrier.settle()
+        model.links.closeNote()
         model.clearSelection()
         val point = placement.pagePoint(at)
         scope.launch { model.playSentence(point.x, point.y, point.facing) }

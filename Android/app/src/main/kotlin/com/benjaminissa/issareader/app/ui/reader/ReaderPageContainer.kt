@@ -28,6 +28,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.benjaminissa.issareader.app.model.Clipboard
+import com.benjaminissa.issareader.app.reader.ReaderLinks
 import com.benjaminissa.issareader.app.reader.ReaderModel
 import com.benjaminissa.issareader.core.model.Annotation
 import com.benjaminissa.issareader.render.PageTurn
@@ -72,7 +73,7 @@ internal fun ReaderPageContainer(
     }
 
     Box(Modifier.pageGestures(gestures)) {
-        val accessibility = Modifier.pageAccessibility(
+        val accessibility = Modifier.takesFocusAfterNote(model.links).pageAccessibility(
             model, ::turnForAccessibility,
             copyPage = { Clipboard.copy(context, model.spokenPageText) },
             playPage = { scope.launch { model.playFirstSentenceOnPage() } },
@@ -152,6 +153,8 @@ internal class TurningPage(
         }
         return true
     }
+
+    override fun turnsPage(at: Offset): Boolean = placement.tapZone(at) != ReaderTapZone.MIDDLE
 }
 
 /**
@@ -197,6 +200,10 @@ private fun Modifier.pageAccessibility(
         true
     }
     customActions = buildList {
+        // The way back first, while there is one, and then the page's links: a
+        // number nobody can touch is a number nobody can follow.
+        model.wayBack?.let { add(CustomAccessibilityAction(it.title) { model.links.goBack(); true }) }
+        for ((name, link) in model.links.onPage().take(ReaderLinks.MOST_SPOKEN)) add(CustomAccessibilityAction(name) { model.links.follow(link); true })
         add(CustomAccessibilityAction("Next page") { turn(true); true })
         add(CustomAccessibilityAction("Previous page") { turn(false); true })
         // Named for what it will actually do, since it is a toggle.
