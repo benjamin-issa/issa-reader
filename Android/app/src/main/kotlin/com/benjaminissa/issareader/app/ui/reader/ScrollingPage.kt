@@ -24,7 +24,6 @@ import com.benjaminissa.issareader.app.reader.hasChapter
 import com.benjaminissa.issareader.app.reader.isChapterPending
 import com.benjaminissa.issareader.app.reader.scrollBy
 import com.benjaminissa.issareader.app.reader.scrollSettled
-import com.benjaminissa.issareader.app.reader.seeWhetherVoiceIsInView
 import com.benjaminissa.issareader.app.reader.topOfNextScreen
 import com.benjaminissa.issareader.render.ChapterPull
 import com.benjaminissa.issareader.render.ScrollTile
@@ -70,7 +69,13 @@ internal class ScrollingPage(
 
     private val mover = ScrollableState { delta ->
         val moved = model.scrollBy(delta.toDouble()).toFloat()
-        if (moved != 0f) lastMoved = now()
+        if (moved != 0f) {
+            lastMoved = now()
+            // They have gone back to reading here, and the chapter they asked
+            // for is not to come in under their finger. Only for the chapter
+            // moving: pulling again at the same end moves nothing.
+            if (waitingFor != null) turning?.cancel()
+        }
         moved
     }
 
@@ -306,6 +311,9 @@ internal class ScrollingPage(
     /** Whether one chapter is giving way to another, and a touch has nothing to hold. */
     private var busy = false
 
+    /** The turn under way, which a scroll calls off while it is only waiting. */
+    private var turning: Job? = null
+
     /**
      * The next chapter, or the one before: a pull let go, the footer's button,
      * and a screen reader's action. Never a page turn, and never asked for by
@@ -315,10 +323,14 @@ internal class ScrollingPage(
         if (busy || !model.hasChapter(forward)) return
         busy = true
         springing?.cancel()
-        scope.launch {
+        // Read here and not in the task: the voice may be about to load the
+        // next chapter itself, and this would then go one further.
+        val from = source
+        // One that nothing has prepared yet, or this would find nothing to wait for.
+        model.prefetchNeighbours()
+        turning = scope.launch {
             var turned = false
             try {
-                val from = source
                 if (model.isChapterPending(forward)) {
                     waitingFor = if (forward) ChapterPull.Edge.BOTTOM else ChapterPull.Edge.TOP
                     model.neighbourSettled(forward)
@@ -334,8 +346,6 @@ internal class ScrollingPage(
                     leaving = left
                     pulled = 0.0
                     phase = ChapterPull.Phase.Idle
-                    // Turned by hand while the voice reads on: it is left where it is.
-                    model.seeWhetherVoiceIsInView()
                     arrived()
                     arrive()
                 }

@@ -324,6 +324,101 @@ class ReaderScrollViewTest {
         assertEquals("the chapter itself never moved", top, model.scroll.top, 0.0)
     }
 
+    @Test
+    fun `a finger put down while the page follows the voice has the page from there`() {
+        val model = show()
+        compose.mainClock.autoAdvance = false
+        compose.runOnUiThread {
+            runBlocking { model.go(toChapter = 0, charOffset = checkNotNull(model.layout).text.indexOf("Paragraph 6 "), marking = 5) }
+            model.scroll.glide = 200.0 * density
+        }
+        repeat(6) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            compose.mainClock.advanceTimeByFrame()
+        }
+        val gliding = model.scroll.glide
+        assertTrue("$gliding", gliding > 0 && gliding < 200 * density)
+        compose.runOnUiThread { model.scrollBy(10.0) }
+        val top = model.scroll.drawnTop
+        repeat(30) {
+            compose.mainClock.advanceTimeByFrame()
+            assertEquals("the glide went on under the finger", top, model.scroll.drawnTop)
+        }
+        compose.mainClock.autoAdvance = true
+    }
+
+    /** Long enough for whatever other threads and the main one have between them to be done with. */
+    private fun giveTime() = repeat(150) {
+        compose.waitForIdle()
+        compose.mainClock.advanceTimeByFrame()
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        Thread.sleep(2)
+    }
+
+    @Test
+    fun `scrolling back while the next chapter is still being made ready calls it off`() {
+        val files = SlowFiles()
+        val model = show(io = files)
+        compose.runOnIdle {
+            model.dropNeighbours()
+            files.isHeld = true
+            model.prefetchNeighbours()
+        }
+        toEnd(model)
+        drag(far)
+        lift()
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.onNodeWithTag("reader.scroll.waiting").assertExists()
+        drag(-200f)
+        lift()
+        compose.waitForIdle()
+        compose.onNodeWithTag("reader.scroll.waiting").assertDoesNotExist()
+        compose.runOnIdle { files.isHeld = false }
+        giveTime()
+        assertEquals("the chapter came in under the reader's finger", 0, model.chapterIndex)
+        // And the page can still be pulled.
+        toEnd(model)
+        drag(far)
+        lift()
+        await { model.chapterIndex == 1 }
+    }
+
+    /** The voice crossing into the next chapter as the reader asks for it: one of them turns, and not both. */
+    @Test
+    fun `asked for as the voice opens it, the next chapter is not gone past`() {
+        val model = show()
+        toEnd(model)
+        val press = compose.onNodeWithTag("reader.scroll.next").fetchSemanticsNode().config[SemanticsActions.OnClick].action
+        compose.runOnIdle {
+            checkNotNull(press)()
+            runBlocking { model.go(toChapter = 1) }
+        }
+        giveTime()
+        assertEquals(1, model.chapterIndex)
+    }
+
+    @Test
+    fun `the chapter after the one that is coming is not laid out until it has come`() {
+        val model = show(chapters = (1..4).map { chapter(it) })
+        toEnd(model)
+        compose.mainClock.autoAdvance = false
+        val press = compose.onNodeWithTag("reader.scroll.next").fetchSemanticsNode().config[SemanticsActions.OnClick].action
+        compose.runOnUiThread { checkNotNull(press)() }
+        var frames = 0
+        while (model.chapterIndex == 0 && frames++ < 200) {
+            compose.mainClock.advanceTimeByFrame()
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+        }
+        assertEquals(1, model.chapterIndex)
+        repeat(8) {
+            compose.mainClock.advanceTimeByFrame()
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            assertNull("laid out in the frames of the turn", model.neighbours[true]?.takeIf { it.origin == 1 })
+        }
+        compose.mainClock.autoAdvance = true
+        await { model.neighbours[true]?.origin == 1 }
+    }
+
     /** What a system gesture, a call or the notification shade does to a finger. It ends in the scroll as a lift does. */
     @Test
     fun `a touch the system takes away springs back, however far it was pulled`() {

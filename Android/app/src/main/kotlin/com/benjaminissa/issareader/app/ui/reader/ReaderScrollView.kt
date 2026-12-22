@@ -86,7 +86,10 @@ import com.benjaminissa.issareader.ui.Typography
 import com.benjaminissa.issareader.ui.WaitingIndicator
 import com.benjaminissa.issareader.ui.color
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -252,12 +255,22 @@ private fun stepping(event: KeyEvent): Boolean? {
 /** Keeps the page told of what the model has done, and the model of when the page has come to rest. */
 @Composable
 private fun ScrollEffects(model: ReaderModel, page: ScrollingPage, reduceMotion: Boolean) {
-    LaunchedEffect(model) {
+    LaunchedEffect(model, page) {
         // Whatever the page turn is set to: what is after the last line is
         // named at the foot of every chapter, and is where a pull lands.
         model.keepsNeighbours = true
         // Made ready again when the type or the page colour they were set in is another.
-        snapshotFlow { Triple(model.layoutRevision, model.chapterIndex, model.style.layoutProjection) }.collect { model.prefetchNeighbours() }
+        var chapter = model.chapterIndex
+        snapshotFlow { Triple(model.layoutRevision, model.chapterIndex, model.style.layoutProjection) }.collectLatest { (_, now, _) ->
+            // One chapter giving way to the next is an animation, and laying
+            // out the one after that would be done in its frames.
+            if (now != chapter) {
+                delay(PREFETCH_AFTER_MILLIS)
+                snapshotFlow { page.leaving == null && !page.state.isScrollInProgress }.first { it }
+                chapter = now
+            }
+            model.prefetchNeighbours()
+        }
     }
     LaunchedEffect(model, page) {
         snapshotFlow { model.landing?.serial to model.layoutRevision }.drop(1).collect { page.chapterMoved() }
@@ -268,13 +281,23 @@ private fun ScrollEffects(model: ReaderModel, page: ScrollingPage, reduceMotion:
     }
     LaunchedEffect(model, reduceMotion) {
         model.scroll.glides = !reduceMotion
-        snapshotFlow { model.landing?.serial }.collect {
-            val from = model.scroll.glide
-            if (from == 0.0) return@collect
-            animate(from.toFloat(), 0f, animationSpec = tween(GLIDE_MILLIS)) { value, _ -> model.scroll.glide = value.toDouble() }
+        snapshotFlow { model.landing?.serial }.collectLatest {
+            var drawn = model.scroll.glide
+            if (drawn == 0.0) return@collectLatest
+            animate(drawn.toFloat(), 0f, animationSpec = tween(GLIDE_MILLIS)) { value, _ ->
+                // Whoever else has set it has taken hold of the page where it
+                // was, and what is left of the way there with it.
+                if (model.scroll.glide == drawn) {
+                    model.scroll.glide = value.toDouble()
+                    drawn = model.scroll.glide
+                }
+            }
         }
     }
 }
+
+/** How long after a chapter has come before the one after it is got ready: the wait pages make, for the same reason. */
+private const val PREFETCH_AFTER_MILLIS = 250L
 
 /** How long the page takes to follow the voice to its next sentence. */
 private const val GLIDE_MILLIS = 420
