@@ -18,6 +18,9 @@ final class ScrollWindow {
     var armings = 0
     /// Where the footer is in the view at rest, when any of it is.
     var footerFrame: ClosedRange<CGFloat>?
+    /// Where the footer's words are, in the chapter's own coordinates. They are
+    /// what is pressed: the blank beside them is the page like any other.
+    @ObservationIgnored var footerWords: CGRect?
     /// Goes past an end of the chapter, as letting go of a pull does.
     @ObservationIgnored var goPast: ((Bool) -> Void)?
 }
@@ -25,6 +28,8 @@ final class ScrollWindow {
 /// Everything drawn on the scrolling page: the chapter's pages one under
 /// another, and the words at its ends.
 struct ScrollColumnView: View {
+    fileprivate nonisolated static let space = "reader.chapter"
+
     let model: ReaderModel
     let window: ScrollWindow
     let column: ScrollColumn
@@ -44,6 +49,7 @@ struct ScrollColumnView: View {
             ChapterEnds(model: model, window: window, onNext: onNext)
         }
         .frame(width: width, height: extent.height, alignment: .topLeading)
+        .coordinateSpace(.named(Self.space))
         // Text is laid out left to right by the chapter itself, whatever the
         // app's language does with its own screens.
         .environment(\.layoutDirection, .leftToRight)
@@ -100,6 +106,9 @@ private struct ChapterEnds: View {
             .buttonStyle(.plain)
         } else {
             end(.bottom)
+                .onGeometryChange(for: CGRect.self) {
+                    $0.frame(in: .named(ScrollColumnView.space))
+                } action: { window.footerWords = $0 }
         }
     }
 

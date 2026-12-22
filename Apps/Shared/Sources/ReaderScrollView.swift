@@ -376,6 +376,7 @@ final class ChapterScroller: NSObject, UIScrollViewDelegate, UIGestureRecognizer
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
         isReaders = true
+        withdrawTurn()
         // As starting to turn a page always has.
         if model.selection != nil { model.clearSelection() }
     }
@@ -482,12 +483,21 @@ final class ChapterScroller: NSObject, UIScrollViewDelegate, UIGestureRecognizer
         guard !stoppedPage else { return }
         let point = pagePoint(place)
         reader.touches.tapped(in: .middle, at: point, placement: reader.placement, onLink: reader.onLink) {
-            if window.footerFrame?.contains(place.y) == true, model.hasChapter(forward: true) {
+            if isOnFooterWords(place), model.hasChapter(forward: true) {
                 goPast(.bottom)
             } else {
                 reader.onMiddle(point)
             }
         }
+    }
+
+    /// Whether a tap is on the words at the chapter's end, with a finger's room
+    /// round them. The band they stand in is as wide as the screen, and under a
+    /// short chapter it is most of the page.
+    private func isOnFooterWords(_ place: CGPoint) -> Bool {
+        guard window.footerFrame != nil, let words = window.footerWords, let scrollView else { return false }
+        return words.insetBy(dx: -Metrics.spacing16, dy: min((words.height - 44) / 2, 0))
+            .contains(CGPoint(x: place.x, y: place.y + scrollView.contentOffset.y))
     }
 
     @objc private func doubleTapped() {
@@ -535,8 +545,18 @@ final class ChapterScroller: NSObject, UIScrollViewDelegate, UIGestureRecognizer
         let source = model.pullSource
         turning = Task { [weak self] in
             await self?.turn(edge, from: source)
-            self?.turning = nil
+            // Withdrawn, it is not this one's to clear.
+            if !Task.isCancelled { self?.turning = nil }
         }
+    }
+
+    /// Gives up going to a chapter that is still being got ready: the reader has
+    /// gone back to scrolling this one.
+    private func withdrawTurn() {
+        guard window.waiting != nil else { return }
+        turning?.cancel()
+        turning = nil
+        window.waiting = nil
     }
 
     private func turn(_ edge: ChapterPull.Edge, from source: ChapterPull.Source) async {
@@ -544,8 +564,9 @@ final class ChapterScroller: NSObject, UIScrollViewDelegate, UIGestureRecognizer
             window.waiting = edge
             model.prefetchNeighbours()
             await model.neighbourSettled(forward: edge.isForward)
+            guard !Task.isCancelled else { return }
+            window.waiting = nil
         }
-        defer { window.waiting = nil }
         // Something else moved the book while this waited.
         guard !Task.isCancelled, model.pullSource == source, let holder, let scrollView else { return }
         let picture = scrollView.snapshotView(afterScreenUpdates: false)

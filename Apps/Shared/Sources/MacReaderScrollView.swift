@@ -278,6 +278,7 @@ final class MacChapterScroller: NSObject {
 
     @objc private func moved() {
         guard !isPlacing, let scrollView = holder?.scrollView else { return }
+        withdrawTurn()
         let top = scrollView.contentView.bounds.minY + reader.scroll.above
         draw(at: top)
         if !model.scrollIsHeld { reader.scrollBegan() }
@@ -305,8 +306,18 @@ final class MacChapterScroller: NSObject {
         let source = model.pullSource
         turning = Task { [weak self] in
             await self?.turn(forward: forward, from: source)
-            self?.turning = nil
+            // Withdrawn, it is not this one's to clear.
+            if !Task.isCancelled { self?.turning = nil }
         }
+    }
+
+    /// Gives up going to a chapter that is still being got ready: the reader has
+    /// gone back to scrolling this one.
+    private func withdrawTurn() {
+        guard window.waiting != nil else { return }
+        turning?.cancel()
+        turning = nil
+        window.waiting = nil
     }
 
     private func turn(forward: Bool, from source: ChapterPull.Source) async {
@@ -314,8 +325,9 @@ final class MacChapterScroller: NSObject {
             window.waiting = forward ? .bottom : .top
             model.prefetchNeighbours()
             await model.neighbourSettled(forward: forward)
+            guard !Task.isCancelled else { return }
+            window.waiting = nil
         }
-        defer { window.waiting = nil }
         guard !Task.isCancelled, model.pullSource == source else { return }
         await model.turnChapter(forward: forward)
     }
