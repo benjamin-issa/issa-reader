@@ -1,0 +1,361 @@
+{
+  "chapters" : [
+    {
+      "href" : "OEBPS/ch1.xhtml",
+      "links" : [
+        {
+          "href" : "#n1",
+          "isMarkedNote" : true,
+          "note" : {
+            "isCut" : false,
+            "marker" : "1",
+            "text" : "Forty by her own count. The board counted thirty-eight."
+          },
+          "ordinal" : 0,
+          "range" : [
+            41,
+            1
+          ],
+          "to" : "place 0 n1"
+        },
+        {
+          "href" : "#n2",
+          "isMarkedNote" : true,
+          "note" : {
+            "isCut" : false,
+            "marker" : "2",
+            "text" : "The board met on the first Tuesday, in the room above the chandler's.\nThis is the plan of that room, as the clerk drew it:\n￼\n\nThe chair by the window was the keeper's. Nobody else would sit in it."
+          },
+          "ordinal" : 1,
+          "range" : [
+            170,
+            1
+          ],
+          "to" : "place 0 n2"
+        },
+        {
+          "href" : "notes.xhtml#en1",
+          "isMarkedNote" : true,
+          "note" : {
+            "isCut" : false,
+            "marker" : "3",
+            "text" : "The inspector's report calls it \"a decorative border\"."
+          },
+          "ordinal" : 2,
+          "range" : [
+            399,
+            1
+          ],
+          "to" : "place 2 en1"
+        },
+        {
+          "href" : "#r1",
+          "isMarkedNote" : false,
+          "ordinal" : 3,
+          "range" : [
+            401,
+            1
+          ],
+          "to" : "place 0 r1"
+        },
+        {
+          "href" : "https://www.example.org/lamps?page=2#top",
+          "isMarkedNote" : false,
+          "ordinal" : 4,
+          "range" : [
+            512,
+            20
+          ],
+          "to" : "web https://www.example.org/lamps?page=2#top"
+        },
+        {
+          "href" : "mailto:keeper@example.org?subject=Lamps&body=Hello",
+          "isMarkedNote" : false,
+          "ordinal" : 5,
+          "range" : [
+            578,
+            17
+          ],
+          "to" : "mail keeper@example.org"
+        },
+        {
+          "href" : "#r2",
+          "isMarkedNote" : false,
+          "ordinal" : 6,
+          "range" : [
+            618,
+            1
+          ],
+          "to" : "place 0 r2"
+        },
+        {
+          "href" : "#caf%C3%A9",
+          "isMarkedNote" : false,
+          "ordinal" : 7,
+          "range" : [
+            864,
+            20
+          ],
+          "to" : "place 0 caf%C3%A9"
+        },
+        {
+          "href" : "javascript:void(0)",
+          "isMarkedNote" : false,
+          "ordinal" : 8,
+          "range" : [
+            892,
+            6
+          ],
+          "to" : "refused"
+        },
+        {
+          "href" : "issareader://open",
+          "isMarkedNote" : false,
+          "ordinal" : 9,
+          "range" : [
+            930,
+            3
+          ],
+          "to" : "refused"
+        },
+        {
+          "href" : "http://localhost:8001/",
+          "isMarkedNote" : false,
+          "ordinal" : 10,
+          "range" : [
+            960,
+            13
+          ],
+          "to" : "refused"
+        },
+        {
+          "href" : "gone.xhtml#who",
+          "isMarkedNote" : false,
+          "ordinal" : 11,
+          "range" : [
+            1014,
+            6
+          ],
+          "to" : "refused"
+        },
+        {
+          "href" : "ch2.xhtml",
+          "isMarkedNote" : false,
+          "ordinal" : 12,
+          "range" : [
+            1149,
+            13
+          ],
+          "to" : "place 1 "
+        }
+      ],
+      "lowered" : [
+
+      ],
+      "raised" : [
+        [
+          41,
+          1
+        ],
+        [
+          170,
+          1
+        ]
+      ],
+      "spineIndex" : 0
+    },
+    {
+      "href" : "OEBPS/ch2.xhtml",
+      "links" : [
+        {
+          "href" : "ch1.xhtml#r3",
+          "isMarkedNote" : false,
+          "ordinal" : 0,
+          "range" : [
+            0,
+            9
+          ],
+          "to" : "place 0 r3"
+        },
+        {
+          "href" : "ch2.xhtml#Footnote_1",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "1",
+            "text" : "Forty-one feet and a hand, by the builder's own stick."
+          },
+          "ordinal" : 1,
+          "range" : [
+            85,
+            3
+          ],
+          "to" : "place 1 Footnote_1"
+        },
+        {
+          "href" : "notes.xhtml#Footnote_2",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "2",
+            "text" : "Foul was anything the ferryman's knee said it was."
+          },
+          "ordinal" : 2,
+          "range" : [
+            139,
+            3
+          ],
+          "to" : "place 2 Footnote_2"
+        },
+        {
+          "href" : "#rule",
+          "isMarkedNote" : false,
+          "ordinal" : 3,
+          "range" : [
+            280,
+            35
+          ],
+          "to" : "place 1 rule"
+        },
+        {
+          "href" : "ch2.xhtml#FNanchor_1",
+          "isMarkedNote" : false,
+          "ordinal" : 4,
+          "range" : [
+            355,
+            3
+          ],
+          "to" : "place 1 FNanchor_1"
+        },
+        {
+          "href" : "notes.xhtml#Footnote_3",
+          "isMarkedNote" : false,
+          "note" : {
+            "isCut" : false,
+            "marker" : "*",
+            "text" : "At eleven minutes past four, in December."
+          },
+          "ordinal" : 5,
+          "range" : [
+            555,
+            1
+          ],
+          "to" : "place 2 Footnote_3"
+        },
+        {
+          "href" : "#rule-from",
+          "isMarkedNote" : false,
+          "ordinal" : 6,
+          "range" : [
+            682,
+            12
+          ],
+          "to" : "place 1 rule-from"
+        },
+        {
+          "href" : "notes.xhtml#h3",
+          "isMarkedNote" : false,
+          "ordinal" : 7,
+          "range" : [
+            767,
+            1
+          ],
+          "to" : "place 2 h3"
+        },
+        {
+          "href" : "loose.xhtml#x1",
+          "isMarkedNote" : true,
+          "note" : {
+            "isCut" : false,
+            "marker" : "4",
+            "text" : "They were found in the bucket."
+          },
+          "ordinal" : 8,
+          "range" : [
+            802,
+            1
+          ],
+          "to" : "offSpine OEBPS/loose.xhtml x1"
+        }
+      ],
+      "lowered" : [
+        [
+          442,
+          1
+        ]
+      ],
+      "raised" : [
+        [
+          85,
+          3
+        ],
+        [
+          139,
+          3
+        ],
+        [
+          471,
+          2
+        ],
+        [
+          555,
+          1
+        ]
+      ],
+      "spineIndex" : 1
+    },
+    {
+      "href" : "OEBPS/notes.xhtml",
+      "links" : [
+        {
+          "href" : "ch2.xhtml#to-3",
+          "isMarkedNote" : false,
+          "ordinal" : 0,
+          "range" : [
+            0,
+            5
+          ],
+          "to" : "place 1 to-3"
+        },
+        {
+          "href" : "ch1.xhtml#r3",
+          "isMarkedNote" : false,
+          "ordinal" : 1,
+          "range" : [
+            61,
+            2
+          ],
+          "to" : "place 0 r3"
+        },
+        {
+          "href" : "ch2.xhtml#FNanchor_2",
+          "isMarkedNote" : false,
+          "ordinal" : 2,
+          "range" : [
+            112,
+            3
+          ],
+          "to" : "place 1 FNanchor_2"
+        },
+        {
+          "href" : "ch2.xhtml#FNanchor_3",
+          "isMarkedNote" : false,
+          "ordinal" : 3,
+          "range" : [
+            167,
+            1
+          ],
+          "to" : "place 1 FNanchor_3"
+        }
+      ],
+      "lowered" : [
+
+      ],
+      "raised" : [
+
+      ],
+      "spineIndex" : 2
+    }
+  ],
+  "epub" : "Packages/IssaEPUB/Tests/Fixtures/notes.epub"
+}

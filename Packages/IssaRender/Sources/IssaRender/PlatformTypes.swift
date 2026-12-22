@@ -21,6 +21,12 @@ public extension NSAttributedString.Key {
     /// range and therefore the exact rectangles to highlight, with no DOM, no
     /// JavaScript bridge, and no layout round-trip.
     static let issaFragmentID = NSAttributedString.Key("issaFragmentID")
+    /// The number of the link a run is in, as an `Int`: `ChapterLink.ordinal`.
+    ///
+    /// It marks the run as a link's, so that a new page colour can give it the
+    /// link's ink and not the text's. What the link leads to is in
+    /// `ChapterLayout.links`.
+    static let issaLink = NSAttributedString.Key("issaLink")
     /// An illustration's alternative text, kept so the page can be spoken.
     static let issaImageAlt = NSAttributedString.Key("issaImageAlt")
     /// Nesting depth of block quotes, used for indentation.

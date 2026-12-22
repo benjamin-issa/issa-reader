@@ -32,6 +32,9 @@ public struct HTMLContentParser {
         /// Fragment id to its character range in `text`. This is what makes
         /// highlighting a shape draw rather than a DOM query.
         public let fragmentRanges: [String: NSRange]
+        /// The links a tap can follow, in reading order. Empty unless the
+        /// parser was given `isLiveLink`.
+        public let links: [ChapterLink]
         /// Structure this parser could not represent faithfully.
         public let complexity: ChapterComplexity
     }
@@ -39,6 +42,7 @@ public struct HTMLContentParser {
     private let style: ReaderStyle
     private let loadImage: ((String) -> (any ChapterArtwork)?)?
     private let loadStyleSheet: ((String) -> EPUBStyleSheet?)?
+    private let isLiveLink: ((String) -> Bool)?
     private let maxImageWidth: CGFloat
     private let maxImageHeight: CGFloat
     private let columnWidth: CGFloat
@@ -113,6 +117,15 @@ public struct HTMLContentParser {
     ///     spoiler boundary is measured in it — so the whitelist in
     ///     `EPUBStyleSheet` admits only properties that produce attributes, and
     ///     `IndexOffsetTests` holds that invariant down.
+    ///   - isLiveLink: given an href as the book wrote it, whether tapping it
+    ///     would do anything. The links it accepts are drawn as links and
+    ///     listed in `Result.links`; `nil` marks none, for the television,
+    ///     which has nothing to tap with, for the reader who switched links
+    ///     off, and for Ask and the in-book search, which want only the words.
+    ///
+    ///     **It never changes a character.** A link is a colour, a line under
+    ///     the words and a number, and the string, the fragment ranges and so
+    ///     every saved place are the same with it as without it.
     public init(
         style: ReaderStyle,
         maxImageWidth: CGFloat = 320,
@@ -120,6 +133,7 @@ public struct HTMLContentParser {
         columnWidth: CGFloat = 320,
         loadImage: ((String) -> (any ChapterArtwork)?)? = nil,
         loadStyleSheet: ((String) -> EPUBStyleSheet?)? = nil,
+        isLiveLink: ((String) -> Bool)? = nil,
     ) {
         self.style = style
         self.maxImageWidth = maxImageWidth
@@ -127,6 +141,7 @@ public struct HTMLContentParser {
         self.columnWidth = columnWidth
         self.loadImage = loadImage
         self.loadStyleSheet = loadStyleSheet
+        self.isLiveLink = isLiveLink
     }
 
     public func parse(xhtml data: Data, baseHref: String) throws -> Result {
@@ -138,16 +153,31 @@ public struct HTMLContentParser {
         // chapter using any of those (`&asymp;`, `&sum;`, the double arrows)
         // would not open, and dropped out of search and the Ask index.
         let root = try EPUBXML.parse(data, substitutingHTMLEntities: true)
+        return parse(elements: [root.firstDescendant(named: "body") ?? root], in: root, baseHref: baseHref)
+    }
 
+    /// Renders part of a document by itself, as the chapter around it would
+    /// have been: a note, lifted out of the book by `NoteFinder` and shown on
+    /// its own.
+    ///
+    /// - Parameters:
+    ///   - elements: what to render, one after another.
+    ///   - document: the document they were written in, whose stylesheets are
+    ///     the ones that apply to them.
+    ///   - baseHref: that document's archive path.
+    public func parse(elements: [EPUBXMLNode], in document: EPUBXMLNode, baseHref: String) -> Result {
         let output = NSMutableAttributedString()
         var ranges: [String: NSRange] = [:]
         var complexity = ChapterComplexity()
-
-        let body = root.firstDescendant(named: "body") ?? root
+        var links = LinkTally()
         var context = Context(
             style: style, baseHref: baseHref, sheet: Self.styleSheet(
-                for: root, baseHref: baseHref, load: loadStyleSheet))
-        render(node: body, into: output, ranges: &ranges, complexity: &complexity, context: &context)
+                for: document, baseHref: baseHref, load: loadStyleSheet))
+        for element in elements {
+            render(
+                node: element, into: output, ranges: &ranges, links: &links,
+                complexity: &complexity, context: &context)
+        }
 
         // Trimming the ends shifts every recorded range, so they move with it;
         // an off-by-one here misplaces every highlight in the chapter.
@@ -167,10 +197,48 @@ public struct HTMLContentParser {
                 guard location >= 0, location < trimmed.length else { return nil }
                 return NSRange(location: location, length: min(range.length, trimmed.length - location))
             }
-        return Result(text: trimmed, fragmentRanges: adjusted, complexity: complexity)
+        return Result(
+            text: trimmed, fragmentRanges: adjusted,
+            links: links.found.compactMap { Self.trimmed($0, by: offset, in: trimmed.string as NSString) }
+                .sorted { $0.ordinal < $1.ordinal },
+            complexity: complexity)
+    }
+
+    /// A link moved with the text when the ends were trimmed, and drawn in to
+    /// its first and last characters that are not blank. Nil when that leaves
+    /// none: a link round a space is nothing anyone could aim at.
+    private static func trimmed(_ link: ChapterLink, by offset: Int, in text: NSString) -> ChapterLink? {
+        func isBlank(_ index: Int) -> Bool {
+            [9, 10, 13, 32, 0xA0].contains(text.character(at: index))
+        }
+        var start = max(link.range.location - offset, 0)
+        var end = min(NSMaxRange(link.range) - offset, text.length)
+        while start < end, isBlank(start) { start += 1 }
+        while end > start, isBlank(end - 1) { end -= 1 }
+        guard end > start else { return nil }
+        return ChapterLink(
+            range: NSRange(location: start, length: end - start), href: link.href,
+            ordinal: link.ordinal, isMarkedNote: link.isMarkedNote)
     }
 
     // MARK: - Rendering
+
+    /// The links met so far. Every one is counted and only the live ones kept,
+    /// so that a link's number does not depend on which of the others lead
+    /// anywhere: `ChapterMarkup.links(in:)` counts them the same way.
+    private struct LinkTally {
+        var count = 0
+        var found: [ChapterLink] = []
+    }
+
+    /// Text set above the line or below it: a note's number, an ordinal, a
+    /// chemical formula.
+    private struct Script {
+        let isRaised: Bool
+        /// The size of the text it stands beside, which is what its own size
+        /// and its shift are measured from.
+        let bodyScale: CGFloat
+    }
 
     private struct Context {
         var style: ReaderStyle
@@ -200,6 +268,10 @@ public struct HTMLContentParser {
         /// `ChapterLayout.reindent(forColumnWidth:)`.
         var textIndent: EPUBStyleSheet.Length?
         var underlined = false
+        /// Set by `<sup>`, `<sub>` and `vertical-align`.
+        var script: Script?
+        /// The number of the live link this text is in.
+        var link: Int?
     }
 
     /// The rules in force for one document, in the order it links them.
@@ -232,11 +304,13 @@ public struct HTMLContentParser {
         node: EPUBXMLNode,
         into output: NSMutableAttributedString,
         ranges: inout [String: NSRange],
+        links: inout LinkTally,
         complexity: inout ChapterComplexity,
         context: inout Context,
     ) {
         let start = output.length
         var child = context
+        var followed: (href: String, ordinal: Int)?
 
         switch node.name.lowercased() {
         case "script", "style", "head", "title":
@@ -263,6 +337,23 @@ public struct HTMLContentParser {
             child.listDepth += 1
         case "pre", "code":
             child.isPreformatted = true
+        case "sup", "sub":
+            // One step, however deeply nested: a book that wraps a raised
+            // class round a `<sup>` means one small number, not a tiny one
+            // floating over it.
+            child.script = context.script
+                ?? Script(isRaised: node.name.lowercased() == "sup", bodyScale: context.sizeScale)
+        case "a":
+            if let href = ChapterMarkup.linkHref(of: node) {
+                // A link copied into a note keeps the number it has in its own
+                // document, which is the file it will be followed from.
+                let ordinal = node.linkOrdinal ?? links.count
+                links.count += 1
+                if isLiveLink?(href) == true {
+                    child.link = ordinal
+                    followed = (href, ordinal)
+                }
+            }
 
         case "br":
             output.append(NSAttributedString(string: "\n", attributes: attributes(for: context)))
@@ -333,6 +424,26 @@ public struct HTMLContentParser {
             if let indent = asked.textIndent {
                 child.textIndent = indent
             }
+            // Only for text within a line. On a block or a table's cell the
+            // property is about where the box sits, not about small type.
+            if context.script == nil, !ChapterMarkup.isBlock(node.name),
+               !["td", "th"].contains(node.name.lowercased()) {
+                switch asked.verticalAlign {
+                case .superscript: child.script = Script(isRaised: true, bodyScale: context.sizeScale)
+                case .subscript: child.script = Script(isRaised: false, bodyScale: context.sizeScale)
+                // Says nothing about a `<sup>`. The stylesheet reset half the
+                // web starts from sets `sup {vertical-align: baseline;
+                // position: relative; top: -0.5em}`, which is a raised number
+                // written in properties this reader does not read.
+                case .baseline, nil: break
+                }
+            }
+        }
+        // Never larger than this, whatever the book asked: a raised mark is
+        // lifted into the room its smaller size leaves on the line, and there
+        // has to be some.
+        if let script = child.script {
+            child.sizeScale = min(child.sizeScale, script.bodyScale * Self.scriptScale)
         }
 
         // Text content of this element, before descending. `child`, not
@@ -345,7 +456,9 @@ public struct HTMLContentParser {
         }
 
         for sub in node.children {
-            render(node: sub, into: output, ranges: &ranges, complexity: &complexity, context: &child)
+            render(
+                node: sub, into: output, ranges: &ranges, links: &links,
+                complexity: &complexity, context: &child)
             // Text following a child element belongs to this element.
             if !sub.tail.isEmpty {
                 append(sub.tail, to: output, context: child)
@@ -357,6 +470,12 @@ public struct HTMLContentParser {
         }
 
         recordFragment(of: node, from: start, in: output, ranges: &ranges)
+        if let followed, output.length > start {
+            links.found.append(ChapterLink(
+                range: NSRange(location: start, length: output.length - start),
+                href: followed.href, ordinal: followed.ordinal,
+                isMarkedNote: ChapterMarkup.isMarkedNoteReference(node)))
+        }
     }
 
     /// Records the range an element occupies, so a SMIL fragment id maps to
@@ -424,6 +543,10 @@ public struct HTMLContentParser {
         // be re-indented when the column changes either.
         attributes[.issaIndentFraction] = nil
         attributes[.issaIndentPoints] = nil
+        // Nor ruled under for being a link, or lifted: those are ways of
+        // setting a word. The link itself stays, so the picture can be pressed.
+        if context.link != nil, !context.underlined { attributes[.underlineStyle] = nil }
+        attributes[.baselineOffset] = nil
         attributes[.issaImageHref] = href
         // Alt text is the only thing a reader using VoiceOver gets from a
         // picture. Dropping it at parse time left an object-replacement
@@ -545,10 +668,48 @@ public struct HTMLContentParser {
         if context.underlined {
             attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue
         }
+        if let link = context.link {
+            // Never `.link`: TextKit draws that in a colour of its own, and a
+            // text view would open it without asking anyone.
+            attributes[.issaLink] = link
+            attributes[.foregroundColor] = context.style.linkColor
+            // Always, whatever the book says about it. On the dark pages the
+            // colour alone is hard to tell from the text's.
+            attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue
+        }
+        if let script = context.script {
+            let body = fonts.face(italic: context.italic, bold: context.bold, scale: script.bodyScale) {
+                let resolved = context.style.bodyFont(italic: context.italic, scale: script.bodyScale)
+                return context.bold ? resolved.withBoldTrait() : resolved
+            }
+            attributes[.baselineOffset] = Self.baselineOffset(
+                raised: script.isRaised, mark: font, beside: body)
+        }
         if context.blockquoteDepth > 0 {
             attributes[.issaBlockquoteDepth] = context.blockquoteDepth
         }
         return attributes
+    }
+
+    /// How far a raised or lowered mark is moved off the line, in points.
+    ///
+    /// **Never so far that it makes its line any taller.** A line is as tall as
+    /// the tallest thing on it, so a number lifted freely pushes its line away
+    /// from the one above, and a page with three notes on it is spaced in three
+    /// places. A smaller mark leaves room inside the line, above it and below
+    /// it, and the shift is held to that room.
+    ///
+    /// The room is measured both ways a line is. On the Mac TextKit rounds a
+    /// face's ascent and descent to whole points before it stacks them, so the
+    /// room between two faces is not the difference of their own numbers, and
+    /// going by those made a line of Literata an eighth of a point taller.
+    static func baselineOffset(raised: Bool, mark: PlatformFont, beside body: PlatformFont) -> CGFloat {
+        func room(_ body: CGFloat, _ mark: CGFloat) -> CGFloat {
+            max(0, min(body - mark, body.rounded() - mark.rounded()))
+        }
+        if raised { return min(body.pointSize * 0.34, room(body.ascender, mark.ascender)) }
+        // `descender` is negative, below the baseline.
+        return -min(body.pointSize * 0.16, room(-body.descender, -mark.descender))
     }
 
     /// What a book's `text-align` becomes, once the reader has had their say.
@@ -606,15 +767,11 @@ public struct HTMLContentParser {
     /// point where one line fills a page.
     static let maximumFontScale: CGFloat = 3
 
-    private static let blockElements: Set<String> = [
-        "p", "div", "section", "article", "h1", "h2", "h3", "h4", "h5", "h6",
-        "blockquote", "li", "ul", "ol", "figure", "figcaption", "header",
-        "footer", "main", "aside", "hr", "table", "tr", "dd", "dt", "dl",
-    ]
+    /// The largest a raised or lowered mark may be, beside the text it stands
+    /// next to.
+    static let scriptScale: CGFloat = 0.7
 
-    static func isBlock(_ name: String) -> Bool {
-        blockElements.contains(name.lowercased())
-    }
+    static func isBlock(_ name: String) -> Bool { ChapterMarkup.isBlock(name) }
 
     /// HTML collapses runs of whitespace to a single space; preserving them
     /// verbatim produces visible gaps where the source was merely indented.

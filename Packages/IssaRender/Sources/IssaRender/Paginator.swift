@@ -28,6 +28,27 @@ public struct RenderedPage: Sendable, Hashable, Identifiable {
     public var id: Int { index }
 }
 
+/// One line of the laid-out chapter: its vertical extent in the continuous
+/// layout and the characters it holds. Read off TextKit's line fragments once
+/// per layout, so a question about lines (which page, how tall, what is on
+/// screen) does not walk the layout again.
+public struct LineBox: Sendable, Hashable {
+    /// Top of the line's typographic bounds, in the continuous layout.
+    public let top: CGFloat
+    public let bottom: CGFloat
+    /// First character, inclusive.
+    public let start: Int
+    /// One past the last character.
+    public let end: Int
+
+    public init(top: CGFloat, bottom: CGFloat, start: Int, end: Int) {
+        self.top = top
+        self.bottom = bottom
+        self.start = start
+        self.end = end
+    }
+}
+
 /// Lays out a chapter once and slices it into pages.
 ///
 /// TextKit 2 gives one layout manager a single text container, so pagination is
@@ -48,15 +69,21 @@ public final class ChapterLayout {
     public private(set) var pagination = 0
     public private(set) var pages: [RenderedPage] = []
     public private(set) var pageSize: CGSize = .zero
+    /// Every line of the chapter, top to bottom.
+    public private(set) var lineBoxes: [LineBox] = []
 
-    private let contentStorage = NSTextContentStorage()
-    private let layoutManager = NSTextLayoutManager()
-    private let container: NSTextContainer
+    let contentStorage = NSTextContentStorage()
+    let layoutManager = NSTextLayoutManager()
+    let container: NSTextContainer
     public let fragmentRanges: [String: NSRange]
+    /// The links a tap can follow, in reading order. See
+    /// `link(at:on:reach:)`.
+    public let links: [ChapterLink]
 
-    public init(text: NSAttributedString, fragmentRanges: [String: NSRange]) {
+    public init(text: NSAttributedString, fragmentRanges: [String: NSRange], links: [ChapterLink] = []) {
         attributedText = text
         self.fragmentRanges = fragmentRanges
+        self.links = links
 
         container = NSTextContainer(size: CGSize(width: 320, height: CGFloat.greatestFiniteMagnitude))
         container.lineFragmentPadding = 0
@@ -104,6 +131,7 @@ public final class ChapterLayout {
     private func computePages(pageHeight: CGFloat) -> [RenderedPage] {
         struct Boundary { let top: CGFloat; let startOffset: Int }
         var boundaries: [Boundary] = [Boundary(top: 0, startOffset: 0)]
+        var boxes: [LineBox] = []
 
         layoutManager.enumerateTextLayoutFragments(
             from: contentStorage.documentRange.location,
@@ -131,6 +159,10 @@ public final class ChapterLayout {
             for line in fragment.textLineFragments {
                 let lineTop = fragmentTop + line.typographicBounds.minY
                 let lineBottom = fragmentTop + line.typographicBounds.maxY
+                boxes.append(LineBox(
+                    top: lineTop, bottom: lineBottom,
+                    start: fragmentOffset + line.characterRange.location,
+                    end: fragmentOffset + NSMaxRange(line.characterRange)))
                 if lineBottom > (boundaries.last?.top ?? 0) + pageHeight,
                    lineTop > (boundaries.last?.top ?? 0) {
                     let lineStart = fragmentOffset + line.characterRange.location
@@ -139,6 +171,7 @@ public final class ChapterLayout {
             }
             return true
         }
+        lineBoxes = boxes
 
         let totalLength = (attributedText.string as NSString).length
         return boundaries.enumerated().map { index, boundary in
@@ -170,12 +203,24 @@ public final class ChapterLayout {
     /// `pages` is deliberately left alone. Recomputing it would produce the
     /// same boundaries from the same line metrics; keeping it means the reader
     /// does not move.
-    public func recolour(to colour: PlatformColor) {
+    ///
+    /// - Parameter linkColour: the ink for the links, which have one of their
+    ///   own (`ReaderStyle.linkColor`). Painting the whole chapter in one
+    ///   colour wiped it. Left out, the links take the page's ink and keep the
+    ///   line under them: legible on any page, where the old page's link ink
+    ///   might not be.
+    public func recolour(to colour: PlatformColor, linkColour: PlatformColor? = nil) {
         let repainted = NSMutableAttributedString(attributedString: attributedText)
-        repainted.addAttribute(
-            .foregroundColor, value: colour,
-            range: NSRange(location: 0, length: repainted.length),
-        )
+        let whole = NSRange(location: 0, length: repainted.length)
+        repainted.addAttribute(.foregroundColor, value: colour, range: whole)
+        if let linkColour {
+            // Read from the old string: enumerating the one being changed is
+            // undefined.
+            attributedText.enumerateAttribute(.issaLink, in: whole) { value, range, _ in
+                guard value != nil else { return }
+                repainted.addAttribute(.foregroundColor, value: linkColour, range: range)
+            }
+        }
         attributedText = repainted
         contentStorage.performEditingTransaction {
             contentStorage.attributedString = repainted
@@ -428,7 +473,7 @@ public final class ChapterLayout {
     /// would otherwise leave the line state pointing at a segment that is not
     /// in the result, and the first segment back on this page would be filed
     /// under it.
-    private func segmentLines(
+    func segmentLines(
         in textRange: NSTextRange, type: NSTextLayoutManager.SegmentType, on page: RenderedPage,
     ) -> [[CGRect]] {
         var lines: [[CGRect]] = []
@@ -577,18 +622,18 @@ public final class ChapterLayout {
 
     // MARK: - Range conversion
 
-    private func textRange(from range: NSRange) -> NSTextRange? {
+    func textRange(from range: NSRange) -> NSTextRange? {
         guard let start = location(at: range.location),
               let end = location(at: range.location + range.length)
         else { return nil }
         return NSTextRange(location: start, end: end)
     }
 
-    private func location(at offset: Int) -> NSTextLocation? {
+    func location(at offset: Int) -> NSTextLocation? {
         contentStorage.location(contentStorage.documentRange.location, offsetBy: offset)
     }
 
-    private func offset(of location: NSTextLocation) -> Int {
+    func offset(of location: NSTextLocation) -> Int {
         contentStorage.offset(from: contentStorage.documentRange.location, to: location)
     }
 

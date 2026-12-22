@@ -1,5 +1,6 @@
 package com.benjaminissa.issareader.render
 
+import com.benjaminissa.issareader.epub.ChapterMarkup
 import com.benjaminissa.issareader.epub.EpubPackage
 import com.benjaminissa.issareader.epub.EpubStyleSheet
 import com.benjaminissa.issareader.epub.EpubXml
@@ -59,6 +60,14 @@ import com.benjaminissa.issareader.epub.EpubXmlNode
  *   measured in it — so the whitelist in [EpubStyleSheet] admits only
  *   properties that produce attributes, and `IndexOffsetTest` holds that
  *   invariant down.
+ * @param isLiveLink given an href as the book wrote it, whether tapping it
+ *   would do anything. The links it accepts are listed in
+ *   [StyledChapter.links], which is what draws them; null marks none, for the
+ *   reader who switched links off, and for Ask and the in-book search, which
+ *   want only the words.
+ *
+ *   **It never changes a character.** The string, the fragment ranges and so
+ *   every saved place are the same with it as without it.
  */
 class ChapterParser(
     private val style: ReaderStyle,
@@ -67,6 +76,7 @@ class ChapterParser(
     private val columnWidth: Double = 320.0,
     private val loadImage: ((String) -> ChapterArtwork?)? = null,
     private val loadStyleSheet: ((String) -> EpubStyleSheet?)? = null,
+    private val isLiveLink: ((String) -> Boolean)? = null,
 ) {
     /**
      * @throws com.benjaminissa.issareader.epub.EpubError.MalformedPackage when
@@ -82,14 +92,27 @@ class ChapterParser(
         // a chapter using any of those (`&asymp;`, `&sum;`, the double arrows)
         // would not open, and dropped out of search and the Ask index.
         val root = EpubXml.parse(xhtml, substitutingHtmlEntities = true)
+        return parse(listOf(root.firstDescendant("body") ?: root), root, baseHref)
+    }
 
+    /**
+     * Renders part of a document by itself, as the chapter around it would have
+     * been: a note, lifted out of the book by `NoteFinder` and shown on its own.
+     *
+     * @param elements what to render, one after another.
+     * @param document the document they were written in, whose stylesheets are
+     *   the ones that apply to them.
+     * @param baseHref that document's archive path.
+     */
+    fun parse(elements: List<EpubXmlNode>, document: EpubXmlNode, baseHref: String): StyledChapter {
         val output = Output()
         val ranges = LinkedHashMap<String, TextRange>()
         val complexity = ComplexityTally()
+        val links = LinkTally()
 
-        val body = root.firstDescendant("body") ?: root
-        val context = Context(style = style, baseHref = baseHref, sheet = styleSheet(root, baseHref, loadStyleSheet))
-        render(body, output, ranges, complexity, context)
+        val context =
+            Context(style = style, baseHref = baseHref, sheet = styleSheet(document, baseHref, loadStyleSheet))
+        for (element in elements) render(element, output, ranges, links, complexity, context)
 
         // Trimming the ends shifts every recorded range, so they move with it;
         // an off-by-one here misplaces every highlight in the chapter.
@@ -136,7 +159,24 @@ class ChapterParser(
             fragmentRanges = adjusted,
             plates = plates,
             complexity = complexity.value,
+            links = links.found
+                .mapNotNull { trimmed(it, offset, text.substring(begin, end)) }
+                .sortedBy { it.ordinal },
         )
+    }
+
+    /**
+     * A link moved with the text when the ends were trimmed, and drawn in to
+     * its first and last characters that are not blank. Null when that leaves
+     * none: a link round a space is nothing anyone could aim at.
+     */
+    private fun trimmed(link: ChapterLink, offset: Int, text: String): ChapterLink? {
+        fun isBlank(index: Int) = isTrimmable(text[index]) || text[index] == '\u00A0'
+        var start = maxOf(link.range.location - offset, 0)
+        var end = minOf(link.range.location + link.range.length - offset, text.length)
+        while (start < end && isBlank(start)) start += 1
+        while (end > start && isBlank(end - 1)) end -= 1
+        return if (end > start) link.copy(range = TextRange(start, end - start)) else null
     }
 
     // Rendering
@@ -173,21 +213,35 @@ class ChapterParser(
          */
         val textIndent: EpubStyleSheet.Length? = null,
         val underlined: Boolean = false,
+        /** Set by `<sup>`, `<sub>` and `vertical-align`. */
+        val script: Script? = null,
     )
 
     private class ComplexityTally {
         var value = ChapterComplexity()
     }
 
+    /**
+     * The links met so far. Every one is counted and only the live ones kept,
+     * so that a link's number does not depend on which of the others lead
+     * anywhere: `ChapterMarkup.links` counts them the same way.
+     */
+    private class LinkTally {
+        var count = 0
+        val found = ArrayList<ChapterLink>()
+    }
+
     private fun render(
         node: EpubXmlNode,
         output: Output,
         ranges: MutableMap<String, TextRange>,
+        links: LinkTally,
         complexity: ComplexityTally,
         context: Context,
     ) {
         val start = output.length
         var child = context
+        var followed: Pair<String, Int>? = null
 
         when (node.name.lowercase()) {
             "script", "style", "head", "title" -> {
@@ -211,6 +265,20 @@ class ChapterParser(
             "blockquote" -> child = child.copy(blockquoteDepth = child.blockquoteDepth + 1)
             "ul", "ol" -> child = child.copy(listDepth = child.listDepth + 1)
             "pre", "code" -> child = child.copy(isPreformatted = true)
+            // One step, however deeply nested: a book that wraps a raised class
+            // round a `<sup>` means one small number, not a tiny one floating
+            // over it.
+            "sup", "sub" -> child = child.copy(
+                script = context.script
+                    ?: Script(isRaised = node.name.lowercase() == "sup", bodyScale = context.sizeScale),
+            )
+            "a" -> ChapterMarkup.linkHref(node)?.let { href ->
+                // A link copied into a note keeps the number it has in its own
+                // document, which is the file it will be followed from.
+                val ordinal = node.linkOrdinal ?: links.count
+                links.count += 1
+                if (isLiveLink?.invoke(href) == true) followed = href to ordinal
+            }
 
             "br" -> {
                 output.append("\n", attributes(context))
@@ -276,6 +344,27 @@ class ChapterParser(
             }
             asked.alignment?.let { child = child.copy(alignment = alignment(it, context.style.justification)) }
             asked.textIndent?.let { child = child.copy(textIndent = it) }
+            // Only for text within a line. On a block or a table's cell the
+            // property is about where the box sits, not about small type.
+            if (context.script == null && !isBlock(node.name) && node.name.lowercase() !in tableCells) {
+                when (asked.verticalAlign) {
+                    EpubStyleSheet.VerticalAlign.SUPERSCRIPT ->
+                        child = child.copy(script = Script(isRaised = true, bodyScale = context.sizeScale))
+                    EpubStyleSheet.VerticalAlign.SUBSCRIPT ->
+                        child = child.copy(script = Script(isRaised = false, bodyScale = context.sizeScale))
+                    // Says nothing about a `<sup>`. The stylesheet reset half
+                    // the web starts from sets `sup {vertical-align: baseline;
+                    // position: relative; top: -0.5em}`, which is a raised
+                    // number written in properties this reader does not read.
+                    EpubStyleSheet.VerticalAlign.BASELINE, null -> Unit
+                }
+            }
+        }
+        // Never larger than this, whatever the book asked: a raised mark is
+        // lifted into the room its smaller size leaves on the line, and there
+        // has to be some.
+        child.script?.let { script ->
+            child = child.copy(sizeScale = minOf(child.sizeScale, script.bodyScale * SCRIPT_SCALE))
         }
 
         // Text content of this element, before descending. `child`, not
@@ -286,7 +375,7 @@ class ChapterParser(
         if (node.text.isNotEmpty()) append(node.text, output, child)
 
         for (sub in node.children) {
-            render(sub, output, ranges, complexity, child)
+            render(sub, output, ranges, links, complexity, child)
             // Text following a child element belongs to this element.
             if (sub.tail.isNotEmpty()) append(sub.tail, output, child)
         }
@@ -294,6 +383,18 @@ class ChapterParser(
         if (isBlock(node.name)) appendParagraphBreak(output, child)
 
         recordFragment(node, start, output, ranges)
+        followed?.let { (href, ordinal) ->
+            if (output.length > start) {
+                links.found.add(
+                    ChapterLink(
+                        range = TextRange(start, output.length - start),
+                        href = href,
+                        ordinal = ordinal,
+                        isMarkedNote = ChapterMarkup.isMarkedNoteReference(node),
+                    ),
+                )
+            }
+        }
     }
 
     /**
@@ -458,6 +559,7 @@ class ChapterParser(
             } else {
                 null
             },
+            script = context.script,
         )
     }
 
@@ -553,13 +655,15 @@ class ChapterParser(
          */
         const val MAXIMUM_FONT_SCALE = 3.0
 
-        private val blockElements = setOf(
-            "p", "div", "section", "article", "h1", "h2", "h3", "h4", "h5", "h6",
-            "blockquote", "li", "ul", "ol", "figure", "figcaption", "header",
-            "footer", "main", "aside", "hr", "table", "tr", "dd", "dt", "dl",
-        )
+        /**
+         * The largest a raised or lowered mark may be, beside the text it
+         * stands next to.
+         */
+        const val SCRIPT_SCALE = 0.7
 
-        fun isBlock(name: String): Boolean = name.lowercase() in blockElements
+        private val tableCells = setOf("td", "th")
+
+        fun isBlock(name: String): Boolean = ChapterMarkup.isBlock(name)
 
         /**
          * HTML collapses runs of whitespace to a single space; preserving them
