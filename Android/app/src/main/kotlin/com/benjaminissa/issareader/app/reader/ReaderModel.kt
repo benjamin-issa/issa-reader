@@ -608,8 +608,10 @@ class ReaderModel(
      * the page again, as in pages it always has; but a voice that has been
      * paused keeps the place until the reader turns a page of their own
      * ([landed]).
+     *
+     * At a linked place it waits for the way back ([endVisit]).
      */
-    private fun pagesAgainAfterLookingAway() {
+    internal fun pagesAgainAfterLookingAway() {
         if (!voiceHasThePlace) {
             followSuspended = false
         } else if (isPlaying) {

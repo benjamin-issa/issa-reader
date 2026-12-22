@@ -641,6 +641,43 @@ class ScrollPlaceTest : AppSuite() {
         }
     }
 
+    /** Set out in pages while a link had them elsewhere, which leaves nothing to scroll the voice back into view by. */
+    @Test
+    fun `pages chosen at a linked place go with the voice again once the reader is back from it`() {
+        for (playing in listOf(true, false)) {
+            run { open ->
+                val reading = narrated(open)
+                val model = reading.model
+                reading.play("c1s22", chapter = 1)
+                reading.scrollTo(0.0)
+                assertTrue(model.followSuspended)
+                assertTrue(model.visit(toChapter = 2, fragment = "c3s15"))
+                model.showAs(scrolling = false)
+                assertTrue(model.isVisiting)
+                if (!playing) checkNotNull(model.readalong).player.pause()
+
+                assertTrue(model.goBackFromLink())
+                givenTimeToCross()
+
+                assertEquals("playing $playing", 0, model.chapterIndex)
+                val voices = checkNotNull(model.layout?.pageContainingFragment("c1s22"))
+                if (playing) {
+                    assertFalse("the page is stuck, with nothing to scroll it by", model.followSuspended)
+                    assertEquals(voices.index, model.pageIndex)
+                    reading.play("c1s29", chapter = 1)
+                    givenTimeToCross()
+                    assertEquals("the voice read on without the page", model.layout?.pageContainingFragment("c1s29")?.index, model.pageIndex)
+                } else {
+                    assertEquals("a paused voice moved the page", 0, model.pageIndex)
+                    assertEquals(voices.characterRange, checkNotNull(model.placeToSave()).range)
+                    model.nextPage()
+                    assertFalse(model.followSuspended)
+                    assertEquals(model.placeOffset, checkNotNull(model.placeToSave()).range.location)
+                }
+            }
+        }
+    }
+
     @Test
     fun `pages given their own width after the layout is changed are not a move`() = run { open ->
         for (epub in listOf(plain, ThreeNarratedChapters.epub())) {
