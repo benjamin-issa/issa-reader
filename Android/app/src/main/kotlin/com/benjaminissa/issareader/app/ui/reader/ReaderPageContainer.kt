@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import com.benjaminissa.issareader.app.model.Clipboard
 import com.benjaminissa.issareader.app.reader.ReaderLinks
 import com.benjaminissa.issareader.app.reader.ReaderModel
+import com.benjaminissa.issareader.app.reader.wayBackTitle
 import com.benjaminissa.issareader.core.model.Annotation
 import com.benjaminissa.issareader.render.PageTurn
 import com.benjaminissa.issareader.render.PageTurnStyle
@@ -202,7 +203,7 @@ private fun Modifier.pageAccessibility(
     customActions = buildList {
         // The way back first, while there is one, and then the page's links: a
         // number nobody can touch is a number nobody can follow.
-        model.wayBack?.let { add(CustomAccessibilityAction(it.title) { model.links.goBack(); true }) }
+        model.wayBackTitle?.let { add(CustomAccessibilityAction(it) { model.links.goBack(); true }) }
         for ((name, link) in model.links.onPage().take(ReaderLinks.MOST_SPOKEN)) add(CustomAccessibilityAction(name) { model.links.follow(link); true })
         add(CustomAccessibilityAction("Next page") { turn(true); true })
         add(CustomAccessibilityAction("Previous page") { turn(false); true })

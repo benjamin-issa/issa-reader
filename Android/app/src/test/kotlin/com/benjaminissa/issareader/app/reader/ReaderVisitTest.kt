@@ -273,14 +273,14 @@ class ReaderVisitTest : AppSuite() {
         model.style = model.style.copy(progressDisplay = ReaderStyle.ProgressDisplay.CHAPTER_PAGE)
         val page = model.pageIndex + 1
         reading.follow(2, "c2s15")
-        assertEquals("Back to page $page", model.wayBack?.title)
+        assertEquals("Back to page $page", model.wayBackTitle)
         model.goBackFromLink()
 
         model.style = model.style.copy(progressDisplay = ReaderStyle.ProgressDisplay.BOOK_PAGE)
         assertTrue(waitUntil { model.bookPages != null })
         val label = checkNotNull(model.currentBookPage)
         reading.follow(2, "c2s15")
-        assertEquals(if (label.isNumber) "Back to page ${label.label}" else "Back to your place", model.wayBack?.title)
+        assertEquals(if (label.isNumber) "Back to page ${label.label}" else "Back to your place", model.wayBackTitle)
     }
 
     // Reading on from there
@@ -481,11 +481,15 @@ class ReaderVisitTest : AppSuite() {
         reading.voicePlays("c1s12", chapter = 1)
         reading.save()
         val boundary = checkNotNull(model.readingBoundary())
+        val page = model.pageIndex + 1
+        model.style = model.style.copy(progressDisplay = ReaderStyle.ProgressDisplay.CHAPTER_PAGE)
         reading.follow(3, "c3s29")
         val linked = model.at
+        assertEquals("the voice is still on the page that was left", "Back to page $page", model.wayBackTitle)
 
         reading.voicePlays("c1s28", chapter = 1)
         givenTimeToMove()
+        assertEquals("back is to the voice, and not to that page", "Back to your place", model.wayBackTitle)
         assertEquals("the voice took the page back", linked, model.at)
         assertEquals(href(1), checkNotNull(reading.save()).locator.href)
 
@@ -495,6 +499,7 @@ class ReaderVisitTest : AppSuite() {
         assertEquals("the voice loaded its own chapter over the page", linked, model.at)
         assertEquals(listOf("c2s15"), checkNotNull(reading.save()).locator.locations?.fragments)
         assertEquals("Chapter 2", model.placeTitle)
+        assertEquals("Back to your place", model.wayBackTitle)
         assertEquals(1, model.placeInContents.chapter)
         assertTrue(model.isVisiting)
         assertEquals("Ask went on with the voice, while the reader is looking elsewhere", boundary, model.readingBoundary())

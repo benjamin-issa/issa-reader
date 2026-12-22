@@ -57,8 +57,8 @@ internal data class ReaderVisit(val origin: Origin, val isNote: Boolean, val tur
         val voice: SmilEntry?,
         val pageLabel: String?,
     ) {
-        /** What the way back is called: the page it goes to, or only that it goes back. */
-        val title: String get() = pageLabel?.let { "Back to page $it" } ?: "Back to your place"
+        /** What going back to this page is called: by its number, when it has one. */
+        val title: String get() = pageLabel?.let { "Back to page $it" } ?: YOUR_PLACE
     }
 
     /**
@@ -82,6 +82,8 @@ internal data class ReaderVisit(val origin: Origin, val isNote: Boolean, val tur
     companion object {
         /** How far from the linked page is reading on. One turn is a look at the next page. */
         const val TURNS_TO_STAY = 2
+
+        const val YOUR_PLACE = "Back to your place"
     }
 }
 
@@ -194,6 +196,22 @@ internal suspend fun ReaderModel.visit(toChapter: Int, fragment: String?, isNote
 }
 
 // Coming back.
+
+/**
+ * What the way back is called, or null while there is none.
+ *
+ * No page number once the voice has read on from the page that was left: back
+ * is then to the voice ([goBackFromLink]), and the number would name a page the
+ * reader does not land on.
+ */
+val ReaderModel.wayBackTitle: String?
+    get() {
+        val origin = wayBack ?: return null
+        if (voicesOwnPlace() == null) return origin.title
+        val voice = readalong?.activeEntry?.takeIf { it.textHref == origin.place.locator.href }
+        val at = voice?.let { origin.page?.layout?.fragmentRange(it.fragmentId)?.location }
+        return if (at != null && at in origin.place.range) origin.title else ReaderVisit.YOUR_PLACE
+    }
 
 /**
  * Back to where the reader was when they followed the link.

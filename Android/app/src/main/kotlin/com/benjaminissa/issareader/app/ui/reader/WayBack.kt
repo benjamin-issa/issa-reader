@@ -24,6 +24,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import com.benjaminissa.issareader.app.reader.ReaderModel
+import com.benjaminissa.issareader.app.reader.wayBackTitle
 import com.benjaminissa.issareader.ui.EInk
 import com.benjaminissa.issareader.ui.Metrics
 import com.benjaminissa.issareader.ui.Symbols
@@ -41,7 +42,7 @@ import com.benjaminissa.issareader.ui.color
  */
 @Composable
 internal fun WayBackPill(model: ReaderModel, modifier: Modifier = Modifier) {
-    val origin = model.wayBack ?: return
+    val title = model.wayBackTitle ?: return
     if (!(model.chromeVisible || model.links.hasJustLanded) || model.selection != null || model.links.note != null) return
     val theme = model.style.theme
     Row(
@@ -64,6 +65,6 @@ internal fun WayBackPill(model: ReaderModel, modifier: Modifier = Modifier) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(painterResource(Symbols.chevronLeft), contentDescription = null, tint = theme.text.color, modifier = Modifier.size(20.dp))
-        Text(origin.title, style = Typography.callout, color = theme.text.color)
+        Text(title, style = Typography.callout, color = theme.text.color)
     }
 }
