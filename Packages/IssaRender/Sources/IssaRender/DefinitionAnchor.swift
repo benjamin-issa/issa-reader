@@ -14,7 +14,9 @@ public extension ChapterLayout {
     /// or over two pages, the first piece of it that is on this one.
     func definitionAnchor(for range: NSRange, on page: RenderedPage) -> DefinitionAnchor? {
         guard range.location >= 0, range.length > 0, NSMaxRange(range) <= attributedText.length,
-              let line = rects(forRange: range, on: page).first(where: { $0.width > 0 }),
+              // The line above a page's first ends where the page begins, and is
+              // counted among its rectangles though none of it is seen.
+              let line = rects(forRange: range, on: page).first(where: { $0.width > 0 && $0.maxY > 1 }),
               let font = attributedText.attribute(.font, at: range.location, effectiveRange: nil) as? PlatformFont
         else { return nil }
         // Line spacing is added above the letters, so whatever the spacing the

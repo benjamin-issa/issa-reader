@@ -96,6 +96,19 @@ struct DefinitionAnchorTests {
         #expect(prose.font.pointSize == style.fontSize)
     }
 
+    @Test("the last word of a page is not at the top of the next, nor the first at the foot of the one before")
+    func atThePagesEdge() throws {
+        let layout = try Self.layout()
+        for (page, next) in zip(layout.pages, layout.pages.dropFirst()) {
+            let last = NSRange(location: NSMaxRange(page.characterRange) - 4, length: 2)
+            let first = NSRange(location: next.characterRange.location, length: 2)
+            #expect(layout.definitionAnchor(for: last, on: page) != nil)
+            #expect(layout.definitionAnchor(for: last, on: next) == nil, "page \(next.index)")
+            #expect(layout.definitionAnchor(for: first, on: next) != nil)
+            #expect(layout.definitionAnchor(for: first, on: page) == nil, "page \(page.index)")
+        }
+    }
+
     @Test("nothing for a word on another page, an empty range, or one outside the chapter")
     func nothingElsewhere() throws {
         let layout = try Self.layout()
