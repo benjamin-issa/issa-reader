@@ -484,7 +484,7 @@ public final class ReaderModel {
     public private(set) var layoutRevision = 0
     /// Where the last reflow left the reader, in characters, and the page that
     /// landed on: see `relayoutCurrentChapter`. Not observed: nothing draws it.
-    @ObservationIgnored private var reflowPlace: (offset: Int, chapter: Int, page: Int)?
+    @ObservationIgnored var reflowPlace: (offset: Int, chapter: Int, page: Int)?
 
     /// Exactly which page is on screen.
     public struct PageKey: Hashable, Sendable {
@@ -608,7 +608,7 @@ public final class ReaderModel {
     /// Stored on the model rather than passed per save, so the `.onDisappear`
     /// flush inherits the classification of the move that produced the position
     /// rather than being freshly — and wrongly — labelled at the moment it runs.
-    private var positionOrigin: PositionOrigin = .chosen
+    var positionOrigin: PositionOrigin = .chosen
 
     /// The page a save last wrote, or the one `open` restored from the stored
     /// position: where the server, as far as this model knows, already has the
@@ -1051,7 +1051,7 @@ public final class ReaderModel {
     /// `locator(forRange:)` were still subscripting directly behind a `?? ""`
     /// that only defends against a nil package. One accessor, so the next
     /// reader of the pair cannot get it wrong either.
-    private var currentSpineHref: String? {
+    var currentSpineHref: String? {
         guard let package, package.spine.indices.contains(chapterIndex) else { return nil }
         return package.spine[chapterIndex].href
     }
@@ -1231,7 +1231,7 @@ public final class ReaderModel {
     }
 
     /// The page a point was made on: the facing page when `facing`.
-    private func page(facing: Bool) -> RenderedPage? {
+    func page(facing: Bool) -> RenderedPage? {
         facing ? facingPage : currentPage
     }
 
@@ -2858,7 +2858,7 @@ public final class ReaderModel {
     @ObservationIgnored private var entryWhenHidden: SMILEntry?
 
     /// Puts the page on the sentence the voice is on.
-    private func turnToNarration() async {
+    func turnToNarration() async {
         guard let entry = readalong?.activeEntry else { return }
         await followNarration(
             toDocument: entry.textHref, fragment: entry.fragmentID, because: .returnToVoice)
@@ -3341,7 +3341,7 @@ public final class ReaderModel {
     /// and quoted the old chapter's text, then persisted it. Turning back a page
     /// from that state moved the reader forwards.
     @discardableResult
-    private func loadChapter(
+    func loadChapter(
         _ index: Int, restoring locator: ReadiumLocator? = nil, because reason: PageMove,
     ) async -> Bool {
         loadChapterNow(index, restoring: locator, because: reason)
@@ -4130,10 +4130,9 @@ public final class ReaderModel {
     /// Plain integers rather than a type, because the one caller is Ask and
     /// `ReaderModel.swift` must not import IssaAsk — the whole feature is fenced
     /// off the television, and this file is compiled there. `ReaderModel+Ask`
-    /// spells the Ask-shaped version over this one; everything the jump needs
-    /// (`loadChapter`, `positionOrigin`, `selection`,
-    /// `selectionChapter`, `scheduleSave`) is private to this file, which is why
-    /// it cannot live there.
+    /// spells the Ask-shaped version over this one; what the jump leaves marked
+    /// (`selection`, `selectionChapter`) can be set only in this file, which is
+    /// why it cannot live there.
     ///
     /// - Parameters:
     ///   - index: a spine index — the same coordinate a search hit and a reading
@@ -4196,7 +4195,10 @@ public final class ReaderModel {
     /// under the old renderer has two spaces at a paragraph break where the
     /// chapter now has one newline.
     @ObservationIgnored private var anchoredRanges: [String: NSRange] = [:]
-    private var selectionAnchor: Int?
+    /// The character the selection was begun on: the one under the finger, not
+    /// where the sentence it chose begins. Nil when a jump left the words
+    /// marked and nobody pressed them.
+    private(set) var selectionAnchor: Int?
 
     /// Whether the active selection came from a direct user selection gesture
     /// rather than a Find-in-Book or cited-passage jump.
@@ -4557,7 +4559,7 @@ public final class ReaderModel {
     private static let saveDebounce: Duration = .seconds(2)
     private static let saveMaximumWait: TimeInterval = 20
 
-    private func scheduleSave() {
+    func scheduleSave() {
         let now = Date()
         if let first = firstUnsavedChangeAt, now.timeIntervalSince(first) >= Self.saveMaximumWait {
             saveTask?.cancel()
@@ -4623,7 +4625,7 @@ public final class ReaderModel {
 
     /// The page on screen as a position: what a save writes, and what a
     /// change of edition lands on.
-    private struct PlaceOnScreen {
+    struct PlaceOnScreen {
         var locator: ReadiumLocator
         var href: String
         var layout: ChapterLayout
@@ -4632,7 +4634,7 @@ public final class ReaderModel {
         var overall: Double
     }
 
-    private func placeOnScreen() -> PlaceOnScreen? {
+    func placeOnScreen() -> PlaceOnScreen? {
         // `spine.indices` alongside the rest, like every other reader of this
         // pair: `chapterIndex` and `package` are set independently, and a bare
         // subscript here is the one place that would trap rather than log.
