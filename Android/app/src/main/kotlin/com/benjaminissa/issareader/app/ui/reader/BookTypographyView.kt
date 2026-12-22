@@ -14,12 +14,14 @@ import androidx.compose.ui.Modifier
 import com.benjaminissa.issareader.app.model.FontImport
 import com.benjaminissa.issareader.app.model.PlaybackSettings
 import com.benjaminissa.issareader.core.model.Book
+import com.benjaminissa.issareader.render.PageLayout
 import com.benjaminissa.issareader.render.ReaderStyle
 import com.benjaminissa.issareader.ui.ButtonRow
 import com.benjaminissa.issareader.ui.Metrics
 import com.benjaminissa.issareader.ui.Palette
 import com.benjaminissa.issareader.ui.PaperList
 import com.benjaminissa.issareader.ui.PaperRowContent
+import com.benjaminissa.issareader.ui.PickerRow
 import com.benjaminissa.issareader.ui.ThemePicker
 import com.benjaminissa.issareader.ui.paperSection
 
@@ -96,6 +98,15 @@ fun BookTypographyView(
                                 onChange()
                             })
                         }
+                    }
+                    row {
+                        PickerRow(
+                            "Layout",
+                            selection = settings.pageLayout,
+                            options = PageLayout.entries,
+                            label = { it.title },
+                            onSelect = { settings.pageLayout = it },
+                        )
                     }
                 }
             }

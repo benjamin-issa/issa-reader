@@ -99,6 +99,9 @@ internal class ReaderLinks(private val model: ReaderModel) {
                     // The reader turned the page, or closed the note, while it
                     // was being looked for.
                     if (model.pageKey != page || note !== from) return@launch
+                    // Or opened something over the page: a note would wait
+                    // under it, and come up unasked when it closed.
+                    if (isCovered) return@launch
                     when {
                         found != null -> open(found)
                         target is BookLink.Place -> goTo(target, isNote = link.isMarkedNote)
@@ -149,7 +152,7 @@ internal class ReaderLinks(private val model: ReaderModel) {
     /** Puts the note away. The voice may have read past the page while it was open, and the page then goes to it. */
     fun closeNote() {
         if (note == null) return
-        val voiceReadOn = model.voicesOwnPlace() != null
+        val voiceReadOn = model.voiceHasThePlace
         model.changingWhoMovesThePage { note = null }
         if (voiceReadOn && !model.followSuspended) model.services.scope.launch { model.turnToNarration() }
     }
@@ -159,6 +162,17 @@ internal class ReaderLinks(private val model: ReaderModel) {
         following?.cancel()
         following = null
         hasJustLanded = false
+        if (note != null) model.changingWhoMovesThePage { note = null }
+    }
+
+    /**
+     * The reader has scrolled a chapter. A note open over it is put away, and a
+     * link still being looked up is let go; but the way back stays on show,
+     * which a turned page would hide: this is looking further down the same place.
+     */
+    fun pageScrolled() {
+        following?.cancel()
+        following = null
         if (note != null) model.changingWhoMovesThePage { note = null }
     }
 

@@ -2,6 +2,7 @@ package com.benjaminissa.issareader.app.ui.reader
 
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
@@ -13,6 +14,7 @@ import androidx.compose.ui.test.onChildren
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import com.benjaminissa.issareader.app.SilentAudio
@@ -24,8 +26,12 @@ import com.benjaminissa.issareader.app.reader.ReaderModel
 import com.benjaminissa.issareader.app.reader.isVisiting
 import com.benjaminissa.issareader.app.reader.lookUpTerm
 import com.benjaminissa.issareader.app.reader.narrowSelection
+import com.benjaminissa.issareader.app.reader.scrollBy
+import com.benjaminissa.issareader.app.reader.scrollSettled
 import com.benjaminissa.issareader.app.reader.visit
 import com.benjaminissa.issareader.core.InMemoryKeyValueStore
+import com.benjaminissa.issareader.render.PageLayout
+import com.benjaminissa.issareader.render.ReaderChrome
 import com.benjaminissa.issareader.render.TextRange
 import com.benjaminissa.issareader.ui.IssaTheme
 import com.github.takahirom.roborazzi.captureRoboImage
@@ -76,6 +82,7 @@ class ReaderLookUpTest {
         fontScale: Float = 1f,
         dictionary: EnglishDictionary? = dictionary(),
         language: String = "en",
+        pageLayout: PageLayout = PageLayout.PAGES,
     ): ReaderModel {
         val ids = (0 until 40).map { "s$it" }
         val chapters = listOf("one", "two").map { name ->
@@ -89,7 +96,10 @@ class ReaderLookUpTest {
             putBoolean(SEEN_COACH_KEY, true)
             putBoolean(SEEN_NARRATION_TIP_KEY, true)
         }
-        settings = PlaybackSettings(InMemoryKeyValueStore()).apply { einkMode = eink }
+        settings = PlaybackSettings(InMemoryKeyValueStore()).apply {
+            einkMode = eink
+            this.pageLayout = pageLayout
+        }
         compose.setContent {
             CompositionLocalProvider(LocalDensity provides Density(density.toFloat(), fontScale)) {
                 IssaTheme(darkTheme = false, eink = eink) {
@@ -146,6 +156,49 @@ class ReaderLookUpTest {
             compose.onNode(hasText("Done")).performClick()
             compose.waitUntil(5_000) { !shown("screen.lookUp") }
             compose.runOnIdle { model.clearSelection() }
+        }
+    }
+
+    /** By a real finger, since where the words are under it is what scrolling changes. */
+    @Test
+    fun `on a page that scrolls, with the top line cut in half, it is still the word under the finger`() {
+        val model = show(pageLayout = PageLayout.SCROLL)
+        compose.runOnIdle {
+            val layout = checkNotNull(model.layout)
+            val line = layout.lines.first { it.top > model.scroll.extent.viewport / 2 }
+            model.scrollBy((line.top + line.bottom) / 2)
+            model.scrollSettled()
+        }
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.waitForIdle()
+        val density = compose.activity.resources.displayMetrics.density
+        val top = model.scroll.top
+        for ((id, word) in presses(model)) {
+            val at = compose.runOnIdle {
+                val layout = checkNotNull(model.layout)
+                val start = checkNotNull(layout.fragmentRange(id)).location + sentence.indexOf(word)
+                val rect = layout.rects(TextRange(start, word.length), checkNotNull(model.page(facing = false))).first()
+                Offset(
+                    ((402 * density - layout.pageWidth) / 2 + rect.x + rect.width / 2).toFloat(),
+                    ((40 + ReaderChrome.BAR_HEIGHT) * density + rect.y + rect.height / 2).toFloat(),
+                )
+            }
+            compose.onRoot().performTouchInput {
+                down(at)
+                advanceEventTime(600)
+                up()
+            }
+            compose.waitForIdle()
+            assertTrue("$id, $word: ${selected(model)}", checkNotNull(selected(model)).startsWith(sentence))
+            compose.onNodeWithTag("reader.selection.lookUp").performClick()
+            compose.waitUntil(5_000) { selected(model) == word }
+            compose.waitForIdle()
+            assertTrue("$word: the sheet is not up", shown("screen.lookUp"))
+            assertEquals("the page moved", top, model.scroll.top, 0.0)
+            compose.onNode(hasText("Done")).performClick()
+            compose.waitUntil(5_000) { !shown("screen.lookUp") }
+            compose.runOnIdle { model.clearSelection() }
+            compose.mainClock.advanceTimeBy(1_000)
         }
     }
 

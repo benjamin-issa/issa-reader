@@ -17,6 +17,7 @@ import com.benjaminissa.issareader.app.model.PlaybackSettings
 import com.benjaminissa.issareader.app.ui.reader.HighlightSample
 import com.benjaminissa.issareader.app.ui.reader.typographyControls
 import com.benjaminissa.issareader.app.ui.shell.LocalAppEnvironment
+import com.benjaminissa.issareader.render.PageLayout
 import com.benjaminissa.issareader.render.PageTurn
 import com.benjaminissa.issareader.render.PageTurnStyle
 import com.benjaminissa.issareader.render.ReaderStyle
@@ -131,7 +132,19 @@ internal fun ReadingSettingsScreen(
             )
         }
 
-        paperSection(key = "pages", header = "Pages", footer = ReadingSettings.pagesNote(motionRemoved, showsTitleSwitch, settings.einkMode)) {
+        paperSection(key = "pages", header = "Pages", footer = ReadingSettings.pagesNote(motionRemoved, showsTitleSwitch, settings.einkMode, scrolls = settings.chaptersScroll)) {
+            row {
+                // Shown as Pages in E-Ink mode, which a scroll would redraw at
+                // every step, and left alone underneath as the page turn is.
+                PickerRow(
+                    "Layout",
+                    selection = if (settings.einkMode) PageLayout.PAGES else settings.pageLayout,
+                    options = PageLayout.entries,
+                    label = { it.title },
+                    onSelect = { settings.pageLayout = it },
+                    enabled = !settings.einkMode,
+                )
+            }
             row {
                 // Shown as None and left alone underneath, so the reader's own
                 // choice is still there when animations come back.
@@ -141,7 +154,7 @@ internal fun ReadingSettingsScreen(
                     options = PageTurnStyle.entries,
                     label = { it.title },
                     onSelect = { settings.pageTurn = it },
-                    enabled = !pagesFixed,
+                    enabled = !pagesFixed && !settings.chaptersScroll,
                 )
             }
             if (showsTitleSwitch) {
@@ -213,16 +226,24 @@ internal object ReadingSettings {
      * The Pages section's note, which says first why the picker cannot be used
      * when it cannot — a disabled control with no reason given reads as broken.
      */
-    fun pagesNote(animationsRemoved: Boolean, showsBookTitleSwitch: Boolean = false, einkMode: Boolean = false): String {
+    fun pagesNote(
+        animationsRemoved: Boolean,
+        showsBookTitleSwitch: Boolean = false,
+        einkMode: Boolean = false,
+        scrolls: Boolean = false,
+    ): String {
+        val scrolling = "Scroll shows each chapter as one long page. At the end, pull up for the next. "
         // In the picker's order. The iPhone's note names three: Curl's sentence is Android's own.
         val styles = "Slide moves the next page in beside the current one. Cover slides the page away over the next. " +
             "Curl turns the page over like paper. None changes the page instantly."
         // Named only where the switch is, so the note never describes a control that is not there.
         val title = if (showsBookTitleSwitch) " $BOOK_TITLE_NOTE" else ""
         // First, because it is the reason the picker can do something about.
-        if (einkMode) return "E-Ink mode is on, so pages change instantly. $styles$title"
-        if (!animationsRemoved) return styles + title
-        return "Remove animations is on, so pages change instantly. To choose how they move, turn it off in Settings › Accessibility › Color and motion. $styles$title"
+        if (einkMode) return "E-Ink mode is on, so books stay in pages. They change instantly. $styles$title"
+        // What Slide does is no use to a reader who has no pages to slide.
+        if (scrolls) return "${scrolling}Page turn is for Pages, so it is off.$title"
+        if (!animationsRemoved) return scrolling + styles + title
+        return "Remove animations is on, so pages change instantly. To choose how they move, turn it off in Settings › Accessibility › Color and motion. $scrolling$styles$title"
     }
 
     const val BOOK_TITLE_NOTE = "Show book title prints the title in small type under the controls at the foot of the page, wherever there is room for it."

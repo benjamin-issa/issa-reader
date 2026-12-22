@@ -158,6 +158,38 @@ class TablePoseTest {
         assertTrue("the screen shows it", said.contains(sentence))
     }
 
+    /** The voice reads one chapter and the reader has gone to look at another. */
+    @Test
+    fun `with the voice in another chapter, Press play is said only while it is paused`() {
+        val ids = (0 until 12).map { "s$it" }
+        fun body(of: String) = ids.joinToString("") { "<p><span id=\"$it\">$of ${it.drop(1)} is long enough to take a line or two of the page.</span></p>" }
+        val model = show(
+            com.benjaminissa.issareader.app.TestEpub.data(
+                title = "A Read-Along",
+                chapters = listOf("one", "two").map { com.benjaminissa.issareader.app.TestEpub.Chapter(it, it, body("Sentence of $it"), narrated = ids) },
+                audio = com.benjaminissa.issareader.app.SilentAudio.wav(60),
+            ),
+            narrated = true,
+        )
+        compose.waitUntil(10_000) { model.readalong != null }
+        val entry = checkNotNull(model.timeline).entries.first { it.textHref == checkNotNull(model.epubPackage).spine[1].href }
+        fun said() = compose.onNodeWithTag("reader.narratedPassage").fetchSemanticsNode()
+            .config.getOrNull(SemanticsProperties.Text)?.joinToString(" ") { it.text } ?: ""
+        compose.runOnIdle {
+            runBlocking {
+                model.resumeNarration(entry, playing = true)
+                model.go(toChapter = 0)
+            }
+        }
+        compose.waitForIdle()
+        assertTrue(model.isPlaying)
+        assertEquals(0, model.chapterIndex)
+        assertFalse(said(), said().contains("Press play"))
+        compose.runOnIdle { checkNotNull(model.readalong).player.pause() }
+        compose.waitForIdle()
+        assertTrue(said(), said().contains("Press play"))
+    }
+
     @Test
     fun `open flat, or on a book with no narration, there is no table pose`() {
         val narrated = show(narratedBook(), narrated = true, halfOpened = false)
