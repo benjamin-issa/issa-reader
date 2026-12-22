@@ -232,17 +232,17 @@ public enum NoteFinder {
             guard !ChapterMarkup.isMarkedBackLink(reference) else { return nil }
             let marker = NoteFinder.marker(in: reference.allText)
             let marked = markedNote
-            let shown: [EPUBXMLNode]
+            let start = startOfNote()
+            var shown: [EPUBXMLNode] = []
             var isCut = false
             if ChapterMarkup.isMarkedNoteReference(reference) || marked != nil {
-                shown = wholeNote(in: marked)
-            } else {
-                guard marker != nil, let home, let block = anchor.block, block !== home,
-                      Self.canBeOneNote(block), leadsBack(from: block, to: home),
-                      !home.textBefore(reference).isBlank
-                else { return nil }
-                shown = [Self.firstParagraph(of: block)]
-                isCut = wholeNote(in: nil).textLength > shown.textLength
+                shown = wholeNote(in: marked, from: start)
+            } else if marker != nil, let home, let start, start !== home,
+                      Self.canBeOneNote(start), leadsBack(from: start, to: home),
+                      !home.textBefore(reference).isBlank {
+                let whole = wholeNote(in: nil, from: start)
+                if !whole.isEmpty { shown = [Self.firstParagraph(of: start)] }
+                isCut = whole.textLength > shown.textLength
             }
             guard var elements = lifted(shown, marker: marker) else { return nil }
             if NoteFinder.cut(&elements, to: NoteFinder.characterLimit) { isCut = true }
@@ -260,6 +260,89 @@ public enum NoteFinder {
                 node = candidate.parent
             }
             return nil
+        }
+
+        // MARK: Where it begins
+
+        /// The block the note begins with, going by where its anchor stands, or
+        /// nil when that does not say, and the link is then a jump.
+        ///
+        /// The anchor is that block, or is inside it, or is an empty
+        /// `<a id="note_3"/>` printed between two paragraphs. What is round one
+        /// of those is round every note in the file, or round the whole chapter,
+        /// and opens with the first of them: the note is what comes next. In the
+        /// same way a paragraph can hold many notes with a `<br/>` between them,
+        /// and shown from its start would be the wrong one.
+        private func startOfNote() -> EPUBXMLNode? {
+            // By itself in an empty paragraph, it marks what is after that.
+            var mark = anchor
+            while !mark.hasContent, let parent = mark.parent, !parent.hasContent { mark = parent }
+            if !mark.hasContent {
+                let around = mark.parent?.block
+                if let next = (around ?? target.root).block(after: mark) {
+                    guard !next.holds(reference) else { return nil }
+                    if let around, isWrapper(around, of: next) { return around }
+                    return next
+                }
+            }
+            guard let around = anchor.block else { return anchor.hasContent ? anchor : nil }
+            let isParagraph = around.blocks.count == 1
+            if around === anchor {
+                return isParagraph && around.lines().dropFirst().contains(where: opensNote) ? nil : anchor
+            }
+            guard !around.holds(reference), !holdsSeveralNotes(around) else { return nil }
+            // Words before it do not matter in a paragraph: many a note is named
+            // by the way back it ends with. In anything larger they are other
+            // paragraphs.
+            let before = around.textBefore(anchor)
+            guard isParagraph || before.isBlank || NoteFinder.marker(in: before) != nil
+                || (anchor.hasContent && isBox(around, round: anchor))
+            else { return nil }
+            return around
+        }
+
+        /// Whether the paragraph the anchor is inside holds a note besides the
+        /// one it names, or opens with something else.
+        private func holdsSeveralNotes(_ around: EPUBXMLNode) -> Bool {
+            if holdsAnotherNote(around, besides: anchor) { return true }
+            // Something else in it that a note's number leads to, or that is one.
+            if around.firstInside(where: {
+                !$0.holds(anchor) && !anchor.holds($0)
+                    && (numbered.contains(ObjectIdentifier($0)) || isAnotherNumber($0))
+            }) != nil { return true }
+
+            let lines = around.lines()
+            let own = lines.firstIndex { line in line.elements.contains { $0 === anchor } }
+            for (index, line) in lines.enumerated() where index != own && opensNote(line) { return true }
+            guard let own, own > 0 else { return false }
+            // It is not the first line, and a note opens there.
+            return NoteFinder.opensWithMarker(lines[own].slots)
+                || (!anchor.hasContent && lines[own].head.contains { $0 === anchor })
+        }
+
+        /// Whether a link is the number of a note besides the one the anchor
+        /// names: it leads out of the file to somewhere this link is not, and a
+        /// link could lead back to it. A page or a chapter that a note mentions
+        /// is a number that leads out as well, but nothing leads back to one.
+        private func isAnotherNumber(_ link: EPUBXMLNode) -> Bool {
+            guard let href = ChapterMarkup.linkHref(of: link), NoteFinder.marker(in: link.allText) != nil,
+                  let (path, _) = Self.destination(of: href, in: target.href), path != target.href,
+                  home == nil || destination(of: link, in: target)?.block !== home
+            else { return false }
+            let marks = link.marksBefore
+            return !marks.contains { $0 === anchor } && (link.isNamed || marks.contains(where: \.isNamed))
+        }
+
+        /// Whether a line inside a paragraph opens another note: with what a
+        /// number leads to, with a number that leads back to somewhere else, or
+        /// with a number printed beside a name that a link could know it by.
+        private func opensNote(_ line: Line) -> Bool {
+            if line.head.contains(where: { numbered.contains(ObjectIdentifier($0)) }) { return true }
+            if let link = line.head.first(where: { ChapterMarkup.linkHref(of: $0) != nil }),
+               NoteFinder.marker(in: link.allText) != nil {
+                return home == nil || destination(of: link, in: target)?.block !== home
+            }
+            return line.elements.contains(where: \.isNamed) && NoteFinder.opensWithMarker(line.slots)
         }
 
         /// Whether a block could be a note on its own, with nobody's word for
@@ -300,13 +383,17 @@ public enum NoteFinder {
 
         // MARK: The whole of a note
 
-        /// Every block of a note the publisher vouched for, starting from an
-        /// anchor that may be an empty `<a>` at its head.
-        private func wholeNote(in marked: EPUBXMLNode?) -> [EPUBXMLNode] {
-            if let marked, marked === anchor || !holdsAnotherNote(marked, besides: anchor.block ?? anchor) {
-                return [marked]
+        /// Every block of a note the publisher vouched for, going on from the
+        /// one it begins with.
+        private func wholeNote(in marked: EPUBXMLNode?, from start: EPUBXMLNode?) -> [EPUBXMLNode] {
+            if let marked {
+                if marked === anchor { return [marked] }
+                // Inside it is a paragraph of several, so it is not one note.
+                let isShared = start == nil
+                    && anchor.block.map { marked.holds($0) && holdsSeveralNotes($0) } ?? false
+                if !isShared, !holdsAnotherNote(marked, besides: start ?? anchor) { return [marked] }
             }
-            guard var note = anchor.block else { return anchor.hasContent ? [anchor] : [] }
+            guard var note = start else { return [] }
             // An item, or a box drawn round one note, is the note: its second
             // paragraph belongs to it as much as its first.
             while let parent = note.parent, isWrapper(parent, of: note) { note = parent }
@@ -317,22 +404,33 @@ public enum NoteFinder {
             case "section", "article", "main", "ol", "ul", "dl", "table":
                 // A link to the whole list of notes. Which of them it meant is
                 // not known, so it goes there like any other link.
-                let items = note.blocks.filter { block in
-                    startsNote(block) && !block.blocks.dropFirst().contains(where: startsNote)
-                }
-                return items.count > 1 ? [] : [note]
+                return isListOfNotes(note) ? [] : [note]
+            // One that was linked itself is taken at its word.
+            case "div" where note !== anchor: return isListOfNotes(note) ? [] : [note]
+            // The words over a note are not the note.
+            case let name where ChapterMarkup.isHeading(name): return []
             default: return [note]
             }
         }
 
+        private func isListOfNotes(_ block: EPUBXMLNode) -> Bool {
+            block.blocks.filter { item in
+                beginsNote(item) && !item.blocks.dropFirst().contains(where: beginsNote)
+            }.count > 1
+        }
+
         /// Whether `parent` is there for the sake of this one note: it opens
-        /// with it, holds no other and no heading, and is not simply the box
-        /// round everything in the file.
+        /// with it, and is a box round it alone.
         private func isWrapper(_ parent: EPUBXMLNode, of note: EPUBXMLNode) -> Bool {
-            let name = parent.name.lowercased()
-            guard ["aside", "li", "dd", "div"].contains(name), !parent.holds(reference) else { return false }
             let before = parent.textBefore(note)
-            guard before.isBlank || NoteFinder.marker(in: before) != nil,
+            return (before.isBlank || NoteFinder.marker(in: before) != nil) && isBox(parent, round: note)
+        }
+
+        /// Whether `parent` holds no other note and no heading, and is not
+        /// simply the box round everything in the file.
+        private func isBox(_ parent: EPUBXMLNode, round note: EPUBXMLNode) -> Bool {
+            let name = parent.name.lowercased()
+            guard ["aside", "li", "dd", "div"].contains(name), !parent.holds(reference),
                   !parent.blocks.contains(where: { ChapterMarkup.isHeading($0.name) }),
                   !holdsAnotherNote(parent, besides: note)
             else { return false }
@@ -343,7 +441,25 @@ public enum NoteFinder {
         }
 
         private func holdsAnotherNote(_ container: EPUBXMLNode, besides note: EPUBXMLNode) -> Bool {
-            container.blocks.contains { !note.holds($0) && !$0.holds(note) && startsNote($0) }
+            container.blocks.contains { !note.holds($0) && !$0.holds(note) && beginsNote($0) }
+        }
+
+        /// Whether a block begins a note of its own, going by the number it
+        /// opens with as well: where one note ends and the next begins.
+        ///
+        /// A file of notes for the whole book holds those of chapters the reader
+        /// has not come to. Nothing in this one refers to them, and with no way
+        /// back in them either, all that says they are notes is `13.` printed at
+        /// the head of a block that has a name for a link to know it by. Not
+        /// asked of a paragraph of the story, which may well open with a number.
+        private func beginsNote(_ block: EPUBXMLNode) -> Bool {
+            if startsNote(block) { return true }
+            let marks = block.marksBefore
+            if marks.contains(where: { numbered.contains(ObjectIdentifier($0)) }) { return true }
+            guard marks.contains(where: \.isNamed) || block.firstInside(where: \.isNamed) != nil,
+                  let opening = block.lines(first: 1).first
+            else { return false }
+            return NoteFinder.opensWithMarker(opening.slots)
         }
 
         /// Whether a block begins a note of its own.
@@ -372,7 +488,7 @@ public enum NoteFinder {
             for sibling in note.siblingsAfter {
                 let name = sibling.name.lowercased()
                 if !ChapterMarkup.isBlock(name), name != "pre", !sibling.hasContent { continue }
-                guard !sibling.holds(reference), !sibling.blocks.contains(where: startsNote) else { break }
+                guard !sibling.holds(reference), !sibling.blocks.contains(where: beginsNote) else { break }
                 guard name == "p" ? sibling["class"] == note["class"]
                     : ["blockquote", "ul", "ol", "dl", "pre", "figure"].contains(name)
                 else { break }
@@ -521,6 +637,20 @@ public enum NoteFinder {
         }
     }
 
+    /// Whether words open with a note's number, whichever it is, set apart from
+    /// what follows it as `withoutMarker` asks.
+    private static func opensWithMarker(_ slots: [TextSlot]) -> Bool {
+        guard let first = slots.first(where: { !$0.text.isBlank }) else { return false }
+        if first.isWholeElement, marker(in: first.text) != nil { return true }
+        let text = slots.map(\.text).joined().drop(while: \.isWhitespace)
+        var rest = text
+        if rest.first == "[" || rest.first == "(" { rest = rest.dropFirst().drop(while: \.isWhitespace) }
+        guard let opening = rest.first else { return false }
+        let number = String(rest.prefix { symbols.contains(opening) ? $0 == opening : $0.isLetter || $0.isNumber })
+        guard marker(in: number) != nil else { return false }
+        return withoutMarker(String(text), plainFigures(number), isWhole: false) != nil
+    }
+
     /// What is left of a note's opening words without its number, or nil when
     /// they do not open with it.
     private static func withoutMarker(_ text: String, _ marker: String, isWhole: Bool) -> String? {
@@ -644,6 +774,27 @@ private struct TextSlot {
     var isWholeElement: Bool { !isTail && node.children.isEmpty }
 }
 
+/// What is read between one break and the next.
+private struct Line {
+    /// What begins on it, but for the element it is a line of.
+    var elements: [EPUBXMLNode] = []
+    /// Those of them with no words before them on the line.
+    var head: [EPUBXMLNode] = []
+    var slots: [TextSlot] = []
+    var hasContent = false
+
+    mutating func add(_ slot: TextSlot) {
+        slots.append(slot)
+        if !slot.text.isBlank { hasContent = true }
+    }
+
+    mutating func add(_ element: EPUBXMLNode) {
+        elements.append(element)
+        if !hasContent { head.append(element) }
+        if element.isPicture { hasContent = true }
+    }
+}
+
 private extension EPUBXMLNode {
     /// Whether `node` is this element or inside it.
     func holds(_ node: EPUBXMLNode) -> Bool {
@@ -687,6 +838,74 @@ private extension EPUBXMLNode {
     var blocks: [EPUBXMLNode] { all { ChapterMarkup.isBlock($0.name) } }
 
     var links: [EPUBXMLNode] { all { ChapterMarkup.linkHref(of: $0) != nil } }
+
+    /// Whether a link could lead to this element.
+    var isNamed: Bool { self["id"] != nil || ChapterMarkup.anchorName(of: self) != nil }
+
+    /// This element divided wherever a line of it has to end: at a `<br/>`, and
+    /// round each paragraph in it. What has nothing to read in it is part of the
+    /// line after, so an anchor by itself is with the words it was put before.
+    ///
+    /// - Parameter limit: how many are wanted.
+    func lines(first limit: Int = .max) -> [Line] {
+        var lines = [Line()]
+        /// False once there are enough.
+        func divide() -> Bool {
+            guard lines[lines.count - 1].hasContent else { return true }
+            guard lines.count < limit else { return false }
+            lines.append(Line())
+            return true
+        }
+        func walk(_ node: EPUBXMLNode) -> Bool {
+            let isDivided = node !== self && ChapterMarkup.isBlock(node.name)
+            if isDivided || node.name.lowercased() == "br", !divide() { return false }
+            if node !== self { lines[lines.count - 1].add(node) }
+            lines[lines.count - 1].add(TextSlot(node: node, isTail: false))
+            for child in node.children {
+                guard walk(child) else { return false }
+                lines[lines.count - 1].add(TextSlot(node: child, isTail: true))
+            }
+            return !isDivided || divide()
+        }
+        _ = walk(self)
+        return lines
+    }
+
+    /// The first thing in this element that makes a paragraph and has something
+    /// in it, after an empty `mark`. Nil when there are words before it.
+    func block(after mark: EPUBXMLNode) -> EPUBXMLNode? {
+        var isPast = false
+        var found: EPUBXMLNode?
+        /// False once there is an answer.
+        func walk(_ node: EPUBXMLNode) -> Bool {
+            if node === mark {
+                isPast = true
+                return true
+            }
+            if isPast {
+                if ChapterMarkup.isBlock(node.name), node.hasContent {
+                    found = node
+                    return false
+                }
+                guard node.text.isBlank, !node.isPicture else { return false }
+            }
+            for child in node.children {
+                guard walk(child), !isPast || child.tail.isBlank else { return false }
+            }
+            return true
+        }
+        _ = walk(self)
+        return found
+    }
+
+    /// Everything empty that is printed between this element and what was last
+    /// there to read before it, among the elements beside it.
+    var marksBefore: [EPUBXMLNode] {
+        guard let parent, let index = parent.children.firstIndex(where: { $0 === self }) else { return [] }
+        return parent.children[..<index].reversed()
+            .prefix { $0.tail.isBlank && !$0.hasContent }
+            .flatMap { $0.all { _ in true } }
+    }
 
     var isPicture: Bool { ["img", "image", "svg"].contains(name.lowercased()) }
 

@@ -222,18 +222,17 @@ object NoteFinder {
             if (ChapterMarkup.isMarkedBackLink(reference)) return null
             val marker = marker(reference.allText)
             val marked = markedNote
-            val shown: List<EpubXmlNode>
+            val start = startOfNote()
+            var shown = emptyList<EpubXmlNode>()
             var isCut = false
             if (ChapterMarkup.isMarkedNoteReference(reference) || marked != null) {
-                shown = wholeNote(marked)
-            } else {
-                val home = home ?: return null
-                val block = anchor.block ?: return null
-                val isNote = marker != null && block !== home && canBeOneNote(block) &&
-                    leadsBack(block, home) && !home.textBefore(reference).isBlankText
-                if (!isNote) return null
-                shown = listOf(firstParagraph(block))
-                isCut = wholeNote(null).textLength > shown.textLength
+                shown = wholeNote(marked, start)
+            } else if (marker != null && home != null && start != null && start !== home &&
+                canBeOneNote(start) && leadsBack(start, home) && !home.textBefore(reference).isBlankText
+            ) {
+                val whole = wholeNote(null, start)
+                if (whole.isNotEmpty()) shown = listOf(firstParagraph(start))
+                isCut = whole.textLength > shown.textLength
             }
             val elements = lifted(shown, marker)?.toMutableList() ?: return null
             if (cut(elements, CHARACTER_LIMIT)) isCut = true
@@ -248,6 +247,95 @@ object NoteFinder {
             get() = generateSequence(anchor) { it.parent }
                 .firstOrNull { ChapterMarkup.isMarkedNote(it) }
                 ?.takeUnless { it.holds(reference) }
+
+        // Where it begins
+
+        /**
+         * The block the note begins with, going by where its anchor stands, or
+         * null when that does not say, and the link is then a jump.
+         *
+         * The anchor is that block, or is inside it, or is an empty
+         * `<a id="note_3"/>` printed between two paragraphs. What is round one
+         * of those is round every note in the file, or round the whole chapter,
+         * and opens with the first of them: the note is what comes next. In the
+         * same way a paragraph can hold many notes with a `<br/>` between them,
+         * and shown from its start would be the wrong one.
+         */
+        private fun startOfNote(): EpubXmlNode? {
+            // By itself in an empty paragraph, it marks what is after that.
+            var mark = anchor
+            while (!mark.hasContent) mark = mark.parent?.takeIf { !it.hasContent } ?: break
+            if (!mark.hasContent) {
+                val around = mark.parent?.block
+                val next = (around ?: target.root).blockAfter(mark)
+                if (next != null) {
+                    if (next.holds(reference)) return null
+                    return if (around != null && isWrapper(around, next)) around else next
+                }
+            }
+            val around = anchor.block ?: return anchor.takeIf { it.hasContent }
+            val isParagraph = around.blocks.size == 1
+            if (around === anchor) {
+                return if (isParagraph && around.lines().drop(1).any { opensNote(it) }) null else anchor
+            }
+            if (around.holds(reference) || holdsSeveralNotes(around)) return null
+            // Words before it do not matter in a paragraph: many a note is named
+            // by the way back it ends with. In anything larger they are other
+            // paragraphs.
+            val before = around.textBefore(anchor)
+            val isStart = isParagraph || before.isBlankText || marker(before) != null ||
+                (anchor.hasContent && isBox(around, anchor))
+            return if (isStart) around else null
+        }
+
+        /**
+         * Whether the paragraph the anchor is inside holds a note besides the
+         * one it names, or opens with something else.
+         */
+        private fun holdsSeveralNotes(around: EpubXmlNode): Boolean {
+            if (holdsAnotherNote(around, anchor)) return true
+            // Something else in it that a note's number leads to, or that is one.
+            val another = around.firstInside {
+                !it.holds(anchor) && !anchor.holds(it) && (it in numbered || isAnotherNumber(it))
+            }
+            if (another != null) return true
+
+            val lines = around.lines()
+            val own = lines.indexOfFirst { line -> line.elements.any { it === anchor } }
+            if (lines.withIndex().any { (index, line) -> index != own && opensNote(line) }) return true
+            if (own <= 0) return false
+            // It is not the first line, and a note opens there.
+            return opensWithMarker(lines[own].slots) ||
+                (!anchor.hasContent && lines[own].head.any { it === anchor })
+        }
+
+        /**
+         * Whether a link is the number of a note besides the one the anchor
+         * names: it leads out of the file to somewhere this link is not, and a
+         * link could lead back to it. A page or a chapter that a note mentions
+         * is a number that leads out as well, but nothing leads back to one.
+         */
+        private fun isAnotherNumber(link: EpubXmlNode): Boolean {
+            if (marker(link.allText) == null) return false
+            val (path, _) = destination(ChapterMarkup.linkHref(link), target.href) ?: return false
+            if (path == target.href || (home != null && destination(link, target)?.block === home)) return false
+            val marks = link.marksBefore
+            return marks.none { it === anchor } && (link.isNamed || marks.any { it.isNamed })
+        }
+
+        /**
+         * Whether a line inside a paragraph opens another note: with what a
+         * number leads to, with a number that leads back to somewhere else, or
+         * with a number printed beside a name that a link could know it by.
+         */
+        private fun opensNote(line: Line): Boolean {
+            if (line.head.any { it in numbered }) return true
+            val link = line.head.firstOrNull { ChapterMarkup.linkHref(it) != null }
+            if (link != null && marker(link.allText) != null) {
+                return home == null || destination(link, target)?.block !== home
+            }
+            return line.elements.any { it.isNamed } && opensWithMarker(line.slots)
+        }
 
         /**
          * Whether a block holds a link to the paragraph the reference is in.
@@ -264,14 +352,17 @@ object NoteFinder {
         // The whole of a note
 
         /**
-         * Every block of a note the publisher vouched for, starting from an
-         * anchor that may be an empty `<a>` at its head.
+         * Every block of a note the publisher vouched for, going on from the
+         * one it begins with.
          */
-        private fun wholeNote(marked: EpubXmlNode?): List<EpubXmlNode> {
-            if (marked != null && (marked === anchor || !holdsAnotherNote(marked, anchor.block ?: anchor))) {
-                return listOf(marked)
+        private fun wholeNote(marked: EpubXmlNode?, start: EpubXmlNode?): List<EpubXmlNode> {
+            if (marked != null) {
+                if (marked === anchor) return listOf(marked)
+                // Inside it is a paragraph of several, so it is not one note.
+                val isShared = start == null && anchor.block?.let { marked.holds(it) && holdsSeveralNotes(it) } == true
+                if (!isShared && !holdsAnotherNote(marked, start ?: anchor)) return listOf(marked)
             }
-            var note = anchor.block ?: return if (anchor.hasContent) listOf(anchor) else emptyList()
+            var note = start ?: return emptyList()
             // An item, or a box drawn round one note, is the note: its second
             // paragraph belongs to it as much as its first.
             while (true) {
@@ -279,31 +370,41 @@ object NoteFinder {
                 if (!isWrapper(parent, note)) break
                 note = parent
             }
-            return when (note.name.lowercase()) {
-                "p" -> listOf(note) + paragraphs(note)
-                "dt" -> listOf(note) + definitions(note)
-                "section", "article", "main", "ol", "ul", "dl", "table" -> {
-                    // A link to the whole list of notes. Which of them it meant
-                    // is not known, so it goes there like any other link.
-                    val items = note.blocks.count { block ->
-                        startsNote(block) && block.blocks.drop(1).none { startsNote(it) }
-                    }
-                    if (items > 1) emptyList() else listOf(note)
-                }
+            val name = note.name.lowercase()
+            return when {
+                name == "p" -> listOf(note) + paragraphs(note)
+                name == "dt" -> listOf(note) + definitions(note)
+                // A link to the whole list of notes. Which of them it meant is
+                // not known, so it goes there like any other link.
+                name in LISTS && isListOfNotes(note) -> emptyList()
+                // One that was linked itself is taken at its word.
+                name == "div" && note !== anchor && isListOfNotes(note) -> emptyList()
+                // The words over a note are not the note.
+                ChapterMarkup.isHeading(name) -> emptyList()
                 else -> listOf(note)
             }
         }
 
+        private fun isListOfNotes(block: EpubXmlNode): Boolean = block.blocks.count { item ->
+            beginsNote(item) && item.blocks.drop(1).none { beginsNote(it) }
+        } > 1
+
         /**
          * Whether [parent] is there for the sake of this one note: it opens
-         * with it, holds no other and no heading, and is not simply the box
-         * round everything in the file.
+         * with it, and is a box round it alone.
          */
         private fun isWrapper(parent: EpubXmlNode, note: EpubXmlNode): Boolean {
+            val before = parent.textBefore(note)
+            return (before.isBlankText || marker(before) != null) && isBox(parent, note)
+        }
+
+        /**
+         * Whether [parent] holds no other note and no heading, and is not simply
+         * the box round everything in the file.
+         */
+        private fun isBox(parent: EpubXmlNode, note: EpubXmlNode): Boolean {
             val name = parent.name.lowercase()
             if (name !in WRAPPERS || parent.holds(reference)) return false
-            val before = parent.textBefore(note)
-            if (!before.isBlankText && marker(before) == null) return false
             if (parent.blocks.any { ChapterMarkup.isHeading(it.name) } || holdsAnotherNote(parent, note)) return false
             val outside = parent.parent
             if (name == "div" && outside != null && outside.name.lowercase() == "body") {
@@ -313,7 +414,25 @@ object NoteFinder {
         }
 
         private fun holdsAnotherNote(container: EpubXmlNode, note: EpubXmlNode): Boolean =
-            container.blocks.any { !note.holds(it) && !it.holds(note) && startsNote(it) }
+            container.blocks.any { !note.holds(it) && !it.holds(note) && beginsNote(it) }
+
+        /**
+         * Whether a block begins a note of its own, going by the number it opens
+         * with as well: where one note ends and the next begins.
+         *
+         * A file of notes for the whole book holds those of chapters the reader
+         * has not come to. Nothing in this one refers to them, and with no way
+         * back in them either, all that says they are notes is `13.` printed at
+         * the head of a block that has a name for a link to know it by. Not
+         * asked of a paragraph of the story, which may well open with a number.
+         */
+        private fun beginsNote(block: EpubXmlNode): Boolean {
+            if (startsNote(block)) return true
+            val marks = block.marksBefore
+            if (marks.any { it in numbered }) return true
+            if (marks.none { it.isNamed } && block.firstInside { it.isNamed } == null) return false
+            return opensWithMarker(block.lines(first = 1).first().slots)
+        }
 
         /** Whether a block begins a note of its own. */
         private fun startsNote(block: EpubXmlNode): Boolean {
@@ -344,7 +463,7 @@ object NoteFinder {
             for (sibling in note.siblingsAfter) {
                 val name = sibling.name.lowercase()
                 if (!ChapterMarkup.isBlock(name) && name != "pre" && !sibling.hasContent) continue
-                if (sibling.holds(reference) || sibling.blocks.any { startsNote(it) }) break
+                if (sibling.holds(reference) || sibling.blocks.any { beginsNote(it) }) break
                 val belongs = if (name == "p") sibling["class"] == note["class"] else name in SET_WITHIN_A_NOTE
                 if (!belongs) break
                 found.add(sibling)
@@ -466,6 +585,7 @@ object NoteFinder {
             private val NOTE_BLOCKS =
                 setOf("p", "div", "li", "dd", "dt", "aside", "blockquote", "figcaption", "tr")
             private val WRAPPERS = setOf("aside", "li", "dd", "div")
+            private val LISTS = setOf("section", "article", "main", "ol", "ul", "dl", "table")
             private val SET_WITHIN_A_NOTE = setOf("blockquote", "ul", "ol", "dl", "pre", "figure")
 
             private const val ARROWS = "↩↑←↵⏎⤴⬆⇑^"
@@ -538,6 +658,21 @@ object NoteFinder {
             slot.text = text
             if (text.isNotEmpty()) return
         }
+    }
+
+    /**
+     * Whether words open with a note's number, whichever it is, set apart from
+     * what follows it as [withoutMarker] asks.
+     */
+    private fun opensWithMarker(slots: List<TextSlot>): Boolean {
+        val first = slots.firstOrNull { !it.text.isBlankText } ?: return false
+        if (first.isWholeElement && marker(first.text) != null) return true
+        val text = slots.joinToString("") { it.text }.trimmingStart()
+        val rest = if (text[0] in "[(") text.substring(1).trimmingStart() else text
+        val opening = rest.firstOrNull() ?: return false
+        val number = rest.takeWhile { if (opening in SYMBOLS) it == opening else it.isLetter() || it.isSwiftNumber() }
+        if (marker(number) == null) return false
+        return withoutMarker(text, plainFigures(number), isWhole = false) != null
     }
 
     /**
@@ -669,6 +804,31 @@ private class TextSlot(val node: EpubXmlNode, val isTail: Boolean) {
     val isWholeElement: Boolean get() = !isTail && node.children.isEmpty()
 }
 
+/**
+ * What is read between one break and the next.
+ *
+ * @property elements what begins on it, but for the element it is a line of.
+ * @property head those of them with no words before them on the line.
+ */
+private class Line {
+    val elements = ArrayList<EpubXmlNode>()
+    val head = ArrayList<EpubXmlNode>()
+    val slots = ArrayList<TextSlot>()
+    var hasContent = false
+        private set
+
+    fun add(slot: TextSlot) {
+        slots.add(slot)
+        if (!slot.text.isBlankText) hasContent = true
+    }
+
+    fun add(element: EpubXmlNode) {
+        elements.add(element)
+        if (!hasContent) head.add(element)
+        if (element.isPicture) hasContent = true
+    }
+}
+
 /** Whether [node] is this element or inside it. */
 private fun EpubXmlNode.holds(node: EpubXmlNode): Boolean = generateSequence(node) { it.parent }.any { it === this }
 
@@ -691,6 +851,81 @@ private fun EpubXmlNode.all(matches: (EpubXmlNode) -> Boolean): List<EpubXmlNode
 private val EpubXmlNode.blocks: List<EpubXmlNode> get() = all { ChapterMarkup.isBlock(it.name) }
 
 private val EpubXmlNode.links: List<EpubXmlNode> get() = all { ChapterMarkup.linkHref(it) != null }
+
+/** Whether a link could lead to this element. */
+private val EpubXmlNode.isNamed: Boolean get() = this["id"] != null || ChapterMarkup.anchorName(this) != null
+
+/**
+ * This element divided wherever a line of it has to end: at a `<br/>`, and round
+ * each paragraph in it. What has nothing to read in it is part of the line
+ * after, so an anchor by itself is with the words it was put before.
+ *
+ * @param first how many are wanted.
+ */
+private fun EpubXmlNode.lines(first: Int = Int.MAX_VALUE): List<Line> {
+    val lines = arrayListOf(Line())
+
+    /** False once there are enough. */
+    fun divide(): Boolean {
+        if (!lines.last().hasContent) return true
+        if (lines.size >= first) return false
+        lines.add(Line())
+        return true
+    }
+
+    fun walk(node: EpubXmlNode): Boolean {
+        val isDivided = node !== this && ChapterMarkup.isBlock(node.name)
+        if ((isDivided || node.name.lowercase() == "br") && !divide()) return false
+        if (node !== this) lines.last().add(node)
+        lines.last().add(TextSlot(node, isTail = false))
+        for (child in node.children) {
+            if (!walk(child)) return false
+            lines.last().add(TextSlot(child, isTail = true))
+        }
+        return !isDivided || divide()
+    }
+    walk(this)
+    return lines
+}
+
+/**
+ * The first thing in this element that makes a paragraph and has something in
+ * it, after an empty [mark]. Null when there are words before it.
+ */
+private fun EpubXmlNode.blockAfter(mark: EpubXmlNode): EpubXmlNode? {
+    var isPast = false
+    var found: EpubXmlNode? = null
+
+    /** False once there is an answer. */
+    fun walk(node: EpubXmlNode): Boolean {
+        if (node === mark) {
+            isPast = true
+            return true
+        }
+        if (isPast) {
+            if (ChapterMarkup.isBlock(node.name) && node.hasContent) {
+                found = node
+                return false
+            }
+            if (!node.text.isBlankText || node.isPicture) return false
+        }
+        return node.children.all { child -> walk(child) && (!isPast || child.tail.isBlankText) }
+    }
+    walk(this)
+    return found
+}
+
+/**
+ * Everything empty that is printed between this element and what was last there
+ * to read before it, among the elements beside it.
+ */
+private val EpubXmlNode.marksBefore: List<EpubXmlNode>
+    get() {
+        val siblings = parent?.children ?: return emptyList()
+        return siblings.subList(0, siblings.indexOfFirst { it === this }.coerceAtLeast(0)).asReversed()
+            .takeWhile { it.tail.isBlankText && !it.hasContent }
+            .flatMap { mark -> mark.all { true } }
+    }
 
 private val EpubXmlNode.isPicture: Boolean get() = name.lowercase().let { it == "img" || it == "image" || it == "svg" }
 

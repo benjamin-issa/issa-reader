@@ -298,6 +298,148 @@ struct NoteFinderTests {
         #expect(Self.words(try Self.follow(body, link: 1, others: others)) == "Second.")
     }
 
+    // MARK: - Where a note begins and ends
+
+    /// Files of notes with their ids on empty anchors between the paragraphs,
+    /// and the chapter's own box with the same notes at the end of it.
+    static let idsBetween: [(name: String, notes: @Sendable (String) -> String, isInChapter: Bool)] = [
+        ("under a heading", { "<div class=\"notes\"><h2>Notes</h2>\($0)</div>" }, false),
+        ("first in their box", { "<div class=\"notes\">\($0)</div>" }, false),
+        ("in no box", { "<h2>Notes</h2>\($0)" }, false),
+        ("in a section", { "<section>\($0)</section>" }, false),
+        ("in the chapter's box", { $0 }, true),
+    ]
+
+    @Test("an id printed between two paragraphs names the one after it",
+          arguments: ["", "role=\"doc-noteref\""], idsBetween.indices)
+    func idBetweenParagraphs(_ mark: String, _ layout: Int) throws {
+        let (name, box, isInChapter) = Self.idsBetween[layout]
+        let file = isInChapter ? "ch.xhtml" : "notes.xhtml"
+        let story = (1 ... 3).map {
+            "<p class=\"s\">Said<a \(mark) id=\"r\($0)\" href=\"\(file)#n\($0)\">[\($0)]</a>.</p>"
+        }.joined()
+        func follow(_ index: Int, _ written: [String], _ separator: String) throws -> String? {
+            let notes = box(written.enumerated().map { "\(separator.replacing("#", with: "\($0 + 1)"))\($1)" }
+                .joined(separator: "\n"))
+            let body = "<div class=\"chapter\"><h1>The Quay</h1>\(story)\(isInChapter ? notes : "")</div>"
+            return Self.words(try Self.follow(body, link: index, others: ["notes.xhtml": notes]))
+        }
+        let linked = ["One.", "Two.", "A penny."].enumerated().map {
+            "<p><a href=\"ch.xhtml#r\($0 + 1)\">[\($0 + 1)]</a> \($1)</p>"
+        }
+        for (index, words) in ["One.", "Two.", "A penny."].enumerated() {
+            #expect(try follow(index, linked, "<a id=\"n#\"/>") == words, "\(name), \(index)")
+            // The anchor in a paragraph by itself is the same thing.
+            #expect(try follow(index, linked, "<p><a id=\"n#\"/></p>") == words, "\(name), \(index)")
+        }
+        // With no way back in them, only the publisher's word makes them notes.
+        let plain = ["1. One.", "2. Two.", "3. A penny."].map { "<p>\($0)</p>" }
+        for (index, words) in ["One.", "Two.", "A penny."].enumerated() {
+            #expect(try follow(index, plain, "<a id=\"n#\"/>") == (mark.isEmpty ? nil : words), "\(name), \(index)")
+        }
+    }
+
+    @Test("an id with nothing after it, or with words before the next paragraph, is a jump")
+    func idBeforeNothing() throws {
+        for notes in ["<div><p>1. One.</p><a id=\"n\"/></div>", "<div><p>1. One.</p><a id=\"n\"/>Loose. <p>2. Two.</p></div>"] {
+            #expect(try Self.follow("""
+            <p>Said<a role="doc-noteref" href="n.xhtml#n">2</a>.</p>
+            """, others: ["n.xhtml": notes]) == nil)
+        }
+    }
+
+    @Test("an anchor that opens the box round one note still shows all of it")
+    func anchorInItsOwnBox() throws {
+        for box in ["div", "li", "aside"] {
+            let note = try Self.follow("""
+            <p>Said<a role="doc-noteref" id="r" href="n.xhtml#n2">2</a>.</p>
+            """, others: ["n.xhtml": """
+            <h2>Notes</h2><\(box)><a id="n1"/><p>1. One.</p></\(box)>
+            <\(box)><a id="n2"/><p>2. Two.</p><p>More. <a href="ch.xhtml#r">back</a></p></\(box)>
+            <\(box)><a id="n3"/><p>3. Three.</p></\(box)>
+            """])
+            #expect(Self.words(note) == "Two.More.", "\(box)")
+        }
+    }
+
+    /// Shown from its start, the paragraph would be the first note, and cut
+    /// before the one that was tapped.
+    @Test("one paragraph that holds many notes is none of them", arguments: ["", "role=\"doc-noteref\""], [
+        "<a id=\"n#\" href=\"ch.xhtml#r#\">#</a> Note #.<br/>",
+        "<a id=\"n#\"/><a href=\"ch.xhtml#r#\">[#]</a> Note #.<br/>",
+        "<span id=\"n#\">#. Note #. <a href=\"ch.xhtml#r#\">#</a></span><br/>",
+        "#. Note #. <a id=\"n#\" href=\"ch.xhtml#r#\">back</a><br/>",
+        "<a id=\"n#\"/>#. Note #.<br/>",
+        // One after another on the same line.
+        "<a id=\"n#\" href=\"ch.xhtml#r#\">#</a> Note #.",
+        "<a id=\"n#\"/><a href=\"ch.xhtml#r#\">[#]</a> Note #.",
+    ])
+    func manyInOneParagraph(_ mark: String, _ written: String) throws {
+        let story = (1 ... 5).map { "<p>Said<a \(mark) id=\"r\($0)\" href=\"n.xhtml#n\($0)\">\($0)</a>.</p>" }
+        let notes = (1 ... 5).map { written.replacing("#r#", with: "~r\($0)").replacing("#", with: "\($0)")
+            .replacing("~", with: "#") }.joined(separator: "\n")
+        for body in [story, [story[0]], [story[2]], [story[4]]] {
+            // Whether or not this chapter refers to the others.
+            for link in body.indices {
+                #expect(try Self.follow(
+                    body.joined(), link: link, others: ["n.xhtml": "<h2>Notes</h2><p>\(notes)</p>"]) == nil, "\(link)")
+            }
+        }
+    }
+
+    @Test("a note of two lines, or named by the way back it ends with, is still one note")
+    func oneInAParagraph() throws {
+        for (written, shown) in [
+            ("1. Text of it. <a id=\"n\" href=\"ch.xhtml#r\">back</a>", "Text of it."),
+            ("<a id=\"n\"/><a href=\"ch.xhtml#r\">1</a> He wrote:<br/>two lines,<br/>1. and a list.", "He wrote:two lines,1. and a list."),
+            ("<a href=\"ch.xhtml#r\">1</a> He wrote:<br/>two lines. <a id=\"n\" href=\"ch.xhtml#r\">back</a>", "He wrote:two lines."),
+            ("<a id=\"n\"/><a href=\"ch.xhtml#r\">1</a> See <a href=\"#m\">2</a> and page <a href=\"ch9.xhtml#p\">30</a>.",
+             "See 2 and page 30."),
+        ] {
+            #expect(Self.words(try Self.follow("""
+            <p>Said<a role="doc-noteref" id="r" href="n.xhtml#n">1</a>.</p>
+            """, others: ["n.xhtml": "<h2>Notes</h2><p class=\"n\">\(written)</p><p id=\"m\">2. Other.</p>"])) == shown)
+        }
+    }
+
+    /// A file of notes for the whole book, tapped in a chapter that refers to
+    /// one of them. The ones after it are to chapters not yet read.
+    @Test("a chapter's last note does not run on into the next chapter's", arguments: [
+        "#. ", "[#] ", "(#) ", "#) ", "#: ", "#\u{A0}", "<sup>#</sup> ", "<b>#</b>. ",
+    ])
+    func nextChaptersNotes(_ number: String) throws {
+        func note(_ index: Int, _ words: String) -> String {
+            "<p class=\"n\" id=\"n\(index)\">\(number.replacing("#", with: "\(index)"))\(words)</p>"
+        }
+        let notes = note(11, "Eleven.") + note(12, "Twelve.") + "<p class=\"n\">More of twelve.</p>"
+            + note(13, "Thirteen.") + note(14, "Fourteen.")
+        for (index, words) in [(11, "Eleven."), (12, "Twelve. | More of twelve."), (14, "Fourteen.")] {
+            let body = "<p>Said<a role=\"doc-noteref\" href=\"n.xhtml#n\(index)\">\(index)</a>.</p>"
+            for file in [notes, "<h2>Notes</h2><div class=\"notes\">\(notes)</div>"] {
+                #expect(Self.words(try Self.follow(body, others: ["n.xhtml": file])) == words, "\(index)")
+            }
+        }
+        // The first in the box, where the box opens with it.
+        let body = "<p>Said<a role=\"doc-noteref\" href=\"n.xhtml#n12\">12</a>.</p>"
+        #expect(Self.words(try Self.follow(body, others: [
+            "n.xhtml": "<h2>Notes</h2><div>\(note(12, "Twelve."))\(note(13, "Thirteen."))</div>",
+        ])) == "Twelve.")
+        // The list of them is not a note, though this chapter refers to none.
+        #expect(try Self.follow("<p>Said<a role=\"doc-noteref\" href=\"n.xhtml#all\">12</a>.</p>", others: [
+            "n.xhtml": "<section id=\"all\">\(notes)</section>",
+        ]) == nil)
+    }
+
+    @Test("a note's own paragraph may open with a number, when nothing names it")
+    func numberedParagraphs() throws {
+        #expect(Self.words(try Self.follow("""
+        <p>Said<a role="doc-noteref" href="n.xhtml#n4">4</a>.</p>
+        """, others: ["n.xhtml": """
+        <p class="n" id="n4">4. The rules:</p><p class="n">1. Pay.</p><p class="n" id="x">2 May was a Tuesday.</p>
+        <p class="n" id="n5">5. Other.</p>
+        """])) == "The rules: | 1. Pay. | 2 May was a Tuesday.")
+    }
+
     @Test("a place an older book gave a name and no id is found, and an id of the same name first")
     func names() throws {
         let body = """
