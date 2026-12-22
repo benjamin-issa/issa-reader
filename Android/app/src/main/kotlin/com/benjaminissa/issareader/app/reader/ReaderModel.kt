@@ -588,7 +588,8 @@ class ReaderModel(
         val held = reflowPlace?.takeIf { it.chapter == chapterIndex && it.page == pageIndex }
         val anchor = if (scrolls) scroll.anchor else held?.offset ?: placeOffset ?: 0
         val range = placeRange
-        val settled = settledPlace?.takeIf { it.chapter == chapterIndex && (it.offset == placeOffset || range != null && it.offset in range) }
+        // During a visit what is settled is the place they left, and not this one.
+        val settled = settledPlace?.takeIf { !isVisiting && it.chapter == chapterIndex && (it.offset == placeOffset || range != null && it.offset in range) }
         scroll.isOn = scrolling
         if (layout == null) return
         land(pageIndexHolding(anchor, layout.pages), PageMove.REFLOW, anchor)
@@ -638,7 +639,8 @@ class ReaderModel(
         set(value) = changingWhoMovesThePage { lookedAway = value }
 
     /** Whether the reader has moved the page away from the voice by hand: see [followSuspended]. */
-    private var lookedAway by mutableStateOf(false)
+    internal var lookedAway by mutableStateOf(false)
+        private set
 
     /**
      * Makes a change to any of what [followSuspended] is made of. Each time

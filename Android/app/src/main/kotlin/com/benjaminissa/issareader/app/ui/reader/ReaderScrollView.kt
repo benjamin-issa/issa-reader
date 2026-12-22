@@ -72,9 +72,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.benjaminissa.issareader.app.model.Clipboard
 import com.benjaminissa.issareader.app.reader.PageSnapshot
+import com.benjaminissa.issareader.app.reader.ReaderLinks
 import com.benjaminissa.issareader.app.reader.ReaderModel
 import com.benjaminissa.issareader.app.reader.chapterName
 import com.benjaminissa.issareader.app.reader.hasChapter
+import com.benjaminissa.issareader.app.reader.wayBackTitle
 import com.benjaminissa.issareader.core.model.Annotation
 import com.benjaminissa.issareader.render.ChapterPull
 import com.benjaminissa.issareader.render.ReaderTheme
@@ -202,7 +204,7 @@ internal fun ReaderScrollView(
             ) {
                 ChapterColumn(
                     model, column, pageWidth, pageHeight,
-                    Modifier.size(width, pageHeight).testTag("reader.scroll").chapterAccessibility(
+                    Modifier.size(width, pageHeight).testTag("reader.scroll").takesFocusAfterNote(model.links).chapterAccessibility(
                         model,
                         step = { forward -> page.step(forward, carriesNarration = true, onArrived = ::announce) },
                         goOn = page::goOn,
@@ -356,6 +358,9 @@ private fun ChapterFoot(model: ReaderModel, page: ScrollingPage, column: Dp, pag
     val name = model.chapterName(forward = true)
     val phase = page.phase
     val speaks by remember(page) { derivedStateOf { abs(page.pulledDp) > pullSpeaks.value } }
+    // The way back from a linked place stands over the foot of the page, which
+    // is where these are at the end of a chapter. They make room for it.
+    val sharesTheFoot = model.wayBackTitle != null
     val label = when {
         !model.hasChapter(forward = true) -> ScrollCopy.END
         phase == ChapterPull.Phase.Armed(ChapterPull.Edge.BOTTOM) -> ScrollCopy.ON
@@ -367,7 +372,7 @@ private fun ChapterFoot(model: ReaderModel, page: ScrollingPage, column: Dp, pag
         Modifier
             .absoluteOffset { IntOffset(column.roundToPx(), top - model.scroll.drawnTop) }
             .size(pageWidth, with(density) { chapterFootHeight(density).toFloat().toDp() }),
-        contentAlignment = Alignment.Center,
+        contentAlignment = if (sharesTheFoot) Alignment.TopCenter else Alignment.Center,
     ) {
         if (page.waitingFor == ChapterPull.Edge.BOTTOM) {
             WaitingIndicator(theme.textSecondary.color, strokeWidth = 2.5.dp, size = 24.dp, Modifier.testTag("reader.scroll.waiting"))
@@ -377,8 +382,10 @@ private fun ChapterFoot(model: ReaderModel, page: ScrollingPage, column: Dp, pag
                 Modifier
                     .heightIn(min = footTarget)
                     .widthIn(min = 160.dp)
-                    .clickable(role = Role.Button) { page.goOn(forward = true) }
+                    // Behind an open note any press puts the note away, and that is all.
+                    .clickable(role = Role.Button) { if (model.links.note != null) model.links.closeNote() else page.goOn(forward = true) }
                     .testTag("reader.scroll.next"),
+                nameLines = if (sharesTheFoot) 1 else 2,
             )
         } else {
             EndWords(theme, label, name = null, isReady = false, Modifier.testTag("reader.scroll.end"))
@@ -429,14 +436,14 @@ private fun headHeight(): Dp = with(LocalDensity.current) { 46.sp.toDp() } + Met
 
 /** What an end of the chapter says: what it does, and on a line of its own the chapter it leads to. */
 @Composable
-private fun EndWords(theme: ReaderTheme, label: String, name: String?, isReady: Boolean, modifier: Modifier) {
+private fun EndWords(theme: ReaderTheme, label: String, name: String?, isReady: Boolean, modifier: Modifier, nameLines: Int = 2) {
     Column(
         modifier.padding(horizontal = Metrics.spacing12),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(Metrics.spacing4, Alignment.CenterVertically),
     ) {
         EndLabel(theme, label, isReady)
-        if (name != null) EndName(theme, name, lines = 2)
+        if (name != null) EndName(theme, name, lines = nameLines)
     }
 }
 
@@ -480,6 +487,10 @@ private fun Modifier.chapterAccessibility(
     pageDown { step(true) }
     pageUp { step(false) }
     customActions = buildList {
+        // As on a page: the way back first, while there is one, and then the
+        // links that can be seen.
+        model.wayBackTitle?.let { add(CustomAccessibilityAction(it) { model.links.goBack(); true }) }
+        for ((name, link) in model.links.onPage().take(ReaderLinks.MOST_SPOKEN)) add(CustomAccessibilityAction(name) { model.links.follow(link); true })
         if (model.hasChapter(forward = true)) add(CustomAccessibilityAction(ScrollCopy.NEXT) { goOn(true); true })
         if (model.hasChapter(forward = false)) add(CustomAccessibilityAction(ScrollCopy.PREVIOUS) { goOn(false); true })
         // Named for what it will actually do, since it is a toggle.

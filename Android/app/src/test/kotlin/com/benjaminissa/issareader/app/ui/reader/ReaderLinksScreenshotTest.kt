@@ -9,8 +9,11 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import com.benjaminissa.issareader.app.model.PlaybackSettings
 import com.benjaminissa.issareader.app.reader.ReaderModel
+import com.benjaminissa.issareader.app.reader.scrollBy
+import com.benjaminissa.issareader.app.reader.scrollSettled
 import com.benjaminissa.issareader.app.reader.visit
 import com.benjaminissa.issareader.core.InMemoryKeyValueStore
+import com.benjaminissa.issareader.render.PageLayout
 import com.benjaminissa.issareader.render.ReaderStyle
 import com.benjaminissa.issareader.render.ReaderTheme
 import com.benjaminissa.issareader.ui.IssaTheme
@@ -58,10 +61,12 @@ class ReaderLinksScreenshotTest {
         fontScale: Float = 1f,
         fontSize: Double = ReaderStyle().fontSize,
         chapter: Int = LinkedBook.ONE,
+        scrolls: Boolean = false,
+        fillsScreen: Boolean = false,
     ): ReaderModel {
         val opening = ReaderOpening(LinkedBook.data(), title = "The Harbour Book").also { openings += it }
         val density = compose.activity.resources.displayMetrics.density
-        val style = ReaderStyle(theme = theme, fontSize = fontSize)
+        val style = ReaderStyle(theme = theme, fontSize = fontSize, fillsScreen = fillsScreen)
         val model = opening.model(scope, Dispatchers.Main, style = style, scale = density.toDouble())
         val defaults = InMemoryKeyValueStore().apply {
             putBoolean(SEEN_COACH_KEY, true)
@@ -70,6 +75,7 @@ class ReaderLinksScreenshotTest {
         val settings = PlaybackSettings(InMemoryKeyValueStore()).apply {
             readerStyle = style
             einkMode = eink
+            pageLayout = if (scrolls) PageLayout.SCROLL else PageLayout.PAGES
         }
         compose.setContent {
             CompositionLocalProvider(LocalDensity provides Density(density, fontScale)) {
@@ -110,6 +116,32 @@ class ReaderLinksScreenshotTest {
         compose.waitForIdle()
         compose.onRoot().captureRoboImage("build/reader-shots/links-$name.png")
     }
+
+    /** A note over a page that scrolls, part of the way down it. */
+    private fun scrolledNote(name: String, model: ReaderModel) {
+        compose.runOnIdle {
+            model.scrollBy(model.scroll.extent.furthest * 0.4)
+            model.scrollSettled()
+        }
+        note("scroll-$name", model)
+    }
+
+    /** The way back at the end of a chapter that scrolls, beside what stands there: the last of the notes. */
+    private fun scrolledWayBack(name: String, model: ReaderModel) {
+        compose.runOnIdle { runBlocking { model.visit(LinkedBook.NOTES, "n${LinkedBook.PARAGRAPHS}", isNote = true) } }
+        compose.mainClock.advanceTimeBy(1_000)
+        shot("wayback-scroll-$name")
+    }
+
+    @Test fun scrolling() = scrolledNote("light", show(scrolls = true))
+    @Test fun scrollingNight() = scrolledNote("night", show(theme = ReaderTheme.NIGHT, scrolls = true))
+    @Test fun scrollingWayBack() = scrolledWayBack("light", show(scrolls = true))
+    @Test fun scrollingWayBackNight() = scrolledWayBack("night", show(theme = ReaderTheme.NIGHT, scrolls = true))
+    @Test fun scrollingWayBackFillingTheScreen() = scrolledWayBack("fills", show(scrolls = true, fillsScreen = true))
+
+    @Test
+    @Config(qualifiers = "w320dp-h640dp-xhdpi")
+    fun scrollingWayBackSmallestLargestText() = scrolledWayBack("320-largest", show(fontScale = 2f, fontSize = 32.0, scrolls = true))
 
     @Test fun light() = note("light", show())
     @Test fun night() = note("night", show(theme = ReaderTheme.NIGHT))

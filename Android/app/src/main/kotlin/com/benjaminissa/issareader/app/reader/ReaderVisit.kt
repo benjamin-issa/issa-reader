@@ -4,6 +4,7 @@ import com.benjaminissa.issareader.core.sync.PositionOrigin
 import com.benjaminissa.issareader.epub.BookLink
 import com.benjaminissa.issareader.epub.SmilEntry
 import com.benjaminissa.issareader.render.ReaderStyle
+import com.benjaminissa.issareader.render.TextRange
 import com.benjaminissa.issareader.render.android.ChapterLayout
 import kotlin.math.abs
 
@@ -27,10 +28,12 @@ import kotlin.math.abs
  * @property isNote the linked place is a note's own page. Nobody reads on from
  *   an endnote, and turning two pages of them is looking for one, so this never
  *   becomes the reader's place.
+ * @property landed where the link led, which is what a chapter that scrolls is
+ *   measured from: it has no pages to count.
  * @property turns how many pages on from the linked one they are, less the
  *   ones back: two on and one back is one.
  */
-internal data class ReaderVisit(val origin: Origin, val isNote: Boolean, val turns: Int = 0) {
+internal data class ReaderVisit(val origin: Origin, val isNote: Boolean, val landed: Spot, val turns: Int = 0) {
     /**
      * Whether they have read on from the linked place, and not only looked at
      * it: two pages from it, whichever way.
@@ -70,6 +73,8 @@ internal data class ReaderVisit(val origin: Origin, val isNote: Boolean, val tur
      *   back on screen as it is.
      * @property offset the character held through a run of reflows, or the one
      *   the page begins with.
+     * @property seen all that was on screen with it. A link to any of that is a
+     *   way back to the page, though it names a place further down it.
      */
     internal class Page(
         val layout: ChapterLayout,
@@ -77,7 +82,11 @@ internal data class ReaderVisit(val origin: Origin, val isNote: Boolean, val tur
         val key: ReaderModel.NeighbourKey?,
         val index: Int,
         val offset: Int,
+        val seen: TextRange,
     )
+
+    /** A character of a chapter. */
+    internal data class Spot(val chapter: Int, val offset: Int)
 
     companion object {
         /** How far from the linked page is reading on. One turn is a look at the next page. */
@@ -137,7 +146,11 @@ private fun ReaderModel.originHere(): ReaderVisit.Origin? {
     val held = reflowPlace?.takeIf { it.chapter == chapterIndex && it.page == pageIndex }
     return ReaderVisit.Origin(
         place = place,
-        page = ReaderVisit.Page(layout, layout.pagination, layoutKey, pageIndex, held?.offset ?: placeOffset ?: page.characterRange.location),
+        page = ReaderVisit.Page(
+            layout, layout.pagination, layoutKey, pageIndex,
+            offset = held?.offset ?: placeOffset ?: page.characterRange.location,
+            seen = TextRange(page.characterRange.location, shownPages.last().characterRange.end - page.characterRange.location),
+        ),
         boundary = readingBoundary(),
         voice = readalong?.activeEntry?.takeIf { narrationIsOn(page, layout, place.locator.href) },
         pageLabel = pageLabelForReturning,
@@ -185,14 +198,30 @@ internal suspend fun ReaderModel.visit(toChapter: Int, fragment: String?, isNote
         if (!loadChapter(toChapter, PageMove.LINK)) return false
         landing()?.let { landOnOffset(it, PageMove.LINK) }
     }
-    if (isOn(origin)) {
+    val at = landing() ?: 0
+    if (leadsBack(at, origin)) {
         // A note's own way back, or any link to where they already were.
         endVisit(at = origin)
     } else {
-        changingWhoMovesThePage { visit = ReaderVisit(origin, isNote) }
+        changingWhoMovesThePage { visit = ReaderVisit(origin, isNote, ReaderVisit.Spot(toChapter, at)) }
         wayBack = origin
     }
     return pageKey != before
+}
+
+/**
+ * Whether a link that has landed led to where the reader had been all along.
+ *
+ * To the page itself, for pages. A chapter that scrolls stands the linked line
+ * at the top, and the line the reader was held by is then above it, out of
+ * sight, or a little below it, still in view: neither is the page they left. So
+ * there it is asked of what was on screen when they left it, and they are put
+ * back as they were.
+ */
+private fun ReaderModel.leadsBack(at: Int, origin: ReaderVisit.Origin): Boolean {
+    if (!scrolls) return isOn(origin)
+    val seen = origin.page?.seen ?: return false
+    return chapterIndex == origin.place.chapter && at in seen && putBack(origin)
 }
 
 // Coming back.
@@ -207,10 +236,7 @@ internal suspend fun ReaderModel.visit(toChapter: Int, fragment: String?, isNote
 val ReaderModel.wayBackTitle: String?
     get() {
         val origin = wayBack ?: return null
-        if (voicesOwnPlace() == null) return origin.title
-        val voice = readalong?.activeEntry?.takeIf { it.textHref == origin.place.locator.href }
-        val at = voice?.let { origin.page?.layout?.fragmentRange(it.fragmentId)?.location }
-        return if (at != null && at in origin.place.range) origin.title else ReaderVisit.YOUR_PLACE
+        return if (!backIsToTheVoice || isVoiceStillOn(origin)) origin.title else ReaderVisit.YOUR_PLACE
     }
 
 /**
@@ -219,12 +245,16 @@ val ReaderModel.wayBackTitle: String?
  * To the page itself, the very same one, unless the voice has read on from it
  * meanwhile: the place that has been kept is then the voice's, and going back
  * to a page it has left would be going back over what the reader has heard.
+ * A reader who had scrolled away from the voice before they followed the link
+ * had left it to read on alone, and goes back to where they were looking.
  *
  * @return whether there was anywhere to go back to.
  */
 suspend fun ReaderModel.goBackFromLink(): Boolean {
     val origin = wayBack ?: return false
-    if (voicesOwnPlace() != null) {
+    // To the page with its sentence on it, which for a chapter that scrolls has
+    // to be the lines that were there, and not that sentence stood somewhere new.
+    if (backIsToTheVoice && !(scrolls && isVoiceStillOn(origin))) {
         endVisit()
         turnToNarration()
         return true
@@ -239,6 +269,17 @@ suspend fun ReaderModel.goBackFromLink(): Boolean {
         scheduleSave()
     }
     return true
+}
+
+/** Whether the voice has the place, and would have had the page with it but for the link. */
+private val ReaderModel.backIsToTheVoice: Boolean get() = !lookedAway && voicesOwnPlace() != null
+
+/** Whether the voice is on a sentence of the page that was left. */
+private fun ReaderModel.isVoiceStillOn(origin: ReaderVisit.Origin): Boolean {
+    val page = origin.page ?: return false
+    val voice = readalong?.activeEntry?.takeIf { it.textHref == origin.place.locator.href } ?: return false
+    val sentence = page.layout.fragmentRange(voice.fragmentId) ?: return false
+    return if (scrolls) sentence.intersection(page.seen).length > 0 else sentence.location in origin.place.range
 }
 
 /**
@@ -273,7 +314,10 @@ internal fun ReaderModel.stayAtLinkedPlace() {
     scheduleSave()
 }
 
-/** Whether the page on screen is the one a visit set out from. */
+/**
+ * Whether the page on screen is the one a visit set out from: in a chapter that
+ * scrolls, whether the line the reader was held by is in view.
+ */
 internal fun ReaderModel.isOn(origin: ReaderVisit.Origin): Boolean {
     val layout = layout ?: return false
     val page = origin.page ?: return false
@@ -314,9 +358,15 @@ internal fun ReaderModel.landed(because: PageMove, forward: Boolean) {
                 endVisit()
                 return
             }
-            // Scrolling, a turn is a whole chapter, and never made by accident.
-            val far = if (scrolls) ReaderVisit.TURNS_TO_STAY else 1
-            val turned = visit.copy(turns = visit.turns + if (forward) far else -far)
+            // Scrolling, a turn is a whole chapter, and never made by accident:
+            // as far as a screen is, whatever was turned before.
+            val turned = visit.copy(
+                turns = if (scrolls) {
+                    if (forward) ReaderVisit.TURNS_TO_STAY else -ReaderVisit.TURNS_TO_STAY
+                } else {
+                    visit.turns + if (forward) 1 else -1
+                },
+            )
             this.visit = turned
             if (turned.hasBecomeThePlace) stayAtLinkedPlace()
         }

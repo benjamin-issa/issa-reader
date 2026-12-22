@@ -162,6 +162,17 @@ internal class ReaderLinks(private val model: ReaderModel) {
         if (note != null) model.changingWhoMovesThePage { note = null }
     }
 
+    /**
+     * The reader has scrolled a chapter. A note open over it is put away, and a
+     * link still being looked up is let go; but the way back stays on show,
+     * which a turned page would hide: this is looking further down the same place.
+     */
+    fun pageScrolled() {
+        following?.cancel()
+        following = null
+        if (note != null) model.changingWhoMovesThePage { note = null }
+    }
+
     /** The controls came or went: from here the way back does as they do. */
     fun controlsToggled() {
         hasJustLanded = false

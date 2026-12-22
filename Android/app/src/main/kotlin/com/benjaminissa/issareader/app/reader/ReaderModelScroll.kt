@@ -64,6 +64,10 @@ class ScrollPlace internal constructor() {
     /** Whether a finger is on the page, or it is still moving from one: the voice does not move it from under them. */
     var isMoving: Boolean = false
 
+    /** Where it stood when it last came to rest, or was put somewhere: what a scroll set out from. */
+    internal var restedAt: Double = 0.0
+        private set
+
     /** Which laid-out chapter [content] was made from, and which cutting of it. */
     private var layout: ChapterLayout? = null
     private var pagination = -1
@@ -97,6 +101,11 @@ class ScrollPlace internal constructor() {
         this.top = extent.clamped(top)
         this.anchor = anchor
         page = layout.pageForViewport(this.top, extent.viewport)
+    }
+
+    /** The page stands still here. */
+    internal fun rest() {
+        restedAt = top
     }
 }
 
@@ -146,6 +155,7 @@ internal fun ReaderModel.landScrolled(page: Int, because: PageMove, offset: Int?
         }
         else -> scroll.put(line, character, layout)
     }
+    scroll.rest()
     return pageOfFirstLine(layout)
 }
 
@@ -183,6 +193,7 @@ fun ReaderModel.scrollBy(delta: Double): Double {
     if (to == scroll.top) return 0.0
     scroll.put(to, layout.characterAtOrBelow(to), layout)
     pageIndex = pageOfFirstLine(layout)
+    links.pageScrolled()
     // The reader's own move, whenever it comes to be saved, and nothing for
     // the next reflow to hold on to but where they stop.
     positionOrigin = PositionOrigin.CHOSEN
@@ -198,6 +209,10 @@ fun ReaderModel.scrollSettled() {
     if (!scrolls || layout == null) return
     clearSelectionIfStale()
     scrolledFromLink()
+    scroll.rest()
+    // The voice was not the page's to follow while they were looking at a
+    // linked place, and may be again now.
+    seeWhetherVoiceIsInView()
     scheduleSave()
     prefetchNeighbours()
 }
@@ -209,18 +224,35 @@ fun ReaderModel.scrollSettled() {
  */
 private fun ReaderModel.scrolledFromLink() {
     val origin = wayBack ?: return
-    if (isOn(origin)) {
-        endVisit(at = origin)
-        return
-    }
-    if (!isVisiting) {
-        // Reading on from a place that is already theirs.
+    val visit = visit
+    if (visit == null || hasScrolledBackTo(origin)) {
+        // Reading on from a place that is already theirs; or back at their own,
+        // by hand, and so not to the very line: where they stop is their move.
         endVisit()
         return
     }
-    val landed = landing?.offset?.let { layout?.offsetOfCharacter(it) } ?: 0.0
-    if (abs(scroll.top - scroll.extent.clamped(landed)) >= scroll.extent.viewport) stayAtLinkedPlace()
+    val landed = visit.landed.takeIf { it.chapter == chapterIndex }?.let { topOfLine(it.offset) }
+    if (landed == null || abs(scroll.top - landed) >= scroll.extent.viewport) stayAtLinkedPlace()
 }
+
+/**
+ * Whether the reader's own scrolling has brought them back to the line they
+ * left: to the top of the view, or past it.
+ *
+ * Its only being in view is not enough. A link can lead to a place less than a
+ * screen above, with the line the reader left still showing under it, and the
+ * first touch of the page would make that place theirs.
+ */
+private fun ReaderModel.hasScrolledBackTo(origin: ReaderVisit.Origin): Boolean {
+    val offset = origin.page?.offset ?: return false
+    if (chapterIndex != origin.place.chapter) return false
+    val own = topOfLine(offset) ?: return false
+    return (scroll.restedAt - own) * (scroll.top - own) <= 0
+}
+
+/** Where the top of the view is with a character's line at it, or as near as the end of the chapter lets it be. */
+private fun ReaderModel.topOfLine(offset: Int): Double? =
+    layout?.let { scroll.extent.clamped(if (offset <= 0) 0.0 else it.offsetOfCharacter(offset)) }
 
 /** Where a screen on or back begins; null at the end it is asked to go past. */
 fun ReaderModel.topOfNextScreen(forward: Boolean): Double? =

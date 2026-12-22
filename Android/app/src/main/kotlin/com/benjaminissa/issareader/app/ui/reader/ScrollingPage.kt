@@ -194,7 +194,8 @@ internal class ScrollingPage(
         val extent = model.scroll.extent
         val ends = buildSet {
             // A mouse scrolls by its wheel, which is never holding the page.
-            if (isMouse) return@buildSet
+            // And behind an open note the page is there to be looked at.
+            if (isMouse || model.links.note != null) return@buildSet
             if (extent.isAtStart(top) && model.hasChapter(forward = false)) add(ChapterPull.Edge.TOP)
             if (extent.isAtEnd(top) && model.hasChapter(forward = true)) add(ChapterPull.Edge.BOTTOM)
         }
