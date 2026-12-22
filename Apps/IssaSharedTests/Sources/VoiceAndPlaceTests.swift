@@ -1,4 +1,5 @@
 import Foundation
+import IssaAsk
 import IssaCore
 import IssaEPUB
 import IssaPlayback
@@ -106,6 +107,47 @@ struct VoiceElsewhereTests {
         model.cancelPendingSave()
         await model.saveProgress()
         #expect(told.saves.last?.locator.href == PageMoveTests.href(3))
+    }
+
+    /// With Follow narration off it was never what they were reading.
+    @Test("so does reading on beside a voice the page is not following", arguments: [true, false])
+    func readingOnBesideIt(follows: Bool) async throws {
+        let (model, told, opening) = try await LinkVisitTests.opened()
+        defer { opening.tearDown() }
+        model.style.followNarration = follows
+        try await LinkVisitTests.speak("c1s4", in: 1, of: model)
+        #expect(await model.visit(chapter: 2, fragment: "c3s5"))
+        await model.nextPage()
+        await model.nextPage()
+        #expect(model.isVisiting == follows)
+        model.cancelPendingSave()
+        await model.saveProgress()
+        guard !follows else { return }
+        #expect(told.saves.last?.locator.href == PageMoveTests.href(3))
+        try await LinkVisitTests.speak("c2s0", in: 2, of: model)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(model.chapterIndex == 2, "the page was thrown into the voice's chapter")
+    }
+
+    /// "Try again", from a page before the one the words were on.
+    @Test("words asked about on a later page take Ask no further than the page on screen")
+    func askingAgainFromBefore() async throws {
+        let (model, _, opening) = try await LinkVisitTests.opened()
+        defer { opening.tearDown() }
+        let here = try #require(model.readingBoundary())
+        await model.nextPage()
+        await model.nextPage()
+        let page = try #require(model.currentPage)
+        try LinkVisitTests.select(try #require(model.layout?.firstFragment(beginningOn: page)), in: model)
+        let words = try #require(model.askHighlight(userInitiatedOnly: true))
+        #expect(try #require(model.readingBoundary(reaching: words)).charOffset >= words.end)
+        model.clearSelection()
+        await model.previousPage()
+        await model.previousPage()
+        try #require(model.readingBoundary() == here)
+
+        #expect(model.readingBoundary(reaching: words) == here)
+        #expect(words.clamped(to: here) == nil)
     }
 
     @Test("a note opened and closed leaves the page, the place and Ask's boundary alone",
@@ -368,6 +410,49 @@ struct ScrollVoicePlaceTests {
         #expect(model.followSuspended)
     }
 
+    /// Words selected out ahead of the voice are what the reader has not got
+    /// to. Asked about, they would take the line with them, and everything
+    /// between it and them.
+    @Test("Ask reads no further than the voice for words selected ahead of it")
+    func askingAheadOfTheVoice() async throws {
+        let (model, opening, _) = try await playing("c1s4", in: 1)
+        defer { opening.tearDown() }
+        Scrolling.hand(model, to: model.scrollExtent.furthest / 2)
+        try #require(model.followSuspended)
+        let line = try #require(model.readingBoundary())
+        #expect(line.kind == .narratedSentence)
+
+        model.beginSelection(at: CGPoint(x: 120, y: Scrolling.setting.above + 200))
+        let selection = try #require(model.selection)
+        try #require(selection.location > line.charOffset)
+        #expect(model.askHighlight() == nil, "words past the voice went along with a question")
+        #expect(model.askHighlight(userInitiatedOnly: true) == nil)
+        let forced = AskHighlight(text: "ahead", spineIndex: model.chapterIndex, end: NSMaxRange(selection))
+        #expect(model.readingBoundary(reaching: forced) == line, "and took the line with them")
+
+        // In the chapter after the voice's, none of it at all.
+        model.clearSelection()
+        #expect(await model.turnChapter(forward: true))
+        try #require(model.chapterIndex == 1 && model.followSuspended)
+        model.beginSelection(at: CGPoint(x: 120, y: Scrolling.setting.above + 200))
+        try #require(model.selection != nil)
+        #expect(model.askHighlight() == nil)
+        let next = AskHighlight(text: "ahead", spineIndex: 1, end: 400)
+        #expect(model.readingBoundary(reaching: next)?.spineIndex == 0)
+
+        // In the one it has read, all of it; and with the page going with the
+        // voice again, whatever is on the screen, as it was before.
+        model.clearSelection()
+        #expect(await model.turnChapter(forward: false))
+        let layout = try #require(model.layout)
+        let spoken = try #require(layout.fragmentRange(for: "c1s4"))
+        Scrolling.hand(model, to: max(layout.offset(ofCharacter: spoken.location) - 60, 0))
+        #expect(await waitUntil { !model.followSuspended })
+        model.beginSelection(at: CGPoint(x: 120, y: Scrolling.setting.above + 300))
+        let onScreen = try #require(model.askHighlight())
+        #expect(try #require(model.readingBoundary(reaching: onScreen)).charOffset >= onScreen.end)
+    }
+
     /// Pulled at the end and let go short of the next chapter, and nudged.
     @Test("a voice that crosses into the next chapter while the page is held takes it along when it is let go",
           arguments: [0, 20])
@@ -425,6 +510,169 @@ struct ScrollVoicePlaceTests {
         await model.saveProgress()
         #expect(saves.made.last?.locator.href == PageMoveTests.href(3))
         #expect(saves.made.last?.origin == .chosen)
+    }
+
+    /// The voice comes to the end of its chapter, and by and by to theirs.
+    @Test("one reading a chapter of their own is not taken off it by a voice that crosses into another",
+          arguments: [true, false])
+    func crossingElsewhere(follows: Bool) async throws {
+        let (model, opening, saves) = try await playing("c1s39", in: 1)
+        defer { opening.tearDown() }
+        let revision = model.layoutRevision
+        model.style.followNarration = follows
+        // The switch sets the chapter again a moment later, and the page comes
+        // back to a whole line then.
+        if !follows { #expect(await waitUntil { model.layoutRevision != revision }) }
+        await model.go(toChapter: 2, fragment: "c3s4")
+        Scrolling.hand(model, to: model.scrollTop + 600)
+        let top = model.scrollTop
+
+        try await ScrollNarrationTests.voice(goesTo: "c2s0", in: 2, of: model)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(model.chapterIndex == 2, "the page was thrown into the voice's chapter")
+        try await ScrollNarrationTests.voice(goesTo: "c3s0", in: 3, of: model)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(model.chapterIndex == 2 && model.scrollTop == top, "the page was pulled to the voice")
+        // Nor by moving on ahead of it: they were never with it.
+        Scrolling.hand(model, to: top + 300)
+        #expect(!model.followSuspended)
+        model.cancelPendingSave()
+        await model.saveProgress()
+        #expect(saves.made.last?.origin == .chosen)
+        #expect(saves.made.last?.locator.locations?.charOffset == (try Scrolling.firstLine(model)))
+
+        // It reads its way to them, and takes the page along from there.
+        let layout = try #require(model.layout)
+        let here = try #require((0 ..< Scrolling.sentences).map { "c3s\($0)" }.first { fragment in
+            layout.fragmentRange(for: fragment).flatMap { layout.heights(of: $0) }
+                .map { model.scrollExtent.isWhole($0, from: model.scrollTop) } ?? false
+        })
+        try await ScrollNarrationTests.voice(goesTo: here, in: 3, of: model)
+        #expect(!model.readsWithoutVoice)
+        try await ScrollNarrationTests.voice(goesTo: "c3s39", in: 3, of: model)
+        #expect((model.scrollTop > top + 300) == follows)
+    }
+
+    /// It is the page they are at that Ask reads to, whether the voice has got
+    /// further through their chapter or not so far.
+    @Test("Ask reads to the page of one reading without the voice, not to the voice", arguments: ["c3s0", "c3s39"])
+    func askingWithoutTheVoice(arrivesAt: String) async throws {
+        let (model, opening, _) = try await playing("c1s4", in: 1)
+        defer { opening.tearDown() }
+        await model.go(toChapter: 2, fragment: "c3s14")
+        Scrolling.hand(model, to: model.scrollTop + 200)
+        let boundary = try #require(model.readingBoundary())
+        #expect(boundary.kind == .pageEnd)
+        try await ScrollNarrationTests.voice(goesTo: arrivesAt, in: 3, of: model)
+        #expect(model.readingBoundary() == boundary)
+    }
+
+    enum Named: CaseIterable { case skip, skipPaused, scrub, play }
+
+    @Test("a place they name to the voice, and Play, take the page to it", arguments: Named.allCases)
+    func calledBack(by named: Named) async throws {
+        let (model, opening, _) = try await playing("c1s4", in: 1)
+        defer { opening.tearDown() }
+        let readalong = try #require(model.readalong)
+        await model.go(toChapter: 2, fragment: "c3s14")
+        Scrolling.hand(model, to: model.scrollTop + 200)
+        try #require(model.readsWithoutVoice)
+        switch named {
+        case .skip: await readalong.skipBook(by: 14)
+        case .skipPaused:
+            readalong.player.pause()
+            await readalong.skipBook(by: 14)
+        case .scrub: await readalong.seek(toBookProgress: 0.5)
+        case .play:
+            readalong.player.pause()
+            await model.togglePlayback()
+        }
+        #expect(await waitUntil { model.currentSpineHref == readalong.activeEntry?.textHref })
+        #expect(!model.readsWithoutVoice)
+        #expect(await waitUntil {
+            guard let id = model.activeFragmentID, let lines = try? ScrollNarrationTests.lines(of: id, in: model)
+            else { return false }
+            return model.scrollExtent.isInView(lines, from: model.scrollTop)
+        })
+    }
+
+    /// Reading on from a link, beside a voice in a chapter they have left.
+    @Test("nor is one reading on from a link", arguments: [true, false])
+    func crossingAfterALink(byThePull: Bool) async throws {
+        let (model, opening, saves) = try await playing("c1s39", in: 1)
+        defer { opening.tearDown() }
+        model.style.followNarration = false
+        #expect(await model.visit(chapter: 2, fragment: "c3s4"))
+        if byThePull {
+            #expect(await model.turnChapter(forward: false))
+            #expect(await model.turnChapter(forward: true))
+        } else {
+            Scrolling.hand(model, to: model.scrollTop + Scrolling.size.height + 40)
+        }
+        try #require(!model.isVisiting)
+        try await ScrollNarrationTests.voice(goesTo: "c2s0", in: 2, of: model)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(model.chapterIndex == 2, "the page was thrown into the voice's chapter")
+        model.cancelPendingSave()
+        await model.saveProgress()
+        #expect(saves.made.last?.locator.href == PageMoveTests.href(3))
+    }
+
+    @Test("a chapter pulled past from where a link led is their place, with the voice left behind and paused")
+    func pastWhereALinkLed() async throws {
+        let (model, opening, _) = try await playing("c1s4", in: 1)
+        defer { opening.tearDown() }
+        Scrolling.hand(model, to: model.scrollExtent.furthest / 2)
+        try #require(model.followSuspended)
+        #expect(await model.visit(chapter: 1, fragment: "c2s14"))
+        model.readalong?.player.pause()
+        #expect(await model.turnChapter(forward: true))
+        #expect(!model.isVisiting && !model.followSuspended)
+        let boundary = try #require(model.readingBoundary(), "Ask had nowhere to read to")
+        #expect(boundary.spineIndex == 2 && boundary.kind == .pageEnd)
+    }
+
+    /// Started again from headphones, which tell the page nothing.
+    @Test("with pages, the page goes with the voice again from a page its sentence is on")
+    func pagesAndTheVoiceAgain() async throws {
+        let (model, opening, _) = try await playing("c1s4", in: 1)
+        defer { opening.tearDown() }
+        Scrolling.hand(model, to: model.scrollExtent.furthest)
+        try #require(model.followSuspended)
+        model.readalong?.player.pause()
+        await model.show(nil, size: Scrolling.size)
+        let page = model.pageIndex
+        try await ScrollNarrationTests.voice(goesTo: "c1s5", in: 1, of: model)
+        #expect(model.followSuspended && model.pageIndex == page, "it is not on this page")
+        let onScreen = try #require(model.currentPage)
+        let shown = try #require(model.layout?.firstFragment(beginningOn: onScreen))
+        try await ScrollNarrationTests.voice(goesTo: shown, in: 1, of: model)
+        #expect(!model.followSuspended && model.pageIndex == page)
+    }
+
+    /// The way out of Scroll with the voice paused behind.
+    @Test("pages turned after a voice was scrolled away from and paused are the reader's, for Ask too")
+    func pagesAfterwards() async throws {
+        let (model, opening, saves) = try await playing("c1s4", in: 1)
+        defer { opening.tearDown() }
+        Scrolling.hand(model, to: model.scrollExtent.furthest / 2)
+        try #require(model.followSuspended)
+        model.readalong?.player.pause()
+        await model.show(nil, size: Scrolling.size)
+        #expect(model.readingBoundary()?.kind == .narratedSentence, "nobody has turned a page yet")
+
+        await model.nextPage()
+
+        #expect(!model.followSuspended)
+        let page = try #require(model.currentPage)
+        let boundary = try #require(model.readingBoundary(), "Ask had nowhere to read to")
+        #expect(boundary.kind == .pageEnd && boundary.charOffset > page.characterRange.location)
+        let shown = try #require(model.layout?.firstFragment(beginningOn: page))
+        try LinkVisitTests.select(shown, in: model)
+        #expect(model.askHighlight(userInitiatedOnly: true) != nil)
+        model.cancelPendingSave()
+        await model.saveProgress()
+        #expect(saves.made.last?.locator.locations?.charOffset == page.characterRange.location)
     }
 
     @Test("going back a chapter from the sentence being read leaves the place with the voice")

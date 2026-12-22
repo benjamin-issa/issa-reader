@@ -111,8 +111,8 @@ data class AskHighlight(
 ) {
     /**
      * The highlight as far as [boundary] reaches, or null when none of it
-     * is before it: Android's own, with no Swift counterpart (the 11 Dec
-     * review of PR #27, finding 7).
+     * is before it (the 11 Dec review of PR #27, finding 7). Android's
+     * first; Swift has had it since 1.13.0.
      *
      * Applied on every send. A highlight attached at one place and sent
      * from another — "Try again" after going back to an earlier chapter —

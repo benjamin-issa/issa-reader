@@ -415,7 +415,12 @@ extension ReaderModel {
     ///   now was left behind only if the page was going with it then; a reader
     ///   who had gone to this chapter without it is reading this one.
     func suspendFollowingIfScrolledAway(from voice: VoiceAtPage?) {
-        let isLeft = narratedLines.map { !scrollExtent.isInView($0, from: scrollTop) }
+        let isInView = narratedLines.map { scrollExtent.isInView($0, from: scrollTop) }
+        let isElsewhere = isPlaying && isInView == nil && !followSuspended
+            && voice.map { $0.entry != nil && !$0.wasHere } == true
+        readsWithoutVoice = isElsewhere || (readsWithoutVoice && isPlaying && isInView != true)
+        guard !readsWithoutVoice else { return }
+        let isLeft = isInView.map { !$0 }
             ?? (followSuspended || voice?.wasHere == true)
         let away = isPlaying && style.followNarration && isLeft
         if followSuspended != away { followSuspended = away }
@@ -424,11 +429,19 @@ extension ReaderModel {
     /// The voice went on to another sentence. When the reader is somewhere else
     /// and it has read its way to them, it takes the page with it again.
     func voiceReachedScreen() {
-        guard followSuspended, scroll != nil, !scrollIsHeld, let lines = narratedLines else { return }
-        let extent = scrollExtent
-        let whole = lines.upperBound - lines.lowerBound > extent.viewport
-            ? extent.isInView(lines, from: scrollTop) : extent.isWhole(lines, from: scrollTop)
-        if whole { followSuspended = false }
+        guard followSuspended || readsWithoutVoice, !scrollIsHeld else { return }
+        if scroll != nil {
+            guard let lines = narratedLines else { return }
+            let extent = scrollExtent
+            let whole = lines.upperBound - lines.lowerBound > extent.viewport
+                ? extent.isInView(lines, from: scrollTop) : extent.isWhole(lines, from: scrollTop)
+            guard whole else { return }
+        } else {
+            guard let page = activeFragmentID.flatMap({ layout?.page(containingFragment: $0) }),
+                  isShown(page: page.index) else { return }
+        }
+        readsWithoutVoice = false
+        if followSuspended { followSuspended = false }
     }
 
     // MARK: - The chapters either side

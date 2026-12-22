@@ -448,7 +448,7 @@ public actor AskEngine {
         // turns and their cited excerpts carried in front of it.
         let restates = conversation?.hasHistory == true
         let sanitised = QueryTerms.sanitise(question)
-        let highlightText: String? = highlight.flatMap { raw in
+        let highlightText: String? = highlight?.clamped(to: boundary).flatMap { raw in
             let trimmed = raw.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return nil }
             return AskPromptBuilder.fittedHighlight(trimmed, contextSize: builderContextSize)

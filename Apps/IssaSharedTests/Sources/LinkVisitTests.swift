@@ -807,7 +807,8 @@ struct SuspendedPlaceTests {
         #expect(model.readersPlace()?.offset == model.currentPage?.characterRange.location)
     }
 
-    @Test("a selection there may still be asked about, and Ask's boundary is the voice's")
+    /// The words selected there are past the voice, so past what was heard.
+    @Test("a selection there is not asked about, and Ask's boundary is the voice's")
     func askWhileSuspended() async throws {
         let (model, _, opening) = try await LinkVisitTests.opened()
         defer { opening.tearDown() }
@@ -820,7 +821,7 @@ struct SuspendedPlaceTests {
         let page = try #require(model.currentPage)
         let shown = try #require(model.layout?.firstFragment(beginningOn: page))
         try LinkVisitTests.select(shown, in: model)
-        #expect(model.askHighlight(userInitiatedOnly: true) != nil)
+        #expect(model.askHighlight(userInitiatedOnly: true) == nil)
         model.readalong?.player.pause()
 
         #expect(boundary.kind == .narratedSentence)

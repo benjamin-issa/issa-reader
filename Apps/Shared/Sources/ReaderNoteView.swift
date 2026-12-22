@@ -35,6 +35,10 @@ struct ReaderNoteView: View {
     let presentation: NotePresentation
     /// The window it is over.
     let window: CGSize
+    /// How much of the window's width the system keeps clear at its sides: the
+    /// cameras' side of an iPhone Duo held closed. A panel is as wide as the
+    /// window and what is in it is not.
+    let sides: CGFloat
     let onFollow: (ChapterLink) -> Void
 
     /// The buttons' height, once drawn: it is part of how tall the panel
@@ -50,7 +54,7 @@ struct ReaderNoteView: View {
 
     private var width: CGFloat {
         switch presentation {
-        case .panel: window.width
+        case .panel: max(window.width - sides, 1)
         case .popover: min(Self.popoverWidth, window.width - 2 * Metrics.screenMargin)
         }
     }

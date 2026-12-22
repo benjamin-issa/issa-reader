@@ -4,7 +4,10 @@ import IssaCore
 import IssaEPUB
 import IssaPlayback
 import IssaRender
+import IssaUI
+import SwiftUI
 import Testing
+import UIKit
 
 @testable import IssaReader_iOS
 
@@ -704,5 +707,65 @@ struct LinksSettingTests {
           ])
     func panelOrPopover(width: Double, presentation: NotePresentation) {
         #expect(NotePresentation.of(windowWidth: width) == presentation)
+    }
+}
+
+/// The note itself, in a window with one side kept clear for the cameras, as
+/// an iPhone Duo's is when it is held closed.
+@Suite("A note beside the cameras", .serialized)
+@MainActor
+struct NoteBesideTheCamerasTests {
+    /// The columns of a picture that anything is drawn in.
+    private func inked(_ view: UIView) throws -> (first: CGFloat, last: CGFloat) {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let image = UIGraphicsImageRenderer(size: view.bounds.size, format: format).image { _ in
+            view.drawHierarchy(in: view.bounds, afterScreenUpdates: true)
+        }
+        let picture = try #require(image.cgImage)
+        let width = picture.width, height = picture.height
+        var bytes = [UInt8](repeating: 0, count: width * height * 4)
+        try bytes.withUnsafeMutableBytes { buffer in
+            let context = try #require(CGContext(
+                data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.draw(picture, in: CGRect(x: 0, y: 0, width: width, height: height))
+        }
+        // The page's own colour, from under the note.
+        let page = (height - 4) * width * 4 + 4 * (width / 2)
+        let columns = (0 ..< width).filter { x in
+            (0 ..< height).contains { y in
+                let at = (y * width + x) * 4
+                return (0 ..< 3).contains { abs(Int(bytes[at + $0]) - Int(bytes[page + $0])) > 40 }
+            }
+        }
+        return (CGFloat(try #require(columns.first)), CGFloat(try #require(columns.last)))
+    }
+
+    /// The Duo's cameras' side, and a phone with nothing at its sides.
+    @Test("a note's panel keeps its words and its buttons clear of both sides", arguments: [84.0, 0])
+    func clearOfBothSides(side: CGFloat) async throws {
+        let (model, _, opening) = try await LinkedBook.opened()
+        defer { opening.tearDown() }
+        #expect(await model.follow(model.shownLinks[1]) == nil)
+        let open = try #require(model.openNote)
+        let window = CGSize(width: 466, height: 678)
+        let view = ReaderNoteView(
+            model: model, open: open, presentation: .panel, window: window, sides: side, onFollow: { _ in })
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let shown = UIWindow(windowScene: scene)
+        shown.frame = CGRect(x: 0, y: 0, width: window.width, height: 340)
+        let host = UIHostingController(rootView: view)
+        host.additionalSafeAreaInsets = UIEdgeInsets(top: 0, left: 0, bottom: 0, right: side)
+        shown.rootViewController = host
+        shown.isHidden = false
+        defer { shown.isHidden = true }
+        shown.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(300))
+
+        let ink = try inked(host.view)
+        #expect(ink.first >= Metrics.spacing24 - 2, "it is cut off at its left edge")
+        #expect(ink.last <= window.width - side - Metrics.spacing24 + 2, "it runs under the cameras")
+        #expect(ink.last > window.width - side - 3 * Metrics.spacing24, "it does not fill its room")
     }
 }
