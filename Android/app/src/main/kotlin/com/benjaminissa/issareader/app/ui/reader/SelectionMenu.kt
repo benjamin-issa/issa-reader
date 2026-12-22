@@ -34,7 +34,9 @@ import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import com.benjaminissa.issareader.app.model.Clipboard
 import com.benjaminissa.issareader.app.reader.ReaderModel
+import com.benjaminissa.issareader.app.reader.lookUpTerm
 import com.benjaminissa.issareader.core.model.Annotation
+import com.benjaminissa.issareader.render.LookUpTerm
 import com.benjaminissa.issareader.render.ReaderTheme
 import com.benjaminissa.issareader.ui.EInk
 import com.benjaminissa.issareader.ui.Metrics
@@ -54,9 +56,17 @@ internal val EInkHighlightTint = Annotation.Tint.entries.first()
  * reader's theme has nothing to do with the device's.
  *
  * @param onAsk Ask about the selection (PR #27), where Ask is offered.
+ * @param onLookUp the meaning of the word pressed, offered where there is one
+ *   word or a short phrase to look up. Null where the app has no dictionary or
+ *   the reader has turned this off.
  */
 @Composable
-internal fun SelectionMenu(model: ReaderModel, modifier: Modifier = Modifier, onAsk: (() -> Unit)? = null) {
+internal fun SelectionMenu(
+    model: ReaderModel,
+    modifier: Modifier = Modifier,
+    onAsk: (() -> Unit)? = null,
+    onLookUp: ((LookUpTerm) -> Unit)? = null,
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val theme = model.style.theme
@@ -67,7 +77,8 @@ internal fun SelectionMenu(model: ReaderModel, modifier: Modifier = Modifier, on
             .background(theme.background.color, CircleShape)
             .border(if (theme.isEInk) EInk.outline else 1.dp, theme.ink(0.15).color, CircleShape)
             .padding(horizontal = Metrics.spacing8, vertical = Metrics.spacing4),
-        horizontalArrangement = Arrangement.spacedBy(Metrics.spacing4),
+        // Six of E-Ink mode's larger targets are as wide as the smallest phone, with nothing between them.
+        horizontalArrangement = Arrangement.spacedBy(if (theme.isEInk) 0.dp else Metrics.spacing4),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         MenuGlyph(Symbols.docOnDoc, "Copy", theme) {
@@ -101,6 +112,10 @@ internal fun SelectionMenu(model: ReaderModel, modifier: Modifier = Modifier, on
                     )
                 }
             }
+        }
+        val term = if (onLookUp != null) model.lookUpTerm else null
+        if (onLookUp != null && term != null) {
+            MenuGlyph(Symbols.characterBookClosed, "Look Up", theme, tag = "reader.selection.lookUp") { onLookUp(term) }
         }
         if (model.hasNarration) {
             MenuGlyph(Symbols.playCircle, "Play", theme) {

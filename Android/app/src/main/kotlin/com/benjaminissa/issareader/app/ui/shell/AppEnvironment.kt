@@ -93,6 +93,7 @@ class AppEnvironment(
                     ask = graph.ask,
                     fontImport = graph.fontImport,
                     local = graph.local,
+                    dictionary = graph.dictionary,
                 )
             },
             localBook = { uuid -> graph.local.book(uuid)?.let { LocalReaderBook(it, graph.local) } },

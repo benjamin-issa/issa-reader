@@ -18,6 +18,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import com.benjaminissa.issareader.app.reader.ReaderModel
+import com.benjaminissa.issareader.app.reader.placeTitle
 import com.benjaminissa.issareader.render.NarratedPassage
 import com.benjaminissa.issareader.render.ReaderTheme
 import com.benjaminissa.issareader.ui.Metrics
@@ -46,7 +47,7 @@ fun NarratedPassageView(model: ReaderModel, modifier: Modifier = Modifier) {
             .testTag("reader.narratedPassage"),
         verticalArrangement = Arrangement.spacedBy(Metrics.spacing12),
     ) {
-        val title = model.chapterTitle
+        val title = model.placeTitle
         if (title.isNotEmpty()) {
             BasicText(
                 title.uppercase(),

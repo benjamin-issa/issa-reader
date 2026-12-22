@@ -90,6 +90,8 @@ import com.benjaminissa.issareader.app.ask.AskCoordinator
 import com.benjaminissa.issareader.app.ask.askHighlight
 import com.benjaminissa.issareader.app.ask.idleSelectionHighlight
 import com.benjaminissa.issareader.app.local.LocalLibrary
+import com.benjaminissa.issareader.app.lookup.DefinitionHandOff
+import com.benjaminissa.issareader.app.lookup.EnglishDictionary
 import com.benjaminissa.issareader.app.model.AppModel
 import com.benjaminissa.issareader.app.model.CustomFonts
 import com.benjaminissa.issareader.app.model.FontImport
@@ -97,6 +99,10 @@ import com.benjaminissa.issareader.app.model.NowPlayingController
 import com.benjaminissa.issareader.app.model.PlaybackSettings
 import com.benjaminissa.issareader.app.reader.PageSize
 import com.benjaminissa.issareader.app.reader.ReaderModel
+import com.benjaminissa.issareader.app.reader.isVisiting
+import com.benjaminissa.issareader.app.reader.language
+import com.benjaminissa.issareader.app.reader.narrowSelection
+import com.benjaminissa.issareader.app.reader.placeChapterIndex
 import com.benjaminissa.issareader.app.reader.ReaderOverflow
 import com.benjaminissa.issareader.app.reader.TopBarFit
 import com.benjaminissa.issareader.app.ui.ask.AskPillState
@@ -107,12 +113,14 @@ import com.benjaminissa.issareader.app.ui.ask.IndexingMark
 import com.benjaminissa.issareader.app.ui.ask.IndexingMarkSize
 import com.benjaminissa.issareader.app.ui.ask.pillState
 import com.benjaminissa.issareader.app.ui.ask.showsBadge
+import com.benjaminissa.issareader.app.ui.lookup.LookUpSheet
 import com.benjaminissa.issareader.app.ui.settings.ReadingSettings
 import com.benjaminissa.issareader.ask.AskHighlight
 import com.benjaminissa.issareader.core.KeyValueStore
 import com.benjaminissa.issareader.playback.PlaybackAction
 import com.benjaminissa.issareader.app.ui.shell.LocalAdaptiveSignals
 import com.benjaminissa.issareader.render.AdaptiveLayout
+import com.benjaminissa.issareader.render.LookUpTerm
 import com.benjaminissa.issareader.render.ReaderChrome
 import com.benjaminissa.issareader.render.ReaderLayout
 import com.benjaminissa.issareader.render.ReaderStyle
@@ -157,10 +165,12 @@ class ReaderEnvironment(
     val fontImport: FontImport = FontImport(CustomFonts(fonts), contentResolver = null),
     /** The reader's own books, which a series may run through as well as the server's. */
     val local: LocalLibrary? = null,
+    /** What Look Up answers from. Null where the app has no dictionary, and Look Up is not offered. */
+    val dictionary: EnglishDictionary? = null,
 )
 
 /** The sheets the reader presents, one at a time. */
-enum class ReaderSheetKind { CONTENTS, SEARCH, MARKS, TYPOGRAPHY, ASK }
+enum class ReaderSheetKind { CONTENTS, SEARCH, MARKS, TYPOGRAPHY, ASK, LOOK_UP }
 
 /** The first-run guide's flags, the iPhone's keys. */
 internal const val SEEN_COACH_KEY = "issa.hasSeenReaderCoach"
@@ -221,6 +231,9 @@ fun ReaderView(
     // A sheet asked for. Ask, from the sparkle, the voice launch or a
     // keyboard shortcut, takes the reader's own selection along unless an
     // answer is being worked out or waiting to be read.
+    // The word Look Up was asked about, while its sheet is up.
+    var lookedUp by remember { mutableStateOf<LookUpTerm?>(null) }
+
     fun present(kind: ReaderSheetKind) {
         if (kind == ReaderSheetKind.ASK) openAsk(environment.ask?.let { model.idleSelectionHighlight(it.job(uuid)) }) else sheet = kind
     }
@@ -239,7 +252,7 @@ fun ReaderView(
         // chapter turned, and told when the reader leaves. Whether it is
         // indexed at all is the coordinator's to decide, each time.
         val ready = model.phase == ReaderModel.Phase.Ready
-        LaunchedEffect(ask, model, ready, model.chapterIndex) { if (ready) ask.readerShowing(model) }
+        LaunchedEffect(ask, model, ready, model.placeChapterIndex) { if (ready) ask.readerShowing(model) }
         DisposableEffect(ask, model) { onDispose { ask.readerClosed(uuid) } }
     }
 
@@ -249,12 +262,17 @@ fun ReaderView(
     // settings survive a change of default.
     fun applyStyle() = model.followPage(settings)
     LaunchedEffect(model) {
-        snapshotFlow { settings.pageStyle(uuid) to settings.einkNarrationMark }.collect { applyStyle() }
+        snapshotFlow { Triple(settings.pageStyle(uuid), settings.einkNarrationMark, settings.followsLinks) }.collect { applyStyle() }
     }
 
     // The back gesture closes the book, as the iPhone's swipe from the edge
     // dismisses its cover. A sheet takes the gesture first.
-    BackHandler(enabled = sheet == null) { onClose() }
+    BackHandler(enabled = sheet == null && model.links.note == null) { onClose() }
+    // From a linked place it goes back to the reader's own first.
+    BackHandler(enabled = sheet == null && model.links.note == null && model.isVisiting) { model.links.goBack() }
+    // An open note's panel takes the gesture itself, once it is up. Until then
+    // it is this one's, or it would close the book.
+    BackHandler(enabled = model.links.note != null) { model.links.closeNote() }
     // And the question about a newer place before either: back is Stay Here,
     // never closing the book. Registered after the reader's own, so it is
     // asked first; the dialog's window takes the gesture itself while it has
@@ -264,6 +282,15 @@ fun ReaderView(
         latestPlaceOffer?.let { model.answerLatestPlace(it, goThere = false) }
     }
 
+    // A sheet takes the place a note has over the page, so the note gives way to
+    // it. And a link that leaves the book needs a window to open its app from.
+    LaunchedEffect(sheet) { if (sheet != null) model.links.closeNote() }
+    DisposableEffect(model, context) {
+        model.links.openOutside = context::openOutside
+        onDispose { model.links.openOutside = null }
+    }
+    LinkAnnouncements(model)
+
     // Visibility is the whole screen's: the app learns which book is on screen
     // — which is what holds the display awake — while it is still opening.
     DisposableEffect(model) {
@@ -271,6 +298,9 @@ fun ReaderView(
         model.readAlongTipStore = environment.defaults
         model.setReaderVisible(true)
         onDispose {
+            // Closed, and not only built again for a change of the system's
+            // theme or type size, which leaves the reader looking at it.
+            if (context.findActivity()?.isChangingConfigurations != true) model.readerLeft()
             model.setReaderVisible(false)
             environment.appScope.launch { model.saveProgress() }
             // Released only if nothing is playing it, and a turn later, so the
@@ -287,6 +317,8 @@ fun ReaderView(
     val showsZones = !seenCoach
     val showsTip = model.hasNarration && !seenTip
     val coachShowing = model.phase == ReaderModel.Phase.Ready && (showsZones || showsTip)
+    // A tap that gets to the page past any of these is not meant for a link under it.
+    SideEffect { model.links.isCovered = sheet != null || latestPlaceOffer != null || coachShowing }
 
     // The setting *and* the device: the sparkle shows only where Ask can run.
     val showsAsk = environment.ask?.isOffered == true
@@ -428,8 +460,17 @@ fun ReaderView(
                     onSheet = ::present,
                     onOpenPlayer = onOpenPlayer,
                     // Ask in the selection menu: about the selection itself,
-                    // a Find-in-Book hit's included.
-                    onAskAbout = if (showsAsk) ({ openAsk(model.askHighlight()) }) else null,
+                    // a Find-in-Book hit's included. Not at a linked place,
+                    // whose words are past the reader's own.
+                    onAskAbout = if (showsAsk && !model.isVisiting) ({ openAsk(model.askHighlight()) }) else null,
+                    onLookUp = if (settings.showsLookUp && environment.dictionary != null) {
+                        { term ->
+                            lookedUp = term
+                            sheet = ReaderSheetKind.LOOK_UP
+                        }
+                    } else {
+                        null
+                    },
                 )
             }
         }
@@ -494,6 +535,8 @@ fun ReaderView(
         }
 
         BookTitleCaption(model, titlePlacement, band = edges.bottom, row = titleRow, overPage = fillsScreen, Modifier.align(Alignment.BottomCenter))
+
+        NotePanel(model, windowHeight = maxHeight)
 
         if (coachShowing) {
             ReaderCoachOverlay(
@@ -578,6 +621,20 @@ fun ReaderView(
                     sheet = null
                     attached = null
                 }
+            } else {
+                LaunchedEffect(Unit) { sheet = null }
+            }
+        }
+        ReaderSheetKind.LOOK_UP -> {
+            val term = lookedUp
+            val dictionary = environment.dictionary
+            if (term != null && dictionary != null) {
+                LookUpSheet(
+                    term, model.language, dictionary,
+                    // Over the reader's own window, which is where another app comes back to.
+                    remember(context) { DefinitionHandOff(context) },
+                    onFound = { model.narrowSelection(it.range) },
+                ) { sheet = null }
             } else {
                 LaunchedEffect(Unit) { sheet = null }
             }
@@ -1088,6 +1145,7 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 internal fun ReaderModel.followPage(settings: PlaybackSettings) {
     style = settings.pageStyle(book.uuid).copy(publisherFamily = style.publisherFamily)
     narrationMark = settings.einkNarrationMark
+    followsLinks = settings.followsLinks
 }
 
 /**

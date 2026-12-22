@@ -151,6 +151,15 @@ internal fun ReadingSettingsScreen(
             }
         }
 
+        paperSection(key = "inTheText", header = "In the text", footer = ReadingSettings.IN_THE_TEXT_NOTE) {
+            row {
+                ToggleRow("Links and footnotes", settings.followsLinks, { settings.followsLinks = it })
+            }
+            row {
+                ToggleRow("Look Up", settings.showsLookUp, { settings.showsLookUp = it })
+            }
+        }
+
         paperSection(
             key = "readAlong",
             header = "Read-along",
@@ -217,6 +226,10 @@ internal object ReadingSettings {
     }
 
     const val BOOK_TITLE_NOTE = "Show book title prints the title in small type under the controls at the foot of the page, wherever there is room for it."
+
+    const val IN_THE_TEXT_NOTE =
+        "Tap a footnote to read it without leaving your page. Web links open in your browser. " +
+            "Look Up's meanings come from this phone. “Open in another app” gives that app the word."
 
     /** Phones only: from 600 dp of smallest width a screen is a tablet, as `LocalDevice.noun` decides. */
     fun offersBookTitle(smallestScreenWidthDp: Int): Boolean = smallestScreenWidthDp < 600

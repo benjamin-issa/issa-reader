@@ -10,6 +10,7 @@ import com.benjaminissa.issareader.app.model.SeriesEbookHost
 import com.benjaminissa.issareader.app.model.PlaybackSettings
 import com.benjaminissa.issareader.app.model.SignOutCentre
 import com.benjaminissa.issareader.app.reader.ReaderModel
+import com.benjaminissa.issareader.app.reader.placeChapterIndex
 import com.benjaminissa.issareader.ask.AnswerModel
 import com.benjaminissa.issareader.ask.AskAnswerer
 import com.benjaminissa.issareader.ask.AskAvailability
@@ -1444,7 +1445,9 @@ class AskCoordinator(
      * whenever one of its halves changes ([syncIndexing]).
      */
     fun readerShowing(model: ReaderModel) {
-        readerShowing(model.askBookSource() ?: return, model.chapterIndex)
+        // The reader's chapter, which is not the one on screen while they look
+        // at a linked place further on: nothing is read ahead of them for that.
+        readerShowing(model.askBookSource() ?: return, model.placeChapterIndex)
     }
 
     fun readerShowing(source: BookSource, chapterIndex: Int) {

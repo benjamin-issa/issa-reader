@@ -20,8 +20,8 @@ import kotlin.time.Duration.Companion.milliseconds
  * Android twin of `FollowSuspendedTests` in `PageMoveTests.swift`, with the
  * place that is saved meanwhile.
  *
- * Nothing in the app asks for this yet. Links and the scrolling page will, and
- * both need the same things held: a sentence that moves the page within the
+ * An open note and a visit to a linked place ask for it, and the scrolling page
+ * will. All need the same things held: a sentence that moves the page within the
  * chapter, a chapter's end that loads the next one over it, and the reader's
  * place, which goes on with the voice.
  */
@@ -117,11 +117,16 @@ class FollowSuspendedTest : AppSuite() {
     fun `the reader's screen being built again does not take the page to the voice`() = ThreeNarratedChapters.run { open ->
         val reading = open(null)
         val model = reading.model
+        // Playing: a paused voice leaves the page alone in any case. And
+        // playing already when the page is moved away, since Play brings it back.
+        suspend fun voiceOn(sentence: String, chapter: Int) {
+            val entry = checkNotNull(model.timeline?.exactEntryForFragment(sentence, href(chapter)))
+            assertTrue(checkNotNull(model.readalong).play(entry))
+            givenTimeToCross()
+        }
+        voiceOn("c1s0", chapter = 1)
         model.followSuspended = true
-        // Playing: a paused voice leaves the page alone in any case.
-        val entry = checkNotNull(model.timeline?.exactEntryForFragment("c2s20", href(2)))
-        assertTrue(checkNotNull(model.readalong).play(entry))
-        givenTimeToCross()
+        voiceOn("c2s20", chapter = 2)
         val here = model.pageKey
         assertEquals(0, model.chapterIndex)
 

@@ -11,6 +11,7 @@ import com.benjaminissa.issareader.app.model.CoverCache
 import com.benjaminissa.issareader.app.model.NowPlayingController
 import com.benjaminissa.issareader.app.model.NowPlayingSink
 import com.benjaminissa.issareader.app.model.PlaybackSettings
+import com.benjaminissa.issareader.app.reader.placeInContents
 import com.benjaminissa.issareader.core.diagnostics.IssaLog
 import com.benjaminissa.issareader.core.model.Book
 import com.benjaminissa.issareader.core.sync.CarCatalogue
@@ -159,14 +160,15 @@ internal class AppMediaHost(private val graph: AppGraph, override val carPresenc
         app.listening?.let { return it.chapterIndex }
         val reader = app.reader ?: return null
         val epubPackage = reader.epubPackage ?: return null
-        // By the page's place in its file, not the file alone: several
+        // By the place's own offset in its file, not the file alone: several
         // chapters can share one, and each has its own row.
-        val layout = reader.layout
+        val place = reader.placeInContents
         return AutoChapters.currentIndex(
             AutoChapters.entries(epubPackage),
-            spineIndex = reader.chapterIndex,
-            offset = reader.currentPage?.characterRange?.location ?: 0,
-        ) { layout?.fragmentRange(it)?.location }
+            spineIndex = place.chapter,
+            offset = place.offset,
+            location = place.fragmentOffset,
+        )
     }
 
     override suspend fun playChapter(index: Int) {
