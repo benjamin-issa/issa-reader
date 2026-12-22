@@ -540,7 +540,7 @@ object AskAICopy {
             MODEL_FOOTER_PLAN, MODEL_FOOTER_KEY,
             MANAGE_MAKE_DEFAULT_OFF, manageFooterSignIn(noun), manageFooterKey(noun), SIGN_OUT_BODY,
             CAPTION_CHATGPT, NUDGE_BODY,
-            AskCopy.promise(noun),
+            AskCopy.promise(noun), AskCopy.notDownloaded(noun),
             SearchModelCopy.factLeaves(noun), SearchModelCopy.FACT_TOKENS, SearchModelCopy.pageLeaves(noun),
             SearchModelCopy.PAGE_TOKENS, SearchModelCopy.SOURCE, SearchModelCopy.MOBILE_DATA_NOTE,
             SearchModelCopy.disclosure("164.6 MB"), SearchModelCopy.readyWhy(noun), SearchModelCopy.removeMessage("164.6 MB", noun),
