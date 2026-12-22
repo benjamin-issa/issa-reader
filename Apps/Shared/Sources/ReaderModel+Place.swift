@@ -26,6 +26,10 @@ struct ReaderPlace {
     var offset: Int?
     /// The characters it covers: a page's, or a sentence's.
     var characters: NSRange
+    /// The first line of them alone, in a chapter that scrolls: a place already
+    /// saved is still this one only from inside that. Half a screen back is a
+    /// place of its own there, though the line saved before it is in view.
+    var line: NSRange?
     /// How far through the whole book it is.
     var overall: Double
     /// Whether the voice is there, playing or paused, so that its sentence is
@@ -343,8 +347,7 @@ extension ReaderModel {
     }
 
     /// The reader's finger has moved a page that scrolls, and it has come to
-    /// rest. For the scrolling page, which has no turns to count; nothing calls
-    /// it until there is one.
+    /// rest. For the scrolling page, which has no turns to count.
     ///
     /// - Parameter screens: how far that is from where the last link landed.
     ///   A full screen is what two turns are to a page.

@@ -46,6 +46,18 @@ struct PagePlacement: Equatable, Sendable {
         divider = spread.divider - start
     }
 
+    /// The one column of a chapter that scrolls, and the page a finger lands on
+    /// there: `ReaderModel.pageUnderFinger`, which begins where the drawing
+    /// does and not where the reading does.
+    ///
+    /// - Parameter above: how far above the page view the drawing begins, behind
+    ///   the bars.
+    init(column: ScrollColumn, above: CGFloat) {
+        origin = CGPoint(x: column.x, y: -above)
+        facingOrigin = nil
+        divider = .infinity
+    }
+
     private func origin(facing: Bool) -> CGPoint {
         facing ? facingOrigin ?? origin : origin
     }
@@ -81,7 +93,8 @@ extension ReaderModel {
     /// for.
     func viewRects(forRange range: NSRange, placedBy placement: PagePlacement) -> [CGRect] {
         guard let layout else { return [] }
-        return zip(shownPages, [false, true]).flatMap { page, facing in
+        let pages = pageUnderFinger.map { [$0] } ?? shownPages
+        return zip(pages, [false, true]).flatMap { page, facing in
             layout.rects(forRange: range, on: page)
                 // A line that ends exactly where the page begins is counted
                 // among the page's own, which the page's clip hides when it is
