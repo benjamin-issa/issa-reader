@@ -287,10 +287,12 @@ receives nothing.
 **When an answer is asked for a second time (from version 1.13.0).** The app
 checks a generated answer before you see it. If the answer uses a name or word
 the book has not used up to your place, the app may discard it and ask the same
-place once more, with the same question and the same book text and a short fixed
-instruction. That counts as a second request: to Apple's servers, against your
-daily allowance; to a provider or server you connected, under your account with
-it. It happens once at most for each question.
+place once more. That second request carries everything the first did (the
+question, the book text and, for a follow-up, the earlier questions and answers)
+and a short fixed instruction. It counts like any other: to Apple's servers,
+against your daily allowance; to a provider or server you connected, under your
+account with it. It happens once at most for each question. Asked on your
+device, both stay on your device.
 
 **4. A catalog, only if you add one (from version 1.11.0).** On the sign-in
 screen and under **On this iPhone** (**On this iPad**, **Books on This Mac**)
@@ -325,8 +327,10 @@ on your device. You can turn links off in Settings › Reading.
 
 **7. A word you look up, only when you choose Look Up (from version 1.13.0).**
 The app gives the word or short phrase to Apple's dictionary, which is part of
-iOS, iPadOS and macOS. Apple says that when you use Look Up, limited information
-may be sent to it; see
+iOS, iPadOS and macOS, and which shows the meaning itself. It is not given the
+sentence the word came from or the book's title, and the app does not keep the
+words you look up. Apple says that when you use Look Up, limited information
+will be sent to Apple; see
 [Apple's page about this](https://www.apple.com/legal/privacy/data/en/siri-suggestions-search/).
 Apple's dictionary screen can also offer to search the web. You can turn Look Up
 off in Settings › Reading. The developer receives nothing.

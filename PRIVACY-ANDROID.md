@@ -386,9 +386,10 @@ your device and asks OpenAI to revoke them. The developer receives nothing.
 **When an answer is asked for a second time (from version 1.13.0).** The app
 checks a generated answer before you see it. If the answer uses a name or word
 the book has not used up to your place, the app may discard it and ask the same
-place once more, with the same question and the same book text and a short fixed
-instruction. That counts as a second request to a provider or server you
-connected, under your account with it. It happens once at most for each
+place once more. That second request carries everything the first did (the
+question, the book text and, for a follow-up, the earlier questions and answers)
+and a short fixed instruction. It counts like any other to a provider or server
+you connected, under your account with it. It happens once at most for each
 question. Asked on your phone, both stay on your phone.
 
 **4. A catalog, only if you add one (from version 1.11.0).** On the sign-in
@@ -420,16 +421,19 @@ links from one part of a book to another, are read from the book on your phone.
 You can turn links off in Settings › Reading.
 
 **6. A word you look up, only if you hand it to another app (from version
-1.13.0).** Look Up shows definitions from a dictionary inside the app, and
-sends nothing. If you tap "Open in another app", the word or short phrase goes
-to the app that opens, which may use the internet; that app's own policy governs
-what it does with it. You can turn Look Up off in Settings › Reading.
+1.13.0).** Look Up shows definitions from an English dictionary inside the app,
+and sends nothing; the words you look up are not kept. If you tap "Open in
+another app", the word or short phrase goes to the app that opens, which may use
+the internet; that app's own policy governs what it does with it. To know
+whether to show that button, the app asks Android whether any app on your phone
+takes a word to look up. The answer is not kept or sent. You can turn Look Up
+off in Settings › Reading.
 
 **If you choose to share a diagnostics log**, the export goes wherever *you* send
 it — mail, messages, a file. Credentials are redacted before they are written, but
 the log does describe your activity in the app and may contain your server's
-address and book titles. Read it before sending it to anyone, including the
-developer.
+address, book titles, and your phone's maker and model. Read it before sending
+it to anyone, including the developer.
 
 ## Third parties
 
