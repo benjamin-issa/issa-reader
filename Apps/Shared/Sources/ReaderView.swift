@@ -165,7 +165,8 @@ public struct ReaderView: View {
     @State private var showsAsk = false
     /// Fresh identifier per presentation so multi-window voice sessions stay isolated.
     @State private var askSheetID = UUID()
-    /// Text highlighted on the page to ask about when opened from `selectionMenu`.
+    /// Text highlighted on the page to ask about when opened from the
+    /// `SelectionCapsule`.
     @State private var askHighlight: AskHighlight?
     /// Whether the answer has outgrown the half sheet. Measured rather than
     /// guessed: a two-line answer and a nine-line one are different failures in
@@ -1066,6 +1067,13 @@ public struct ReaderView: View {
         }
     }
 
+    /// The Ask in the `SelectionCapsule`: about the words selected when it is
+    /// pressed. Nil where Ask is not offered.
+    private var askAboutSelection: (@MainActor () -> Void)? {
+        guard showsAskPill else { return nil }
+        return { presentAskSheet(about: model.askHighlight()) }
+    }
+
     private func openAskByVoice() {
         guard showsAskPill else { return }
         ask.voice.requestLaunch(for: model.book.uuid)
@@ -1575,7 +1583,8 @@ public struct ReaderView: View {
                         // With the footer drawn over the page's bottom, the
                         // menu would sit under it: lift it clear while the
                         // footer shows, and with the footer's own fade.
-                        selectionMenu
+                        SelectionCapsule(model: model, onAsk: askAboutSelection)
+                            .transition(.opacity)
                             .padding(.bottom, model.style.fillsScreen && model.chromeVisible
                                 ? ReaderChrome.barHeight + chrome.safeAreaBottom - chrome.hardwareBottom : 0)
                             .animation(.easeInOut(duration: 0.2), value: model.chromeVisible)
@@ -1785,80 +1794,6 @@ public struct ReaderView: View {
         // screen-level hooks' business, because this view also disappears
         // whenever the phase merely leaves `.ready`.
     }
-
-    /// What to do with the selected text. Copy first, because that is what a
-    /// selection is usually for.
-    #if !os(tvOS)
-    @ViewBuilder
-    private var selectionMenu: some View {
-        HStack(spacing: Metrics.spacing16) {
-            Button {
-                if let text = model.selectedText { Clipboard.copy(text) }
-                model.clearSelection()
-            } label: {
-                Label("Copy", systemImage: "doc.on.doc")
-            }
-
-            Menu {
-                ForEach(Annotation.Tint.allCases, id: \.self) { tint in
-                    Button {
-                        model.annotate(kind: .highlight, tint: tint)
-                    } label: {
-                        // The tint's own colour as a bitmap, not a symbol: a
-                        // menu paints a template symbol in the accent, which
-                        // made all five swatches tangerine.
-                        Label {
-                            Text(tint.title)
-                        } icon: {
-                            ReaderPalette.swatchIcon(for: tint)
-                        }
-                    }
-                }
-            } label: {
-                Label("Highlight", systemImage: "highlighter")
-            }
-
-            if model.hasNarration {
-                Button {
-                    Task {
-                        await model.playSelection()
-                        model.clearSelection()
-                    }
-                } label: {
-                    Label("Play", systemImage: "play.circle")
-                }
-            }
-
-            if showsAskPill {
-                Button {
-                    presentAskSheet(about: model.askHighlight())
-                } label: {
-                    Label("Ask", systemImage: "sparkles")
-                }
-                .accessibilityIdentifier("reader.selection.ask")
-            }
-
-            Button {
-                model.clearSelection()
-            } label: {
-                Label("Done", systemImage: "xmark")
-            }
-        }
-        .labelStyle(.iconOnly)
-        .font(.system(size: 18))
-        .foregroundStyle(model.style.theme.text)
-        .padding(.horizontal, Metrics.spacing16)
-        .padding(.vertical, Metrics.spacing12)
-        // The page's own surface, not `.regularMaterial`. A system material
-        // goes dark against a light page whenever the device is in Dark Mode,
-        // and the reader's theme has nothing to do with the device's.
-        .background(model.style.theme.background, in: Capsule())
-        .overlay(Capsule().stroke(model.style.theme.text.opacity(0.15), lineWidth: 1))
-        .shadow(color: .black.opacity(0.15), radius: 12, y: 4)
-        .padding(.bottom, Metrics.spacing24)
-        .transition(.opacity)
-    }
-    #endif
 
     /// What a book looks like while it is still arriving.
     ///
