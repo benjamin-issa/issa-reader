@@ -139,7 +139,10 @@ sealed interface BookLink {
          *
          * So `localhost`, `192.168.1.1` and `[::1]` are refused with the empty
          * ones. They name the reader's own phone and their own network, and a
-         * book has no business sending a browser there.
+         * book has no business sending a browser there. Neither has it any with
+         * `x.localhost`, which a browser sends to the same place,
+         * `router.local`, or `192.168.1.0x1`, where a last name written as a
+         * hexadecimal number makes the whole of it an address.
          */
         internal fun realHost(written: String): String? {
             // Composed first: `é` written as two characters is the same name.
@@ -155,10 +158,26 @@ sealed interface BookLink {
             if (!isWritable) return null
             val labels = host.split('.')
             if (labels.size < 2 || labels.any { it.isEmpty() }) return null
-            if (labels.last().all { isAsciiDigit(it.code) }) return null
+            if (isNumber(labels.last()) || labels.last() == "localhost" || labels.last() == "local") return null
+            // Counted before it is spelled out as well as after. Each character
+            // comes out as one or more, so none of these could fit, and
+            // spelling out a name costs the square of its length: a book could
+            // stall its own chapter with a few long ones.
+            if (labels.any { it.codePointCount(0, it.length) > LONGEST_LABEL }) return null
             val spelled = labels.map { punycoded(it) }
-            return if (spelled.all { it.length <= 63 }) spelled.joinToString(".") else null
+            return if (spelled.all { it.length <= LONGEST_LABEL }) spelled.joinToString(".") else null
         }
+
+        /** The longest name DNS allows between two dots. */
+        private const val LONGEST_LABEL = 63
+
+        /**
+         * Whether a browser reads the last name of a host as a number, and so
+         * the host as an address: all digits, or `0x` and then only hexadecimal
+         * ones, of which there may be none.
+         */
+        private fun isNumber(label: String): Boolean = label.all { isAsciiDigit(it.code) } ||
+            (label.startsWith("0x") && label.drop(2).all { isAsciiDigit(it.code) || it in 'a'..'f' })
 
         private fun isMarkOrFigure(scalar: Int): Boolean = when (Character.getType(scalar)) {
             Character.NON_SPACING_MARK.toInt(),

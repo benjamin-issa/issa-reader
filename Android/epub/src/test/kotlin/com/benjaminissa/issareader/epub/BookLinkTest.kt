@@ -3,6 +3,7 @@ package com.benjaminissa.issareader.epub
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -64,9 +65,38 @@ class BookLinkTest {
             "https://.example.org/", "https://exa mple.org/", "https://example.org\\@elsewhere.example/",
             "https://example.org:99999/", "https://example.org:80a/", "https://exam%70le.org/",
             "https://${"a".repeat(64)}.example/",
+            // A browser reads each of these as an address on the reader's own
+            // network, or their own phone.
+            "http://192.168.1.0x1/", "http://127.0.0.0x1:8001/", "http://127.0.0.0X7F/", "http://1.0x/",
+            "http://x.localhost:8001/", "http://X.LocalHost/", "http://router.local/",
         )) {
             assertNull(href, resolve(href))
         }
+    }
+
+    @Test
+    fun `a name that only looks like a number or the reader's own is a name`() {
+        for (href in listOf(
+            "https://0x1.example/", "https://example.0xyz/", "https://localhost.example/", "https://local.example/",
+            "https://example.x0/",
+        )) {
+            assertEquals(href, web(href))
+        }
+    }
+
+    /**
+     * Every link is resolved as its chapter is opened, so what one costs is what
+     * a book can make the reader wait.
+     */
+    @Test
+    fun `a host too long to be one is refused before it is spelled out`() {
+        val long = String(IntArray(20_000) { 0x4E00 + it }, 0, 20_000)
+        val began = System.nanoTime()
+        repeat(5) { assertNull(resolve("http://$long.com/")) }
+        val took = (System.nanoTime() - began) / 1_000_000
+        assertTrue("five links took $took ms", took < 2_000)
+        // The longest there is room for is still followed.
+        assertTrue(web("https://${"\u00E9".repeat(50)}.example/").orEmpty().startsWith("https://xn--"))
     }
 
     @Test
