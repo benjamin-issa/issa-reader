@@ -500,6 +500,43 @@ class NoteFinderTest {
         assertEquals("Known by its id.", words(follow(both)))
     }
 
+    // A file with no page
+
+    /** There is nowhere to jump to, so whatever is marked has to open. */
+    @Test
+    fun `a link to a table in a loose file shows the table, and one to a picture is not a link`() {
+        val book = openNotes(
+            mapOf(
+                "OEBPS/ch1.xhtml" to """
+                    <html><body><p><a href="tables.xhtml#t1">Table 1</a> <a href="tables.xhtml#t2">Table 2</a>
+                    <a href="tables.xhtml#t3">Table 3</a> <a href="tables.xhtml#t4">4</a> <a href="images/plan.png#x">the plan</a>
+                    <a role="doc-backlink" href="tables.xhtml#t1">back</a></p></body></html>
+                """,
+                "OEBPS/tables.xhtml" to """
+                    <html><body><table id="t1"><tr><td>Lamps</td><td>40</td></tr></table>
+                    <h2 id="t2">Table 2</h2><table><tr id="a"><td>1.</td><td>Wicks</td></tr><tr id="b"><td>2.</td><td>Oil</td></tr></table>
+                    <h2>Another</h2>
+                    <a id="t3"/><table><tr id="c"><td>1.</td><td>Boats</td></tr><tr id="d"><td>2.</td><td>Oars</td></tr></table>
+                    <p id="t4">${"lamp ".repeat(1_100)}</p></body></html>
+                """,
+            ),
+        )
+        fun shown(href: String) = note(href, "OEBPS/ch1.xhtml", book)
+        assertEquals("Lamps40", words(shown("tables.xhtml#t1")))
+        assertEquals("Table 2 | 1.Wicks2.Oil", words(shown("tables.xhtml#t2")))
+        val last = shown("tables.xhtml#t3")!!
+        assertEquals("1.Boats2.Oars", words(last))
+        assertEquals(BookLink.OffSpine("OEBPS/tables.xhtml", "t3"), last.place)
+        assertFalse(last.isCut)
+        assertEquals(true, shown("tables.xhtml#t4")?.isCut)
+
+        assertNull(book.link("images/plan.png#x", "OEBPS/ch1.xhtml"))
+        assertNull(book.link("book.css#x", "OEBPS/ch1.xhtml"))
+        assertNull(shown("images/plan.png#x"))
+        // The way back the publisher marked is the one thing still not shown.
+        assertNull(NoteFinder.note(5, "OEBPS/ch1.xhtml", book))
+    }
+
     @Test
     fun `a note set as a term and its meaning shows the meaning`() {
         val note = follow(

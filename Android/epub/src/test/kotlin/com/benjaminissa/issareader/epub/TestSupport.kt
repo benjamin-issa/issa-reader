@@ -5,6 +5,9 @@ import com.benjaminissa.issareader.testing.NotesBook
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.file.Files
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 
 /** A book in `Packages/IssaEPUB/Tests/Fixtures`, read in place: `fixture("alice")`. */
 internal fun fixture(name: String): File = Fixtures.epub("$name.epub")
@@ -13,6 +16,33 @@ internal fun openFixture(name: String): EpubPackage = EpubPackage.open(fixture(n
 
 /** The book of links and footnotes, which is a folder and not a file. */
 internal fun openNotes(): EpubPackage = EpubPackage.open(EpubArchive(NotesBook.bytes()))
+
+/**
+ * The same book with some of its files written here, in place of the folder's own
+ * or beside them. Every one is called a document in the manifest and left out of
+ * the reading order, if it is new.
+ */
+internal fun openNotes(written: Map<String, String>): EpubPackage {
+    val files = LinkedHashMap<String, ByteArray>()
+    ZipInputStream(NotesBook.bytes().inputStream()).use { zip ->
+        generateSequence { zip.nextEntry }.forEach { files[it.name] = zip.readBytes() }
+    }
+    val items = written.keys.filter { it !in files }.withIndex().joinToString("") { (index, name) ->
+        """<item id="added-$index" href="../$name" media-type="application/xhtml+xml"/>"""
+    }
+    val opf = files.getValue("OEBPS/content.opf").utf8String()
+    files["OEBPS/content.opf"] = utf8(opf.replace("</manifest>", "$items</manifest>"))
+    for ((name, text) in written) files[name] = utf8(text)
+    val out = ByteArrayOutputStream()
+    ZipOutputStream(out).use { zip ->
+        for ((name, payload) in files) {
+            zip.putNextEntry(ZipEntry(name))
+            zip.write(payload)
+            zip.closeEntry()
+        }
+    }
+    return EpubPackage.open(EpubArchive(out.toByteArray()))
+}
 
 /** Bytes appended in order, for the suites that build archives by hand. */
 internal class ByteSink {

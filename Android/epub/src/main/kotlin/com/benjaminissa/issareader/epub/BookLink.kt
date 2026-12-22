@@ -46,8 +46,10 @@ sealed interface BookLink {
          * @param href as the book wrote it.
          * @param relativeTo archive path of the chapter it is written in.
          * @param spineIndex where a file is in the reading order, if it is in it.
-         * @param exists whether the book holds a file at all. A link to one
-         *   that is not there is refused, so it is not drawn as something to tap.
+         * @param exists whether the book holds a file there that could be read.
+         *   Asked only of one that is not in the reading order. A link to one
+         *   that is not there, or is a picture, is refused, so it is not drawn
+         *   as something to tap.
          */
         fun resolve(
             href: String,
@@ -307,5 +309,7 @@ fun EpubPackage.link(href: String, base: String): BookLink? = BookLink.resolve(
     href,
     relativeTo = base,
     spineIndex = { path -> spine.indexOfFirst { it.href == path }.takeIf { it >= 0 } },
-    exists = { path -> path in archive },
+    // What is shown of a file with no page is read out of it by `NoteFinder`,
+    // and nothing can be read out of `plan.png#x`.
+    exists = { path -> path in archive && manifest.values.any { it.href == path && it.isDocument } },
 )

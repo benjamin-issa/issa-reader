@@ -457,6 +457,41 @@ struct NoteFinderTests {
         """)) == "Known by its id.")
     }
 
+    // MARK: - A file with no page
+
+    /// There is nowhere to jump to, so whatever is marked has to open.
+    @Test("a link to a table in a loose file shows the table, and one to a picture is not a link")
+    func looseTable() throws {
+        let package = try NotesBook.open(with: [
+            "OEBPS/ch1.xhtml": """
+            <html><body><p><a href="tables.xhtml#t1">Table 1</a> <a href="tables.xhtml#t2">Table 2</a>
+            <a href="tables.xhtml#t3">Table 3</a> <a href="tables.xhtml#t4">4</a> <a href="images/plan.png#x">the plan</a>
+            <a role="doc-backlink" href="tables.xhtml#t1">back</a></p></body></html>
+            """,
+            "OEBPS/tables.xhtml": """
+            <html><body><table id="t1"><tr><td>Lamps</td><td>40</td></tr></table>
+            <h2 id="t2">Table 2</h2><table><tr id="a"><td>1.</td><td>Wicks</td></tr><tr id="b"><td>2.</td><td>Oil</td></tr></table>
+            <h2>Another</h2>
+            <a id="t3"/><table><tr id="c"><td>1.</td><td>Boats</td></tr><tr id="d"><td>2.</td><td>Oars</td></tr></table>
+            <p id="t4">\(String(repeating: "lamp ", count: 1_100))</p></body></html>
+            """,
+        ])
+        func shown(_ href: String) throws -> BookNote? { try Self.note(href, in: "OEBPS/ch1.xhtml", of: package) }
+        #expect(Self.words(try shown("tables.xhtml#t1")) == "Lamps40")
+        #expect(Self.words(try shown("tables.xhtml#t2")) == "Table 2 | 1.Wicks2.Oil")
+        let last = try #require(try shown("tables.xhtml#t3"))
+        #expect(Self.words(last) == "1.Boats2.Oars")
+        #expect(last.place == .offSpine(href: "OEBPS/tables.xhtml", fragment: "t3"))
+        #expect(!last.isCut)
+        #expect(try shown("tables.xhtml#t4")?.isCut == true)
+
+        #expect(package.link("images/plan.png#x", from: "OEBPS/ch1.xhtml") == nil)
+        #expect(package.link("book.css#x", from: "OEBPS/ch1.xhtml") == nil)
+        #expect(try shown("images/plan.png#x") == nil)
+        // The way back the publisher marked is the one thing still not shown.
+        #expect(NoteFinder.note(forLink: 5, in: "OEBPS/ch1.xhtml", of: package) == nil)
+    }
+
     @Test("a note set as a term and its meaning shows the meaning")
     func definitionList() throws {
         let note = try Self.follow("""

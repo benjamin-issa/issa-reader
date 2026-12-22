@@ -217,6 +217,9 @@ object NoteFinder {
          * is that a note opens with it and a sentence does not. And a contents
          * page is full of numbers that lead somewhere, and nothing there leads
          * back.
+         *
+         * A place in a file with no page is shown when none of them applies.
+         * There is nowhere to jump to, and the page marked the link.
          */
         fun note(place: BookLink): BookNote? {
             if (ChapterMarkup.isMarkedBackLink(reference)) return null
@@ -234,6 +237,7 @@ object NoteFinder {
                 if (whole.isNotEmpty()) shown = listOf(firstParagraph(start))
                 isCut = whole.textLength > shown.textLength
             }
+            if (shown.isEmpty() && place is BookLink.OffSpine) shown = passage(start)
             val elements = lifted(shown, marker)?.toMutableList() ?: return null
             if (cut(elements, CHARACTER_LIMIT)) isCut = true
             return BookNote(marker, elements, target.root, target.href, place, isCut)
@@ -388,6 +392,21 @@ object NoteFinder {
         private fun isListOfNotes(block: EpubXmlNode): Boolean = block.blocks.count { item ->
             beginsNote(item) && item.blocks.drop(1).none { beginsNote(it) }
         } > 1
+
+        /**
+         * What a link into a file with no page shows when it is not to a note:
+         * a table, or a list too long to print. What the link names, and under a
+         * heading everything up to the next one.
+         */
+        private fun passage(start: EpubXmlNode?): List<EpubXmlNode> {
+            if (start == null) return emptyList()
+            if (ChapterMarkup.isHeading(start.name)) {
+                return listOf(start) + start.siblingsAfter.takeWhile { sibling ->
+                    sibling.blocks.none { ChapterMarkup.isHeading(it.name) }
+                }
+            }
+            return wholeNote(null, start).ifEmpty { listOf(start) }
+        }
 
         /**
          * Whether [parent] is there for the sake of this one note: it opens

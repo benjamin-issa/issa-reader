@@ -228,6 +228,9 @@ public enum NoteFinder {
         /// is that a note opens with it and a sentence does not. And a contents
         /// page is full of numbers that lead somewhere, and nothing there leads
         /// back.
+        ///
+        /// A place in a file with no page is shown when none of them applies.
+        /// There is nowhere to jump to, and the page marked the link.
         func note(at place: BookLink) -> BookNote? {
             guard !ChapterMarkup.isMarkedBackLink(reference) else { return nil }
             let marker = NoteFinder.marker(in: reference.allText)
@@ -244,6 +247,7 @@ public enum NoteFinder {
                 if !whole.isEmpty { shown = [Self.firstParagraph(of: start)] }
                 isCut = whole.textLength > shown.textLength
             }
+            if shown.isEmpty, case .offSpine = place { shown = passage(from: start) }
             guard var elements = lifted(shown, marker: marker) else { return nil }
             if NoteFinder.cut(&elements, to: NoteFinder.characterLimit) { isCut = true }
             return BookNote(
@@ -417,6 +421,20 @@ public enum NoteFinder {
             block.blocks.filter { item in
                 beginsNote(item) && !item.blocks.dropFirst().contains(where: beginsNote)
             }.count > 1
+        }
+
+        /// What a link into a file with no page shows when it is not to a note:
+        /// a table, or a list too long to print. What the link names, and under
+        /// a heading everything up to the next one.
+        private func passage(from start: EPUBXMLNode?) -> [EPUBXMLNode] {
+            guard let start else { return [] }
+            if ChapterMarkup.isHeading(start.name) {
+                return [start] + start.siblingsAfter.prefix { sibling in
+                    !sibling.blocks.contains { ChapterMarkup.isHeading($0.name) }
+                }
+            }
+            let whole = wholeNote(in: nil, from: start)
+            return whole.isEmpty ? [start] : whole
         }
 
         /// Whether `parent` is there for the sake of this one note: it opens

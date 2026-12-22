@@ -31,8 +31,10 @@ public enum BookLink: Sendable, Hashable {
     ///   - href: as the book wrote it.
     ///   - base: archive path of the chapter it is written in.
     ///   - spineIndex: where a file is in the reading order, if it is in it.
-    ///   - exists: whether the book holds a file at all. A link to one that is
-    ///     not there is refused, so it is not drawn as something to tap.
+    ///   - exists: whether the book holds a file there that could be read. Asked
+    ///     only of one that is not in the reading order. A link to one that is
+    ///     not there, or is a picture, is refused, so it is not drawn as
+    ///     something to tap.
     public static func resolve(
         _ href: String, relativeTo base: String,
         spineIndex: (String) -> Int?, exists: (String) -> Bool,
@@ -283,6 +285,11 @@ public extension EPUBPackage {
         BookLink.resolve(
             href, relativeTo: base,
             spineIndex: { path in spine.firstIndex { $0.href == path } },
-            exists: { archive.contains($0) })
+            exists: { path in
+                // What is shown of a file with no page is read out of it by
+                // `NoteFinder`, and nothing can be read out of `plan.png#x`.
+                archive.contains(path)
+                    && manifest.values.contains { $0.href == path && $0.isDocument }
+            })
     }
 }

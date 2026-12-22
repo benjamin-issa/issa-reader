@@ -133,7 +133,14 @@ data class EpubPackage(
          * id, and a rule that takes "the first" has to mean the book's order.
          */
         val documentOrder: Int = 0,
-    )
+    ) {
+        /**
+         * Whether it is a page of text, going by what the book calls it, and
+         * not a picture, a font or a sound.
+         */
+        internal val isDocument: Boolean
+            get() = mediaType.lowercase() == "application/xhtml+xml" || mediaType.lowercase() == "text/html"
+    }
 
     data class SpineItem(
         val idref: String,
