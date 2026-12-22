@@ -215,6 +215,14 @@ class AIKeys(
 
     val hasAny: Boolean get() = registrations.isNotEmpty()
 
+    /**
+     * The account a question goes to on a phone that cannot answer, of those
+     * not in [off]: the first added whose key reads back; failing that, the
+     * first added whose key does not just now, which will answer once it does.
+     */
+    fun firstOn(off: List<String>): ProviderKind? =
+        registered.firstOrNull { it.rawValue !in off } ?: unreadable.firstOrNull { it.rawValue !in off }
+
     fun registration(kind: ProviderKind): Registration? = registrations.firstOrNull { it.kind == kind }
 
     /**

@@ -52,6 +52,9 @@ class CountingPlatform(
     /** Whether the phone has the system's AI service; read without counting as a call into ML Kit. */
     @Volatile override var hasSystemService: Boolean = true
 
+    /** The build and the phone a line in the log is given. */
+    @Volatile override var phone: Map<String, String> = emptyMap()
+
     /** Thrown from [availability] when set, as ML Kit does on a phone without Gemini Nano. */
     @Volatile var availabilityThrows: Throwable? = null
 

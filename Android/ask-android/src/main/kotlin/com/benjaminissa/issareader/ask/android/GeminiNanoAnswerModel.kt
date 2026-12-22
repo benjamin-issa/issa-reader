@@ -4,6 +4,7 @@ import com.benjaminissa.issareader.ask.AnswerModel
 import com.benjaminissa.issareader.ask.AskFailure
 import com.benjaminissa.issareader.ask.AskGenerationOptions
 import com.benjaminissa.issareader.ask.AskPromptBuilder
+import com.benjaminissa.issareader.ask.AskThrown
 import com.benjaminissa.issareader.ask.AskTool
 import com.benjaminissa.issareader.core.diagnostics.IssaLog
 import com.google.mlkit.genai.common.GenAiException
@@ -66,7 +67,7 @@ class GeminiNanoAnswerModel internal constructor(
         } catch (error: Exception) {
             // The defaults are what the builder was tuned against; a model that
             // cannot be asked yet fails its question with a sentence instead.
-            IssaLog.warning("ask model limits unavailable", mapOf("kind" to error.javaClass.simpleName))
+            IssaLog.warning("ask model limits unavailable", mapOf("code" to genAiErrorName(errorCode(error))) + AskThrown.fields(error))
         }
     }
 
@@ -97,7 +98,7 @@ class GeminiNanoAnswerModel internal constructor(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            IssaLog.warning("ask model warm-up failed", mapOf("code" to errorCode(error).toString()))
+            IssaLog.warning("ask model warm-up failed", mapOf("code" to genAiErrorName(errorCode(error))) + AskThrown.fields(error))
         }
         refreshLimits()
     }
@@ -287,7 +288,7 @@ class GeminiNanoAnswerModel internal constructor(
             if (error is AskFailure) return error
             val genAi = genAiException(error)
             if (genAi == null) {
-                IssaLog.error("ask model failed", mapOf("kind" to error.javaClass.simpleName))
+                IssaLog.error("ask model failed", AskThrown.fields(error))
                 return AskFailure.Other(couldNotAnswer)
             }
             return when (genAi.errorCode) {
@@ -309,7 +310,7 @@ class GeminiNanoAnswerModel internal constructor(
                 GenAiException.ErrorCode.RESPONSE_PROCESSING_ERROR,
                 GenAiException.ErrorCode.RESPONSE_GENERATION_ERROR,
                 -> {
-                    IssaLog.error("ask model failed", mapOf("code" to genAi.errorCode.toString()))
+                    IssaLog.error("ask model failed", mapOf("code" to genAiErrorName(genAi.errorCode)) + AskThrown.fields(error))
                     AskFailure.Other(couldNotAnswer)
                 }
                 GenAiException.ErrorCode.NOT_SUPPORTED,
@@ -325,7 +326,7 @@ class GeminiNanoAnswerModel internal constructor(
                     // plain string, and nothing here asks for images, caches or
                     // structure. Logged rather than swallowed, so a later model
                     // changing that shows up as something other than silence.
-                    IssaLog.error("ask model returned an unexpected shape", mapOf("code" to genAi.errorCode.toString()))
+                    IssaLog.error("ask model returned an unexpected shape", mapOf("code" to genAiErrorName(genAi.errorCode)))
                     AskFailure.Other(couldNotAnswer)
                 }
                 else -> unrecognised(genAi.errorCode)
@@ -338,7 +339,7 @@ class GeminiNanoAnswerModel internal constructor(
          * framework grows a case it does not cover.
          */
         private fun unrecognised(code: Int): AskFailure {
-            IssaLog.error("ask model returned an unrecognised failure", mapOf("code" to code.toString()))
+            IssaLog.error("ask model returned an unrecognised failure", mapOf("code" to genAiErrorName(code)))
             return AskFailure.Other(couldNotAnswer)
         }
     }

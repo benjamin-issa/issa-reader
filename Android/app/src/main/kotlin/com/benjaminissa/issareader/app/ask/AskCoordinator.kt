@@ -24,6 +24,7 @@ import com.benjaminissa.issareader.ask.AskProfile
 import com.benjaminissa.issareader.ask.AskPromptBuilder
 import com.benjaminissa.issareader.ask.AskScope
 import com.benjaminissa.issareader.ask.AskSuggestions
+import com.benjaminissa.issareader.ask.AskThrown
 import com.benjaminissa.issareader.ask.AskTool
 import com.benjaminissa.issareader.ask.AskTurnstile
 import com.benjaminissa.issareader.ask.BookSource
@@ -193,7 +194,7 @@ class AskCoordinator(
      * uncaught throw from ML Kit once crashed the app on every launch.
      */
     private val scope: CoroutineScope = scope + CoroutineExceptionHandler { _, error ->
-        IssaLog.error("ask work failed", mapOf("error" to error.javaClass.name))
+        IssaLog.error("ask work failed", AskThrown.fields(error))
     }
 
     /** The thread everything here runs on, for work that arrives on another to come back to. */
@@ -233,7 +234,7 @@ class AskCoordinator(
             platform.makeModel().also { answerModelOrNull = it }
         } catch (error: Throwable) {
             if (error is CancellationException) throw error
-            IssaLog.error("ask model could not be made", mapOf("error" to error.javaClass.name))
+            IssaLog.error("ask model could not be made", AskThrown.fields(error))
             availability = AskAvailability.UNSUPPORTED_DEVICE
             deviceCannotAnswer(AskSettingsState.Unsupported)
             null
@@ -425,6 +426,9 @@ class AskCoordinator(
         if (installState !== defaults && installState.getBooleanOrNull(ASKED_FOR_NOTIFICATIONS_KEY) == null && !isInPlaceUpgrade()) {
             defaults.remove(ASKED_FOR_NOTIFICATIONS_KEY)
         }
+        // Before the first check of this phone, which may be the first ever to
+        // come back saying it can answer.
+        PlaybackSettings.keepAskAccount(settings, installState, isInPlaceUpgrade) { keys.firstOn(settings.askProvidersOff)?.rawValue }
         // Two checks in a row never came back: the process died inside ML Kit
         // (a native crash no catch can stop) and again when it was tried a
         // second time, so it would die the same way on every launch and this
@@ -659,7 +663,7 @@ class AskCoordinator(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Throwable) {
-                IssaLog.error("ask availability failed", mapOf("error" to error.javaClass.name))
+                IssaLog.error("ask availability failed", AskThrown.fields(error))
                 AskAvailability.UNSUPPORTED_DEVICE
             } finally {
                 withContext(NonCancellable + Dispatchers.IO) { defaults.putIntDurably(UNFINISHED_CHECKS_KEY, 0) }
@@ -698,7 +702,7 @@ class AskCoordinator(
             turnBackOff(reason)
             return
         }
-        IssaLog.info("ask device set aside; a key answers", mapOf("reason" to reason.javaClass.simpleName))
+        IssaLog.info("ask device set aside; a key answers", mapOf("reason" to reason.logName) + platform.phone)
         downloading?.cancel()
         downloading = null
         download = null
@@ -707,7 +711,7 @@ class AskCoordinator(
 
     /** The switch goes back off by itself, saying why — so the reader finds it, and the reason, where they left it. */
     private fun turnBackOff(reason: AskSettingsState) {
-        IssaLog.info("ask turned back off", mapOf("reason" to reason.javaClass.simpleName))
+        IssaLog.info("ask turned back off", mapOf("reason" to reason.logName) + platform.phone)
         settings.askEnabled = false
         downloading?.cancel()
         downloading = null
@@ -784,7 +788,7 @@ class AskCoordinator(
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (error: Throwable) {
-                    IssaLog.error("ask prewarm failed", mapOf("error" to error.javaClass.name))
+                    IssaLog.error("ask prewarm failed", AskThrown.fields(error))
                 }
             } finally {
                 // Always forgotten, or a stale entry turns every later prepare()
