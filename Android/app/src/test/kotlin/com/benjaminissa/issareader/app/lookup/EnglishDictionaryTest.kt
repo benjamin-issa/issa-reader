@@ -17,6 +17,9 @@ class EnglishDictionaryTest {
     /** The headwords found, in order. */
     private fun words(text: String): List<String> = lookUp(text).entries.map { it.word }
 
+    /** The first thing the reader is told. */
+    private fun first(text: String): String = lookUp(text).entries.first().meanings.first().definitions.first()
+
     /** The parts of speech one of the entries is shown as. */
     private fun parts(text: String, word: String): List<PartOfSpeech> =
         lookUp(text).entries.single { it.word == word }.meanings.map { it.part }
@@ -58,6 +61,83 @@ class EnglishDictionaryTest {
         assertEquals("the accent is composed first", listOf("caf\u00E9"), words("cafe\u0301"))
         assertEquals(listOf("mediæval"), words("mediæval"))
         assertEquals(listOf("señor"), words("señor"))
+    }
+
+    @Test
+    fun `definitions come without the notes that classify a pronoun`() {
+        // "there" was "a location other than here; that place; location,
+        // medial pronoun; demonstrative pronoun, location; quantifier: ...".
+        for (word in listOf("there", "here", "any", "each", "such", "other", "another", "neither", "many", "everywhere")) {
+            for (definition in lookUp(word).entries.flatMap { it.meanings }.flatMap { it.definitions }) {
+                assertFalse(definition, Regex("[;:,] (singular|plural|existential|proximal|medial|distal|negative|universal|other)\\b.*pronoun|quantifier[:,]").containsMatchIn(definition))
+                assertFalse(definition, definition.last() in ";:,")
+            }
+        }
+        assertEquals("a location other than here; that place", lookUp("there").entries.single().meanings.single { it.part == PartOfSpeech.NOUN }.definitions.single())
+        assertEquals("female of domestic cattle", first("cow"))
+    }
+
+    // Capitals
+
+    @Test
+    fun `a word in lower case is not first an abbreviation or a name`() {
+        val firsts = mapOf(
+            "cat" to "feline mammal", "same" to "same in identity", "white" to "being of the achromatic color of maximum lightness",
+            "ram" to "a tool for driving", "add" to "make an addition", "march" to "the act of marching",
+            "sob" to "convulsive gasp", "wed" to "take in marriage", "sun" to "the rays of the sun",
+        )
+        for ((word, meaning) in firsts) {
+            assertEquals(word, words(word).first())
+            assertTrue("$word: ${first(word)}", first(word).startsWith(meaning))
+        }
+    }
+
+    @Test
+    fun `a form of a word is that word before it is a name or an abbreviation`() {
+        val bases = mapOf(
+            "sat" to "sit", "led" to "lead", "windows" to "window", "fed" to "feed", "lent" to "lend", "sung" to "sing", "aids" to "aid", "bade" to "bid",
+        )
+        for ((form, base) in bases) assertEquals(form, base, words(form).first())
+    }
+
+    @Test
+    fun `an abbreviation is not what a word in lower case means, and a name may be`() {
+        assertEquals(listOf("cat"), words("cat"))
+        assertEquals(listOf("lead"), words("led"))
+        assertEquals("the day comes after the verb", listOf("sit", "Sat"), words("sat"))
+        assertEquals(listOf("same", "Same"), words("same"))
+        assertEquals("with nothing else to mean, it is the name", listOf("Christmas"), words("christmas"))
+    }
+
+    @Test
+    fun `the capitals the page has say which word it is`() {
+        assertEquals(listOf("March", "march"), words("March").take(2))
+        assertEquals("the month following February and preceding April", first("March"))
+        assertEquals(listOf("AIDS", "aid"), words("AIDS"))
+        assertEquals(listOf("LED", "lead"), words("LED"))
+        // A chapter that opens "THE CAT SAT" is not about X-rays.
+        assertEquals("cat", words("CAT").first())
+        assertTrue(first("CAT").startsWith("feline mammal"))
+        // A word that means itself first keeps doing so at the start of a sentence.
+        assertEquals(listOf("father", "Father"), words("Father"))
+        assertTrue(first("Father").startsWith("a male parent"))
+        assertEquals(listOf("same", "Same"), words("Same"))
+        assertEquals(listOf("white", "White"), words("White"))
+        assertEquals(listOf("Catholic", "catholic"), words("Catholic"))
+    }
+
+    // Parts of speech
+
+    @Test
+    fun `the part of speech a word is likeliest to be comes first`() {
+        val likeliest = mapOf(
+            "go" to PartOfSpeech.VERB, "come" to PartOfSpeech.VERB, "see" to PartOfSpeech.VERB, "take" to PartOfSpeech.VERB,
+            "long" to PartOfSpeech.ADJECTIVE, "good" to PartOfSpeech.ADJECTIVE, "old" to PartOfSpeech.ADJECTIVE,
+            "well" to PartOfSpeech.ADVERB, "now" to PartOfSpeech.ADVERB, "only" to PartOfSpeech.ADVERB,
+            "house" to PartOfSpeech.NOUN, "tree" to PartOfSpeech.NOUN, "fire" to PartOfSpeech.NOUN, "name" to PartOfSpeech.NOUN,
+        )
+        for ((word, part) in likeliest) assertEquals(word, part, lookUp(word).entries.first().meanings.first().part)
+        assertEquals("the rest follow it", listOf(PartOfSpeech.VERB, PartOfSpeech.NOUN), parts("go", "go").take(2))
     }
 
     // Forms
@@ -114,6 +194,22 @@ class EnglishDictionaryTest {
     fun `a base form has its own capitals`() {
         assertEquals(listOf("Londoner"), words("Londoners"))
         assertEquals(listOf("Christmas tree"), words("christmas-trees"))
+        assertEquals(listOf("Christian"), words("Christians"))
+        assertEquals(listOf("pole", "Pole"), words("Poles"))
+        assertEquals("a name keeps its capitals", listOf("pole"), words("poles"))
+    }
+
+    @Test
+    fun `and none that only another word written like it has`() {
+        val bases = mapOf(
+            "sobbed" to "sob", "sobbing" to "sob", "sobs" to "sob", "added" to "add", "adding" to "add", "adds" to "add", "cats" to "cat",
+            "marched" to "march", "marching" to "march", "wedded" to "wed", "crowned" to "crown", "mused" to "muse", "moored" to "moor",
+            "rammed" to "ram", "damped" to "damp",
+        )
+        for ((form, base) in bases) {
+            val shown = words(form)
+            assertTrue("$form: $shown", base in shown && shown.none { it != base && it.lowercase() == base })
+        }
     }
 
     // Phrases and hyphens
@@ -160,6 +256,20 @@ class EnglishDictionaryTest {
         // room, a tin, arsenic, and the greeting "hi" that "his" would shorten to.
         for (word in listOf("he", "it", "who", "or", "can", "as", "his", "does", "was", "the", "thou", "us", "He", "IT", "tis", "’Tis", "it’s")) {
             assertEquals(word, emptyList<DictionaryEntry>(), lookUp(word).entries)
+        }
+    }
+
+    // Notes
+
+    @Test
+    fun `a word with a note's number after it is found, and the number left out`() {
+        for ((written, word) in mapOf("lamps1" to "lamp", "dodo¹" to "dodo", "hearth’s12" to "hearth")) {
+            for (chapter in listOf("He kept forty $written burning by night.", "He kept $written.")) {
+                val term = checkNotNull(LookUpTerm.of(chapter, TextRange(0, chapter.length), chapter.indexOf(written)))
+                val answer = runBlocking { dictionary.lookUp(term) }
+                assertEquals(word, answer.entries.single().word)
+                assertEquals(TextRange(chapter.indexOf(written), written.indexOfAny(charArrayOf('1', '¹', '’'))), answer.candidate.range)
+            }
         }
     }
 

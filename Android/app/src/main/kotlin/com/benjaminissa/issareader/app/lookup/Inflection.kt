@@ -23,7 +23,7 @@ internal object Inflection {
         val record = file.record(word)
         val irregular = record?.bases?.filter { it.first == part }?.map { it.second }.orEmpty()
         if (irregular.isNotEmpty()) return irregular
-        val own = record?.senses?.keys.orEmpty()
+        val own = record?.parts.orEmpty()
         val shortest = when {
             own.isEmpty() -> 2
             // A word of its own that ends like a form of another: "alas" is
@@ -97,5 +97,5 @@ internal object Inflection {
     private fun compared(stem: String): List<String> =
         if (stem.length > 2 && stem.last() == stem[stem.length - 2]) listOf(stem, stem.dropLast(1)) else stems(stem)
 
-    private fun WordNetFile.has(word: String, part: PartOfSpeech): Boolean = record(word)?.senses?.containsKey(part) == true
+    private fun WordNetFile.has(word: String, part: PartOfSpeech): Boolean = record(word)?.parts.orEmpty().contains(part)
 }
