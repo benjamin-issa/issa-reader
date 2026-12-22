@@ -117,11 +117,16 @@ class FollowSuspendedTest : AppSuite() {
     fun `the reader's screen being built again does not take the page to the voice`() = ThreeNarratedChapters.run { open ->
         val reading = open(null)
         val model = reading.model
+        // Playing: a paused voice leaves the page alone in any case. And
+        // playing already when the page is moved away, since Play brings it back.
+        suspend fun voiceOn(sentence: String, chapter: Int) {
+            val entry = checkNotNull(model.timeline?.exactEntryForFragment(sentence, href(chapter)))
+            assertTrue(checkNotNull(model.readalong).play(entry))
+            givenTimeToCross()
+        }
+        voiceOn("c1s0", chapter = 1)
         model.followSuspended = true
-        // Playing: a paused voice leaves the page alone in any case.
-        val entry = checkNotNull(model.timeline?.exactEntryForFragment("c2s20", href(2)))
-        assertTrue(checkNotNull(model.readalong).play(entry))
-        givenTimeToCross()
+        voiceOn("c2s20", chapter = 2)
         val here = model.pageKey
         assertEquals(0, model.chapterIndex)
 

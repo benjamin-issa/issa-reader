@@ -60,6 +60,7 @@ import com.benjaminissa.issareader.render.android.ReaderFonts
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -310,11 +311,11 @@ class ReaderModel(
             releaseLatestPlaceHold()
             return
         }
-        if (index == chapterIndex && landsOnPageShown(landing.restoring)) {
-            // The reader is already looking at it: nothing to ask, and the page
-            // is the server's place, so leaving it as it is writes nothing.
+        if (landsOnReadersPlace(index, landing.restoring)) {
+            // The reader is already at it: nothing to ask, and their place is
+            // the server's, so leaving it as it is writes nothing.
             adoptPlaceStamp(latest.timestamp)
-            settleOnPageShown()
+            settleWhereTheReaderIs()
             noteLatestPlace("onPageShown")
             releaseLatestPlaceHold()
             return
@@ -454,21 +455,31 @@ class ReaderModel(
         return resolveLanding(position.locator, position.writtenAt, anchor, epubPackage, timeline)
     }
 
-    /** Whether a landing in the chapter on screen falls on a page the reader can see, by the rule `commit` places it with. */
-    private fun landsOnPageShown(restoring: ReadiumLocator?): Boolean {
+    /**
+     * Whether a landing falls where the reader already is, by the rule
+     * `commit` places it with: on a page they can see, or during a visit on
+     * the page they left to make it.
+     */
+    private fun landsOnReadersPlace(index: Int, restoring: ReadiumLocator?): Boolean {
+        val held = visit?.origin
+        if (held != null) {
+            val layout = held.page?.layout ?: return false
+            if (index != held.place.chapter) return false
+            val offset = restoring?.let { LocatorAnchoring.characterOffset(it, layout.text, layout.fragmentRanges) } ?: 0
+            return offset == held.place.range.location || offset in held.place.range
+        }
+        if (index != chapterIndex) return false
         val layout = layout ?: return false
         val offset = restoring?.let { LocatorAnchoring.characterOffset(it, layout.text, layout.fragmentRanges) }
         val page = offset?.let { layout.pageContainingOffset(it) }?.index ?: 0
         return isShown(page)
     }
 
-    /** Takes the page on screen as written, as [saveProgress] would describe it, so leaving it unmoved writes nothing. */
-    private fun settleOnPageShown() {
-        val page = currentPage ?: return
-        val layout = layout ?: return
-        val href = currentSpineHref ?: return
-        val anchorNow = if (isPlaying || narrationIsOn(page, layout, href)) readalong?.currentAnchor else null
-        settledPlace = SettledPlace(chapterIndex, page.characterRange.location, anchorNow?.audioHref, anchorNow?.offset)
+    /** Takes the reader's place as written, as [saveProgress] would describe it, so leaving it unmoved writes nothing. */
+    private fun settleWhereTheReaderIs() {
+        val saving = placeToSave() ?: return
+        val anchorNow = if (saving.voiceIsHere) readalong?.currentAnchor else null
+        settledPlace = SettledPlace(saving.chapter, saving.range.location, anchorNow?.audioHref, anchorNow?.offset)
         placeWrites += 1
     }
 
@@ -529,8 +540,10 @@ class ReaderModel(
      *   one: see [PageLanding.offset].
      */
     internal fun land(page: Int, because: PageMove, offset: Int? = null) {
+        val forward = because == PageMove.NEXT_CHAPTER || (because == PageMove.PAGE_TURN && page > pageIndex)
         pageIndex = page
         landing = PageLanding(because, pageKey, offset, serial = (landing?.serial ?: 0) + 1)
+        landed(because, forward)
     }
 
     /** Lands on the page an element of this chapter is on. False, and nothing moved, when it is not in this chapter. */
@@ -549,31 +562,59 @@ class ReaderModel(
     }
 
     /**
+     * The linked place the reader is looking at, while theirs is held where
+     * they left it. Null when what is on screen is their own page. Begun and
+     * ended in `ReaderVisit.kt`; set there alone.
+     */
+    internal var visit: ReaderVisit? by mutableStateOf(null)
+
+    /**
+     * Where the way back from a linked place goes, while one is offered: all
+     * through a visit, and on the page where the linked place became the
+     * reader's own, until they turn another or choose a place.
+     */
+    internal var wayBack: ReaderVisit.Origin? by mutableStateOf(null)
+
+    /**
      * Whether the voice has stopped moving the page, for now: the reader has
      * gone to look at something else while it reads on.
      *
      * Not the setting. `style.followNarration` is the reader's choice for
      * every book, and it lets the voice into the next chapter even when it is
      * off; while this is true the voice moves nothing on screen, neither
-     * within the chapter nor across its end. What the reader asks of the voice
-     * by name still takes the page to it: Play, a cue from the player sheet,
-     * the book handed back by the car.
+     * within the chapter nor across its end.
      *
      * Only the screen stops. The sentence is still lit where it can be seen,
      * every sentence still asks for a save, and what is saved is the voice's
      * place and not the page's ([placeToSave]).
      *
-     * Nothing in the app sets this yet: it is false for every reader. Whatever
-     * first does is also what ends it, on Play, on a seek, and as the reader
-     * leaves the book.
+     * True all through a visit to a linked place, whatever this is set to. Set
+     * it for a reader who has moved the page away by hand. What ends either is
+     * the reader asking for the voice, by Play, a skip, a cue, a tapped
+     * sentence or the car ([voiceWasAskedFor]), their choosing a place
+     * ([landed]), and their leaving the book ([readerLeft]). Setting it to false
+     * moves nothing by itself: a voice in another chapter would leave the page
+     * where it is until the next one, so follow it with [turnToNarration].
      */
     var followSuspended: Boolean
-        get() = followSuspendedState
-        set(value) {
-            if (value != followSuspendedState) voiceWentOnAlone = false
-            followSuspendedState = value
-        }
-    private var followSuspendedState by mutableStateOf(false)
+        get() = lookedAway || visit != null
+        set(value) = changingWhoMovesThePage { lookedAway = value }
+
+    /** Whether the reader has moved the page away from the voice by hand: see [followSuspended]. */
+    private var lookedAway by mutableStateOf(false)
+
+    /**
+     * Makes a change to any of what [followSuspended] is made of. Each time
+     * the page lets go of the voice, or takes it up again, what the voice did
+     * on its own is counted afresh.
+     */
+    internal fun changingWhoMovesThePage(change: () -> Unit) {
+        val before = followSuspended
+        change()
+        if (followSuspended == before) return
+        voiceWentOnAlone = false
+        voiceLeftTheChapter = false
+    }
 
     /**
      * Whether the voice has reached another sentence since the page let go of
@@ -582,6 +623,9 @@ class ReaderModel(
      * when they went has no claim on the place at all.
      */
     private var voiceWentOnAlone = false
+
+    /** Whether it has gone into another chapter since, which takes the page along even for a reader who has turned following off. */
+    private var voiceLeftTheChapter = false
 
     /**
      * How many pages stand side by side: two in a spread on a foldable's
@@ -630,7 +674,8 @@ class ReaderModel(
     private val neighbourTasks = mutableMapOf<Boolean, Job>()
 
     /** The key the chapter on screen was laid out under. */
-    private var layoutKey: NeighbourKey? = null
+    internal var layoutKey: NeighbourKey? = null
+        private set
 
     /** Called between a neighbour's parse and its layout. A test seam, spent when it fires. */
     internal var whilePreparingNeighbour: (suspend () -> Unit)? = null
@@ -1206,6 +1251,9 @@ class ReaderModel(
         // The open resolves the place afresh itself, so a check or an offer
         // about the place before it no longer applies.
         withdrawLatestPlaceCheck(releasingHold = true)
+        // And a linked place looked at in the book as it was is not one in the
+        // book being opened, which opens at the reader's own.
+        endVisit()
         this.pageSize = pageSize
         openGeneration += 1
         bookPagesTask?.cancel()
@@ -1846,7 +1894,7 @@ class ReaderModel(
      */
     suspend fun switchToReadAlong() {
         if (readAlongOffer.intent != ReadAlongOffer.Intent.SWITCH_TO_READ_ALONG || phase != Phase.Ready ||
-            pageSize.isEmpty || locatorForCurrentPage() == null
+            pageSize.isEmpty || placeToSave() == null
         ) {
             return
         }
@@ -1856,7 +1904,8 @@ class ReaderModel(
         // can have turned a page meanwhile, and a second press of Listen can
         // have got here first.
         if (phase != Phase.Ready) return
-        val place = locatorForCurrentPage() ?: return
+        // The reader's place, which during a visit is not the page on screen.
+        val place = placeToSave()?.locator ?: return
         switchLanding = StoredPosition(locator = place, timestamp = ProgressService.now())
         listensWhenOpened = true
         // The ebook's chapter is let go of before the read-along's package
@@ -2104,6 +2153,7 @@ class ReaderModel(
             scheduleSave()
         }
         coordinator.onChapterChange = { href ->
+            if (followSuspended) voiceLeftTheChapter = true
             // `onFragmentChange` fires first, so this is the sentence that
             // crossed the boundary.
             val fragment = narratedFragment
@@ -2118,11 +2168,71 @@ class ReaderModel(
                 if (generation == narrationGeneration && !followSuspended) followNarration(href, fragment)
             }
         }
-        coordinator.onSeek = { positionOrigin = PositionOrigin.CHOSEN }
+        coordinator.onSeek = {
+            positionOrigin = PositionOrigin.CHOSEN
+            voiceWasAskedFor(PositionOrigin.CHOSEN)
+        }
+        // Play is not a seek and names no place, and it comes from everywhere:
+        // this screen, the lock screen, headphones, the car. All of it ends at
+        // the player.
+        var stoppedFor: AudioPlayer.StopReason? = if (coordinator.player.isPlaying) null else AudioPlayer.StopReason.REQUESTED
+        coordinator.player.setRateObserver(this) { rate ->
+            if (rate > 0) {
+                val wasStopped = stoppedFor
+                stoppedFor = null
+                // A voice that starts again by itself, after a call or after a
+                // question was dictated to Ask, was not asked for.
+                if (wasStopped != null && wasStopped != AudioPlayer.StopReason.INTERRUPTION &&
+                    wasStopped != AudioPlayer.StopReason.VOICE_INPUT
+                ) {
+                    voiceWasAskedFor()
+                }
+            } else {
+                stoppedFor = coordinator.player.lastStopReason ?: AudioPlayer.StopReason.REQUESTED
+            }
+        }
         readalong = coordinator
         // The screen reported visibility before this coordinator existed.
         coordinator.player.setHighFrequencyUpdates(isReaderVisible)
         onNarrationReady?.invoke(coordinator)
+    }
+
+    /**
+     * The reader has asked for the voice, by Play, a skip, a cue or a tapped
+     * sentence: the page has nowhere else to be, and goes to it.
+     *
+     * Ended first and moved after, because the hook that would have moved the
+     * page has already run by the time a seek says it was one.
+     *
+     * @param origin how the place the page goes to came about.
+     */
+    private fun voiceWasAskedFor(origin: PositionOrigin = PositionOrigin.DERIVED) {
+        val wasElsewhere = followSuspended
+        // Play on a linked page is choosing it, and the voice begins there.
+        if (isVisiting) positionOrigin = PositionOrigin.CHOSEN
+        endVisit()
+        followSuspended = false
+        if (wasElsewhere) services.scope.launch { if (!followSuspended) turnToNarration(origin) }
+    }
+
+    /**
+     * The reader has closed the book. One kept open by its narration goes on
+     * without them, so nothing they had wandered off to is left on its page:
+     * they come back to their own place, or to the voice.
+     *
+     * Not for a screen that is only being built again, for a change of the
+     * system's theme or type size: the reader is still looking at it.
+     */
+    fun readerLeft() {
+        followSuspended = false
+        if (!isVisiting) {
+            wayBack = null
+            return
+        }
+        // Until this lands the place is still held, so a save made on the way
+        // out writes the reader's own; and it lands now, unless it has the
+        // voice's chapter to open.
+        services.scope.launch(start = CoroutineStart.UNDISPATCHED) { goBackFromLink() }
     }
 
     /**
@@ -2436,7 +2546,19 @@ class ReaderModel(
      */
     fun clearNarration() {
         narrationGeneration += 1
+        // During a visit the voice's place may be the one that was kept. With
+        // the voice gone the reader is where it left off, and not back at the
+        // page they followed the link from.
+        val visit = visit
+        val voices = if (visit != null) voicesOwnPlace() else null
         readalong?.clearPosition()
+        if (visit != null && voices != null) {
+            val origin = ReaderVisit.Origin(voices.copy(voiceIsHere = false), page = null, visit.origin.boundary, voice = null, pageLabel = null)
+            this.visit = visit.copy(origin = origin)
+            wayBack = origin
+        }
+        voiceWentOnAlone = false
+        voiceLeftTheChapter = false
         narratedFragment = null
         narratedDocument = null
         quitAnchor = null
@@ -2493,10 +2615,15 @@ class ReaderModel(
     /** The sentence the voice was on when the reader screen last went away. */
     private var entryWhenHidden: SmilEntry? = null
 
-    /** Puts the page on the sentence the voice is on. */
-    internal suspend fun turnToNarration() {
+    /**
+     * Puts the page on the sentence the voice is on.
+     *
+     * @param origin DERIVED for catching up with it, CHOSEN after a seek,
+     *   where the reader named the place: see [cueNarration].
+     */
+    internal suspend fun turnToNarration(origin: PositionOrigin = PositionOrigin.DERIVED) {
         val entry = readalong?.activeEntry ?: return
-        followNarration(entry.textHref, entry.fragmentId, because = PageMove.RETURN_TO_VOICE)
+        followNarration(entry.textHref, entry.fragmentId, origin, because = PageMove.RETURN_TO_VOICE)
         // In the voice's own chapter only.
         if (entry.textHref != currentSpineHref) return
         val page = layout?.pageContainingFragment(entry.fragmentId) ?: return
@@ -2504,7 +2631,7 @@ class ReaderModel(
         landOnFragment(entry.fragmentId, PageMove.RETURN_TO_VOICE)
         // Catching up with the voice is the textbook derived move, and it has
         // to be saved.
-        positionOrigin = PositionOrigin.DERIVED
+        positionOrigin = origin
         scheduleSave()
         IssaLog.info(
             "returned to narration",
@@ -2527,6 +2654,8 @@ class ReaderModel(
         val readalong = readalong ?: return false
         val reached = if (playing) readalong.play(entry) else readalong.prepare(entry)
         if (!reached) return false
+        endVisit()
+        followSuspended = false
         positionOrigin = PositionOrigin.DERIVED
         turnToNarration()
         return true
@@ -2606,7 +2735,7 @@ class ReaderModel(
         }
 
     /** Whether the sentence the voice is on — playing or paused — is on a given page of a given chapter. */
-    private fun narrationIsOn(page: RenderedPage, layout: ChapterLayout, href: String): Boolean {
+    internal fun narrationIsOn(page: RenderedPage, layout: ChapterLayout, href: String): Boolean {
         val entry = readalong?.activeEntry ?: return false
         if (entry.textHref != href) return false
         return layout.pageContainingFragment(entry.fragmentId)?.index == page.index
@@ -2615,10 +2744,11 @@ class ReaderModel(
     /**
      * The sentence a playing voice moves to after a turn, for the turns that
      * take the voice with them (a screen reader's). A paused book turns
-     * silently.
+     * silently, and so does one whose reader is at a linked place: the voice is
+     * keeping theirs.
      */
     fun narrationTargetOnVisiblePage(): String? {
-        if (!isPlaying) return null
+        if (!isPlaying || isVisiting) return null
         val page = currentPage ?: return null
         return firstNarratedFragment(page)
     }
@@ -2664,6 +2794,10 @@ class ReaderModel(
             // `resume` reopens a file that would not play rather than pressing
             // play over it, and says when it still will not.
             narrationWouldNotPlay(readalong.activeEntry?.audioHref)
+        } else {
+            // Said here as well as by the player, which cannot tell a Play
+            // pressed after a call from the call having ended.
+            voiceWasAskedFor()
         }
     }
 
@@ -2775,6 +2909,35 @@ class ReaderModel(
         val key = neighbourKey
         val layout = prepareOrReport(index) ?: return false
         commit(layout, index, key, reason, restoring)
+        return true
+    }
+
+    /**
+     * Stands the reader on the page a visit set out from: the very page, where
+     * the chapter is still cut into the same ones, and otherwise the one now
+     * holding the words it began with.
+     *
+     * @return false, with nothing moved, when its chapter will not open again.
+     */
+    internal fun putBack(origin: ReaderVisit.Origin): Boolean {
+        val page = origin.page
+        val here = layout
+        if (here == null || chapterIndex != origin.place.chapter || page == null) {
+            val key = page?.key
+            if (page != null && key != null && key == neighbourKey && page.layout.pagination == page.pagination) {
+                // As it was left, with nothing read or set again.
+                commit(page.layout, origin.place.chapter, key, PageMove.LINK)
+            } else {
+                val fresh = prepareOrReport(origin.place.chapter) ?: return false
+                commit(fresh, origin.place.chapter, neighbourKey, PageMove.LINK, restoring = origin.place.locator)
+            }
+        }
+        if (page == null) return true
+        val layout = layout ?: return false
+        val index = if (layout === page.layout && layout.pagination == page.pagination) page.index else pageIndexHolding(page.offset, layout.pages)
+        land(index, PageMove.LINK, page.offset)
+        // The words it was held by, for the next time the page is set again.
+        reflowPlace = ReflowPlace(page.offset, chapterIndex, pageIndex)
         return true
     }
 
@@ -3666,24 +3829,38 @@ class ReaderModel(
      *   sentence in a chapter that is not laid out here.
      * @property voiceIsHere whether the narration is part of the place, so
      *   that its anchor is written beside it.
-     * @property isVoicesOwn whether this is the voice's place and not the
-     *   page's: see [followSuspended].
+     * @property origin how it came about, for the guard on the way to the
+     *   server. The place's own, and not of whatever was last done on screen.
+     * @property isElsewhere whether this is not the page on screen, but the
+     *   voice's place or the one a visit is holding: see [followSuspended].
      */
-    internal class PlaceToSave(
+    internal data class PlaceToSave(
         val locator: ReadiumLocator,
         val chapter: Int,
         val range: TextRange,
         val overall: Double,
         val voiceIsHere: Boolean,
-        val isVoicesOwn: Boolean = false,
+        val origin: PositionOrigin,
+        val isElsewhere: Boolean = false,
     )
 
     /**
      * Where the reader is, for a save: the page on screen, unless the voice
-     * has gone on without the page, when it is the voice's sentence.
+     * has gone on without the page, when it is the voice's sentence, or the
+     * page is a linked place they are only looking at, when it is the one they
+     * left to look.
      */
     internal fun placeToSave(): PlaceToSave? {
         voicesOwnPlace()?.let { return it }
+        visit?.let { visit ->
+            val active = readalong?.activeEntry
+            return visit.origin.place.copy(voiceIsHere = isPlaying || (active != null && active == visit.origin.voice), isElsewhere = true)
+        }
+        return pageToSave()
+    }
+
+    /** The page on screen, as a save would write it. */
+    internal fun pageToSave(): PlaceToSave? {
         val layout = layout ?: return null
         val page = currentPage ?: return null
         val locator = locatorForCurrentPage() ?: return null
@@ -3691,20 +3868,26 @@ class ReaderModel(
         return PlaceToSave(
             locator, chapterIndex, page.characterRange, overall,
             voiceIsHere = isPlaying || narrationIsOn(page, layout, locator.href),
+            origin = positionOrigin,
         )
     }
 
     /**
      * The place of a voice reading on without the page ([followSuspended]);
-     * null whenever the page is the place, which today is always.
+     * null whenever it has no claim on the place.
      *
-     * In the chapter on screen it is the page the sentence is on, which is
-     * what following would have shown and saved. In any other it is the
-     * sentence itself: that chapter is not laid out, and a sentence's id is
-     * the first thing a stored place is opened by.
+     * It is what following would have shown and saved, so for a reader who has
+     * turned following off it is nothing until the voice leaves the chapter:
+     * until then it is their page that is the place, however far off the voice.
+     *
+     * In the chapter on screen it is the page the sentence is on. In any other
+     * it is the sentence itself: that chapter is not laid out, and a sentence's
+     * id is the first thing a stored place is opened by.
      */
-    private fun voicesOwnPlace(): PlaceToSave? {
+    internal fun voicesOwnPlace(): PlaceToSave? {
         if (!followSuspended || !(isPlaying || voiceWentOnAlone)) return null
+        if (!style.followNarration && !voiceLeftTheChapter) return null
+        val origin = visit?.origin?.place?.origin ?: positionOrigin
         val entry = readalong?.activeEntry ?: return null
         val epubPackage = epubPackage ?: return null
         val timeline = timeline ?: return null
@@ -3712,7 +3895,7 @@ class ReaderModel(
         if (page != null) {
             val locator = locator(page) ?: return null
             val overall = locator.locations?.totalProgression ?: return null
-            return PlaceToSave(locator, chapterIndex, page.characterRange, overall, voiceIsHere = true, isVoicesOwn = true)
+            return PlaceToSave(locator, chapterIndex, page.characterRange, overall, voiceIsHere = true, origin, isElsewhere = true)
         }
         val (index, within) = spinePlace(entry, epubPackage, timeline) ?: return null
         val overall = epubPackage.bookProgress(index, within)
@@ -3726,7 +3909,7 @@ class ReaderModel(
                 totalProgression = overall,
             ),
         )
-        return PlaceToSave(locator, index, TextRange(0, 0), overall, voiceIsHere = true, isVoicesOwn = true)
+        return PlaceToSave(locator, index, TextRange(0, 0), overall, voiceIsHere = true, origin, isElsewhere = true)
     }
 
     suspend fun saveProgress() {
@@ -3763,7 +3946,7 @@ class ReaderModel(
         }
         val locator = saving.locator
         val narrationBelongsToSave = saving.voiceIsHere
-        fun publish() = publishSnapshot(saving.overall, chapter = locator.title?.takeIf { saving.isVoicesOwn } ?: chapterTitle)
+        fun publish() = publishSnapshot(saving.overall, chapter = locator.title?.takeIf { saving.isElsewhere } ?: chapterTitle)
         // A reader that has not moved since it was opened on the stored place,
         // or since its last write, has nothing new to say. Written anyway, the
         // position would carry a fresh timestamp and beat one read on another
@@ -3789,7 +3972,7 @@ class ReaderModel(
         val session = readerSession
         val accepted = try {
             when {
-                enqueue != null -> enqueue(locator, timestamp, positionOrigin)
+                enqueue != null -> enqueue(locator, timestamp, saving.origin)
                 session != null -> try {
                     ProgressService(session.client).save(locator, book.uuid, timestamp) != null
                 } catch (e: CancellationException) {
@@ -3817,7 +4000,7 @@ class ReaderModel(
     }
 
     /** Publishes the small record the widget reads. Never a book from the reader's own files. */
-    internal fun publishSnapshot(progress: Double, chapter: String? = chapterTitle) {
+    internal fun publishSnapshot(progress: Double, chapter: String? = placeTitle) {
         if (!publishesToSystem) return
         val snapshot = ReadingSnapshot(
             progress = progress,
@@ -3900,8 +4083,13 @@ class ReaderModel(
      * running in the chapter on screen, otherwise the end of what the page
      * *paints* — a paragraph taller than the page runs on past the last word
      * the reader can see.
+     *
+     * During a visit it is the line at the place the reader left, voice
+     * playing or not. The page on screen may be the last of the book, and
+     * looking at it is not having read up to it.
      */
     fun readingBoundary(): ReadingBoundary? {
+        visit?.let { return it.origin.boundary }
         val layout = layout ?: return null
         // The last page on screen, not the first. The saved position stays on
         // the left page, but the right one of a spread has been read as much,
@@ -3936,8 +4124,10 @@ class ReaderModel(
      * Where what the page on screen paints ends, in this chapter: the furthest
      * a selection on it can reach, and so the furthest a highlight may lift
      * the Ask boundary. The page's own range when nothing is painted on it.
+     * Null during a visit, when nothing on the page may lift it.
      */
     fun visiblePageEnd(): Int? {
+        if (isVisiting) return null
         val layout = layout ?: return null
         val page = shownPages.lastOrNull() ?: return null
         val painted = layout.paintedCharacterRange(page)
@@ -3949,13 +4139,16 @@ class ReaderModel(
      * what the page on screen paints, so a long-pressed sentence that runs
      * onto the next page, or a cited passage that does, never brings words
      * the reader has not seen. Null with no selection, one made in another
-     * chapter, or nothing left once clamped and trimmed.
+     * chapter, or nothing left once clamped and trimmed. And null during a
+     * visit: the words there are past the reader's place, and asking about
+     * them would take the answer past it too.
      *
      * @param userInitiatedOnly only a selection the reader made with their
      *   own press: the sparkle and the voice launch take one along, and not a
      *   Find-in-Book hit the jump left marked.
      */
     fun askSelection(userInitiatedOnly: Boolean = false): AskSelection? {
+        if (isVisiting) return null
         if (userInitiatedOnly && !hasUserSelection) return null
         val selection = selection ?: return null
         val layout = layout ?: return null

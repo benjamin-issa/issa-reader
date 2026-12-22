@@ -30,6 +30,7 @@ import com.benjaminissa.issareader.app.model.AppModel
 import com.benjaminissa.issareader.app.ui.shell.AppEnvironment
 import com.benjaminissa.issareader.app.ui.shell.LocalAppEnvironment
 import com.benjaminissa.issareader.app.reader.ReaderModel
+import com.benjaminissa.issareader.app.reader.placeTitle
 import com.benjaminissa.issareader.core.Session
 import com.benjaminissa.issareader.core.model.Book
 import com.benjaminissa.issareader.core.model.BookFormat
@@ -82,7 +83,7 @@ fun PlayerSheet(onDismiss: () -> Unit, onReadAlong: () -> Unit, fromReader: Read
             book = book,
             session = app.session,
             coordinator = coordinator,
-            chapterTitle = if (readerOwnsPlayback) fromReader?.chapterTitle else app.playbackChapterTitle,
+            chapterTitle = if (readerOwnsPlayback) fromReader?.placeTitle else app.playbackChapterTitle,
             environment = environment,
             onDone = onDismiss,
             // From the reader, the words are already under the sheet.
