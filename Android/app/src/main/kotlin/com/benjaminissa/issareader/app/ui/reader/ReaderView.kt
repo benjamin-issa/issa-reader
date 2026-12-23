@@ -13,7 +13,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Indication
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -43,11 +42,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.ReadOnlyComposable
@@ -62,12 +59,8 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.dropShadow
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -82,25 +75,12 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
-import androidx.compose.ui.semantics.ScrollAxisRange
-import androidx.compose.ui.semantics.horizontalScrollAxisRange
 import androidx.compose.ui.semantics.onClick
-import androidx.compose.ui.semantics.pageDown
-import androidx.compose.ui.semantics.pageLeft
-import androidx.compose.ui.semantics.pageRight
-import androidx.compose.ui.semantics.pageUp
 import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.scrollBy
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.DialogProperties
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -110,14 +90,19 @@ import com.benjaminissa.issareader.app.ask.AskCoordinator
 import com.benjaminissa.issareader.app.ask.askHighlight
 import com.benjaminissa.issareader.app.ask.idleSelectionHighlight
 import com.benjaminissa.issareader.app.local.LocalLibrary
+import com.benjaminissa.issareader.app.lookup.DefinitionHandOff
+import com.benjaminissa.issareader.app.lookup.EnglishDictionary
 import com.benjaminissa.issareader.app.model.AppModel
-import com.benjaminissa.issareader.app.model.Clipboard
 import com.benjaminissa.issareader.app.model.CustomFonts
 import com.benjaminissa.issareader.app.model.FontImport
 import com.benjaminissa.issareader.app.model.NowPlayingController
 import com.benjaminissa.issareader.app.model.PlaybackSettings
 import com.benjaminissa.issareader.app.reader.PageSize
 import com.benjaminissa.issareader.app.reader.ReaderModel
+import com.benjaminissa.issareader.app.reader.isVisiting
+import com.benjaminissa.issareader.app.reader.language
+import com.benjaminissa.issareader.app.reader.narrowSelection
+import com.benjaminissa.issareader.app.reader.placeChapterIndex
 import com.benjaminissa.issareader.app.reader.ReaderOverflow
 import com.benjaminissa.issareader.app.reader.TopBarFit
 import com.benjaminissa.issareader.app.ui.ask.AskPillState
@@ -128,30 +113,22 @@ import com.benjaminissa.issareader.app.ui.ask.IndexingMark
 import com.benjaminissa.issareader.app.ui.ask.IndexingMarkSize
 import com.benjaminissa.issareader.app.ui.ask.pillState
 import com.benjaminissa.issareader.app.ui.ask.showsBadge
+import com.benjaminissa.issareader.app.ui.lookup.LookUpSheet
 import com.benjaminissa.issareader.app.ui.settings.ReadingSettings
-import com.benjaminissa.issareader.app.ui.settings.dialogButtonColor
 import com.benjaminissa.issareader.ask.AskHighlight
 import com.benjaminissa.issareader.core.KeyValueStore
-import com.benjaminissa.issareader.core.model.Annotation
-import com.benjaminissa.issareader.core.model.ByteCountText
 import com.benjaminissa.issareader.playback.PlaybackAction
 import com.benjaminissa.issareader.app.ui.shell.LocalAdaptiveSignals
 import com.benjaminissa.issareader.render.AdaptiveLayout
-import com.benjaminissa.issareader.render.PageTurn
-import com.benjaminissa.issareader.render.PageTurnStyle
+import com.benjaminissa.issareader.render.LookUpTerm
 import com.benjaminissa.issareader.render.ReaderChrome
 import com.benjaminissa.issareader.render.ReaderLayout
 import com.benjaminissa.issareader.render.ReaderStyle
-import com.benjaminissa.issareader.render.ReaderTapZone
 import com.benjaminissa.issareader.render.ReaderTheme
+import com.benjaminissa.issareader.render.ScrollColumn
 import com.benjaminissa.issareader.render.android.ReaderFonts
-import com.benjaminissa.issareader.ui.DialogTextButton
 import com.benjaminissa.issareader.ui.EInk
-import com.benjaminissa.issareader.ui.PaperAlertDialog
 import com.benjaminissa.issareader.ui.PaperMenu
-import com.benjaminissa.issareader.ui.ProgressBar
-import com.benjaminissa.issareader.ui.WaitingIndicator
-import com.benjaminissa.issareader.ui.WrappingText
 import com.benjaminissa.issareader.ui.Metrics
 import com.benjaminissa.issareader.ui.Palette
 import com.benjaminissa.issareader.ui.SkipGlyph
@@ -161,7 +138,6 @@ import com.benjaminissa.issareader.ui.Typography
 import com.benjaminissa.issareader.ui.color
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.floor
@@ -190,10 +166,12 @@ class ReaderEnvironment(
     val fontImport: FontImport = FontImport(CustomFonts(fonts), contentResolver = null),
     /** The reader's own books, which a series may run through as well as the server's. */
     val local: LocalLibrary? = null,
+    /** What Look Up answers from. Null where the app has no dictionary, and Look Up is not offered. */
+    val dictionary: EnglishDictionary? = null,
 )
 
 /** The sheets the reader presents, one at a time. */
-enum class ReaderSheetKind { CONTENTS, SEARCH, MARKS, TYPOGRAPHY, ASK }
+enum class ReaderSheetKind { CONTENTS, SEARCH, MARKS, TYPOGRAPHY, ASK, LOOK_UP }
 
 /** The first-run guide's flags, the iPhone's keys. */
 internal const val SEEN_COACH_KEY = "issa.hasSeenReaderCoach"
@@ -254,6 +232,9 @@ fun ReaderView(
     // A sheet asked for. Ask, from the sparkle, the voice launch or a
     // keyboard shortcut, takes the reader's own selection along unless an
     // answer is being worked out or waiting to be read.
+    // The word Look Up was asked about, while its sheet is up.
+    var lookedUp by remember { mutableStateOf<LookUpTerm?>(null) }
+
     fun present(kind: ReaderSheetKind) {
         if (kind == ReaderSheetKind.ASK) openAsk(environment.ask?.let { model.idleSelectionHighlight(it.job(uuid)) }) else sheet = kind
     }
@@ -272,7 +253,7 @@ fun ReaderView(
         // chapter turned, and told when the reader leaves. Whether it is
         // indexed at all is the coordinator's to decide, each time.
         val ready = model.phase == ReaderModel.Phase.Ready
-        LaunchedEffect(ask, model, ready, model.chapterIndex) { if (ready) ask.readerShowing(model) }
+        LaunchedEffect(ask, model, ready, model.placeChapterIndex) { if (ready) ask.readerShowing(model) }
         DisposableEffect(ask, model) { onDispose { ask.readerClosed(uuid) } }
     }
 
@@ -282,12 +263,17 @@ fun ReaderView(
     // settings survive a change of default.
     fun applyStyle() = model.followPage(settings)
     LaunchedEffect(model) {
-        snapshotFlow { settings.pageStyle(uuid) to settings.einkNarrationMark }.collect { applyStyle() }
+        snapshotFlow { Triple(settings.pageStyle(uuid), settings.einkNarrationMark, settings.followsLinks) }.collect { applyStyle() }
     }
 
     // The back gesture closes the book, as the iPhone's swipe from the edge
     // dismisses its cover. A sheet takes the gesture first.
-    BackHandler(enabled = sheet == null) { onClose() }
+    BackHandler(enabled = sheet == null && model.links.note == null) { onClose() }
+    // From a linked place it goes back to the reader's own first.
+    BackHandler(enabled = sheet == null && model.links.note == null && model.isVisiting) { model.links.goBack() }
+    // An open note's panel takes the gesture itself, once it is up. Until then
+    // it is this one's, or it would close the book.
+    BackHandler(enabled = model.links.note != null) { model.links.closeNote() }
     // And the question about a newer place before either: back is Stay Here,
     // never closing the book. Registered after the reader's own, so it is
     // asked first; the dialog's window takes the gesture itself while it has
@@ -297,6 +283,15 @@ fun ReaderView(
         latestPlaceOffer?.let { model.answerLatestPlace(it, goThere = false) }
     }
 
+    // A sheet takes the place a note has over the page, so the note gives way to
+    // it. And a link that leaves the book needs a window to open its app from.
+    LaunchedEffect(sheet) { if (sheet != null) model.links.closeNote() }
+    DisposableEffect(model, context) {
+        model.links.openOutside = context::openOutside
+        onDispose { model.links.openOutside = null }
+    }
+    LinkAnnouncements(model)
+
     // Visibility is the whole screen's: the app learns which book is on screen
     // — which is what holds the display awake — while it is still opening.
     DisposableEffect(model) {
@@ -304,11 +299,18 @@ fun ReaderView(
         model.readAlongTipStore = environment.defaults
         model.setReaderVisible(true)
         onDispose {
+            // Closed, and not only built again for a change of the system's
+            // theme or type size, which leaves the reader looking at it.
+            val isRebuilding = context.findActivity()?.isChangingConfigurations == true
+            if (!isRebuilding) model.readerLeft()
             model.setReaderVisible(false)
             environment.appScope.launch { model.saveProgress() }
             // Released only if nothing is playing it, and a turn later, so the
             // release does not land inside the update that closed this screen.
-            environment.app?.let { app -> environment.appScope.launch { app.readerDidClose(model) } }
+            // And not for a screen about to be built again, which would open the
+            // book afresh: at the reader's place, without the linked page or
+            // the note they were looking at.
+            if (!isRebuilding) environment.app?.let { app -> environment.appScope.launch { app.readerDidClose(model) } }
         }
     }
 
@@ -320,6 +322,8 @@ fun ReaderView(
     val showsZones = !seenCoach
     val showsTip = model.hasNarration && !seenTip
     val coachShowing = model.phase == ReaderModel.Phase.Ready && (showsZones || showsTip)
+    // A tap that gets to the page past any of these is not meant for a link under it.
+    SideEffect { model.links.isCovered = sheet != null || latestPlaceOffer != null || coachShowing }
 
     // The setting *and* the device: the sparkle shows only where Ask can run.
     val showsAsk = environment.ask?.isOffered == true
@@ -391,9 +395,19 @@ fun ReaderView(
             AdaptiveLayout.Insets(top = edges.top.value.toDouble(), bottom = edges.bottom.value.toDouble()),
             model.style.pageMargin,
         )
-        val spread = readerLayout.spread
+        // A chapter that scrolls is one column whatever the window, and no
+        // wider than its lines can be read across.
+        val scrolls = settings.chaptersScroll
+        val column = ScrollColumn.resolve(readerLayout, maxWidth.value.toDouble(), model.style.pageMargin, model.style.fontSize)
+        // With the text under the bars, room for the last of it, and for what
+        // comes after, to stand clear of the footer. Whether or not that is
+        // showing, so that it never moves the page.
+        val underFooter = if (fillsScreen) (readerBarHeight + titleRow + edges.bottom - clearBottom - model.style.effectiveVerticalMargin.dp).coerceAtLeast(0.dp) else 0.dp
+        val foot = chapterFootHeight(density) + with(density) { underFooter.roundToPx() }
+        val spread = if (scrolls) null else readerLayout.spread
+        val pagesShown = if (scrolls) 1 else readerLayout.pagesShown
         val windowWidth = maxWidth
-        val pageWidth = spread?.pageWidth?.dp ?: size.width.dp
+        val pageWidth = if (scrolls) column.width.dp else spread?.pageWidth?.dp ?: size.width.dp
         val pageHeight = size.height.dp
         // The model lays out in pixels, whole ones, so the page's text never
         // runs a fraction past the canvas it is drawn on.
@@ -403,8 +417,9 @@ fun ReaderView(
         // the window arriving in either order lay the chapter out once; and
         // on the pages shown, set before the chapter is laid out, so the
         // first page drawn is already a spread where there is room for one.
-        LaunchedEffect(pagePixels, readerLayout.pagesShown) {
-            model.pagesShown = readerLayout.pagesShown
+        LaunchedEffect(pagePixels, pagesShown, scrolls, foot) {
+            model.pagesShown = pagesShown
+            model.showAs(scrolling = scrolls, tail = foot)
             model.downloadHost = environment.app
             // Fixed into the read-along coordinator by open(), so set first.
             model.preferredRate = settings.playbackRate
@@ -451,6 +466,7 @@ fun ReaderView(
                 ReaderModel.Phase.Ready -> PageContent(
                     model, environment, turner, pageWidth, pageHeight,
                     spread = spread,
+                    column = column,
                     windowWidth = windowWidth,
                     // Down to the window's real edge, which the text may have reached past.
                     footerLift = if (fillsScreen) titleRow + (edges.bottom - clearBottom) else 0.dp,
@@ -461,8 +477,17 @@ fun ReaderView(
                     onSheet = ::present,
                     onOpenPlayer = onOpenPlayer,
                     // Ask in the selection menu: about the selection itself,
-                    // a Find-in-Book hit's included.
-                    onAskAbout = if (showsAsk) ({ openAsk(model.askHighlight()) }) else null,
+                    // a Find-in-Book hit's included. Not at a linked place,
+                    // whose words are past the reader's own.
+                    onAskAbout = if (showsAsk && !model.isVisiting) ({ openAsk(model.askHighlight()) }) else null,
+                    onLookUp = if (settings.showsLookUp && environment.dictionary != null) {
+                        { term ->
+                            lookedUp = term
+                            sheet = ReaderSheetKind.LOOK_UP
+                        }
+                    } else {
+                        null
+                    },
                 )
             }
         }
@@ -528,12 +553,15 @@ fun ReaderView(
 
         BookTitleCaption(model, titlePlacement, band = edges.bottom, row = titleRow, overPage = fillsScreen, Modifier.align(Alignment.BottomCenter))
 
+        NotePanel(model, windowHeight = maxHeight)
+
         if (coachShowing) {
             ReaderCoachOverlay(
                 theme = theme,
                 showsZones = showsZones,
                 showsNarrationTip = showsTip,
                 reduceMotion = reduceMotion,
+                scrolls = scrolls,
                 onDismiss = {
                     // Only what was actually shown is marked seen, so a plain
                     // book's first open does not spend the narrated tip.
@@ -615,6 +643,21 @@ fun ReaderView(
                 LaunchedEffect(Unit) { sheet = null }
             }
         }
+        ReaderSheetKind.LOOK_UP -> {
+            val term = lookedUp
+            val dictionary = environment.dictionary
+            if (term != null && dictionary != null) {
+                LookUpSheet(
+                    term, model.language, dictionary,
+                    // Over the reader's own window, which is where another app comes back to.
+                    remember(context) { DefinitionHandOff(context) },
+                    drawn = model.selectionIsDrawn,
+                    onFound = { model.narrowSelection(it.range) },
+                ) { sheet = null }
+            } else {
+                LaunchedEffect(Unit) { sheet = null }
+            }
+        }
         null -> Unit
     }
 
@@ -622,523 +665,6 @@ fun ReaderView(
     // is written over it. Over everything, sheets included.
     latestPlaceOffer?.let { offer ->
         LatestPlaceDialog(offer.message) { goThere -> model.answerLatestPlace(offer, goThere) }
-    }
-}
-
-/**
- * The question when another device has read further in this book. Put away
- * by back, it is Stay Here, which writes nothing: the reader's next turn is
- * what makes this page the newest. A tap outside it does nothing, as on the
- * iPhone: it comes up while the reader may be tapping to turn the page, and a
- * turn's tap taken for Stay Here would let the next turn write over the
- * newer place.
- */
-@Composable
-private fun LatestPlaceDialog(message: String, onAnswer: (goThere: Boolean) -> Unit) {
-    val button = SystemText.subheadline.copy(fontWeight = FontWeight.SemiBold)
-    PaperAlertDialog(
-        onDismissRequest = { onAnswer(false) },
-        properties = DialogProperties(dismissOnClickOutside = false),
-        title = { Text(ReaderModel.LATEST_PLACE_TITLE, style = SystemText.title3, color = Palette.ink) },
-        text = {
-            Text(
-                message,
-                style = SystemText.subheadline,
-                color = Palette.inkSecondary,
-                modifier = Modifier.testTag("reader.latestPlace.message"),
-            )
-        },
-        confirmButton = {
-            DialogTextButton(onClick = { onAnswer(true) }) {
-                Text(
-                    ReaderModel.LATEST_PLACE_GO_THERE,
-                    style = button,
-                    color = dialogButtonColor(destructive = false),
-                    modifier = Modifier.testTag("reader.latestPlace.goThere"),
-                )
-            }
-        },
-        dismissButton = {
-            DialogTextButton(onClick = { onAnswer(false) }) {
-                Text(
-                    ReaderModel.LATEST_PLACE_STAY_HERE,
-                    style = button,
-                    color = dialogButtonColor(destructive = false),
-                    modifier = Modifier.testTag("reader.latestPlace.stayHere"),
-                )
-            }
-        },
-    )
-}
-
-/** The page, its gestures, the selection's capsule and the footer: everything that exists once the book is open. */
-@Composable
-private fun PageContent(
-    model: ReaderModel,
-    environment: ReaderEnvironment,
-    turner: PageTurner,
-    pageWidth: Dp,
-    pageHeight: Dp,
-    spread: ReaderLayout.Spread?,
-    windowWidth: Dp,
-    footerLift: Dp,
-    topLift: Dp,
-    verticalMargin: Dp,
-    reduceMotion: Boolean,
-    marginPreview: MarginPreview,
-    onSheet: (ReaderSheetKind) -> Unit,
-    onOpenPlayer: () -> Unit,
-    onAskAbout: (() -> Unit)? = null,
-) {
-    val settings = environment.settings
-    val view = LocalView.current
-    val context = LocalContext.current
-    val density = LocalDensity.current
-    val scope = rememberCoroutineScope()
-    val margin = model.style.pageMargin.dp
-    val fillsScreen = model.style.fillsScreen
-    // Each page carries its margins with it, so a turning page takes the whole
-    // width of the reader across rather than being cut by a margin that stays
-    // put. No top margin: the top bar's reserve stands in for it.
-    val pageInsets = PageInsets(top = 0.dp, leading = margin, bottom = if (fillsScreen) verticalMargin else margin, trailing = margin)
-    SideEffect {
-        turner.width = (if (spread != null) windowWidth else pageWidth + margin * 2).value.toDouble()
-        turner.height = (pageHeight + pageInsets.top + pageInsets.bottom).value.toDouble()
-    }
-
-    // Anything but the turner's own turn moving the page — narration, a
-    // jump — shows it where it now is, at once.
-    LaunchedEffect(model, turner) {
-        snapshotFlow { model.pageKey }.drop(1).collect { turner.modelKeyChanged(it) }
-    }
-    // Turning the page dismisses a selection left behind on the old one, the
-    // way scrolling does anywhere else — but only one left behind: a search
-    // landing sets the page and its found text's selection together. Also on
-    // a chapter change, which can land on the same page number.
-    LaunchedEffect(model) {
-        snapshotFlow { model.pageIndex to model.chapterIndex }.drop(1).collect { model.clearSelectionIfStale() }
-    }
-    // A spread changes at once, whatever was chosen: a turn moves one page
-    // across the width of one, and a spread is two.
-    val effective = PageTurn.effectiveStyle(settings.pageTurn, reduceMotion, spread = spread != null)
-    LaunchedEffect(turner, effective) { turner.adopt(effective) }
-    // Land on the page being spoken, if the book carried on while the reader
-    // was elsewhere in the app.
-    LaunchedEffect(model) { model.syncToNarration() }
-    // From whichever store this book's marks are kept in.
-    LaunchedEffect(model) { model.loadAnnotations(model.loadStoredAnnotations?.invoke() ?: emptyList()) }
-
-    /**
-     * A point in the padded page's coordinates, in the canvas's own pixels,
-     * and which page of a spread it is on: in a spread, the canvas is
-     * whichever page the point is beside, the right one past the hinge.
-     */
-    fun canvasPoint(at: Offset): CanvasPoint = with(density) {
-        val y = at.y.dp.toPx().toDouble()
-        if (spread == null) {
-            CanvasPoint((at.x.dp - margin).toPx().toDouble(), y, facing = false)
-        } else {
-            val facing = at.x >= spread.divider
-            val origin = if (facing) spread.rightX else spread.leftX
-            CanvasPoint((at.x - origin).toFloat().dp.toPx().toDouble(), y, facing)
-        }
-    }
-
-    // Whether this touch moved the page: a quick, slightly sloppy tap can
-    // travel far enough to be a drag and lift fast enough to be a throw; it
-    // has turned the page already and must not turn it again as a tap.
-    val touch = remember { TouchState() }
-    val handler = object : PageGestures {
-        override val doubleTapEnabled: Boolean get() = model.hasNarration && model.style.tapToPlay
-
-        override fun touchBegan() {
-            touch.movedPage = false
-        }
-
-        override fun moved(startX: Float, translationX: Float, startY: Float, translationY: Float): Boolean {
-            // Starting to move the page lets go of a selection, as a swipe
-            // always has.
-            if (turner.dragChanged(startX.toDouble(), translationX.toDouble(), startY.toDouble(), translationY.toDouble())) {
-                touch.movedPage = true
-                if (model.selection != null) model.clearSelection()
-                return true
-            }
-            return false
-        }
-
-        override fun longPressed(at: Offset): Boolean {
-            // Selecting on a page still sliding would select what is under
-            // the finger now, which is not where the words will be.
-            turner.finish()
-            val point = canvasPoint(at)
-            model.beginSelection(point.x, point.y, point.facing)
-            // Claimed only if there was text under it: a long press on an
-            // illustration or a margin leaves the finger free to turn the page.
-            val selecting = model.selection != null
-            if (selecting) turner.dragCancelled()
-            return selecting
-        }
-
-        override fun selectionMoved(to: Offset) {
-            val point = canvasPoint(to)
-            model.extendSelection(point.x, point.y, point.facing)
-        }
-
-        override fun lifted(startX: Float, translationX: Float, startY: Float, translationY: Float, velocityX: Float, selecting: Boolean) {
-            // A press-and-drag that was adjusting a selection is not a turn.
-            if (selecting) {
-                turner.dragCancelled()
-                return
-            }
-            // Slide, Cover and Curl: where the page lands is the turner's.
-            if (turner.style != PageTurnStyle.INSTANT) {
-                turner.dragEnded(velocityX.toDouble(), translationY.toDouble())
-                return
-            }
-            val direction = PageTurn.liftOffSwipe(startX.toDouble(), translationX.toDouble()) ?: return
-            // Clear a selection and turn the page in one motion.
-            if (model.selection != null) model.clearSelection()
-            turner.requestTurn(direction == PageTurn.Direction.FORWARD)
-        }
-
-        override fun cancelled() {
-            turner.dragCancelled()
-        }
-
-        override fun tapped(at: Offset) {
-            if (touch.movedPage) return
-            // A tap with something selected dismisses it, and does nothing more.
-            if (model.selection != null) {
-                model.clearSelection()
-                return
-            }
-            // A spread's edges are the whole width's: back on the far left,
-            // forward on the far right, the chrome between.
-            val zoneWidth = if (spread != null) windowWidth - margin * 2 else pageWidth
-            when (ReaderTapZone.of(at.x.toDouble(), zoneWidth.value.toDouble(), margin.value.toDouble())) {
-                ReaderTapZone.BACK -> turner.requestTurn(forward = false)
-                ReaderTapZone.FORWARD -> turner.requestTurn(forward = true)
-                // The third of a burst of taps on an ebook whose read-along
-                // is a download away is answered with the tip; every other
-                // tap here is the toggle it was.
-                ReaderTapZone.MIDDLE -> if (model.middleTapAsksForReadAlong(at.x.toDouble(), at.y.toDouble())) {
-                    model.presentReadAlongTip()
-                } else {
-                    model.toggleChrome()
-                }
-            }
-        }
-
-        override fun doubleTapped(at: Offset) {
-            // The sentence under the finger, on a page at rest.
-            turner.finish()
-            model.clearSelection()
-            val point = canvasPoint(at)
-            scope.launch { model.playSentence(point.x, point.y, point.facing) }
-        }
-    }
-
-    fun turnForAccessibility(forward: Boolean) {
-        turner.requestTurn(forward, carriesNarration = true) {
-            @Suppress("DEPRECATION")
-            view.announceForAccessibility(model.spokenPagePosition)
-        }
-    }
-
-    Box(Modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxSize()) {
-            // The top bar's reserve, held whether or not the chrome is showing,
-            // exactly as the footer holds its own — so toggling can never
-            // re-paginate. It stands in for the page's top margin; with the
-            // page filling the screen nothing stands in, so the margin is spent.
-            Spacer(Modifier.height(if (fillsScreen) verticalMargin else readerBarHeight))
-            Box(Modifier.pageGestures(handler)) {
-                val accessibility = Modifier.pageAccessibility(
-                    model, ::turnForAccessibility,
-                    copyPage = { Clipboard.copy(context, model.spokenPageText) },
-                    playPage = { scope.launch { model.playFirstSentenceOnPage() } },
-                )
-                if (spread != null) {
-                    // Two pages, mirrored around the hinge rather than the
-                    // window: placed in window coordinates, which this is.
-                    ReaderSpreadView(
-                        model, pageWidth, pageHeight,
-                        leftX = spread.leftX.dp, rightX = spread.rightX.dp, width = windowWidth,
-                        bottom = pageInsets.bottom,
-                        modifier = Modifier.testTag("reader.spread").then(accessibility),
-                    )
-                } else {
-                    PageTrackView(
-                        model, turner, pageWidth, pageHeight, pageInsets,
-                        modifier = Modifier.testTag("reader.page").then(accessibility),
-                    )
-                }
-                // The margins, drawn while the Aa sheet's control is moving them.
-                MarginBandsOverlay(marginPreview, margin, reduceMotion, Modifier.matchParentSize(), spread = spread)
-                if (model.selection != null) {
-                    // With the page filling the screen the footer is drawn over its bottom: lift the
-                    // menu clear of it, or the footer takes the menu's taps.
-                    val clearOfFooter = if (fillsScreen && model.chromeVisible) readerBarHeight + footerLift else 0.dp
-                    SelectionMenu(
-                        model,
-                        Modifier.align(Alignment.BottomCenter).padding(bottom = Metrics.spacing24 + clearOfFooter).testTag("reader.selectionMenu"),
-                        onAsk = onAskAbout,
-                    )
-                }
-            }
-            if (!fillsScreen) Footer(model, environment, onSheet = onSheet, onOpenPlayer = onOpenPlayer)
-        }
-        // Over the last lines, and only while the controls show: a footer
-        // that stayed composed while hidden would swallow every tap, swipe
-        // and selection that began on them.
-        if (fillsScreen && model.chromeVisible) {
-            Footer(
-                model, environment, onSheet = onSheet, onOpenPlayer = onOpenPlayer,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = footerLift)
-                    .background(model.style.theme.ground(0.94).color)
-                    .testTag("reader.footer"),
-            )
-        }
-        // A chapter that would not open, said over the page it left in place,
-        // below the top bar's reserve; and narration that stopped because the
-        // audio stopped responding, under it.
-        Column(
-            Modifier
-                .align(Alignment.TopCenter)
-                .padding(top = topLift + readerBarHeight + Metrics.spacing12, start = Metrics.spacing24, end = Metrics.spacing24),
-            verticalArrangement = Arrangement.spacedBy(Metrics.spacing8),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            ChapterNoticeBanner(model)
-            val app = environment.app
-            val listening = app?.listening
-            val narration = if (listening != null && app.listeningBook?.uuid == model.book.uuid) listening.player else model.readalong?.player
-            NarrationStoppedBanner(model, narration)
-        }
-    }
-}
-
-/**
- * The book's title under the footer, where [placement] puts it.
- *
- * In the navigation band where it fits, as on the iPhone: the page is already
- * padded by [band] and [ReaderChrome] already counts it, so a line set there
- * takes nothing from the page. Where the band cannot hold it — three-button
- * navigation, a gesture bar too short to clear its handle, or no navigation
- * bar at all, as on a Boox phone — in a [row] of its own just above the band,
- * which the page has already given up. Either way no chrome toggle can
- * re-paginate the chapter: the place is kept, and only the words come and go
- * with the chrome.
- *
- * Centred, at 55% of the page's ink, one line, not tappable, and held to the
- * default type size so it keeps to its line and clear of the gesture handle.
- */
-@Composable
-private fun BookTitleCaption(
-    model: ReaderModel,
-    placement: ReaderChrome.BookTitlePlacement,
-    band: Dp,
-    row: Dp,
-    overPage: Boolean,
-    modifier: Modifier = Modifier,
-) {
-    if (placement == ReaderChrome.BookTitlePlacement.NONE || !model.chromeVisible) return
-    val density = LocalDensity.current
-    val inRow = placement == ReaderChrome.BookTitlePlacement.ROW
-    CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale = 1f)) {
-        Text(
-            model.book.title,
-            style = Typography.caption,
-            color = model.style.theme.textTertiary.color,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            textAlign = TextAlign.Center,
-            modifier = modifier
-                .padding(bottom = if (inRow) band else 0.dp)
-                // Over the text rather than in a row the page gave up: the row, or the band the
-                // filled page may now reach into. ground() is opaque in E-Ink mode.
-                .then(if (overPage) Modifier.background(model.style.theme.ground(0.94).color) else Modifier)
-                .fillMaxWidth()
-                .height(if (inRow) row else band)
-                .padding(horizontal = model.style.pageMargin.dp)
-                .testTag("reader.bookTitle"),
-        )
-    }
-}
-
-/**
- * Where this window puts the book's title: [ReaderChrome.bookTitlePlacement]
- * on its navigation insets. Phones only, as on the iPhone: a tablet offers no
- * switch for it, so it must not draw a title nobody can turn off.
- */
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun bookTitlePlacement(setting: Boolean): ReaderChrome.BookTitlePlacement {
-    val density = LocalDensity.current
-    val navBar = with(density) { WindowInsets.navigationBarsIgnoringVisibility.getBottom(density).toDp().value.toDouble() }
-    val tappable = with(density) { WindowInsets.tappableElementIgnoringVisibility.getBottom(density).toDp().value.toDouble() }
-    val phone = ReadingSettings.offersBookTitle(LocalConfiguration.current.smallestScreenWidthDp)
-    return ReaderChrome.bookTitlePlacement(setting && phone, navBar, tappable)
-}
-
-/** A point on a page, in its canvas's pixels, and whether it is on the right page of a spread. */
-private data class CanvasPoint(val x: Double, val y: Double, val facing: Boolean)
-
-private class TouchState {
-    var movedPage = false
-}
-
-/**
- * What TalkBack makes of a drawn page: the whole accessible surface of the
- * reader, since a canvas is a picture. Activation turns forward rather than
- * starting narration at the page's centre; every other action is named.
- */
-private fun Modifier.pageAccessibility(
-    model: ReaderModel,
-    turn: (Boolean) -> Unit,
-    copyPage: () -> Unit,
-    playPage: () -> Unit,
-): Modifier = clearAndSetSemantics {
-    contentDescription = model.spokenPageText
-    stateDescription = model.spokenPagePosition
-    onClick {
-        turn(true)
-        true
-    }
-    // What people try in every other paged app: TalkBack's scroll forward
-    // and back, and its page actions. Towards the top or the leading edge is
-    // back; anything else is forward. The range says only that both ways are
-    // open; where the book ends, the turn itself goes nowhere.
-    horizontalScrollAxisRange = ScrollAxisRange(value = { 1f }, maxValue = { 2f })
-    scrollBy { x, y ->
-        turn(if (x != 0f) x > 0 else y > 0)
-        true
-    }
-    pageLeft {
-        turn(false)
-        true
-    }
-    pageUp {
-        turn(false)
-        true
-    }
-    pageRight {
-        turn(true)
-        true
-    }
-    pageDown {
-        turn(true)
-        true
-    }
-    customActions = buildList {
-        add(CustomAccessibilityAction("Next page") { turn(true); true })
-        add(CustomAccessibilityAction("Previous page") { turn(false); true })
-        // Named for what it will actually do, since it is a toggle.
-        add(CustomAccessibilityAction(if (model.isPageBookmarked) "Remove bookmark" else "Bookmark this page") { model.toggleBookmark(); true })
-        add(CustomAccessibilityAction("Copy page") { copyPage(); true })
-        if (model.hasNarration) add(CustomAccessibilityAction("Play from this page") { playPage(); true })
-        // Selection is made with a long press and a drag, which TalkBack
-        // consumes — so highlighting, and playing a sentence, are otherwise
-        // unreachable. These act on the top of the page.
-        if (model.style.theme.isEInk) {
-            add(CustomAccessibilityAction("Highlight page") { model.annotatePage(EInkHighlightTint); true })
-        } else {
-            for (tint in Annotation.Tint.entries) {
-                add(CustomAccessibilityAction("Highlight page in ${tint.title}") { model.annotatePage(tint); true })
-            }
-        }
-    }
-}
-
-/** The tint a highlight made on an E Ink page is stored with, for the devices that can show it. */
-private val EInkHighlightTint = Annotation.Tint.entries.first()
-
-/**
- * What to do with the selected text. Copy first, because that is what a
- * selection is usually for. On the page's own surface, not a system one: the
- * reader's theme has nothing to do with the device's.
- *
- * @param onAsk Ask about the selection (PR #27), where Ask is offered.
- */
-@Composable
-private fun SelectionMenu(model: ReaderModel, modifier: Modifier = Modifier, onAsk: (() -> Unit)? = null) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val theme = model.style.theme
-    var tints by remember { mutableStateOf(false) }
-    Row(
-        modifier
-            .then(if (theme.isEInk) Modifier else Modifier.dropShadow(CircleShape, Shadow(radius = 12.dp, color = Color.Black.copy(alpha = 0.15f), offset = DpOffset(0.dp, 4.dp))))
-            .background(theme.background.color, CircleShape)
-            .border(if (theme.isEInk) EInk.outline else 1.dp, theme.ink(0.15).color, CircleShape)
-            .padding(horizontal = Metrics.spacing8, vertical = Metrics.spacing4),
-        horizontalArrangement = Arrangement.spacedBy(Metrics.spacing4),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        MenuGlyph(Symbols.docOnDoc, "Copy", theme) {
-            model.selectedText?.let { Clipboard.copy(context, it) }
-            model.clearSelection()
-        }
-        Box {
-            MenuGlyph(Symbols.highlighter, "Highlight", theme) {
-                // A page that can't show a tint has none to offer: one action.
-                if (theme.isEInk) model.annotate(Annotation.Kind.HIGHLIGHT, EInkHighlightTint) else tints = true
-            }
-            PaperMenu(expanded = tints, onDismissRequest = { tints = false }) {
-                for (tint in Annotation.Tint.entries) {
-                    DropdownMenuItem(
-                        text = { Text(tint.title, style = SystemText.body, color = Palette.ink) },
-                        // A filled circle in the tint with a 0.5 dp ring at 50% grey (alpha 0.6),
-                        // as the iPhone draws it, so Slate does not vanish on a dark menu.
-                        trailingIcon = {
-                            Box(
-                                Modifier
-                                    .size(18.dp)
-                                    .background(ReaderPalette.color(tint), CircleShape)
-                                    .border(0.5.dp, Color(0.5f, 0.5f, 0.5f, 0.6f), CircleShape)
-                                    .testTag("reader.swatch.${tint.name}"),
-                            )
-                        },
-                        onClick = {
-                            tints = false
-                            model.annotate(Annotation.Kind.HIGHLIGHT, tint)
-                        },
-                    )
-                }
-            }
-        }
-        if (model.hasNarration) {
-            MenuGlyph(Symbols.playCircle, "Play", theme) {
-                scope.launch {
-                    model.playSelection()
-                    model.clearSelection()
-                }
-            }
-        }
-        if (onAsk != null) MenuGlyph(Symbols.sparkles, "Ask", theme, tag = "reader.selection.ask", onClick = onAsk)
-        MenuGlyph(Symbols.xmark, "Done", theme) { model.clearSelection() }
-    }
-}
-
-@Composable
-private fun MenuGlyph(icon: Int, label: String, theme: ReaderTheme, tag: String? = null, onClick: () -> Unit) {
-    Box(
-        Modifier
-            .then(if (tag != null) Modifier.testTag(tag) else Modifier)
-            .size(if (theme.isEInk) EInk.target else 40.dp)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = glyphIndication(20.dp),
-                role = Role.Button,
-                onClickLabel = null,
-                onClick = onClick,
-            )
-            .semantics { contentDescription = label },
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(painterResource(icon), contentDescription = null, tint = theme.text.color, modifier = Modifier.size(22.dp))
     }
 }
 
@@ -1181,7 +707,7 @@ private fun TopBar(
         modifier
             .fillMaxWidth()
             .graphicsLayer { this.alpha = alpha }
-            .background(theme.ground(0.94).color)
+            .background(theme.ground(if (model.scrolls) 1.0 else 0.94).color)
             .padding(top = top)
             .height(readerBarHeight)
             .padding(horizontal = 10.dp)
@@ -1318,7 +844,7 @@ private fun MoreGlyph(model: ReaderModel, theme: ReaderTheme, enabled: Boolean, 
 
 /** What a glyph on the page's bars shows when pressed: a ripple around it, or E-Ink mode's press, since its ripples are off. */
 @Composable
-private fun glyphIndication(radius: Dp): Indication =
+internal fun glyphIndication(radius: Dp): Indication =
     if (Palette.isEInk) LocalIndication.current else ripple(bounded = false, radius = radius)
 
 /** How wide each of the top bar's squares is. */
@@ -1326,7 +852,7 @@ private val barGlyphWidth: Dp
     @Composable @ReadOnlyComposable get() = if (Palette.isEInk) EInk.target else 38.dp
 
 /** How tall the top bar and the footer are. */
-private val readerBarHeight: Dp
+internal val readerBarHeight: Dp
     @Composable @ReadOnlyComposable get() = (if (Palette.isEInk) ReaderChrome.EINK_BAR_HEIGHT else ReaderChrome.BAR_HEIGHT).dp
 
 @Composable
@@ -1385,7 +911,7 @@ private fun BarGlyph(
  * player, as well as the waveform.
  */
 @Composable
-private fun Footer(
+internal fun Footer(
     model: ReaderModel,
     environment: ReaderEnvironment,
     onSheet: (ReaderSheetKind) -> Unit,
@@ -1583,71 +1109,6 @@ private fun FooterGlyph(label: String, onClick: () -> Unit, content: @Composable
 }
 
 /**
- * What a book looks like while it is still arriving: real bytes and a way
- * out, rather than a bare spinner indistinguishable from a hang.
- */
-@Composable
-private fun DownloadingView(model: ReaderModel, theme: ReaderTheme, received: Long, total: Long) {
-    Column(
-        Modifier.padding(Metrics.spacing32),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(Metrics.spacing16),
-    ) {
-        WrappingText(model.book.title, style = Typography.title, color = theme.text.color, textAlign = TextAlign.Center)
-        val numbers = Typography.caption.copy(fontFeatureSettings = "tnum")
-        if (total > 0) {
-            if (theme.isEInk) {
-                ProgressBar(received.toDouble() / total, Modifier.widthIn(max = 280.dp).fillMaxWidth())
-            } else {
-                LinearProgressIndicator(
-                    progress = { (received.toDouble() / total).toFloat().coerceIn(0f, 1f) },
-                    color = theme.accent.color,
-                    trackColor = theme.text.withAlpha(0.12).color,
-                    drawStopIndicator = {},
-                    modifier = Modifier.widthIn(max = 280.dp).fillMaxWidth(),
-                )
-            }
-            Text("${ByteCountText.text(received)} of ${ByteCountText.text(total)}", style = numbers, color = theme.textTertiary.color)
-        } else {
-            // No length: an indeterminate spinner is honest, where a bar
-            // pinned at zero looks exactly like a stall.
-            WaitingIndicator(color = theme.textTertiary.color, strokeWidth = 2.5.dp, size = 24.dp)
-            Text(if (received > 0) ByteCountText.text(received) else "Starting…", style = numbers, color = theme.textTertiary.color)
-        }
-        Text(
-            "Cancel",
-            style = Typography.callout,
-            color = theme.textSecondary.color,
-            modifier = Modifier
-                .clickable(role = Role.Button) { model.cancelDownload() }
-                .padding(Metrics.spacing8),
-        )
-    }
-}
-
-/** Coloured from the page's own theme, not the system's: a system-coloured view here is white on cream for anyone reading Paper in dark theme. */
-@Composable
-private fun FailedView(theme: ReaderTheme, reason: String, onRetry: () -> Unit) {
-    Column(
-        Modifier.padding(Metrics.spacing32),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(Metrics.spacing12),
-    ) {
-        Icon(painterResource(Symbols.bookClosed), contentDescription = null, tint = theme.ink(0.45).color, modifier = Modifier.size(40.dp))
-        Text("Couldn't open this book", style = Typography.headline, color = theme.text.color)
-        Text(reason, style = Typography.footnote, color = theme.ink(0.7).color, textAlign = TextAlign.Center)
-        Text(
-            "Try Again",
-            style = Typography.callout.copy(fontWeight = FontWeight.SemiBold),
-            color = theme.accent.color,
-            modifier = Modifier
-                .clickable(role = Role.Button, onClick = onRetry)
-                .padding(Metrics.spacing8),
-        )
-    }
-}
-
-/**
  * The status and navigation bars, hidden with the reader's chrome and shown
  * with it — the iPhone hides its status bar and home indicator together — and
  * their icons drawn for the page's colour, not the system's. Hidden, they come
@@ -1703,6 +1164,7 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 internal fun ReaderModel.followPage(settings: PlaybackSettings) {
     style = settings.pageStyle(book.uuid).copy(publisherFamily = style.publisherFamily)
     narrationMark = settings.einkNarrationMark
+    followsLinks = settings.followsLinks
 }
 
 /**

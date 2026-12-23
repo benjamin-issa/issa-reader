@@ -355,8 +355,9 @@ class AskEngineTest {
         val engine = AskEngine(model, store)
         val (events, failure) = drain(engine.ask("What did Alice follow down the hole?", source, AskFixture.endOf(AskFixture.Spine.chapterI)))
         assertNull(failure)
-        // The model was asked — this is not the short circuit.
-        assertEquals(1, model.received.size)
+        // The model was asked — this is not the short circuit — and asked once
+        // more ([AskAgainTest]), to no better effect: the script repeats.
+        assertEquals(2, model.received.size)
         val answer = answer(events)!!
         assertTrue(answer.notYetRevealed)
         assertEquals(AskAnswerParser.notYetSentinel, answer.text)
@@ -377,7 +378,9 @@ class AskEngineTest {
         val engine = AskEngine(model, store)
         val (events, failure) = drain(engine.ask("What did Alice follow down the hole?", source, AskFixture.endOf(AskFixture.Spine.chapterI)))
         assertNull(failure)
-        assertEquals(1, model.received.size)
+        // Prose after the sentinel is an answer, so it is asked for once more
+        // like any other the check refuses. The bare sentinel is not.
+        assertEquals(2, model.received.size)
         val answer = answer(events)!!
         assertTrue(answer.notYetRevealed)
         assertEquals(AskAnswerParser.notYetSentinel, answer.text)

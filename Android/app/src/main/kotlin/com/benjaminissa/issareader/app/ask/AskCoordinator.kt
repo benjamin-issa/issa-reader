@@ -10,6 +10,7 @@ import com.benjaminissa.issareader.app.model.SeriesEbookHost
 import com.benjaminissa.issareader.app.model.PlaybackSettings
 import com.benjaminissa.issareader.app.model.SignOutCentre
 import com.benjaminissa.issareader.app.reader.ReaderModel
+import com.benjaminissa.issareader.app.reader.placeChapterIndex
 import com.benjaminissa.issareader.ask.AnswerModel
 import com.benjaminissa.issareader.ask.AskAnswerer
 import com.benjaminissa.issareader.ask.AskAvailability
@@ -24,6 +25,7 @@ import com.benjaminissa.issareader.ask.AskProfile
 import com.benjaminissa.issareader.ask.AskPromptBuilder
 import com.benjaminissa.issareader.ask.AskScope
 import com.benjaminissa.issareader.ask.AskSuggestions
+import com.benjaminissa.issareader.ask.AskThrown
 import com.benjaminissa.issareader.ask.AskTool
 import com.benjaminissa.issareader.ask.AskTurnstile
 import com.benjaminissa.issareader.ask.BookSource
@@ -95,6 +97,13 @@ import kotlin.coroutines.EmptyCoroutineContext
  * set aside. The key is what answers there. Nothing is sent to a provider
  * until the reader asks it something: getting ready never builds a provider's
  * model, and the two-check breaker and the AICore gate are about ML Kit alone.
+ *
+ * Gemini Nano is downloaded only for a reader whose questions go to this
+ * phone (1.13.0). While one of their own accounts is where questions start,
+ * the model is not fetched behind them; it is fetched as the phone becomes
+ * the place that answers — made the default, left as the default by an
+ * account switched off or removed, or picked in the Ask sheet
+ * ([phoneIsDefault], [questionGoesTo]).
  *
  * A reader signed in with ChatGPT ([chatGpt]) is a reader with a key in every
  * way but two: their questions carry a token that has to be renewed, by the
@@ -193,7 +202,7 @@ class AskCoordinator(
      * uncaught throw from ML Kit once crashed the app on every launch.
      */
     private val scope: CoroutineScope = scope + CoroutineExceptionHandler { _, error ->
-        IssaLog.error("ask work failed", mapOf("error" to error.javaClass.name))
+        IssaLog.error("ask work failed", AskThrown.fields(error))
     }
 
     /** The thread everything here runs on, for work that arrives on another to come back to. */
@@ -233,7 +242,7 @@ class AskCoordinator(
             platform.makeModel().also { answerModelOrNull = it }
         } catch (error: Throwable) {
             if (error is CancellationException) throw error
-            IssaLog.error("ask model could not be made", mapOf("error" to error.javaClass.name))
+            IssaLog.error("ask model could not be made", AskThrown.fields(error))
             availability = AskAvailability.UNSUPPORTED_DEVICE
             deviceCannotAnswer(AskSettingsState.Unsupported)
             null
@@ -425,6 +434,9 @@ class AskCoordinator(
         if (installState !== defaults && installState.getBooleanOrNull(ASKED_FOR_NOTIFICATIONS_KEY) == null && !isInPlaceUpgrade()) {
             defaults.remove(ASKED_FOR_NOTIFICATIONS_KEY)
         }
+        // Before the first check of this phone, which may be the first ever to
+        // come back saying it can answer.
+        PlaybackSettings.keepAskAccount(settings, installState, isInPlaceUpgrade) { keys.firstOn(settings.askProvidersOff)?.rawValue }
         // Two checks in a row never came back: the process died inside ML Kit
         // (a native crash no catch can stop) and again when it was tried a
         // second time, so it would die the same way on every launch and this
@@ -510,7 +522,8 @@ class AskCoordinator(
             download?.let { return AskSettingsState.Downloading(it.fraction) }
             return when (availability) {
                 AskAvailability.MODEL_DOWNLOADING -> AskSettingsState.SystemDownloading
-                AskAvailability.MODEL_DOWNLOADABLE -> AskSettingsState.Downloading(null)
+                // MODEL_DOWNLOADABLE with no download running is On: nothing
+                // is on its way, and the phone's card says so ([deviceNote]).
                 else -> AskSettingsState.On
             }
         }
@@ -534,7 +547,8 @@ class AskCoordinator(
             if (keys.hasAny) deviceProblem?.let { return it.footer() }
             return when (availability) {
                 null, AskAvailability.AVAILABLE -> null
-                AskAvailability.MODEL_DOWNLOADING, AskAvailability.MODEL_DOWNLOADABLE -> AskCopy.sheetStillDownloading()
+                AskAvailability.MODEL_DOWNLOADING -> AskCopy.sheetStillDownloading()
+                AskAvailability.MODEL_DOWNLOADABLE -> if (download != null) AskCopy.sheetStillDownloading() else AskCopy.sheetNotDownloaded()
                 AskAvailability.NEEDS_SYSTEM_UPDATE -> AskCopy.sheetNeedsSystemUpdate()
                 AskAvailability.UNSUPPORTED_DEVICE, AskAvailability.APPLE_INTELLIGENCE_OFF,
                 AskAvailability.UNSUPPORTED_ON_THIS_PLATFORM,
@@ -555,7 +569,7 @@ class AskCoordinator(
             return when (availability) {
                 null, AskAvailability.AVAILABLE -> null
                 AskAvailability.MODEL_DOWNLOADING -> AskCopy.stillDownloading()
-                AskAvailability.MODEL_DOWNLOADABLE -> AskCopy.downloading(download?.fraction)
+                AskAvailability.MODEL_DOWNLOADABLE -> download?.let { AskCopy.downloading(it.fraction) } ?: AskCopy.notDownloaded()
                 AskAvailability.NEEDS_SYSTEM_UPDATE -> AskCopy.needsSystemUpdate()
                 AskAvailability.UNSUPPORTED_DEVICE, AskAvailability.APPLE_INTELLIGENCE_OFF,
                 AskAvailability.UNSUPPORTED_ON_THIS_PLATFORM,
@@ -565,9 +579,10 @@ class AskCoordinator(
 
     /**
      * The line under the phone's band on the Ask AI page while Gemini Nano is
-     * on its way or needs the reader — downloading, needing a system update,
-     * a download that failed — or null when it can answer, has not been asked
-     * yet, or will never answer here (the card says that in its band).
+     * on its way or needs the reader — downloading, not here because no
+     * question comes to the phone, needing a system update, a download that
+     * failed — or null when it can answer, has not been asked yet, or will
+     * never answer here (the card says that in its band).
      */
     val deviceNote: String?
         get() {
@@ -576,7 +591,7 @@ class AskCoordinator(
             download?.let { return AskCopy.downloading(it.fraction) }
             return when (availability) {
                 AskAvailability.MODEL_DOWNLOADING -> AskCopy.stillDownloading()
-                AskAvailability.MODEL_DOWNLOADABLE -> AskCopy.downloading(null)
+                AskAvailability.MODEL_DOWNLOADABLE -> AskCopy.notDownloaded()
                 AskAvailability.NEEDS_SYSTEM_UPDATE -> AskCopy.needsSystemUpdate()
                 else -> null
             }
@@ -587,10 +602,11 @@ class AskCoordinator(
      *
      * On is where this phone is first asked whether it can answer: available
      * stays on; a model that can be downloaded is downloaded, with its
-     * progress under the switch; one the system is downloading already is
-     * waited for; and a phone that needs a system update, or will never run
-     * the model, turns the switch back off with the reason. Off stops asking
-     * ML Kit anything at all, including the download's progress.
+     * progress under the switch, unless an account of the reader's is where
+     * questions start; one the system is downloading already is waited for;
+     * and a phone that needs a system update, or will never run the model,
+     * turns the switch back off with the reason. Off stops asking ML Kit
+     * anything at all, including the download's progress.
      */
     fun setEnabled(on: Boolean) {
         turnedOff = null
@@ -616,6 +632,7 @@ class AskCoordinator(
             for ((uuid, job) in jobsState.toMap()) if (job.isPending) cancel(uuid)
             checking?.cancel()
             checking = null
+            phoneWanted = false
             downloading?.cancel()
             downloading = null
             download = null
@@ -659,7 +676,7 @@ class AskCoordinator(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Throwable) {
-                IssaLog.error("ask availability failed", mapOf("error" to error.javaClass.name))
+                IssaLog.error("ask availability failed", AskThrown.fields(error))
                 AskAvailability.UNSUPPORTED_DEVICE
             } finally {
                 withContext(NonCancellable + Dispatchers.IO) { defaults.putIntDurably(UNFINISHED_CHECKS_KEY, 0) }
@@ -673,13 +690,20 @@ class AskCoordinator(
 
     private fun apply(result: AskAvailability) {
         availability = result
+        val wanted = phoneWanted || phoneIsDefault
+        phoneWanted = false
         when (result) {
             AskAvailability.AVAILABLE -> {
                 download = null
                 deviceProblem = null
             }
             AskAvailability.MODEL_DOWNLOADING -> Unit
-            AskAvailability.MODEL_DOWNLOADABLE -> startDownload()
+            AskAvailability.MODEL_DOWNLOADABLE -> when {
+                wanted -> startDownload()
+                // Whatever stood in the way has gone, but for a download the
+                // reader started and that failed: that is still what to say.
+                deviceProblem !is AskSettingsState.DownloadFailed -> deviceProblem = null
+            }
             AskAvailability.NEEDS_SYSTEM_UPDATE -> deviceCannotAnswer(AskSettingsState.NeedsSystemUpdate)
             AskAvailability.UNSUPPORTED_DEVICE, AskAvailability.APPLE_INTELLIGENCE_OFF,
             AskAvailability.UNSUPPORTED_ON_THIS_PLATFORM,
@@ -698,7 +722,7 @@ class AskCoordinator(
             turnBackOff(reason)
             return
         }
-        IssaLog.info("ask device set aside; a key answers", mapOf("reason" to reason.javaClass.simpleName))
+        IssaLog.info("ask device set aside; a key answers", mapOf("reason" to reason.logName) + platform.phone)
         downloading?.cancel()
         downloading = null
         download = null
@@ -707,7 +731,7 @@ class AskCoordinator(
 
     /** The switch goes back off by itself, saying why — so the reader finds it, and the reason, where they left it. */
     private fun turnBackOff(reason: AskSettingsState) {
-        IssaLog.info("ask turned back off", mapOf("reason" to reason.javaClass.simpleName))
+        IssaLog.info("ask turned back off", mapOf("reason" to reason.logName) + platform.phone)
         settings.askEnabled = false
         downloading?.cancel()
         downloading = null
@@ -716,9 +740,67 @@ class AskCoordinator(
         turnedOff = reason
     }
 
+    /**
+     * Whether this phone is where the reader's questions start, and so
+     * whether Gemini Nano may be downloaded without being asked for again.
+     *
+     * Not while the account they chose merely does not read back: a Keystore
+     * fault leaves the phone standing in for it, and one that passes must not
+     * leave a model behind that the reader never asked for.
+     */
+    private val phoneIsDefault: Boolean
+        get() = defaultAnswerer == AskAnswerer.DEVICE && keys.unreadable.none { isStoredDefault(it) && isProviderOn(it) }
+
+    /** Whether the reader picked this phone in the Ask sheet while it was still being asked whether it can answer. */
+    private var phoneWanted = false
+
+    /**
+     * Where the Ask sheet's question now goes. At this phone, Gemini Nano is
+     * what will answer, so it is downloaded if it is not here yet, whatever
+     * the default is.
+     *
+     * @param picked whether the reader put it there, rather than the sheet
+     *   starting it at their default. Only a pick tries a download that failed
+     *   again: the check the sheet makes as it opens has tried it already.
+     */
+    fun questionGoesTo(place: AskAnswerer, picked: Boolean = false) {
+        phoneWanted = false
+        if (place == AskAnswerer.DEVICE && (picked || deviceProblem == null)) fetchModel()
+    }
+
+    /**
+     * Gemini Nano is wanted on this phone: downloaded now where the last
+     * check said it can be, and otherwise once a check says so. Nothing where
+     * it is here already, is on its way, or can never be.
+     */
+    private fun fetchModel() {
+        if (!settings.askEnabled || !deviceSupported) return
+        when (availability) {
+            AskAvailability.AVAILABLE, AskAvailability.MODEL_DOWNLOADING -> Unit
+            AskAvailability.MODEL_DOWNLOADABLE -> startDownload()
+            else -> {
+                phoneWanted = true
+                checkAvailability()
+            }
+        }
+    }
+
+    /**
+     * Makes a change to the reader's accounts or their default, and fetches
+     * Gemini Nano if that has left this phone as where questions start.
+     */
+    private inline fun <T> changingDefault(change: () -> T): T {
+        val was = phoneIsDefault
+        val result = change()
+        if (!was && phoneIsDefault) fetchModel()
+        return result
+    }
+
     /** Downloads the model, which nothing downloads on its own, showing how far it has got. */
     private fun startDownload() {
         if (downloading?.isActive == true) return
+        // Tried again: what stopped the last one is not what is happening now.
+        deviceProblem = null
         download = DownloadProgress(null)
         downloading = scope.launch {
             platform.download().collect { event ->
@@ -784,7 +866,7 @@ class AskCoordinator(
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (error: Throwable) {
-                    IssaLog.error("ask prewarm failed", mapOf("error" to error.javaClass.name))
+                    IssaLog.error("ask prewarm failed", AskThrown.fields(error))
                 }
             } finally {
                 // Always forgotten, or a stale entry turns every later prepare()
@@ -1363,7 +1445,9 @@ class AskCoordinator(
      * whenever one of its halves changes ([syncIndexing]).
      */
     fun readerShowing(model: ReaderModel) {
-        readerShowing(model.askBookSource() ?: return, model.chapterIndex)
+        // The reader's chapter, which is not the one on screen while they look
+        // at a linked place further on: nothing is read ahead of them for that.
+        readerShowing(model.askBookSource() ?: return, model.placeChapterIndex)
     }
 
     fun readerShowing(source: BookSource, chapterIndex: Int) {
@@ -1518,6 +1602,9 @@ class AskCoordinator(
         // to give wrong and stale answers across books; a reader's provider
         // uses it.
         val activeScope = seriesScope?.takeIf { answerer != AskAnswerer.DEVICE && it.isSeries }
+        // "Try again" asks here without the sheet's caption in the way, and
+        // the phone's answer without its model is that it is downloading.
+        if (answerer == AskAnswerer.DEVICE && availability == AskAvailability.MODEL_DOWNLOADABLE) fetchModel()
         // The first question is the moment the reader has something to be
         // told about later: the one time the permission is asked for.
         requestNotificationsOnce()
@@ -1896,9 +1983,13 @@ class AskCoordinator(
     fun providerModelName(answerer: AskAnswerer): String? =
         answerer.provider?.let { keys.registration(it)?.model?.displayName }
 
-    /** The reader's default in Settings: the phone, or one of their providers by name. */
+    /**
+     * The reader's default in Settings: the phone, or one of their providers
+     * by name. The phone, chosen, has Gemini Nano fetched if it is not here.
+     */
     fun setDefaultAnswerer(answerer: AskAnswerer) {
         AskDefaults.setDefault(answerer, settings)
+        if (answerer == AskAnswerer.DEVICE) fetchModel()
     }
 
     /**
@@ -1907,7 +1998,7 @@ class AskCoordinator(
      * again.
      */
     fun setProvider(kind: ProviderKind, on: Boolean) {
-        AskDefaults.setProvider(kind, on, settings)
+        changingDefault { AskDefaults.setProvider(kind, on, settings) }
         syncIndexing()
     }
 
@@ -2037,10 +2128,14 @@ class AskCoordinator(
     fun isStoredDefault(kind: ProviderKind): Boolean = settings.askDefaultAnswerer == kind.rawValue
 
     private fun connected(kind: ProviderKind, replacing: Boolean, makeDefault: Boolean?) {
-        if (replacing) {
-            AskDefaults.providerReplaced(kind, makeDefault, settings)
-        } else {
-            AskDefaults.providerConnected(kind, makeDefault == true, settings)
+        // The default can go back to the phone here: an account whose key is
+        // replaced, with "make default" left off, stops being it.
+        changingDefault {
+            if (replacing) {
+                AskDefaults.providerReplaced(kind, makeDefault, settings)
+            } else {
+                AskDefaults.providerConnected(kind, makeDefault == true, settings)
+            }
         }
     }
 
@@ -2054,7 +2149,7 @@ class AskCoordinator(
      * Removes a key, or signs out of ChatGPT, and with it the default that
      * named its provider and its switch. A sign-in is revoked, by [keys].
      */
-    fun removeKey(kind: ProviderKind) {
+    fun removeKey(kind: ProviderKind) = changingDefault {
         val removed = signIn(kind)
         keys.remove(kind)
         dropSignIn(kind, removed)

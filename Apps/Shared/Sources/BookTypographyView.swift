@@ -42,6 +42,11 @@ struct BookTypographyView: View {
                 // it would appear to work and then not persist.
                 SettingsSection(note: "Applies to every book, unlike the settings below.") {
                     ThemePicker(selection: $settings.readerStyle.theme)
+                    Picker("Layout", selection: $settings.pageLayout) {
+                        ForEach(PageLayout.availableLayouts) { layout in
+                            Text(layout.title).tag(layout)
+                        }
+                    }
                 } header: {
                     Text("Page colour")
                 }

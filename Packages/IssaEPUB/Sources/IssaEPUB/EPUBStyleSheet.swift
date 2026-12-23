@@ -22,8 +22,8 @@ import Foundation
 /// half-applied is worse than a rule ignored, because the reader cannot see
 /// which half.
 ///
-/// Properties: the six in `Declarations`. The cascade is specificity then source
-/// order, and an element's own `style=` attribute beats all of it.
+/// Properties: the eight in `Declarations`. The cascade is specificity then
+/// source order, and an element's own `style=` attribute beats all of it.
 ///
 /// ### What it will never support, and why
 ///
@@ -40,8 +40,10 @@ public struct EPUBStyleSheet: Sendable, Equatable {
     ///
     /// Every field optional and inheritance left to the caller: the renderer
     /// already threads a context down the element tree, and that context *is* an
-    /// inheritance chain. All six of these inherit in CSS, so folding a
-    /// non-`nil` value into the child context is the whole of the rule.
+    /// inheritance chain. All of these but `verticalAlign` inherit in CSS, so
+    /// folding a non-`nil` value into the child context is the whole of the
+    /// rule; and what is inside a raised element is raised with it, so the same
+    /// folding serves that one too.
     public struct Declarations: Sendable, Equatable {
         public var italic: Bool?
         public var bold: Bool?
@@ -53,6 +55,9 @@ public struct EPUBStyleSheet: Sendable, Equatable {
         /// dropped — see `Length.scale(relativeTo:)`.
         public var fontScale: Double?
         public var underlined: Bool?
+        /// Whether the element is raised above the line or lowered below it,
+        /// which is how a book without `<sup>` sets its note numbers.
+        public var verticalAlign: VerticalAlign?
         /// Families in declaration order, unquoted. Read by `EPUBFontResolver`,
         /// not by the renderer, which is handed one resolved face.
         public var families: [String]?
@@ -67,6 +72,7 @@ public struct EPUBStyleSheet: Sendable, Equatable {
             textIndent = other.textIndent ?? textIndent
             fontScale = other.fontScale ?? fontScale
             underlined = other.underlined ?? underlined
+            verticalAlign = other.verticalAlign ?? verticalAlign
             families = other.families ?? families
         }
 
@@ -75,6 +81,16 @@ public struct EPUBStyleSheet: Sendable, Equatable {
 
     public enum Alignment: String, Sendable, Equatable {
         case left, right, center, justify
+    }
+
+    /// The `vertical-align` keywords, as far as a line of type goes.
+    ///
+    /// The keywords that place a box within its line without raising it (`top`,
+    /// `middle`, `text-bottom` and the rest) are all `baseline` here: they say
+    /// the text is neither a superscript nor a subscript, which a rule more
+    /// specific than the one that raised it is entitled to say.
+    public enum VerticalAlign: Sendable, Equatable {
+        case superscript, `subscript`, baseline
     }
 
     /// A CSS length this reader can resolve without a layout engine.
@@ -326,6 +342,16 @@ public struct EPUBStyleSheet: Sendable, Equatable {
                 declarations.underlined = value.contains("underline")
                     ? true
                     : (value.contains("none") ? false : nil)
+            case "vertical-align":
+                // A length or a percentage is no opinion, like every other
+                // length this reader cannot resolve against a line.
+                switch value {
+                case "super": declarations.verticalAlign = .superscript
+                case "sub": declarations.verticalAlign = .subscript
+                case "baseline", "top", "middle", "bottom", "text-top", "text-bottom":
+                    declarations.verticalAlign = .baseline
+                default: break
+                }
             case "font-family":
                 let families = value
                     .split(separator: ",")

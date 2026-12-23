@@ -18,6 +18,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import com.benjaminissa.issareader.app.reader.ReaderModel
+import com.benjaminissa.issareader.app.reader.placeTitle
+import com.benjaminissa.issareader.app.ui.settings.observe
 import com.benjaminissa.issareader.render.NarratedPassage
 import com.benjaminissa.issareader.render.ReaderTheme
 import com.benjaminissa.issareader.ui.Metrics
@@ -34,6 +36,8 @@ import com.benjaminissa.issareader.ui.color
  */
 @Composable
 fun NarratedPassageView(model: ReaderModel, modifier: Modifier = Modifier) {
+    // Whether it is speaking is the player's to know, and no state of the model's.
+    model.readalong?.player.observe()
     val theme = model.style.theme
     val dimmed = theme.text.color.copy(alpha = 0.55f)
     val large = TextStyle(fontFamily = FontFamily.Serif, fontSize = 25.sp, lineHeight = 38.sp)
@@ -46,7 +50,7 @@ fun NarratedPassageView(model: ReaderModel, modifier: Modifier = Modifier) {
             .testTag("reader.narratedPassage"),
         verticalArrangement = Arrangement.spacedBy(Metrics.spacing12),
     ) {
-        val title = model.chapterTitle
+        val title = model.placeTitle
         if (title.isNotEmpty()) {
             BasicText(
                 title.uppercase(),
@@ -63,7 +67,9 @@ fun NarratedPassageView(model: ReaderModel, modifier: Modifier = Modifier) {
                 style = large.copy(color = dimmed),
                 autoSize = TextAutoSize.StepBased(minFontSize = 15.sp, maxFontSize = 25.sp),
             )
-        } else {
+        } else if (!model.isPlaying) {
+            // Not over a voice that is speaking, in a chapter the page is not
+            // at: its name, above, is all there is to say of it here.
             BasicText("Press play to hear this book read aloud.", style = large.copy(color = dimmed))
         }
     }

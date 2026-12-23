@@ -2,14 +2,17 @@ package com.benjaminissa.issareader.ask.android
 
 import com.benjaminissa.issareader.ask.AskAvailability
 import com.benjaminissa.issareader.ask.AskFailure
+import com.benjaminissa.issareader.core.diagnostics.IssaLog
 import com.google.mlkit.genai.common.DownloadStatus
 import com.google.mlkit.genai.common.FeatureStatus
 import com.google.mlkit.genai.common.GenAiException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -52,6 +55,49 @@ class GeminiNanoAvailabilityTest {
             backend.statusError = error
             assertEquals("$error", expected, GeminiNanoAvailability.current(backend))
         }
+    }
+
+    /**
+     * What every release build up to 1.12.1 (21) did: ML Kit's client threw as
+     * it was made, before there was anything to ask. The client is made inside
+     * the check, so the check says the phone cannot answer.
+     */
+    @Test
+    fun `a client that cannot be made reads as not on this device, and does not throw`() = runBlocking {
+        IssaLog.clear()
+        assertEquals(
+            AskAvailability.UNSUPPORTED_DEVICE,
+            GeminiNanoAvailability.current { throw NullPointerException("a message the log must not keep") },
+        )
+        val line = IssaLog.export().lines().single { "ask availability unreadable" in it }
+        assertTrue(line, "code=none" in line)
+        assertTrue(line, "error=java.lang.NullPointerException" in line)
+        assertTrue("the frames say which call: $line", "stack=at ${GeminiNanoAvailabilityTest::class.java.name}" in line)
+        assertFalse(line, "must not keep" in line)
+
+        // An old system says so the same way, whether the client or the status is what throws it.
+        assertEquals(
+            AskAvailability.NEEDS_SYSTEM_UPDATE,
+            GeminiNanoAvailability.current { throw genAi(GenAiException.ErrorCode.NEEDS_SYSTEM_UPDATE) },
+        )
+    }
+
+    /** Swallowing it would leave a check the reader cancelled looking like a phone that cannot answer. */
+    @Test
+    fun `a cancellation is not an answer about the phone`() {
+        assertThrows(CancellationException::class.java) {
+            runBlocking { GeminiNanoAvailability.current { throw CancellationException("stopped") } }
+        }
+    }
+
+    /** Read off ML Kit's own list, so a code it adds is given a name here rather than logged as a number. */
+    @Test
+    fun `every ML Kit error code is logged by its own name`() {
+        val codes = GenAiException.ErrorCode::class.java.fields.filter { it.type == Int::class.javaPrimitiveType }
+        assertTrue("read ${codes.size}", codes.size > 20)
+        for (code in codes) assertEquals(code.name, genAiErrorName(code.getInt(null)))
+        assertEquals("9999", genAiErrorName(9999))
+        assertEquals("none", genAiErrorName(null))
     }
 
     /** Android never produces Apple's two states; they are kept so the settings copy has one list. */

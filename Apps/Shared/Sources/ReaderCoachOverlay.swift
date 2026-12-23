@@ -23,6 +23,11 @@ private enum CoachCopy {
     static let spokenNarration =
         "This book is narrated. Double-click a line to hear it read aloud. "
         + "The play button's Open player action shows the full player."
+    static let controlsTip = "Click the page to show or hide the controls."
+    static let nextTip = "The next chapter is at the end of each one."
+    static let spokenScrolling =
+        "Reading gestures. Scroll to read. Click the page to show or hide the controls. "
+        + "The next chapter is at the end of each one. Click and hold to select text."
     #else
     static let zoneHeadline = "Tap the page to turn it"
     static let selectTip = "Press and hold to select text."
@@ -36,7 +41,14 @@ private enum CoachCopy {
     static let spokenNarration =
         "This book is narrated. Double-tap a line to hear it read aloud. "
         + "The play button's Open player action shows the full player."
+    static let controlsTip = "Tap the page to show or hide the controls."
+    static let nextTip = "At the end of a chapter, pull up for the next."
+    static let spokenScrolling =
+        "Reading gestures. Scroll to read. Tap the page to show or hide the controls. "
+        + "At the end of a chapter, pull up for the next, or use the Next chapter button. "
+        + "Press and hold to select text."
     #endif
+    static let scrollHeadline = "Scroll to read"
 }
 
 /// A one-time guide, drawn over the page the first time the reader opens.
@@ -60,6 +72,8 @@ struct ReaderCoachOverlay: View {
     /// Whether to name the tap zones. False once the guide has been seen, so a
     /// narrated book opened later can still show its tip on its own.
     let showsZones: Bool
+    /// Whether chapters scroll, and so have no edges to turn a page by.
+    var scrolls = false
     /// Whether to add the read-aloud tip. Only ever true for a narrated book
     /// whose tip has not been shown.
     let showsNarrationTip: Bool
@@ -113,7 +127,7 @@ struct ReaderCoachOverlay: View {
     private var content: some View {
         VStack(spacing: Metrics.spacing24) {
             if showsZones {
-                zoneGuide
+                if scrolls { scrollGuide } else { zoneGuide }
             }
             if showsNarrationTip {
                 VStack(spacing: Metrics.spacing12) {
@@ -144,6 +158,19 @@ struct ReaderCoachOverlay: View {
             }
 
             tip(icon: "hand.point.up.left", text: CoachCopy.selectTip)
+        }
+    }
+
+    private var scrollGuide: some View {
+        VStack(spacing: Metrics.spacing24) {
+            Text(CoachCopy.scrollHeadline)
+                .font(Typography.headline)
+                .foregroundStyle(theme.text)
+            VStack(alignment: .leading, spacing: Metrics.spacing12) {
+                tip(icon: "hand.tap", text: CoachCopy.controlsTip)
+                tip(icon: "arrow.up", text: CoachCopy.nextTip)
+                tip(icon: "hand.point.up.left", text: CoachCopy.selectTip)
+            }
         }
     }
 
@@ -184,7 +211,7 @@ struct ReaderCoachOverlay: View {
     /// as a single dismissible element rather than picking through the cards.
     private var spokenSummary: String {
         var parts: [String] = []
-        if showsZones { parts.append(CoachCopy.spokenZones) }
+        if showsZones { parts.append(scrolls ? CoachCopy.spokenScrolling : CoachCopy.spokenZones) }
         if showsNarrationTip { parts.append(CoachCopy.spokenNarration) }
         return parts.joined(separator: " ")
     }

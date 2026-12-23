@@ -185,6 +185,16 @@ public enum ReaderTheme: String, CaseIterable, Sendable, Codable {
         }
     }
 
+    /// The ink of a link in the book's own text: `Palette.tangerineText`, taken
+    /// for the page's colour and not the system's.
+    ///
+    /// `accent` is for a button. It is 2.7:1 on paper, and these are words the
+    /// reader has to be able to read: at least 5:1 on every page.
+    public var link: Color { Color(hex: linkHex) }
+
+    /// The number behind `link`, so a test can measure its contrast.
+    public var linkHex: UInt32 { isDark ? Palette.tangerineText.dark : Palette.tangerineText.light }
+
     /// Fill behind the currently-narrated sentence, when the reader has not
     /// chosen a highlighter of their own.
     ///

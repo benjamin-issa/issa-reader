@@ -11,7 +11,9 @@ import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
 import mockwebserver3.SocketEffect
+import okhttp3.Dns
 import okhttp3.OkHttpClient
+import java.net.InetAddress
 import java.net.URI
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -53,8 +55,15 @@ open class StubServer(private val answering: StubServer.(SentRequest) -> Answer)
      * The client every session on this server goes through: no retries, so a
      * dropped write is one request in the log, as it was in Swift's; and room
      * for every request a suite holds at once.
+     *
+     * And only the address this server listens on. "localhost" is two, `::1`
+     * and `127.0.0.1`, and OkHttp tries the first of them first. Nothing of
+     * ours is there, but on a port number picked at random something else on
+     * the Mac now and then is: it took the request, dropped it, and the suite
+     * was left with a fetch this log had never heard of.
      */
     val http: OkHttpClient = OkHttpClient.Builder()
+        .dns { host -> if (host == "localhost") listOf(InetAddress.getByName(host)) else Dns.SYSTEM.lookup(host) }
         .retryOnConnectionFailure(false)
         .dispatcher(okhttp3.Dispatcher().apply { maxRequests = 256; maxRequestsPerHost = 128 })
         .build()

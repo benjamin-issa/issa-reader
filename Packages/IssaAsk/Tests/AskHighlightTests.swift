@@ -20,6 +20,48 @@ struct AskHighlightTests {
         #expect(base.reaching(nextChapter).spineIndex == 2)
     }
 
+    @Test("a highlight is cut to the boundary it is sent at")
+    func highlightClamped() throws {
+        let boundary = ReadingBoundary(spineIndex: 4, charOffset: 1_000)
+        let earlier = AskHighlight(text: "Down, down, down.", spineIndex: 3, end: 9_000)
+        #expect(earlier.clamped(to: boundary) == earlier, "an earlier chapter is all read")
+        let later = AskHighlight(text: "She ran", spineIndex: 5, end: 10)
+        #expect(later.clamped(to: boundary) == nil, "a later chapter is none of it read")
+        let inside = AskHighlight(text: "all of it", spineIndex: 4, end: 1_000)
+        #expect(inside.clamped(to: boundary) == inside)
+
+        // Runs on four characters past the boundary: the four go, and the space before them.
+        #expect(AskHighlight(text: "The Rabbit ran", spineIndex: 4, end: 1_004).clamped(to: boundary)
+            == AskHighlight(text: "The Rabbit", spineIndex: 4, end: 1_000))
+        // Wholly past it, in its own chapter.
+        #expect(AskHighlight(text: "later", spineIndex: 4, end: 1_400).clamped(to: boundary) == nil)
+        // Never through a surrogate pair: the emoji goes whole.
+        #expect(AskHighlight(text: "ok 🐇!", spineIndex: 4, end: 1_002).clamped(to: boundary)?.text == "ok")
+    }
+
+    @Test("words past the reader's place never go out with a question", arguments: [
+        (AskFixture.Spine.chapterII, 1_000_000), (AskFixture.Spine.chapterI, 1_000_000),
+    ])
+    func highlightPastTheBoundary(spine: Int, end: Int) async throws {
+        let (store, source, directory) = try await AskFixture.preparedStore()
+        defer { AskFixture.remove(directory) }
+        let boundary = try AskFixture.endOf(spine: AskFixture.Spine.chapterI)
+        let model = ScriptedAnswerModel(
+            turns: [.answer("The White Rabbit is the hurried rabbit Alice followed down the hole.\nSources: 1")],
+            contextSize: 200_000, runsItsOwnToolLoop: true)
+        let engine = AskEngine.forQuestion(
+            model: model, store: store, bookUUID: source.bookUUID, boundary: boundary,
+            profile: AskProfile.provider(kind: .openAI, shape: .passages))
+        let ahead = AskHighlight(text: "Zanzibarrel", spineIndex: spine, end: end)
+
+        _ = await AskEngineTests.drain(
+            engine.ask(question: "Who is the White Rabbit?", source: source, boundary: boundary, highlight: ahead))
+
+        let calls = await model.received
+        try #require(!calls.isEmpty)
+        #expect(calls.allSatisfy { !$0.prompt.contains("Zanzibarrel") && !$0.prompt.contains("<highlight>") })
+    }
+
     // MARK: - Window-proportional sizing
 
     @Test("fittedHighlight preserves whole sentences, never trims large windows, and bounds CJK on 4K")

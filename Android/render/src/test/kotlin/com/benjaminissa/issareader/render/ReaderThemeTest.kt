@@ -1,5 +1,6 @@
 package com.benjaminissa.issareader.render
 
+import kotlin.math.pow
 import kotlin.math.sqrt
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -49,6 +50,25 @@ class ReaderThemeTest {
         assertEquals(theme.background, theme.ground(0.94))
         assertEquals(Rgba.hex(0x595959), theme.textTertiary)
         assertFalse(theme.isDark)
+    }
+
+    private fun contrast(one: Rgba, other: Rgba): Double {
+        fun linear(value: Double) = if (value <= 0.03928) value / 12.92 else ((value + 0.055) / 1.055).pow(2.4)
+        fun luminance(color: Rgba) =
+            0.2126 * linear(color.red) + 0.7152 * linear(color.green) + 0.0722 * linear(color.blue)
+        val (dark, light) = listOf(luminance(one), luminance(other)).sorted()
+        return (light + 0.05) / (dark + 0.05)
+    }
+
+    /** A link is words, so it is held to what words are held to, on its own page. */
+    @Test
+    fun `a link can be read on every page, and is black on E-Ink's`() {
+        for (theme in ReaderTheme.entries) {
+            val ratio = contrast(theme.link, theme.background)
+            assertTrue("$theme: $ratio", ratio >= 4.5)
+        }
+        for (theme in ReaderTheme.offered) assertNotEquals("$theme", theme.text, theme.link)
+        assertEquals(Rgba.hex(0x000000), ReaderTheme.EINK.link)
     }
 
     @Test

@@ -4,13 +4,20 @@ import com.benjaminissa.issareader.epub.EpubArchive
 import com.benjaminissa.issareader.epub.EpubPackage
 import com.benjaminissa.issareader.epub.EpubStyleSheet
 import com.benjaminissa.issareader.testing.Fixtures
+import com.benjaminissa.issareader.testing.NotesBook
 import java.awt.image.BufferedImage
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.util.zip.CRC32
 import javax.imageio.ImageIO
 
 /** A book in `Packages/IssaRender/Tests/Fixtures`, read in place: `renderFixture("alice")`. */
 internal fun renderFixture(name: String): EpubPackage = EpubPackage.open(Fixtures.render("$name.epub"))
+
+/** A book [ParserParityTest.books] lists, by its path in the repository. */
+internal fun openBook(path: String): EpubPackage = EpubPackage.open(
+    if (path == NotesBook.PATH) EpubArchive(NotesBook.bytes()) else EpubArchive(File(Fixtures.repoRoot, path)),
+)
 
 /** Parses a chapter given as a string, as most of the Swift suites do. */
 internal fun parse(

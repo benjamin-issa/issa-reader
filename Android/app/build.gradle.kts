@@ -77,6 +77,10 @@ android {
     }
     buildFeatures { compose = true }
     testOptions { unitTests.isIncludeAndroidResources = true }
+    // Look Up's dictionary is read where it lies in the APK
+    // (`app.lookup.WordNetFile`), which only an uncompressed asset allows. It
+    // is packed in blocks of its own, so there is little left to squeeze.
+    androidResources { noCompress += "dict" }
     // Ask's optional search model, which Google Play delivers on demand
     // (`app.ask.PlayModelPack`). Only a bundle carries it; an APK built here
     // does not, and the app then downloads the same file itself.

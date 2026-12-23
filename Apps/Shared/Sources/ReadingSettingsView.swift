@@ -76,6 +76,13 @@ public struct ReadingSettingsView: View {
             .paperRowBackground()
 
             SettingsSection(note: pagesNote) {
+                #if !os(tvOS)
+                Picker("Layout".settingsLabel(columns), selection: $settings.pageLayout) {
+                    ForEach(PageLayout.availableLayouts) { layout in
+                        Text(layout.title).tag(layout)
+                    }
+                }
+                #endif
                 Picker("Page turn".settingsLabel(columns), selection: pageTurn) {
                     ForEach(PageTurnStyle.availableStyles) { style in
                         Text(style.title).tag(style)
@@ -83,7 +90,8 @@ public struct ReadingSettingsView: View {
                 }
                 // Shown as None and left alone underneath, so the reader's own
                 // choice is still there when Reduce Motion is turned off again.
-                .disabled(reduceMotion)
+                // Nor is there anything to turn in a chapter that scrolls.
+                .disabled(reduceMotion || scrolls)
                 #if os(iOS)
                 if showsBookTitleToggle {
                     Toggle("Show book title", isOn: $settings.showsBookTitle)
@@ -93,6 +101,16 @@ public struct ReadingSettingsView: View {
                 Text("Pages")
             }
             .paperRowBackground()
+
+            #if !os(tvOS)
+            SettingsSection(note: "Tap a footnote to read it without leaving your page. Web links open in your browser. Look Up gives the word to Apple's dictionary.") {
+                Toggle("Links and footnotes", isOn: $settings.followsLinks)
+                Toggle("Look Up", isOn: $settings.showsLookUp)
+            } header: {
+                Text("In the text")
+            }
+            .paperRowBackground()
+            #endif
 
             SettingsSection(note: "“Follow narration” keeps the spoken sentence on screen. Double-tapping a sentence starts the narration there.") {
                 // The highlight's Word, Sentence and Line choice, and turning
@@ -139,6 +157,8 @@ public struct ReadingSettingsView: View {
         #endif
     }
 
+    private var scrolls: Bool { settings.pageLayout.availableLayout == .scroll }
+
     /// What the page-turn picker shows: the reader's choice, or None while
     /// Reduce Motion is deciding for them.
     private var pageTurn: Binding<PageTurnStyle> {
@@ -170,24 +190,37 @@ public struct ReadingSettingsView: View {
     /// broken. It names "Show book title" only where that switch is shown.
     private var pagesNote: String {
         #if os(iOS)
-        Self.pagesNote(reduceMotion: reduceMotion, mentionsBookTitle: showsBookTitleToggle)
+        Self.pagesNote(
+            layout: settings.pageLayout, reduceMotion: reduceMotion, mentionsBookTitle: showsBookTitleToggle)
         #else
-        Self.pagesNote(reduceMotion: reduceMotion, mentionsBookTitle: false)
+        Self.pagesNote(layout: settings.pageLayout, reduceMotion: reduceMotion, mentionsBookTitle: false)
         #endif
     }
 
-    static func pagesNote(reduceMotion: Bool, mentionsBookTitle: Bool) -> String {
+    static func pagesNote(
+        layout: PageLayout = .pages, reduceMotion: Bool, mentionsBookTitle: Bool,
+    ) -> String {
+        #if os(tvOS)
+        let scrolling = ""
+        #elseif os(macOS)
+        let scrolling = "Scroll shows each chapter as one long page, with the next at the end of it. "
+        #else
+        let scrolling = "Scroll shows each chapter as one long page. At the end, pull up for the next. "
+        #endif
         let styles = "Slide moves the next page in beside the current one. Cover slides the page away over the next. None changes the page instantly."
         let title = mentionsBookTitle
             ? " Show book title prints the title in small type under the controls at the foot of the page, wherever there is room for it."
             : ""
-        guard reduceMotion else { return styles + title }
+        guard layout.availableLayout == .pages else {
+            return scrolling + "Page turn is for Pages, so it is off." + title
+        }
+        guard reduceMotion else { return scrolling + styles + title }
         #if os(macOS)
         let path = "System Settings › Accessibility › Display"
         #else
         let path = "Settings › Accessibility › Motion"
         #endif
-        return "Reduce Motion is on, so pages change instantly. To choose how they move, turn it off in \(path). " + styles + title
+        return "Reduce Motion is on, so pages change instantly. To choose how they move, turn it off in \(path). " + scrolling + styles + title
     }
 
     /// A quiet line naming what the control under it applies to.

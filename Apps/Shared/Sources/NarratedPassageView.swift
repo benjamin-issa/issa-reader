@@ -14,8 +14,8 @@ struct NarratedPassageView: View {
     var body: some View {
         let theme = model.style.theme
         VStack(alignment: .leading, spacing: Metrics.spacing12) {
-            if !model.chapterTitle.isEmpty {
-                Text(model.chapterTitle.uppercased())
+            if !model.placeTitle.isEmpty {
+                Text(model.placeTitle.uppercased())
                     .font(Typography.caption.weight(.semibold))
                     .kerning(1.6)
                     .foregroundStyle(theme.text.opacity(0.55))
@@ -25,7 +25,7 @@ struct NarratedPassageView: View {
                     .font(.system(size: 25, design: .serif))
                     .lineSpacing(13)
                     .minimumScaleFactor(0.6)
-            } else {
+            } else if asksForPlay {
                 Text("Press play to hear this book read aloud.")
                     .font(.system(size: 25, design: .serif))
                     .foregroundStyle(theme.text.opacity(0.55))
@@ -38,6 +38,11 @@ struct NarratedPassageView: View {
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("reader.narratedPassage")
     }
+
+    /// Whether there is nothing to follow because nothing is being read. The
+    /// voice can also be in a chapter whose words are not at hand, and then the
+    /// chapter's name is all there is to say.
+    var asksForPlay: Bool { model.narratedPassage == nil && !model.isPlaying }
 
     /// The paragraph dimmed, with the sentence being read in full ink on the
     /// reader's highlight.

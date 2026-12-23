@@ -4,7 +4,8 @@
 #
 #   scripts/android-release.sh                 # raise the build number, then build
 #   scripts/android-release.sh --build 18      # build this number, no raise
-#   scripts/android-release.sh --guard-self-test   # prove the edge-to-edge guard fires; build nothing
+#   scripts/android-release.sh --guard-self-test   # prove the bundle's guards fire; build nothing
+#   scripts/android-release.sh --check-bundle FILE.aab   # the start-up guard, on a bundle already built
 #
 # The signed bundle, its R8 mapping and a note of what was built land in
 # .build/android-release/. Uploading is scripts/android-play.py's, as a draft
@@ -28,14 +29,16 @@ SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 ROOT="$PWD"
 
-usage() { sed -n '5,7p' "$SELF" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '5,8p' "$SELF" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 
 BUILD=""
 GUARD_SELF_TEST_ONLY=""
+CHECK_BUNDLE=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --build) [ $# -ge 2 ] || usage; BUILD="$2"; shift ;;
     --guard-self-test) GUARD_SELF_TEST_ONLY=1 ;;
+    --check-bundle) [ $# -ge 2 ] || usage; CHECK_BUNDLE="$2"; shift ;;
     -h|--help) usage ;;
     *) echo "error: unknown argument $1" >&2; usage ;;
   esac
@@ -43,7 +46,7 @@ while [ $# -gt 0 ]; do
 done
 
 # The Android SDK this checkout builds with (Android/local.properties), for
-# the tools the edge-to-edge guard reads the bundle with. With no
+# the tools the guards read the bundle with. With no
 # local.properties sed fails, and under pipefail that would end the script
 # here, silently, before the environment's SDK is looked for.
 SDK=$(sed -n 's/^sdk\.dir=//p' "$ROOT/Android/local.properties" 2>/dev/null | tail -1 || true)
@@ -189,8 +192,239 @@ edge_to_edge_guard_selftest() {
   return 0
 }
 
+# Google's libraries find some of their own parts by name: a service in the
+# manifest carries a meta-data entry per part, `com.google.firebase.components:`
+# or `backend:` and a class name, and the library makes each by reflection
+# through its no-argument constructor. R8 cannot see that. Up to 1.12.1 (21) it
+# took the constructor out of ML Kit's registrar: the library caught the
+# failure, said so only in logcat and started with nothing in it, so Gemini Nano
+# threw on every phone and every debug build passed. The rule that keeps it is
+# in Android/ask-android/consumer-rules.pro; this reads the names from the
+# bundle's own manifest, not from a list here, and fails if any class they name
+# has lost its public no-argument constructor. It fails too if either kind of
+# entry has gone from the manifest: they belong to different libraries, and the
+# one that is left says nothing about the one that is missing.
+registrar_guard() {
+  local dexdump
+  dexdump=$(sdk_tool dexdump)
+  [ -n "$dexdump" ] || { echo "error: no dexdump in $SDK/build-tools, so the bundle cannot be read" >&2; return 1; }
+  python3 -I - "$dexdump" "$1" <<'PY'
+import os, re, subprocess, sys, tempfile, zipfile
+dexdump, bundle = sys.argv[1:]
+PREFIXES = ("com.google.firebase.components:", "backend:")
+MANIFEST = "base/manifest/AndroidManifest.xml"
+
+# A bundle's manifest is a protocol buffer (aapt2's Resources.proto). Only the
+# names are wanted, so it is walked rather than decoded: an XmlNode holds its
+# element in field 1, an XmlElement its name in 3, attributes in 4 and children
+# in 5, an XmlAttribute its name in 2 and value in 3.
+def varint(data, at):
+    value = shift = 0
+    while True:
+        byte = data[at]
+        at += 1
+        value |= (byte & 0x7F) << shift
+        shift += 7
+        if not byte & 0x80:
+            return value, at
+
+def fields(data):
+    at = 0
+    while at < len(data):
+        key, at = varint(data, at)
+        kind = key & 7
+        if kind == 0:
+            value, at = varint(data, at)
+        elif kind in (1, 2, 5):
+            size, at = varint(data, at) if kind == 2 else (8 if kind == 1 else 4, at)
+            value, at = data[at:at + size], at + size
+            if len(value) != size:
+                raise ValueError("cut short")
+        else:
+            raise ValueError(f"wire type {kind}")
+        yield key >> 3, value
+
+def metadata_names(node):
+    for number, element in fields(node):
+        if number != 1:
+            continue
+        parts = list(fields(element))
+        if any(n == 3 and value == b"meta-data" for n, value in parts):
+            for attribute in (dict(fields(value)) for n, value in parts if n == 4):
+                if attribute.get(2) == b"name":
+                    yield attribute.get(3, b"").decode("utf-8")
+        for n, value in parts:
+            if n == 5:
+                yield from metadata_names(value)
+
+try:
+    archive = zipfile.ZipFile(bundle)
+    manifest = archive.read(MANIFEST)
+except (OSError, KeyError, zipfile.BadZipFile) as error:
+    sys.exit(f"error: {bundle} has no {MANIFEST} to read ({error})")
+try:
+    names = list(metadata_names(manifest))
+except (ValueError, IndexError) as error:
+    sys.exit(f"error: the manifest of {bundle} could not be read ({error}), so the start-up guard checked nothing")
+# Each prefix by itself: with one library's entry gone, the other's would still
+# fill the list, and the guard would pass a bundle whose Gemini Nano cannot start.
+missing = [prefix for prefix in PREFIXES if not any(name.startswith(prefix) for name in names)]
+for prefix in missing:
+    print(f"error: the bundle's manifest names no class under '{prefix}', so the start-up guard checked nothing of the library that reads it", file=sys.stderr)
+if missing:
+    print("       That library would start without its parts and say nothing. If it has gone from the app, its prefix goes from this guard.", file=sys.stderr)
+    sys.exit(1)
+wanted = sorted({name[len(prefix):] for name in names for prefix in PREFIXES if name.startswith(prefix)})
+
+# Every wanted class the dex files define, and those that have the constructor.
+constructors, defined = set(), set()
+with tempfile.TemporaryDirectory() as scratch:
+    dexes = [name for name in archive.namelist() if name.endswith(".dex")]
+    if not dexes:
+        sys.exit("error: the bundle holds no dex files, so the start-up guard checked nothing")
+    for index, name in enumerate(dexes):
+        dex = os.path.join(scratch, f"{index}.dex")
+        with open(dex, "wb") as out:
+            out.write(archive.read(name))
+        dump = subprocess.Popen([dexdump, dex], stdout=subprocess.PIPE, text=True, errors="replace")
+        owner = method = signature = None
+        for line in dump.stdout:
+            line = line.strip()
+            if line.startswith("Class descriptor"):
+                found = re.search(r"'L([^;]+);'", line)
+                owner = found.group(1).replace("/", ".") if found else None
+                owner = owner if owner in wanted else None
+                if owner:
+                    defined.add(owner)
+                method = signature = None
+            elif not owner:
+                continue
+            elif re.match(r"#\d+\s", line):
+                method = signature = None
+            elif line.startswith("name "):
+                method = line.split("'")[1]
+            elif line.startswith("type "):
+                signature = line.split("'")[1]
+            elif line.startswith("access ") and method == "<init>" and signature == "()V" and re.search(r"\bPUBLIC\b", line):
+                constructors.add(owner)
+        if dump.wait() != 0:
+            sys.exit(f"error: dexdump could not read {name}")
+broken = [name for name in wanted if name not in constructors]
+for name in broken:
+    what = "has lost its public no-argument constructor" if name in defined else "is not in the bundle under that name"
+    print(f"error: the manifest names {name} for a library to make by reflection, and it {what}", file=sys.stderr)
+if broken:
+    print("       The library would start without it and say nothing. Keep it in Android/ask-android/consumer-rules.pro.", file=sys.stderr)
+    sys.exit(1)
+kept = ", ".join(name.rsplit(".", 1)[-1] for name in wanted)
+print(f"  start-up by name: all {len(wanted)} class(es) the manifest names keep their constructor ({kept})")
+PY
+}
+
+# This guard proved able to fire too, on bundles made here: a manifest naming
+# three classes, by both prefixes, and the dex file they are read from. With all
+# three whole it passes. With the middle one's constructor taking an argument,
+# the last one's made private, or the last one gone, it names that class and no
+# other, and fails; and it fails on a manifest that names none, or that names
+# only one library's, saying which is missing.
+registrar_guard_selftest() {
+  local work platform d8 javac out="" status=0 kind
+  platform=$(ls "$SDK"/platforms/android-*/android.jar 2>/dev/null | sort -V | tail -1 || true)
+  d8=$(sdk_tool d8)
+  javac="${JAVA_HOME:+$JAVA_HOME/bin/}javac"
+  if [ -z "$platform" ] || [ -z "$d8" ] || ! "$javac" -version >/dev/null 2>&1; then
+    echo "error: the start-up guard's self-test needs a JDK (set JAVA_HOME, as for the build) and the SDK's platform and d8 (looked in $SDK)" >&2
+    return 1
+  fi
+  work="$(mktemp -d "${TMPDIR:-/tmp}/issa-registrar-probe.XXXXXX")"
+  for kind in whole argument private gone; do
+    mkdir -p "$work/$kind/src" "$work/$kind/classes" "$work/$kind/dex"
+    printf 'package probe; public class First { public First() {} }\n' > "$work/$kind/src/First.java"
+    printf 'package probe; public class Middle { public Middle() {} }\n' > "$work/$kind/src/Middle.java"
+    printf 'package probe; public class Last { public Last() {} public Last(int i) {} }\n' > "$work/$kind/src/Last.java"
+  done
+  printf 'package probe; public class Middle { public Middle(int i) {} void name() {} }\n' > "$work/argument/src/Middle.java"
+  printf 'package probe; public class Last { private Last() {} public Last(int i) {} }\n' > "$work/private/src/Last.java"
+  rm "$work/gone/src/Last.java"
+  for kind in whole argument private gone; do
+    if ! "$javac" -nowarn -cp "$platform" -d "$work/$kind/classes" "$work/$kind"/src/*.java >"$work/javac.log" 2>&1 \
+      || ! PATH="${JAVA_HOME:+$JAVA_HOME/bin:}$PATH" "$d8" --min-api 30 --lib "$platform" --output "$work/$kind/dex" \
+        "$work/$kind"/classes/probe/*.class >"$work/d8.log" 2>&1; then
+      echo "error: the start-up guard's self-test could not build its probes:" >&2
+      cat "$work/javac.log" "$work/d8.log" >&2
+      rm -rf "$work"
+      return 1
+    fi
+  done
+  python3 -I - "$work" <<'PY'
+import sys, zipfile
+work = sys.argv[1]
+def sized(number, value):
+    size, written = len(value), b""
+    while size > 0x7F:
+        written, size = written + bytes([size & 0x7F | 0x80]), size >> 7
+    return bytes([number << 3 | 2]) + written + bytes([size]) + value
+def attribute(name, value):
+    # A resource id and a compiled value follow the value, as aapt2 writes them.
+    return sized(4, sized(2, name) + sized(3, value) + b"\x28\x83\x80\x84\x08" + sized(6, b""))
+def element(name, attributes=(), children=()):
+    return sized(1, sized(3, name) + b"".join(attribute(*a) for a in attributes) + b"".join(sized(5, c) for c in children))
+def manifest(names):
+    entries = [element(b"meta-data", [(b"name", name.encode()), (b"value", b"registrar")]) for name in names]
+    service = element(b"service", [(b"name", b"probe.Service")], entries)
+    return element(b"manifest", [(b"package", b"probe")], [element(b"application", [], [service])])
+named = ["com.google.firebase.components:probe.First", "backend:probe.Middle", "com.google.firebase.components:probe.Last"]
+manifests = [(k, k, named) for k in ("whole", "argument", "private", "gone")]
+# Every class in these is whole: what is wrong is only what the manifest leaves out.
+manifests += [("nameless", "whole", ["probe.unrelated"]), ("componentless", "whole", named[1:2]), ("backendless", "whole", [named[0], named[2]])]
+for kind, dex, names in manifests:
+    with zipfile.ZipFile(f"{work}/{kind}.aab", "w") as bundle:
+        bundle.writestr("base/manifest/AndroidManifest.xml", manifest(names))
+        bundle.write(f"{work}/{dex}/dex/classes.dex", "base/dex/classes.dex")
+PY
+  out=$(registrar_guard "$work/whole.aab" 2>&1) && grep -q 'all 3 class(es).*(First, Last, Middle)' <<<"$out" || status=1
+  if [ "$status" -eq 0 ]; then
+    out=$(registrar_guard "$work/argument.aab" 2>&1) && status=1
+    grep -q 'probe\.Middle .*lost its public' <<<"$out" && ! grep -q 'probe\.First\|probe\.Last' <<<"$out" || status=1
+  fi
+  if [ "$status" -eq 0 ]; then
+    out=$(registrar_guard "$work/private.aab" 2>&1) && status=1
+    grep -q 'probe\.Last .*lost its public' <<<"$out" && ! grep -q 'probe\.First\|probe\.Middle' <<<"$out" || status=1
+  fi
+  if [ "$status" -eq 0 ]; then
+    out=$(registrar_guard "$work/gone.aab" 2>&1) && status=1
+    grep -q 'probe\.Last .*is not in the bundle' <<<"$out" && ! grep -q 'probe\.First\|probe\.Middle' <<<"$out" || status=1
+  fi
+  if [ "$status" -eq 0 ]; then
+    out=$(registrar_guard "$work/nameless.aab" 2>&1) && status=1
+    grep -q "under 'com.google.firebase.components:'.*checked nothing" <<<"$out" && grep -q "under 'backend:'.*checked nothing" <<<"$out" || status=1
+  fi
+  if [ "$status" -eq 0 ]; then
+    out=$(registrar_guard "$work/componentless.aab" 2>&1) && status=1
+    grep -q "under 'com.google.firebase.components:'.*checked nothing" <<<"$out" && ! grep -q "under 'backend:'" <<<"$out" || status=1
+  fi
+  if [ "$status" -eq 0 ]; then
+    out=$(registrar_guard "$work/backendless.aab" 2>&1) && status=1
+    grep -q "under 'backend:'.*checked nothing" <<<"$out" && ! grep -q "under 'com.google.firebase.components:'" <<<"$out" || status=1
+  fi
+  rm -rf "$work"
+  if [ "$status" -ne 0 ]; then
+    echo "error: the start-up guard failed its own self-test: it passed a bundle it should fail, or failed a whole one." >&2
+    echo "       It cannot be trusted with a shipping bundle. Its last output:" >&2
+    echo "$out" >&2
+    return 1
+  fi
+  echo "  start-up guard self-test passed: it fails on a lost constructor, a private one, a missing class, and a manifest that names none or only one library's"
+  return 0
+}
+
 if [ -n "$GUARD_SELF_TEST_ONLY" ]; then
-  edge_to_edge_guard_selftest
+  edge_to_edge_guard_selftest && registrar_guard_selftest
+  exit $?
+fi
+
+if [ -n "$CHECK_BUNDLE" ]; then
+  registrar_guard "$CHECK_BUNDLE"
   exit $?
 fi
 
@@ -207,11 +441,11 @@ KEY_ALIAS=$(sed -n 's/^[[:space:]]*keyAlias[[:space:]]*=[[:space:]]*//p' "$KEY_F
 # release.sh guards the same one). It must never reach a shipping build.
 FIXTURE_MARKER='IssaUITestFixture'
 
-# The edge-to-edge guard proved before the build number moves and ten minutes
-# of building, not after: a guard that cannot fire would pass the bundle it
-# is there to stop.
-echo "▸ proving the edge-to-edge guard"
+# The guards proved before the build number moves and ten minutes of building,
+# not after: a guard that cannot fire would pass the bundle it is there to stop.
+echo "▸ proving the bundle's guards"
 edge_to_edge_guard_selftest || exit 1
+registrar_guard_selftest || exit 1
 
 VERSION_FILE="$ROOT/Android/version.properties"
 current=$(sed -n 's/^versionCode=//p' "$VERSION_FILE")
@@ -275,6 +509,9 @@ PY
 # Edge to edge without the calls Google Play warns about: the guard above,
 # on the bundle that ships and its mapping.
 edge_to_edge_guard "$MAPPING" "$AAB" || exit 1
+
+# The parts Google's libraries make by name can still be made.
+registrar_guard "$AAB" || exit 1
 
 # The search model's pack, in the bundle that ships: the one file the
 # manifest names, at its size and SHA-256, and nothing else. Read out of the

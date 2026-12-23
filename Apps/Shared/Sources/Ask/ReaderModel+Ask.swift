@@ -25,7 +25,32 @@ extension ReaderModel {
     /// pass clips the overflow, so `characterRange` runs on past the last word
     /// the reader can see — which on a long paragraph is a page and a half of
     /// story they have not read.
+    ///
+    /// Of the reader's own place, which while they look at where a link led is
+    /// not the page on screen. A note at the back of the book is further than
+    /// they have read, and so is anything a cross-reference points on to: the
+    /// line stays where they left off, and nothing selected there moves it.
     func readingBoundary(reaching highlight: AskHighlight? = nil) -> ReadingBoundary? {
+        if pageIsAway {
+            // To the end of the sentence being heard, and only of a voice the
+            // page was going with. One reading further on somewhere else is no
+            // more what they have read than it was before they tapped a link.
+            let hears = voiceIsHeard && voiceWhenKept?.wasHere == true
+            let place = hears ? voicesPlace() ?? readersPlace() : readersPlace()
+            if let place, let readTo = place.readTo {
+                let base = ReadingBoundary(
+                    spineIndex: readTo.chapter, charOffset: readTo.offset,
+                    chapterTitle: place.locator.title ?? "", pageNumber: readTo.pageNumber,
+                    kind: readTo.isVoice ? .narratedSentence : .pageEnd)
+                // Nor by words selected out ahead of it: those are what the
+                // reader has not got to, and all between would come with them.
+                return placeIsElsewhere ? base : lifting(base, to: highlight)
+            }
+            // Never the page a link led to, or one scrolled to ahead of the
+            // voice, whatever else is not known.
+            guard !placeIsElsewhere else { return nil }
+        }
+
         // The last page on screen, not the first. The saved position stays on
         // the left page, but the right one of a spread has been read as much,
         // and bounding here left all of it out of every answer.
@@ -34,13 +59,8 @@ extension ReaderModel {
         // The voice, when it is in this chapter. A narrated entry from another
         // spine document has no range in this layout, and taking its offset
         // would bound the answer at an arbitrary point in the wrong chapter.
-        //
-        // Still the voice while Ask by voice has it paused to listen: the
-        // reader has heard no further than the sentence it stopped on, and a
-        // question asked across that pause must not be bounded by the whole
-        // page instead.
-        let narrating = isPlaying || readalong?.player.lastStopReason == .voiceInput
-        if narrating, let entry = readalong?.activeEntry,
+        // Nor one the reader is reading without: the page is their place then.
+        if voiceIsHeard, !readsWithoutVoice, let entry = readalong?.activeEntry,
            let href = loadedSpineHref,
            ReadiumLocator(href: entry.textHref, type: "application/xhtml+xml").matchesHref(href),
            let range = layout.fragmentRange(for: entry.fragmentID) {
@@ -54,7 +74,7 @@ extension ReaderModel {
                     ?? pageIndex) + 1,
                 kind: .narratedSentence,
             )
-            return highlight.map { base.reaching($0) } ?? base
+            return lifting(base, to: highlight)
         }
 
         // An empty painted range means nothing laid out on this page — a page
@@ -70,13 +90,45 @@ extension ReaderModel {
             pageNumber: pageIndex + shownPages.count,
             kind: .pageEnd,
         )
-        return highlight.map { base.reaching($0) } ?? base
+        return lifting(base, to: highlight)
     }
+
+    /// A boundary taken on to the end of the words a question is about, for a
+    /// voice still behind them on the page the reader is looking at.
+    ///
+    /// No further than that page. "Try again" sends a question's words again
+    /// from wherever the reader is by then, and one who has turned back since
+    /// is not to be told the pages between.
+    private func lifting(_ base: ReadingBoundary, to highlight: AskHighlight?) -> ReadingBoundary {
+        guard let highlight, let layout, let page = shownPages.last else { return base }
+        let painted = layout.paintedCharacterRange(for: page)
+        let shown = ReadingBoundary(
+            spineIndex: chapterIndex,
+            charOffset: NSMaxRange(painted.length > 0 ? painted : page.characterRange))
+        return highlight.clamped(to: shown).map { base.reaching($0) } ?? base
+    }
+
+    /// Whether the voice is what the reader is following: it is speaking, or
+    /// Ask by voice has it paused to listen. The reader has heard no further
+    /// than the sentence it stopped on, and a question asked across that pause
+    /// must not be bounded by the whole page instead.
+    private var voiceIsHeard: Bool {
+        isPlaying || readalong?.player.lastStopReason == .voiceInput
+    }
+
+    /// Whether the page on screen has left the reader's place: they are looking
+    /// at where a link led, or have scrolled away from the voice.
+    private var placeIsElsewhere: Bool { isVisiting || followSuspended }
 
     /// The text currently selected on screen, clamped to the visible painted
     /// range so a long-pressed sentence wrapping onto the next page can never
     /// include off-page words.
+    ///
+    /// None while the reader looks at where a link led. The words go with the
+    /// question, and those are past the reader's place. Nor any past the
+    /// sentence being read aloud, for a reader who has scrolled on ahead of it.
     func askHighlight(userInitiatedOnly: Bool = false) -> AskHighlight? {
+        guard !isVisiting else { return nil }
         if userInitiatedOnly, !hasUserSelection { return nil }
         guard let selection, let layout, selectionChapter == chapterIndex,
               let page = shownPages.last else { return nil }
@@ -84,7 +136,11 @@ extension ReaderModel {
         let bounded = painted.length > 0 ? painted : page.characterRange
         let text = layout.attributedText.string as NSString
         let start = max(0, selection.location)
-        let end = min(NSMaxRange(selection), NSMaxRange(bounded), text.length)
+        var end = min(NSMaxRange(selection), NSMaxRange(bounded), text.length)
+        if followSuspended {
+            guard let line = readingBoundary(), chapterIndex <= line.spineIndex else { return nil }
+            if chapterIndex == line.spineIndex { end = min(end, line.charOffset) }
+        }
         guard end > start else { return nil }
         let trimmed = text.substring(with: NSRange(location: start, length: end - start))
             .trimmingCharacters(in: .whitespacesAndNewlines)

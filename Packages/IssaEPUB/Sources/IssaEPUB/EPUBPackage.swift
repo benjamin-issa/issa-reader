@@ -137,6 +137,12 @@ public struct EPUBPackage: Sendable {
         /// Where it sits in the manifest, first at 0: `manifest` is keyed by
         /// id, and a rule that takes "the first" has to mean the book's order.
         public var documentOrder: Int = 0
+
+        /// Whether it is a page of text, going by what the book calls it, and
+        /// not a picture, a font or a sound.
+        var isDocument: Bool {
+            ["application/xhtml+xml", "text/html"].contains(mediaType.lowercased())
+        }
     }
 
     public struct SpineItem: Sendable, Hashable {

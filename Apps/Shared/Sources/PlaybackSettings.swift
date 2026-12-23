@@ -210,6 +210,16 @@ public final class PlaybackSettings {
         didSet { defaults.set(pageTurn.rawValue, forKey: Self.pageTurnKey) }
     }
 
+    /// Whether a chapter is cut into pages or scrolls as one. Pages unless the
+    /// reader chose otherwise.
+    ///
+    /// Out of `readerStyle` as `pageTurn` is: the view hears of it and lays the
+    /// chapter out itself, keeping the reader's line, and a change to the style
+    /// would have it parsed again first.
+    public var pageLayout: PageLayout {
+        didSet { defaults.set(pageLayout.rawValue, forKey: Self.pageLayoutKey) }
+    }
+
     /// Whether the reader prints the book's title in small type under the
     /// footer's controls, on the iPhone and iPad.
     ///
@@ -221,6 +231,24 @@ public final class PlaybackSettings {
     /// place. Device-local like the rest.
     public var showsBookTitle: Bool {
         didSet { defaults.set(showsBookTitle, forKey: Self.showsBookTitleKey) }
+    }
+
+    /// Whether links in a book's text are marked and can be tapped, notes
+    /// among them.
+    ///
+    /// Beside `showsBookTitle` and not in `readerStyle`: a book can depart from
+    /// the style, and this is one choice for all of them. The reader screen
+    /// hands it to the open book (`ReaderModel.followsLinks`).
+    public var followsLinks: Bool {
+        didSet { defaults.set(followsLinks, forKey: Self.followsLinksKey) }
+    }
+
+    /// Whether the menu over selected text has Look Up in it.
+    ///
+    /// On from the start: it sends nothing until it is pressed, and what it
+    /// gives a word to is Apple's own dictionary.
+    public var showsLookUp: Bool {
+        didSet { defaults.set(showsLookUp, forKey: Self.showsLookUpKey) }
     }
 
     /// Per-book departures from `readerStyle`, keyed by book uuid.
@@ -298,7 +326,10 @@ public final class PlaybackSettings {
     /// once and removed, like the key above.
     static let legacyDefaultProviderKey = "issa.ask.defaultProvider"
     private static let pageTurnKey = "issa.pageTurn"
+    private static let pageLayoutKey = "issa.pageLayout"
     private static let showsBookTitleKey = "issa.showBookTitle"
+    private static let followsLinksKey = "issa.followLinks"
+    private static let showsLookUpKey = "issa.showLookUp"
     private static let faceMigrationKey = "issa.migratedDefaultFaceToLiterata"
 
     /// The observer token, in a box `deinit` can reach.
@@ -405,9 +436,12 @@ public final class PlaybackSettings {
         // until the picker is first moved, as `progressScope` is.
         pageTurn = store.string(forKey: Self.pageTurnKey)
             .flatMap(PageTurnStyle.init(rawValue:)) ?? .slide
+        pageLayout = PageLayout(stored: store.string(forKey: Self.pageLayoutKey))
         // On unless the reader turned it off. `bool(forKey:)` would read an
         // absent key as off, and the title is a default, not a choice.
         showsBookTitle = store.object(forKey: Self.showsBookTitleKey) as? Bool ?? true
+        followsLinks = store.object(forKey: Self.followsLinksKey) as? Bool ?? true
+        showsLookUp = store.object(forKey: Self.showsLookUpKey) as? Bool ?? true
         moveOffTheOldDefaultFace()
         // Assignments in `init` do not fire `didSet`, so the levels this build
         // just converted are written back by hand — once, and only when they

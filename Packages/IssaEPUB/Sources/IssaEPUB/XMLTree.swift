@@ -17,6 +17,11 @@ public final class EPUBXMLNode: @unchecked Sendable {
     public var tail: String = ""
     public private(set) var children: [EPUBXMLNode] = []
     public weak var parent: EPUBXMLNode?
+    /// For a link copied out of its document into a note: which of the
+    /// document's links it is, so that a link in a note can be followed from
+    /// the file it was written in. Nil for a node in a document, whose number
+    /// is where it stands. See `ChapterMarkup.links(in:)`.
+    public internal(set) var linkOrdinal: Int?
 
     init(name: String, attributes: [String: String] = [:]) {
         self.name = name
@@ -26,6 +31,23 @@ public final class EPUBXMLNode: @unchecked Sendable {
     func add(_ child: EPUBXMLNode) {
         child.parent = self
         children.append(child)
+    }
+
+    /// Takes a child out, leaving the words around it: its tail belongs to
+    /// this element, not to the child.
+    func remove(_ child: EPUBXMLNode) {
+        guard let index = children.firstIndex(where: { $0 === child }) else { return }
+        if index == 0 { text += child.tail } else { children[index - 1].tail += child.tail }
+        child.tail = ""
+        child.parent = nil
+        children.remove(at: index)
+    }
+
+    /// Takes out every child from `index` on, and the words after each.
+    func removeChildren(from index: Int) {
+        guard index < children.count else { return }
+        for child in children[index...] { child.parent = nil }
+        children.removeSubrange(index...)
     }
 
     public func children(_ localName: String) -> [EPUBXMLNode] {

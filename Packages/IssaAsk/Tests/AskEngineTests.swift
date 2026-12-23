@@ -609,8 +609,9 @@ struct AskEngineTests {
             boundary: try AskFixture.endOf(spine: AskFixture.Spine.chapterI),
         ))
         #expect(failure == nil)
-        // The model was asked — this is not the short circuit.
-        #expect(await model.received.count == 1)
+        // The model was asked — this is not the short circuit — and asked once
+        // more (`AskAgainTests`), to no better effect: the script repeats.
+        #expect(await model.received.count == 2)
         let answer = try #require(Self.answer(events))
         #expect(answer.notYetRevealed)
         #expect(answer.text == AskAnswerParser.notYetSentinel)
@@ -640,7 +641,9 @@ struct AskEngineTests {
             boundary: try AskFixture.endOf(spine: AskFixture.Spine.chapterI),
         ))
         #expect(failure == nil)
-        #expect(await model.received.count == 1)
+        // Prose after the sentinel is an answer, so it is asked for once more
+        // like any other the check refuses. The bare sentinel is not.
+        #expect(await model.received.count == 2)
         let answer = try #require(Self.answer(events))
         #expect(answer.notYetRevealed)
         #expect(answer.text == AskAnswerParser.notYetSentinel)

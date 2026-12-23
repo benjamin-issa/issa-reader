@@ -7,7 +7,7 @@ import Testing
 
 @Suite("Series Ask retrieval, spoiler guard, and paratext enforcement")
 struct SeriesAskTests {
-    private static func makeSeriesBooks(in dir: URL) throws -> (book1: BookSource, book2: BookSource) {
+    static func makeSeriesBooks(in dir: URL) throws -> (book1: BookSource, book2: BookSource) {
         let b1URL = dir.appending(path: "book1.epub")
         let b2URL = dir.appending(path: "book2.epub")
 
@@ -98,7 +98,7 @@ struct SeriesAskTests {
         return (book1, book2)
     }
 
-    private static func makeScope(
+    static func makeScope(
         book1: BookSource,
         book2: BookSource,
         book2Boundary: ReadingBoundary,

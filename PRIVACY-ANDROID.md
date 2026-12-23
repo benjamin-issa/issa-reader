@@ -1,6 +1,6 @@
 # Privacy Policy — Issa Reader for Android
 
-**Effective 18 December 2026.**
+**Effective 22 December 2026.**
 
 ## The short version
 
@@ -168,6 +168,8 @@ described in the next section.
 - **A diagnostics log**, kept for six hours and then discarded, and likewise
   excluded from backup. Credentials are removed as each line is written
   rather than when the log is read, so a token never reaches the file at all.
+  From version 1.13.0 it also records your phone's maker and model, the app's
+  build number and, when something fails, where in the app's code.
   This log stays on your device unless you deliberately export and send it (see
   below).
 - **A text index of a book you ask questions about** — one small database per
@@ -214,9 +216,10 @@ Uninstalling the app deletes all of the above.
 
 ## What the app sends, and to whom
 
-Exactly two destinations, and others only if you add them: an AI provider, the
-one-time download of the optional search model, and a catalog, each described
-below. There are no others.
+Exactly two destinations, and others only if you add or choose them: an AI
+provider, the one-time download of the optional search model, a catalog, a web
+or email link you tap in a book, and a word you hand to another app. Each is
+described below. There are no others.
 
 **1. The Storyteller server you configured.** The app sends your sign-in, and
 thereafter an authentication token, in order to list your library, download books
@@ -235,9 +238,12 @@ size of its input and output, the feature's version, event types and error codes
 They are sent over HTTPS. They do not include your questions, the answers or your
 books, and the developer receives none of it. Until you turn the feature on, the
 app does not start ML Kit at all, not even to check whether your device can run
-the model. If the model is not yet on your device, turning the feature on asks
-Android to download it from Google. What Google does with what it receives is
-governed by [Google's Privacy Policy](https://policies.google.com/privacy), and
+the model. If the model is not yet on your device, the app asks Android to
+download it from Google once this device is where your questions go: when you
+turn the feature on, unless an AI account you connected is your default; and
+otherwise when you choose this device to answer, in Settings › Ask AI or for a
+single question, or when that account is switched off, removed or no longer your
+default. What Google does with what it receives is governed by [Google's Privacy Policy](https://policies.google.com/privacy), and
 all of this stops when you turn the feature off.
 
 **Books you add from your files, or download from a catalog, are not sent to
@@ -380,6 +386,15 @@ data controls in your ChatGPT account's own settings, which are yours to check
 and to change. Signing out in Settings › Ask AI deletes the tokens from
 your device and asks OpenAI to revoke them. The developer receives nothing.
 
+**When an answer is asked for a second time (from version 1.13.0).** The app
+checks a generated answer before you see it. If the answer uses a name or word
+the book has not used up to your place, the app may discard it and ask the same
+place once more. That second request carries everything the first did (the
+question, the book text and, for a follow-up, the earlier questions and answers)
+and a short fixed instruction. It counts like any other to a provider or server
+you connected, under your account with it. It happens once at most for each
+question. Asked on your phone, both stay on your phone.
+
 **4. A catalog, only if you add one (from version 1.11.0).** On the sign-in
 screen and under **On this phone** you can add a book catalog (OPDS) by typing
 its address. The app then asks that address, and the addresses its pages name,
@@ -400,11 +415,28 @@ is unencrypted, a password included; the form warns you and the button names
 the address before anything is sent. What a catalog logs or retains is
 determined by its operator. The developer receives nothing.
 
+**5. A link in a book, only when you tap it (from version 1.13.0).** Tapping a
+web link in a book opens its address in your browser, or in an app on your phone
+that handles that site. An email link opens your mail app with the address
+filled in. The app itself fetches nothing: the site sees what any website sees
+of a visit from your browser, and its own policy governs that. Footnotes, and
+links from one part of a book to another, are read from the book on your phone.
+You can turn links off in Settings › Reading.
+
+**6. A word you look up, only if you hand it to another app (from version
+1.13.0).** Look Up shows definitions from an English dictionary inside the app,
+and sends nothing; the words you look up are not kept. If you tap "Open in
+another app", the word or short phrase goes to the app that opens, which may use
+the internet; that app's own policy governs what it does with it. To know
+whether to show that button, the app asks Android whether any app on your phone
+takes a word to look up. The answer is not kept or sent. You can turn Look Up
+off in Settings › Reading.
+
 **If you choose to share a diagnostics log**, the export goes wherever *you* send
 it — mail, messages, a file. Credentials are redacted before they are written, but
 the log does describe your activity in the app and may contain your server's
-address and book titles. Read it before sending it to anyone, including the
-developer.
+address, book titles, and your phone's maker and model. Read it before sending
+it to anyone, including the developer.
 
 ## Third parties
 
@@ -417,7 +449,8 @@ provider with your own key or sign-in, which goes to your own account with them
 under their terms, or to an OpenAI-compatible server you configured, which goes
 there under its operator's terms; the search model's download, which you start
 by tapping Download or, from version 1.12.1, by connecting or switching on an AI
-account; and the requests you make of a catalog you added. For completeness:
+account; the requests you make of a catalog you added; a web link you tap in a
+book; and a word you hand to another app. For completeness:
 
 - **AndroidX, OkHttp, LiteRT-LM and LiteRT** — libraries that run on your
   device. OkHttp talks only to your server, to an AI provider you added your

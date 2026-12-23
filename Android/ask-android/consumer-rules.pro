@@ -15,3 +15,14 @@
 # never loaded, and refer to that API.
 -dontwarn org.tensorflow.lite.InterpreterFactoryApi
 -dontwarn org.tensorflow.lite.annotations.UsedByReflection
+
+# ML Kit starts by making each of its component registrars by name, through
+# the constructor that takes nothing. firebase-components keeps the classes
+# with a rule that names no members, and since Android Gradle Plugin 9 such a
+# rule no longer keeps that constructor (android.r8.strictFullModeForKeepRules).
+# R8 took it out of every release build up to 1.12.1 (21): ML Kit then started
+# with no components, said so only in logcat, and Gemini Nano threw a
+# NullPointerException on every phone. Debug builds keep everything, so no test
+# saw it; `registrar_guard` in scripts/android-release.sh reads the bundle that
+# ships instead. This is the rule firebase-components itself has since taken.
+-keep class * implements com.google.firebase.components.ComponentRegistrar { void <init>(); }

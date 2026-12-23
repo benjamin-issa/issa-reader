@@ -30,6 +30,13 @@ data class StyledChapter(
     val plates: List<ChapterPlate>,
     /** Structure this parser could not represent faithfully. */
     val complexity: ChapterComplexity,
+    /**
+     * The links a tap can follow, in reading order. Empty unless the parser was
+     * given `isLiveLink`. Beside the runs and not in them, as [plates] are: a
+     * link is not something the words look like, and a run's style is what the
+     * two clients compare.
+     */
+    val links: List<ChapterLink> = emptyList(),
 ) {
     /** The run holding the character at [index], or `null` past the end. */
     fun runAt(index: Int): StyleRun? {
@@ -150,7 +157,46 @@ data class RunStyle(
     val imageHref: String? = null,
     /** An illustration's alternative text, kept so the page can be spoken. */
     val imageAlt: String? = null,
+    /** Set above the line or below it, or null for text that stands on it. */
+    val script: Script? = null,
 )
+
+/**
+ * Text set above the line or below it: a note's number, an ordinal, a chemical
+ * formula.
+ *
+ * How far it moves is decided where the fonts are ([shift]), because it depends
+ * on them: `.baselineOffset` in the Swift client.
+ *
+ * @property bodyScale the size of the text it stands beside, which is what its
+ *   own size and its shift are measured from.
+ */
+data class Script(val isRaised: Boolean, val bodyScale: Double) {
+    /**
+     * How far the mark is moved off the line, positive upwards, in the units
+     * the fonts are measured in.
+     *
+     * **Never so far that it makes its line any taller.** A line is as tall as
+     * the tallest thing on it, so a number lifted freely pushes its line away
+     * from the one above, and a page with three notes on it is spaced in three
+     * places. A smaller mark leaves room inside the line, above it and below
+     * it, and the shift is held to that room.
+     *
+     * Ascents and descents are distances from the line, both positive.
+     */
+    fun shift(
+        bodySize: Double,
+        bodyAscent: Double,
+        bodyDescent: Double,
+        markAscent: Double,
+        markDescent: Double,
+    ): Double =
+        if (isRaised) {
+            maxOf(0.0, minOf(bodySize * 0.34, bodyAscent - markAscent))
+        } else {
+            minOf(0.0, maxOf(-bodySize * 0.16, markDescent - bodyDescent))
+        }
+}
 
 /** `NSParagraphStyle`, the fields the parser sets. Lengths in points. */
 data class ParagraphAttributes(

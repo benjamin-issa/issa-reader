@@ -5,12 +5,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.benjaminissa.issareader.core.IssaJson
 import com.benjaminissa.issareader.core.KeyValueStore
+import com.benjaminissa.issareader.core.diagnostics.IssaLog
 import com.benjaminissa.issareader.playback.CommandMap
 import com.benjaminissa.issareader.playback.ControlSurface
 import com.benjaminissa.issareader.playback.PlaybackRate
 import com.benjaminissa.issareader.playback.ProgressScope
 import com.benjaminissa.issareader.playback.VolumeTrim
 import com.benjaminissa.issareader.render.EInkNarrationMark
+import com.benjaminissa.issareader.render.PageLayout
 import com.benjaminissa.issareader.render.PageTurnStyle
 import com.benjaminissa.issareader.render.ReaderStyle
 import com.benjaminissa.issareader.render.ReaderStyleOverride
@@ -254,6 +256,25 @@ class PlaybackSettings(
         }
 
     /**
+     * Whether a chapter is cut into pages or is one long page to scroll. Pages
+     * unless the reader chose otherwise, and for a word this build does not
+     * know.
+     *
+     * Beside [pageTurn], which it leaves as it was for whoever goes back to
+     * pages, and out of [readerStyle], whose changes set the chapter again.
+     */
+    private var pageLayoutState by mutableStateOf(PageLayout.fromStored(defaults.getString(PAGE_LAYOUT_KEY)))
+    var pageLayout: PageLayout
+        get() = pageLayoutState
+        set(value) {
+            pageLayoutState = value
+            defaults.putString(PAGE_LAYOUT_KEY, value.rawValue)
+        }
+
+    /** Whether chapters scroll on this screen now: chosen, and not an E Ink one, which would draw every step of it. */
+    val chaptersScroll: Boolean get() = pageLayout == PageLayout.SCROLL && !einkMode
+
+    /**
      * Whether the reader prints the book's title in small type under the
      * footer's controls, where the navigation bar leaves a band to hold it.
      *
@@ -272,6 +293,33 @@ class PlaybackSettings(
         set(value) {
             showsBookTitleState = value
             defaults.putBoolean(SHOWS_BOOK_TITLE_KEY, value)
+        }
+
+    /**
+     * Whether the book's own links are marked and can be followed: a footnote
+     * opened over the page, a link to elsewhere in the book, a web page opened
+     * in the browser. On unless the reader turned it off, and out of
+     * [readerStyle] for the same reasons as [showsBookTitle]: it is not how a
+     * page is set, and no book has one of its own.
+     */
+    private var followsLinksState by mutableStateOf(defaults.getBooleanOrNull(FOLLOWS_LINKS_KEY) ?: true)
+    var followsLinks: Boolean
+        get() = followsLinksState
+        set(value) {
+            followsLinksState = value
+            defaults.putBoolean(FOLLOWS_LINKS_KEY, value)
+        }
+
+    /**
+     * Whether the menu over a selection offers Look Up. On unless the reader
+     * turned it off, read and kept as [showsBookTitle] is.
+     */
+    private var showsLookUpState by mutableStateOf(defaults.getBooleanOrNull(SHOWS_LOOK_UP_KEY) ?: true)
+    var showsLookUp: Boolean
+        get() = showsLookUpState
+        set(value) {
+            showsLookUpState = value
+            defaults.putBoolean(SHOWS_LOOK_UP_KEY, value)
         }
 
     /**
@@ -497,8 +545,14 @@ class PlaybackSettings(
          * on. Read once, by [migrateAskDefaults], and removed.
          */
         const val LEGACY_DEFAULT_PROVIDER_KEY = "issa.ask.defaultProvider"
+
+        /** That [keepAskAccount] has had its one look at this install. */
+        const val ASK_ACCOUNT_KEPT_KEY = "issa.ask.accountKept"
         const val PAGE_TURN_KEY = "issa.pageTurn"
+        const val PAGE_LAYOUT_KEY = "issa.pageLayout"
         const val SHOWS_BOOK_TITLE_KEY = "issa.showBookTitle"
+        const val FOLLOWS_LINKS_KEY = "issa.followLinks"
+        const val SHOWS_LOOK_UP_KEY = "issa.showLookUp"
         const val EINK_MODE_KEY = "issa.einkMode"
         const val EINK_NARRATION_MARK_KEY = "issa.einkNarrationMark"
         const val FACE_MIGRATION_KEY = "issa.migratedDefaultFaceToLiterata"
@@ -524,6 +578,45 @@ class PlaybackSettings(
                 store.putString(ASK_DEFAULT_ANSWERER_KEY, provider)
             }
             store.remove(LEGACY_DEFAULT_PROVIDER_KEY)
+        }
+
+        /**
+         * Keeps a reader on the account that has been answering them (1.13.0).
+         *
+         * With nothing chosen, a question starts on the phone wherever Gemini
+         * Nano can answer. In every release build before 1.13.0 it never
+         * could — its start-up was broken (`ask-android/consumer-rules.pro`) —
+         * so a reader with an account was asking that account, chosen or not.
+         * The repair alone would move their next question to another model
+         * without a word. Their account is written down as their choice
+         * instead, where it is one tap to change.
+         *
+         * Once per install, whatever it finds: [install] is the store the
+         * backup rules leave out. Only an app updated in place has a past to
+         * keep; on a fresh install the phone goes on being where a question
+         * starts, and so it does for an account connected after this has run
+         * by a reader who left "make default" off. A choice already made, the
+         * phone included, is left alone.
+         *
+         * Unless the choice is an account the reader has since switched off:
+         * their questions had moved on to the next account, and would now go
+         * to the phone, which is asked before any other account. That next
+         * account is written down in its place. One that is on and only does
+         * not read back just now is left: it will.
+         *
+         * @param account the account that answers now, by the name
+         *   [askDefaultAnswerer] stores; null when none is on.
+         */
+        fun keepAskAccount(settings: PlaybackSettings, install: KeyValueStore, isInPlaceUpgrade: () -> Boolean, account: () -> String?) {
+            if (install.getBoolean(ASK_ACCOUNT_KEPT_KEY)) return
+            val stored = settings.askDefaultAnswerer
+            if ((stored == null || stored in settings.askProvidersOff) && isInPlaceUpgrade()) {
+                account()?.let {
+                    settings.askDefaultAnswerer = it
+                    IssaLog.info("ask account kept as the default", mapOf("provider" to it))
+                }
+            }
+            install.putBoolean(ASK_ACCOUNT_KEPT_KEY, true)
         }
 
         /** The stored default, read after the old setting has been carried over. */

@@ -3474,9 +3474,10 @@ public final class AppModel {
     /// The read-along coordinator only knows which text document the sentence
     /// lives in, so asking it gives an archive path. The reader has the book's
     /// own table of contents, and while narration is what is playing the reader
-    /// is alive — that is the whole point of holding it.
+    /// is alive — that is the whole point of holding it. The chapter it is
+    /// reading in, not one the page has been taken to by a link.
     public var playbackChapterTitle: String? {
-        if let title = reader?.chapterTitle, ChapterNaming.isDisplayable(title) {
+        if let title = reader?.placeTitle, ChapterNaming.isDisplayable(title) {
             return title
         }
         return playback?.displayChapterTitle
@@ -3887,7 +3888,7 @@ public final class AppModel {
             // Weak: the controller outlives the screen deliberately, and holding
             // the reader through it would keep a whole book alive after the app
             // had let go of it.
-            chapterTitle: { [weak model] in model?.chapterTitle },
+            chapterTitle: { [weak model] in model?.placeTitle },
         )
         // `narratingBookUUID` has just moved, and it is half of `followsText`.
         // The other half — a reader on screen for this same book — is normally
