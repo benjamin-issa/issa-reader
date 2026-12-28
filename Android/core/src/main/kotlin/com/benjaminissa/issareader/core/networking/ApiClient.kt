@@ -7,8 +7,11 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.SerializationStrategy
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.serializer
 import okhttp3.Call
 import okhttp3.Callback
@@ -108,16 +111,18 @@ class ApiClient(
         send(request(path, "GET", query), redirects = RedirectMode.ASSET, unauthorized = UnauthorizedMeaning.PROVES_TOKEN_DEAD_UNLESS_REDIRECTED).first
 
     suspend fun <B> post(path: String, body: B, serializer: SerializationStrategy<B>): ByteArray =
-        send(request(path, "POST", body = jsonBody(body, serializer))).first
+        write(request(path, "POST", body = jsonBody(body, serializer)))
 
     suspend inline fun <reified B> post(path: String, body: B): ByteArray = post(path, body, serializer<B>())
 
     suspend fun <B> put(path: String, body: B, serializer: SerializationStrategy<B>): ByteArray =
-        send(request(path, "PUT", body = jsonBody(body, serializer))).first
+        write(request(path, "PUT", body = jsonBody(body, serializer)))
 
     suspend inline fun <reified B> put(path: String, body: B): ByteArray = put(path, body, serializer<B>())
 
-    suspend fun delete(path: String): ByteArray = send(request(path, "DELETE")).first
+    suspend fun delete(path: String): ByteArray = write(request(path, "DELETE"))
+
+    private suspend fun write(request: Request): ByteArray = send(request, redirects = RedirectMode.REFUSED).first
 
     /**
      * Streams a response straight to a file, never holding it in memory.
@@ -258,6 +263,13 @@ class ApiClient(
 
         /** [RedirectRewrite]'s rules. The one kind of request redirected on purpose: an asset. */
         ASSET,
+
+        /**
+         * Not followed: a write goes no further than the address it was sent
+         * to. Whatever a redirect leads to is not where the reader's place is
+         * kept, and is not sent it.
+         */
+        REFUSED,
     }
 
     /** What a 401 on a request proves about the token. See [failure]. */
@@ -285,6 +297,7 @@ class ApiClient(
         while (true) {
             val response = http.newCall(current).await()
             val proposed = RedirectRewrite.proposedRedirect(response) ?: return response to (hops > 0)
+            if (redirects == RedirectMode.REFUSED) return response to true
             if (hops >= RedirectRewrite.MAX_HOPS) {
                 response.close()
                 throw IOException("too many HTTP redirects")
@@ -292,7 +305,7 @@ class ApiClient(
             // Counted first: every redirect followed is a hop.
             hops += 1
             current = when (redirects) {
-                RedirectMode.SYSTEM -> proposed
+                RedirectMode.SYSTEM, RedirectMode.REFUSED -> proposed
                 // The request's own first form is the one this client built,
                 // bearer and all; every later hop is the redirect's.
                 RedirectMode.ASSET -> RedirectRewrite.request(proposed, response, original = request, baseUrl = base)
@@ -303,7 +316,8 @@ class ApiClient(
 
     /**
      * @param redirects how a redirect is followed: an asset by
-     *   [RedirectRewrite], anything else as URLSession would.
+     *   [RedirectRewrite], a write not at all, anything else as URLSession
+     *   would.
      * @param unauthorized what a 401 here proves. Decided after the request
      *   has finished, because whether it was redirected is only known then.
      */
@@ -323,6 +337,16 @@ class ApiClient(
             throw StorytellerError.Transport(e.readableReason())
         }
 
+        if (redirects == RedirectMode.REFUSED && (redirected || !serverTook(status, data))) {
+            IssaLog.warning(
+                "a write was answered by something other than the server",
+                mapOf(
+                    "path" to authorised.url.encodedPath, "status" to status.toString(),
+                    "redirected" to redirected.toString(),
+                ),
+            )
+            throw StorytellerError.Transport("Something other than your server answered.")
+        }
         val invalidating = unauthorized == UnauthorizedMeaning.PROVES_TOKEN_DEAD || !redirected
         failure(status, data, invalidatingOnUnauthorized = invalidating)?.let { throw it }
         return data to status
@@ -411,6 +435,30 @@ class ApiClient(
 
         /** `URLSessionConfiguration`'s default `timeoutIntervalForRequest`. */
         const val IDLE_TIMEOUT_SECONDS = 60L
+
+        /**
+         * Whether a write's success came from the server, and not from a page
+         * in front of it.
+         *
+         * A hotel's Wi-Fi, or a login proxy whose session has run out, answers
+         * every request with a page of its own and a 200. Read as "saved",
+         * that deleted the reader's unsent place from the queue (IR-2).
+         * Storyteller answers a write with a 204 or with JSON, in every
+         * version this client supports, so anything else is not its answer. It
+         * is thrown as `Transport`, which is what it is: the write did not
+         * reach the server. The queue keeps the row, stops, and does not count
+         * it against the row.
+         *
+         * A failure status is left to `failure`.
+         */
+        private fun serverTook(status: Int, data: ByteArray): Boolean {
+            if (status !in 200..299 || status == 204) return true
+            val answer = runCatching { IssaJson.parseToJsonElement(data.decodeToString()) }.getOrNull() ?: return false
+            // The parser reads a bare word as a value: a page that says "OK"
+            // is not JSON.
+            return answer !is JsonPrimitive || answer.isString || answer is JsonNull ||
+                answer.booleanOrNull != null || answer.doubleOrNull != null
+        }
 
         /** The server's `{"message": "…"}`, when its error body has one. */
         private fun message(data: ByteArray): String? = runCatching {
