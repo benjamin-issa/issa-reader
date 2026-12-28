@@ -47,6 +47,36 @@ scripts/asc-api.py builds --platform MAC_OS  # build numbers already spent
 scripts/asc-api.py get '/v1/profiles'
 ```
 
+### From a Claude cloud session
+
+A cloud session has none of the files above, and should not: whatever is in it,
+Claude can read. The Android release and the direct calls to both stores run
+there from the session's environment instead. `release.sh` does not: it needs a
+Mac.
+
+Two network secrets are added to the environment's settings, for the session's
+network proxy to use. The session never sees either one:
+
+| Secret | For |
+| --- | --- |
+| an AWS key, for `kms.us-east-1.amazonaws.com` | asking AWS KMS to sign with the App Store Connect key, which is imported there and cannot be taken out again. Give it `kms:Sign` on that one key |
+| the Play service account, for `androidpublisher.googleapis.com`, with the scope `https://www.googleapis.com/auth/androidpublisher` | every `android-play.py` request |
+
+And these variables. The first four are not secret. The last four are, and
+Claude can read them, so they belong in an environment used for releases and
+nothing else:
+
+| Variable | What it is |
+| --- | --- |
+| `ISSA_ASC_KMS_KEY` | the KMS key's id or alias. Set, `asc-api.py` signs with it and reads no key file |
+| `ISSA_ASC_KEY_ID`, `ISSA_ASC_ISSUER_ID` | `keyID` and `issuerID`, as in the JSON file above |
+| `ISSA_PLAY_CREDENTIALS` | the word `proxy`: `android-play.py` sends no token, and the proxy adds one |
+| `ISSA_UPLOAD_KEYSTORE_B64` | the upload keystore: `base64 < issa-upload.jks` |
+| `ISSA_UPLOAD_STORE_PASSWORD`, `ISSA_UPLOAD_KEY_ALIAS`, `ISSA_UPLOAD_KEY_PASSWORD` | `storePassword`, `keyAlias` and `keyPassword` ("The upload key", below) |
+
+`android-release.sh` writes the upload key to a private folder, checks that the
+password opens it, and deletes the folder when it ends.
+
 ## Signing as somebody else
 
 Every Apple-account-specific value is in **`Signing.xcconfig`**: the team, the
@@ -346,6 +376,9 @@ own tests against a loopback stub; they never reach App Store Connect:
 python3 scripts/tests/test_asc_api.py
 ```
 
+`test_android_play.py` and `test_android_upload_key.py`, beside it, do the same
+for the two Android scripts that handle a key.
+
 **If a read-along goes silent.** Export the log at once (it keeps six hours) and
 note the lock screen's output icon. Read, around the time: `audio file change`
 (readyAtStart, tap, volume, route, loadMs, outcome); `audio after its start` two
@@ -572,7 +605,8 @@ last two to each other); never a new file under a tag that has shipped.
 Uploading is `scripts/android-play.py`, the Play Developer API's twin of
 `asc-api.py`. It signs in as the service account in
 `~/.google-play-sa-creds.json` (or `ISSA_PLAY_CREDENTIALS`), which needs access
-to the app under the Console's Users and permissions:
+to the app under the Console's Users and permissions. In a Claude cloud session
+the network signs in for it ("From a Claude cloud session", above):
 
 ```bash
 scripts/android-play.py upload .build/android-release/IssaReader-<version>-<build>.aab \
@@ -637,7 +671,9 @@ keyPassword=…
 ```
 
 `Android/app/build.gradle.kts` reads it. Without it a release build is
-unsigned and `android-release.sh` refuses to go on. To make the key:
+unsigned and `android-release.sh` refuses to go on. In a Claude cloud session
+the script makes the file from four variables ("From a Claude cloud session",
+above). To make the key:
 
 ```bash
 keytool -genkeypair -v -keystore ~/keys/issa-upload.jks -alias upload \

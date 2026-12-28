@@ -428,6 +428,24 @@ if [ -n "$CHECK_BUNDLE" ]; then
   exit $?
 fi
 
+# In a Claude cloud session the upload key is four variables and not a file
+# (docs/RELEASE.md). They become the files the build reads, in a folder that
+# is gone when this script ends, and are then dropped, so nothing the build
+# starts inherits them. The password and the alias are tried here, not found
+# wrong after ten minutes of building.
+if [ -n "${ISSA_UPLOAD_KEYSTORE_B64:-}" ]; then
+  KEY_DIR=$(mktemp -d "${TMPDIR:-/tmp}/issa-upload-key.XXXXXX")
+  trap 'rm -rf "$KEY_DIR"' EXIT
+  python3 -I "$ROOT/scripts/android-upload-key.py" "$KEY_DIR"
+  if ! keytool -list -keystore "$KEY_DIR/upload.jks" -storepass:env ISSA_UPLOAD_STORE_PASSWORD \
+       -alias "$ISSA_UPLOAD_KEY_ALIAS" >/dev/null 2>&1; then
+    echo "error: the upload key in ISSA_UPLOAD_KEYSTORE_B64 does not open with ISSA_UPLOAD_STORE_PASSWORD, or holds no key named by ISSA_UPLOAD_KEY_ALIAS." >&2
+    exit 1
+  fi
+  export ISSA_ANDROID_UPLOAD_KEY="$KEY_DIR/upload-key.properties"
+  unset ISSA_UPLOAD_KEYSTORE_B64 ISSA_UPLOAD_STORE_PASSWORD ISSA_UPLOAD_KEY_ALIAS ISSA_UPLOAD_KEY_PASSWORD
+fi
+
 # The upload key, from outside the repository (Android/app/build.gradle.kts
 # reads the same file). A bundle signed with anything else is refused by Play.
 KEY_FILE="${ISSA_ANDROID_UPLOAD_KEY:-$HOME/.android-upload-key.properties}"
