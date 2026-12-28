@@ -34,6 +34,8 @@ enum PageMove: String, CaseIterable, Sendable {
     case askSource
     /// A highlight or a bookmark, from the list of them.
     case mark
+    /// A place in the book's sync history.
+    case history
     /// A link in the book's own text: a look at another place, which is not the
     /// reader's yet (`LinkVisit`).
     case link
@@ -49,7 +51,7 @@ enum PageMove: String, CaseIterable, Sendable {
     var makesPageTheReaders: Bool {
         switch self {
         case .opened, .latestPlace, .contents, .pageNumber, .search, .askSource, .mark,
-             .narration, .returnToVoice: true
+             .history, .narration, .returnToVoice: true
         case .pageTurn, .nextChapter, .previousChapter, .reflow, .link, .linkBack: false
         }
     }

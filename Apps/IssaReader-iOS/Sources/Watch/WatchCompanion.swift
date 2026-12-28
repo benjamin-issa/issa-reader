@@ -85,6 +85,11 @@ final class WatchCompanion: PhoneBridgeHost {
         app.positionWriteObserver = { [weak self] bookUUID, timestamp in
             self?.positionWritten(timestamp, for: bookUUID)
         }
+        // A place the Watch wrote is told as its listening in a book's sync
+        // history, where the server can say only that it was not this iPhone.
+        app.history.isFromWatch = { [weak self] bookUUID, timestamp in
+            self?.bridge.state.listening.wrote(timestamp, for: bookUUID) ?? false
+        }
         observeSignIn()
         observeCurrentBook()
         observeNowPlaying()

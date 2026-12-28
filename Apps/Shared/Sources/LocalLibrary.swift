@@ -70,9 +70,10 @@ public final class LocalLibrary: ReaderPersistence {
         public let titles: [String]
         public let highlights: Int
         public let bookmarks: Int
+        public var hasHistory = false
         @MainActor public var title: String { LocalBooksCopy.removalTitle(titles) }
         @MainActor public var detail: String {
-            LocalBooksCopy.removalDetail(highlights: highlights, bookmarks: bookmarks)
+            LocalBooksCopy.removalDetail(highlights: highlights, bookmarks: bookmarks, history: hasHistory)
         }
     }
 
@@ -680,9 +681,13 @@ public final class LocalLibrary: ReaderPersistence {
         for book in leaving { marks += await annotations(for: book.uuid) }
         guard !marks.isEmpty else { return nil }
         let bookmarks = marks.count { $0.kind == .bookmark }
+        var hasHistory = false
+        for book in leaving where !hasHistory {
+            hasHistory = (try? await store?.history(of: book.uuid))?.isEmpty == false
+        }
         return RemovalWarning(
             uuids: leaving.map(\.uuid), titles: leaving.map(\.title),
-            highlights: marks.count - bookmarks, bookmarks: bookmarks)
+            highlights: marks.count - bookmarks, bookmarks: bookmarks, hasHistory: hasHistory)
     }
 
     /// Takes books off the list at once, and off the device once the undo
@@ -769,6 +774,7 @@ public final class LocalLibrary: ReaderPersistence {
                 try? await store?.deleteBook(uuid)
                 try? await store?.deleteAnnotations(forBook: uuid)
                 try? await store?.deleteAudioAnchor(forBook: uuid)
+                try? await store?.clearHistory(of: uuid)
             }
         }
         IssaLog.info("local books removed", ["books": String(pending.books.count)])

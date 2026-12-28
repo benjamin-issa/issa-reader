@@ -251,6 +251,40 @@ public final class PlaybackSettings {
         didSet { defaults.set(showsLookUp, forKey: Self.showsLookUpKey) }
     }
 
+    /// Whether each book keeps a sync history: where the reader has been in it,
+    /// on this device, for thirty days. On unless the reader turned it off.
+    /// The four after it are what goes into it.
+    public var keepsHistory: Bool {
+        didSet { defaults.set(keepsHistory, forKey: Self.keepsHistoryKey) }
+    }
+
+    /// Starts and pauses, and a book opened and closed.
+    public var historyStarts: Bool {
+        didSet { defaults.set(historyStarts, forKey: Self.historyStartsKey) }
+    }
+
+    /// The place before a skip, a jump or a drag along the scrubber.
+    public var historyMoves: Bool {
+        didSet { defaults.set(historyMoves, forKey: Self.historyMovesKey) }
+    }
+
+    /// Where a sleep timer was set, and where it ran out.
+    public var historySleepTimer: Bool {
+        didSet { defaults.set(historySleepTimer, forKey: Self.historySleepTimerKey) }
+    }
+
+    /// A quiet place every five minutes.
+    public var historyTicks: Bool {
+        didSet { defaults.set(historyTicks, forKey: Self.historyTicksKey) }
+    }
+
+    /// The five of them, as the recorder reads them.
+    var historyKeeping: HistoryKeeping {
+        HistoryKeeping(
+            keeps: keepsHistory, starts: historyStarts, moves: historyMoves,
+            sleepTimer: historySleepTimer, ticks: historyTicks)
+    }
+
     /// Per-book departures from `readerStyle`, keyed by book uuid.
     ///
     /// Device-local and deliberately not synced: a size that suits a phone is
@@ -330,6 +364,11 @@ public final class PlaybackSettings {
     private static let showsBookTitleKey = "issa.showBookTitle"
     private static let followsLinksKey = "issa.followLinks"
     private static let showsLookUpKey = "issa.showLookUp"
+    private static let keepsHistoryKey = "issa.history"
+    private static let historyStartsKey = "issa.history.starts"
+    private static let historyMovesKey = "issa.history.moves"
+    private static let historySleepTimerKey = "issa.history.sleepTimer"
+    private static let historyTicksKey = "issa.history.ticks"
     private static let faceMigrationKey = "issa.migratedDefaultFaceToLiterata"
 
     /// The observer token, in a box `deinit` can reach.
@@ -442,6 +481,11 @@ public final class PlaybackSettings {
         showsBookTitle = store.object(forKey: Self.showsBookTitleKey) as? Bool ?? true
         followsLinks = store.object(forKey: Self.followsLinksKey) as? Bool ?? true
         showsLookUp = store.object(forKey: Self.showsLookUpKey) as? Bool ?? true
+        keepsHistory = store.object(forKey: Self.keepsHistoryKey) as? Bool ?? true
+        historyStarts = store.object(forKey: Self.historyStartsKey) as? Bool ?? true
+        historyMoves = store.object(forKey: Self.historyMovesKey) as? Bool ?? true
+        historySleepTimer = store.object(forKey: Self.historySleepTimerKey) as? Bool ?? true
+        historyTicks = store.object(forKey: Self.historyTicksKey) as? Bool ?? true
         moveOffTheOldDefaultFace()
         // Assignments in `init` do not fire `didSet`, so the levels this build
         // just converted are written back by hand — once, and only when they

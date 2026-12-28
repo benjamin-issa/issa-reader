@@ -166,6 +166,13 @@ struct PageMoveTests {
             #expect(await model.visit(chapter: 1, fragment: "c2s20"))
             await model.returnFromVisit()
             return Arrival(chapter: 0, page: nil, offset: words)
+
+        case .history:
+            let place = try #require(model.historyPlaceNow())
+            let words = try #require(model.currentPage).characterRange.location
+            await model.go(toChapter: 2)
+            #expect(await model.goBack(to: place))
+            return Arrival(chapter: 0, page: nil, offset: words)
         }
     }
 

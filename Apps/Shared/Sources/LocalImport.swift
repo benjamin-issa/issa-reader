@@ -252,12 +252,14 @@ public enum LocalBooksCopy {
         return "Remove \(titles.count) books?"
     }
 
-    /// "Your 12 highlights, 3 bookmarks and place will be deleted too."
-    public static func removalDetail(highlights: Int, bookmarks: Int) -> String {
+    /// "Your 12 highlights, 3 bookmarks, place and sync history will be deleted
+    /// too."
+    public static func removalDetail(highlights: Int, bookmarks: Int, history: Bool = false) -> String {
         let marks = [(highlights, "highlight"), (bookmarks, "bookmark")]
             .filter { $0.0 > 0 }
             .map { "\($0.0) \($0.1)\($0.0 == 1 ? "" : "s")" }
-        return "Your \(marks.joined(separator: ", ")) and place will be deleted too."
+        let going = marks + ["place"] + (history ? ["sync history"] : [])
+        return "Your \(going.dropLast().joined(separator: ", ")) and \(going[going.count - 1]) will be deleted too."
     }
 
     /// What VoiceOver says for the toast.

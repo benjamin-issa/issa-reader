@@ -160,11 +160,14 @@ class BookHistory internal constructor(private val app: AppModel) {
      */
     internal fun serverAnswered(before: List<Book>, answer: List<Book>, after: List<Book>, askedAt: Double) {
         val store = app.historyStore ?: return
+        val generation = app.catalogueGeneration
         val held = before.associateBy { it.uuid }
         val now = after.associateBy { it.uuid }
         val told = answer.mapNotNull { book -> book.position?.let { book.uuid to it } }
         app.scope.launch {
             val known = runCatchingCancellable { store.serverPlaces() } ?: return@launch
+            // Another account's by now, with the same books.
+            if (app.catalogueGeneration != generation) return@launch
             val fresh = mutableMapOf<String, Double>()
             for ((uuid, theirs) in told) {
                 val last = known[uuid]
@@ -249,6 +252,17 @@ class BookHistory internal constructor(private val app: AppModel) {
         recorder.forget(bookUuid)
         returned = null
         revision += 1
+    }
+
+    /**
+     * An account is leaving: what it did is written before its rows are
+     * deleted, or they would be written after.
+     */
+    internal suspend fun accountIsLeaving() {
+        returned = null
+        couldNotReturn = null
+        recorder.settle()
+        recorder.forget()
     }
 
     // Going back

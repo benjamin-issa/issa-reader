@@ -423,6 +423,11 @@ struct LocalImportTests {
         #expect(one.uuids == [marked.uuid])
         #expect(one.title == "Remove “\(marked.title)”?")
         #expect(one.detail == "Your 3 highlights, 1 bookmark and place will be deleted too.")
+        // And its sync history, once it has one.
+        _ = try await store.addHistory(HistoryEvent(
+            bookUUID: marked.uuid, at: 1_000, kind: .started, place: HistoryPlace(locator: locator)))
+        #expect(await local.library.removalWarning(for: [marked.uuid])?.detail
+            == "Your 3 highlights, 1 bookmark, place and sync history will be deleted too.")
         // Several at once, as the Mac removes them.
         let both = try #require(await local.library.removalWarning(for: [plain.uuid, marked.uuid]))
         #expect(both.title == "Remove 2 books?")

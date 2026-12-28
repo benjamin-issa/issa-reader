@@ -984,6 +984,7 @@ class AppModel(
 
         // 7. The store's copy of the account. Annotations are device-local and
         // stay. Not on a server switch: that file is the server's being left.
+        history.accountIsLeaving()
         if (exit != AccountExit.SERVER_SWITCH) runCatching { store?.clearAccountData() }
 
         // 8. What the rest of the app keeps per book — reader styles, volume

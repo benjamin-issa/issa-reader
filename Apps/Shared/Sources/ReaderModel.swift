@@ -571,6 +571,10 @@ public final class ReaderModel {
     ///   - offset: the character the page was found from, when there was one;
     ///     see `PageLanding.offset`.
     func land(on page: Int, at offset: Int? = nil, because reason: PageMove) {
+        // First, while the reader is still where they were.
+        if !jumpIsNoted {
+            noteJump(because: reason, chapter: title(inSpineItem: chapterIndex, atOffset: offset ?? 0))
+        }
         pageIndex = page
         if reason == .link {
             let start = layout.flatMap { $0.pages.indices.contains(page) ? $0.pages[page].characterRange.location : nil }
@@ -878,7 +882,7 @@ public final class ReaderModel {
     /// Real print-page list or text-calibrated simulated pages for the open book.
     /// Built off the main actor at open so opening large EPUBs never stalls.
     public private(set) var bookPages: BookPages?
-    @ObservationIgnored private var bookPagesTask: Task<Void, Never>?
+    @ObservationIgnored private(set) var bookPagesTask: Task<Void, Never>?
 
     /// The one in-flight response to a style change. Superseded, not stacked.
     private var styleTask: Task<Void, Never>?
@@ -1143,6 +1147,14 @@ public final class ReaderModel {
     /// Returns whether the write was accepted: the app's guard may refuse a
     /// derived one, and a refused position must not reach the widget either.
     public var enqueuePosition: ((ReadiumLocator, Double, PositionOrigin) async -> Bool)?
+
+    /// The book's sync history, told where the reader was and is. Nil for a
+    /// model nobody installed hooks on.
+    @ObservationIgnored var history: (any ReaderHistory)?
+
+    /// Whether the place the jump under way leaves has been told to `history`
+    /// already, by the chapter load that is part of it.
+    @ObservationIgnored private var jumpIsNoted = false
 
     /// Records where the narration is, in terms the audiobook engine can act on.
     ///
@@ -1689,6 +1701,7 @@ public final class ReaderModel {
                 try await prepareNarration(package: package, generation: generation)
             }
             phase = .ready
+            if isReaderVisible { noteOpened() }
             // The landing asked for them, and nothing is got ready for a book
             // still opening: unpacking its audio can outlast that.
             if scroll != nil { getNeighboursReady() }
@@ -3459,6 +3472,7 @@ public final class ReaderModel {
     /// app did not check, being offline, or the audiobook having the book —
     /// the hold lifts here, rather than keep every later page turn unsaved.
     public func setReaderVisible(_ visible: Bool) {
+        let changed = isReaderVisible != visible
         isReaderVisible = visible
         // First, while the voice's sentence and the page can still be told
         // apart: what is noted below is about the page the book is left on.
@@ -3469,6 +3483,10 @@ public final class ReaderModel {
         if !visible { withdrawLatestPlaceCheck(releasingHold: false) }
         readalong?.player.setHighFrequencyUpdates(visible)
         onVisibilityChanged?(visible)
+        // A book still opening says so once it has.
+        if changed, phase == .ready {
+            if visible { noteOpened() } else { noteClosed() }
+        }
         // They were let go of as it was left, and coming back lands nowhere.
         if visible, scroll != nil { getNeighboursReady() }
         // After the app has been told, which is where the check is started.
@@ -3600,6 +3618,11 @@ public final class ReaderModel {
         guard let package, package.spine.indices.contains(index) else { return false }
         let key = neighbourKey
         guard let layout = prepareOrReport(index) else { return false }
+        // Before anything is committed, and once: the landings inside happen
+        // with the chapter half changed.
+        noteJump(because: reason, chapter: title(inSpineItem: index, atOffset: 0))
+        jumpIsNoted = true
+        defer { jumpIsNoted = false }
         commit(layout, chapter: index, key: key, restoring: locator, because: reason)
         return true
     }
@@ -5042,6 +5065,7 @@ public final class ReaderModel {
             lastWrittenStamp = timestamp
             if placeIsUnchecked?() != true { adoptPlaceStamp(timestamp) }
             publishSnapshot(progress: overall)
+            history?.passing(historyPlace(shown))
         } else if placeWrites == write {
             // Nothing newer has claimed the place since: it was never taken.
             settledPlace = previousPlace

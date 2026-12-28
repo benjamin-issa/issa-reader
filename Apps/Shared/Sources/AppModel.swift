@@ -215,6 +215,8 @@ public final class AppModel {
     public private(set) var store: LibraryStore?
     private var mutations: MutationQueue?
     public let reachability = Reachability()
+    /// Where the reader has been in each book, and the way back.
+    @ObservationIgnored private(set) lazy var history = BookHistory(app: self)
     private var listeningProgressTask: Task<Void, Never>?
     /// Whether the fifteen-second position writer is armed.
     ///
@@ -1326,6 +1328,7 @@ public final class AppModel {
         // Not on a server switch. That file is the server's being left, and
         // its rows are its account's — queued writes included, which go with
         // the first drain when the reader comes back to it.
+        await history.accountIsLeaving()
         if exit != .serverSwitch {
             try? await store?.clearAccountData()
         }
@@ -1607,6 +1610,7 @@ public final class AppModel {
         // mark catches every write begun after it (`UnsentFence`).
         let generation = catalogueGeneration
         let fence = await unsentFence()
+        let askedAt = ProgressService.now()
         do {
             let service = LibraryService(client: session.client)
             // Everything fetched into locals and published in ONE assignment at
@@ -1658,6 +1662,7 @@ public final class AppModel {
             let before = books
             books = merged
             heedServersPlaces(before: before, after: merged)
+            history.serverAnswered(before: before, answer: fetched, after: merged, askedAt: askedAt)
             catalogueApplied = true
             lastCatalogue = (generation, catalogue.failures.count)
             reseedGuards(against: merged)
@@ -3509,6 +3514,7 @@ public final class AppModel {
         // book's screen lock.
         didSet {
             nowPlayingController?.onSleepTimerExpired = { [weak self] in self?.sleepTimerDidExpire() }
+            nowPlayingController?.history = history
         }
     }
 
@@ -3660,9 +3666,9 @@ public final class AppModel {
         // already been shown it. What follows from it, the page need not wait
         // for.
         model.onServerPlace = { [weak self] theirs in
-            guard let self, self.catalogueGeneration == generation,
-                  let settled = self.takeInPlace(theirs, for: bookUUID)
-            else { return }
+            guard let self, self.catalogueGeneration == generation else { return }
+            self.history.serverPlaced(bookUUID, theirs: theirs)
+            guard let settled = self.takeInPlace(theirs, for: bookUUID) else { return }
             Task { await self.finishSettling(settled, generation: generation) }
         }
         model.placeIsUnchecked = { [weak self] in
@@ -3770,6 +3776,7 @@ public final class AppModel {
     ///   the model — so no mini player, lock screen or sleep timer.
     private func installSharedHooks(on model: ReaderModel, generation: Int?) {
         let bookUUID = model.book.uuid
+        model.history = history.ofReader(bookUUID)
         model.onVisibilityChanged = { [weak self] visible in
             self?.setReaderVisible(bookUUID, visible)
         }
@@ -4941,6 +4948,10 @@ public final class AppModel {
     public func stopListening(nowPlaying: NowPlayingController?) {
         listeningProgressTask?.cancel()
         listeningProgressTask = nil
+        // Told here, since the observer that would have told it is about to go.
+        if let listening, let listeningBook {
+            history.rateChanged(listening, book: listeningBook, isPlaying: false)
+        }
         listening?.player.removeRateObservers()
         nowPlaying?.attach(coordinator: nil, book: nil)
         listening?.player.pause()
@@ -5054,10 +5065,11 @@ public final class AppModel {
                 // nothing, and leaves steering unspent so a held start stays
                 // held. Only the server write is skipped: the widget goes on
                 // reading the clock.
-                guard let place = self.listeningServerPlace(of: coordinator, book: book) else {
+                guard let place = self.listeningPlace(of: coordinator, book: book) else {
                     self.publishListeningSnapshot(book: book, coordinator: coordinator)
                     continue
                 }
+                self.history.passing(coordinator, book: book)
                 // A scrub is the listener naming a place; the clock arriving
                 // somewhere is not. The coordinator owns every seek entry point,
                 // so it is the only thing that can tell them apart.
@@ -5127,10 +5139,11 @@ public final class AppModel {
         let progress = coordinator.bookProgress
         guard abs(progress - listeningLastWritten) > 0.0005 else { return }
         listeningLastWritten = progress
-        guard let place = listeningServerPlace(of: coordinator, book: book) else {
+        guard let place = listeningPlace(of: coordinator, book: book) else {
             publishListeningSnapshot(book: book, coordinator: coordinator)
             return
         }
+        history.passing(coordinator, book: book)
         let origin: PositionOrigin = coordinator.consumeSteering() ? .chosen : .derived
         let accepted = await writePosition(
             place.locator,
@@ -5146,7 +5159,7 @@ public final class AppModel {
     /// The place to write to the server for the engine in the slot: its own
     /// locator and anchor, or for a stand-in the track and offset of the kept
     /// manifest the file's clock maps to. Nil for a stand-in that cannot say.
-    private func listeningServerPlace(
+    func listeningPlace(
         of coordinator: AudiobookCoordinator, book: Book,
     ) -> (locator: ReadiumLocator, anchor: AudioAnchor?)? {
         guard let standIn = listeningStandIn else {
@@ -5160,6 +5173,48 @@ public final class AppModel {
             audioHref: named.track.href, offset: named.offset,
             writtenAt: Date().timeIntervalSince1970)
         return (Self.locator(for: named, in: kept), anchor)
+    }
+
+    /// Takes the audiobook in the slot back to a place in its history: found as
+    /// a start finds one, and playing on if it was.
+    ///
+    /// - Returns: false when the place is nowhere in this audio.
+    func returnListening(to place: HistoryPlace) async -> Bool {
+        guard let coordinator = listening, let book = listeningBook else { return false }
+        let now = ProgressService.now()
+        // A second later than the place beside it: the two are one place, and
+        // the anchor is the exact half.
+        let anchor = place.anchor(now: now / 1000 + 1)
+        let stored = StoredPosition(locator: place.locator, timestamp: now)
+        let timeline = readers[book.uuid]?.timeline
+        var resolution = ListeningResume.resolve(
+            anchor: anchor, stored: stored, timeline: timeline, manifest: coordinator.manifest)
+        if let standIn = listeningStandIn {
+            resolution = Self.standInResolution(
+                standIn, anchor: anchor, stored: stored, timeline: timeline, playing: resolution)
+        }
+        let total = coordinator.totalDuration
+        guard let time = resolution.bookTime, total.isFinite, total > 0,
+              let progress = (time / total).asProgression
+        else { return false }
+        await coordinator.seek(toBookProgress: progress)
+        guard listening === coordinator else { return false }
+        // Not waited for: the write ends on the network.
+        Task { await writeListeningPositionNow() }
+        return true
+    }
+
+    /// An open book's model, for its history.
+    func openReader(_ bookUUID: String) -> ReaderModel? { readers[bookUUID] }
+
+    /// Whether a book's page is in front of the reader now.
+    func isReading(_ bookUUID: String) -> Bool {
+        isForeground && readers[bookUUID]?.isOnScreen == true
+    }
+
+    /// Whether a place in this book has yet to reach the server.
+    func hasUnsentPlace(_ bookUUID: String) async -> Bool {
+        ((try? await mutations?.pending()) ?? []).contains { $0.bookUUID == bookUUID && $0.kind == .position }
     }
 
     /// The server's locator for a place named in a manifest's terms, as a
@@ -6250,6 +6305,7 @@ public final class AppModel {
             ])
             return false
         }
+        history.serverPlaced(bookUUID, theirs: theirs)
         if let settled = takeInPlace(theirs, for: bookUUID) {
             await finishSettling(settled, generation: generation)
         }
@@ -6577,6 +6633,7 @@ public final class AppModel {
         // that very screen, picks a status.
         let generation = catalogueGeneration
         let fence = await unsentFence()
+        let askedAt = ProgressService.now()
         guard let fresh = try? await LibraryService(client: session.client).book(book.uuid),
               // Not into another account's copy of the book, which has the
               // same uuid.
@@ -6595,6 +6652,8 @@ public final class AppModel {
             with: fresh, keepingStatus: keepsLocal(.status, book.uuid, given: fence))
         let refreshed = books[index]
         heedServersPlaces(before: [reconciledFrom], after: [refreshed])
+        history.serverAnswered(
+            before: [reconciledFrom], answer: [fresh], after: [refreshed], askedAt: askedAt)
         // And the guards re-seeded from the answer, as the library refresh
         // re-seeds them. A newer, lower position from another device is taken
         // here — restarting the book there — and the guard this process held
