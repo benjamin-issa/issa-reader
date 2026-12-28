@@ -13,6 +13,7 @@ import mockwebserver3.RecordedRequest
 import mockwebserver3.SocketEffect
 import okhttp3.Dns
 import okhttp3.OkHttpClient
+import okhttp3.tls.HandshakeCertificates
 import java.net.InetAddress
 import java.net.URI
 import java.util.concurrent.CountDownLatch
@@ -42,8 +43,14 @@ data class Answer(val status: Int, val body: String = "", val dropsConnection: B
  * moment. A held request blocks its connection's thread on the server, which
  * is the closest a socket comes to the Swift stubs' deferred `startLoading`.
  */
-open class StubServer(private val answering: StubServer.(SentRequest) -> Answer) : AutoCloseable {
-    private val server = MockWebServer()
+open class StubServer(
+    private val answering: StubServer.(SentRequest) -> Answer,
+    /** For a server spoken to over HTTPS: its certificate, which [http] trusts. */
+    tls: HandshakeCertificates?,
+) : AutoCloseable {
+    constructor(answering: StubServer.(SentRequest) -> Answer) : this(answering, null)
+
+    private val server = MockWebServer().also { if (tls != null) it.useHttps(tls.sslSocketFactory()) }
     private val lock = Any()
     private val log = ArrayList<SentRequest>()
     private val holding = HashSet<String>()
@@ -66,6 +73,7 @@ open class StubServer(private val answering: StubServer.(SentRequest) -> Answer)
         .dns { host -> if (host == "localhost") listOf(InetAddress.getByName(host)) else Dns.SYSTEM.lookup(host) }
         .retryOnConnectionFailure(false)
         .dispatcher(okhttp3.Dispatcher().apply { maxRequests = 256; maxRequestsPerHost = 128 })
+        .apply { if (tls != null) sslSocketFactory(tls.sslSocketFactory(), tls.trustManager) }
         .build()
 
     init {
@@ -163,7 +171,7 @@ open class StubServer(private val answering: StubServer.(SentRequest) -> Answer)
  * and ratings are accepted. The server answers its identity route as a 3.x
  * server, so a session's capability probe settles on V3.
  */
-class LifecycleServer : StubServer({ request -> lifecycleAnswer(this, request) }) {
+class LifecycleServer(tls: HandshakeCertificates? = null) : StubServer({ request -> lifecycleAnswer(this, request) }, tls) {
     private val identity = ArrayDeque<Int>()
 
     /** The next answers to `/api/v2/user`, whoever asks, before the reader's. */

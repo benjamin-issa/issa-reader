@@ -504,7 +504,7 @@ class AppModel(
             // has nothing to show, and opening it would pair its session with the
             // stored server's address. The keychain is asked directly, not through
             // a session built per candidate.
-            val url = answered
+            var url = answered?.url
                 ?: candidates.firstOrNull { sameAsStored && keychain.read(it.toString()) != null }
                 ?: run {
                     loadError = unreachableMessage(candidates)
@@ -512,6 +512,11 @@ class AppModel(
                     if (phase == Phase.LAUNCHING) phase = Phase.CHOOSE_SERVER
                     return
                 }
+            // Where the plain-HTTP address leads, rather than that address: what
+            // this device keeps for the one is the other's from here on.
+            if (answered != null && answered.url != answered.asked && !carryOver(answered.asked, answered.url, inUse = sameAsStored)) {
+                url = answered.asked
+            }
             // Before anything below is replaced, while `session` still says
             // which server the state in memory came from.
             prepareForServer(url)
@@ -526,7 +531,9 @@ class AppModel(
                 defaults.putString(LAST_SERVER_KEY, resolved)
                 serverAddress = resolved
             }
-            openSession(url)
+            // A lone stored address was taken at its word above, so where it
+            // leads is asked once its shelf is on screen.
+            openSession(url, asksWhereItLeads = sameAsStored && candidates.size == 1)
         } finally {
             isConnecting = false
         }
@@ -578,7 +585,7 @@ class AppModel(
         try {
             prepareForServer(offer.offered)
             var signedIn = false
-            openSession(offer.offered) { signedIn = true }
+            openSession(offer.offered, asksWhereItLeads = true) { signedIn = true }
             val session = session ?: return
             if (signedIn) {
                 IssaLog.info("the http sign-in was accepted", mapOf("server" to offer.offered.toString()))
@@ -604,9 +611,10 @@ class AppModel(
     /**
      * Builds the session for [url], shows what is kept for it, and restores
      * its stored sign-in. [onSignedIn] runs once the server has accepted that
-     * sign-in, before the library opens.
+     * sign-in, before the library opens. [asksWhereItLeads] when nothing has
+     * yet asked whether [url] leads to HTTPS.
      */
-    private suspend fun openSession(url: URI, onSignedIn: (() -> Unit)? = null) {
+    private suspend fun openSession(url: URI, asksWhereItLeads: Boolean, onSignedIn: (() -> Unit)? = null) {
         val session = makeSession(url)
         this.session = session
         departingSession = null
@@ -616,7 +624,7 @@ class AppModel(
         // The local store first, and what is already known on screen: a
         // reader opening the app on a train should see their shelf.
         val replacedStore = store
-        store = runCatching { LibraryStore(url.toString()) }.getOrNull()
+        store = runCatching { LibraryStore(libraryKey(url)) }.getOrNull()
         closeStore(replacedStore)
         runCatching { store?.ratings() }.getOrNull()?.takeIf { it.isNotEmpty() }?.let { ratings = it }
         defaults.getString(accountKey(url))?.let { account -> runCatching { store?.setAccount(account) } }
@@ -655,8 +663,59 @@ class AppModel(
             seriesFetchesReattached()
         }
 
+        if (asksWhereItLeads) followToHttps()
         resumeStoredSession(onSignedIn)
     }
+
+    /**
+     * Moves the session to HTTPS where the server's plain-HTTP address now
+     * leads there, before anything is sent with the sign-in: a redirect would
+     * drop it (`ServerAddress.movedToHttps`). The library stays as it is, on
+     * screen and on disk.
+     */
+    private suspend fun followToHttps() {
+        val old = session ?: return
+        if (old.serverUrl.scheme?.lowercase() != "http") return
+        val url = probe(old.serverUrl, PROBE_TIMEOUT_SECONDS, probeClient)?.movedTo ?: return
+        // A sign-out, or a connect elsewhere, while it was being asked.
+        if (session !== old || !carryOver(old.serverUrl, url, inUse = true)) return
+        defaults.putString(LAST_SERVER_KEY, url.toString())
+        serverAddress = url.toString()
+        val session = makeSession(url)
+        this.session = session
+        unidentifiedSession = session
+        reopenMutationQueue()
+        downloads?.reconfigure(url, session.tokenProvider)
+    }
+
+    /**
+     * Files what this device keeps for a server's plain-HTTP address under the
+     * HTTPS one it leads to: the sign-in, whose it is, and the library, with
+     * its highlights and unsent places. The library's file is not moved, only
+     * named for both.
+     *
+     * @param inUse whether [from] is the server in use, whose sign-in and
+     *   library then stand over any kept for [to].
+     * @return false when the sign-in could not be saved, and nothing changed.
+     */
+    private fun carryOver(from: URI, to: URI, inUse: Boolean): Boolean {
+        val token = keychain.read(from.toString())
+        if (token != null && (inUse || keychain.read(to.toString()) == null) && !keychain.write(token, to.toString())) {
+            IssaLog.error("could not save the sign-in under the https address", mapOf("server" to to.toString()))
+            return false
+        }
+        val account = defaults.getString(accountKey(from))
+        if (account != null && (inUse || defaults.getString(accountKey(to)) == null)) {
+            defaults.putString(libraryNameKey(to), libraryKey(from))
+            defaults.putString(accountKey(to), account)
+        }
+        if (token != null) keychain.delete(from.toString())
+        IssaLog.info("the http address leads to https; using that", mapOf("from" to from.toString(), "to" to to.toString()))
+        return true
+    }
+
+    /** What the library kept for [url] is filed under: the address itself, unless it was first another (see [carryOver]). */
+    private fun libraryKey(url: URI): String = defaults.getString(libraryNameKey(url)) ?: url.toString()
 
     /**
      * Leaves the previous server's account behind, when `connect` is moving to
@@ -666,7 +725,7 @@ class AppModel(
      */
     internal suspend fun prepareForServer(url: URI) {
         val current = session ?: return
-        if (current.serverUrl.toString() == url.toString()) return
+        if (libraryKey(current.serverUrl) == libraryKey(url)) return
         IssaLog.info("leaving server", mapOf("from" to current.serverUrl.toString(), "to" to url.toString()))
         // Before the exit moves the fence: a refresh started in the window
         // would take this session and the fence as it already stood.
@@ -4702,26 +4761,48 @@ class AppModel(
          * its word without a probe, unless [probesAlone]: an address that is not
          * the stored one has to be heard from before it is believed.
          */
-        suspend fun firstReachable(
+        internal suspend fun firstReachable(
             candidates: List<URI>,
             timeoutSeconds: Long = PROBE_TIMEOUT_SECONDS,
             probesAlone: Boolean = false,
             client: OkHttpClient = ApiClient.sharedHttpClient,
-        ): URI? {
-            if (candidates.size <= 1 && !probesAlone) return candidates.firstOrNull()
-            for (candidate in candidates) if (probe(candidate, timeoutSeconds, client)) return candidate
+        ): Reached? {
+            if (candidates.size <= 1 && !probesAlone) return candidates.firstOrNull()?.let { Reached(it, it) }
+            for (candidate in candidates) {
+                val heard = probe(candidate, timeoutSeconds, client) ?: continue
+                if (heard.isReachable) return Reached(candidate, heard.movedTo ?: candidate)
+            }
             return null
         }
 
         /** How long a probe waits for a server before counting it as not there. */
         internal const val PROBE_TIMEOUT_SECONDS = 6L
 
-        /** Whether [url] answered as a server worth signing in to: any status from 200 to 499. */
-        private suspend fun probe(url: URI, timeoutSeconds: Long, base: OkHttpClient): Boolean =
-            probeStatus(url, timeoutSeconds, base) in 200..499
+        /**
+         * The candidate that answered, and the address to use for it: itself,
+         * or the HTTPS one it leads to (`ServerAddress.movedToHttps`).
+         */
+        internal data class Reached(val asked: URI, val url: URI)
+
+        /** What a probe heard. */
+        private class Heard(val status: Int, movedTo: URI?) {
+            /** Whether it is a server worth signing in to: any status from 200 to 499. */
+            val isReachable = status in 200..499
+
+            /** The HTTPS address it was sent on to, on the same host. */
+            val movedTo = movedTo?.takeIf { isReachable }
+        }
+
+        /** The status `server/public` at [url] answered. See [probe]. */
+        internal suspend fun probeStatus(
+            url: URI,
+            timeoutSeconds: Long,
+            base: OkHttpClient,
+            followRedirects: Boolean = true,
+        ): Int? = probe(url, timeoutSeconds, base, followRedirects)?.status
 
         /**
-         * The status `server/public` at [url] answered, or null when no HTTP
+         * What `server/public` at [url] answered, or null when no HTTP
          * response came back at all: refused, timed out, a TLS failure. Sent
          * with no token and no cookie: the shared client carries neither.
          *
@@ -4729,12 +4810,12 @@ class AppModel(
          *   redirect is itself the answer: followed to somewhere unreachable,
          *   it read as silence from an HTTPS address that had in fact answered.
          */
-        internal suspend fun probeStatus(
+        private suspend fun probe(
             url: URI,
             timeoutSeconds: Long,
             base: OkHttpClient,
             followRedirects: Boolean = true,
-        ): Int? = withContext(Dispatchers.IO) {
+        ): Heard? = withContext(Dispatchers.IO) {
             // The shared client's threads and connections with the probe's own
             // timeouts: a client of its own per probe started a dispatcher and
             // a pool for one request, and the connection that answered was
@@ -4746,9 +4827,11 @@ class AppModel(
                 .followSslRedirects(followRedirects)
                 .build()
             try {
-                val target = url.toString().trimEnd('/') + "/api/v2/server/public"
+                val target = url.toString().trimEnd('/') + ServerAddress.PROBE_PATH
                 // Read and closed here, on this thread, whole.
-                client.newCall(Request.Builder().url(target).get().build()).execute().use { response -> response.code }
+                client.newCall(Request.Builder().url(target).get().build()).execute().use { response ->
+                    Heard(response.code, ServerAddress.movedToHttps(url, answeredAt = response.request.url.toUri()))
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -4770,6 +4853,9 @@ class AppModel(
 
         /** Where the last signed-in account for a server is remembered. */
         internal fun accountKey(url: URI): String = "issa.account.$url"
+
+        /** Where the name of the library kept for a server is remembered, when it is not the server's address. */
+        private fun libraryNameKey(url: URI): String = "issa.library.$url"
 
         /** Whether deleting one edition takes the audiobook engine with it. */
         fun removalSilencesListening(reading: BookContentService.Format?, removing: BookContentService.Format?): Boolean {

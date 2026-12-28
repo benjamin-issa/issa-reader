@@ -40,7 +40,7 @@ class ServerProbeTest : AppSuite() {
             val nothing = URI("http://127.0.0.1:1")
             val storyteller = URI(server.url("/").toString())
 
-            assertEquals(storyteller, AppModel.firstReachable(listOf(nothing, storyteller), timeoutSeconds = 2))
+            assertEquals(storyteller, AppModel.firstReachable(listOf(nothing, storyteller), timeoutSeconds = 2)?.url)
             assertEquals("/api/v2/server/public", server.takeRequest().url.encodedPath)
             assertTrue("the connection that answered was closed", pool.idleConnectionCount() >= 1)
         }

@@ -16,6 +16,9 @@ object ServerAddress {
     /** Storyteller's own default when nothing else is known. */
     internal const val DEFAULT_PORT = 8001
 
+    /** What a probe asks for: the one route every Storyteller answers with no sign-in. */
+    const val PROBE_PATH = "/api/v2/server/public"
+
     /** An address taken apart: what `URLComponents` holds, less what is thrown away. */
     private class Parts(val scheme: String, val host: String, val port: Int?, val path: String)
 
@@ -166,6 +169,30 @@ object ServerAddress {
     fun cleartextTwin(url: URI): URI? {
         if (url.scheme?.lowercase() != "https") return null
         return candidates(bare(url)).firstOrNull { it.scheme?.lowercase() == "http" }
+    }
+
+    /**
+     * The HTTPS address a server's plain-HTTP one leads to, when a probe of
+     * [asked] was redirected and answered at [answeredAt]. Null when there is
+     * nothing to move to.
+     *
+     * Such a server has to be spoken to at the address it is really at. A
+     * redirect drops the sign-in from a request, so every one made at the
+     * `http` address was refused at the `https` one, and the refusal signed
+     * the reader out (IR-21).
+     *
+     * Only the same host, by its own route. A redirect is not this server
+     * vouching for another one, and one that ends on a sign-in page has not
+     * reached Storyteller at all.
+     */
+    fun movedToHttps(asked: URI, answeredAt: URI): URI? {
+        val from = parse(asked.toString()) ?: return null
+        val to = parse(answeredAt.toString()) ?: return null
+        if (from.scheme.lowercase() != "http" || to.scheme.lowercase() != "https") return null
+        if (!from.host.equals(to.host, ignoreCase = true)) return null
+        if (!to.path.endsWith(PROBE_PATH)) return null
+        val port = to.port.takeUnless { it == 443 }
+        return normalize(build(Parts("https", from.host, port, ""), port, to.path.removeSuffix(PROBE_PATH)))
     }
 
     /** [url] less its scheme: what a reader would have typed for it, bare. */

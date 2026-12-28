@@ -108,7 +108,7 @@ class ApiClient(
      *   [failure].
      */
     suspend fun getData(path: String, query: List<QueryItem> = emptyList()): ByteArray =
-        send(request(path, "GET", query), redirects = RedirectMode.ASSET, unauthorized = UnauthorizedMeaning.PROVES_TOKEN_DEAD_UNLESS_REDIRECTED).first
+        send(request(path, "GET", query), redirects = RedirectMode.ASSET).first
 
     suspend fun <B> post(path: String, body: B, serializer: SerializationStrategy<B>): ByteArray =
         write(request(path, "POST", body = jsonBody(body, serializer)))
@@ -141,7 +141,7 @@ class ApiClient(
 
     private suspend fun fetch(request: Request, destination: File): DownloadResponse {
         val url = request.url
-        val (response, _) = try {
+        val (response, redirected) = try {
             follow(request, RedirectMode.SYSTEM)
         } catch (e: IOException) {
             // The path, never the query: a device-grant poll carries the code.
@@ -155,7 +155,7 @@ class ApiClient(
             // so a reader whose account may not fetch that book was told "The
             // server had a problem (403). It may be restarting" — which is not
             // what happened, and suggests waiting, which will never help.
-            failure(response.code, null, invalidatingOnUnauthorized = true)?.let { throw it }
+            failure(response.code, null, invalidatingOnUnauthorized = !redirected)?.let { throw it }
 
             val arrived = try {
                 val temporary = File.createTempFile("issa-download", ".tmp")
@@ -272,19 +272,6 @@ class ApiClient(
         REFUSED,
     }
 
-    /** What a 401 on a request proves about the token. See [failure]. */
-    private enum class UnauthorizedMeaning {
-        /** The server refused the bearer this client sent: every JSON route. */
-        PROVES_TOKEN_DEAD,
-
-        /**
-         * The same, unless the request was redirected, when the 401 answered a
-         * request the redirect made and may say nothing about the token. Asset
-         * fetches, the only requests followed through a redirect on purpose.
-         */
-        PROVES_TOKEN_DEAD_UNLESS_REDIRECTED,
-    }
-
     /**
      * Sends [request] and follows any redirects, returning the final response
      * and whether there was a hop at all — so whether the response answered a
@@ -318,13 +305,10 @@ class ApiClient(
      * @param redirects how a redirect is followed: an asset by
      *   [RedirectRewrite], a write not at all, anything else as URLSession
      *   would.
-     * @param unauthorized what a 401 here proves. Decided after the request
-     *   has finished, because whether it was redirected is only known then.
      */
     private suspend fun send(
         request: Request,
         redirects: RedirectMode = RedirectMode.SYSTEM,
-        unauthorized: UnauthorizedMeaning = UnauthorizedMeaning.PROVES_TOKEN_DEAD,
     ): Pair<ByteArray, Int> {
         val authorised = authorised(request)
         val (data, status, redirected) = try {
@@ -345,10 +329,16 @@ class ApiClient(
                     "redirected" to redirected.toString(),
                 ),
             )
-            throw StorytellerError.Transport("Something other than your server answered.")
+            throw StorytellerError.Transport(ANOTHER_ANSWERED)
         }
-        val invalidating = unauthorized == UnauthorizedMeaning.PROVES_TOKEN_DEAD || !redirected
-        failure(status, data, invalidatingOnUnauthorized = invalidating)?.let { throw it }
+        // The redirect dropped the sign-in, so this is the answer anyone would
+        // get there. Said as what it is, a request that did not reach the
+        // reader's account, or it reads as the sign-in having ended.
+        if (redirects == RedirectMode.SYSTEM && redirected && status == 401) {
+            IssaLog.warning("a redirected request was refused", mapOf("path" to authorised.url.encodedPath))
+            throw StorytellerError.Transport(ANOTHER_ANSWERED)
+        }
+        failure(status, data, invalidatingOnUnauthorized = !redirected)?.let { throw it }
         return data to status
     }
 
@@ -356,8 +346,8 @@ class ApiClient(
      * What a status code means, in one place.
      *
      * @param invalidatingOnUnauthorized whether a 401 proves the token dead.
-     *   It does when it answered the request this client built: a JSON route,
-     *   a download, or an asset fetch that was not redirected. Both of 3.x's
+     *   It does when it answered the request this client built, one that was
+     *   not redirected. Both of 3.x's
      *   asset routes — the cover route and `/api/v2/images` — run their auth
      *   check before anything else, the cover route before it redirects, and
      *   answer 401 only for "not authenticated" (a missing permission is a
@@ -416,6 +406,9 @@ class ApiClient(
     }
 
     companion object {
+        /** Said for a request that ended somewhere other than the server, on a sign-in page or past a redirect. */
+        private const val ANOTHER_ANSWERED = "Something other than your server answered."
+
         /**
          * The transport every client shares unless it is handed one — what
          * `URLSession.shared` is to the Swift client, and with its patience:

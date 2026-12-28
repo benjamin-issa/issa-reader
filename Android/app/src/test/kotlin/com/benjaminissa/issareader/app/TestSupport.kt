@@ -13,6 +13,7 @@ import com.benjaminissa.issareader.core.Session
 import com.benjaminissa.issareader.core.StorageRoot
 import com.benjaminissa.issareader.core.auth.TokenPersisting
 import com.benjaminissa.issareader.core.model.Book
+import com.benjaminissa.issareader.core.networking.ApiClient
 import com.benjaminissa.issareader.core.networking.MonitoredReachability
 import com.benjaminissa.issareader.core.networking.Reachability
 import com.benjaminissa.issareader.playback.MediaBackend
@@ -30,6 +31,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import okhttp3.OkHttpClient
 import org.junit.rules.ExternalResource
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -286,6 +288,7 @@ fun testApp(
     reachability: Reachability = MonitoredReachability(),
     makeSession: ((URI) -> Session)? = null,
     makeBackend: () -> MediaBackend = { ScriptedBackend() },
+    probeClient: OkHttpClient = ApiClient.sharedHttpClient,
 ): AppModel = AppModel(
     keychain = keychain,
     defaults = defaults,
@@ -293,6 +296,7 @@ fun testApp(
     reachability = reachability,
     scope = scope,
     makeSession = makeSession ?: { url -> Session(url, keychain) },
+    probeClient = probeClient,
 ).also {
     // What the app's graph hands over at launch: the readers' fonts and a
     // scripted engine in place of ExoPlayer.
