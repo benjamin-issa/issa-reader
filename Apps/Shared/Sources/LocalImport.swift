@@ -305,6 +305,7 @@ enum LocalDevice {
         switch noun {
         case "iPad": "ipad"
         case "Mac": "laptopcomputer"
+        case "Apple TV": "appletv"
         default: "iphone"
         }
     }

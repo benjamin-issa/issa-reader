@@ -850,7 +850,7 @@ final class LayoutSweepTests: XCTestCase {
                                  "the open menu ends on the top bar")
         }
         capture(app, "readerReadAlongRow")
-        closeMenu(app, below: max(row.exists ? row.frame.maxY : 0, contents.frame.maxY))
+        closeMenu(app, below: max(row.exists ? row.frame.maxY : 0, lowestMenuRow(app)))
         XCTAssertTrue(app.buttons["Back to the book"].firstMatch.waitForExistence(timeout: 5))
     }
 
@@ -934,7 +934,7 @@ final class LayoutSweepTests: XCTestCase {
         XCTAssertFalse(menuRow(app, beginning: "Download Read-Along").exists,
                        "the menu still offers the download it is cancelling")
         capture(app, "readerReadAlongCancel")
-        closeMenu(app, below: max(row.exists ? row.frame.maxY : 0, contents.frame.maxY))
+        closeMenu(app, below: max(row.exists ? row.frame.maxY : 0, lowestMenuRow(app)))
         XCTAssertTrue(app.buttons["Back to the book"].firstMatch.waitForExistence(timeout: 5))
     }
 
@@ -1097,6 +1097,41 @@ final class LayoutSweepTests: XCTestCase {
         XCTAssertTrue(band.waitForExistence(timeout: 10))
         XCTAssertTrue(band.label.contains("Anthropic"), "with no device model, the key is what answers")
         capture(app, "askNoDeviceModel")
+    }
+
+    /// The field grows with a long question, keeps Send on its last line and
+    /// in reach, stops at six lines, and goes back to one when Return sends.
+    func testAskFieldGrows() throws {
+        let app = launch([
+            "-issa.library.mode", "all", "-IssaUITestFixtureAskProviders",
+            "-IssaUITestFixtureAskKeys", "anthropic,openai",
+        ])
+        guard let (reference, _) = try openReader(app) else { return }
+        guard openAskWithOpenAI(app) else { return }
+        let field = app.descendants(matching: .any)["ask.field"].firstMatch
+        let send = app.buttons["ask.send"].firstMatch
+        field.tap()
+        let one = field.frame.height
+
+        let long = "Who hurried past the house in the first chapter, and what had they come all that way to say?"
+        field.typeText(long)
+        XCTAssertGreaterThan(field.frame.height, one * 1.6, "a long question is on one line")
+        XCTAssertTrue(send.isHittable, "Send is out of reach")
+        XCTAssertGreaterThan(send.frame.midY, field.frame.midY, "Send is not on the question’s last line")
+        XCTAssertLessThanOrEqual(send.frame.maxX, reference.window.maxX + 0.5)
+        capture(app, "askLongQuestion")
+
+        field.typeText(" " + long + " " + long)
+        let most = field.frame.height
+        field.typeText(" " + long)
+        XCTAssertEqual(field.frame.height, most, accuracy: 1, "the field grows past its last line")
+        XCTAssertGreaterThanOrEqual(field.frame.minY, reference.window.minY, "the field runs off the top")
+        XCTAssertTrue(send.isHittable, "Send is out of reach of a very long question")
+        capture(app, "askLongestQuestion")
+
+        field.typeText("\n")
+        XCTAssertTrue(app.staticTexts["ask.answer"].firstMatch.waitForExistence(timeout: 30), "Return did not send")
+        XCTAssertEqual(field.frame.height, one, accuracy: 1, "the field kept its height, or a line of the question")
     }
 
     // MARK: - Ask follow-ups (PR #20, 1.10.0)
@@ -2016,7 +2051,9 @@ final class LayoutSweepTests: XCTestCase {
         if stop.exists, !usesAccessibilityTextSize {
             XCTAssertFalse(stop.isEnabled, "Stop Narration is enabled with nothing lit")
         }
-        let lowest = max(contents.frame.maxY, stop.exists ? stop.frame.maxY : 0)
+        XCTAssertTrue(app.descendants(matching: .any)["Sync history"].firstMatch.exists,
+                      "the ellipsis menu has no Sync history")
+        let lowest = lowestMenuRow(app)
         XCTAssertGreaterThan(lowest, barBottom + 0.5,
                              "the open menu ends at \(lowest), on the top bar (which ends at \(barBottom))")
         capture(app, "readerMore")
@@ -2039,7 +2076,7 @@ final class LayoutSweepTests: XCTestCase {
     /// opens upward, as one from iPhone Duo's rail does, lists its rows the
     /// other way up, so Contents and Stop are not always the last.
     private func lowestMenuRow(_ app: XCUIApplication) -> CGFloat {
-        ["Find in book", "Marks", "Contents", "Stop Narration"]
+        ["Find in book", "Marks", "Contents", "Stop Narration", "Sync history"]
             .map { app.descendants(matching: .any)[$0].firstMatch }
             .filter(\.exists)
             .map(\.frame.maxY)
@@ -2050,6 +2087,86 @@ final class LayoutSweepTests: XCTestCase {
         let window = app.windows.firstMatch.frame
         let y = min(lowest + 60, window.maxY * 0.8) / window.height
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: y)).tap()
+    }
+
+    // MARK: - Sync history
+
+    /// The page as the reader's menu opens it, a place gone back to from its
+    /// middle and its last row, and what is kept.
+    ///
+    /// The fixture's lines name the design's chapters and lead to the two the
+    /// planted book has: an odd chapter to its first, an even one to its
+    /// second (`HistoryFixture`). So where the page goes says which row was
+    /// acted on, and the row pressed and the words over the page have to name
+    /// the same place.
+    func testSyncHistory() throws {
+        let app = launch(["-issa.library.mode", "all", "-IssaUITestFixtureHistory"])
+        guard let (reference, page) = try openReader(app) else { return }
+        openHistory(app)
+        capture(app, "syncHistory")
+
+        let moments = app.buttons.matching(identifier: "history.moment")
+        let count = moments.count
+        guard count >= 5 else { return XCTFail("the newest session shows \(count) places") }
+        for index in 0 ..< count where moments.element(boundBy: index).isHittable {
+            let frame = moments.element(boundBy: index).frame
+            XCTAssertGreaterThanOrEqual(frame.height, 43.5, "row \(index) is \(frame.height) points tall")
+            XCTAssertGreaterThanOrEqual(frame.minX, reference.window.minX - 0.5)
+            XCTAssertLessThanOrEqual(frame.maxX, reference.window.maxX + 0.5)
+        }
+
+        for index in [count / 2, count - 1] {
+            if index != count / 2 { openHistory(app) }
+            let row = moments.element(boundBy: index)
+            bringIntoReach(row, app)
+            // "Go back to Ch. 11 · 4:12, 10:57 PM"
+            let spoken = row.label
+            let named = String(spoken.dropFirst("Go back to ".count).prefix { $0 != "," })
+            XCTAssertTrue(named.hasPrefix("Ch. "), "row \(index) names no place: \(spoken)")
+            row.tap()
+            let undo = app.buttons["toast.action"].firstMatch
+            guard undo.waitForExistence(timeout: 10) else {
+                capture(app, "syncHistoryReturned")
+                return XCTFail("nothing said the book went back to \(named)")
+            }
+            XCTAssertTrue(says(app, "Back at \(named)"), "row \(index) went somewhere other than \(named)")
+            let number = Int(named.dropFirst("Ch. ".count).prefix(while: \.isNumber)) ?? 0
+            let chapter = number.isMultiple(of: 2) ? "Chapter Two" : "Chapter One"
+            XCTAssertTrue((page.value as? String ?? "").contains(chapter),
+                          "\(named) leads to \(chapter), and the page is \(String(describing: page.value))")
+            if index == count / 2 { capture(app, "syncHistoryReturned") }
+            undo.tap()
+            XCTAssertTrue(undo.waitForNonExistence(timeout: 10), "Undo left its own words up")
+        }
+
+        openHistory(app)
+        let choose = app.descendants(matching: .any)["history.settings"].firstMatch
+        bringIntoReach(choose, app)
+        choose.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["history.keep"].firstMatch.waitForExistence(timeout: 5),
+                      "Choose what’s kept led nowhere")
+        capture(app, "syncHistorySettings")
+    }
+
+    private func openHistory(_ app: XCUIApplication) {
+        let more = app.descendants(matching: .any)["reader.more"].firstMatch
+        if !more.waitForExistence(timeout: 3) {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        }
+        XCTAssertTrue(more.waitForExistence(timeout: 10), "no ellipsis menu")
+        more.tap()
+        let row = app.descendants(matching: .any)["Sync history"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 5), "the ellipsis menu has no Sync history")
+        row.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["history.moment"].firstMatch.waitForExistence(timeout: 10),
+                      "the history came up with no places")
+    }
+
+    /// Scrolls the history until a row is where a finger can reach it.
+    private func bringIntoReach(_ element: XCUIElement, _ app: XCUIApplication) {
+        let list = app.scrollViews["history.list"].firstMatch
+        for _ in 0 ..< 8 where !element.isHittable { list.swipeUp(velocity: .slow) }
+        XCTAssertTrue(element.isHittable, "\(element) could not be scrolled into reach")
     }
 
     // MARK: - Stop Narration

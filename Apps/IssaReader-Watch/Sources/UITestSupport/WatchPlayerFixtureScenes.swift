@@ -22,7 +22,7 @@ enum WatchPlayerFixtureScenes {
         "player.nowPlaying.speakerChip", "player.nowPlaying.disconnected", "player.nowPlaying.pickedUp",
         "player.nowPlaying.playFirst", "player.nowPlaying.playFirst.pickedUp", "player.nowPlaying.volume",
         "player.nowPlaying.dimmed", "player.nowPlaying.dimmed.headphones", "player.nowPlaying.longTitle",
-        "player.more", "player.speed",
+        "player.more", "player.history", "player.history.empty", "player.speed",
         "player.chapters", "player.sleepTimer", "player.sound", "player.speakerQuestion",
         "player.connectHeadphones", "player.connectInControlCentre", "player.noSpeakerWhileCharging",
         "player.soundBusy", "player.bookmark", "player.handoff.waiting", "player.handoff.playing",
@@ -95,8 +95,12 @@ enum WatchPlayerFixtureScenes {
             titled(WatchPlayerText.moreTitle) {
                 MorePage(content: MorePresentation(
                     speed: 1, chapterIndex: 11, chapterCount: 38, sleepTimer: .off, sleepRemaining: nil,
-                    route: .headphones(name: "AirPods Pro")))
+                    route: .headphones(name: "AirPods Pro")), actions: MoreActions(history: {}))
             }
+        case "player.history":
+            stack { HistoryList(moments: moments) { _ in } }
+        case "player.history.empty":
+            stack { HistoryList(moments: []) { _ in } }
         case "player.speed":
             stack { SpeedList(current: 1) { _ in } }
         case "player.chapters":
@@ -162,6 +166,31 @@ enum WatchPlayerFixtureScenes {
     static let chapterTitles = [
         "The Ferry at Dusk", "A Bell Begins to Count", "The Far Shore", "Salt", "What the Rope Sang",
     ]
+
+    /// The evening of the iPhone's Sync history design, as the wrist lists it.
+    private static var moments: [HistoryMoment] {
+        func line(
+            _ id: Int64, _ hour: Int, _ minute: Int, _ kind: HistoryEvent.Kind, _ chapter: String, _ clock: Double,
+            seconds: Double? = nil,
+        ) -> HistoryMoment {
+            let parts = DateComponents(year: 2026, month: 12, day: 28, hour: hour, minute: minute)
+            let at = Calendar(identifier: .gregorian).date(from: parts)?.timeIntervalSince1970 ?? 0
+            return HistoryMoment(event: HistoryEvent(
+                bookUUID: "salt-road", at: at * 1000, kind: kind,
+                place: HistoryPlace(
+                    locator: ReadiumLocator(href: "OEBPS/ch01.xhtml", type: "application/xhtml+xml", locations: .init()),
+                    chapter: chapter, clock: clock),
+                mode: .listening, seconds: seconds, id: id))
+        }
+        return [
+            line(6, 23, 27, .sleepEnded, "Chapter 13", 372),
+            line(5, 23, 12, .tick, "Chapter 12", 252),
+            line(4, 22, 57, .sleepSet, "Chapter 11", 252, seconds: 1_800),
+            line(3, 22, 54, .beforeSkip, "In Which the Ferry Leans into the Current at Dusk", 117, seconds: -45),
+            line(2, 22, 49, .paused, "Chapter 10", 777),
+            line(1, 22, 41, .started, "Chapter 10", 297),
+        ]
+    }
 
     private static func nowPlaying(_ change: (inout Canned) -> Void) -> AnyView {
         var canned = Canned()

@@ -136,7 +136,9 @@ final class WatchPlayerTests: XCTestCase {
         ("player.nowPlaying.longTitle", "Now Playing", [
             "player.chapterTitle": "In Which the Ferry Leans into the Current at Dusk",
         ]),
-        ("player.more", "More", [:]),
+        ("player.more", "More", ["more.history": "Sync history"]),
+        ("player.history", "Sync history", [:]),
+        ("player.history.empty", "Sync history", [:]),
         ("player.speed", "Speed", [:]),
         ("player.chapters", "Chapters", [:]),
         ("player.sleepTimer", "Sleep timer", [:]),

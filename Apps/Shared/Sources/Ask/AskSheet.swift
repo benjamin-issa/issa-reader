@@ -2,6 +2,9 @@
 import IssaAsk
 import IssaUI
 import SwiftUI
+#if os(macOS)
+import AppKit
+#endif
 
 /// A conversation about the book, nothing kept.
 ///
@@ -46,6 +49,11 @@ struct AskSheet: View {
     /// What the reader is typing: the first question, a follow-up, or the
     /// next question after a conversation that takes no more.
     @State private var draft = ""
+    /// The question Return was pressed on, until it is sent.
+    @State private var returned: String?
+    /// Whether the new line about to arrive was asked for, with Shift or
+    /// Option held.
+    @State private var startsLine = false
     /// The names the reader has met, read once when a voice turn starts: the
     /// same read gives the recogniser its hints and, when the turn ends, says
     /// which of Apple's alternatives is worth offering as a correction.
@@ -950,19 +958,32 @@ struct AskSheet: View {
                 if listening {
                     voiceLiveField(mode: mode, showSeriesButtons: showSeriesButtons)
                 } else {
-                    HStack(spacing: Metrics.spacing4) {
-                        TextField(placeholder, text: $draft)
+                    // The buttons stay on the last line, under the thumb, as
+                    // the field grows.
+                    HStack(alignment: .bottom, spacing: Metrics.spacing4) {
+                        TextField(placeholder, text: typed, axis: .vertical)
                             .textFieldStyle(.plain)
                             .font(Typography.body)
                             .foregroundStyle(Palette.ink)
+                            .lineLimit(1 ... (dynamicTypeSize.isAccessibilitySize ? Self.mostLargeLines : Self.mostLines))
                             .submitLabel(.send)
                             .focused($fieldFocused)
                             .onSubmit { submit(includeSeries: showSeriesButtons) }
+                            .onKeyPress(keys: [.return], phases: .down) { startLine($0) }
+                            .onChange(of: returned) {
+                                guard let question = returned else { return }
+                                returned = nil
+                                draft = question
+                                submit(includeSeries: showSeriesButtons)
+                            }
                             .onChange(of: draft) {
                                 coordinator.voice.clearNotice(forBookUUID: model.book.uuid, sheetID: sheetID)
                             }
                             .accessibilityIdentifier("ask.field")
+                            .padding(.vertical, Metrics.spacing8)
+                            .frame(minHeight: Self.lineHeight)
                         voiceMicButton(for: target, disabled: mode == .waiting)
+                            .padding(.vertical, (Self.lineHeight - Self.voiceControlSize) / 2)
                         if !showSeriesButtons {
                             Button { submit() } label: {
                                 sendCircleIcon(enabled: !draftIsEmpty && mode != .waiting)
@@ -971,11 +992,11 @@ struct AskSheet: View {
                             .disabled(draftIsEmpty || mode == .waiting)
                             .accessibilityLabel(mode == .followUp ? AskAICopy.sheetSendFollowUp : AskAICopy.sheetSend)
                             .accessibilityIdentifier("ask.send")
+                            .padding(.vertical, (Self.lineHeight - 44) / 2)
                         }
                     }
                     .padding(.leading, Metrics.spacing12)
                     .padding(.trailing, 2)
-                    .frame(minHeight: 46)
                     .background(Palette.surface, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
                     .overlay {
                         RoundedRectangle(cornerRadius: 11, style: .continuous)
@@ -995,6 +1016,44 @@ struct AskSheet: View {
         .disabled(mode == .waiting)
         #if os(iOS)
         .sensoryFeedback(.impact(flexibility: .soft, intensity: 0.6), trigger: coordinator.voice.micReadyPulse)
+        #endif
+    }
+
+    /// How many lines of a question the field shows before it scrolls, and how
+    /// many at the largest text sizes, where six would leave no room for the
+    /// conversation.
+    private static let mostLines = 6
+    private static let mostLargeLines = 3
+    /// The field with one line in it, and so the row its buttons stand in.
+    private static let lineHeight: CGFloat = 46
+
+    /// The question, watched for Return: in a field of several lines iOS
+    /// starts a new one with it, whatever the key says. The Mac's Return
+    /// sends, through `onSubmit`.
+    private var typed: Binding<String> {
+        Binding(
+            get: { draft },
+            set: { text in
+                #if os(iOS)
+                if !startsLine { returned = AskFieldReturn.question(draft, text) }
+                #endif
+                startsLine = false
+                draft = text
+            })
+    }
+
+    /// Return with Shift or Option held starts a new line. Any other is the
+    /// field's own, which knows a word still being composed from a question
+    /// that is finished.
+    private func startLine(_ press: KeyPress) -> KeyPress.Result {
+        guard !press.modifiers.isDisjoint(with: [.shift, .option]) else { return .ignored }
+        #if os(macOS)
+        // What the Mac does for Option+Return already.
+        NSApp.sendAction(#selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)), to: nil, from: nil)
+        return .handled
+        #else
+        startsLine = true
+        return .ignored
         #endif
     }
 

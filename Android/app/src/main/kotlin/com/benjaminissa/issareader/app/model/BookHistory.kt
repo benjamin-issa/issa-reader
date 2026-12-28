@@ -171,7 +171,7 @@ class BookHistory internal constructor(private val app: AppModel) {
             val fresh = mutableMapOf<String, Double>()
             for ((uuid, theirs) in told) {
                 val last = known[uuid]
-                if (last != null && last.at >= askedAt) continue
+                if (last != null && last.at > askedAt) continue
                 if (last?.stamp == theirs.timestamp) continue
                 fresh[uuid] = theirs.timestamp
                 // A book new to this device has no history to interrupt.
@@ -189,7 +189,9 @@ class BookHistory internal constructor(private val app: AppModel) {
                         recorder.keptOwnPlace(uuid, place(position), place(theirs))
                 }
             }
-            if (fresh.isNotEmpty()) runCatchingCancellable { store.setServerPlaces(fresh, at = ProgressService.now()) }
+            // As of the question, which is all the answer can speak for: one
+            // asked since, and answered while this was written, is newer.
+            if (fresh.isNotEmpty()) runCatchingCancellable { store.setServerPlaces(fresh, at = askedAt) }
         }
     }
 

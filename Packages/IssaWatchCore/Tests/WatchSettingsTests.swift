@@ -25,6 +25,9 @@ struct WatchSettingsDefaultsTests {
         #expect(settings.actionButton.value == .playPause)
         // Offer to continue on iPhone: Off.
         #expect(settings.offerContinueOnPhone.value == false)
+        // Sync history: kept, and never cleared.
+        #expect(settings.keepsHistory.value == true)
+        #expect(settings.historyClearedAt.value == 0)
         // Playback speed: 1.0×.
         #expect(settings.playbackSpeed.value == 1.0)
     }
@@ -119,6 +122,8 @@ struct WatchSettingsMergeTests {
         c.set(\.speakerPolicy, to: .never, at: moment(50), on: .phone)
         c.set(\.clearFinished, to: false, at: moment(350), on: .phone)
         c.set(\.playbackSpeed, to: 1.25, at: moment(200), on: .watch)
+        c.set(\.keepsHistory, to: false, at: moment(60), on: .phone)
+        c.set(\.historyClearedAt, to: 70_000, at: moment(70), on: .phone)
         return [a, b, c, WatchSettings()]
     }
 
@@ -292,6 +297,7 @@ struct WatchSettingsPropertyListTests {
         #expect(Set(plist.keys) == [
             "playbackSpeed", "speakerPolicy", "clearFinished", "keepAtMostBytes",
             "doubleTap", "actionButton", "keepCurrentBook", "offerContinueOnPhone",
+            "keepsHistory", "historyClearedAt",
         ])
         let speed = try #require(plist["playbackSpeed"] as? [String: Any])
         #expect(Set(speed.keys) == ["value", "modifiedAt", "origin"])

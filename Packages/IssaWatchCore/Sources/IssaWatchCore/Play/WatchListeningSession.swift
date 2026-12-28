@@ -123,6 +123,11 @@ public final class WatchListeningSession {
     /// Called once the book has played to its end and the shelf has been told.
     @ObservationIgnored public var onFinished: (@MainActor () -> Void)?
 
+    /// Where the wearer has been in this book, and the way back.
+    @ObservationIgnored public private(set) lazy var history = WatchBookHistory(bookID: bookID, now: now) {
+        [weak self] in self?.historyPlace()
+    }
+
     @ObservationIgnored private let ports: WatchPlayerPorts
     @ObservationIgnored private let sound: any WatchSoundEnvironment
     @ObservationIgnored private let places: WatchPlaceStore
@@ -330,6 +335,10 @@ public final class WatchListeningSession {
             manifest: book.manifest, source: .files(book.files), chapters: book.chapters)
         let settings = await ports.settings.settings()
         guard turn == closings else { return }
+        let library = await ports.sync.library()
+        guard turn == closings else { return }
+        await history.begin(in: library?.store, settings: settings)
+        guard turn == closings else { return }
         speed = PlaybackRate.clamped(settings.playbackSpeed.value)
         coordinator.player.rate = Float(speed)
         attach(coordinator)
@@ -356,6 +365,7 @@ public final class WatchListeningSession {
         lastSavedProgress = coordinator.bookProgress
         phase = .ready
         showPickedUp(decision.pickedUp)
+        if decision.pickedUp != nil, let local { history.pickedUp(from: historyPlace(of: local)) }
         IssaLog.info("watch book opened", [
             "book": bookID,
             "chunks": String(coordinator.tracks.count),
@@ -406,6 +416,7 @@ public final class WatchListeningSession {
     private func attach(_ coordinator: AudiobookCoordinator) {
         coordinator.onChapterChange = { [weak self] _ in self?.trackOrChapterChanged() }
         coordinator.onChapterChangeObserved = { [weak self] in self?.onChapterEnded?() }
+        coordinator.onBeforeMove = { [weak self] in self?.history.aboutToMove($0) }
         coordinator.player.onRouteLoss = { [weak self] in self?.headphonesWentAway() }
         coordinator.player.setRateObserver(for: self) { [weak self] rate in
             self?.rateChanged(rate)
@@ -814,6 +825,7 @@ public final class WatchListeningSession {
                 stopSave = Task { [weak self] in _ = await self?.save(stopping: true) }
             }
         }
+        if phase != .opening { history.playingChanged(playing) }
         onPlayingChange?(playing)
     }
 
@@ -951,6 +963,7 @@ public final class WatchListeningSession {
         // the book there can come back an ulp short, at the end of the chunk
         // before, which is not unpacked; and the old place then played.
         let start = coordinator.manifest.startTime(ofTrackAt: chapter.trackIndex) + chapter.offset
+        history.aboutToMove(.chapter(chapter.title))
         let landing = await moving(intoChunk: chapter.trackIndex) {
             await coordinator.seek(toBookTime: start)
         }
@@ -976,6 +989,25 @@ public final class WatchListeningSession {
             await coordinator.seek(toProgress: pickedUp.wayBack / total)
         }
         moved(to: pickedUp.wayBack)
+        await save(origin: .chosen, stopping: !coordinator.player.isPlaying, always: true)
+    }
+
+    /// Back to a place in the book's history: named by the wearer, and saved
+    /// at once as such, as `goBack()`'s is.
+    public func goBack(to place: HistoryPlace) async {
+        guard let coordinator, phase == .ready else { return }
+        let total = coordinator.totalDuration
+        // By the chunk and the offset into it, which a chunk measured since
+        // does not move, as it moves every place after it in the book.
+        let exact = place.anchor(now: now().timeIntervalSince1970).flatMap { coordinator.manifest.bookTime(for: $0) }
+        guard total > 0, let time = exact ?? place.progress.map({ $0 * total }) else { return }
+        showPickedUp(nil)
+        let went = await history.goingBack(isPlaying: { coordinator.player.isPlaying }) {
+            await moving(intoChunk: chunk(atBookTime: time)) { await coordinator.seek(toBookTime: time) } == .landed
+        }
+        // Not there: where the book still stands is no place they chose.
+        guard went else { return }
+        moved(to: time)
         await save(origin: .chosen, stopping: !coordinator.player.isPlaying, always: true)
     }
 
@@ -1039,6 +1071,36 @@ public final class WatchListeningSession {
             chapterTitle: WatchPlayerText.chapterTitle(coordinator.chapterTitle, number: number ?? 1))
     }
 
+    /// The same place, as the history keeps one.
+    private func historyPlace() -> HistoryPlace? {
+        guard let coordinator, let sample = sample() else { return nil }
+        return HistoryPlace(
+            locator: sample.locator, audioHref: sample.anchor.audioHref, audioOffset: sample.anchor.offset,
+            chapter: historyChapter(sample.chapterNumber, sample.chapterTitle),
+            clock: max(0, sample.bookTime - (coordinator.chapterSpan?.start ?? 0)),
+            progress: sample.totalDuration > 0 ? sample.bookTime / sample.totalDuration : nil)
+    }
+
+    /// A place the Watch saved earlier, the same way.
+    private func historyPlace(of place: WatchPlace) -> HistoryPlace {
+        let start = coordinator.flatMap { coordinator in
+            coordinator.chapters.dropFirst((place.chapterNumber ?? 1) - 1).first.map {
+                coordinator.manifest.startTime(ofTrackAt: $0.trackIndex) + $0.offset
+            }
+        }
+        return HistoryPlace(
+            locator: place.locator, audioHref: place.anchor.audioHref, audioOffset: place.anchor.offset,
+            chapter: historyChapter(place.chapterNumber, place.chapterTitle),
+            clock: start.map { max(0, place.bookTime - $0) },
+            progress: place.totalDuration > 0 ? place.bookTime / place.totalDuration : nil)
+    }
+
+    /// "Chapter 12" where the book numbers its chapters, which is what a list
+    /// this narrow has the room to say.
+    private func historyChapter(_ number: Int?, _ title: String?) -> String? {
+        number.map { WatchPlayerText.chapterName(number: $0) } ?? title
+    }
+
     /// Saves the place every fifteen seconds while it moves.
     private func startSaving() {
         writing?.cancel()
@@ -1050,6 +1112,7 @@ public final class WatchListeningSession {
                 // write as a place they chose.
                 guard !Task.isCancelled, let self else { return }
                 await self.save(stopping: false)
+                if self.isPlaying { self.history.passing() }
             }
         }
     }
@@ -1157,6 +1220,7 @@ public final class WatchListeningSession {
         lastSavedProgress = coordinator.bookProgress
         isFinished = false
         showPickedUp(decision.pickedUp)
+        if decision.pickedUp != nil, let local { history.pickedUp(from: historyPlace(of: local)) }
     }
 
     // MARK: - Ending
@@ -1226,6 +1290,7 @@ public final class WatchListeningSession {
         coordinator.player.endSession()
         coordinator.onChapterChange = nil
         coordinator.onChapterChangeObserved = nil
+        coordinator.onBeforeMove = nil
         self.coordinator = nil
         readaloud = nil
         window = nil

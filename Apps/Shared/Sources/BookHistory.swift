@@ -25,6 +25,10 @@ final class BookHistory {
     /// over with the link to it; a server does not say which device wrote.
     @ObservationIgnored var isFromWatch: (_ bookUUID: String, _ timestamp: Double) -> Bool = { _, _ in false }
 
+    /// Told when the reader has cleared every book's history, for the lines
+    /// kept elsewhere: the Watch keeps its own.
+    @ObservationIgnored var onCleared: () -> Void = {}
+
     /// Moves on whenever a line is written, for a list on screen to read
     /// again.
     private(set) var revision = 0
@@ -195,7 +199,7 @@ final class BookHistory {
             var fresh: [String: Double] = [:]
             for (uuid, theirs) in told {
                 let last = known[uuid]
-                if let last, last.at >= askedAt || last.stamp == theirs.timestamp { continue }
+                if let last, last.at > askedAt || last.stamp == theirs.timestamp { continue }
                 fresh[uuid] = theirs.timestamp
                 // A book new to this device has no history to interrupt.
                 guard let mine = held[uuid], let kept = now[uuid]?.position else { continue }
@@ -213,7 +217,9 @@ final class BookHistory {
                 }
             }
             guard !fresh.isEmpty else { return }
-            try? await store.setServerPlaces(fresh, at: ProgressService.now())
+            // As of the question, which is all the answer can speak for: one
+            // asked since, and answered while this was written, is newer.
+            try? await store.setServerPlaces(fresh, at: askedAt)
         }
     }
 
@@ -242,6 +248,12 @@ final class BookHistory {
 
     func events(of bookUUID: String) async -> [HistoryEvent] {
         (try? await store(for: bookUUID)?.history(of: bookUUID)) ?? []
+    }
+
+    /// Where a sleep timer was set that has since run out, while going back
+    /// there is still the likely thing to want.
+    func sleepTimerPlace(in bookUUID: String) async -> HistoryEvent? {
+        HistorySessions.sleepTimerPlace(await events(of: bookUUID), now: now())
     }
 
     /// Whether a book's place has reached its server, as the page says it.
@@ -274,6 +286,7 @@ final class BookHistory {
             try? await store(for: bookUUID)?.clearHistory(of: bookUUID)
         } else {
             for store in [app?.store, localStore()].compactMap(\.self) { try? await store.clearHistory() }
+            onCleared()
         }
         recorder.forget(bookUUID)
         returned = nil

@@ -181,6 +181,10 @@ struct IssaCommands: Commands {
                 .keyboardShortcut("t", modifiers: [.command, .shift])
             Button("Marks") { ReaderCommand.marks.post() }
                 .keyboardShortcut("b", modifiers: [.command, .shift])
+            // Safari's key for its own.
+            Button("Sync History") { ReaderCommand.history.post() }
+                .keyboardShortcut("y", modifiers: .command)
+                .disabled(!settings.keepsHistory)
             // ⇧⌘A, not ⌘A, which is Select All in every text field on the page.
             Button("Ask About This Book…") { ReaderCommand.ask.post() }
                 .keyboardShortcut("a", modifiers: [.command, .shift])

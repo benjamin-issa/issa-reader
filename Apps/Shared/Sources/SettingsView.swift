@@ -82,6 +82,11 @@ public struct SettingsView: View {
                     Label("Reading & highlights", systemImage: "textformat")
                         .labelStyle(.gapped)
                 }
+                NavigationLink { HistorySettingsView() } label: {
+                    Label("Sync history", systemImage: "clock.arrow.circlepath")
+                        .labelStyle(.gapped)
+                }
+                .accessibilityIdentifier("settings.history")
                 NavigationLink { DownloadsView() } label: {
                     Label("Downloads & storage", systemImage: "arrow.down.circle")
                         .labelStyle(.gapped)
@@ -237,7 +242,7 @@ private struct ProgressScopeChoices: View {
 /// row, but leaves a destructive one in the dark appearance's light red,
 /// which on that platter is pale pink on white. Focused, the title takes the
 /// light appearance's red, which is dark enough to read there.
-private struct PlatterSafeDestructiveTitle: View {
+struct PlatterSafeDestructiveTitle: View {
     let title: String
     @Environment(\.isFocused) private var isFocused
     @Environment(\.colorScheme) private var colorScheme

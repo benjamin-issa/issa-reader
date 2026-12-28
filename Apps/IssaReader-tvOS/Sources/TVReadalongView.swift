@@ -58,6 +58,7 @@ private struct TVReadalongContent: View {
     /// Whether opening the screen left the voice unstarted because a question
     /// about a newer place was up; answering it starts the voice instead.
     @State private var startsNarrationAfterAnswer = false
+    @State private var showsHistory = false
 
     /// The overscan-safe gutter, matching the shelf.
     private static let margin: CGFloat = Metrics.screenMargin
@@ -116,6 +117,10 @@ private struct TVReadalongContent: View {
             // television skipped in silence.
             .overlay(alignment: .top) {
                 ChapterNoticeBanner(model: model, style: .television)
+                    .padding(.top, Self.margin)
+            }
+            .overlay(alignment: .top) {
+                HistoryReturnNote(bookUUID: book.uuid)
                     .padding(.top, Self.margin)
             }
             .animation(.easeInOut(duration: 0.2), value: model.chapterNotice)
@@ -178,6 +183,7 @@ private struct TVReadalongContent: View {
             Task { @MainActor in app.readerDidClose(model) }
         }
         .onPlayPauseCommand { Task { await model.playFromVisiblePage() } }
+        .fullScreenCover(isPresented: $showsHistory) { HistorySheet(bookUUID: book.uuid) }
         // The question about a newer place on another device, as the phone and
         // the Mac ask it. Menu answers Stay Here, as the cancel button.
         .latestPlaceAlert(model: model) { startNarrationAfterAnswer() }
@@ -405,6 +411,9 @@ private struct TVReadalongContent: View {
             }
             transportButton("chevron.right.2", label: "Next chapter") {
                 await model.readalong?.perform(.nextChapter, using: settings.commandMap)
+            }
+            if settings.keepsHistory {
+                transportButton("clock.arrow.circlepath", label: "Sync history") { showsHistory = true }
             }
         }
         .focusSection()

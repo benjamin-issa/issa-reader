@@ -194,6 +194,8 @@ struct BookHistoryTests {
         let server: URL
         let directory: URL
         let model: ReaderModel
+        /// Held here: the app holds it weakly.
+        let nowPlaying = NowPlayingController()
 
         init() async throws {
             opening = try ReaderOpening(epub: PageMoveTests.epub())
@@ -204,7 +206,6 @@ struct BookHistoryTests {
             app.session = ScriptedServer.session(on: server, storing: "token-A")
             app.books = [opening.book]
             app.rebuildDerived()
-            let nowPlaying = NowPlayingController()
             nowPlaying.configure(settings: BookHistoryTests.settings())
             app.nowPlayingController = nowPlaying
             model = app.reader(for: opening.book, session: opening.session())
@@ -220,7 +221,7 @@ struct BookHistoryTests {
         }
 
         func tearDown() {
-            app.nowPlayingController?.attach(coordinator: nil, book: nil)
+            nowPlaying.attach(coordinator: nil, book: nil)
             model.readalong?.player.pause()
             ScriptedServer.forget(server)
             opening.tearDown()

@@ -188,6 +188,9 @@ public enum WatchPlayerText {
     public static func sleepTimerChoice(minutes: Int) -> String { "\(minutes) min" }
 
     public static let addBookmark = "Add bookmark"
+    public static let historyTitle = "Sync history"
+    public static let historyIsEmpty = "Nothing here yet. Places are kept as you listen."
+    public static let historyHint = "Tap a place to go back to it. The place you leave is kept here too."
     public static let playOnPhone = "Play on iPhone"
     /// The output row before anything has said where the sound will go.
     public static let soundRow = "Sound"

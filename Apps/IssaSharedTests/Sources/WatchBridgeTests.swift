@@ -28,6 +28,7 @@ extension WidgetStorage {
             let transport: InMemoryWatchTransport
             let storage: InMemoryWatchStorage
             let companion: WatchCompanion
+            let settings: PlaybackSettings
             let directory: URL
             let suite: String
 
@@ -99,8 +100,9 @@ extension WidgetStorage {
             let suite = "watch-bridge.\(UUID().uuidString)"
             let transport = InMemoryWatchTransport()
             let storage = InMemoryWatchStorage()
+            let settings = PlaybackSettings(suiteName: suite)
             let companion = WatchCompanion(
-                app: app, settings: PlaybackSettings(suiteName: suite), nowPlaying: NowPlayingController(),
+                app: app, settings: settings, nowPlaying: NowPlayingController(),
                 transport: transport, storage: storage)
             companion.settleLimit = .milliseconds(300)
             companion.refreshLimit = .seconds(5)
@@ -108,7 +110,7 @@ extension WidgetStorage {
             companion.start()
             let fixture = Fixture(
                 app: app, server: server, transport: transport, storage: storage, companion: companion,
-                directory: directory, suite: suite)
+                settings: settings, directory: directory, suite: suite)
             try #require(transport.contexts.last?.auth.state == .signedIn)
             return fixture
         }
@@ -766,6 +768,24 @@ extension WidgetStorage {
                 behind, timestamp: timestamp + 5_000, for: LifecycleServer.second, origin: .derived)
             try #require(!accepted, "a derived write far behind the mark has to be refused for this to mean anything")
             #expect(fixture.transport.contexts.last?.writes == PositionWrites([LifecycleServer.second: timestamp]))
+        }
+
+        @Test("Keep sync history is one switch for both, and clearing it here clears the Watch's too")
+        func historyIsOneSwitch() async throws {
+            let fixture = try await Self.signedIn()
+            defer { fixture.tearDown() }
+            // On from the start on both, which is nothing to tell.
+            #expect(fixture.bridge.state.settings.keepsHistory.origin == .standard)
+
+            fixture.settings.keepsHistory = false
+            #expect(await waitUntil { fixture.transport.contexts.last?.settings?.keepsHistory.value == false })
+            fixture.settings.keepsHistory = true
+            #expect(await waitUntil { fixture.transport.contexts.last?.settings?.keepsHistory.value == true })
+
+            #expect(fixture.transport.contexts.last?.settings?.historyClearedAt.value == 0)
+            let before = Int64(Date().timeIntervalSince1970 * 1000)
+            await fixture.app.history.clear()
+            #expect(try #require(fixture.transport.contexts.last?.settings?.historyClearedAt.value) >= before)
         }
 
         @Test("a book whose place the Watch wrote says so, and the card is offered only once switched on")

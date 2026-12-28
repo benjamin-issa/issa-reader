@@ -109,6 +109,35 @@ struct ReaderOverflowTests {
             == .menu([.contents, .readAlong, .stopNarration]))
     }
 
+    // MARK: - Sync history
+
+    @Test("While a history is kept, its row is last, whatever else is in the menu")
+    func historyIsLast() {
+        for c in Self.combinations {
+            let menu = ReaderOverflow(
+                foldsFind: c.foldsFind, foldsMarks: c.foldsMarks, hasNarration: c.hasNarration,
+                offersReadAlong: c.offersReadAlong, keepsHistory: true)
+            guard case .menu(let rows) = menu else {
+                Issue.record("no menu for \(c)")
+                continue
+            }
+            #expect(rows.last == .history)
+            #expect(rows.filter { $0 == .history }.count == 1)
+            // And the rest is as it was: a lone Contents is now a row.
+            switch Self.overflow(c) {
+            case .contentsButton: #expect(rows == [.contents, .history])
+            case .menu(let without): #expect(Array(rows.dropLast()) == without)
+            }
+        }
+    }
+
+    @Test("With none kept there is no row")
+    func noHistoryNoRow() {
+        for c in Self.combinations {
+            if case .menu(let rows) = Self.overflow(c) { #expect(!rows.contains(.history)) }
+        }
+    }
+
     @Test("No offer, no row")
     func noOfferNoRow() {
         for c in Self.combinations where !c.offersReadAlong {

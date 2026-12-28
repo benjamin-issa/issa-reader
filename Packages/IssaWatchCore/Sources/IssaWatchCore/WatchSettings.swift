@@ -91,6 +91,12 @@ public struct WatchSettings: Equatable, Sendable {
     public var keepCurrentBook: Field<Bool>
     /// "Offer to continue on iPhone".
     public var offerContinueOnPhone: Field<Bool>
+    /// "Keep sync history", which is one switch, on the iPhone's Sync history
+    /// page: what is turned off there is turned off here.
+    public var keepsHistory: Field<Bool>
+    /// When "Clear sync history" was last pressed there, in milliseconds
+    /// since 1970: the Watch's lines from before it go too. 0 for never.
+    public var historyClearedAt: Field<Int64>
 
     /// "Keep at most 2 GB", counted the way sizes are shown: in thousands.
     public static let defaultKeepAtMostBytes: Int64 = 2_000_000_000
@@ -105,6 +111,8 @@ public struct WatchSettings: Equatable, Sendable {
         actionButton = Field(default: .playPause)
         keepCurrentBook = Field(default: false)
         offerContinueOnPhone = Field(default: false)
+        keepsHistory = Field(default: true)
+        historyClearedAt = Field(default: 0)
     }
 
     // MARK: - Changing a setting
@@ -185,6 +193,8 @@ public struct WatchSettings: Equatable, Sendable {
         merged.actionButton = actionButton.merged(with: other.actionButton)
         merged.keepCurrentBook = keepCurrentBook.merged(with: other.keepCurrentBook)
         merged.offerContinueOnPhone = offerContinueOnPhone.merged(with: other.offerContinueOnPhone)
+        merged.keepsHistory = keepsHistory.merged(with: other.keepsHistory)
+        merged.historyClearedAt = historyClearedAt.merged(with: other.historyClearedAt)
         return merged
     }
 
@@ -324,6 +334,8 @@ public extension WatchSettings {
             Key.actionButton: Self.entry(actionButton),
             Key.keepCurrentBook: Self.entry(keepCurrentBook),
             Key.offerContinueOnPhone: Self.entry(offerContinueOnPhone),
+            Key.keepsHistory: Self.entry(keepsHistory),
+            Key.historyClearedAt: Self.entry(historyClearedAt),
         ]
     }
 
@@ -342,6 +354,8 @@ public extension WatchSettings {
         actionButton = Self.field(fields, Key.actionButton) ?? actionButton
         keepCurrentBook = Self.field(fields, Key.keepCurrentBook) ?? keepCurrentBook
         offerContinueOnPhone = Self.field(fields, Key.offerContinueOnPhone) ?? offerContinueOnPhone
+        keepsHistory = Self.field(fields, Key.keepsHistory) ?? keepsHistory
+        historyClearedAt = Self.field(fields, Key.historyClearedAt) ?? historyClearedAt
     }
 
     private enum Key {
@@ -353,6 +367,8 @@ public extension WatchSettings {
         static let actionButton = "actionButton"
         static let keepCurrentBook = "keepCurrentBook"
         static let offerContinueOnPhone = "offerContinueOnPhone"
+        static let keepsHistory = "keepsHistory"
+        static let historyClearedAt = "historyClearedAt"
 
         static let value = "value"
         static let modifiedAt = "modifiedAt"

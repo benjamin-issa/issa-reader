@@ -130,6 +130,13 @@ public struct ReadingSettingsView: View {
             .paperRowBackground()
 
             Section {
+                #if os(macOS)
+                // A page of Settings' own list elsewhere.
+                NavigationLink { HistorySettingsView().settingsPage() } label: {
+                    Label("Sync history", systemImage: "clock.arrow.circlepath")
+                }
+                .accessibilityIdentifier("settings.history")
+                #endif
                 NavigationLink { FontLicencesView().settingsPage() } label: {
                     Label("Fonts & licences", systemImage: "textformat.alt")
                 }

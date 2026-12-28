@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -52,6 +53,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.benjaminissa.issareader.app.local.LocalDevice
@@ -356,17 +358,21 @@ private fun MomentRow(moment: HistoryMoment, time: HistoryTime, onTap: () -> Uni
             Text(clock, style = Typography.footnote, color = if (isTimer) Palette.accentDeep else Palette.inkCaption)
             if (stacks) PlaceText(place)
         }
-        if (!stacks) PlaceText(place)
+        // A chapter with a name and no number goes on to a second line sooner
+        // than it squeezes the words beside it.
+        if (!stacks) PlaceText(place, Modifier.widthIn(max = 150.dp), TextAlign.End)
     }
 }
 
 @Composable
-private fun PlaceText(place: String) {
+private fun PlaceText(place: String, modifier: Modifier = Modifier, align: TextAlign? = null) {
     Text(
         place,
+        modifier,
         style = Typography.callout.copy(fontWeight = FontWeight.SemiBold),
         color = Palette.accentText,
-        maxLines = 1,
+        textAlign = align,
+        maxLines = 2,
         overflow = TextOverflow.Ellipsis,
     )
 }

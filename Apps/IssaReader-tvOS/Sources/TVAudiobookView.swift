@@ -54,6 +54,7 @@ struct TVAudiobookView: View {
     }
 
     @State private var start = Start.idle
+    @State private var showsHistory = false
 
     private static let margin: CGFloat = Metrics.screenMargin
     private static let capsuleWidth: CGFloat = 96
@@ -79,6 +80,11 @@ struct TVAudiobookView: View {
         }
         .ignoresSafeArea()
         .toolbar(.hidden, for: .tabBar)
+        .overlay(alignment: .top) {
+            HistoryReturnNote(bookUUID: book.uuid)
+                .padding(.top, Self.margin)
+        }
+        .fullScreenCover(isPresented: $showsHistory) { HistorySheet(bookUUID: book.uuid) }
         .defaultFocus($focus, .playPause)
         .onAppear { begin() }
         // A start that was turned away because another was running is made
@@ -216,6 +222,9 @@ struct TVAudiobookView: View {
                 "chevron.right.2", label: "Next chapter",
             ) { await coordinator.perform(.nextChapter, using: settings.commandMap) }
             speedMenu(coordinator)
+            if settings.keepsHistory {
+                transportButton("clock.arrow.circlepath", label: "Sync history") { showsHistory = true }
+            }
         }
         .focusSection()
     }
