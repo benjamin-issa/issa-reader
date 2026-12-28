@@ -11,6 +11,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import com.benjaminissa.issareader.app.model.FontImport
 import com.benjaminissa.issareader.app.model.PlaybackSettings
 import com.benjaminissa.issareader.core.model.Book
@@ -84,7 +85,7 @@ fun BookTypographyView(
     Column(Modifier.fillMaxWidth()) {
         SheetInlineTitle(book.title, onDone)
         val eink = Palette.isEInk
-        PaperList(contentPadding = PaddingValues(bottom = Metrics.spacing32)) {
+        PaperList(modifier = Modifier.testTag("typography.rows"), contentPadding = PaddingValues(bottom = Metrics.spacing32)) {
             // Bound to the global value, not to this sheet's style: a book's
             // override carries typeface, size, spacing, justification, margin and the fill setting
             // and nothing else, so a theme written through it would appear to work

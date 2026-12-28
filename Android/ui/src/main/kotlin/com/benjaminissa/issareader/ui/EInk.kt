@@ -215,15 +215,16 @@ private val SliderTrackHeight: Dp = 16.dp
  *
  * @param dimsBehind false for a sheet whose point is the page behind it — the
  *   reader's Aa sheet, whose margins are drawn on the page while they move.
- * @param gesturesEnabled false to keep a half-height sheet at its height: a
- *   swipe then scrolls its rows instead of first growing it over the page.
+ * @param dragHandle null for a sheet that draws and works its own.
+ * @param gesturesEnabled false for a sheet that a swipe over its rows must not
+ *   move.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PaperSheet(
     onDismissRequest: () -> Unit,
     sheetState: SheetState,
-    dragHandle: @Composable () -> Unit,
+    dragHandle: (@Composable () -> Unit)?,
     tonalElevation: Dp = BottomSheetDefaults.Elevation,
     contentColor: Color = contentColorFor(Palette.paper),
     contentWindowInsets: (@Composable () -> WindowInsets)? = null,
