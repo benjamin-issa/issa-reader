@@ -14,7 +14,9 @@ What they hold the client to:
   - every commit asks Play to refuse it while a release is in review, never to
     cancel the review, and a refused commit leaves nothing behind;
   - a bundle is sent as a stream of its stated length, never read whole;
-  - listing text over Play's limits is refused before anything is sent.
+  - listing text over Play's limits is refused before anything is sent;
+  - with ISSA_PLAY_CREDENTIALS=proxy no request carries a token and no key is
+    looked for; otherwise every request carries one.
 """
 
 import hashlib
@@ -25,6 +27,7 @@ import socketserver
 import tempfile
 import threading
 import unittest
+import unittest.mock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -47,6 +50,8 @@ class Stub(BaseHTTPRequestHandler):
     """Play's edits, as far as the client uses them."""
     seen = []
     queries = []
+    # Each request's Authorization header, or None.
+    tokens = []
     fail_track = False
     # Play's answer to a commit made while changes are in review.
     fail_commit = False
@@ -83,6 +88,7 @@ class Stub(BaseHTTPRequestHandler):
         path, _, query = self.path.partition("?")
         Stub.seen.append((self.command, path, parsed))
         Stub.queries.append((self.command, path, query))
+        Stub.tokens.append(self.headers.get("Authorization"))
 
     def do_POST(self):
         self.record()
@@ -126,9 +132,15 @@ class AndroidPlayTests(unittest.TestCase):
     def setUp(self):
         Stub.seen = []
         Stub.queries = []
+        Stub.tokens = []
         Stub.fail_track = False
         Stub.fail_commit = False
         Stub.uploads = []
+        # Whatever this machine is set to, the tests start without it.
+        environment = unittest.mock.patch.dict(os.environ)
+        environment.start()
+        self.addCleanup(environment.stop)
+        os.environ.pop("ISSA_PLAY_CREDENTIALS", None)
         self.tmp = tempfile.TemporaryDirectory()
         self.dir = Path(self.tmp.name)
 
@@ -262,6 +274,20 @@ class AndroidPlayTests(unittest.TestCase):
         self.assertEqual(sent["content_length"], str(len(content)))
         self.assertIsNone(sent["transfer_encoding"], "sent in chunks, which Play's upload host is not promised to take")
         self.assertEqual(len(self.commits()), 1)
+
+    def test_with_the_proxy_no_request_carries_a_token_and_no_key_is_looked_for(self):
+        os.environ["ISSA_PLAY_CREDENTIALS"] = "proxy"
+        with unittest.mock.patch.object(play, "_token", side_effect=AssertionError("a token was asked for")):
+            play.status()
+            play.upload(self.bundle(), ["internal"], None)
+        self.assertGreater(len(Stub.tokens), 6)
+        self.assertEqual(set(Stub.tokens), {None})
+
+    def test_without_the_proxy_every_request_carries_the_token(self):
+        play.status()
+        play.upload(self.bundle(), ["internal"], None)
+        self.assertGreater(len(Stub.tokens), 6)
+        self.assertEqual(set(Stub.tokens), {"Bearer test-token"})
 
     def test_an_upload_waits_longer_than_ten_minutes_for_play(self):
         # How long the line may stand still, and Play may take over a bundle

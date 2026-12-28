@@ -12,6 +12,10 @@ account needs access to the app under Users and permissions in the Play Console.
 The JWT is signed with `openssl`, so nothing beyond the standard library and
 the system's openssl is needed.
 
+A Claude cloud session holds no key. With `ISSA_PLAY_CREDENTIALS=proxy` the
+requests go out without a token, and the session's network proxy adds one from
+a key the session cannot read (docs/RELEASE.md, "From a Claude cloud session").
+
     scripts/android-play.py status                      # the app's tracks and releases
     scripts/android-play.py listing Android/play/listing      # the store listing: text, icon, graphic, screenshots
     scripts/android-play.py upload <bundle.aab> --track alpha --notes <file>
@@ -65,6 +69,9 @@ LANGUAGE = "en-US"
 # What a commit does when Play has changes of this app in review: fail,
 # instead of Play's default, which cancels the review and submits these.
 IN_REVIEW = "changesInReviewBehavior=ERROR_IF_IN_REVIEW"
+
+# ISSA_PLAY_CREDENTIALS's value for "the network adds the token".
+PROXY = "proxy"
 
 _token_cache = {}
 
@@ -135,7 +142,9 @@ def call(method, path, body=None, *, data=None, content_type=None, content_lengt
     here, at the call, not bound as a default when the function is defined.
     """
     url = path if path.startswith("http") else f"{HOST}{path}"
-    headers = {"Authorization": f"Bearer {_token()}"}
+    headers = {}
+    if os.environ.get("ISSA_PLAY_CREDENTIALS") != PROXY:
+        headers["Authorization"] = f"Bearer {_token()}"
     payload = None
     if body is not None:
         payload = json.dumps(body).encode()
