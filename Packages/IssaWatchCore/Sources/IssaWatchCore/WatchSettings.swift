@@ -324,8 +324,12 @@ public extension WatchSettings {
     /// The document as it rides in an application context, and as either
     /// device may keep it between launches: one entry per setting, each
     /// `{value, modifiedAt, origin}`.
+    ///
+    /// The two of sync history, which came with 1.14.0, only once somebody has
+    /// changed them: until then a document is the one the builds before wrote,
+    /// and a missing setting reads as its unchanged default either way.
     var propertyList: [String: Any] {
-        [
+        var document: [String: Any] = [
             Key.playbackSpeed: Self.entry(playbackSpeed),
             Key.speakerPolicy: Self.entry(speakerPolicy),
             Key.clearFinished: Self.entry(clearFinished),
@@ -334,9 +338,10 @@ public extension WatchSettings {
             Key.actionButton: Self.entry(actionButton),
             Key.keepCurrentBook: Self.entry(keepCurrentBook),
             Key.offerContinueOnPhone: Self.entry(offerContinueOnPhone),
-            Key.keepsHistory: Self.entry(keepsHistory),
-            Key.historyClearedAt: Self.entry(historyClearedAt),
         ]
+        if keepsHistory.modifiedAt > 0 { document[Key.keepsHistory] = Self.entry(keepsHistory) }
+        if historyClearedAt.modifiedAt > 0 { document[Key.historyClearedAt] = Self.entry(historyClearedAt) }
+        return document
     }
 
     /// Reads a document. It never fails: a setting that is missing, or that

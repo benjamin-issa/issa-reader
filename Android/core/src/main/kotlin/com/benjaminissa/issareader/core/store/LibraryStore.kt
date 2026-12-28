@@ -6,6 +6,8 @@ import com.benjaminissa.issareader.core.model.Annotation
 import com.benjaminissa.issareader.core.model.AudioAnchor
 import com.benjaminissa.issareader.core.model.Book
 import com.benjaminissa.issareader.core.sync.HistoryEvent
+import com.benjaminissa.issareader.core.sync.HistoryRecorder
+import com.benjaminissa.issareader.core.sync.ProgressService
 import com.benjaminissa.issareader.core.toEpochSecondsDouble
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -71,6 +73,11 @@ class LibraryStore(
         // The widget and any background work may read while a download writes.
         db = SqliteDatabase(url.path, busyTimeoutMillis = 5000)
         migrator.migrate(db)
+        // Here as well as when a line is added: a reader who turned the
+        // history off adds none, and what was kept before still goes in time.
+        runCatching {
+            db.write { pruneHistory(it, before = ProgressService.now() - HistoryRecorder.KEPT_MILLIS, perBook = HistoryRecorder.MOST_PER_BOOK) }
+        }
     }
 
     override fun close() = db.close()
@@ -329,17 +336,17 @@ class LibraryStore(
      * @param before the oldest line to keep, in milliseconds since 1970.
      * @param perBook the most lines to keep for any one book.
      */
-    suspend fun pruneHistory(before: Double, perBook: Int) {
-        writing { db ->
-            db.execute("DELETE FROM history WHERE at < ?", before)
-            val full = db.query("SELECT bookUUID FROM history GROUP BY bookUUID HAVING COUNT(*) > ?", perBook) { it.string(0) }
-            for (uuid in full) {
-                db.execute(
-                    "DELETE FROM history WHERE bookUUID = ? AND id NOT IN " +
-                        "(SELECT id FROM history WHERE bookUUID = ? ORDER BY at DESC, id DESC LIMIT ?)",
-                    uuid, uuid, perBook,
-                )
-            }
+    suspend fun pruneHistory(before: Double, perBook: Int) = writing { pruneHistory(it, before, perBook) }
+
+    private fun pruneHistory(db: SqliteDatabase.Access, before: Double, perBook: Int) {
+        db.execute("DELETE FROM history WHERE at < ?", before)
+        val full = db.query("SELECT bookUUID FROM history GROUP BY bookUUID HAVING COUNT(*) > ?", perBook) { it.string(0) }
+        for (uuid in full) {
+            db.execute(
+                "DELETE FROM history WHERE bookUUID = ? AND id NOT IN " +
+                    "(SELECT id FROM history WHERE bookUUID = ? ORDER BY at DESC, id DESC LIMIT ?)",
+                uuid, uuid, perBook,
+            )
         }
     }
 

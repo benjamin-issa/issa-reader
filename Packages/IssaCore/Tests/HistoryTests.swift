@@ -353,6 +353,19 @@ struct HistoryRecorderTests {
         #expect(try await store.history(of: "another-book").isEmpty)
     }
 
+    /// With the history turned off no line is added, and the old ones still go.
+    @Test("a library opened again has let go of what is older than thirty days")
+    func openingPrunes() async throws {
+        let now = Date().timeIntervalSince1970 * 1000
+        for days in [31.0, 29] {
+            var line = Told.event(.tick, 0, Told.place(10, days))
+            line.at = now - days * 24 * 60 * Told.minute
+            _ = try await store.addHistory(line)
+        }
+        let again = try LibraryStore(serverKey: "https://library.example", directory: directory)
+        #expect(try await again.history(of: uuid).map(\.place.clock) == [29])
+    }
+
     @Test("the history goes with the account it was made on")
     func theAccountsHistoryGoes() async throws {
         _ = try await store.addHistory(Told.event(.tick, 1, Told.place(10, 60)))

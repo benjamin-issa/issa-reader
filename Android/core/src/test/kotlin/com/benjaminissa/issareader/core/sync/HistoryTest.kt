@@ -346,6 +346,22 @@ class HistoryTest {
         store.close()
     }
 
+    /** With the history turned off no line is added, and the old ones still go. */
+    @Test
+    fun `a library opened again has let go of what is older than thirty days`() = runBlocking {
+        val directory = folder.newFolder()
+        val day = 24 * 60 * minute
+        val now = ProgressService.now()
+        LibraryStore("https://library.example", directory).use { store ->
+            for (days in listOf(31, 29)) {
+                store.addHistory(event(Kind.TICK, 0.0, place(10, days.toDouble())).copy(at = now - days * day))
+            }
+        }
+        LibraryStore("https://library.example", directory).use { store ->
+            assertEquals(listOf(29.0), store.history(uuid).map { it.place.clock })
+        }
+    }
+
     @Test
     fun `the history goes with the account it was made on`() = runBlocking {
         val store = store()

@@ -46,6 +46,10 @@ public actor LibraryStore {
         configuration.busyMode = .timeout(5)
         dbQueue = try DatabaseQueue(path: url.path, configuration: configuration)
         try Self.migrator.migrate(dbQueue)
+        // Here as well as when a line is added: a reader who turned the
+        // history off adds none, and what was kept before still goes in time.
+        let oldest = Date().timeIntervalSince1970 * 1000 - HistoryRecorder.keptMilliseconds
+        try? dbQueue.write { try Self.pruneHistory($0, before: oldest, perBook: HistoryRecorder.mostPerBook) }
     }
 
     /// Under `StorageRoot`. This one failing is why an Apple TV could not keep
@@ -587,16 +591,18 @@ public actor LibraryStore {
     ///   - before: the oldest line to keep, in milliseconds since 1970.
     ///   - perBook: the most lines to keep for any one book.
     public func pruneHistory(before: Double, perBook: Int) throws {
-        try dbQueue.write { db in
-            try db.execute(sql: "DELETE FROM history WHERE at < ?", arguments: [before])
-            let full = try String.fetchAll(
-                db, sql: "SELECT bookUUID FROM history GROUP BY bookUUID HAVING COUNT(*) > ?", arguments: [perBook])
-            for uuid in full {
-                try db.execute(
-                    sql: "DELETE FROM history WHERE bookUUID = ? AND id NOT IN "
-                        + "(SELECT id FROM history WHERE bookUUID = ? ORDER BY at DESC, id DESC LIMIT ?)",
-                    arguments: [uuid, uuid, perBook])
-            }
+        try dbQueue.write { try Self.pruneHistory($0, before: before, perBook: perBook) }
+    }
+
+    private static func pruneHistory(_ db: Database, before: Double, perBook: Int) throws {
+        try db.execute(sql: "DELETE FROM history WHERE at < ?", arguments: [before])
+        let full = try String.fetchAll(
+            db, sql: "SELECT bookUUID FROM history GROUP BY bookUUID HAVING COUNT(*) > ?", arguments: [perBook])
+        for uuid in full {
+            try db.execute(
+                sql: "DELETE FROM history WHERE bookUUID = ? AND id NOT IN "
+                    + "(SELECT id FROM history WHERE bookUUID = ? ORDER BY at DESC, id DESC LIMIT ?)",
+                arguments: [uuid, uuid, perBook])
         }
     }
 

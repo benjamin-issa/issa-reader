@@ -1,6 +1,6 @@
 # Privacy Policy — Issa Reader for Android
 
-**Effective 22 December 2026.**
+**Effective 29 December 2026.**
 
 ## The short version
 
@@ -157,6 +157,17 @@ described in the next section.
   when you turn "Ask across a series" off. Downloading them is a request to
   your own server and to nobody else; what a question across a series sends is
   described below.
+- **Your sync history** (from version 1.14.0) — for each book, the places you
+  have been in it: when you started, paused, skipped or changed chapter, when a
+  sleep timer was set and ran out, a place every five minutes while you read or
+  listen, and a place that arrived from another of your devices. Each line has
+  the time, the place, the chapter's name and whether you were reading or
+  listening. It is kept in the app's local database, which is backed up with
+  the app's preferences. A line is removed after 30 days, or sooner in a book with more than a
+  thousand of them. You can choose what is kept, turn it off or clear it in
+  Settings › Sync history. It is cleared when you sign out, and a book
+  you added yourself takes its own with it when you remove it. It is never sent
+  anywhere, your own server included.
 - **Your reading preferences** — typeface, text size, page colour, playback speed
   and control mappings.
 - **A small snapshot for the home-screen widget** — the current book's title,
@@ -199,8 +210,9 @@ described in the next section.
   excluded from backup (the original stays where you chose it from). Your
   reading position, highlights and bookmarks for these books are kept in the
   app's local database, which is backed up with the app's preferences. Removing
-  a book deletes the copy, its position and its highlights; the original file is
-  not touched. Signing out of a server does not remove them.
+  a book deletes the copy, its position, its highlights and bookmarks and its
+  sync history; the original file is not touched. Signing out of a server does
+  not remove them.
 - **Catalogs you add, and the books you download from them** (from version
   1.11.0). For each catalog: the name you gave it, its address, the date you
   added it, and, if it asks for a sign-in, your username and the kind of sign-in
@@ -498,6 +510,7 @@ can:
 
 - sign out in **Settings**, which discards the stored token and, at your option,
   the books you have downloaded;
+- turn sync history off, or clear it, in **Settings › Sync history**;
 - delete individual downloads under **Downloads & storage**;
 - remove a book you added from your files or downloaded from a catalog under
   **On this phone**;

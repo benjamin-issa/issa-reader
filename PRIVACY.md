@@ -1,6 +1,6 @@
 # Privacy Policy — Issa Reader
 
-**Effective 22 December 2026.**
+**Effective 29 December 2026.**
 
 ## The short version
 
@@ -91,6 +91,17 @@ described in the next section.
 - **The address of your server**, as you typed it.
 - **A cached copy of your library** — titles, authors, cover images, chapters and
   reading progress — in a local database, so the app works offline.
+- **Your sync history** (from version 1.14.0) — for each book, the places you
+  have been in it: when you started, paused, skipped or changed chapter, when a
+  sleep timer was set and ran out, a place every five minutes while you read or
+  listen, and a place that arrived from another of your devices. Each line has
+  the time, the place, the chapter's name and whether you were reading or
+  listening. It is kept in the app's local database, which is included in device
+  backups. A line is removed after 30 days, or sooner in a book with more than a
+  thousand of them. You can choose what is kept, turn it off or clear it in
+  Settings › Sync history (Settings › Reading on a Mac). It is cleared when you sign out, and a book
+  you added yourself takes its own with it when you remove it. It is never sent
+  anywhere, your own server included.
 - **Books and audio you download**, stored in the app's own container and
   deliberately excluded from iCloud backup so that a large audiobook library does
   not consume your iCloud storage. From version 1.12.1 this includes ebooks the
@@ -150,8 +161,9 @@ described in the next section.
   excluded from iCloud backup (the original stays where you chose it from). Your
   reading position, highlights and bookmarks for these books are kept in the
   app's local database, which is backed up like the rest of it. Removing a book
-  deletes the copy, its position and its highlights; the original file is not
-  touched. Signing out of a server does not remove them.
+  deletes the copy, its position, its highlights and bookmarks and its sync
+  history; the original file is not touched. Signing out of a server does not
+  remove them.
 - **Catalogs you add, and the books you download from them** (from version
   1.11.0). For each catalog: the name you gave it, its address, the date you
   added it, and, if it asks for a sign-in, your username and the kind of sign-in
@@ -375,6 +387,11 @@ the next heading.
   whether your current book is kept on the Watch, and whether your iPhone
   offers to continue from it. With them, a note that the speaker has been used
   and one that a sign-out notice has been read.
+- From version 1.14.0, a sync history of its own: the places you have been in a
+  book you listened to on the Watch, kept as the iPhone keeps its own (see *What
+  stays on your device*, above) and listed under More in the player. It stays on
+  the Watch. The switch on the iPhone turns it off, and clearing all history on
+  the iPhone clears it too. Signing the Watch out deletes it.
 - A small snapshot of the current book — title, author, chapter, progress and a
   small cover — for the complications and the Smart Stack card, in a container
   readable only by Issa Reader on the Watch and its own widgets.
@@ -401,7 +418,8 @@ it. That link is Apple's, runs only between your two devices, and is governed by
   in under, and, when the Watch asks, the sign-in token itself. The token is
   handed over only in the direct answer to that request; it is never left in
   the link's own storage;
-- the two keep the Watch's settings the same on both;
+- the two keep the Watch's settings the same on both, among them whether sync
+  history is kept and when you last cleared it;
 - the iPhone tells the Watch which books you chose to keep on it, and when you
   remove one or sign the Watch out from the iPhone. Each of these carries a
   counter and nothing else about you, so a message that arrives late is not
@@ -497,6 +515,8 @@ can:
 
 - sign out in **Settings**, which discards the stored token and, at your option,
   the books you have downloaded;
+- turn sync history off, or clear it, in **Settings › Sync history** (**Settings ›
+  Reading** on a Mac);
 - delete individual downloads under **Downloads & storage**, including the ebooks
   downloaded for "Ask across a series" (turning that switch off in Settings › Ask
   AI removes all of them);

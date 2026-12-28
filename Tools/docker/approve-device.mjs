@@ -22,7 +22,10 @@ const HOST = process.env.PUBLIC_HOST ?? "localhost"
 const BASE = process.env.STORYTELLER_URL ?? `http://${HOST}:8001`
 const MODE = process.env.MODE ?? "oidc"
 const OIDC_USER = { username: "reader", password: "reader" }
-const ADMIN = { username: "admin", password: "issareader" }
+const ADMIN = {
+  username: process.env.ADMIN_USER ?? "admin",
+  password: process.env.ADMIN_PASSWORD ?? "issareader",
+}
 const userCode = process.argv[2]
 
 // Exact labels, matched whole: "Approve" must not find "Approve device".

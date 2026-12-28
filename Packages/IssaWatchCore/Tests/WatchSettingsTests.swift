@@ -297,7 +297,6 @@ struct WatchSettingsPropertyListTests {
         #expect(Set(plist.keys) == [
             "playbackSpeed", "speakerPolicy", "clearFinished", "keepAtMostBytes",
             "doubleTap", "actionButton", "keepCurrentBook", "offerContinueOnPhone",
-            "keepsHistory", "historyClearedAt",
         ])
         let speed = try #require(plist["playbackSpeed"] as? [String: Any])
         #expect(Set(speed.keys) == ["value", "modifiedAt", "origin"])
@@ -307,6 +306,14 @@ struct WatchSettingsPropertyListTests {
         let untouched = try #require(plist["actionButton"] as? [String: Any])
         #expect(untouched["origin"] as? String == "default")
         #expect(untouched["value"] as? String == "playPause")
+    }
+
+    @Test("sync history's settings are written once somebody has changed them")
+    func historyIsWrittenWhenChanged() throws {
+        let plist = try #require(LinkSamples.phoneContextHistory.settings).propertyList
+        #expect(Set(plist.keys).subtracting(LinkSamples.settings.propertyList.keys) == ["keepsHistory", "historyClearedAt"])
+        #expect((plist["keepsHistory"] as? [String: Any])?["value"] as? Bool == false)
+        #expect((plist["historyClearedAt"] as? [String: Any])?["value"] as? Int == 1_796_400_700_000)
     }
 
     @Test("a setting this version has never heard of is ignored")
