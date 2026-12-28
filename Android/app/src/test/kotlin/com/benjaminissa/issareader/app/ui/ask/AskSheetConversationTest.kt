@@ -5,10 +5,12 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
@@ -18,8 +20,12 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
+import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.pressKey
+import androidx.compose.ui.test.withKeyDown
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.unit.height
 import com.benjaminissa.issareader.app.ask.AskAICopy
 import com.benjaminissa.issareader.app.ask.AskDefaults
 import com.benjaminissa.issareader.app.ask.AskHarness
@@ -44,6 +50,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import kotlin.math.abs
 
 /**
  * The Ask sheet as a conversation (1.10.0): the field and Send pinned at the
@@ -171,6 +178,41 @@ class AskSheetConversationTest {
             assertEquals(1, count("ask.send"))
             compose.onNodeWithTag("ask.send").assertIsNotEnabled()
         }
+    }
+
+    /** One line, then as many as the question takes, up to six; Send at the foot of it throughout. */
+    @Test
+    fun `the field grows with the question to six lines, and Send stays at its foot`() {
+        fun height(lines: Int): Float {
+            show(job = null, initialQuestion = List(lines) { "Line ${it + 1} of the question" }.joinToString("\n"))
+            val field = compose.onNodeWithTag("ask.field").getBoundsInRoot()
+            val send = compose.onNodeWithTag("ask.send").getBoundsInRoot()
+            // Beside a single line, which stands in the middle; at the foot of more.
+            assertTrue("Send leaves the foot of $lines lines: $send by $field", abs(send.bottom.value - field.bottom.value) <= if (lines == 1) 8f else 1f)
+            return field.height.value
+        }
+        val heights = (1..8).associateWith(::height)
+        for (lines in 2..6) assertTrue("$heights", heights.getValue(lines) > heights.getValue(lines - 1) + 10f)
+        assertEquals("six is the most: it scrolls after that", heights.getValue(6), heights.getValue(8), 0.5f)
+    }
+
+    @Test
+    fun `Return on a real keyboard sends, and with Shift starts a new line`() {
+        show(job = null, initialQuestion = "Who is the Queen?")
+        val field = compose.onNodeWithTag("ask.field")
+        field.performClick()
+        compose.waitForIdle()
+        fun words() = field.fetchSemanticsNode().config.getOrNull(SemanticsProperties.EditableText)?.text.orEmpty()
+
+        field.performKeyInput { withKeyDown(Key.ShiftLeft) { pressKey(Key.Enter) } }
+        compose.waitForIdle()
+        assertEquals("a new line", 1, words().count { it == '\n' })
+        assertEquals("nothing sent yet", emptyList<String>(), sent)
+
+        val asked = words().trim()
+        field.performKeyInput { pressKey(Key.Enter) }
+        compose.waitForIdle()
+        assertEquals("sent once, and as it was", listOf("send:$asked"), sent)
     }
 
     @Test

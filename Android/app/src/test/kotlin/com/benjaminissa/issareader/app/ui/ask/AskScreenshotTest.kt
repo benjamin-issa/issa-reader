@@ -466,6 +466,17 @@ class AskScreenshotTest {
     @Test
     fun voiceListening() = shot("sheet-35-voice-listening") { ComposeSheet(question = "Who is the White Rabbit and why", voice = hearing, height = medium) }
 
+    /** A question of several lines, and one of more than the field shows. */
+    @Test
+    fun longQuestion() = shot("sheet-41-long-question") {
+        ComposeSheet(question = "Who is the White Rabbit, and why does Alice follow him down the hole when she has no idea of how she is to get out again?", height = medium)
+    }
+
+    @Test
+    fun longerQuestion() = shot("sheet-42-longer-question") {
+        ComposeSheet(question = "Who is the White Rabbit, and why does Alice follow him? ".repeat(8).trim(), height = medium)
+    }
+
     @Test
     fun voiceListeningWithSeries() = shot("sheet-36-voice-listening-series") {
         ComposeSheet(
