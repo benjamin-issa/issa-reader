@@ -2600,7 +2600,6 @@
 					};
 					0794DDB175B8B8B130EB1502 = {
 						DevelopmentTeam = "$(ISSA_TEAM_ID)";
-						ProvisioningStyle = Manual;
 					};
 					27FADF0BDA4D27B11E36C67D = {
 						DevelopmentTeam = "$(ISSA_TEAM_ID)";
@@ -2626,7 +2625,6 @@
 					};
 					BBA412CF4173EC9341802032 = {
 						DevelopmentTeam = "$(ISSA_TEAM_ID)";
-						ProvisioningStyle = Manual;
 					};
 					C2CC48442F2F56AAE766908F = {
 						DevelopmentTeam = "$(ISSA_TEAM_ID)";
@@ -3647,17 +3645,18 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = Apps/IssaWatchWidgets/IssaWatchWidgets.entitlements;
-				CODE_SIGN_IDENTITY = "Apple Distribution";
-				CODE_SIGN_STYLE = Manual;
+				CODE_SIGN_IDENTITY = "$(ISSA_RELEASE_IDENTITY_$(ISSA_RELEASE_SIGN_STYLE))";
+				CODE_SIGN_STYLE = "$(ISSA_RELEASE_SIGN_STYLE)";
 				DEVELOPMENT_TEAM = "$(ISSA_TEAM_ID)";
 				INFOPLIST_FILE = Apps/IssaWatchWidgets/Info.plist;
+				ISSA_RELEASE_PROFILE_Manual = "$(ISSA_WATCH_WIDGETS_PROFILE)";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ISSA_BUNDLE_ID).watchkitapp.widgets";
-				PROVISIONING_PROFILE_SPECIFIER = "$(ISSA_WATCH_WIDGETS_PROFILE)";
+				PROVISIONING_PROFILE_SPECIFIER = "$(ISSA_RELEASE_PROFILE_$(ISSA_RELEASE_SIGN_STYLE))";
 				SDKROOT = watchos;
 				SKIP_INSTALL = YES;
 				TARGETED_DEVICE_FAMILY = 4;
@@ -3670,19 +3669,20 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = "Apps/IssaReader-macOS/IssaReader.entitlements";
-				CODE_SIGN_IDENTITY = "Apple Distribution";
-				CODE_SIGN_STYLE = Manual;
+				CODE_SIGN_IDENTITY = "$(ISSA_RELEASE_IDENTITY_$(ISSA_RELEASE_SIGN_STYLE))";
+				CODE_SIGN_STYLE = "$(ISSA_RELEASE_SIGN_STYLE)";
 				COMBINE_HIDPI_IMAGES = YES;
 				DEVELOPMENT_TEAM = "$(ISSA_TEAM_ID)";
 				ENABLE_HARDENED_RUNTIME = YES;
 				INFOPLIST_FILE = "Apps/IssaReader-macOS/Info.plist";
+				ISSA_RELEASE_PROFILE_Manual = "$(ISSA_MACOS_PROFILE)";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ISSA_BUNDLE_ID)";
 				PRODUCT_NAME = "Issa Reader";
-				PROVISIONING_PROFILE_SPECIFIER = "$(ISSA_MACOS_PROFILE)";
+				PROVISIONING_PROFILE_SPECIFIER = "$(ISSA_RELEASE_PROFILE_$(ISSA_RELEASE_SIGN_STYLE))";
 				SDKROOT = macosx;
 			};
 			name = Release;
@@ -3780,13 +3780,14 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = "Apps/IssaReader-Watch/IssaReader-Watch.entitlements";
-				CODE_SIGN_IDENTITY = "Apple Distribution";
-				CODE_SIGN_STYLE = Manual;
+				CODE_SIGN_IDENTITY = "$(ISSA_RELEASE_IDENTITY_$(ISSA_RELEASE_SIGN_STYLE))";
+				CODE_SIGN_STYLE = "$(ISSA_RELEASE_SIGN_STYLE)";
 				DEVELOPMENT_TEAM = "$(ISSA_TEAM_ID)";
 				EXCLUDED_SOURCE_FILE_NAMES = "$(inherited) Apps/IssaReader-Watch/Sources/UITestSupport/* readalong-v3.epub";
 				INFOPLIST_FILE = "Apps/IssaReader-Watch/Info.plist";
+				ISSA_RELEASE_PROFILE_Manual = "$(ISSA_WATCH_PROFILE)";
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ISSA_BUNDLE_ID).watchkitapp";
-				PROVISIONING_PROFILE_SPECIFIER = "$(ISSA_WATCH_PROFILE)";
+				PROVISIONING_PROFILE_SPECIFIER = "$(ISSA_RELEASE_PROFILE_$(ISSA_RELEASE_SIGN_STYLE))";
 				SDKROOT = watchos;
 				SKIP_INSTALL = YES;
 				TARGETED_DEVICE_FAMILY = 4;
@@ -3872,15 +3873,16 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = "App Icon & Top Shelf Image";
 				ASSETCATALOG_COMPILER_LAUNCHIMAGE_NAME = LaunchImage;
-				CODE_SIGN_IDENTITY = "Apple Distribution";
-				CODE_SIGN_STYLE = Manual;
+				CODE_SIGN_IDENTITY = "$(ISSA_RELEASE_IDENTITY_$(ISSA_RELEASE_SIGN_STYLE))";
+				CODE_SIGN_STYLE = "$(ISSA_RELEASE_SIGN_STYLE)";
 				INFOPLIST_FILE = "Apps/IssaReader-tvOS/Info.plist";
+				ISSA_RELEASE_PROFILE_Manual = "$(ISSA_TVOS_PROFILE)";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ISSA_BUNDLE_ID)";
-				PROVISIONING_PROFILE_SPECIFIER = "$(ISSA_TVOS_PROFILE)";
+				PROVISIONING_PROFILE_SPECIFIER = "$(ISSA_RELEASE_PROFILE_$(ISSA_RELEASE_SIGN_STYLE))";
 				SDKROOT = appletvos;
 				TARGETED_DEVICE_FAMILY = 3;
 			};
@@ -3924,12 +3926,13 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = "Apps/IssaAssetDownloader/IssaAssetDownloader-macOS.entitlements";
-				CODE_SIGN_IDENTITY = "Apple Distribution";
-				CODE_SIGN_STYLE = Manual;
+				CODE_SIGN_IDENTITY = "$(ISSA_RELEASE_IDENTITY_$(ISSA_RELEASE_SIGN_STYLE))";
+				CODE_SIGN_STYLE = "$(ISSA_RELEASE_SIGN_STYLE)";
 				COMBINE_HIDPI_IMAGES = YES;
 				DEVELOPMENT_TEAM = "$(ISSA_TEAM_ID)";
 				ENABLE_HARDENED_RUNTIME = YES;
 				INFOPLIST_FILE = Apps/IssaAssetDownloader/Info.plist;
+				ISSA_RELEASE_PROFILE_Manual = "$(ISSA_MACOS_ASSETS_PROFILE)";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
@@ -3937,7 +3940,7 @@
 				MACOSX_DEPLOYMENT_TARGET = 26.0;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ISSA_BUNDLE_ID).assetdownloader";
 				PRODUCT_NAME = IssaAssetDownloader;
-				PROVISIONING_PROFILE_SPECIFIER = "$(ISSA_MACOS_ASSETS_PROFILE)";
+				PROVISIONING_PROFILE_SPECIFIER = "$(ISSA_RELEASE_PROFILE_$(ISSA_RELEASE_SIGN_STYLE))";
 				SDKROOT = macosx;
 			};
 			name = Release;
@@ -3982,17 +3985,18 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = "Apps/IssaReader-iOS/IssaReader.entitlements";
-				CODE_SIGN_IDENTITY = "Apple Distribution";
-				CODE_SIGN_STYLE = Manual;
+				CODE_SIGN_IDENTITY = "$(ISSA_RELEASE_IDENTITY_$(ISSA_RELEASE_SIGN_STYLE))";
+				CODE_SIGN_STYLE = "$(ISSA_RELEASE_SIGN_STYLE)";
 				DEVELOPMENT_TEAM = "$(ISSA_TEAM_ID)";
 				EXCLUDED_SOURCE_FILE_NAMES = "$(inherited) Apps/IssaReader-iOS/Sources/UITestSupport/*";
 				INFOPLIST_FILE = "Apps/IssaReader-iOS/Info.plist";
+				ISSA_RELEASE_PROFILE_Manual = "$(ISSA_IOS_PROFILE)";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ISSA_BUNDLE_ID)";
-				PROVISIONING_PROFILE_SPECIFIER = "$(ISSA_IOS_PROFILE)";
+				PROVISIONING_PROFILE_SPECIFIER = "$(ISSA_RELEASE_PROFILE_$(ISSA_RELEASE_SIGN_STYLE))";
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
@@ -4035,18 +4039,19 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = "Apps/IssaAssetDownloader/IssaAssetDownloader-iOS.entitlements";
-				CODE_SIGN_IDENTITY = "Apple Distribution";
-				CODE_SIGN_STYLE = Manual;
+				CODE_SIGN_IDENTITY = "$(ISSA_RELEASE_IDENTITY_$(ISSA_RELEASE_SIGN_STYLE))";
+				CODE_SIGN_STYLE = "$(ISSA_RELEASE_SIGN_STYLE)";
 				DEVELOPMENT_TEAM = "$(ISSA_TEAM_ID)";
 				INFOPLIST_FILE = Apps/IssaAssetDownloader/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				ISSA_RELEASE_PROFILE_Manual = "$(ISSA_IOS_ASSETS_PROFILE)";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ISSA_BUNDLE_ID).assetdownloader";
 				PRODUCT_NAME = IssaAssetDownloader;
-				PROVISIONING_PROFILE_SPECIFIER = "$(ISSA_IOS_ASSETS_PROFILE)";
+				PROVISIONING_PROFILE_SPECIFIER = "$(ISSA_RELEASE_PROFILE_$(ISSA_RELEASE_SIGN_STYLE))";
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
@@ -4195,17 +4200,18 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = Apps/IssaWidgets/IssaWidgets.entitlements;
-				CODE_SIGN_IDENTITY = "Apple Distribution";
-				CODE_SIGN_STYLE = Manual;
+				CODE_SIGN_IDENTITY = "$(ISSA_RELEASE_IDENTITY_$(ISSA_RELEASE_SIGN_STYLE))";
+				CODE_SIGN_STYLE = "$(ISSA_RELEASE_SIGN_STYLE)";
 				DEVELOPMENT_TEAM = "$(ISSA_TEAM_ID)";
 				INFOPLIST_FILE = Apps/IssaWidgets/Info.plist;
+				ISSA_RELEASE_PROFILE_Manual = "$(ISSA_IOS_WIDGETS_PROFILE)";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = "$(ISSA_BUNDLE_ID).widgets";
-				PROVISIONING_PROFILE_SPECIFIER = "$(ISSA_IOS_WIDGETS_PROFILE)";
+				PROVISIONING_PROFILE_SPECIFIER = "$(ISSA_RELEASE_PROFILE_$(ISSA_RELEASE_SIGN_STYLE))";
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};

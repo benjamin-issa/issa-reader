@@ -89,16 +89,15 @@ targets:
           SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) ISSA_UITEST_FIXTURE"
         Release:
           # The real gate, as on the iPhone: the compiler is never handed the
-          # fixture's files. scripts/release.sh greps the archived Watch
+          # fixture's files. scripts/archive-guards.sh greps the archived Watch
           # binaries for the fixture's launch argument as a backstop.
           EXCLUDED_SOURCE_FILE_NAMES: "$(inherited) Apps/IssaReader-Watch/Sources/UITestSupport/* readalong-v3.epub"
-          # Manual, like every other target's Release, with an App Store
-          # profile created through the App Store Connect API: see
-          # IssaReader-iOS in project.yml. A Watch app's profile is of the iOS
-          # kind.
-          CODE_SIGN_STYLE: Manual
-          CODE_SIGN_IDENTITY: "Apple Distribution"
-          PROVISIONING_PROFILE_SPECIFIER: "$(ISSA_WATCH_PROFILE)"
+          # Signed as every other target's Release is: see IssaReader-iOS in
+          # project.yml. A Watch app's profile is of the iOS kind.
+          CODE_SIGN_STYLE: "$(ISSA_RELEASE_SIGN_STYLE)"
+          CODE_SIGN_IDENTITY: "$(ISSA_RELEASE_IDENTITY_$(ISSA_RELEASE_SIGN_STYLE))"
+          PROVISIONING_PROFILE_SPECIFIER: "$(ISSA_RELEASE_PROFILE_$(ISSA_RELEASE_SIGN_STYLE))"
+          ISSA_RELEASE_PROFILE_Manual: "$(ISSA_WATCH_PROFILE)"
           DEVELOPMENT_TEAM: "$(ISSA_TEAM_ID)"
 
   # The Watch's complications and its Smart Stack card. An App ID of its own,
@@ -129,9 +128,10 @@ targets:
         # As its app's Release: an extension must be signed with the
         # certificate its app is.
         Release:
-          CODE_SIGN_STYLE: Manual
-          CODE_SIGN_IDENTITY: "Apple Distribution"
-          PROVISIONING_PROFILE_SPECIFIER: "$(ISSA_WATCH_WIDGETS_PROFILE)"
+          CODE_SIGN_STYLE: "$(ISSA_RELEASE_SIGN_STYLE)"
+          CODE_SIGN_IDENTITY: "$(ISSA_RELEASE_IDENTITY_$(ISSA_RELEASE_SIGN_STYLE))"
+          PROVISIONING_PROFILE_SPECIFIER: "$(ISSA_RELEASE_PROFILE_$(ISSA_RELEASE_SIGN_STYLE))"
+          ISSA_RELEASE_PROFILE_Manual: "$(ISSA_WATCH_WIDGETS_PROFILE)"
           DEVELOPMENT_TEAM: "$(ISSA_TEAM_ID)"
 
   # The Watch app driven on a Watch simulator. The Watch's decisions are unit

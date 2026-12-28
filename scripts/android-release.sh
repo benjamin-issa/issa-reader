@@ -511,7 +511,7 @@ if ! grep -q "jar verified" <<<"$verify"; then
   exit 1
 fi
 # No fixture code in any dex file. Read with Python rather than piped through
-# grep -q, which would close the pipe early (see release.sh's fixture_present).
+# grep -q, which would close the pipe early (see archive-guards.sh's fixture_present).
 python3 -I - "$AAB" "$FIXTURE_MARKER" <<'PY'
 import sys, zipfile
 bundle, marker = sys.argv[1], sys.argv[2].encode()

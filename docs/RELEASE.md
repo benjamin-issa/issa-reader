@@ -109,22 +109,28 @@ these are changed together or not at all:
 - `CurrentBookSnapshot.appGroup`;
 - `BAAppGroupID` in the iPhone and Mac apps' `Info.plist`.
 
-## One team, one App ID, every Release signed by hand
+## One team, one App ID, and how a Release is signed
 
 The App ID is `UNIVERSAL`, so a single record and a single Apple Distribution
-certificate cover all three platforms. Every platform's Release configuration
-signs manually, with an App Store profile created through the App Store Connect
-API and named in `Signing.xcconfig`. Debug builds are left to automatic signing,
-which is all a simulator needs.
+certificate cover all three platforms. A Release is signed one of two ways, and
+`ISSA_RELEASE_SIGN_STYLE` in `Signing.xcconfig` says which, for every target at
+once:
 
-| Platform | Release signs | Profiles |
+- **`Automatic`**, the default, for Xcode Cloud ("Xcode Cloud", below).
+- **`Manual`**, which `scripts/release.sh` passes for its own builds: an App
+  Store profile created through the App Store Connect API and named in
+  `Signing.xcconfig`. The rest of this section is about these.
+
+Debug builds are left to automatic signing, which is all a simulator needs.
+
+| Platform | `release.sh` signs | Profiles |
 | --- | --- | --- |
 | iOS | the app, the widgets, the asset downloader | `$(ISSA_IOS_PROFILE)`, `$(ISSA_IOS_WIDGETS_PROFILE)`, `$(ISSA_IOS_ASSETS_PROFILE)` |
 | watchOS (inside the iOS app) | the Watch app, its widgets | `$(ISSA_WATCH_PROFILE)`, `$(ISSA_WATCH_WIDGETS_PROFILE)` |
 | tvOS | the app | `$(ISSA_TVOS_PROFILE)` |
 | macOS | the app, the asset downloader | `$(ISSA_MACOS_PROFILE)`, `$(ISSA_MACOS_ASSETS_PROFILE)` |
 
-Automatic signing is not used for a release because of what it needs:
+`release.sh` does not use automatic signing because of what it needs on a Mac:
 
 - **It mints a Development profile before it reaches the distribution one, and
   a Development profile enumerates device UDIDs.** This team has registered iOS
@@ -198,6 +204,32 @@ Replacing the **Apple Distribution** certificate invalidates every cached App
 Store profile on the machine, and so breaks every other project signing with the
 same team at the same time. The installer certificate is a separate type and
 carries no such risk.
+
+## Xcode Cloud
+
+Xcode Cloud can build the Apple apps without this Mac. The repository is
+prepared for it, but no build has run there yet; the product and its workflow
+are made in Xcode, once, by the account holder. What it relies on here:
+
+- **The committed project**, and the `Package.resolved` inside it (README,
+  "Layout"). Xcode Cloud does not run XcodeGen.
+- **Automatic signing**, above. It archives with a temporary signature and signs
+  for the store afterwards, with a certificate Apple keeps. This cannot be
+  rehearsed on a Mac: with Xcode Cloud's own flags (`CODE_SIGN_IDENTITY=-
+  AD_HOC_CODE_SIGNING_ALLOWED=YES CODE_SIGN_STYLE=Automatic`), Xcode here
+  refuses even an empty iPhone app, with "has entitlements that require signing
+  with a development certificate".
+- **A shared scheme for each app**: `IssaReader-iOS` (which carries the Watch
+  app), `IssaReader-macOS` and `IssaReader-tvOS`.
+- **`ci_scripts/ci_post_xcodebuild.sh`**, which runs `scripts/archive-guards.sh`
+  on every archive, as `release.sh` does, and fails the build if a guard does.
+  Its folder and name are Apple's.
+
+It numbers its own builds, starting from 1. Set the next number above every
+build already uploaded, in App Store Connect → the app → Xcode Cloud → Settings
+→ Build Number, before its first archive goes to TestFlight: the Mac App Store
+refuses a lower one ("Build numbers", below). `CURRENT_PROJECT_VERSION` then no
+longer says which build was shipped.
 
 ## The things no API can do
 
