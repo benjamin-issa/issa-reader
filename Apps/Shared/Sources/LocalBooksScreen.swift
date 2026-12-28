@@ -56,6 +56,7 @@ public struct LocalBooksScreen: View {
     @State private var newName = ""
     /// The catalog the reader has asked to remove, until they confirm.
     @State private var removing: OPDSCatalog?
+    @State private var removalAsked: LocalLibrary.RemovalWarning?
     /// The window's undo manager, so Edit › Undo (⌘Z) takes a removal back.
     @Environment(\.undoManager) private var undoManager
     #if !os(macOS)
@@ -132,6 +133,7 @@ public struct LocalBooksScreen: View {
             } message: { _ in
                 Text(CatalogCopy.removeDetail)
             }
+            .confirmsRemoval($removalAsked) { carryOutRemoval($0) }
             .accessibilityIdentifier("screen.localBooks")
     }
 
@@ -792,9 +794,20 @@ public struct LocalBooksScreen: View {
         #endif
     }
 
+    /// Asks first where the reader's own highlights or bookmarks would go too.
     private func remove(_ uuids: [String]) {
         guard !uuids.isEmpty else { return }
         openRow = nil
+        Task {
+            if let warning = await library.removalWarning(for: uuids) {
+                removalAsked = warning
+            } else {
+                carryOutRemoval(uuids)
+            }
+        }
+    }
+
+    private func carryOutRemoval(_ uuids: [String]) {
         withAnimation(.snappy(duration: 0.25)) { library.remove(uuids, undoManager: undoManager) }
         #if os(macOS)
         selection.subtract(uuids)

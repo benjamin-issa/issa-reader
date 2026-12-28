@@ -400,6 +400,35 @@ struct LocalImportTests {
         #expect(AppModel.removalUndoWindow == .seconds(6))
     }
 
+    /// And before it goes, the reader is told what goes with it. A book with
+    /// nothing of theirs in it goes without a question.
+    @Test("a removal that takes highlights or bookmarks says how many, and one that takes none asks nothing")
+    func removalIsAskedAbout() async throws {
+        let local = try LocalFixtures()
+        defer { local.tearDown() }
+        await local.importAndWait(try local.pick("alice"))
+        await local.importAndWait(try local.pick("readalong"))
+        let plain = try #require(local.library.books.first { $0.title.hasPrefix("Alice") })
+        let marked = try #require(local.library.books.first { !$0.title.hasPrefix("Alice") })
+        let locator = ReadiumLocator(
+            href: "OEBPS/ch01.xhtml", type: "application/xhtml+xml",
+            locations: .init(progression: 0.2, totalProgression: 0.1))
+        let store = try #require(local.library.store)
+        for kind in [Annotation.Kind.highlight, .highlight, .note, .bookmark] {
+            try await store.save(Annotation(bookUUID: marked.uuid, kind: kind, locator: locator, excerpt: "Of the day."))
+        }
+
+        #expect(await local.library.removalWarning(for: [plain.uuid]) == nil)
+        let one = try #require(await local.library.removalWarning(for: [marked.uuid]))
+        #expect(one.uuids == [marked.uuid])
+        #expect(one.title == "Remove “\(marked.title)”?")
+        #expect(one.detail == "Your 3 highlights, 1 bookmark and place will be deleted too.")
+        // Several at once, as the Mac removes them.
+        let both = try #require(await local.library.removalWarning(for: [plain.uuid, marked.uuid]))
+        #expect(both.title == "Remove 2 books?")
+        #expect(Set(both.uuids) == [plain.uuid, marked.uuid])
+    }
+
     @Test("a removal carried out deletes the copy, the place, the marks and the anchor")
     func removeCommitted() async throws {
         let local = try LocalFixtures()

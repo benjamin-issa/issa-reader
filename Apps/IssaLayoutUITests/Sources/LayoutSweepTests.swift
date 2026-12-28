@@ -268,7 +268,7 @@ final class LayoutSweepTests: XCTestCase {
             .tap()
         XCTAssertTrue(app.descendants(matching: .any)["localBooks.empty"].waitForExistence(timeout: 15))
         // Past the undo window, so the toast is not in the picture.
-        Thread.sleep(forTimeInterval: 8)
+        Thread.sleep(forTimeInterval: 17)
         let empty = try app.snapshot()
         assertHorizontallyContained(empty, reference, screen: "localBooksEmpty")
         assertScrollContentFits(empty, reference)

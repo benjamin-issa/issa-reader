@@ -62,6 +62,25 @@ public final class LocalLibrary: ReaderPersistence {
         @MainActor public var spoken: String { LocalBooksCopy.removedSpoken(titles, originalsKept: originalsKept) }
     }
 
+    /// What removing these books would delete that the reader made in them,
+    /// for the question asked first. There is one only where there is
+    /// something to lose besides the book: the file itself can be added again.
+    public struct RemovalWarning: Equatable, Sendable {
+        public let uuids: [String]
+        public let titles: [String]
+        public let highlights: Int
+        public let bookmarks: Int
+        @MainActor public var title: String { LocalBooksCopy.removalTitle(titles) }
+        @MainActor public var detail: String {
+            LocalBooksCopy.removalDetail(highlights: highlights, bookmarks: bookmarks)
+        }
+    }
+
+    /// How long a removal can be taken back. Longer than a download's
+    /// (`AppModel.removalUndoWindow`): that can be fetched again, and what the
+    /// reader made in a book of their own cannot.
+    public static let removalUndoWindow: Duration = .seconds(15)
+
     /// How the import of a book downloaded from a catalog ended.
     public enum DownloadedImport: Equatable, Sendable {
         /// Added, as this book.
@@ -95,7 +114,7 @@ public final class LocalLibrary: ReaderPersistence {
     let store: LibraryStore?
     var importer: LocalBookImporter
     /// How long a removal waits before it is carried out.
-    @ObservationIgnored var undoWindow: Duration = AppModel.removalUndoWindow
+    @ObservationIgnored var undoWindow: Duration = LocalLibrary.removalUndoWindow
     /// How long an added row stays before it goes.
     @ObservationIgnored var addedHold: Duration = .milliseconds(1500)
     /// Mints each new book's uuid. Injectable so a test knows the next one.
@@ -651,6 +670,20 @@ public final class LocalLibrary: ReaderPersistence {
     }
 
     // MARK: - Removing
+
+    /// What to ask before removing these books, or nil when nothing the reader
+    /// made goes with them. A note is a highlight with words of the reader's
+    /// own, and is counted as one.
+    public func removalWarning(for uuids: [String]) async -> RemovalWarning? {
+        let leaving = books.filter { uuids.contains($0.uuid) }
+        var marks: [Annotation] = []
+        for book in leaving { marks += await annotations(for: book.uuid) }
+        guard !marks.isEmpty else { return nil }
+        let bookmarks = marks.count { $0.kind == .bookmark }
+        return RemovalWarning(
+            uuids: leaving.map(\.uuid), titles: leaving.map(\.title),
+            highlights: marks.count - bookmarks, bookmarks: bookmarks)
+    }
 
     /// Takes books off the list at once, and off the device once the undo
     /// window closes. Whatever is reading or narrating them stops now.
