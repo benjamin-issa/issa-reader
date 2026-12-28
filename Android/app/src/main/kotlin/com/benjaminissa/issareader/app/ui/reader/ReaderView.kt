@@ -105,6 +105,8 @@ import com.benjaminissa.issareader.app.reader.narrowSelection
 import com.benjaminissa.issareader.app.reader.placeChapterIndex
 import com.benjaminissa.issareader.app.reader.ReaderOverflow
 import com.benjaminissa.issareader.app.reader.TopBarFit
+import com.benjaminissa.issareader.app.ui.history.HistoryReturnToast
+import com.benjaminissa.issareader.app.ui.history.HistorySheet
 import com.benjaminissa.issareader.app.ui.ask.AskPillState
 import com.benjaminissa.issareader.app.ui.ask.AskSheet
 import com.benjaminissa.issareader.app.ui.ask.AskSparkle
@@ -171,7 +173,7 @@ class ReaderEnvironment(
 )
 
 /** The sheets the reader presents, one at a time. */
-enum class ReaderSheetKind { CONTENTS, SEARCH, MARKS, TYPOGRAPHY, ASK, LOOK_UP }
+enum class ReaderSheetKind { CONTENTS, SEARCH, MARKS, TYPOGRAPHY, ASK, LOOK_UP, HISTORY }
 
 /** The first-run guide's flags, the iPhone's keys. */
 internal const val SEEN_COACH_KEY = "issa.hasSeenReaderCoach"
@@ -510,6 +512,7 @@ fun ReaderView(
         TopBar(
             model, edges.top,
             showsAsk = showsAsk,
+            keepsHistory = environment.app != null && settings.keepsHistory,
             askState = askState,
             indexing = showsAsk && ask != null && ask.isIndexing(uuid),
             onClose = onClose,
@@ -554,6 +557,15 @@ fun ReaderView(
         BookTitleCaption(model, titlePlacement, band = edges.bottom, row = titleRow, overPage = fillsScreen, Modifier.align(Alignment.BottomCenter))
 
         NotePanel(model, windowHeight = maxHeight)
+
+        // Above the footer, whether or not it is showing, so that it does not
+        // jump when the controls go. The player below a fold says it itself.
+        environment.app?.takeIf { tableFold == null }?.let { app ->
+            HistoryReturnToast(
+                uuid, app.history,
+                Modifier.align(Alignment.BottomCenter).padding(bottom = edges.bottom + titleRow + readerBarHeight),
+            )
+        }
 
         if (coachShowing) {
             ReaderCoachOverlay(
@@ -643,6 +655,14 @@ fun ReaderView(
                 LaunchedEffect(Unit) { sheet = null }
             }
         }
+        ReaderSheetKind.HISTORY -> {
+            val history = environment.app?.history
+            if (history != null) {
+                HistorySheet(uuid, history, settings) { sheet = null }
+            } else {
+                LaunchedEffect(Unit) { sheet = null }
+            }
+        }
         ReaderSheetKind.LOOK_UP -> {
             val term = lookedUp
             val dictionary = environment.dictionary
@@ -679,6 +699,7 @@ private fun TopBar(
     model: ReaderModel,
     top: Dp,
     showsAsk: Boolean,
+    keepsHistory: Boolean,
     askState: AskPillState,
     indexing: Boolean,
     onClose: () -> Unit,
@@ -701,7 +722,7 @@ private fun TopBar(
     )
     val overflow = ReaderOverflow.of(
         foldsFind = !fit.showsFind, foldsMarks = !fit.showsMarks,
-        hasNarration = model.hasNarration, offersReadAlong = model.offersReadAlong,
+        hasNarration = model.hasNarration, offersReadAlong = model.offersReadAlong, keepsHistory = keepsHistory,
     )
     Row(
         modifier
@@ -784,6 +805,7 @@ private fun TopBar(
                             ReaderOverflow.Row.MARKS -> "Marks" to Symbols.bookmarkSquare
                             ReaderOverflow.Row.CONTENTS -> "Contents" to Symbols.listBullet
                             ReaderOverflow.Row.STOP_NARRATION -> "Stop Narration" to Symbols.stopCircle
+                            ReaderOverflow.Row.HISTORY -> "Sync history" to Symbols.clockArrowCirclepath
                             // A composable of its own: its words follow a
                             // download, and are its own to be recomposed for.
                             ReaderOverflow.Row.READ_ALONG -> {
@@ -807,6 +829,7 @@ private fun TopBar(
                                     ReaderOverflow.Row.MARKS -> onSheet(ReaderSheetKind.MARKS)
                                     ReaderOverflow.Row.CONTENTS -> onSheet(ReaderSheetKind.CONTENTS)
                                     ReaderOverflow.Row.STOP_NARRATION -> onStopNarration()
+                                    ReaderOverflow.Row.HISTORY -> onSheet(ReaderSheetKind.HISTORY)
                                     ReaderOverflow.Row.READ_ALONG -> Unit
                                 }
                             },

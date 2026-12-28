@@ -259,6 +259,24 @@ class BookHistory internal constructor(private val app: AppModel) {
     var returned: Returned? by mutableStateOf(null)
         private set
 
+    /** The book a way back was asked for in and not found, to say so. */
+    var couldNotReturn: String? by mutableStateOf(null)
+        private set
+
+    /** Whether there is a server to reach just now. */
+    val isOnline: Boolean get() = app.reachability.isOnline.value
+
+    /** [goBack], on the app's own scope: the sheet it was asked from is closing. */
+    fun goBackSoon(bookUuid: String, to: HistoryPlace) {
+        returned = null
+        couldNotReturn = null
+        app.scope.launch { if (!goBack(bookUuid, to)) couldNotReturn = bookUuid }
+    }
+
+    fun undoSoon() {
+        app.scope.launch { undo() }
+    }
+
     /** Where the book is now, whichever has it: the audiobook, or the page. */
     private fun currentPlace(bookUuid: String): HistoryPlace? {
         val listening = app.listening
@@ -304,6 +322,7 @@ class BookHistory internal constructor(private val app: AppModel) {
 
     fun dismissReturned() {
         returned = null
+        couldNotReturn = null
     }
 
     private suspend fun move(bookUuid: String, to: HistoryPlace): Boolean {

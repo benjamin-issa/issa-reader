@@ -21,22 +21,25 @@ class ReaderOverflowTest {
         val foldsMarks: Boolean,
         val hasNarration: Boolean,
         val offersReadAlong: Boolean,
+        val keepsHistory: Boolean,
     )
 
     private val combinations = listOf(false, true).flatMap { find ->
         listOf(false, true).flatMap { marks ->
             listOf(false, true).flatMap { narration ->
-                listOf(false, true).map { Combination(find, marks, narration, it) }
+                listOf(false, true).flatMap { offer ->
+                    listOf(false, true).map { Combination(find, marks, narration, offer, it) }
+                }
             }
         }
     }
 
-    private fun of(c: Combination) = ReaderOverflow.of(c.foldsFind, c.foldsMarks, c.hasNarration, c.offersReadAlong)
+    private fun of(c: Combination) = ReaderOverflow.of(c.foldsFind, c.foldsMarks, c.hasNarration, c.offersReadAlong, c.keepsHistory)
 
     /** No combination makes a menu of one row. */
     @Test
     fun neverOneRow() {
-        assertEquals(16, combinations.size)
+        assertEquals(32, combinations.size)
         for (c in combinations) {
             val overflow = of(c)
             if (overflow is ReaderOverflow.Menu) {
@@ -54,7 +57,7 @@ class ReaderOverflowTest {
                 fail("no menu for $c")
                 continue
             }
-            assertEquals(listOf(Row.CONTENTS, Row.STOP_NARRATION), overflow.rows.takeLast(2))
+            assertEquals(listOf(Row.CONTENTS, Row.STOP_NARRATION), overflow.rows.filter { it != Row.HISTORY }.takeLast(2))
         }
         // On a phone nothing is folded, and that menu is exactly the two.
         assertEquals(
@@ -148,6 +151,24 @@ class ReaderOverflowTest {
                 assertTrue("a read-along row with nothing on offer for $c", Row.READ_ALONG !in overflow.rows)
             }
         }
+    }
+
+    // Sync history's row
+
+    /** Sync history is the last row of every book's menu, and there only while it is kept. */
+    @Test
+    fun historyIsLast() {
+        for (c in combinations) {
+            val overflow = of(c)
+            val rows = (overflow as? ReaderOverflow.Menu)?.rows.orEmpty()
+            assertEquals("for $c", if (c.keepsHistory) 1 else 0, rows.count { it == Row.HISTORY })
+            if (c.keepsHistory) assertEquals("for $c", Row.HISTORY, rows.last())
+        }
+        assertEquals(
+            "a plain ebook, which had a Contents button",
+            ReaderOverflow.Menu(listOf(Row.CONTENTS, Row.HISTORY)),
+            ReaderOverflow.of(foldsFind = false, foldsMarks = false, hasNarration = false, keepsHistory = true),
+        )
     }
 
     // TopBarFit: what the window can hold, which is what feeds the above

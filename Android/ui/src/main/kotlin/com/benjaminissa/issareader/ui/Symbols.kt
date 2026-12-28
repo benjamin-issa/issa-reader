@@ -10,6 +10,8 @@ import androidx.annotation.DrawableRes
  * regenerate rather than editing this file.
  */
 object Symbols {
+    /** `applewatch` */
+    @DrawableRes val applewatch: Int = R.drawable.ms_watch
     /** `arrow.clockwise` */
     @DrawableRes val arrowClockwise: Int = R.drawable.ms_refresh
     /** `arrow.down.circle` */
@@ -22,6 +24,8 @@ object Symbols {
     @DrawableRes val arrowUpArrowDown: Int = R.drawable.ms_swap_vert
     /** `arrow.up.right` */
     @DrawableRes val arrowUpRight: Int = R.drawable.ms_arrow_outward
+    /** `arrow.uturn.backward` */
+    @DrawableRes val arrowUturnBackward: Int = R.drawable.ms_undo
     /** `book` */
     @DrawableRes val book: Int = R.drawable.ms_menu_book
     /** `book.closed` */
@@ -42,6 +46,8 @@ object Symbols {
     @DrawableRes val bubbleLeft: Int = R.drawable.ms_chat_bubble
     /** `building.2` */
     @DrawableRes val building2: Int = R.drawable.ms_apartment
+    /** `car` */
+    @DrawableRes val car: Int = R.drawable.ms_directions_car
     /** `character.book.closed` */
     @DrawableRes val characterBookClosed: Int = R.drawable.ms_dictionary
     /** `chart.bar.fill` */
@@ -68,6 +74,10 @@ object Symbols {
     @DrawableRes val circleFill: Int = R.drawable.ms_circle_fill
     /** `clock` */
     @DrawableRes val clock: Int = R.drawable.ms_schedule
+    /** `clock.arrow.circlepath` */
+    @DrawableRes val clockArrowCirclepath: Int = R.drawable.ms_history
+    /** `cloud` */
+    @DrawableRes val cloud: Int = R.drawable.ms_cloud
     /** `creditcard` */
     @DrawableRes val creditcard: Int = R.drawable.ms_credit_card
     /** `doc` */
@@ -102,6 +112,8 @@ object Symbols {
     @DrawableRes val headphones: Int = R.drawable.ms_headphones
     /** `highlighter` */
     @DrawableRes val highlighter: Int = R.drawable.ms_ink_highlighter
+    /** `icloud.and.arrow.up` */
+    @DrawableRes val icloudAndArrowUp: Int = R.drawable.ms_cloud_upload
     /** `icloud.slash` */
     @DrawableRes val icloudSlash: Int = R.drawable.ms_cloud_off
     /** `info.circle` */

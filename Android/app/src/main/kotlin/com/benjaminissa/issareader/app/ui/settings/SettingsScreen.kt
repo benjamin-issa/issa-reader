@@ -67,6 +67,7 @@ internal object SettingsRoutes {
     const val ROOT = "settings"
     const val CONTROLS = "settings/controls"
     const val READING = "settings/reading"
+    const val HISTORY = "settings/history"
     const val DOWNLOADS = "settings/downloads"
     const val DIAGNOSTICS = "settings/diagnostics"
     const val FONTS = "settings/fonts"
@@ -118,6 +119,7 @@ fun SettingsScreen(onOpenLocalBooks: () -> Unit) {
         composable(SettingsRoutes.READING) {
             ReadingSettingsScreen(environment.settings, onBack = back, onOpenLicences = { navigation.navigate(SettingsRoutes.FONTS) })
         }
+        composable(SettingsRoutes.HISTORY) { HistorySettingsScreen(environment.settings, environment.app.history, onBack = back) }
         composable(SettingsRoutes.DOWNLOADS) { DownloadsScreen(environment.app, onBack = back) }
         composable(SettingsRoutes.DIAGNOSTICS) { DiagnosticsScreen(onBack = back) }
         composable(SettingsRoutes.FONTS) {
@@ -284,6 +286,9 @@ internal fun PaperSectionScope.playbackRows(settings: PlaybackSettings, onNaviga
     }
     row(dividerStart = IconRowDivider) {
         NavigationRow("Reading & highlights", { onNavigate(SettingsRoutes.READING) }, icon = Symbols.textformat)
+    }
+    row(dividerStart = IconRowDivider) {
+        NavigationRow("Sync history", { onNavigate(SettingsRoutes.HISTORY) }, icon = Symbols.clockArrowCirclepath)
     }
     if (includeDownloads) {
         row(dividerStart = IconRowDivider) {

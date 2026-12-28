@@ -28,6 +28,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import com.benjaminissa.issareader.app.local.LocalDevice
 import com.benjaminissa.issareader.app.local.LocalLibrary
+import com.benjaminissa.issareader.app.ui.settings.HistorySettingsScreen
 import com.benjaminissa.issareader.app.ui.settings.ControlsSettingsScreen
 import com.benjaminissa.issareader.app.ui.settings.FontLicencesScreen
 import com.benjaminissa.issareader.app.ui.settings.LicenceTextScreen
@@ -112,6 +113,8 @@ internal fun LocalSettingsContent(
             top == SettingsRoutes.CONTROLS -> ControlsSettingsScreen(environment.settings, onBack = pop, largeTitle = false)
             top == SettingsRoutes.READING ->
                 ReadingSettingsScreen(environment.settings, onBack = pop, onOpenLicences = { push(SettingsRoutes.FONTS) }, largeTitle = false)
+            top == SettingsRoutes.HISTORY ->
+                HistorySettingsScreen(environment.settings, environment.app.history, onBack = pop, largeTitle = false)
             top == SettingsRoutes.FONTS -> FontLicencesScreen(onBack = pop, onOpen = { push(SettingsRoutes.licence(it)) })
             top.startsWith(SettingsRoutes.FONTS + "/") -> LicenceTextScreen(top.removePrefix(SettingsRoutes.FONTS + "/"), onBack = pop)
             else -> LocalSettingsRoot(environment, library, onDone, onConnectServer, push, spaceUsed)

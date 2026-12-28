@@ -54,6 +54,9 @@ import androidx.compose.ui.unit.sp
 import com.benjaminissa.issareader.app.model.NowPlayingController
 import com.benjaminissa.issareader.app.model.PlaybackSettings
 import com.benjaminissa.issareader.app.reader.PendingNarrationStart
+import com.benjaminissa.issareader.app.ui.history.HistorySheet
+import com.benjaminissa.issareader.ui.EInk
+import com.benjaminissa.issareader.app.ui.history.SleepTimerReturn
 import com.benjaminissa.issareader.app.ui.settings.observe
 import com.benjaminissa.issareader.core.Session
 import com.benjaminissa.issareader.core.model.Book
@@ -260,12 +263,23 @@ internal fun PlayerView(
         }
     }
 
+    // The book's sync history, behind the clock beside the moon.
+    val history = nowPlaying.history?.takeIf { settings.keepsHistory }
+    var showsHistory by remember { mutableStateOf(false) }
+    if (showsHistory && history != null) HistorySheet(book.uuid, history, settings) { showsHistory = false }
+
     if (arrangement == PlayerArrangement.LANDSCAPE) {
         LandscapePlayer(
             book, session, coverCache, nowPlayingChapter, scrubber, modifier,
             transport = { Transport(coordinator, settings, nowPlaying, fromPage, pending, ::move) },
             rate = { RateControl(coordinator, settings) },
-            sleep = { SleepTimerControl(sleepTimer) },
+            sleep = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (history != null) HistoryButton { showsHistory = true }
+                    SleepTimerControl(sleepTimer)
+                }
+            },
+            wayBack = { if (history != null) SleepTimerReturn(book.uuid, history) },
         )
         return
     }
@@ -311,6 +325,8 @@ internal fun PlayerView(
             }
         }
 
+        if (history != null) SleepTimerReturn(book.uuid, history)
+
         // The scrubber, its two times, and the book's own line.
         scrubber()
 
@@ -335,6 +351,7 @@ internal fun PlayerView(
         Row(Modifier.fillMaxWidth().padding(horizontal = Metrics.spacing8), verticalAlignment = Alignment.CenterVertically) {
             RateControl(coordinator, settings)
             Spacer(Modifier.weight(1f))
+            if (history != null) HistoryButton { showsHistory = true }
             SleepTimerControl(sleepTimer)
         }
     }
@@ -356,6 +373,7 @@ private fun LandscapePlayer(
     transport: @Composable () -> Unit,
     rate: @Composable () -> Unit,
     sleep: @Composable () -> Unit,
+    wayBack: @Composable () -> Unit,
 ) {
     Row(
         modifier
@@ -403,6 +421,7 @@ private fun LandscapePlayer(
         ) {
             scrubber()
             transport()
+            wayBack()
         }
         Column(
             verticalArrangement = Arrangement.spacedBy(Metrics.spacing16),
@@ -558,6 +577,22 @@ private fun RateControl(coordinator: PlaybackDriving?, settings: PlaybackSetting
     }
 }
 
+/** Where the listener has been in this book: beside the moon, since falling asleep is what most often sends them there. */
+@Composable
+private fun HistoryButton(onClick: () -> Unit) {
+    Box(
+        Modifier
+            .size(EInk.target)
+            .clip(CircleShape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = "Sync history" }
+            .testTag("player.history"),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(painterResource(Symbols.clockArrowCirclepath), contentDescription = null, tint = Palette.symbolTertiary, modifier = Modifier.size(20.dp))
+    }
+}
+
 /**
  * The sleep timer, which belongs to Now Playing rather than this sheet: it has
  * to keep running after the sheet is dismissed. Only when this sheet's book is
@@ -588,7 +623,7 @@ private fun SleepTimerControl(timer: SleepTimer?) {
                     text = { Text(mode.title, style = SystemText.body, color = Palette.ink) },
                     onClick = {
                         open = false
-                        timer?.start(mode)
+                        timer?.choose(mode)
                     },
                 )
             }

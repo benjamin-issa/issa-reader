@@ -2,6 +2,11 @@ package com.benjaminissa.issareader.app.ui
 
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -74,9 +79,16 @@ class EInkShellTest {
     private fun tooSmall(node: SemanticsNode): Boolean =
         minOf(node.size.width, node.size.height) < floor && minOf(node.touchBoundsInRoot.width, node.touchBoundsInRoot.height) < floor
 
+    /**
+     * In view, all of it. A list builds a row or two past its edge, and a row
+     * there, or cut off by the edge, has no more of a target than shows.
+     */
+    private fun inView(node: SemanticsNode): Boolean = node.boundsInRoot.run { width >= node.size.width && height >= node.size.height } &&
+        node.touchBoundsInRoot.bottom < (node.root?.semanticsOwner?.rootSemanticsNode?.size?.height ?: 0)
+
     private fun assertTargets(screen: String) {
         driver.settle()
-        val small = compose.onAllNodes(hasClickAction()).fetchSemanticsNodes().filter(::tooSmall)
+        val small = compose.onAllNodes(hasClickAction()).fetchSemanticsNodes().filter { inView(it) && tooSmall(it) }
         assertTrue(
             "$screen has targets under 48 dp: " + small.map { "${it.config} at ${it.size}" },
             small.isEmpty(),
@@ -91,6 +103,10 @@ class EInkShellTest {
         assertTargets("Library")
         driver.tab("Settings")
         assertTargets("Settings")
+        // And the switch below its first screenful.
+        compose.onNodeWithTag("screen.settings").performScrollToNode(hasTestTag("settings.einkMode"))
+        assertTrue(compose.onAllNodes(hasClickAction()).fetchSemanticsNodes().any { it.config.getOrNull(SemanticsProperties.Role) == Role.Switch && inView(it) })
+        assertTargets("Settings, further down")
         driver.tab("Library")
         environment.app.requestBook(SweepScreenshotTest.TIME_WAR, AppModel.PendingBook.Destination.DETAILS)
         driver.waitForNode(hasText("Rate"))

@@ -127,7 +127,11 @@ object Sweep {
         )
         val covers = CoverCache(File(root, "caches/Covers"))
         val nowPlaying = NowPlayingController(scope)
+        // As the graph wires them.
+        app.nowPlayingController = nowPlaying
+        nowPlaying.history = app.history
         val settings = PlaybackSettings(defaults)
+        app.history.keeping = { settings.historyKeeping }
         val fonts = ReaderFonts(ApplicationProvider.getApplicationContext())
         // The reader's services, as the graph hands the app its own: a book
         // opened here lays out in the real reader and plays into nothing.
