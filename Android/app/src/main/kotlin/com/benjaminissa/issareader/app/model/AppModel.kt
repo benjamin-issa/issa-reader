@@ -4504,8 +4504,13 @@ class AppModel(
                         "server" to (place.locator.totalProgression?.let(::format4) ?: "none"),
                     ),
                 )
-                // The marks were set by the place that gave way.
+                // The marks were set by the place that gave way, and so was the
+                // audio anchor: newer than the server's place, it would start
+                // the next listen from where this one was.
                 for (audio in listOf(false, true)) positionGuards.remove(positionGuardKey(old.uuid, audio))
+                scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                    runCatchingCancellable { store?.deleteAudioAnchor(old.uuid) }
+                }
             }
             readers[old.uuid]?.checkLatestPlace(force = true)
             if (listeningBook?.uuid == old.uuid && (old.position != null || startedWithNoPlace == old.uuid)) {

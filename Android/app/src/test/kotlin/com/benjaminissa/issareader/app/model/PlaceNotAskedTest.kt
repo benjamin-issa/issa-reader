@@ -7,6 +7,7 @@ import com.benjaminissa.issareader.app.reader.PageSize
 import com.benjaminissa.issareader.app.reader.ReaderModel
 import com.benjaminissa.issareader.app.temporaryDirectory
 import com.benjaminissa.issareader.app.waitUntil
+import com.benjaminissa.issareader.core.model.AudioAnchor
 import com.benjaminissa.issareader.core.model.ReadiumLocator
 import com.benjaminissa.issareader.core.networking.Endpoint
 import com.benjaminissa.issareader.core.store.LibraryStore
@@ -114,7 +115,9 @@ class PlaceNotAskedTest : AppSuite() {
         turnPages(3)
         val kept = checkNotNull(place) { "a chapter read offline was not kept" }
         assertEquals("and not queued over a place nobody has asked about", 0, waiting())
-        assertEquals("the place outlives the app", kept.timestamp, store.allBooks().first { it.uuid == uuid }.position?.timestamp)
+        val stored = store.allBooks().first { it.uuid == uuid }.position
+        assertEquals("the place outlives the app", kept.timestamp, stored?.timestamp)
+        assertEquals("and so does its not having been asked about", true, stored?.unchecked)
 
         comeBack(null)
         app.cameBackOnline()
@@ -204,12 +207,14 @@ class PlaceNotAskedTest : AppSuite() {
         assertTrue(app.writePosition(audio(0.2), now + 15_000, uuid, PositionOrigin.DERIVED))
         assertEquals("listened to on a plane, and kept", 0.2, place?.locator?.totalProgression ?: 0.0, 0.0001)
         assertEquals(0, waiting())
+        store.setAudioAnchor(AudioAnchor("Audio/01.mp3", offset = 42.0, writtenAt = now / 1000 + 15), uuid)
 
         comeBack(LatestPlaceStage.laterChapter(model.also { m -> m.open(PageSize(340.0, 560.0)) }))
         app.cameBackOnline()
         assertEquals(emptyList<String>(), sent())
         assertEquals(0.6, place?.locator?.totalProgression ?: 0.0, 0.0001)
         assertFalse(place?.locator?.isAudioScaled ?: true)
+        assertTrue("the next listen would start from the place that gave way", waitUntil { store.audioAnchor(uuid) == null })
     } }
 
     @Test
