@@ -276,6 +276,28 @@ struct CoverRedirectTests {
         #expect(await tokens.invalidations == 1)
     }
 
+    /// And of a request the server did not answer there and then, it is no
+    /// verdict: the redirect dropped the bearer, and the 401 is what anyone
+    /// would be told. A server that sends its plain-HTTP address on to HTTPS
+    /// signed every reader out that way (IR-21).
+    @Test("a 401 after a redirect keeps the token on a JSON route and a download too")
+    func redirectedUnauthorizedKeepsTheTokenEverywhere() async throws {
+        let server = StubServer(covers: .redirectToImages)
+        let tokens = SpyTokens()
+        let api = client(for: server, tokens: tokens)
+        let redirected = Endpoint.cover("0f0e0d0c-0b0a-4908-8706-050403020100")
+
+        await #expect(throws: StorytellerError.transport("Something other than your server answered.")) {
+            let _: User = try await api.get(redirected)
+        }
+        let file = FileManager.default.temporaryDirectory.appending(path: "redirected-\(UUID().uuidString)")
+        await #expect(throws: StorytellerError.notAuthenticated) {
+            try await api.download(redirected, to: file)
+        }
+        #expect(await tokens.invalidations == 0)
+        #expect(server.seenPaths.filter { $0.hasPrefix("/api/v2/images/") }.count == 2, "the redirects were not followed")
+    }
+
     /// Behind a proxy at `/storyteller`, the server's root-relative `Location`
     /// resolves outside the mount, onto whatever else the proxy serves.
     @Test("a server mounted under a sub-path is followed inside its mount")

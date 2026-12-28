@@ -39,6 +39,8 @@ final class LifecycleServer: URLProtocol, @unchecked Sendable {
         var holding: Set<String> = []
         var held: [String: [@Sendable () -> Void]] = [:]
         var heldCounts: [String: Int] = [:]
+        /// The host every plain-HTTP request is sent on to, over HTTPS.
+        var leadsTo: String?
     }
 
     private static let lock = NSLock()
@@ -73,6 +75,13 @@ final class LifecycleServer: URLProtocol, @unchecked Sendable {
         let tokens = LifecycleTokens()
         if let token { tokens.write(token, account: server.absoluteString) }
         return Session(serverURL: server, keychain: tokens, session: transport())
+    }
+
+    /// Sends every request made to the server's plain-HTTP address on to
+    /// HTTPS, at `host` or its own, as a proxy in front of it does. The
+    /// request that follows carries no bearer, as URLSession's never does.
+    static func sendHTTPOn(from server: URL, to host: String? = nil) {
+        lock.withLock { hosts[key(server)]?.leadsTo = host ?? key(server) }
     }
 
     /// The next answers to `/api/v2/user`, whoever asks, before the reader's.
@@ -128,6 +137,22 @@ final class LifecycleServer: URLProtocol, @unchecked Sendable {
         let bearer = request.value(forHTTPHeaderField: "Authorization")
             .map { $0.replacingOccurrences(of: "Bearer ", with: "") }
         let path = url.path
+        if url.scheme == "http", let leads = Self.lock.withLock({ Self.hosts[host]?.leadsTo }) {
+            var components = URLComponents(url: url, resolvingAgainstBaseURL: false)!
+            components.scheme = "https"
+            components.host = leads
+            components.port = nil
+            var next = URLRequest(url: components.url!)
+            next.httpMethod = method
+            let response = HTTPURLResponse(
+                url: url, statusCode: 308, httpVersion: nil,
+                headerFields: ["Location": components.url!.absoluteString])!
+            client?.urlProtocol(self, wasRedirectedTo: next, redirectResponse: response)
+            // For a task that does not follow it, which ends on the redirect.
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocolDidFinishLoading(self)
+            return
+        }
         let (deferred, status, body): (Bool, Int, Data) = Self.lock.withLock {
             Self.hosts[host]?.log.append(Request(method: method, path: path, bearer: bearer))
             var scripted: Int?

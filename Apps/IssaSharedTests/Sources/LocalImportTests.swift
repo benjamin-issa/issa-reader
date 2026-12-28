@@ -389,6 +389,17 @@ struct LocalImportTests {
         #expect(FileManager.default.fileExists(atPath: local.library.files(for: book.uuid).epub.path))
     }
 
+    /// IR-10: what the reader made in a book goes with it for good, so the
+    /// chance to take the removal back is longer than a download's, which can
+    /// be fetched again.
+    @Test("a removal can be taken back for fifteen seconds")
+    func removalWaitsLongEnough() throws {
+        let local = try LocalFixtures()
+        defer { local.tearDown() }
+        #expect(local.library.undoWindow == .seconds(15))
+        #expect(AppModel.removalUndoWindow == .seconds(6))
+    }
+
     @Test("a removal carried out deletes the copy, the place, the marks and the anchor")
     func removeCommitted() async throws {
         let local = try LocalFixtures()
