@@ -16,9 +16,9 @@ public final class HistoryRecorder {
     /// Presses this close together are one.
     public static let togetherMilliseconds: Double = 10 * 1000
     /// How long a line is kept.
-    public static let keptMilliseconds: Double = 30 * 24 * 60 * 60 * 1000
+    public nonisolated static let keptMilliseconds: Double = 30 * 24 * 60 * 60 * 1000
     /// The most lines kept for one book: more than eighty hours of listening.
-    public static let mostPerBook = 1000
+    public nonisolated static let mostPerBook = 1000
 
     /// A row that may yet be added to: the skip or the jump just made.
     private final class Row {

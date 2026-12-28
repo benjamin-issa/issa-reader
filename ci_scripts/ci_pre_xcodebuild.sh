@@ -12,6 +12,26 @@ set -euo pipefail
 
 [ "${CI_WORKFLOW:-}" = Checks ] || exit 0
 [ "${CI_XCODEBUILD_ACTION:-}" = build ] || exit 0
+
+# A trial, for one run: can this Mac start simulators for a script here?
+if [ "${CI_PRODUCT_PLATFORM:-}" = tvOS ]; then
+    (
+        date; df -h /Volumes/workspace | tail -1; sysctl -n hw.memsize; which node brew xcodegen python3 || true
+        for name in ISSA_LIVE_HOST ISSA_LIVE_USER ISSA_LIVE_PASSWORD; do
+            [ -n "${!name:-}" ] && echo "$name is set" || echo "$name is not set"
+        done
+        python3 -c 'import PIL' && echo "Pillow is here"
+        xcrun simctl list runtimes
+        xcrun simctl list devicetypes | grep -E "SE \(3rd|17 Pro|Duo|Series 12|Ultra 4|iPad Pro 11|TV 4K"
+        udid=$(xcrun simctl create trial com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro \
+            "$(xcrun simctl list runtimes -j | python3 -c 'import json,sys; print([r["identifier"] for r in json.load(sys.stdin)["runtimes"] if r["platform"]=="iOS"][-1])')")
+        date; xcrun simctl bootstatus "$udid" -b | tail -2; date
+        xcrun simctl io "$udid" screenshot /tmp/trial.png && ls -l /tmp/trial.png
+        xcrun simctl delete "$udid"
+        mkdir -p "$CI_DERIVED_DATA_PATH/Build/Products/release-checks" && cp /tmp/trial.png "$CI_DERIVED_DATA_PATH/Build/Products/release-checks/"
+    ) 2>&1 || echo "the trial stopped early"
+    exit 0
+fi
 [ "${CI_PRODUCT_PLATFORM:-}" = macOS ] || exit 0
 
 cd "${CI_PRIMARY_REPOSITORY_PATH:?}"
