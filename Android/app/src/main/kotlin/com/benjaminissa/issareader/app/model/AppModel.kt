@@ -27,6 +27,7 @@ import com.benjaminissa.issareader.core.model.StandInMapping
 import com.benjaminissa.issareader.core.model.Book
 import com.benjaminissa.issareader.core.model.ReadiumLocator
 import com.benjaminissa.issareader.core.model.Status
+import com.benjaminissa.issareader.core.model.StoredPosition
 import com.benjaminissa.issareader.core.model.User
 import com.benjaminissa.issareader.core.model.asProgression
 import com.benjaminissa.issareader.core.networking.ApiClient
@@ -1131,7 +1132,9 @@ class AppModel(
                     mine.reconciled(fresh, keepingStatus = keepsLocal(MutationQueue.Kind.STATUS, fresh.uuid, fence))
                 }
                 val merged = catalogue.shelf(fresh, books)
+                val before = books
                 books = merged
+                heedServersPlaces(before, merged)
                 catalogueApplied = true
                 lastCatalogue = LastCatalogue(generation, catalogue.failures.size)
                 reseedGuards(merged)
@@ -1166,6 +1169,8 @@ class AppModel(
                     runCatching { store?.replaceCatalogue(fresh, catalogue.unreadable, prunes = !catalogue.hasUnnamedRows) }
                     if (catalogueGeneration != generation) return@launch
                     runCatching { store?.replaceRatings(ratingsToPersist) }
+                    if (catalogueGeneration != generation) return@launch
+                    sendSettledPlaces(before, merged)
                     if (catalogueGeneration != generation) return@launch
                     drainPendingWrites()
                 }
@@ -1304,6 +1309,7 @@ class AppModel(
             refreshLibrary()
         } else {
             drainPendingWrites()
+            checkKeptPlaces()
         }
     }
 
@@ -2816,6 +2822,16 @@ class AppModel(
         model.loadStoredAnnotations = { if (catalogueGeneration != generation) emptyList() else annotations(bookUuid) }
         model.onSaveAnnotation = { if (catalogueGeneration == generation) save(it) }
         model.onDeleteAnnotation = { if (catalogueGeneration == generation) delete(it) }
+        // Not awaited, since settling can send a place and the page is waiting
+        // to open; but begun at once, so the book has the answer before the
+        // reader can turn a page. Taken in after one, it would overrule a page
+        // turned by someone who had already been shown it.
+        model.onServerPlace = { theirs ->
+            if (catalogueGeneration == generation) {
+                scope.launch(start = CoroutineStart.UNDISPATCHED) { settlePlace(bookUuid, theirs) }
+            }
+        }
+        model.placeIsUnchecked = { catalogueGeneration == generation && placeIsUnchecked(bookUuid) }
         model.publishReading = { snapshot ->
             if (catalogueGeneration == generation) snapshot.publish(book, session, currentBookPublisher)
         }
@@ -4215,12 +4231,15 @@ class AppModel(
      * and persists it, so a chapter read offline and then killed comes back
      * where it was.
      */
-    suspend fun recordPosition(locator: ReadiumLocator, timestamp: Double, bookUuid: String) {
+    suspend fun recordPosition(locator: ReadiumLocator, timestamp: Double, bookUuid: String, unchecked: Boolean = false) =
+        updatePosition(bookUuid) { it.adopting(locator, timestamp, unchecked) }
+
+    private suspend fun updatePosition(bookUuid: String, change: (Book) -> Book) {
         val index = books.indexOfFirst { it.uuid == bookUuid }
         if (index < 0) return
         val generation = catalogueGeneration
         val shelvedOn = LibraryArrangement.stage(books[index])
-        val updated = books[index].adopting(locator, timestamp)
+        val updated = change(books[index])
         books = books.toMutableList().also { it[index] = updated }
         // A book with no status is shelved by its position, so this write can
         // move it to another shelf: the whole rebuild then, the cheap one
@@ -4281,11 +4300,14 @@ class AppModel(
         val stored = book.position?.locator
         val mark = positionGuards[key]?.highWater ?: seededGuard(book, true).highWater
         if (trusted) {
+            startedWithNoPlace = null
             // Released at the mark it already held, never lowered.
             if (positionGuards[key]?.awaitingChoice == true) positionGuards[key] = seededGuard(book, true, mark)
             return
         }
-        // A book with no stored position anywhere has nothing to lose.
+        // A book with no stored position anywhere has nothing to lose, unless
+        // the server turns out to hold one ([heedServersPlaces]).
+        startedWithNoPlace = book.uuid.takeIf { book.position == null }
         if (book.position == null) return
         positionGuards[key] = seededGuard(book, true, mark, awaitingChoice = true)
         IssaLog.warning(
@@ -4297,6 +4319,9 @@ class AppModel(
             ),
         )
     }
+
+    /** The book whose listening began at the front because no place was known for it, here or anywhere. */
+    private var startedWithNoPlace: String? = null
 
     /** Why each clock's last refused write was refused, so a refusal is a line in the log, not a state it repeats. */
     private val refusalsLogged = mutableMapOf<String, String>()
@@ -4357,8 +4382,16 @@ class AppModel(
         }
         // Locally first, then the queue: the queue ends in a drain that can
         // wait on the network, and a page turned offline must be kept.
-        recordPosition(locator, timestamp, bookUuid)
+        val unchecked = placeIsUnchecked(bookUuid)
+        recordPosition(locator, timestamp, bookUuid, unchecked)
         if (catalogueGeneration != generation) return false
+        if (unchecked) return checkKeptPlace(bookUuid)
+        return sendPosition(locator, timestamp, bookUuid)
+    }
+
+    /** Queues a place for the server, and files the book as the server would have. */
+    private suspend fun sendPosition(locator: ReadiumLocator, timestamp: Double, bookUuid: String): Boolean {
+        val generation = catalogueGeneration
         enqueue(
             MutationQueue.Kind.POSITION, bookUuid,
             MutationDrain.PositionPayload(locator, timestamp), MutationDrain.PositionPayload.serializer(),
@@ -4367,6 +4400,133 @@ class AppModel(
         if (catalogueGeneration != generation) return false
         advanceStatusIfUnset(locator, bookUuid)
         return catalogueGeneration == generation
+    }
+
+    /**
+     * Whether this book's place on the server is unknown here: nothing is held
+     * for it, or only a place written before the server could be asked.
+     *
+     * "Nothing held" reads the same whether the reader has never opened the
+     * book or read half of it on another device since the last refresh, and
+     * only the server can say which. A book opened with no signal used to have
+     * its front page saved as the newest place, and that replaced the real one
+     * on every device once the queue drained (IR-11).
+     */
+    internal fun placeIsUnchecked(bookUuid: String): Boolean {
+        if (session == null) return false
+        val book = catalogueBook(bookUuid) ?: return false
+        return book.position?.let { it.unchecked == true } ?: true
+    }
+
+    /**
+     * Asks about the place just written without knowing the server's.
+     *
+     * @return whether that place still stands.
+     */
+    private suspend fun checkKeptPlace(bookUuid: String): Boolean {
+        val generation = catalogueGeneration
+        val kept = catalogueBook(bookUuid)?.position?.timestamp
+        askAboutPlace(bookUuid)
+        return catalogueGeneration == generation && catalogueBook(bookUuid)?.position?.timestamp == kept
+    }
+
+    /** Asks again about every place kept here unsent, until one gets no answer. */
+    private suspend fun checkKeptPlaces() {
+        for (book in books.filter { it.position?.unchecked == true }) if (!askAboutPlace(book.uuid)) return
+    }
+
+    /**
+     * Asks the server what place it holds for a book, and settles it with the
+     * one here. With no answer the place stays on the device, unsent, and is
+     * asked about again: at the next write, when the network comes back, and
+     * by every refresh.
+     *
+     * @return whether the server answered.
+     */
+    private suspend fun askAboutPlace(bookUuid: String): Boolean {
+        val session = session ?: return false
+        // As for a drain: nobody knows whose places this token would read.
+        if (!identityIsKnown(session)) {
+            retryIdentityIfFailed()
+            return false
+        }
+        val generation = catalogueGeneration
+        var answered = false
+        var theirs: StoredPosition? = null
+        BoundedWait.run(latestPlaceWait, scope) {
+            runCatchingCancellable {
+                theirs = ProgressService(session.client).current(bookUuid)
+                answered = true
+            }
+        }
+        if (catalogueGeneration != generation) return false
+        if (!answered) {
+            IssaLog.info("place kept on this device: the server has not said what it holds", mapOf("book" to bookUuid))
+            return false
+        }
+        settlePlace(bookUuid, theirs)
+        return true
+    }
+
+    /** Takes in what the server says it holds for a book, null for nothing, where that was unknown here. */
+    internal suspend fun settlePlace(bookUuid: String, theirs: StoredPosition?) {
+        if (!placeIsUnchecked(bookUuid)) return
+        val generation = catalogueGeneration
+        val before = catalogueBook(bookUuid) ?: return
+        val after = before.settling(theirs)
+        if (after == before) return
+        heedServersPlaces(listOf(before), listOf(after))
+        updatePosition(bookUuid) { it.settling(theirs) }
+        if (catalogueGeneration == generation) sendSettledPlaces(listOf(before), listOf(after))
+    }
+
+    /**
+     * Where the server's place has taken over from none here, or from one
+     * written without knowing it, whatever is open is somewhere else in the
+     * book. The page asks its reader, holding its saves until they answer; the
+     * audiobook writes nothing more until its listener chooses a place.
+     *
+     * Not suspending, and called with the catalogue's change: a page turned in
+     * between would be saved over the place its reader has not been told of.
+     */
+    private fun heedServersPlaces(before: List<Book>, after: List<Book>) {
+        val now = after.associateBy { it.uuid }
+        for (old in before) {
+            if (old.position != null && old.position?.unchecked != true) continue
+            val book = now[old.uuid] ?: continue
+            val place = book.position ?: continue
+            if (place.timestamp == old.position?.timestamp) continue
+            if (old.position != null) {
+                IssaLog.info(
+                    "the server's place taken over one written without it",
+                    mapOf(
+                        "book" to old.uuid, "here" to (old.progress?.let(::format4) ?: "none"),
+                        "server" to (place.locator.totalProgression?.let(::format4) ?: "none"),
+                    ),
+                )
+                // The marks were set by the place that gave way.
+                for (audio in listOf(false, true)) positionGuards.remove(positionGuardKey(old.uuid, audio))
+            }
+            readers[old.uuid]?.checkLatestPlace(force = true)
+            if (listeningBook?.uuid == old.uuid && (old.position != null || startedWithNoPlace == old.uuid)) {
+                prepareListeningGuard(book, trusted = false)
+            }
+        }
+    }
+
+    /** Sends the places kept on this device that an answer from the server has let stand. */
+    private suspend fun sendSettledPlaces(before: List<Book>, after: List<Book>) {
+        val generation = catalogueGeneration
+        val now = after.associateBy { it.uuid }
+        for (old in before) {
+            val kept = old.position?.takeIf { it.unchecked == true } ?: continue
+            val place = now[old.uuid]?.position ?: continue
+            if (place.unchecked == true || place.timestamp != kept.timestamp) continue
+            // Read on since, and that place has gone ahead of this one.
+            if (catalogueBook(old.uuid)?.position?.timestamp != kept.timestamp) continue
+            sendPosition(place.locator, place.timestamp, old.uuid)
+            if (catalogueGeneration != generation) return
+        }
     }
 
     /**
@@ -4483,9 +4643,11 @@ class AppModel(
         val reconciledFrom = books[index]
         val updated = reconciledFrom.reconciled(fresh, keepingStatus = keepsLocal(MutationQueue.Kind.STATUS, book.uuid, fence))
         books = books.toMutableList().also { it[index] = updated }
+        heedServersPlaces(listOf(reconciledFrom), listOf(updated))
         reseedGuards(listOf(updated))
         // Most appearances learn nothing: only a changed book pays for the rebuild.
         if (updated != reconciledFrom) rebuildDerived()
+        sendSettledPlaces(listOf(reconciledFrom), listOf(updated))
     }
 
     // Last in the class body, after every property it touches: Kotlin runs

@@ -250,6 +250,9 @@ class ScriptedServer : StubServer({ request -> scriptedAnswer(this, request) }) 
     /** What `GET path` answers from now on. */
     fun answer(path: String, status: Int = 200, json: Any?) = synchronized(answers) { answers[path] = Answer.json(json, status) }
 
+    /** Fails every read of [path] from now on as a lost connection would, until it is given an answer. */
+    fun lose(path: String) = synchronized(answers) { answers[path] = Answer.lostConnection }
+
     /** Fails every write from now on as a lost connection would. */
     fun refuseWrites() {
         refusesWrites = true

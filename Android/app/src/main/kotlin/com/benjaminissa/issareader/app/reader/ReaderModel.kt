@@ -210,6 +210,22 @@ class ReaderModel(
      */
     internal var fetchLatestPosition: (suspend () -> StoredPosition?)? = null
 
+    /**
+     * Whether the place just written is being kept on the device until the
+     * server says what it holds. Installed by the app; see
+     * `AppModel.placeIsUnchecked`.
+     */
+    internal var placeIsUnchecked: (() -> Boolean)? = null
+
+    /** Tells the app what the server said it holds for this book as it opened, null for nothing. */
+    internal var onServerPlace: ((StoredPosition?) -> Unit)? = null
+
+    /** When this reader's last accepted write was stamped, sent or kept. */
+    private var lastWrittenStamp: Double? = null
+
+    /** False when the last open could not ask the server where the reader was. */
+    private var storedPlaceIsKnown = true
+
     /** The check under way, so a test can wait for it. */
     internal var latestPlaceJob: Job? = null
 
@@ -259,13 +275,16 @@ class ReaderModel(
      * playing (the voice is the live place), while a check or an offer is
      * already up, and within [latestPlaceRecheckMillis] of the last check
      * unless saves are being held, which only a new check can let go of.
+     *
+     * @param force ask however recent the last check: the server is known to
+     *   hold a place this reader has not been shown.
      */
-    internal fun checkLatestPlace() {
+    internal fun checkLatestPlace(force: Boolean = false) {
         if (phase != Phase.Ready || isLocal || isPlaying) return
         val fetch = fetchLatestPosition ?: return
         if (latestPlaceJob?.isActive == true || latestPlaceOffer != null) return
         val last = lastLatestPlaceCheck
-        if (!holdsSavesForLatestPlace && last != null && System.nanoTime() - last < latestPlaceRecheckMillis * 1_000_000) return
+        if (!force && !holdsSavesForLatestPlace && last != null && System.nanoTime() - last < latestPlaceRecheckMillis * 1_000_000) return
         holdsSavesForLatestPlace = true
         latestPlaceGeneration += 1
         val generation = latestPlaceGeneration
@@ -292,7 +311,7 @@ class ReaderModel(
     private suspend fun decideLatestPlace(latest: StoredPosition?, generation: Int) {
         lastLatestPlaceCheck = System.nanoTime()
         val known = knownPlaceStamp
-        if (latest == null || (known != null && latest.timestamp <= known)) {
+        if (latest == null || (known != null && latest.timestamp <= known) || latest.timestamp == lastWrittenStamp) {
             noteLatestPlace(if (latest == null) "unavailable" else "notNewer")
             releaseLatestPlaceHold()
             return
@@ -1644,9 +1663,18 @@ class ReaderModel(
             // chapter that would not open put the reader at the front, and
             // closing the book there must not write the front over the place
             // they were really at. A deliberate turn still saves.
-            settledPlace = if (stored == null) null else placeOffset?.let { SettledPlace(chapterIndex, it, null, null) }
-            // The newest place this reader knows of is the one it opened on.
-            stored?.let { adoptPlaceStamp(it.timestamp) }
+            // And when the server could not be asked, the front of the book is
+            // where this open landed for want of an answer, not a place the
+            // reader chose: saved on closing, it replaced the real one on every
+            // device (IR-11).
+            settledPlace = if (stored == null && storedPlaceIsKnown) {
+                null
+            } else {
+                placeOffset?.let { SettledPlace(chapterIndex, it, null, null) }
+            }
+            // The newest place this reader knows of is the one it opened on,
+            // unless that was written without knowing the server's.
+            stored?.takeIf { it.unchecked != true }?.let { adoptPlaceStamp(it.timestamp) }
             phase = Phase.Ready
             // Said once the book is open, so the banner has a page to sit on.
             if (keptPlace) chapterNotice = ChapterNotice(PLACE_KEPT)
@@ -1786,12 +1814,17 @@ class ReaderModel(
      * server, reconciled by timestamp against the copy held here — a newer
      * position can still be undrained in the queue — and falls back to it when
      * the fetch fails; a local book asks the device store.
+     *
+     * Null when there is none. [storedPlaceIsKnown] then says whether the
+     * server said so, or could not be asked.
      */
     private suspend fun resolveStoredPosition(): StoredPosition? = when (val source = source) {
         is Source.Local -> loadStoredPosition?.invoke() ?: book.position
         is Source.Server -> try {
+            storedPlaceIsKnown = true
             val server = ProgressService(source.session.client).current(book.uuid)
-            val mine = book.position
+            onServerPlace?.invoke(server)
+            val mine = book.settling(server).position
             if (mine != null && (server?.let { mine.timestamp > it.timestamp } ?: true)) mine else server
         } catch (e: CancellationException) {
             throw e
@@ -1800,6 +1833,7 @@ class ReaderModel(
                 "stored position fetch", e,
                 mapOf("book" to book.title, "fallback" to if (book.position == null) "none" else "local"),
             )
+            storedPlaceIsKnown = false
             book.position
         }
     }
@@ -4309,7 +4343,10 @@ class ReaderModel(
         // Nothing newer has claimed the place since: it was never taken.
         if (!accepted && placeWrites == write) settledPlace = previousPlace
         // A place this reader wrote is not news when the server hands it back.
-        if (accepted) adoptPlaceStamp(timestamp)
+        // One kept on the device until the server is asked is no answer to
+        // whatever the server turns out to hold.
+        if (accepted) lastWrittenStamp = timestamp
+        if (accepted && placeIsUnchecked?.invoke() != true) adoptPlaceStamp(timestamp)
         if (accepted && saving.origin == PositionOrigin.CHOSEN) voiceWasPlaced = false
         // Only a position that was actually taken reaches the widget.
         if (accepted) publish()
