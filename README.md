@@ -123,16 +123,22 @@ Tools/
   design    the app icon's SVG masters and spec
 ```
 
-The Xcode project is generated: edit `project.yml` (the Watch's targets are in
-`project.watch.yml`, which it includes), then `xcodegen generate`. It is not
-committed.
+The Xcode project is generated from `project.yml` (the Watch's targets are in
+`project.watch.yml`, which it includes) and committed. Change targets and
+settings there: a change made in Xcode is lost at the next generation.
+
+Run `xcodegen generate` after changing either file, after adding, moving or
+deleting a file under `Apps/`, or after updating a package, and commit what it
+changes. `scripts/xcode-project.py check` says whether the committed project is
+up to date. If it conflicts in a merge, do not merge it by hand: resolve the
+other files, run `xcodegen generate`, and `git add IssaReader.xcodeproj`.
 
 ## Getting started
 
 ```bash
-brew install xcodegen
-xcodegen generate
-swift test          # the package suites; no server needed
+open IssaReader.xcodeproj
+swift test             # the package suites; no server needed
+brew install xcodegen  # only to change the project (see "Layout")
 ```
 
 To sign and run on a device, create `Signing.local.xcconfig` next to

@@ -173,7 +173,12 @@ if [ "$ONLY" != packages ]; then
   # themselves skipped, which fails a release run.
   echo "▸ IssaSharedTests on a new $DEVICE_TYPE simulator"
   command -v xcodegen >/dev/null || { fail "IssaSharedTests: xcodegen not found"; exit 1; }
-  xcodegen generate >/dev/null
+  # Regenerates the project too, so the suite runs on the right one either way.
+  if scripts/xcode-project.py check; then
+    pass "IssaReader.xcodeproj: the committed project is up to date"
+  else
+    fail "IssaReader.xcodeproj: the committed project is out of date (commit the regenerated one)"
+  fi
   UDID=$(xcrun simctl create "issa-release-tests-$$" "$DEVICE_TYPE" "$RUNTIME")
   xcrun simctl bootstatus "$UDID" -b > "$OUT/boot.log" 2>&1
   set +e
