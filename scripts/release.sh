@@ -230,15 +230,18 @@ private_api_guard_selftest() {
     return 0
 }
 
-# The build-number bump edits a tracked file. A failure anywhere downstream used
-# to leave it bumped on disk, so a failed archive silently consumed a build
-# number and the next run started from the wrong one.
+# The build-number bump edits two tracked files: project.yml, and the Xcode
+# project generated from it. A failure anywhere downstream used to leave it
+# bumped on disk, so a failed archive silently consumed a build number and the
+# next run started from the wrong one.
 PROJECT_YML_BACKUP=""
 restore_project_yml() {
     [ -n "$PROJECT_YML_BACKUP" ] || return 0
     [ -f "$PROJECT_YML_BACKUP" ] || return 0
     mv "$PROJECT_YML_BACKUP" "$ROOT/project.yml"
     echo "project.yml: build number restored — this run did not consume one" >&2
+    (cd "$ROOT" && xcodegen generate --quiet >/dev/null) \
+        || echo "warning: IssaReader.xcodeproj still has the new number; run xcodegen generate" >&2
     PROJECT_YML_BACKUP=""
 }
 trap restore_project_yml EXIT
@@ -290,6 +293,9 @@ for platform in "${REQUESTED[@]}"; do
     [ -n "$(scheme_for "$platform")" ] || { echo "unknown platform: $platform" >&2; exit 1; }
 done
 
+# Before the dirty-tree warning, which a project that was out of date sets off.
+command -v xcodegen >/dev/null || { echo "xcodegen not found" >&2; exit 1; }
+xcodegen generate >/dev/null
 if [ -n "$(git status --porcelain)" ]; then
     echo "warning: the working tree is dirty; the build will not match any commit" >&2
 fi
@@ -338,7 +344,6 @@ if [ "$BUILD" != "$CURRENT" ]; then
     echo "project.yml: CURRENT_PROJECT_VERSION $CURRENT → $BUILD"
 fi
 
-command -v xcodegen >/dev/null || { echo "xcodegen not found" >&2; exit 1; }
 xcodegen generate >/dev/null
 echo "xcodegen: IssaReader.xcodeproj regenerated"
 

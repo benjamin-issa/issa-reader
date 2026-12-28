@@ -10,6 +10,9 @@ options:
     tvOS: "26.0"
   createIntermediateGroups: true
   groupSortPosition: top
+  # The generated project is committed. This makes it the same file wherever
+  # it is generated, and gives it the root Package.resolved's versions.
+  postGenCommand: python3 scripts/xcode-project.py tidy
 
 # Apple-account-specific values live in one file, overridable per checkout by
 # an untracked Signing.local.xcconfig. Applied at project level so every

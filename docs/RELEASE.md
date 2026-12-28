@@ -6,7 +6,8 @@ scripts/release.sh
 
 That bumps `CURRENT_PROJECT_VERSION` in `project.yml` by one, regenerates the
 Xcode project, then archives and uploads **iOS, tvOS and macOS** to App Store
-Connect. Useful variations:
+Connect. The bump changes both `project.yml` and `IssaReader.xcodeproj`: commit
+them together. Useful variations:
 
 ```
 scripts/release.sh --platforms macos              # one platform
