@@ -209,6 +209,8 @@ internal fun LocalBooksContent(
     var showsAddMenu by remember { mutableStateOf(initialAddMenu) }
     var renaming by remember { mutableStateOf<OpdsCatalog?>(null) }
     var removing by remember { mutableStateOf<OpdsCatalog?>(null) }
+    var removalAsked by remember { mutableStateOf<LocalLibrary.RemovalWarning?>(null) }
+    val scope = rememberCoroutineScope()
 
     // The picker. EPUBs, and anything a provider only knows as bytes: a cloud
     // drive often hands an .epub over as `application/octet-stream`, and the
@@ -234,11 +236,17 @@ internal fun LocalBooksContent(
         if (book.uuid in library.missingFiles) return addAgain(book)
         environment.localRoute?.open(book.uuid)
     }
+    fun carryOutRemoval(uuids: List<String>) {
+        library.remove(uuids)
+        library.pendingRemoval?.let { app.announce(it.spoken) }
+    }
     fun remove(uuids: List<String>) {
         if (uuids.isEmpty()) return
         openRow = null
-        library.remove(uuids)
-        library.pendingRemoval?.let { app.announce(it.spoken) }
+        scope.launch {
+            val warning = library.removalWarning(uuids)
+            if (warning != null) removalAsked = warning else carryOutRemoval(uuids)
+        }
     }
     fun tap(book: Book) {
         if (openRow != null) {
@@ -441,6 +449,16 @@ internal fun LocalBooksContent(
                 removing = null
             },
             onDismiss = { removing = null },
+        )
+    }
+    removalAsked?.let { warning ->
+        RemoveBooksDialog(
+            warning = warning,
+            onRemove = {
+                removalAsked = null
+                carryOutRemoval(warning.uuids)
+            },
+            onDismiss = { removalAsked = null },
         )
     }
     info?.let { uuid ->
@@ -763,6 +781,22 @@ private fun RemoveCatalogDialog(catalog: OpdsCatalog, onRemove: () -> Unit, onDi
         dismissButton = { DialogTextButton(onClick = onDismiss) { Text("Cancel", style = SystemText.body, color = Palette.accentText) } },
         title = { Text(CatalogCopy.removeTitle(catalog.name), style = SystemText.headline, color = Palette.ink) },
         text = { Text(CatalogCopy.removeDetail, style = SystemText.subheadline, color = Palette.inkSecondary) },
+    )
+}
+
+/** Asked before a removal that takes highlights or bookmarks with it. */
+@Composable
+private fun RemoveBooksDialog(warning: LocalLibrary.RemovalWarning, onRemove: () -> Unit, onDismiss: () -> Unit) {
+    PaperAlertDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = {
+            DialogTextButton(onClick = onRemove) {
+                Text("Remove", style = SystemText.body.copy(fontWeight = FontWeight.SemiBold), color = Palette.alert, modifier = Modifier.testTag("button.removeLocalBook"))
+            }
+        },
+        dismissButton = { DialogTextButton(onClick = onDismiss) { Text("Cancel", style = SystemText.body, color = Palette.accentText) } },
+        title = { Text(warning.title, style = SystemText.headline, color = Palette.ink) },
+        text = { Text(warning.detail, style = SystemText.subheadline, color = Palette.inkSecondary) },
     )
 }
 

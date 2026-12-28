@@ -242,6 +242,25 @@ object LocalBooksCopy {
             "Removed ${titles.size} books." + if (originalsKept) " Originals kept in $ORIGINALS_PLACE." else ""
         }
 
+    /** The question before a removal that takes the reader's own marks with it. */
+    fun removalTitle(titles: List<String>): String =
+        if (titles.size == 1) "Remove “${titles[0]}”?" else "Remove ${titles.size} books?"
+
+    /** "Your 12 highlights, 3 bookmarks and place will be deleted too." */
+    fun removalDetail(highlights: Int, bookmarks: Int): String {
+        val marks = listOfNotNull(
+            counted(highlights, "highlight"),
+            counted(bookmarks, "bookmark"),
+        )
+        return "Your ${marks.joinToString(", ")} and place will be deleted too."
+    }
+
+    private fun counted(count: Int, noun: String): String? = when (count) {
+        0 -> null
+        1 -> "1 $noun"
+        else -> "$count ${noun}s"
+    }
+
     /** What a screen reader says for the toast. */
     fun removedSpoken(titles: List<String>, originalsKept: Boolean = true): String =
         if (titles.size == 1) {

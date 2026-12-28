@@ -128,6 +128,16 @@ class LocalLibrary(
         val spoken: String get() = LocalBooksCopy.removedSpoken(titles, originalsKept)
     }
 
+    /**
+     * What removing these books would delete that the reader made in them, for
+     * the question asked first. There is one only where there is something to
+     * lose besides the book: the file itself can be added again.
+     */
+    data class RemovalWarning(val uuids: List<String>, val titles: List<String>, val highlights: Int, val bookmarks: Int) {
+        val title: String get() = LocalBooksCopy.removalTitle(titles)
+        val detail: String get() = LocalBooksCopy.removalDetail(highlights, bookmarks)
+    }
+
     /** How the import of a book downloaded from a catalog ended. */
     sealed interface DownloadedImport {
         /** Added, as this book. */
@@ -180,7 +190,7 @@ class LocalLibrary(
     internal var importer = LocalBookImporter(root, contentResolver, mediaSupport, measurer)
 
     /** How long a removal waits before it is carried out. */
-    internal var undoWindowMillis: Long = AppModel.REMOVAL_UNDO_WINDOW_MILLIS
+    internal var undoWindowMillis: Long = REMOVAL_UNDO_WINDOW_MILLIS
 
     /** How long an added row stays before it goes. */
     internal var addedHoldMillis: Long = 1_500
@@ -645,6 +655,19 @@ class LocalLibrary(
     // Removing
 
     /**
+     * What to ask before removing these books, or null when nothing the reader
+     * made goes with them. A note is a highlight with words of the reader's
+     * own, and is counted as one.
+     */
+    suspend fun removalWarning(uuids: List<String>): RemovalWarning? {
+        val leaving = books.filter { it.uuid in uuids }
+        val marks = leaving.flatMap { annotations(it.uuid) }
+        if (marks.isEmpty()) return null
+        val bookmarks = marks.count { it.kind == Annotation.Kind.BOOKMARK }
+        return RemovalWarning(leaving.map { it.uuid }, leaving.map { it.title }, marks.size - bookmarks, bookmarks)
+    }
+
+    /**
      * Takes books off the list at once, and off the device once the undo
      * window closes. Whatever is reading or narrating them stops now.
      */
@@ -794,6 +817,13 @@ class LocalLibrary(
     }
 
     companion object {
+        /**
+         * How long a removal can be taken back. Longer than a download's
+         * (`AppModel.REMOVAL_UNDO_WINDOW_MILLIS`): that can be fetched again,
+         * and what the reader made in a book of their own cannot.
+         */
+        const val REMOVAL_UNDO_WINDOW_MILLIS = 15_000L
+
         /** The order the list shows: most recently opened, then most recently added, then by title. */
         fun ordered(books: List<Book>): List<Book> {
             val collator = Collator.getInstance().apply { strength = Collator.SECONDARY }

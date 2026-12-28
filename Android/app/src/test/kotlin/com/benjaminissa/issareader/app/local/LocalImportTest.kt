@@ -11,6 +11,7 @@ import com.benjaminissa.issareader.app.close
 import com.benjaminissa.issareader.app.mainTest
 import com.benjaminissa.issareader.app.testScope
 import com.benjaminissa.issareader.app.waitUntil
+import com.benjaminissa.issareader.app.model.AppModel
 import com.benjaminissa.issareader.core.model.Annotation
 import com.benjaminissa.issareader.core.model.AudioAnchor
 import com.benjaminissa.issareader.core.model.BookFormat
@@ -433,6 +434,17 @@ class LocalImportTest : AppSuite() {
         local.library.undoRemoval()
         assertEquals(listOf(book.uuid), local.library.books.map { it.uuid })
         assertTrue(local.library.files(book.uuid).epub.exists())
+    }
+
+    /**
+     * IR-10: what the reader made in a book goes with it for good, so the
+     * chance to take the removal back is longer than a download's, which can
+     * be fetched again.
+     */
+    @Test
+    fun removalWaitsLongEnough() = run { local, _ ->
+        assertEquals(15_000L, local.library.undoWindowMillis)
+        assertEquals(6_000L, AppModel.REMOVAL_UNDO_WINDOW_MILLIS)
     }
 
     /** A removal carried out deletes the copy, the place, the marks and the anchor. */
