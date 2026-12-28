@@ -8,7 +8,7 @@ packages are in `Packages/`, the Apple apps in `Apps/`, and the Kotlin port in
 
 ## Check your change
 
-    xcodegen generate                  # the Xcode project is generated, never committed
+    xcodegen generate                  # after a file in Apps/ or project.yml changes; commit the result
     swift test --filter IssaCoreTests  # one package's suite
     swift test                         # every package suite; needs no server
     cd Android && ./gradlew test       # every Android module; needs no device or server
