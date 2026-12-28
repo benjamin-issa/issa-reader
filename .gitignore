@@ -27,6 +27,7 @@ Tools/docker/node_modules/
 .playwright-mcp/
 .claude/*
 !.claude/skills/
+!.claude/settings.json
 
 # Python bytecode from the icon generators
 __pycache__/

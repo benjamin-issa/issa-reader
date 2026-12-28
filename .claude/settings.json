@@ -1,0 +1,11 @@
+{
+  "permissions": {
+    "ask": [
+      "Bash(*asc-api.py post *)",
+      "Bash(*asc-api.py patch *)",
+      "Bash(*android-play.py upload *)",
+      "Bash(*android-play.py promote *)",
+      "Bash(*android-play.py listing *)"
+    ]
+  }
+}
