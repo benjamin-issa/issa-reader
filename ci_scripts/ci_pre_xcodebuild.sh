@@ -16,6 +16,14 @@ set -euo pipefail
 
 cd "${CI_PRIMARY_REPOSITORY_PATH:?}"
 echo "Running the package suites on $(sw_vers -productVersion), $(sysctl -n hw.ncpu) cores"
-exec swift test \
+# The player's suite has the machine to itself, one test at a time: it plays
+# real audio against the clock, and beside every other suite on a small cloud
+# Mac a file that opens in milliseconds took longer than its test would wait.
+# Both runs are made whatever the first one finds.
+failed=0
+swift test \
+    --skip IssaPlaybackTests \
     --skip RegressionQuestionsTests \
-    --skip SystemAnswerModelTests
+    --skip SystemAnswerModelTests || failed=1
+swift test --filter IssaPlaybackTests --no-parallel || failed=1
+exit $failed
