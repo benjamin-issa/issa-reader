@@ -52,6 +52,16 @@ public final class SleepTimer {
     /// The last stretch is faded rather than cut.
     static let fadeDuration: TimeInterval = 8
 
+    /// Told when the listener sets a timer. Not when one is carried from one
+    /// engine to the next for the same book, which nobody set again.
+    public var onChosen: (@MainActor (Mode) -> Void)?
+
+    /// Sets the timer, by the listener's own hand.
+    public func choose(_ mode: Mode) {
+        start(mode)
+        if mode != .off { onChosen?(mode) }
+    }
+
     public func start(_ mode: Mode) {
         cancel()
         self.mode = mode

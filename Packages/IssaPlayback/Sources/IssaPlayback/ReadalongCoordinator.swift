@@ -42,6 +42,7 @@ public final class ReadalongCoordinator {
     /// missing audio file, a skip with no anchor yet — left the reader told of
     /// a choice that never happened.
     public var onSeek: (() -> Void)?
+    public var onBeforeMove: ((ListenerMove) -> Void)?
 
     public let player: AudioPlayer
     private let timeline: SMILTimeline
@@ -664,7 +665,8 @@ public final class ReadalongCoordinator {
         let within = min(max(0, player.currentTime - entry.start), entry.duration)
         let current = entry.cumulativeEnd - entry.duration + within
         guard current.isFinite else { return }
-        await seek(toBookProgress: max(0, min(current + delta, total)) / total)
+        onBeforeMove?(.skip(delta))
+        await seekWithin(max(0, min(current + delta, total)) / total)
     }
 
     /// Seeks by fraction of the whole book, for a scrubber, and for
@@ -685,6 +687,12 @@ public final class ReadalongCoordinator {
         // is NaN, and the seek that followed set `steeredAt`, so the position
         // writer persisted the result as a listener-*chosen* position — the one
         // origin PositionGuard may not refuse.
+        guard progress.asProgression != nil else { return }
+        if activeEntry != nil { onBeforeMove?(.scrub) }
+        await seekWithin(progress)
+    }
+
+    private func seekWithin(_ progress: Double) async {
         guard let place = progress.asProgression else { return }
         let time = timeline.totalDuration * place
         guard let entry = timeline.entry(atBookTime: time) else { return }
@@ -769,6 +777,7 @@ public final class ReadalongCoordinator {
         guard let current = activeEntry,
               let entry = timeline.firstEntry(ofRunAdjacentTo: current, forward: forward)
         else { return }
+        onBeforeMove?(.chapter(entry.textHref))
         await jump(to: entry)
     }
 }

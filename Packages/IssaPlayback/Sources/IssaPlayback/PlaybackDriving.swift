@@ -28,6 +28,17 @@ public enum PlaybackRate {
     }
 }
 
+/// A move the listener asked for.
+public enum ListenerMove: Equatable, Sendable {
+    /// Along the book by this many seconds, negative for back.
+    case skip(TimeInterval)
+    /// To another chapter, or to the start of this one. Named as the
+    /// coordinator names it, which may be a document's path.
+    case chapter(String)
+    /// To a point on the scrubber.
+    case scrub
+}
+
 /// What every playback surface needs, whichever kind of book is playing.
 ///
 /// A readaloud is driven by a SMIL timeline and an audiobook by a track list,
@@ -38,6 +49,11 @@ public enum PlaybackRate {
 @MainActor
 public protocol PlaybackDriving: AnyObject {
     var player: AudioPlayer { get }
+    /// Told of every move the listener names, just before it is made: where
+    /// the playhead is, is still the place they are leaving. One slot, for the
+    /// history of where they have been. Never told of the audio going on by
+    /// itself, nor of a place the app put the playhead at.
+    var onBeforeMove: ((ListenerMove) -> Void)? { get set }
     /// Fraction of the whole book, not of the current file.
     var bookProgress: Double { get }
     var totalDuration: TimeInterval { get }

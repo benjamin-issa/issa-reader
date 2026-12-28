@@ -280,6 +280,25 @@ public actor LibraryStore {
             try db.execute(sql: "UPDATE mutation SET updatedAt = createdAt")
         }
 
+        // Where the reader has been in each book, for thirty days: see
+        // `HistoryRecorder`. And the stamp of the place the server was last
+        // known to hold, which is how an older place it turns out to have is
+        // told from the one this device last sent it.
+        migrator.registerMigration("v10-history") { db in
+            try db.create(table: "history") { t in
+                t.autoIncrementedPrimaryKey("id")
+                t.column("bookUUID", .text).notNull()
+                t.column("at", .double).notNull()
+                t.column("json", .blob).notNull()
+            }
+            try db.create(index: "history_on_book_at", on: "history", columns: ["bookUUID", "at"])
+            try db.create(table: "serverPlace") { t in
+                t.column("bookUUID", .text).primaryKey()
+                t.column("stamp", .double).notNull()
+                t.column("at", .double).notNull()
+            }
+        }
+
         return migrator
     }
 
@@ -423,6 +442,9 @@ public actor LibraryStore {
             try db.execute(sql: "DELETE FROM mutation")
             try db.execute(sql: "DELETE FROM rating")
             try db.execute(sql: "DELETE FROM audioAnchor")
+            // Where one reader has been is nobody else's to see.
+            try db.execute(sql: "DELETE FROM history")
+            try db.execute(sql: "DELETE FROM serverPlace")
         }
     }
 
@@ -497,6 +519,117 @@ public actor LibraryStore {
             ).map {
                 AudioAnchor(
                     audioHref: $0["audioHref"], offset: $0["offset"], writtenAt: $0["writtenAt"])
+            }
+        }
+    }
+
+    // MARK: - Sync history
+
+    /// Keeps one line of a book's history.
+    ///
+    /// - Returns: the row it is in.
+    public func addHistory(_ event: HistoryEvent) throws -> Int64 {
+        let json = try JSONEncoder().encode(event)
+        return try dbQueue.write { db in
+            try db.execute(
+                sql: "INSERT INTO history (bookUUID, at, json) VALUES (?, ?, ?)",
+                arguments: [event.bookUUID, event.at, json])
+            return db.lastInsertedRowID
+        }
+    }
+
+    /// Rewrites a line that has turned out to say more: a second skip on the
+    /// heels of the first.
+    public func updateHistory(_ event: HistoryEvent) throws {
+        let json = try JSONEncoder().encode(event)
+        try dbQueue.write { db in
+            try db.execute(sql: "UPDATE history SET json = ? WHERE id = ?", arguments: [json, event.id])
+        }
+    }
+
+    public func deleteHistory(id: Int64) throws {
+        try dbQueue.write { db in
+            try db.execute(sql: "DELETE FROM history WHERE id = ?", arguments: [id])
+        }
+    }
+
+    /// One book's history, oldest first.
+    public func history(of bookUUID: String) throws -> [HistoryEvent] {
+        let rows = try dbQueue.read { db in
+            try Row.fetchAll(
+                db, sql: "SELECT id, json FROM history WHERE bookUUID = ? ORDER BY at ASC, id ASC",
+                arguments: [bookUUID],
+            ).map { (id: $0["id"] as Int64, json: $0["json"] as Data) }
+        }
+        let decoder = JSONDecoder()
+        return rows.compactMap { row in
+            var event = try? decoder.decode(HistoryEvent.self, from: row.json)
+            event?.id = row.id
+            return event
+        }
+    }
+
+    /// Deletes one book's history, or all of it. The place in each book stays
+    /// where it is.
+    public func clearHistory(of bookUUID: String? = nil) throws {
+        try dbQueue.write { db in
+            if let bookUUID {
+                try db.execute(sql: "DELETE FROM history WHERE bookUUID = ?", arguments: [bookUUID])
+            } else {
+                try db.execute(sql: "DELETE FROM history")
+            }
+        }
+    }
+
+    /// Deletes what has been kept long enough.
+    ///
+    /// - Parameters:
+    ///   - before: the oldest line to keep, in milliseconds since 1970.
+    ///   - perBook: the most lines to keep for any one book.
+    public func pruneHistory(before: Double, perBook: Int) throws {
+        try dbQueue.write { db in
+            try db.execute(sql: "DELETE FROM history WHERE at < ?", arguments: [before])
+            let full = try String.fetchAll(
+                db, sql: "SELECT bookUUID FROM history GROUP BY bookUUID HAVING COUNT(*) > ?", arguments: [perBook])
+            for uuid in full {
+                try db.execute(
+                    sql: "DELETE FROM history WHERE bookUUID = ? AND id NOT IN "
+                        + "(SELECT id FROM history WHERE bookUUID = ? ORDER BY at DESC, id DESC LIMIT ?)",
+                    arguments: [uuid, uuid, perBook])
+            }
+        }
+    }
+
+    /// A place the server is known to have held.
+    public struct ServerPlace: Equatable, Sendable {
+        /// When it was written, in milliseconds since 1970: what the server
+        /// tells one place from another by.
+        public let stamp: Double
+        /// When this device learnt it, the same way.
+        public let at: Double
+
+        public init(stamp: Double, at: Double) {
+            self.stamp = stamp
+            self.at = at
+        }
+    }
+
+    /// The place the server was last known to hold for each book, by uuid.
+    public func serverPlaces() throws -> [String: ServerPlace] {
+        try dbQueue.read { db in
+            try Row.fetchAll(db, sql: "SELECT bookUUID, stamp, at FROM serverPlace")
+                .reduce(into: [:]) { result, row in
+                    result[row["bookUUID"] as String] = ServerPlace(stamp: row["stamp"], at: row["at"])
+                }
+        }
+    }
+
+    public func setServerPlaces(_ stamps: [String: Double], at: Double) throws {
+        try dbQueue.write { db in
+            for (uuid, stamp) in stamps {
+                try db.execute(
+                    sql: "INSERT OR REPLACE INTO serverPlace (bookUUID, stamp, at) VALUES (?, ?, ?)",
+                    arguments: [uuid, stamp, at])
             }
         }
     }
