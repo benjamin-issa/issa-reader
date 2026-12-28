@@ -17,10 +17,17 @@
 ISSA_TEAM_ID = D8455BV6NN
 ISSA_BUNDLE_ID = com.benjaminissa.issareader
 
-// The App Store profiles Release pins to by name. Every platform's Release
-// signs manually, with profiles created through the App Store Connect API; a
-// fork creates its own and names them here. See docs/RELEASE.md for why none
-// of them leaves it to automatic signing.
+// How Release is signed: Automatic, or Manual. Automatic is for Xcode Cloud,
+// which signs with Apple's own copy of the team's certificate. release.sh
+// passes Manual, because `xcodebuild` on a Mac cannot use automatic signing
+// here (docs/RELEASE.md). project.yml puts the word on the end of a name to
+// find the rest: the certificate is ISSA_RELEASE_IDENTITY_<the word>.
+ISSA_RELEASE_SIGN_STYLE = Automatic
+ISSA_RELEASE_IDENTITY_Automatic = Apple Development
+ISSA_RELEASE_IDENTITY_Manual = Apple Distribution
+
+// The App Store profiles a Manual Release pins to by name, created through the
+// App Store Connect API; a fork creates its own and names them here.
 ISSA_MACOS_PROFILE = macOS Store Provisioning Profile: com.benjaminissa.issareader
 ISSA_TVOS_PROFILE = tvOS Store Provisioning Profile: com.benjaminissa.issareader
 ISSA_IOS_PROFILE = iOS Store Provisioning Profile: com.benjaminissa.issareader
