@@ -125,6 +125,18 @@ public final class ReaderModel {
     /// it could not be had in time. Installed by `AppModel.reader(for:)`.
     var fetchLatestPosition: (() async -> StoredPosition?)?
 
+    /// Whether the place just written is being kept on the device until the
+    /// server says what it holds. Installed by the app; see
+    /// `AppModel.placeIsUnchecked`.
+    @ObservationIgnored var placeIsUnchecked: (() -> Bool)?
+    /// Tells the app what the server said it holds for this book as it
+    /// opened, nil for nothing.
+    @ObservationIgnored var onServerPlace: ((StoredPosition?) -> Void)?
+    /// When this reader's last accepted write was stamped, sent or kept.
+    @ObservationIgnored private var lastWrittenStamp: Double?
+    /// False when the last open could not ask the server where the reader was.
+    @ObservationIgnored private var storedPlaceIsKnown = true
+
     /// The check under way, so a test can wait for it — or, once the reader
     /// has said Go There, the move to the newer place, so that the television
     /// starts its narration from the page it lands on rather than the one it
@@ -185,11 +197,14 @@ public final class ReaderModel {
     /// live place), a check or an offer already out — and a check that came to
     /// a decision less than `latestPlaceRecheckInterval` ago, unless saves are
     /// held, which only a new answer can lift.
-    func checkLatestPlace() {
+    ///
+    /// - Parameter force: ask however recent the last check: the server is
+    ///   known to hold a place this reader has not been shown.
+    func checkLatestPlace(force: Bool = false) {
         guard phase == .ready, !isLocal, fetchLatestPosition != nil, !isPlaying,
               !latestPlaceBusy, latestPlaceOffer == nil
         else { return }
-        if !holdsSavesForLatestPlace, let last = lastLatestPlaceCheck,
+        if !force, !holdsSavesForLatestPlace, let last = lastLatestPlaceCheck,
            Date().timeIntervalSince(last) < latestPlaceRecheckInterval
         {
             return
@@ -214,7 +229,9 @@ public final class ReaderModel {
     /// ask, and keep holding until the reader answers.
     private func decideLatestPlace(_ fetched: StoredPosition?, generation: Int) async {
         lastLatestPlaceCheck = Date()
-        guard let fetched, fetched.timestamp > (knownPlaceStamp ?? -.infinity) else {
+        guard let fetched, fetched.timestamp > (knownPlaceStamp ?? -.infinity),
+              fetched.timestamp != lastWrittenStamp
+        else {
             finishLatestPlaceCheck(fetched == nil ? "noAnswer" : "notNewer")
             return
         }
@@ -1649,13 +1666,19 @@ public final class ReaderModel {
             // closing or on going to the background wrote it, stamped as the
             // newest, over the place the server still had. A page turn from
             // it is a move, and is saved.
-            settledPlace = stored == nil ? nil : currentPage.map {
+            //
+            // And when the server could not be asked, the front of the book is
+            // where this open landed for want of an answer, not a place the
+            // reader chose: saved on closing, it replaced the real one on
+            // every device (IR-11).
+            settledPlace = stored == nil && storedPlaceIsKnown ? nil : currentPage.map {
                 SettledPlace(chapter: chapterIndex, offset: $0.characterRange.location)
             }
             // What a later check for a newer place compares against: the
             // place landed on, or whatever this reader has written since, if
-            // this is a second open.
-            if let stored { adoptPlaceStamp(stored.timestamp) }
+            // this is a second open. Not one written without knowing the
+            // server's, which is no answer to whatever the server holds.
+            if let stored, stored.unchecked != true { adoptPlaceStamp(stored.timestamp) }
             if self.timeline == nil, !timeline.isEmpty {
                 // A local book whose import found narration this device cannot
                 // play, and added it as text.
@@ -1870,6 +1893,9 @@ public final class ReaderModel {
     /// A server book asks the server, reconciled against the copy held here; a
     /// book from the reader's files asks the device store that keeps its
     /// place, and has no server to ask.
+    ///
+    /// Nil when there is none. `storedPlaceIsKnown` then says whether the
+    /// server said so, or could not be asked.
     private func resolveStoredPosition() async -> StoredPosition? {
         switch source {
         case .local:
@@ -1891,8 +1917,10 @@ public final class ReaderModel {
             // the server's copy verbatim landed the reader back there, and the
             // first page turn saved that older place over the real one.
             do {
+                storedPlaceIsKnown = true
                 let server = try await ProgressService(client: session.client).current(for: book.uuid)
-                if let mine = book.position,
+                onServerPlace?(server)
+                if let mine = book.settling(server).position,
                    server.map({ mine.timestamp > $0.timestamp }) ?? true {
                     return mine
                 }
@@ -1902,6 +1930,7 @@ public final class ReaderModel {
                     "book": book.title,
                     "fallback": book.position == nil ? "none" : "local",
                 ])
+                storedPlaceIsKnown = false
                 return book.position
             }
         }
@@ -5007,8 +5036,11 @@ public final class ReaderModel {
         // published regardless, so the Home Screen showed a place the book
         // was never at, or the book of an account that had left.
         if accepted {
-            // This reader's own write is not news when a check next asks.
-            adoptPlaceStamp(timestamp)
+            // This reader's own write is not news when a check next asks. One
+            // kept on the device until the server is asked is no answer to
+            // whatever the server turns out to hold.
+            lastWrittenStamp = timestamp
+            if placeIsUnchecked?() != true { adoptPlaceStamp(timestamp) }
             publishSnapshot(progress: overall)
         } else if placeWrites == write {
             // Nothing newer has claimed the place since: it was never taken.

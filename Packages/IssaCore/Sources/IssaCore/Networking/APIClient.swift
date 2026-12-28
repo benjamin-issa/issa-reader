@@ -51,11 +51,7 @@ public actor APIClient {
     ///   `failure(for:)`.
     public func getData(_ path: String, query: [URLQueryItem] = []) async throws -> Data {
         let req = request(path, method: "GET", query: query)
-        return try await send(
-            req,
-            redirects: RedirectFollower(baseURL: baseURL),
-            unauthorized: .provesTokenDeadUnlessRedirected,
-        ).0
+        return try await send(req, redirects: .asset).0
     }
 
     @discardableResult
@@ -97,8 +93,9 @@ public actor APIClient {
 
         let location: URL
         let response: URLResponse
+        let redirects = RedirectFollower(baseURL: baseURL, mode: .system)
         do {
-            (location, response) = try await session.download(for: req)
+            (location, response) = try await session.download(for: req, delegate: redirects)
         } catch {
             // The path, never the query: a device-grant poll carries the code.
             IssaLog.failure("download", error, ["path": req.url?.path ?? "?"])
@@ -113,7 +110,9 @@ public actor APIClient {
         // whose account may not fetch that book was told "The server had a
         // problem (403). It may be restarting" — which is not what happened,
         // and suggests waiting, which will never help.
-        if let failure = await failure(for: http, data: nil, invalidatingOnUnauthorized: true) {
+        if let failure = await failure(
+            for: http, data: nil, invalidatingOnUnauthorized: !redirects.wasRedirected)
+        {
             throw failure
         }
 
@@ -174,31 +173,23 @@ public actor APIClient {
         return req
     }
 
-    /// What a 401 on a request proves about the token. See `failure(for:)`.
-    private enum UnauthorizedMeaning {
-        /// The server refused the bearer this client sent: every JSON route.
-        case provesTokenDead
-        /// The same, unless the task was redirected, when the 401 answered a
-        /// request URLSession built and may say nothing about the token.
-        /// Asset fetches, the only requests followed through a redirect.
-        case provesTokenDeadUnlessRedirected
-    }
+    /// Said for a request that ended somewhere other than the server, on a
+    /// sign-in page or past a redirect.
+    private static let anotherAnswered = "Something other than your server answered."
 
-    /// - Parameters:
-    ///   - redirects: a per-task delegate for the one kind of request that is
-    ///     redirected — nil keeps URLSession's own handling, which is what
-    ///     every JSON route has always had.
-    ///   - unauthorized: what a 401 here proves. Decided after the task has
-    ///     finished, because whether it was redirected is only known then.
+    /// - Parameter redirects: how a read is redirected: an asset with the
+    ///   bearer re-attached, anything else as URLSession would. A write is
+    ///   never followed; see `serverTook(status:data:)`.
     private func send(
-        _ request: URLRequest,
-        redirects: RedirectFollower? = nil,
-        unauthorized: UnauthorizedMeaning = .provesTokenDead,
+        _ request: URLRequest, redirects mode: RedirectFollower.Mode = .system,
     ) async throws -> (Data, HTTPURLResponse) {
         var req = request
         if let token = await tokens.currentToken() {
             req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
+
+        let writes = req.httpMethod != "GET"
+        let redirects = RedirectFollower(baseURL: baseURL, mode: writes ? .refused : mode)
 
         let data: Data
         let response: URLResponse
@@ -215,22 +206,51 @@ public actor APIClient {
 
         // Read now that the task has finished, so every hop it took has been
         // counted.
-        let redirected = redirects?.wasRedirected ?? false
-        let invalidating = unauthorized == .provesTokenDead || !redirected
+        let redirected = redirects.wasRedirected
+        if writes, redirected || !Self.serverTook(status: http.statusCode, data: data) {
+            IssaLog.warning("a write was answered by something other than the server", [
+                "path": req.url?.path ?? "?", "status": String(http.statusCode),
+                "redirected": String(redirected),
+            ])
+            throw StorytellerError.transport(Self.anotherAnswered)
+        }
+        // The redirect dropped the sign-in, so this is the answer anyone would
+        // get there. Said as what it is, a request that did not reach the
+        // reader's account, or it reads as the sign-in having ended.
+        if mode == .system, redirected, http.statusCode == 401 {
+            IssaLog.warning("a redirected request was refused", ["path": req.url?.path ?? "?"])
+            throw StorytellerError.transport(Self.anotherAnswered)
+        }
         if let failure = await failure(
-            for: http, data: data, invalidatingOnUnauthorized: invalidating)
+            for: http, data: data, invalidatingOnUnauthorized: !redirected)
         {
             throw failure
         }
         return (data, http)
     }
 
+    /// Whether a write's success came from the server, and not from a page in
+    /// front of it.
+    ///
+    /// A hotel's Wi-Fi, or a login proxy whose session has run out, answers
+    /// every request with a page of its own and a 200. Read as "saved", that
+    /// deleted the reader's unsent place from the queue (IR-2). Storyteller
+    /// answers a write with a 204 or with JSON, in every version this client
+    /// supports, so anything else is not its answer. It is thrown as
+    /// `.transport`, which is what it is: the write did not reach the server.
+    /// The queue keeps the row, stops, and does not count it against the row.
+    ///
+    /// A failure status is left to `failure(for:)`.
+    private static func serverTook(status: Int, data: Data) -> Bool {
+        guard (200 ..< 300).contains(status), status != 204 else { return true }
+        return (try? JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed)) != nil
+    }
+
     /// What a status code means, in one place.
     ///
     /// - Parameter invalidatingOnUnauthorized: whether a 401 proves the token
-    ///   dead. It does when it answered the request this client built: a JSON
-    ///   route, a download, or an asset fetch that was not redirected. Both of
-    ///   3.x's asset routes — the cover route and `/api/v2/images` — run their
+    ///   dead. It does when it answered the request this client built, one
+    ///   that was not redirected. Both of 3.x's asset routes — the cover route and `/api/v2/images` — run their
     ///   auth check before anything else, the cover route before it
     ///   redirects, and answer 401 only for "not authenticated" (a missing
     ///   permission is a 403). So a 401 on an un-redirected asset is the

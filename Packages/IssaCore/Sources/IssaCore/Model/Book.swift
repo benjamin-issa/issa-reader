@@ -164,10 +164,41 @@ public extension Book {
     /// exactly this rule to a write, and without it here a save completing out
     /// of order — the mutation queue draining an earlier page after a later one
     /// — makes the Continue card walk backwards.
-    mutating func adopt(position locator: ReadiumLocator, timestamp: Double) {
+    ///
+    /// - Parameter unchecked: whether it was written without knowing what the
+    ///   server holds. See `StoredPosition.unchecked`.
+    mutating func adopt(
+        position locator: ReadiumLocator, timestamp: Double, unchecked: Bool = false,
+    ) {
         if let position, position.timestamp > timestamp { return }
         position = StoredPosition(
-            uuid: position?.uuid, locator: locator, timestamp: timestamp)
+            uuid: position?.uuid, locator: locator, timestamp: timestamp,
+            unchecked: unchecked ? true : nil)
+    }
+
+    /// This book once the server has said what place it holds: `theirs`, or
+    /// nil for none. Changes nothing when the place here is one the server has
+    /// already been weighed against.
+    ///
+    /// The place here was written without knowing the server's, so being the
+    /// newer says nothing: the front of a book opened with no signal is newer
+    /// than the chapter reached on another device last night. The further of
+    /// the two is kept, where one clock measures both, and the server's
+    /// otherwise.
+    func settling(_ theirs: StoredPosition?) -> Book {
+        var settled = self
+        guard var mine = position else {
+            settled.position = theirs
+            return settled
+        }
+        guard mine.unchecked == true else { return self }
+        if let theirs, mine.timestamp <= theirs.timestamp || !mine.isFurther(than: theirs) {
+            settled.position = theirs
+        } else {
+            mine.unchecked = nil
+            settled.position = mine
+        }
+        return settled
     }
 
     /// Takes everything the server says about this book except a reading
@@ -196,6 +227,10 @@ public extension Book {
         var merged = fresh
         if keepingStatus { merged.status = status }
         guard let mine = position else { return merged }
+        if mine.unchecked == true {
+            merged.position = settling(fresh.position).position
+            return merged
+        }
         // A server that has never heard of our position must not clear it: the
         // write may simply not have drained yet.
         if fresh.position.map({ mine.timestamp > $0.timestamp }) ?? true {
@@ -467,6 +502,19 @@ public struct StoredPosition: Codable, Hashable, Sendable {
     public var timestamp: Double
     public var createdAt: FlexibleDate?
     public var updatedAt: FlexibleDate?
+    /// True for a place written on this device before the server could be asked
+    /// whether it holds one (IR-11): a book with no place here, opened with no
+    /// signal. Such a place is kept on the device and not sent, until an answer
+    /// settles it (`Book.settling`). Never set on a place from the server.
+    public var unchecked: Bool?
+
+    /// Whether this place is further into the book: false when the two cannot
+    /// be compared.
+    func isFurther(than other: StoredPosition) -> Bool {
+        guard let mine = locator.totalProgression, let theirs = other.locator.totalProgression
+        else { return false }
+        return locator.isAudioScaled == other.locator.isAudioScaled && mine >= theirs
+    }
 
     /// When this position was written, as an instant rather than a number.
     ///
@@ -488,7 +536,9 @@ public struct StoredPosition: Codable, Hashable, Sendable {
         timestamp: Double,
         createdAt: FlexibleDate? = nil,
         updatedAt: FlexibleDate? = nil,
+        unchecked: Bool? = nil,
     ) {
+        self.unchecked = unchecked
         self.uuid = uuid
         self.locator = locator
         self.timestamp = timestamp

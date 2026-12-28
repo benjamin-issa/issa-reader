@@ -234,6 +234,9 @@ final class WatchAppModel {
     private static let removalsWaitingKey = "issa.watch.removalsWaiting"
     /// Followed by the library's address: the account last signed in there.
     private static let lastAccountKeyPrefix = "issa.watch.lastAccount."
+    /// Where the name of the library kept for a server is remembered, when it
+    /// is not the server's address (`carryOver`).
+    private static let libraryNameKeyPrefix = "issa.watch.library."
     /// How long a sign-out waits for listening that has not reached the
     /// library to be sent, before it goes on regardless. The iPhone's own
     /// sign-out waits as long.
@@ -502,6 +505,8 @@ final class WatchAppModel {
                 Task { await askPhone() }
             case let .adopt(grant, _):
                 Task { await adopt(grant) }
+            case let .carryOver(old, new):
+                carryOver(from: old, to: new)
             case let .forget(server):
                 dependencies.keychain.delete(account: server)
                 closeSession(for: server)
@@ -547,10 +552,49 @@ final class WatchAppModel {
     /// Keeps a token and finds out whose it is.
     private func adopt(_ grant: AuthGrant) async {
         guard dependencies.isLive, let url = URL(string: grant.server) else { return }
+        // Before the token is sent: a redirect to HTTPS would drop it.
+        let address = await followed(url)
+        guard let account = handshake.account, let url = URL(string: account.server), account.server == address
+        else { return }
         let session = Session(serverURL: url, keychain: dependencies.keychain)
         newestSession = session
         await session.adopt(token: grant.token)
         await settle(session, then: .signIn)
+    }
+
+    /// The address to use for the signed-in library: this one, or the HTTPS
+    /// one it leads to, which the sign-in is then filed under
+    /// (`ServerAddress.movedToHTTPS`).
+    private func followed(_ url: URL) async -> String {
+        let asked = url.absoluteString
+        guard url.scheme?.lowercased() == "http",
+              let moved = await ServerProbe.probe(url, timeout: 8).movedTo,
+              handshake.account?.server == asked
+        else { return asked }
+        handle(.serverMoved(to: moved.absoluteString))
+        return handshake.account?.server ?? asked
+    }
+
+    /// Files what the Watch keeps for a library's plain-HTTP address under the
+    /// HTTPS one it leads to: the sign-in, whose it is, and its copy of the
+    /// catalogue, with the writes still waiting in it. The copy is not moved,
+    /// only named for both.
+    private func carryOver(from old: String, to new: String) {
+        if let token = dependencies.keychain.read(account: old) {
+            guard dependencies.keychain.write(token, account: new) else {
+                IssaLog.error("could not save the watch's sign-in under the https address", ["server": new])
+                return
+            }
+            _ = dependencies.keychain.delete(account: old)
+        }
+        guard let account = defaults.string(forKey: Self.lastAccountKeyPrefix + old) else { return }
+        defaults.set(libraryKey(for: old), forKey: Self.libraryNameKeyPrefix + new)
+        defaults.set(account, forKey: Self.lastAccountKeyPrefix + new)
+        IssaLog.info("the http address leads to https; using that", ["from": old, "to": new])
+    }
+
+    private func libraryKey(for server: String) -> String {
+        defaults.string(forKey: Self.libraryNameKeyPrefix + server) ?? server
     }
 
     /// At launch: the session for the account that was kept, if one was.
@@ -559,6 +603,10 @@ final class WatchAppModel {
         else { return }
         // The books that were listed last time, before anything is asked.
         await openStore(for: url)
+        let address = await followed(url)
+        // A sign-out, or a grant from the iPhone, while it was being asked.
+        guard handshake.account?.server == address, newestSession == nil, let url = URL(string: address)
+        else { return }
         let session = Session(serverURL: url, keychain: dependencies.keychain)
         newestSession = session
         await session.restore()
@@ -677,7 +725,7 @@ final class WatchAppModel {
     }
 
     private func openStore(for server: URL) async {
-        let key = server.absoluteString
+        let key = libraryKey(for: server.absoluteString)
         guard storeServer != key else { return }
         // Another library: nothing listed for the last one is this one's.
         storeServer = key
@@ -767,7 +815,8 @@ final class WatchAppModel {
     /// forms it could mean that has a server behind it.
     func resolveServer(_ input: String) async -> URL? {
         for candidate in ServerAddress.candidates(for: input) {
-            if await ServerProbe.probe(candidate, timeout: 8).isReachable { return candidate }
+            let heard = await ServerProbe.probe(candidate, timeout: 8)
+            if heard.isReachable { return heard.movedTo ?? candidate }
         }
         return nil
     }

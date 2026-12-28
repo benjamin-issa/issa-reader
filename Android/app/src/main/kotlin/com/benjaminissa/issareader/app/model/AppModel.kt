@@ -676,6 +676,7 @@ class AppModel(
     private suspend fun followToHttps() {
         val old = session ?: return
         if (old.serverUrl.scheme?.lowercase() != "http") return
+        if (phase != Phase.READY) phase = Phase.SIGNING_IN
         val url = probe(old.serverUrl, PROBE_TIMEOUT_SECONDS, probeClient)?.movedTo ?: return
         // A sign-out, or a connect elsewhere, while it was being asked.
         if (session !== old || !carryOver(old.serverUrl, url, inUse = true)) return

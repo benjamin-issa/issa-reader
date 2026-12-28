@@ -320,6 +320,27 @@ struct CleartextRescueTests {
         #expect(await ServerProbe.probe(refused, timeout: 5, followsRedirects: false) == .noResponse)
     }
 
+    /// IR-21: a server that sends its plain-HTTP address on to HTTPS.
+    @Test("the https address an http one leads to is the same host's, by its own route", arguments: [
+        ("http://library.example", "https://library.example/api/v2/server/public", "https://library.example"),
+        ("http://library.example:8001", "https://library.example:443/api/v2/server/public", "https://library.example"),
+        ("http://library.example:8001", "https://library.example:8443/api/v2/server/public",
+         "https://library.example:8443"),
+        ("http://library.example/books", "https://library.example/books/api/v2/server/public",
+         "https://library.example/books"),
+        ("http://Library.Example", "https://library.example/api/v2/server/public", "https://library.example"),
+        // Another host, a sign-in page, the same address, and no HTTPS at all.
+        ("http://library.example", "https://elsewhere.example/api/v2/server/public", nil),
+        ("http://library.example", "https://library.example/login?next=/api/v2/server/public", nil),
+        ("http://library.example", "http://library.example/api/v2/server/public", nil),
+        ("https://library.example", "https://library.example/api/v2/server/public", nil),
+    ] as [(String, String, String?)])
+    func movedToHTTPS(asked: String, answered: String, expected: String?) throws {
+        let moved = ServerAddress.movedToHTTPS(
+            asked: try #require(URL(string: asked)), answeredAt: try #require(URL(string: answered)))
+        #expect(moved?.absoluteString == expected)
+    }
+
     @Test("a probe's answer is a server only from 200 to 499, as it always was")
     func probeReachability() {
         #expect(ServerProbe.answered(status: 200).isReachable)

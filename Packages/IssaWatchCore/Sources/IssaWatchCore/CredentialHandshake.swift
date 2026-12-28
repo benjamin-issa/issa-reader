@@ -69,6 +69,17 @@ public struct WatchAccount: Equatable, Sendable, Codable {
         }
         return parts.url?.absoluteString ?? url.absoluteString
     }
+
+    /// Whether `new` is the HTTPS address of the library `old` named over
+    /// plain HTTP: the same host and path. Where a server sends its `http`
+    /// address on to `https`, the iPhone moves to the second, and its next
+    /// grant names that one (`AppModel.connect`). It is the same library.
+    static func isMovedToHTTPS(from old: String, to new: String) -> Bool {
+        guard let old = URLComponents(string: canonicalServer(old)), old.scheme == "http",
+              let new = URLComponents(string: canonicalServer(new)), new.scheme == "https"
+        else { return false }
+        return old.encodedHost != nil && old.encodedHost == new.encodedHost && old.path == new.path
+    }
 }
 
 /// The Watch's sign-in, as a machine with no side effects of its own.
@@ -128,6 +139,9 @@ public struct CredentialHandshake: Equatable, Sendable {
         case tryAgain
         /// The code screen was approved.
         case codeGranted(server: String, token: String)
+        /// The library's plain-HTTP address was asked, and led to this HTTPS
+        /// one.
+        case serverMoved(to: String)
     }
 
     public enum Effect: Equatable, Sendable {
@@ -135,6 +149,9 @@ public struct CredentialHandshake: Equatable, Sendable {
         case askPhone
         /// Keep this token and start using it.
         case adopt(AuthGrant, origin: WatchAccount.Origin)
+        /// The library kept under the first address is kept under the second
+        /// from now on: its books, whose they are, and what has not been sent.
+        case carryOver(from: String, to: String)
         /// Drop the token held for this library, on the Watch only. The
         /// server is told nothing.
         case forget(server: String)
@@ -241,6 +258,7 @@ public struct CredentialHandshake: Equatable, Sendable {
         case .signOutHere, .phoneAskedToSignOut: signOut()
         case .tryAgain: tryAgain()
         case let .codeGranted(server, token): codeGranted(server: server, token: token)
+        case let .serverMoved(server): serverMoved(to: server)
         }
     }
 
@@ -320,6 +338,9 @@ public struct CredentialHandshake: Equatable, Sendable {
             // A token for another library is not replaced by this one in the
             // keychain: it is filed under its own address, and would stay.
             if let old = account, old.server != grant.server {
+                if WatchAccount.isMovedToHTTPS(from: old.server, to: grant.server) {
+                    effects.append(.carryOver(from: old.server, to: grant.server))
+                }
                 effects.append(old.origin == .phone ? .forget(server: old.server) : .revoke(server: old.server))
             }
             let account = WatchAccount(server: grant.server, user: grant.user, origin: .phone, epoch: phoneEpoch)
@@ -416,10 +437,26 @@ public struct CredentialHandshake: Equatable, Sendable {
         return [.askPhone]
     }
 
+    /// The same sign-in at another address, so nothing about it changes but
+    /// where it is filed.
+    private mutating func serverMoved(to server: String) -> [Effect] {
+        let server = WatchAccount.canonicalServer(server)
+        guard var account, WatchAccount.isMovedToHTTPS(from: account.server, to: server) else { return [] }
+        let old = account.server
+        account.server = server
+        self.account = account
+        knownServer = server
+        phase = .signedIn(account)
+        return [.carryOver(from: old, to: server)]
+    }
+
     private mutating func codeGranted(server: String, token: String) -> [Effect] {
         let server = WatchAccount.canonicalServer(server)
         var effects: [Effect] = []
         if let old = account, old.server != server {
+            if WatchAccount.isMovedToHTTPS(from: old.server, to: server) {
+                effects.append(.carryOver(from: old.server, to: server))
+            }
             effects.append(old.origin == .phone ? .forget(server: old.server) : .revoke(server: old.server))
         }
         let account = WatchAccount(server: server, user: nil, origin: .code, epoch: nil)

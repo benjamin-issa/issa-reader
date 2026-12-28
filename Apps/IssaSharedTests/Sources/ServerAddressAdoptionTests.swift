@@ -18,7 +18,7 @@ extension WidgetStorage {
 
         @Test("a lone candidate is handed back unprobed unless it is new")
         func aLoneCandidateIsProbedOnlyWhenNew() async {
-            #expect(await AppModel.firstReachable(of: [Self.typo], timeout: 2) == Self.typo,
+            #expect(await AppModel.firstReachable(of: [Self.typo], timeout: 2)?.url == Self.typo,
                     "the stored address opens offline, with no probe")
             #expect(await AppModel.firstReachable(of: [Self.typo], timeout: 2, probesAlone: true) == nil,
                     "a typed address nothing answers at was adopted")
