@@ -37,6 +37,7 @@ import com.benjaminissa.issareader.core.networking.Reachability
 import com.benjaminissa.issareader.core.networking.ServerAddress
 import com.benjaminissa.issareader.core.networking.StorytellerError
 import com.benjaminissa.issareader.core.store.LibraryStore
+import com.benjaminissa.issareader.core.sync.HistoryPlace
 import com.benjaminissa.issareader.core.sync.LibraryArrangement
 import com.benjaminissa.issareader.core.sync.LibraryDerivation
 import com.benjaminissa.issareader.core.sync.LibraryFacets
@@ -396,6 +397,9 @@ class AppModel(
     /** The Browse screen's rails. */
     var rails: LibraryRails by mutableStateOf(LibraryRails.empty)
         private set
+
+    /** Where the reader has been in each book, and the way back. */
+    val history: BookHistory = BookHistory(this)
 
     /** The Reading tab, rebuilt whenever a position moves. */
     var readingHome: ReadingHome by mutableStateOf(ReadingHome.empty)
@@ -1166,6 +1170,7 @@ class AppModel(
             // the answer may not include — both before the request is sent.
             val generation = catalogueGeneration
             val fence = unsentFence()
+            val askedAt = ProgressService.now()
             try {
                 val service = LibraryService(session.client)
                 // Everything fetched into locals and published in one go.
@@ -1195,6 +1200,7 @@ class AppModel(
                 val before = books
                 books = merged
                 heedServersPlaces(before, merged)
+                history.serverAnswered(before, answer = fetched, after = merged, askedAt)
                 catalogueApplied = true
                 lastCatalogue = LastCatalogue(generation, catalogue.failures.size)
                 reseedGuards(merged)
@@ -2888,6 +2894,7 @@ class AppModel(
         // turned by someone who had already been shown it.
         model.onServerPlace = { theirs ->
             if (catalogueGeneration == generation) {
+                history.serverPlaced(bookUuid, theirs)
                 scope.launch(start = CoroutineStart.UNDISPATCHED) { settlePlace(bookUuid, theirs) }
             }
         }
@@ -2970,6 +2977,7 @@ class AppModel(
      */
     private fun installSharedHooks(model: ReaderModel, generation: Int?) {
         val bookUuid = model.book.uuid
+        model.history = history.ofReader(bookUuid)
         model.onVisibilityChanged = { visible -> setReaderVisible(bookUuid, visible) }
         // Every route into playback ends at the player's rate, so watching
         // that catches all of them.
@@ -3763,6 +3771,10 @@ class AppModel(
     fun stopListening(nowPlaying: NowPlayingController?) {
         listeningProgressTask?.cancel()
         listeningProgressTask = null
+        listening?.let { stopping ->
+            // Told here, since the observer that would have told it is about to go.
+            listeningBook?.let { history.rateChanged(stopping, it, isPlaying = false) }
+        }
         listening?.player?.removeRateObservers()
         nowPlaying?.attach(null, null)
         listening?.player?.pause()
@@ -3901,22 +3913,12 @@ class AppModel(
         // Only when it actually moved.
         if (abs(progress - listeningLastWritten) <= 0.0005) return false
         listeningLastWritten = progress
-        val standIn = listeningStandIn
         val now = ProgressService.now()
-        var locator = audioLocator(coordinator)
-        var anchor = coordinator.currentAnchor
-        if (standIn != null) {
-            val seconds = progress * coordinator.totalDuration
-            val kept = standIn.kept
-            val place = StandInMapping.locate(kept, seconds, standIn.fileLength)
-            // No track the server names for this place: nothing is written, and
-            // the listener's steer is not spent on a write that will not happen,
-            // so a held clock stays held. The widget still hears of the move.
-            if (place == null || kept == null) return true
-            locator = standInLocator(place, kept)
-            // A streamed session's anchor is null while no file is loaded.
-            anchor = if (anchor != null) AudioAnchor(place.track.href, place.offset, now / 1000) else null
-        }
+        // No track the server names for this place: nothing is written, and
+        // the listener's steer is not spent on a write that will not happen,
+        // so a held clock stays held. The widget still hears of the move.
+        val (locator, anchor) = listeningPlace(coordinator, now) ?: return true
+        history.passing(coordinator, book)
         // A scrub is the listener naming a place; the clock arriving
         // somewhere is not.
         val origin = if (coordinator.consumeSteering()) PositionOrigin.CHOSEN else PositionOrigin.DERIVED
@@ -3927,6 +3929,70 @@ class AppModel(
         if (accepted && anchor != null) runCatchingCancellable { store?.setAudioAnchor(anchor, book.uuid) }
         return true
     }
+
+    /**
+     * Where the engine in the slot is, by the track the server names and, once
+     * a file is loaded, by the second in it. Null for a stand-in at a place no
+     * track of the server's covers.
+     */
+    internal fun listeningPlace(
+        coordinator: AudiobookCoordinator,
+        now: Double = ProgressService.now(),
+    ): Pair<ReadiumLocator, AudioAnchor?>? {
+        val standIn = listeningStandIn ?: return audioLocator(coordinator) to coordinator.currentAnchor
+        val kept = standIn.kept ?: return null
+        val seconds = coordinator.bookProgress * coordinator.totalDuration
+        val place = StandInMapping.locate(kept, seconds, standIn.fileLength) ?: return null
+        // A streamed session's anchor is null while no file is loaded.
+        val anchor = coordinator.currentAnchor?.let { AudioAnchor(place.track.href, place.offset, now / 1000) }
+        return standInLocator(place, kept) to anchor
+    }
+
+    /**
+     * Takes the audiobook in the slot back to a place in its history: found as
+     * a start finds one, and playing on if it was.
+     *
+     * @return false when the place is nowhere in this audio.
+     */
+    internal suspend fun returnListening(to: HistoryPlace): Boolean {
+        val coordinator = listening ?: return false
+        val book = listeningBook ?: return false
+        val now = ProgressService.now()
+        val time = ListeningResume.resolve(
+            // A second later than the place beside it: the two are one place,
+            // and the anchor is the exact half.
+            to.anchor(now / 1000 + 1), StoredPosition(locator = to.locator, timestamp = now),
+            readers[book.uuid]?.timeline, manifestToReadAgainst(coordinator),
+        ).bookTime ?: return false
+        val total = coordinator.totalDuration
+        if (!total.isFinite() || total <= 0) return false
+        coordinator.seekToBookProgress((time / total).asProgression ?: return false)
+        if (listening !== coordinator) return false
+        // Not waited for: the write ends on the network.
+        scope.launch { writeListeningPositionNow() }
+        return true
+    }
+
+    /**
+     * The track list a stored place is read against. A stand-in plays the whole
+     * file as one track, whose clock is the file's seconds: when the kept
+     * manifest describes the file, seconds into the book are seconds into the
+     * file.
+     */
+    private fun manifestToReadAgainst(coordinator: AudiobookCoordinator): AudiobookManifest {
+        val standIn = listeningStandIn ?: return coordinator.manifest
+        return standIn.kept?.takeIf { StandInMapping.describes(it, standIn.fileLength) } ?: coordinator.manifest
+    }
+
+    /** The server's own file, for the history of the books in it. */
+    internal val historyStore: LibraryStore? get() = store
+
+    /** Whether a book's page is in front of the reader now. */
+    internal fun isReading(bookUuid: String): Boolean = isForeground && visibleReaderUuid == bookUuid
+
+    /** Whether a place in this book has yet to reach the server. */
+    internal suspend fun hasUnsentPlace(bookUuid: String): Boolean =
+        mutations?.pending()?.any { it.bookUuid == bookUuid && it.kind == MutationQueue.Kind.POSITION } == true
 
     /**
      * Writes where the audiobook is, now, as the writer's next tick would —
@@ -3970,13 +4036,8 @@ class AppModel(
         val anchor = runCatchingCancellable { store?.audioAnchor(book.uuid) }
         val stored = book.position?.locator
         val overlay = timeline ?: readers[book.uuid]?.timeline
-        // A stand-in plays the whole file as one track, whose clock is the file's
-        // seconds. When the kept manifest describes the file, a stored place is
-        // read against that manifest: seconds into the book are seconds into the
-        // file.
         val standIn = listeningStandIn
-        val readAgainst = standIn?.kept?.takeIf { StandInMapping.describes(it, standIn.fileLength) } ?: coordinator.manifest
-        var resolution = ListeningResume.resolve(anchor, book.position, overlay, readAgainst)
+        var resolution = ListeningResume.resolve(anchor, book.position, overlay, manifestToReadAgainst(coordinator))
         if (standIn != null) {
             resolution = resolution.copy(bookTime = resolution.bookTime?.coerceIn(0.0, coordinator.totalDuration))
         }
@@ -4524,6 +4585,7 @@ class AppModel(
             IssaLog.info("place kept on this device: the server has not said what it holds", mapOf("book" to bookUuid))
             return false
         }
+        history.serverPlaced(bookUuid, theirs)
         settlePlace(bookUuid, theirs)
         return true
     }
@@ -4700,6 +4762,7 @@ class AppModel(
         if (books.none { it.uuid == book.uuid }) return
         val generation = catalogueGeneration
         val fence = unsentFence()
+        val askedAt = ProgressService.now()
         val fresh = runCatchingCancellable { LibraryService(session.client).book(book.uuid) } ?: return
         if (catalogueGeneration != generation) return
         // Resolved after the suspension: `books` can be replaced during it.
@@ -4709,6 +4772,7 @@ class AppModel(
         val updated = reconciledFrom.reconciled(fresh, keepingStatus = keepsLocal(MutationQueue.Kind.STATUS, book.uuid, fence))
         books = books.toMutableList().also { it[index] = updated }
         heedServersPlaces(listOf(reconciledFrom), listOf(updated))
+        history.serverAnswered(listOf(reconciledFrom), answer = listOf(fresh), after = listOf(updated), askedAt)
         reseedGuards(listOf(updated))
         // Most appearances learn nothing: only a changed book pays for the rebuild.
         if (updated != reconciledFrom) rebuildDerived()

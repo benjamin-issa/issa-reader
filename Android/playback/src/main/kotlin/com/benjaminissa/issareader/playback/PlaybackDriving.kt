@@ -35,6 +35,18 @@ object PlaybackRate {
 /** Where a stretch of the book clock begins, and how long it runs. */
 data class ChapterSpan(val start: Double, val duration: Double)
 
+/** A move the listener asked for. */
+sealed interface ListenerMove {
+    /** Along the book by this many seconds, negative for back. */
+    data class Skip(val seconds: Double) : ListenerMove
+
+    /** To another chapter, or to the start of this one. Named as the coordinator names it, which may be a document's path. */
+    data class Chapter(val title: String) : ListenerMove
+
+    /** To a point on the scrubber. */
+    data object Scrub : ListenerMove
+}
+
 /**
  * What every playback surface needs, whichever kind of book is playing.
  *
@@ -48,6 +60,14 @@ data class ChapterSpan(val start: Double, val duration: Double)
  */
 interface PlaybackDriving {
     val player: AudioPlayer
+
+    /**
+     * Told of every move the listener names, just before it is made: where the
+     * playhead is, is still the place they are leaving. One slot, for the
+     * history of where they have been. Never told of the audio going on by
+     * itself, nor of a place the app put the playhead at.
+     */
+    var onBeforeMove: ((ListenerMove) -> Unit)?
 
     /** Fraction of the whole book, not of the current file. */
     val bookProgress: Double

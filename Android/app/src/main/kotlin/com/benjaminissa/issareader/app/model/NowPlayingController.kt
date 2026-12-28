@@ -75,6 +75,9 @@ class NowPlayingController(private val scope: CoroutineScope) {
      */
     var onSleepTimerExpired: (() -> Unit)? = null
 
+    /** The books' sync history, told of every start, pause and move of whatever is attached. */
+    var history: BookHistory? = null
+
     /** The commands' routing, which the media session calls into and reads its transport from. */
     val remote: CommandRouter = CommandRouter()
 
@@ -206,6 +209,8 @@ class NowPlayingController(private val scope: CoroutineScope) {
         val timer = SleepTimer(
             scope = scope,
             onExpire = {
+                // First: the pause below is the timer's, and not the listener's.
+                history?.sleepTimerEnded(coordinator, book)
                 coordinator.player.endSession()
                 onSleepTimerExpired?.invoke()
             },
@@ -230,6 +235,15 @@ class NowPlayingController(private val scope: CoroutineScope) {
         // Publish the moment anything changes, rather than waiting up to five
         // seconds for the poll.
         coordinator.player.setRateObserver(this) { publish() }
+        history?.let { history ->
+            coordinator.onBeforeMove = { move -> history.aboutToMove(coordinator, book, move) }
+            // The listener's own choice, and not a timer carried across below.
+            timer.onChosen = { mode -> history.sleepTimerSet(coordinator, book, mode) }
+            coordinator.player.setRateObserver(history) { rate -> history.rateChanged(coordinator, book, rate > 0) }
+            // A read-along is attached from inside its own first play, which
+            // has already been announced.
+            if (coordinator.player.isPlaying) history.rateChanged(coordinator, book, isPlaying = true)
+        }
         // A speed chosen from a bound control is the listener's speed.
         coordinator.player.onRateChosen = { rate -> settings?.playbackRate = rate.toDouble() }
 

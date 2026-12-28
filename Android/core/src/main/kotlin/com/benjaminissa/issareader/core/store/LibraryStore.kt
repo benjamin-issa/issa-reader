@@ -5,6 +5,7 @@ import com.benjaminissa.issareader.core.StorageRoot
 import com.benjaminissa.issareader.core.model.Annotation
 import com.benjaminissa.issareader.core.model.AudioAnchor
 import com.benjaminissa.issareader.core.model.Book
+import com.benjaminissa.issareader.core.sync.HistoryEvent
 import com.benjaminissa.issareader.core.toEpochSecondsDouble
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -219,6 +220,9 @@ class LibraryStore(
             db.execute("DELETE FROM mutation")
             db.execute("DELETE FROM rating")
             db.execute("DELETE FROM audioAnchor")
+            // Where one reader has been is nobody else's to see.
+            db.execute("DELETE FROM history")
+            db.execute("DELETE FROM serverPlace")
         }
     }
 
@@ -279,6 +283,85 @@ class LibraryStore(
     suspend fun audioAnchor(bookUuid: String): AudioAnchor? = reading { db ->
         db.queryOne("SELECT audioHref, offset, writtenAt FROM audioAnchor WHERE bookUUID = ?", bookUuid) {
             AudioAnchor(audioHref = it.string(0), offset = it.double(1), writtenAt = it.double(2))
+        }
+    }
+
+    // Sync history
+
+    /** Keeps one line of a book's history. @return the row it is in. */
+    suspend fun addHistory(event: HistoryEvent): Long = writing { db ->
+        db.execute(
+            "INSERT INTO history (bookUUID, at, json) VALUES (?, ?, ?)",
+            event.bookUuid, event.at, encodeHistory(event),
+        )
+        db.queryOne("SELECT last_insert_rowid()") { it.long(0) } ?: 0L
+    }
+
+    /** Rewrites a line that has turned out to say more: a second skip on the heels of the first. */
+    suspend fun updateHistory(event: HistoryEvent) {
+        writing { db -> db.execute("UPDATE history SET json = ? WHERE id = ?", encodeHistory(event), event.id) }
+    }
+
+    suspend fun deleteHistory(id: Long) {
+        writing { db -> db.execute("DELETE FROM history WHERE id = ?", id) }
+    }
+
+    /** One book's history, oldest first. */
+    suspend fun history(bookUuid: String): List<HistoryEvent> = reading { db ->
+        db.query("SELECT id, json FROM history WHERE bookUUID = ? ORDER BY at ASC, id ASC", bookUuid) { it.long(0) to it.blob(1) }
+            .mapNotNull { (id, json) -> decodeHistory(json)?.copy(id = id) }
+    }
+
+    /** Deletes one book's history, or all of it. The place in each book stays where it is. */
+    suspend fun clearHistory(bookUuid: String? = null) {
+        writing { db ->
+            if (bookUuid == null) {
+                db.execute("DELETE FROM history")
+                return@writing
+            }
+            db.execute("DELETE FROM history WHERE bookUUID = ?", bookUuid)
+        }
+    }
+
+    /**
+     * Deletes what has been kept long enough.
+     *
+     * @param before the oldest line to keep, in milliseconds since 1970.
+     * @param perBook the most lines to keep for any one book.
+     */
+    suspend fun pruneHistory(before: Double, perBook: Int) {
+        writing { db ->
+            db.execute("DELETE FROM history WHERE at < ?", before)
+            val full = db.query("SELECT bookUUID FROM history GROUP BY bookUUID HAVING COUNT(*) > ?", perBook) { it.string(0) }
+            for (uuid in full) {
+                db.execute(
+                    "DELETE FROM history WHERE bookUUID = ? AND id NOT IN " +
+                        "(SELECT id FROM history WHERE bookUUID = ? ORDER BY at DESC, id DESC LIMIT ?)",
+                    uuid, uuid, perBook,
+                )
+            }
+        }
+    }
+
+    /**
+     * A place the server is known to have held.
+     *
+     * @property stamp when it was written, in milliseconds since 1970: what the
+     *   server tells one place from another by.
+     * @property at when this device learnt it, the same way.
+     */
+    data class ServerPlace(val stamp: Double, val at: Double)
+
+    /** The place the server was last known to hold for each book, by uuid. */
+    suspend fun serverPlaces(): Map<String, ServerPlace> = reading { db ->
+        db.query("SELECT bookUUID, stamp, at FROM serverPlace") { it.string(0) to ServerPlace(it.double(1), it.double(2)) }.toMap()
+    }
+
+    suspend fun setServerPlaces(stamps: Map<String, Double>, at: Double) {
+        writing { db ->
+            for ((uuid, stamp) in stamps) {
+                db.execute("INSERT OR REPLACE INTO serverPlace (bookUUID, stamp, at) VALUES (?, ?, ?)", uuid, stamp, at)
+            }
         }
     }
 
@@ -446,6 +529,13 @@ class LibraryStore(
 
         private fun decodeBook(json: ByteArray): Book? =
             runCatching { IssaJson.decodeFromString(Book.serializer(), json.decodeToString()) }.getOrNull()
+
+        private fun encodeHistory(event: HistoryEvent): ByteArray =
+            IssaJson.encodeToString(HistoryEvent.serializer(), event).encodeToByteArray()
+
+        /** Null for a line this build cannot read, which a newer one may have written before a downgrade. */
+        private fun decodeHistory(json: ByteArray): HistoryEvent? =
+            runCatching { IssaJson.decodeFromString(HistoryEvent.serializer(), json.decodeToString()) }.getOrNull()
 
         private fun decodeAnnotation(json: ByteArray): Annotation? =
             runCatching { IssaJson.decodeFromString(Annotation.serializer(), json.decodeToString()) }.getOrNull()
@@ -739,6 +829,33 @@ class LibraryStore(
                 registerMigration("v9-mutation-updated-at") { db ->
                     db.execute("ALTER TABLE \"mutation\" ADD COLUMN \"updatedAt\" DOUBLE")
                     db.execute("UPDATE mutation SET updatedAt = createdAt")
+                }
+
+                // Where the reader has been in each book, for thirty days: see
+                // `HistoryRecorder`. And the stamp of the place the server was
+                // last known to hold, which is how an older place it turns out
+                // to have is told from the one this device last sent it.
+                registerMigration("v10-history") { db ->
+                    db.execute(
+                        """
+                        CREATE TABLE "history" (
+                            "id" INTEGER PRIMARY KEY AUTOINCREMENT,
+                            "bookUUID" TEXT NOT NULL,
+                            "at" DOUBLE NOT NULL,
+                            "json" BLOB NOT NULL
+                        )
+                        """.trimIndent(),
+                    )
+                    db.execute("CREATE INDEX \"history_on_book_at\" ON \"history\"(\"bookUUID\", \"at\")")
+                    db.execute(
+                        """
+                        CREATE TABLE "serverPlace" (
+                            "bookUUID" TEXT PRIMARY KEY,
+                            "stamp" DOUBLE NOT NULL,
+                            "at" DOUBLE NOT NULL
+                        )
+                        """.trimIndent(),
+                    )
                 }
             }
     }

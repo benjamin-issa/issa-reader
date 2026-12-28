@@ -6,6 +6,7 @@ import androidx.compose.runtime.setValue
 import com.benjaminissa.issareader.core.IssaJson
 import com.benjaminissa.issareader.core.KeyValueStore
 import com.benjaminissa.issareader.core.diagnostics.IssaLog
+import com.benjaminissa.issareader.core.sync.HistoryKeeping
 import com.benjaminissa.issareader.playback.CommandMap
 import com.benjaminissa.issareader.playback.ControlSurface
 import com.benjaminissa.issareader.playback.PlaybackRate
@@ -323,6 +324,62 @@ class PlaybackSettings(
         }
 
     /**
+     * Whether each book keeps a sync history: where the reader has been in it, on
+     * this device, for thirty days. On unless the reader turned it off, read and
+     * kept as [showsBookTitle] is. The four after it are what goes into it.
+     */
+    private var keepsHistoryState by mutableStateOf(defaults.getBooleanOrNull(KEEPS_HISTORY_KEY) ?: true)
+    var keepsHistory: Boolean
+        get() = keepsHistoryState
+        set(value) {
+            keepsHistoryState = value
+            defaults.putBoolean(KEEPS_HISTORY_KEY, value)
+        }
+
+    /** Starts and pauses, and a book opened and closed. */
+    private var historyStartsState by mutableStateOf(defaults.getBooleanOrNull(HISTORY_STARTS_KEY) ?: true)
+    var historyStarts: Boolean
+        get() = historyStartsState
+        set(value) {
+            historyStartsState = value
+            defaults.putBoolean(HISTORY_STARTS_KEY, value)
+        }
+
+    /** The place before a skip, a jump or a drag along the scrubber. */
+    private var historyMovesState by mutableStateOf(defaults.getBooleanOrNull(HISTORY_MOVES_KEY) ?: true)
+    var historyMoves: Boolean
+        get() = historyMovesState
+        set(value) {
+            historyMovesState = value
+            defaults.putBoolean(HISTORY_MOVES_KEY, value)
+        }
+
+    /** Where a sleep timer was set, and where it ran out. */
+    private var historySleepTimerState by mutableStateOf(defaults.getBooleanOrNull(HISTORY_SLEEP_TIMER_KEY) ?: true)
+    var historySleepTimer: Boolean
+        get() = historySleepTimerState
+        set(value) {
+            historySleepTimerState = value
+            defaults.putBoolean(HISTORY_SLEEP_TIMER_KEY, value)
+        }
+
+    /** A quiet place every five minutes. */
+    private var historyTicksState by mutableStateOf(defaults.getBooleanOrNull(HISTORY_TICKS_KEY) ?: true)
+    var historyTicks: Boolean
+        get() = historyTicksState
+        set(value) {
+            historyTicksState = value
+            defaults.putBoolean(HISTORY_TICKS_KEY, value)
+        }
+
+    /** The five of them, as the recorder reads them. */
+    val historyKeeping: HistoryKeeping
+        get() = HistoryKeeping(
+            keeps = keepsHistory, starts = historyStarts, moves = historyMoves,
+            sleepTimer = historySleepTimer, ticks = historyTicks,
+        )
+
+    /**
      * Whether the app draws for an E Ink screen: black and white, without
      * animation. Off until asked for (an absent key reads false), and never
      * turned on by detection: the Palma 2 Pro is a colour panel.
@@ -553,6 +610,11 @@ class PlaybackSettings(
         const val SHOWS_BOOK_TITLE_KEY = "issa.showBookTitle"
         const val FOLLOWS_LINKS_KEY = "issa.followLinks"
         const val SHOWS_LOOK_UP_KEY = "issa.showLookUp"
+        const val KEEPS_HISTORY_KEY = "issa.history"
+        const val HISTORY_STARTS_KEY = "issa.history.starts"
+        const val HISTORY_MOVES_KEY = "issa.history.moves"
+        const val HISTORY_SLEEP_TIMER_KEY = "issa.history.sleepTimer"
+        const val HISTORY_TICKS_KEY = "issa.history.ticks"
         const val EINK_MODE_KEY = "issa.einkMode"
         const val EINK_NARRATION_MARK_KEY = "issa.einkNarrationMark"
         const val FACE_MIGRATION_KEY = "issa.migratedDefaultFaceToLiterata"

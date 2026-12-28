@@ -246,13 +246,15 @@ object LocalBooksCopy {
     fun removalTitle(titles: List<String>): String =
         if (titles.size == 1) "Remove “${titles[0]}”?" else "Remove ${titles.size} books?"
 
-    /** "Your 12 highlights, 3 bookmarks and place will be deleted too." */
-    fun removalDetail(highlights: Int, bookmarks: Int): String {
-        val marks = listOfNotNull(
+    /** "Your 12 highlights, 3 bookmarks, place and sync history will be deleted too." */
+    fun removalDetail(highlights: Int, bookmarks: Int, history: Boolean): String {
+        val going = listOfNotNull(
             counted(highlights, "highlight"),
             counted(bookmarks, "bookmark"),
+            "place",
+            if (history) "sync history" else null,
         )
-        return "Your ${marks.joinToString(", ")} and place will be deleted too."
+        return "Your ${going.dropLast(1).joinToString(", ")} and ${going.last()} will be deleted too."
     }
 
     private fun counted(count: Int, noun: String): String? = when (count) {

@@ -38,6 +38,7 @@ import com.benjaminissa.issareader.playback.MediaBackend
 import com.benjaminissa.issareader.playback.MediaSupport
 import com.benjaminissa.issareader.playback.MediaTime
 import com.benjaminissa.issareader.playback.PlaybackAction
+import com.benjaminissa.issareader.playback.ListenerMove
 import com.benjaminissa.issareader.playback.PlaybackDriving
 import com.benjaminissa.issareader.render.android.ReaderFonts
 import kotlinx.coroutines.CoroutineScope
@@ -246,6 +247,7 @@ internal class FixturePlayback(playing: Boolean) : PlaybackDriving {
     override val totalDuration: Double = 4 * 3600.0 + 12 * 60
     override val currentChapterTitle: String = "Chapter VII · The Home Under the Ground"
     override val chapterSpan: ChapterSpan = ChapterSpan(start = 100 * 60.0, duration = 38 * 60.0)
+    override var onBeforeMove: ((ListenerMove) -> Unit)? = null
     override suspend fun seekToBookProgress(progress: Double) = Unit
     override suspend fun perform(action: PlaybackAction, map: CommandMap) = Unit
 }

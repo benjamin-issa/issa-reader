@@ -564,6 +564,7 @@ class ReaderModel(
      */
     internal fun land(page: Int, because: PageMove, offset: Int? = null) {
         val forward = because == PageMove.NEXT_CHAPTER || (because == PageMove.PAGE_TURN && page > pageIndex)
+        noteJump(because, title(chapterIndex, offset ?: 0))
         pageIndex = if (scrolls) landScrolled(page, because, offset) else page
         landing = PageLanding(because, pageKey, offset, serial = (landing?.serial ?: 0) + 1)
         landed(because, forward)
@@ -1100,6 +1101,40 @@ class ReaderModel(
      * keeping this model alive after its screen has gone.
      */
     var onNarrationReady: ((ReadalongCoordinator) -> Unit)? = null
+
+    /** The book's sync history, told where the reader was and is. */
+    var history: ReaderHistory? = null
+
+    /** Tells the history the place a jump is about to leave. */
+    private fun noteJump(because: PageMove, chapter: String?) {
+        val history = history ?: return
+        val destination = because.destination(chapter) ?: return
+        val leaving = placeToSave() ?: return
+        history.moving(destination, historyPlace(leaving))
+    }
+
+    /** The history's line for a book opened in front of the reader, and not for one the voice was already reading to them. */
+    private fun noteOpened() {
+        val history = history ?: return
+        if (isPlaying) return
+        val place = placeToSave()?.let(::historyPlace) ?: return
+        val exactly = history.opened(place)
+        if (place.page != null || place.clock != null) return
+        // The page's number is known once the book's pages have been counted,
+        // which an open does not wait for.
+        val here = pageKey
+        val counting = bookPagesTask ?: return
+        services.scope.launch {
+            counting.join()
+            val page = currentBookPage?.takeIf { it.isNumber && pageKey == here } ?: return@launch
+            exactly(place.copy(page = page.label))
+        }
+    }
+
+    private fun noteClosed() {
+        if (isPlaying) return
+        placeToSave()?.let { history?.closed(historyPlace(it)) }
+    }
 
     /** Returns whether the write was accepted: a refused position must not reach the widget either. */
     var enqueuePosition: (suspend (ReadiumLocator, Double, PositionOrigin) -> Boolean)? = null
@@ -1676,6 +1711,7 @@ class ReaderModel(
             // unless that was written without knowing the server's.
             stored?.takeIf { it.unchecked != true }?.let { adoptPlaceStamp(it.timestamp) }
             phase = Phase.Ready
+            if (isReaderVisible) noteOpened()
             // Said once the book is open, so the banner has a page to sit on.
             if (keptPlace) chapterNotice = ChapterNotice(PLACE_KEPT)
             IssaLog.info(
@@ -3129,6 +3165,8 @@ class ReaderModel(
         if (!visible) entryWhenHidden = readalong?.activeEntry
         readalong?.player?.setHighFrequencyUpdates(visible)
         onVisibilityChanged?.invoke(visible)
+        // A book still opening says so once it has.
+        if (phase == Phase.Ready) if (visible) noteOpened() else noteClosed()
         // After the app has been told, which is where a check is started. A
         // hold left from a check withdrawn as the reader closed, with no check
         // to answer it now (offline, say, or a hand-off under way), is lifted:
@@ -3215,6 +3253,7 @@ class ReaderModel(
         if (index !in epubPackage.spine.indices) return false
         val key = neighbourKey
         val layout = prepareOrReport(index) ?: return false
+        noteJump(reason, title(index, 0))
         commit(layout, index, key, reason, restoring)
         return true
     }
@@ -4242,14 +4281,19 @@ class ReaderModel(
         if (!voiceHasThePlace) return null
         val origin = if (voiceWasPlaced) PositionOrigin.CHOSEN else PositionOrigin.DERIVED
         val entry = readalong?.activeEntry ?: return null
-        val epubPackage = epubPackage ?: return null
-        val timeline = timeline ?: return null
         val page = if (entry.textHref == currentSpineHref) layout?.pageContainingFragment(entry.fragmentId) else null
         if (page != null) {
             val locator = locator(page) ?: return null
             val overall = locator.locations?.totalProgression ?: return null
             return PlaceToSave(locator, chapterIndex, page.characterRange, overall, voiceIsHere = true, origin, isElsewhere = true)
         }
+        return placeOfVoice(entry, origin)
+    }
+
+    /** A narrated sentence as a place, whichever chapter it is in: by the sentence itself, and not by a page. */
+    internal fun placeOfVoice(entry: SmilEntry, origin: PositionOrigin): PlaceToSave? {
+        val epubPackage = epubPackage ?: return null
+        val timeline = timeline ?: return null
         val (index, within) = spinePlace(entry, epubPackage, timeline) ?: return null
         val overall = epubPackage.bookProgress(index, within)
         val locator = ReadiumLocator(
@@ -4350,6 +4394,7 @@ class ReaderModel(
         if (accepted && saving.origin == PositionOrigin.CHOSEN) voiceWasPlaced = false
         // Only a position that was actually taken reaches the widget.
         if (accepted) publish()
+        if (accepted) history?.passing(historyPlace(saving))
         // The anchor, while the narration is part of where the reader is, and
         // only for an accepted position — the anchor is the more durable half.
         val anchor = readalong?.currentAnchor

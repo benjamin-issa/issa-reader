@@ -133,9 +133,15 @@ class LocalLibrary(
      * the question asked first. There is one only where there is something to
      * lose besides the book: the file itself can be added again.
      */
-    data class RemovalWarning(val uuids: List<String>, val titles: List<String>, val highlights: Int, val bookmarks: Int) {
+    data class RemovalWarning(
+        val uuids: List<String>,
+        val titles: List<String>,
+        val highlights: Int,
+        val bookmarks: Int,
+        val hasHistory: Boolean = false,
+    ) {
         val title: String get() = LocalBooksCopy.removalTitle(titles)
-        val detail: String get() = LocalBooksCopy.removalDetail(highlights, bookmarks)
+        val detail: String get() = LocalBooksCopy.removalDetail(highlights, bookmarks, hasHistory)
     }
 
     /** How the import of a book downloaded from a catalog ended. */
@@ -664,7 +670,10 @@ class LocalLibrary(
         val marks = leaving.flatMap { annotations(it.uuid) }
         if (marks.isEmpty()) return null
         val bookmarks = marks.count { it.kind == Annotation.Kind.BOOKMARK }
-        return RemovalWarning(leaving.map { it.uuid }, leaving.map { it.title }, marks.size - bookmarks, bookmarks)
+        val hasHistory = leaving.any { book ->
+            runCatchingCancellable { store?.history(book.uuid) }?.isNotEmpty() == true
+        }
+        return RemovalWarning(leaving.map { it.uuid }, leaving.map { it.title }, marks.size - bookmarks, bookmarks, hasHistory)
     }
 
     /**
@@ -727,6 +736,7 @@ class LocalLibrary(
                 runCatchingCancellable { store?.deleteBook(uuid) }
                 runCatchingCancellable { store?.deleteAnnotations(uuid) }
                 runCatchingCancellable { store?.deleteAudioAnchor(uuid) }
+                runCatchingCancellable { store?.clearHistory(uuid) }
             }
         }
         IssaLog.info("local books removed", mapOf("books" to pending.books.size.toString()))
