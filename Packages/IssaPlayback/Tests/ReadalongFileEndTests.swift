@@ -191,13 +191,17 @@ extension ReadalongFileEndTests {
         #expect(await subject.prepare(at: entries[0]))
         _ = try Self.take(subject)
         subject.player.rate = 0  // playing as far as the narration knows; the engine stays still
+        // Waited for by name: track 1 with nothing in flight is also where the
+        // test begins, before the ending has been acted on at all.
+        var restarted = false
         subject.player.whileLoadingAsset = {
             subject.clearPosition()
             _ = await subject.play(from: entries[0])
+            restarted = true
         }
         subject.player.onFinishedFile?()
         #expect(await ReadalongV3Tests.waitUntil {
-            subject.movesInFlight == 0 && subject.player.currentAudioHref == Shapes.track1
+            restarted && subject.movesInFlight == 0 && subject.player.currentAudioHref == Shapes.track1
         })
         for _ in 0..<50 { await Task.yield() }
 
