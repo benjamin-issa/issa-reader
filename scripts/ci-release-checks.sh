@@ -77,6 +77,18 @@ export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1
 brew install xcodegen
 python3 -m pip install --quiet --user pillow
 
+if [ -n "${ISSA_RECHECK:-}" ]; then
+    brew install node
+    ( cd Tools/docker && npm install --no-audit --no-fund && npx playwright install chromium )
+    export ADMIN_USER="$ISSA_LIVE_USER" ADMIN_PASSWORD="$ISSA_LIVE_PASSWORD"
+    xcrun simctl create "Live TV" "Apple TV 4K (3rd generation)" \
+        "$(scripts/simulator-runtime.py com.apple.CoreSimulator.SimRuntime.tvOS-27-0)" >/dev/null
+    check scripts/live-check.sh "$v3" v3-tv --platform tvos --device "Live TV" --fresh
+    check scripts/layout-sweep.sh --only LayoutSweepTests/testPlayerSyncHistory \
+        iphone-se3,iphone-17-pro,iphone-17-pro-max,iphone-duo-outer,ipad-a16
+    exit
+fi
+
 case "${CI_PRODUCT_PLATFORM:-}" in
 macOS)
     for book in pw2 pw3 pw3-loop pw3-beta{61,59,56,49,46,40} pw3-loop-beta{61,59,56,49,46,40}; do

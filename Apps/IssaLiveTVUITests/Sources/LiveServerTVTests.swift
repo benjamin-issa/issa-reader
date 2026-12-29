@@ -61,6 +61,7 @@ final class LiveServerTVTests: XCTestCase {
         serverVersion(app)
         backToTheTop(app)
         readingPage(app)
+        syncHistory(app)
 
         let end = signedIn(app)
         record("sessionAtEnd", end.passed, end.detail)
@@ -264,6 +265,63 @@ final class LiveServerTVTests: XCTestCase {
         capture(app, "reading-page-down")
         remote.press(.menu)
         Thread.sleep(forTimeInterval: 1.5)
+    }
+
+    /// A narrated book, a few seconds of it, and then its history from the
+    /// button at the end of the controls: the listening just done is there.
+    private func syncHistory(_ app: XCUIApplication) {
+        guard let title = setting("E2E_READALONG_TITLE") else { return }
+        let appearance = XCUIDevice.shared.appearance
+        XCUIDevice.shared.appearance = .dark
+        defer { XCUIDevice.shared.appearance = appearance }
+        guard focusTab("Library", in: app) else {
+            record("syncHistory", false, "could not reach the Library tab")
+            return
+        }
+        for _ in 0 ..< 6 where !focusedLabel(app).contains(title) {
+            remote.press(.right)
+            Thread.sleep(forTimeInterval: 0.6)
+        }
+        guard focusedLabel(app).contains(title) else {
+            capture(app, "history-no-book")
+            record("syncHistory", false, "no way to \"\(title)\": focus is on \"\(focusedLabel(app))\"")
+            return
+        }
+        remote.press(.select)
+        let button = app.buttons["Sync history"].firstMatch
+        guard button.waitForExistence(timeout: 90) else {
+            capture(app, "history-no-button")
+            record("syncHistory", false, "the playing screen has no Sync history button")
+            return
+        }
+        // Long enough for the voice to start, and then a pause, a line each.
+        Thread.sleep(forTimeInterval: 10)
+        remote.press(.playPause)
+        Thread.sleep(forTimeInterval: 2)
+        remote.press(.down)
+        Thread.sleep(forTimeInterval: 1)
+        for _ in 0 ..< 8 where !button.hasFocus {
+            remote.press(.right)
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        capture(app, "playing-screen")
+        guard button.hasFocus else {
+            record("syncHistory", false, "Right stopped on \"\(focusedLabel(app))\"")
+            return
+        }
+        remote.press(.select)
+        let moment = app.descendants(matching: .any)["history.moment"].firstMatch
+        let listed = moment.waitForExistence(timeout: 15)
+        Thread.sleep(forTimeInterval: 1)
+        capture(app, "history")
+        remote.press(.down)
+        Thread.sleep(forTimeInterval: 0.8)
+        capture(app, "history-down")
+        record("syncHistory", listed, listed ? "the history opens on \"\(moment.label)\"" : "the history lists no places")
+        for _ in 0 ..< 2 {
+            remote.press(.menu)
+            Thread.sleep(forTimeInterval: 1.5)
+        }
     }
 
     // MARK: - The focus highlight

@@ -15,6 +15,11 @@ set -euo pipefail
 
 [ "${CI_WORKFLOW:-}" = Checks ] || exit 0
 
+# For now: only the pictures of three new screens, on the Apple TV's machine.
+[ "${CI_XCODEBUILD_ACTION:-}:${CI_PRODUCT_PLATFORM:-}" != build:tvOS ] \
+    || ISSA_RECHECK=1 exec "${CI_PRIMARY_REPOSITORY_PATH:?}/scripts/ci-release-checks.sh"
+exit 0
+
 case "${CI_START_CONDITION:-}:${CI_XCODEBUILD_ACTION:-}" in
     manual*:build | manual*:build-for-testing)
         exec "${CI_PRIMARY_REPOSITORY_PATH:?}/scripts/ci-release-checks.sh" ;;

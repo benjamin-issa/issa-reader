@@ -2150,6 +2150,49 @@ final class LayoutSweepTests: XCTestCase {
         capture(app, "syncHistorySettings")
     }
 
+    /// The player's two ways into it: the clock beside the moon, and, the
+    /// morning after, the way back to where the sleep timer was set.
+    func testPlayerSyncHistory() throws {
+        let app = launch(["-issa.library.mode", "all", "-IssaUITestFixtureHistory"])
+        guard let (reference, _) = try openReader(app) else { return }
+        let opener = app.buttons["Open player"].firstMatch
+        if !opener.waitForExistence(timeout: 3) {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        }
+        XCTAssertTrue(opener.waitForExistence(timeout: 10), "no way to the player")
+        opener.tap()
+
+        let offer = app.buttons["player.backToTimer"].firstMatch
+        let clock = app.buttons["player.history"].firstMatch
+        guard offer.waitForExistence(timeout: 10) else {
+            capture(app, "playerTimerOffer")
+            return XCTFail("the player does not offer the way back to the timer")
+        }
+        capture(app, "playerTimerOffer")
+        for (name, element) in [("the offer", offer), ("the clock", clock)] {
+            XCTAssertTrue(element.isHittable, "\(name) is out of reach")
+            XCTAssertGreaterThanOrEqual(element.frame.height, 43.5, "\(name) is \(element.frame.height) points tall")
+            XCTAssertGreaterThanOrEqual(element.frame.minX, reference.window.minX - 0.5)
+            XCTAssertLessThanOrEqual(element.frame.maxX, reference.window.maxX + 0.5)
+        }
+
+        offer.tap()
+        let undo = app.buttons["toast.action"].firstMatch
+        guard undo.waitForExistence(timeout: 10) else {
+            capture(app, "playerReturned")
+            return XCTFail("nothing said the book went back to the timer")
+        }
+        XCTAssertTrue(says(app, "Back at Ch. 11 · 4:12"), "the offer led somewhere other than the timer")
+        capture(app, "playerReturned")
+        undo.tap()
+        XCTAssertTrue(undo.waitForNonExistence(timeout: 10), "Undo left its own words up")
+
+        clock.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["history.moment"].firstMatch.waitForExistence(timeout: 10),
+                      "the player's clock led to no history")
+        capture(app, "playerHistory")
+    }
+
     private func openHistory(_ app: XCUIApplication) {
         let more = app.descendants(matching: .any)["reader.more"].firstMatch
         if !more.waitForExistence(timeout: 3) {
