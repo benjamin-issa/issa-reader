@@ -337,9 +337,12 @@ private struct TVReadalongContent: View {
     }
 
     /// What the remote does, said once, quietly.
+    ///
+    /// Short, for the room beside six controls: with "on the remote" in it,
+    /// the last words of it were cut off (`LiveServerTVTests.hintIsWhole`).
     private var hintLine: String {
         model.hasNarration
-            ? "◀ ▶ turn the page · Play/Pause on the remote · Menu goes back"
+            ? "◀ ▶ turn the page · Play/Pause · Menu goes back"
             : "◀ ▶ turn the page · Menu goes back"
     }
 
