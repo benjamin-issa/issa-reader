@@ -60,10 +60,7 @@ struct NowPlayingPage: View {
                 let sides = WatchPlayerMetrics.coverSides.map { fitted($0, in: room.size.width) }
                 // Everything above the controls, in the first form that
                 // fits, richest first. The cover gives way before any words
-                // do, and then the space between the lines: watchOS 27.3
-                // sets small text further apart than 27.0 did, and on the
-                // smallest Watch that alone would cost the page a line.
-                // Then the words, the ones that say least first: the
+                // do. Then the words, the ones that say least first: the
                 // line about the book, which the bar's own clocks half
                 // answer; the book's title, which the cover beside it says
                 // already; the clocks; and only then, with nothing else
@@ -73,9 +70,6 @@ struct NowPlayingPage: View {
                     upper(cover: sides[1], clocks: true, bookLine: true)
                     upper(cover: sides[2], clocks: true, bookLine: true)
                     upper(cover: sides[3], clocks: true, bookLine: true)
-                    upper(cover: sides[1], clocks: true, bookLine: true, close: true)
-                    upper(cover: sides[2], clocks: true, bookLine: true, close: true)
-                    upper(cover: sides[3], clocks: true, bookLine: true, close: true)
                     upper(cover: sides[1], clocks: true, bookLine: false)
                     upper(cover: sides[2], clocks: true, bookLine: false)
                     upper(cover: sides[3], clocks: true, bookLine: false)
@@ -132,12 +126,7 @@ struct NowPlayingPage: View {
         } ?? 0
     }
 
-    /// `close` brings the lines together. The app's own words and figures
-    /// take a height from their size alone; a title keeps the height its
-    /// script needs, with a little less between its lines.
-    private func upper(
-        cover side: Double, clocks: Bool, bookLine: Bool, bookTitle: Bool = true, close: Bool = false,
-    ) -> some View {
+    private func upper(cover side: Double, clocks: Bool, bookLine: Bool, bookTitle: Bool = true) -> some View {
         VStack(alignment: .leading, spacing: WatchPlayerMetrics.rowGap) {
             notice
             HStack(alignment: .top, spacing: WatchPlayerMetrics.coverGap) {
@@ -152,10 +141,9 @@ struct NowPlayingPage: View {
                         PlayerCover(image: cover, title: content.bookTitle, side: side)
                     }
                 }
-                titles(bookTitle: bookTitle, close: close)
+                titles(bookTitle: bookTitle)
             }
             progress(clocks: clocks, bookLine: bookLine)
-                .lineHeight(close ? .multiple(factor: WatchPlayerMetrics.closeLineHeight) : nil)
         }
     }
 
@@ -215,7 +203,7 @@ struct NowPlayingPage: View {
 
     // MARK: - Beside the cover
 
-    private func titles(bookTitle: Bool, close: Bool) -> some View {
+    private func titles(bookTitle: Bool) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             if let label = content.chapterLabel {
                 Text(label)
@@ -223,12 +211,11 @@ struct NowPlayingPage: View {
                     .tracking(1)
                     .foregroundStyle(isDimmed ? WatchColors.Dimmed.progressFill.color : WatchColors.accent.color)
                     .lineLimit(1)
-                    .lineHeight(close ? .multiple(factor: WatchPlayerMetrics.closeLineHeight) : nil)
                     .accessibilityIdentifier(Identifier.chapterLabel)
             }
             if let title = content.chapterTitle {
                 Text(title)
-                    .font(.caption2.weight(.semibold).leading(close ? .tight : .standard))
+                    .font(.caption2.weight(.semibold))
                     .foregroundStyle(isDimmed ? WatchColors.Dimmed.title.color : .white)
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
@@ -239,7 +226,7 @@ struct NowPlayingPage: View {
                 // first: a text offered less than two lines' worth settles
                 // for one and an ellipsis.
                 Text(content.bookTitle)
-                    .font(.footnote.leading(close ? .tight : .standard))
+                    .font(.footnote)
                     .foregroundStyle(secondary)
                     .lineLimit(content.chapterTitle == nil ? 2 : 1)
                     .fixedSize(horizontal: false, vertical: true)
