@@ -40,6 +40,7 @@ ROOT="$PWD"
 usage() { sed -n '7,12p' "$SELF" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 
 RUNTIME=$(scripts/simulator-runtime.py com.apple.CoreSimulator.SimRuntime.watchOS-27-0)
+WATCHOS=${RUNTIME##*watchOS-}; WATCHOS=${WATCHOS//-/.}
 SCHEME="IssaReader-Watch"
 TARGET="IssaWatchUITests"
 DERIVED="$ROOT/.build/dd-watch-check"
@@ -241,7 +242,7 @@ print(s.get("totalTestCount", 0), s.get("passedTests", 0), s.get("failedTests", 
     # Not `|| true`: the sheets are what a person reads, and a size without
     # one has not been looked at.
     if ! "$PYTHON" Tools/scripts/make-watch-contact-sheet.py \
-        "$WORK/$size" "$SHEETS/watch-$size.png" "$label · watchOS 27.0"; then
+        "$WORK/$size" "$SHEETS/watch-$size.png" "$label · watchOS $WATCHOS"; then
       problems+=("the contact sheet was not written")
     fi
   fi
