@@ -313,6 +313,45 @@ struct AskEmbeddingCoordinatorTests {
         #expect(await embedder.started == 1)
     }
 
+    @Test("a wake that comes as the driver is about to end starts it again")
+    func aWakeAtTheEndIsNotLost() async throws {
+        /// Settles nothing the first time, once it is let go, which ends the
+        /// driver; and works after that.
+        actor LateStarter: EmbeddingModel {
+            nonisolated let modelID = "late-mock"
+            private(set) var started = 0
+            private var held: CheckedContinuation<Void, Never>?
+
+            func embed(_ texts: [String], mode: EmbeddingMode) async throws -> [[Float]] {
+                started += 1
+                guard started == 1 else { return texts.map { _ in [1, 0, 0, 0] } }
+                await withCheckedContinuation { held = $0 }
+                return []
+            }
+
+            func release() {
+                held?.resume()
+                held = nil
+            }
+        }
+
+        let embedder = LateStarter()
+        let bench = try SchedulerBench(embedder: embedder)
+        defer { bench.cleanUp() }
+        let book = try AskCoordinatorTests.source(uuid: "wake-\(UUID().uuidString)")
+
+        bench.scheduler.askSheetOpened(bookUUID: book.bookUUID)
+        bench.scheduler.activateBook(source: book, chapterIndex: 2)
+        #expect(await Self.eventually { await embedder.started == 1 })
+        // A chapter turned while the batch is still out.
+        bench.scheduler.activateBook(source: book, chapterIndex: 2)
+        await embedder.release()
+        #expect(await Self.eventually {
+            ((try? await bench.store.embeddingProgress(in: book.bookUUID, modelID: embedder.modelID).embedded) ?? 0) > 0
+        }, "the wake was lost with the driver that was ending")
+        bench.scheduler.deactivateBook(book.bookUUID)
+    }
+
     @Test("a stopped driver whose batch could not be interrupted records nothing when it comes back")
     func stoppedDriverLeavesSharedStateAlone() async throws {
         /// A batch that cannot be interrupted: it ends when the test lets it,

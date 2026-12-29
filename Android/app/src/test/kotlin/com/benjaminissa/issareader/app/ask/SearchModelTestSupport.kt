@@ -282,6 +282,9 @@ class FakeEmbeddingWork(
     var hold: (() -> CompletableDeferred<Unit>)? = null
     val holds: MutableList<CompletableDeferred<Unit>> = ArrayList()
 
+    /** Called once the whole book has been counted, before the loop has the answer. */
+    var onCounted: (() -> Unit)? = null
+
     override suspend fun prepare(source: BookSource) {
         if (source.bookUuid in unpreparable) throw java.io.IOException("no index for ${source.bookUuid}")
         prepared += source.bookUuid
@@ -301,6 +304,7 @@ class FakeEmbeddingWork(
             AskIndexStore.EmbeddingProgress(embedded = READ_SPANS - read, total = READ_SPANS)
         } else {
             AskIndexStore.EmbeddingProgress(embedded = READ_SPANS + AHEAD_SPANS - read - ahead, total = READ_SPANS + AHEAD_SPANS)
+                .also { onCounted?.invoke() }
         }
     }
 
