@@ -77,17 +77,29 @@ enum ReaderInsets {
     /// numbers behind `FillEdges` were measured on those. Landscape, the iPad,
     /// the Mac, a home-button phone and the iPhone Duo (whose rail takes the
     /// side) keep their safe areas whole. So does any window that reports a
-    /// fold or an occlusion: the Duo's inner display held tall has no rail,
-    /// but its geometry was never measured as an iPhone's.
+    /// fold: the Duo's inner display held tall has no rail, but its geometry
+    /// was never measured as an iPhone's. From iOS 27.1 a window also reports
+    /// what covers it, and on an iPhone that is the housing the numbers are
+    /// for (`isHousing`); anything else over the page keeps the safe areas.
     ///
     /// Pure, with the idiom and the window passed in, so the shared suite can
     /// ask it about every case from the iOS host.
     static func fillEdges(
         isPhone: Bool, window: CGSize, insets: EdgeInsets, railWidth: CGFloat,
-        hasFoldOrOcclusion: Bool = false,
+        hasFold: Bool = false, occlusions: [CGRect] = [],
     ) -> FillEdges? {
-        guard isPhone, window.height > window.width, railWidth == 0, !hasFoldOrOcclusion else { return nil }
+        guard isPhone, window.height > window.width, railWidth == 0, !hasFold,
+              occlusions.allSatisfy({ isHousing($0, window: window, insets: insets) })
+        else { return nil }
         return FillEdges.iPhone(safeAreaTop: insets.top, safeAreaBottom: insets.bottom)
+    }
+
+    /// Whether a region covering an upright window is an iPhone's own sensor
+    /// housing: in the middle of the top edge, inside the safe top. Every
+    /// iPhone with a Dynamic Island reports it as an occlusion from iOS 27.1;
+    /// read as a sign of the Duo, it cost those phones their full screen.
+    static func isHousing(_ region: CGRect, window: CGSize, insets: EdgeInsets) -> Bool {
+        abs(region.midX - window.width / 2) < 2 && region.maxY <= insets.top + 1
     }
 
     /// How far in from each side of the window the page's text must start to
@@ -98,26 +110,27 @@ enum ReaderInsets {
     ///
     /// Upright, nothing: the sides have no unsafe edge to clear. Only a phone
     /// — the iPad's and the Mac's side insets are zero — and nothing where a
-    /// rail takes a side (the iPhone Duo) or the window reports a fold or an
-    /// occlusion, which the spread and the rail place themselves.
+    /// rail takes a side (the iPhone Duo) or the window reports a fold, which
+    /// the rail and the spread place themselves. What covers the window is not
+    /// asked: on an iPhone that is the very housing the text is to clear, and
+    /// from iOS 27.1, which reports it, asking put the text back under it.
     static func sideClearance(
         isPhone: Bool, window: CGSize, insets: EdgeInsets, railWidth: CGFloat,
-        hasFoldOrOcclusion: Bool = false,
+        hasFold: Bool = false,
     ) -> (leading: CGFloat, trailing: CGFloat) {
-        guard isPhone, window.width > window.height, railWidth == 0, !hasFoldOrOcclusion
+        guard isPhone, window.width > window.height, railWidth == 0, !hasFold
         else { return (0, 0) }
         return (max(0, insets.leading), max(0, insets.trailing))
     }
 
     /// `sideClearance` for the device this is running on.
     static func sideClearance(
-        window: CGSize, insets: EdgeInsets, railWidth: CGFloat, hasFoldOrOcclusion: Bool,
+        window: CGSize, insets: EdgeInsets, railWidth: CGFloat, hasFold: Bool,
     ) -> (leading: CGFloat, trailing: CGFloat) {
         #if os(iOS)
         sideClearance(
             isPhone: UIDevice.current.userInterfaceIdiom == .phone,
-            window: window, insets: insets, railWidth: railWidth,
-            hasFoldOrOcclusion: hasFoldOrOcclusion)
+            window: window, insets: insets, railWidth: railWidth, hasFold: hasFold)
         #else
         (0, 0)
         #endif
@@ -125,13 +138,13 @@ enum ReaderInsets {
 
     /// `fillEdges` for the device this is running on.
     static func fillEdges(
-        window: CGSize, insets: EdgeInsets, railWidth: CGFloat, hasFoldOrOcclusion: Bool,
+        window: CGSize, insets: EdgeInsets, railWidth: CGFloat, hasFold: Bool, occlusions: [CGRect],
     ) -> FillEdges? {
         #if os(iOS)
         fillEdges(
             isPhone: UIDevice.current.userInterfaceIdiom == .phone,
             window: window, insets: insets, railWidth: railWidth,
-            hasFoldOrOcclusion: hasFoldOrOcclusion)
+            hasFold: hasFold, occlusions: occlusions)
         #else
         nil
         #endif

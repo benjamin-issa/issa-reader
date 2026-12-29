@@ -179,8 +179,13 @@ final class ReaderScrollFlowTests: XCTestCase {
         rest()
         openFirstChapter(page)
         capture(app, "chapter-start-plain")
-        drag(page, from: 0.8, to: 0.3, hold: 0.2)
+        // A short drag. This chapter fits on one screen, so half a screen of it
+        // is a pull past the end: it went on to the last chapter, and the pull
+        // below had nowhere left to go.
+        let first = place(page).chapter
+        drag(page, from: 0.6, to: 0.52, hold: 0.2)
         rest()
+        XCTAssertEqual(place(page).chapter, first, "a short drag changed the chapter")
         let back = app.buttons["Back to the book"].firstMatch
         let shown = back.exists && back.isHittable
         capture(app, shown ? "bars" : "no-bars")

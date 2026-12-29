@@ -369,8 +369,7 @@ public struct ReaderView: View {
             // page starts clear of them, as the Duo's spread already does.
             let sides = ReaderInsets.sideClearance(
                 window: geometry.size, insets: deviceInsets, railWidth: layout.railWidth,
-                hasFoldOrOcclusion: !adaptiveSignals.folds.isEmpty
-                    || !adaptiveSignals.occlusions.isEmpty)
+                hasFold: !adaptiveSignals.folds.isEmpty)
             let chrome = ReaderChrome(
                 safeAreaTop: deviceInsets.top,
                 safeAreaBottom: deviceInsets.bottom,
@@ -383,8 +382,8 @@ public struct ReaderView: View {
                     window: geometry.size,
                     insets: deviceInsets,
                     railWidth: layout.railWidth,
-                    hasFoldOrOcclusion: !adaptiveSignals.folds.isEmpty
-                        || !adaptiveSignals.occlusions.isEmpty),
+                    hasFold: !adaptiveSignals.folds.isEmpty,
+                    occlusions: adaptiveSignals.occlusions.map(\.frame)),
                 sideLeading: sides.leading,
                 sideTrailing: sides.trailing,
             )

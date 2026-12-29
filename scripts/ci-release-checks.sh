@@ -6,8 +6,13 @@
 #
 #   macOS   every package suite and the app suite, with the release switch on,
 #           then the Watch's UI tests on three sizes
-#   iOS     the layout sweep: iPhone and iPad UI tests, and their contact sheets
-#   tvOS    the live checks, on iPhone, iPad and Apple TV, against real servers
+#   iOS     the layout sweep on the two larger iPhones, the flow tests with it
+#   tvOS    the live checks, on iPhone, iPad and Apple TV, against real servers;
+#           then the sweep on the small iPhone, the Duo and the iPad
+#
+# Xcode Cloud ends an action at two hours, and the sweep's five devices take
+# about three, so two machines share them. Each sends the contact sheets of the
+# widths it drew; `make-contact-sheet.py` makes the whole ones from both.
 #
 # The servers are the maintainer's own, for tests, on one machine with a port
 # each. ISSA_LIVE_HOST, its IP address, and ISSA_LIVE_USER and
@@ -84,7 +89,7 @@ macOS)
     check scripts/watch-ui-check.sh
     ;;
 iOS)
-    check scripts/layout-sweep.sh iphone-se3,iphone-17-pro,iphone-17-pro-max,iphone-duo-outer,ipad-a16
+    check scripts/layout-sweep.sh iphone-17-pro,iphone-17-pro-max
     ;;
 tvOS)
     brew install node
@@ -97,15 +102,14 @@ tvOS)
     device iPhone "iPhone 17 Pro" iOS
     device iPad "iPad Pro 11-inch (M5)" iOS
     device TV "Apple TV 4K (3rd generation)" tvOS
-    if [ -z "${ISSA_RECHECK:-}" ]; then
     check scripts/live-check.sh "$v2" v2-iphone --device "Live iPhone" --fresh --audio
     check scripts/live-check.sh "$v3" v3-iphone --device "Live iPhone" --fresh --audio
     check scripts/live-check.sh "$old" old-iphone --device "Live iPhone" --fresh
     check scripts/live-check.sh "$v2" v2-ipad --device "Live iPad" --fresh
     check scripts/live-check.sh "$v3" v3-ipad --device "Live iPad" --fresh
-    fi
     check scripts/live-check.sh "$v2" v2-tv --platform tvos --device "Live TV" --fresh
     check scripts/live-check.sh "$v3" v3-tv --platform tvos --device "Live TV" --fresh
+    check scripts/layout-sweep.sh --no-flows iphone-se3,iphone-duo-outer,ipad-a16
     ;;
 *) echo "error: no release checks for the platform '${CI_PRODUCT_PLATFORM:-}'" >&2; exit 1 ;;
 esac

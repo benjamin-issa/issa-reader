@@ -11,6 +11,7 @@
 #   scripts/layout-sweep.sh --only DuoLayoutTests,LayoutSweepTests iphone-duo-outer
 #                                               # some classes, sheets untouched
 #   scripts/layout-sweep.sh --flows-everywhere  # the flow tests on every device too
+#   scripts/layout-sweep.sh --no-flows 375,820  # and on none: another run has them
 #
 # The layout classes (LAYOUT_CLASSES below: the invariants, the screenshots the
 # contact sheets are made from, and the Duo's rail) run on every device. The
@@ -37,7 +38,7 @@ SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 ROOT="$PWD"
 
-usage() { sed -n '6,13p' "$SELF" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '6,14p' "$SELF" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 
 RUNTIME="${ISSA_SWEEP_RUNTIME:-com.apple.CoreSimulator.SimRuntime.iOS-27-0}"
 SCHEME="IssaReader-iOS"
@@ -117,6 +118,7 @@ QUICK_SLUGS="iphone-se3 iphone-17-pro iphone-17-pro-max iphone-duo-outer"
 MODE=quick
 KEEP_DEVICES=0
 FLOWS_EVERYWHERE=0
+NO_FLOWS=0
 # The classes that measure or draw the layout, and so run at every width. A new
 # layout class goes here; anything else in the target is a flow test.
 LAYOUT_CLASSES=(LayoutInvariantsTests LayoutSweepTests DuoLayoutTests)
@@ -134,6 +136,7 @@ for arg in "$@"; do
     --all) MODE=all ;;
     --keep-devices) KEEP_DEVICES=1 ;;
     --flows-everywhere) FLOWS_EVERYWHERE=1 ;;
+    --no-flows) NO_FLOWS=1 ;;
     --devices) MODE=named ;;
     --purge)
       xcrun simctl list devices | grep -o 'issa-sweep-[^ ]*([0-9A-F-]*)' >/dev/null 2>&1 || true
@@ -195,6 +198,7 @@ for row in "${SELECTED[@]}"; do
   [ "$slug" = "$FLOW_DEVICE" ] && FLOW_SLUG="$slug"
 done
 [ -n "$FLOW_SLUG" ] || { IFS='|' read -r _ FLOW_SLUG _ _ _ <<< "${SELECTED[0]}"; }
+[ "$NO_FLOWS" = 0 ] || FLOW_SLUG=none
 LAYOUT_ARGS=()
 for name in "${LAYOUT_CLASSES[@]}"; do LAYOUT_ARGS+=("-only-testing:IssaLayoutUITests/$name"); done
 

@@ -20,10 +20,6 @@ case "${CI_START_CONDITION:-}:${CI_XCODEBUILD_ACTION:-}" in
         exec "${CI_PRIMARY_REPOSITORY_PATH:?}/scripts/ci-release-checks.sh" ;;
 esac
 
-# For now: a push runs again the parts of the release checks that failed.
-[ "${CI_XCODEBUILD_ACTION:-}" != build ] \
-    || ISSA_RECHECK=1 exec "${CI_PRIMARY_REPOSITORY_PATH:?}/scripts/ci-release-checks.sh"
-
 [ "${CI_XCODEBUILD_ACTION:-}" = build ] || exit 0
 [ "${CI_PRODUCT_PLATFORM:-}" = macOS ] || exit 0
 
