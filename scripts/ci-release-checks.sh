@@ -77,6 +77,9 @@ macOS)
     for book in pw2 pw3 pw3-loop pw3-beta{61,59,56,49,46,40} pw3-loop-beta{61,59,56,49,46,40}; do
         curl -sSf -K "$LOGIN" -o "/tmp/$book.epub" "$FILES/aligned/$book.epub"
     done
+    # Project Gutenberg's, for the page list that IssaEPUBTests reads there.
+    curl -sSf -K "$LOGIN" --create-dirs -o Tools/docker/data/storyteller/library/pride-and-prejudice.epub \
+        "$FILES/aligned/pride-and-prejudice.epub"
     check scripts/release-tests.sh --without-apple-intelligence
     check scripts/watch-ui-check.sh
     ;;

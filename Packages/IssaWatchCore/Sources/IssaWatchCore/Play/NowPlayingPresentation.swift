@@ -187,6 +187,9 @@ public enum WatchPlayerMetrics {
     public static let playFirstHeight: Double = 44
     public static let cardCorner: Double = 15
     public static let rowGap: Double = 4
+    /// The Now Playing page's line height where lines have to close up, as a
+    /// share of the text's size. The system's own is 1.2 or more.
+    public static let closeLineHeight: Double = 1.1
     /// From the Now Playing page's controls to the bottom of the screen.
     public static let bottomMargin: Double = 9
     /// How much of the gap the system leaves under the title bar the Now
