@@ -246,10 +246,10 @@ public struct PlayerView: View {
             .frame(maxWidth: .infinity)
 
             VStack(spacing: Metrics.spacing16) {
-                rateControl
+                PlaybackRateMenu(player: coordinator?.player)
                 HStack(spacing: Metrics.spacing12) {
                     historyButton
-                    sleepTimerControl
+                    SleepTimerMenu(timer: sleepTimer)
                 }
             }
             .fixedSize()
@@ -295,11 +295,11 @@ public struct PlayerView: View {
             #endif
 
             HStack(spacing: Metrics.spacing24) {
-                rateControl
+                PlaybackRateMenu(player: coordinator?.player)
                 Spacer()
                 HStack(spacing: Metrics.spacing12) {
                     historyButton
-                    sleepTimerControl
+                    SleepTimerMenu(timer: sleepTimer)
                 }
             }
             .padding(.horizontal, Metrics.spacing8)
@@ -515,39 +515,6 @@ public struct PlayerView: View {
         .accessibilityHint(notPlayableHint ?? "")
     }
 
-    private var rateControl: some View {
-        Menu {
-            ForEach(PlaybackRate.ladder, id: \.self) { rate in
-                Button(Self.rateText(rate)) {
-                    coordinator?.player.rate = Float(rate)
-                    settings.playbackRate = rate
-                }
-            }
-        } label: {
-            #if os(macOS)
-            // Plain text. The Mac's pull-down draws its own bezel and
-            // indicator around the label, so the capsule came out as a second
-            // button inside the first. A pull-down rather than a pop-up: ⌘]
-            // and ⌘[ step by a quarter and clamp without snapping to the
-            // ladder, so 2.25× is a rate this can be showing, and a pop-up can
-            // only title itself with one of its own items.
-            Text(Self.rateText(Double(coordinator?.player.rate ?? Float(settings.playbackRate))))
-            #else
-            Text(Self.rateText(Double(coordinator?.player.rate ?? Float(settings.playbackRate))))
-                .font(Typography.subhead)
-                .padding(.horizontal, Metrics.spacing12)
-                .padding(.vertical, Metrics.spacing8)
-                .background(Palette.surface, in: Capsule())
-                .foregroundStyle(Palette.ink)
-            #endif
-        }
-        #if os(macOS)
-        .help("Playback speed")
-        #endif
-        .disabled(coordinator == nil)
-        .accessibilityIdentifier("player.rate")
-    }
-
     /// The timer belongs to the Now Playing controller, not this sheet — it has
     /// to keep running after the sheet is dismissed, which is the entire point.
     ///
@@ -588,34 +555,6 @@ public struct PlayerView: View {
         #if !os(tvOS)
         if settings.keepsHistory { SleepTimerReturn(bookUUID: book.uuid, timer: timerPlace) }
         #endif
-    }
-
-    private var sleepTimerControl: some View {
-        Menu {
-            ForEach(SleepTimer.presets, id: \.self) { mode in
-                Button(mode.title) { sleepTimer?.choose(mode) }
-            }
-            if sleepTimer?.mode != SleepTimer.Mode.off {
-                Divider()
-                Button("Cancel timer", role: .destructive) { sleepTimer?.cancel() }
-            }
-        } label: {
-            HStack(spacing: Metrics.spacing4) {
-                Image(systemName: sleepTimer?.mode == SleepTimer.Mode.off ? "moon" : "moon.fill")
-                    .font(.system(size: 16))
-                    .accessibilityLabel(
-                        sleepTimer?.mode == SleepTimer.Mode.endOfChapter
-                            ? "Sleep timer, end of chapter" : "Sleep timer")
-                if let text = sleepTimer?.remainingText {
-                    Text(text).font(Typography.caption.monospacedDigit())
-                }
-            }
-            .foregroundStyle(sleepTimer?.mode == SleepTimer.Mode.off ? Palette.inkTertiary : Palette.tangerine)
-        }
-        // On the timer, not the coordinator: an enabled moon over a nil timer
-        // was a menu whose every choice silently did nothing.
-        .disabled(sleepTimer == nil)
-        .accessibilityIdentifier("player.sleepTimer")
     }
 
     static func rateText(_ rate: Double) -> String {

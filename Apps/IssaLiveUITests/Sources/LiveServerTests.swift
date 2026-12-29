@@ -445,7 +445,8 @@ final class LiveServerTests: XCTestCase {
         }
         var trouble: String?
         for title in ["30 min", "End of chapter", "Cancel timer"] where trouble == nil {
-            timer.tap()
+            // On the moon: the countdown is drawn over the rest of the button.
+            timer.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.5)).tap()
             let row = app.buttons[title].firstMatch
             guard row.waitForExistence(timeout: 5) else {
                 trouble = "the menu has no \"\(title)\""

@@ -113,7 +113,9 @@ final class PlayerMenuTests: XCTestCase {
     // MARK: - The menus
 
     private func choose(_ title: String, from menu: String, in app: XCUIApplication) {
-        app.buttons[menu].firstMatch.tap()
+        // On the moon, or the front of the speed: the timer's countdown is
+        // drawn over the rest of its button.
+        app.buttons[menu].firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.5)).tap()
         // Not the control itself, which wears the chosen speed.
         let row = app.buttons.matching(
             NSPredicate(format: "label == %@ AND identifier != %@", title, menu)).firstMatch
