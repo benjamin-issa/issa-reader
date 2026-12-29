@@ -213,6 +213,16 @@ stop_watcher() {
   # next watcher.
   rm -f /tmp/issa-test-link.flag /tmp/issa-test-link.ack /tmp/issa-test-link.ack.tmp
 }
+# The pictures in a result bundle, put where a release run on another machine
+# sends them from: `failures/` in the work directory. With --only-failures,
+# only what a failed test left. Never a reason to fail the sweep.
+keep_pictures() {
+  rm -rf "$WORK/failures/$2"
+  mkdir -p "$WORK/failures"
+  xcrun xcresulttool export attachments --path "$1" --output-path "$WORK/failures/$2" ${3:+"$3"} \
+    >/dev/null 2>&1 || true
+}
+
 cleanup() {
   local status=$?
   stop_watcher
@@ -418,6 +428,8 @@ for row in "${SELECTED[@]}"; do
       RESULTS+=("$slug: screenshot collection failed")
     fi
 
+    keep_pictures "$RESULT" "$slug" --only-failures
+
     # A scheme whose Test action omits the UI-test target builds fine, runs
     # nothing, and exits 0. That would be the worst outcome this whole exercise
     # can produce, so it is checked rather than assumed.
@@ -468,6 +480,8 @@ for row in "${SELECTED[@]}"; do
     else
       RESULTS+=("$slug ($LANDSCAPE_CLASS): ok")
     fi
+    # The reader on its side is drawn nowhere else, so all of these are kept.
+    keep_pictures "$LANDSCAPE_RESULT" "$slug-landscape"
     rm -rf "$LANDSCAPE_RESULT"
   fi
 
@@ -516,6 +530,7 @@ for row in "${SELECTED[@]}"; do
     else
       RESULTS+=("$slug ($LINK_CLASS): ok")
     fi
+    keep_pictures "$LINK_RESULT" "$slug-links" --only-failures
     rm -rf "$LINK_RESULT"
   fi
 
