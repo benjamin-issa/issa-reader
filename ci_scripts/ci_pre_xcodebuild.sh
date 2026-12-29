@@ -15,6 +15,9 @@ set -euo pipefail
 
 [ "${CI_WORKFLOW:-}" = Checks ] || exit 0
 
+# For now: started by hand, it does what a push does. A push stopped starting it.
+CI_START_CONDITION=push
+
 case "${CI_START_CONDITION:-}:${CI_XCODEBUILD_ACTION:-}" in
     manual*:build | manual*:build-for-testing)
         exec "${CI_PRIMARY_REPOSITORY_PATH:?}/scripts/ci-release-checks.sh" ;;
