@@ -73,7 +73,7 @@ struct ChapterClockTests {
 
     /// Waits for work that hops through a `Task` — `onFinishedFile` does.
     static func settle(until condition: @MainActor () -> Bool) async {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
         while !condition(), ContinuousClock.now < deadline {
             try? await Task.sleep(for: .milliseconds(10))
         }

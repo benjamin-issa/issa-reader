@@ -258,7 +258,7 @@ struct BookClockTests {
         // `onFinishedFile` hops through a Task; from the callback to the end
         // of `advance()` there is no further suspension, so once the boundary
         // has been observed the coordinator's decision is already made.
-        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
         while !boundaryCrossed, ContinuousClock.now < deadline {
             try? await Task.sleep(for: .milliseconds(10))
         }

@@ -153,6 +153,10 @@ judge() {
 # skipped.
 skip_args() {
   case "$1" in
+    # One test at a time, as in ci_scripts/ci_pre_xcodebuild.sh: it plays real
+    # audio against the clock, and beside 437 others a file that opens in
+    # milliseconds takes longer than its test waits.
+    IssaPlaybackTests) echo "--no-parallel" ;;
     IssaAskTests)
       [ "$WITHOUT_AI" = 0 ] || echo "--skip RegressionQuestionsTests --skip SystemAnswerModelTests"
       echo "--skip AskScorecardTests --skip RethinkExperiments --skip ProviderStudy --skip GemmaTokenizerParityTests --skip CoreMLLiveTests" ;;
