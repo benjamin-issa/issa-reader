@@ -5,14 +5,17 @@
 # its three actions, so the work is shared between three Macs:
 #
 #   macOS   every package suite and the app suite, with the release switch on,
-#           then the Watch's UI tests on three sizes
-#   iOS     the layout sweep on the two larger iPhones, the flow tests with it
-#   tvOS    the live checks, on iPhone, iPad and Apple TV, against real servers;
-#           then the sweep on the small iPhone, the Duo and the iPad
+#           then the Watch player's UI tests on three sizes
+#   iOS     nothing of its own: the workflow's test action, which follows, runs
+#           the app suite and the iPhone player's UI tests
+#   tvOS    the live checks, on iPhone, iPad and Apple TV, against real servers
 #
-# Xcode Cloud ends an action at two hours, and the sweep's five devices take
-# about three, so two machines share them. Each sends the contact sheets of the
-# widths it drew; `make-contact-sheet.py` makes the whole ones from both.
+# SWEEP=1, below, puts back what the maintainer has left out for now: the layout
+# sweep, on the iOS machine and the tvOS one, and the rest of the Watch's
+# screens. That is about three more hours of work. Xcode Cloud ends an action at
+# two, and the sweep's five devices take about that, so two machines share them.
+# Each sends the contact sheets of the widths it drew; `make-contact-sheet.py`
+# makes the whole ones from both.
 #
 # The servers are the maintainer's own, for tests, on one machine with a port
 # each. ISSA_LIVE_HOST, its IP address, and ISSA_LIVE_USER and
@@ -23,6 +26,7 @@
 # summaries, logs and screenshots, which Xcode Cloud has no place for.
 
 set -euo pipefail
+SWEEP=0
 cd "${CI_PRIMARY_REPOSITORY_PATH:?}"
 for name in ISSA_LIVE_HOST ISSA_LIVE_USER ISSA_LIVE_PASSWORD; do
     [ -n "${!name:-}" ] || { echo "error: $name is not set on this workflow" >&2; exit 1; }
@@ -86,10 +90,14 @@ macOS)
     curl -sSf -K "$LOGIN" --create-dirs -o Tools/docker/data/storyteller/library/pride-and-prejudice.epub \
         "$FILES/aligned/pride-and-prejudice.epub"
     check scripts/release-tests.sh --without-apple-intelligence
-    check scripts/watch-ui-check.sh
+    if [ "$SWEEP" = 1 ]; then
+        check scripts/watch-ui-check.sh
+    else
+        check scripts/watch-ui-check.sh --only WatchPlayerTests
+    fi
     ;;
 iOS)
-    check scripts/layout-sweep.sh iphone-17-pro,iphone-17-pro-max
+    [ "$SWEEP" = 0 ] || check scripts/layout-sweep.sh iphone-17-pro,iphone-17-pro-max
     ;;
 tvOS)
     brew install node
@@ -109,7 +117,7 @@ tvOS)
     check scripts/live-check.sh "$v3" v3-ipad --device "Live iPad" --fresh
     check scripts/live-check.sh "$v2" v2-tv --platform tvos --device "Live TV" --fresh
     check scripts/live-check.sh "$v3" v3-tv --platform tvos --device "Live TV" --fresh
-    check scripts/layout-sweep.sh --no-flows iphone-se3,iphone-duo-outer,ipad-a16
+    [ "$SWEEP" = 0 ] || check scripts/layout-sweep.sh --no-flows iphone-se3,iphone-duo-outer,ipad-a16
     ;;
 *) echo "error: no release checks for the platform '${CI_PRODUCT_PLATFORM:-}'" >&2; exit 1 ;;
 esac
