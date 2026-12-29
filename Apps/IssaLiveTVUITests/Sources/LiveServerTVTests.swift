@@ -278,11 +278,11 @@ final class LiveServerTVTests: XCTestCase {
             record("syncHistory", false, "could not reach the Library tab")
             return
         }
-        for _ in 0 ..< 6 where !focusedLabel(app).contains(title) {
+        for _ in 0 ..< 6 where !isFocused(posterOver: title, app) {
             remote.press(.right)
             Thread.sleep(forTimeInterval: 0.6)
         }
-        guard focusedLabel(app).contains(title) else {
+        guard isFocused(posterOver: title, app) else {
             capture(app, "history-no-book")
             record("syncHistory", false, "no way to \"\(title)\": focus is on \"\(focusedLabel(app))\"")
             return
@@ -321,6 +321,17 @@ final class LiveServerTVTests: XCTestCase {
         for _ in 0 ..< 2 {
             remote.press(.menu)
             Thread.sleep(forTimeInterval: 1.5)
+        }
+    }
+
+    /// A poster is the cover alone, and its title a text of its own under it.
+    private func isFocused(posterOver title: String, _ app: XCUIApplication) -> Bool {
+        let focused = app.descendants(matching: .any).matching(NSPredicate(format: "hasFocus == true")).firstMatch
+        guard focused.exists else { return false }
+        let poster = focused.frame
+        return app.staticTexts.matching(NSPredicate(format: "label == %@", title)).allElementsBoundByIndex.contains {
+            $0.frame.minX >= poster.minX - 1 && $0.frame.minX < poster.maxX
+                && $0.frame.minY > poster.midY && $0.frame.minY < poster.maxY + poster.height / 2
         }
     }
 

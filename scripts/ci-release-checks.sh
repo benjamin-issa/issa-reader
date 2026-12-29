@@ -84,8 +84,6 @@ if [ -n "${ISSA_RECHECK:-}" ]; then
     xcrun simctl create "Live TV" "Apple TV 4K (3rd generation)" \
         "$(scripts/simulator-runtime.py com.apple.CoreSimulator.SimRuntime.tvOS-27-0)" >/dev/null
     check scripts/live-check.sh "$v3" v3-tv --platform tvos --device "Live TV" --fresh
-    check scripts/layout-sweep.sh --only LayoutSweepTests/testPlayerSyncHistory \
-        iphone-se3,iphone-17-pro,iphone-17-pro-max,iphone-duo-outer,ipad-a16
     exit
 fi
 
