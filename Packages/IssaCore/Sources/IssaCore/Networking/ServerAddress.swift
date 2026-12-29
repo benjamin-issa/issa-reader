@@ -130,6 +130,32 @@ public enum ServerAddress {
         return candidates(for: bare(url)).first { $0.scheme?.lowercased() == "http" }
     }
 
+    /// The HTTPS address a server's plain-HTTP one leads to, when a probe of
+    /// `asked` was redirected and answered at `answered`. Nil when there is
+    /// nothing to move to.
+    ///
+    /// Such a server has to be spoken to at the address it is really at. A
+    /// redirect drops the sign-in from a request, so every one made at the
+    /// `http` address was refused at the `https` one, and the refusal signed
+    /// the reader out (IR-21).
+    ///
+    /// Only the same host, by its own route. A redirect is not this server
+    /// vouching for another one, and one that ends on a sign-in page has not
+    /// reached Storyteller at all.
+    public static func movedToHTTPS(asked: URL, answeredAt answered: URL) -> URL? {
+        guard asked.scheme?.lowercased() == "http", answered.scheme?.lowercased() == "https",
+              let host = asked.host(), !host.isEmpty,
+              host.lowercased() == answered.host()?.lowercased(),
+              var components = URLComponents(url: answered, resolvingAgainstBaseURL: true),
+              components.path.hasSuffix(Endpoint.V3.serverPublic)
+        else { return nil }
+        components.path = String(components.path.dropLast(Endpoint.V3.serverPublic.count))
+        components.query = nil
+        components.fragment = nil
+        if components.port == 443 { components.port = nil }
+        return components.string.flatMap(normalize)
+    }
+
     /// `typed` as it was, less what `normalize` strips from an address: the
     /// scheme-less text, so the next connect still leads with HTTPS.
     private static func withoutUserinfo(_ typed: String) -> String {
@@ -152,8 +178,10 @@ public enum ServerAddress {
 /// difference: an `https` address that answers anything at all, a 503
 /// included, exists, and is never given up for plain HTTP.
 public enum ServerProbe: Equatable, Sendable {
-    /// Something spoke HTTP back, with this status.
-    case answered(status: Int)
+    /// Something spoke HTTP back, with this status. `movedTo` is the HTTPS
+    /// address of the same server, where its plain-HTTP one led there
+    /// (`ServerAddress.movedToHTTPS`).
+    case answered(status: Int, movedTo: URL? = nil)
     /// Nothing did: refused, timed out, or a TLS failure.
     case noResponse
 
@@ -161,8 +189,14 @@ public enum ServerProbe: Equatable, Sendable {
     /// answer from 200 to 499, since an unauthenticated probe may
     /// legitimately be refused.
     public var isReachable: Bool {
-        guard case let .answered(status) = self else { return false }
+        guard case let .answered(status, _) = self else { return false }
         return (200 ... 499).contains(status)
+    }
+
+    /// The HTTPS address to use in place of the one asked, if it led to one.
+    public var movedTo: URL? {
+        guard isReachable, case let .answered(_, movedTo) = self else { return nil }
+        return movedTo
     }
 
     /// One unauthenticated `server/public` probe, and what it heard.
@@ -174,10 +208,11 @@ public enum ServerProbe: Equatable, Sendable {
     ///   path follows, as it always has. The cleartext rescue does not: a
     ///   redirect is an answer, so HTTPS is there, and followed to somewhere
     ///   unreachable it used to come back as silence.
+    /// - Parameter transport: a test's own; nil for the session described.
     public static func probe(
-        _ url: URL, timeout: TimeInterval, followsRedirects: Bool = true,
+        _ url: URL, timeout: TimeInterval, followsRedirects: Bool = true, through transport: URLSession? = nil,
     ) async -> ServerProbe {
-        var request = URLRequest(url: url.appending(path: "api/v2/server/public"))
+        var request = URLRequest(url: url.appending(path: Endpoint.V3.serverPublic))
         request.timeoutInterval = timeout
         request.httpMethod = "GET"
         request.httpShouldHandleCookies = false
@@ -187,14 +222,15 @@ public enum ServerProbe: Equatable, Sendable {
         configuration.httpCookieStorage = nil
         configuration.httpShouldSetCookies = false
         configuration.urlCredentialStorage = nil
-        let session = URLSession(
-            configuration: configuration, delegate: followsRedirects ? nil : RedirectRefusal(),
-            delegateQueue: nil)
-        defer { session.invalidateAndCancel() }
-        guard let (_, response) = try? await session.data(for: request),
+        let session = transport ?? URLSession(configuration: configuration)
+        defer { if transport == nil { session.invalidateAndCancel() } }
+        guard let (_, response) = try? await session.data(
+            for: request, delegate: followsRedirects ? nil : RedirectRefusal()),
               let http = response as? HTTPURLResponse
         else { return .noResponse }
-        return .answered(status: http.statusCode)
+        return .answered(
+            status: http.statusCode,
+            movedTo: http.url.flatMap { ServerAddress.movedToHTTPS(asked: url, answeredAt: $0) })
     }
 }
 

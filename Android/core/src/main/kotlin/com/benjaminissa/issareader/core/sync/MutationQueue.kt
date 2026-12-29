@@ -379,6 +379,21 @@ class MutationQueue(store: LibraryStore, private val io: CoroutineDispatcher = D
     }
 
     /**
+     * Remembers that the server has this place now, so that it is no news when
+     * a refresh brings it back. Beside the row it belongs to, on this
+     * connection: `LibraryStore.serverPlaces` reads it.
+     */
+    internal suspend fun placeDelivered(item: Pending) {
+        val payload = IssaJson.decodeFromString(MutationDrain.PositionPayload.serializer(), item.payload.decodeToString())
+        writing { db ->
+            db.execute(
+                "INSERT OR REPLACE INTO serverPlace (bookUUID, stamp, at) VALUES (?, ?, ?)",
+                item.bookUuid, payload.timestamp, ProgressService.now(),
+            )
+        }
+    }
+
+    /**
      * Everything waiting, in the order to send it: when each write was last
      * made, oldest first. A row an older build wrote after a downgrade has no
      * `updatedAt`, and its queued time stands in; `id`, which only grows,
@@ -524,6 +539,7 @@ class MutationDrain(private val queue: MutationQueue, private val client: ApiCli
                 try {
                     send(item)
                     runCatching { queue.remove(item.id) }
+                    if (item.kind == MutationQueue.Kind.POSITION) runCatching { queue.placeDelivered(item) }
                     sent += 1
                 } catch (e: CancellationException) {
                     throw e

@@ -31,6 +31,7 @@ final class WatchPlayerModel {
         case chapters
         case sleepTimer
         case sound
+        case history
 
         var id: Self { self }
     }
@@ -103,9 +104,13 @@ final class WatchPlayerModel {
         // The timer stops the book and, being the end of listening for the
         // night, gives the audio back. It fades the last seconds first.
         sleepTimer = SleepTimer(
-            onExpire: { [weak session] in session?.coordinator?.player.endSession() },
+            onExpire: { [weak session] in
+                session?.history.sleepTimerEnded()
+                session?.coordinator?.player.endSession()
+            },
             fade: { [weak session] level in session?.coordinator?.player.volume = level })
         sleepTimer.isPlaying = { [weak session] in session?.isPlaying ?? false }
+        sleepTimer.onChosen = { [weak session] in session?.history.sleepTimerSet($0) }
         wire()
     }
 
@@ -217,6 +222,7 @@ final class WatchPlayerModel {
     /// Watch's own Settings screen, while the player is open.
     func refreshSettings() async {
         settings = await ports.settings.settings()
+        await session.history.follow(settings)
     }
 
     // MARK: - What the pages show
@@ -276,8 +282,17 @@ final class WatchPlayerModel {
 
     func choose(sleep mode: SleepTimer.Mode) {
         takeBack()
-        if mode == .off { sleepTimer.cancel() } else { sleepTimer.start(mode) }
+        if mode == .off { sleepTimer.cancel() } else { sleepTimer.choose(mode) }
         list = nil
+    }
+
+    /// Back to a place in the history, at the page that shows it.
+    func goBack(to moment: HistoryMoment) async {
+        takeBack()
+        list = nil
+        page = .nowPlaying
+        await session.goBack(to: moment.place)
+        publishNowPlaying()
     }
 
     func chooseHeadphones() async {

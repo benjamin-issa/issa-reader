@@ -85,9 +85,20 @@ final class WatchCompanion: PhoneBridgeHost {
         app.positionWriteObserver = { [weak self] bookUUID, timestamp in
             self?.positionWritten(timestamp, for: bookUUID)
         }
+        // A place the Watch wrote is told as its listening in a book's sync
+        // history, where the server can say only that it was not this iPhone.
+        app.history.isFromWatch = { [weak self] bookUUID, timestamp in
+            self?.bridge.state.listening.wrote(timestamp, for: bookUUID) ?? false
+        }
+        app.history.onCleared = { [weak self] in
+            self?.bridge.changeSettings {
+                $0.set(\.historyClearedAt, to: Int64($1.timeIntervalSince1970 * 1000), at: $1, on: .phone)
+            }
+        }
         observeSignIn()
         observeCurrentBook()
         observeNowPlaying()
+        observeKeepsHistory()
     }
 
     /// The iPhone was unlocked. A launch made before its first unlock after
@@ -173,6 +184,17 @@ final class WatchCompanion: PhoneBridgeHost {
             Task { @MainActor [weak self] in self?.observeCurrentBook() }
         }
         bridge.currentBookChanged(current)
+    }
+
+    /// "Keep sync history" is one switch for both, and it is this iPhone's.
+    private func observeKeepsHistory() {
+        let keeps = withObservationTracking {
+            settings.keepsHistory
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in self?.observeKeepsHistory() }
+        }
+        guard bridge.state.settings.keepsHistory.value != keeps else { return }
+        bridge.changeSettings { $0.set(\.keepsHistory, to: keeps, at: $1, on: .phone) }
     }
 
     /// What the Watch's "Playing on iPhone" names: the book making sound

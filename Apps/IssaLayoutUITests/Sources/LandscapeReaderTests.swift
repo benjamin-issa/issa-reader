@@ -168,7 +168,7 @@ final class LandscapeReaderTests: XCTestCase {
         XCTAssertGreaterThan(max(side.leading, side.trailing), 0,
                              "\(label): the phone reports no side safe area in landscape")
         XCTAssertGreaterThanOrEqual(text.minX, window.minX + side.leading - 0.5,
-                                    "\(label): text starts at \(text.minX), inside the leading unsafe \(side.leading)")
+                                    "\(label): text starts at \(text.minX), inside the leading unsafe \(side.leading) (\(side.raw))")
         XCTAssertLessThanOrEqual(text.maxX, window.maxX - side.trailing + 0.5,
                                  "\(label): text ends at \(text.maxX), inside the trailing unsafe \(side.trailing)")
         // Not flush against the safe edge either: the margin is on top of it.

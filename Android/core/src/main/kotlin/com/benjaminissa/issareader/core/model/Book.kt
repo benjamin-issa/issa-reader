@@ -202,10 +202,32 @@ data class Book(
      * Swift mutates in place; a Kotlin `Book` is a value, so this returns the
      * book with the position adopted (or this one, unchanged).
      */
-    fun adopting(position: ReadiumLocator, timestamp: Double): Book {
+    fun adopting(position: ReadiumLocator, timestamp: Double, unchecked: Boolean = false): Book {
         val held = this.position
         if (held != null && held.timestamp > timestamp) return this
-        return copy(position = StoredPosition(uuid = held?.uuid, locator = position, timestamp = timestamp))
+        return copy(
+            position = StoredPosition(
+                uuid = held?.uuid, locator = position, timestamp = timestamp, unchecked = true.takeIf { unchecked },
+            ),
+        )
+    }
+
+    /**
+     * This book once the server has said what place it holds: [theirs], or
+     * null for none. Changes nothing when the place here is one the server has
+     * already been weighed against.
+     *
+     * The place here was written without knowing the server's, so being the
+     * newer says nothing: the front of a book opened with no signal is newer
+     * than the chapter reached on another device last night. The further of
+     * the two is kept, where one clock measures both, and the server's
+     * otherwise.
+     */
+    fun settling(theirs: StoredPosition?): Book {
+        val mine = position ?: return if (theirs == null) this else copy(position = theirs)
+        if (mine.unchecked != true) return this
+        val keepsMine = theirs == null || (mine.timestamp > theirs.timestamp && mine.isFurther(than = theirs))
+        return copy(position = if (keepsMine) mine.copy(unchecked = null) else theirs)
     }
 
     /**
@@ -237,6 +259,7 @@ data class Book(
         var merged = fresh
         if (keepingStatus) merged = merged.copy(status = status)
         val mine = position ?: return merged
+        if (mine.unchecked == true) return merged.copy(position = settling(fresh.position).position)
         // A server that has never heard of our position must not clear it: the
         // write may simply not have drained yet.
         if (fresh.position?.let { mine.timestamp > it.timestamp } ?: true) {
@@ -654,7 +677,21 @@ data class StoredPosition(
     val timestamp: Double,
     val createdAt: FlexibleDate? = null,
     val updatedAt: FlexibleDate? = null,
+    /**
+     * True for a place written on this device before the server could be asked
+     * whether it holds one (IR-11): a book with no place here, opened with no
+     * signal. Such a place is kept on the device and not sent, until an answer
+     * settles it ([Book.settling]). Never set on a place from the server.
+     */
+    val unchecked: Boolean? = null,
 ) {
+    /** Whether this place is further into the book: false when the two cannot be compared. */
+    fun isFurther(than: StoredPosition): Boolean {
+        val mine = locator.totalProgression ?: return false
+        val other = than.locator.totalProgression ?: return false
+        return locator.isAudioScaled == than.locator.isAudioScaled && mine >= other
+    }
+
     /**
      * When this position was written, as an instant rather than a number.
      *

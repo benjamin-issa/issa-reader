@@ -165,6 +165,7 @@ public final class AudiobookCoordinator {
     /// so picking a chapter from the list stopped the book and disarmed the
     /// timer. The read-along coordinator draws the same line.
     public var onChapterChangeObserved: (() -> Void)?
+    public var onBeforeMove: ((ListenerMove) -> Void)?
 
     private let source: Source
 
@@ -523,6 +524,7 @@ public final class AudiobookCoordinator {
         // See ReadalongCoordinator: a NaN survived the inline clamp and was
         // then written back as a chosen position.
         guard let place = progress.asProgression else { return }
+        onBeforeMove?(.scrub)
         if await seek(toBookTime: totalDuration * place) == .landed { steeredAt = true }
     }
 
@@ -533,6 +535,7 @@ public final class AudiobookCoordinator {
     public func play(chapter index: Int) async {
         guard chapters.indices.contains(index) else { return }
         let chapter = chapters[index]
+        onBeforeMove?(.chapter(chapter.title))
         // Into the chapter's own start, which on a synthesised manifest is part
         // of the way into its chunk. Loading the track at zero would land the
         // listener at the end of the *previous* chapter.
@@ -576,6 +579,7 @@ public final class AudiobookCoordinator {
             // through the book clock. `chapterStarts` is built from exactly that
             // pair, so the round trip could only ever agree with itself or lose.
             let chapter = chapters[chapterIndex]
+            onBeforeMove?(.chapter(chapter.title))
             if await seek(toTrack: chapter.trackIndex, offset: chapter.offset) == .landed {
                 steeredAt = true
             }
@@ -597,6 +601,7 @@ public final class AudiobookCoordinator {
         // listener back to the start of the book — and the position writer then
         // persisted that zero.
         guard bookTime.isFinite, totalDuration > 0 else { return }
+        onBeforeMove?(.skip(delta))
         if await seek(toBookTime: max(0, min(bookTime + delta, totalDuration))) == .landed {
             steeredAt = true
         }

@@ -363,6 +363,7 @@ class AppGraph(
         // Playback starts and stops from places with no screen to thread this
         // through: a car list item, the reader closing.
         app.nowPlayingController = nowPlaying
+        nowPlaying.history = app.history
         // What the copy deck calls this device: "On this phone", "On this tablet".
         LocalDevice.noun = if (context.resources.configuration.smallestScreenWidthDp >= 600) "tablet" else "phone"
         // Deleting a download has to take that book's question index with it.

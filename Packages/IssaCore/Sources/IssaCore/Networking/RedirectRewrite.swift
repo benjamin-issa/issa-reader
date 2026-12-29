@@ -142,8 +142,25 @@ final class RedirectFollower: NSObject, URLSessionTaskDelegate, Sendable {
     /// actor once the task has finished.
     private let hops = Mutex(0)
 
-    init(baseURL: URL) {
+    /// What is done with a redirect.
+    enum Mode: Sendable {
+        /// Followed with the bearer re-attached where it may go: an asset.
+        /// See `RedirectRewrite`.
+        case asset
+        /// Followed as URLSession proposes, without the bearer, and only
+        /// counted: a JSON route or a download.
+        case system
+        /// Not followed. A write goes no further than the address it was sent
+        /// to: whatever a redirect leads to is not where the reader's place is
+        /// kept, and is not sent it. The task then ends on the 3xx itself.
+        case refused
+    }
+
+    private let mode: Mode
+
+    init(baseURL: URL, mode: Mode = .asset) {
         self.baseURL = baseURL
+        self.mode = mode
     }
 
     /// Whether the task was redirected at all — so whether the response it
@@ -164,13 +181,20 @@ final class RedirectFollower: NSObject, URLSessionTaskDelegate, Sendable {
         // Counted first: every call here is a hop, whether or not there is an
         // original request to rewrite it from.
         hops.withLock { $0 += 1 }
-        // The task's own first request is the one this client built, bearer
-        // and all; every later hop is URLSession's.
-        guard let original = task.originalRequest else {
+        switch mode {
+        case .refused:
+            completionHandler(nil)
+        case .system:
             completionHandler(request)
-            return
+        case .asset:
+            // The task's own first request is the one this client built,
+            // bearer and all; every later hop is URLSession's.
+            guard let original = task.originalRequest else {
+                completionHandler(request)
+                return
+            }
+            completionHandler(RedirectRewrite.request(
+                following: request, response: response, original: original, baseURL: baseURL))
         }
-        completionHandler(RedirectRewrite.request(
-            following: request, response: response, original: original, baseURL: baseURL))
     }
 }

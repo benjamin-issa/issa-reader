@@ -318,6 +318,18 @@ public actor MutationQueue {
         }
     }
 
+    /// Remembers that the server has this place now, so that it is no news when
+    /// a refresh brings it back. Beside the row it belongs to:
+    /// `LibraryStore.serverPlaces` reads it.
+    func placeDelivered(_ item: Pending) throws {
+        let payload = try JSONDecoder().decode(MutationDrain.PositionPayload.self, from: item.payload)
+        try dbQueue.write { db in
+            try db.execute(
+                sql: "INSERT OR REPLACE INTO serverPlace (bookUUID, stamp, at) VALUES (?, ?, ?)",
+                arguments: [item.bookUUID, payload.timestamp, ProgressService.now()])
+        }
+    }
+
     /// Records a failed attempt, and gives up after enough of them.
     ///
     /// A write the server keeps refusing — a book deleted server-side, a
@@ -452,6 +464,7 @@ public struct MutationDrain: Sendable {
                 do {
                     try await send(item)
                     try? await queue.remove(item.id)
+                    if item.kind == .position { try? await queue.placeDelivered(item) }
                     sent += 1
                 } catch StorytellerError.positionConflict {
                     // The server has something newer. Ours is obsolete, not failed.

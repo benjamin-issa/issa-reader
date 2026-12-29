@@ -20,6 +20,7 @@ struct LocalBookInfoView: View {
     @Environment(\.openWindow) private var openWindow
     #endif
     @State private var reattaching = false
+    @State private var removalAsked: LocalLibrary.RemovalWarning?
 
     private var current: Book { library.book(book.uuid) ?? book }
     private var isMissing: Bool { library.missingFiles.contains(book.uuid) }
@@ -42,8 +43,13 @@ struct LocalBookInfoView: View {
                         }
                     }
                     Button(role: .destructive) {
-                        close()
-                        library.remove([book.uuid])
+                        Task {
+                            if let warning = await library.removalWarning(for: [book.uuid]) {
+                                removalAsked = warning
+                            } else {
+                                carryOutRemoval([book.uuid])
+                            }
+                        }
                     } label: {
                         Text("Remove from this \(LocalDevice.noun)")
                             .font(Typography.body)
@@ -52,6 +58,7 @@ struct LocalBookInfoView: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("localInfo.remove")
+                    .confirmsRemoval($removalAsked) { carryOutRemoval($0) }
                 }
                 .padding(Metrics.screenMargin)
             }
@@ -70,6 +77,11 @@ struct LocalBookInfoView: View {
         #endif
         .presentationBackground(Palette.paper)
         .accessibilityIdentifier("screen.localBookInfo")
+    }
+
+    private func carryOutRemoval(_ uuids: [String]) {
+        close()
+        library.remove(uuids)
     }
 
     /// "About this book": the package's `dc:description` as text.
@@ -253,6 +265,27 @@ struct LocalBookInfoView: View {
             route?.open(uuid)
         }
         #endif
+    }
+}
+
+extension View {
+    /// The question before a removal that takes highlights or bookmarks with
+    /// it, for the list and for Book info.
+    func confirmsRemoval(
+        _ asked: Binding<LocalLibrary.RemovalWarning?>, remove: @escaping ([String]) -> Void,
+    ) -> some View {
+        confirmationDialog(
+            asked.wrappedValue?.title ?? "",
+            isPresented: Binding(
+                get: { asked.wrappedValue != nil }, set: { if !$0 { asked.wrappedValue = nil } }),
+            titleVisibility: .visible, presenting: asked.wrappedValue,
+        ) { warning in
+            Button("Remove", role: .destructive) { remove(warning.uuids) }
+                .accessibilityIdentifier("button.removeLocalBook")
+            Button("Cancel", role: .cancel) {}
+        } message: { warning in
+            Text(warning.detail)
+        }
     }
 }
 #endif

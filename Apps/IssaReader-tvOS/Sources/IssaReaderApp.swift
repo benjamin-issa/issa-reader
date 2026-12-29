@@ -36,6 +36,7 @@ struct IssaReaderTVApp: App {
                 .task {
                     nowPlaying.configure(settings: settings)
                     app.nowPlayingController = nowPlaying
+                    app.history.keeping = { [settings] in settings.historyKeeping }
                 }
                 .tint(Palette.tangerine)
                 // Pressing the TV button leaves the app the same way pressing

@@ -16,12 +16,18 @@ const HOST = process.env.PUBLIC_HOST ?? "localhost"
 const STORYTELLER = process.env.STORYTELLER_URL ?? `http://${HOST}:8001`
 const KEYCLOAK = process.env.KEYCLOAK_URL ?? `http://${HOST}:8080`
 
+// ADMIN_USER and ADMIN_PASSWORD are for a server others can reach, which must
+// not have the password written here.
 const ADMIN = {
-  username: "admin",
+  username: process.env.ADMIN_USER ?? "admin",
   email: "admin@issa.test",
   fullName: "Issa Admin",
-  password: "issareader",
+  password: process.env.ADMIN_PASSWORD ?? "issareader",
 }
+
+// A server with no Keycloak beside it, signed in to by password alone:
+// WITHOUT_KEYCLOAK=1. approve-device.mjs then takes MODE=password.
+const WITHOUT_KEYCLOAK = process.env.WITHOUT_KEYCLOAK === "1"
 
 // Provider display name "Keycloak" => provider id "keycloak" via the server's
 // customProviderId(): lowercase, spaces to dashes, non-alphanumerics stripped.
@@ -139,12 +145,14 @@ async function verify(token) {
 
 async function main() {
   await waitForHealthy("storyteller", `${STORYTELLER}/api/health`, (r) => r.ok)
-  await waitForHealthy(
-    "keycloak",
-    `${KEYCLOAK}/realms/issa/.well-known/openid-configuration`,
-    (r) => r.ok,
-  )
-  log("both services healthy")
+  if (!WITHOUT_KEYCLOAK) {
+    await waitForHealthy(
+      "keycloak",
+      `${KEYCLOAK}/realms/issa/.well-known/openid-configuration`,
+      (r) => r.ok,
+    )
+  }
+  log("healthy")
 
   if (await isInitialised()) log("storyteller already initialised, skipping /init")
   else await runInitScreen()
@@ -152,10 +160,11 @@ async function main() {
   const token = await getToken()
   log("obtained admin bearer token")
 
-  await configureOIDC(token)
+  if (!WITHOUT_KEYCLOAK) await configureOIDC(token)
   await verify(token)
 
-  console.log("\n" + JSON.stringify({ storyteller: STORYTELLER, keycloak: KEYCLOAK, adminToken: token }, null, 2))
+  const keycloak = WITHOUT_KEYCLOAK ? null : KEYCLOAK
+  console.log("\n" + JSON.stringify({ storyteller: STORYTELLER, keycloak, adminToken: token }, null, 2))
 }
 
 main().catch((e) => { console.error("[setup] FAILED:", e.message); process.exit(1) })

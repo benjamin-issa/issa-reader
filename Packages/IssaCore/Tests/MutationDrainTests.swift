@@ -74,6 +74,51 @@ private final class StatusQueueProtocol: URLProtocol {
     override func stopLoading() {}
 }
 
+/// A network that answers in the server's place: every request gets the same
+/// page and a 200, either there and then or at the end of a redirect.
+private final class LoginPageProtocol: URLProtocol {
+    static let page = Data("<!DOCTYPE html><html><body>Welcome! Sign in to use the Wi-Fi.</body></html>".utf8)
+
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var paths: [String] = []
+    nonisolated(unsafe) private static var redirects = false
+
+    static func reset(redirecting: Bool) {
+        lock.withLock {
+            paths = []
+            redirects = redirecting
+        }
+    }
+
+    /// Every address asked for, in order, as `host/path`.
+    static var asked: [String] { lock.withLock { paths } }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        let url = request.url!
+        let redirecting = Self.lock.withLock { () -> Bool in
+            Self.paths.append((url.host() ?? "") + url.path)
+            return Self.redirects && url.host() != "wifi.test"
+        }
+        var response = HTTPURLResponse(
+            url: url, statusCode: 200, httpVersion: "HTTP/1.1",
+            headerFields: ["Content-Type": "text/html"])!
+        if redirecting {
+            let page = "https://wifi.test/login"
+            response = HTTPURLResponse(
+                url: url, statusCode: 302, httpVersion: "HTTP/1.1", headerFields: ["Location": page])!
+            client?.urlProtocol(self, wasRedirectedTo: URLRequest(url: URL(string: page)!), redirectResponse: response)
+        }
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Self.page)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
+
 /// Serialized: `StatusQueueProtocol` holds its stub queue in `static` state
 /// because `URLProtocol` instances are created by the URL loading system, not
 /// by the test, so there is nowhere else to put per-test configuration.
@@ -81,7 +126,9 @@ private final class StatusQueueProtocol: URLProtocol {
 /// requests.
 @Suite("Draining the mutation queue against real HTTP responses", .serialized)
 struct MutationDrainTests {
-    private func makeDrain() async throws -> (MutationDrain, MutationQueue, URL) {
+    private func makeDrain(
+        answeredBy stub: URLProtocol.Type = StatusQueueProtocol.self,
+    ) async throws -> (MutationDrain, MutationQueue, URL) {
         let directory = URL(fileURLWithPath: NSTemporaryDirectory())
             .appending(path: "issa-drain-\(UUID().uuidString)", directoryHint: .isDirectory)
         let store = try LibraryStore(serverKey: "http://example.test", directory: directory)
@@ -89,7 +136,7 @@ struct MutationDrainTests {
 
         StatusQueueProtocol.prime([])
         let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [StatusQueueProtocol.self]
+        configuration.protocolClasses = [stub]
         let session = URLSession(configuration: configuration)
         let client = APIClient(
             baseURL: URL(string: "https://storyteller.test")!,
@@ -119,6 +166,37 @@ struct MutationDrainTests {
         #expect(try await queue.count == 3, "every item, not just the one that 401ed, must survive")
         // The loop must stop at the first 401 rather than trying the rest.
         #expect(StatusQueueProtocol.requestsMade == 1)
+    }
+
+    /// IR-2. A hotel's Wi-Fi or an expired login proxy answers everything with
+    /// a page and a 200, and each unsent place was deleted as delivered. More
+    /// drains than the abandonment limit, because one offline evening is many.
+    @Test("a login page in the server's place takes no writes", arguments: [false, true])
+    func aLoginPageTakesNoWrites(redirecting: Bool) async throws {
+        let (drain, queue, directory) = try await makeDrain(answeredBy: LoginPageProtocol.self)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try await enqueueThree(on: queue)
+        try await queue.enqueue(.rating, bookUUID: "a", payload: Data(#"{"rating":null}"#.utf8))
+
+        for _ in 1 ... 12 {
+            LoginPageProtocol.reset(redirecting: redirecting)
+            #expect(await drain.drain() == 0, "nothing reached the server")
+            #expect(LoginPageProtocol.asked.count == 1, "the drain stops at the first, and follows it nowhere")
+        }
+
+        let pending = try await queue.pending()
+        #expect(pending.count == 4, "every write is still waiting")
+        #expect(pending.allSatisfy { $0.attempts == 0 }, "and none is nearer being given up on")
+
+        // The Wi-Fi lets the reader through, and everything goes.
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [StatusQueueProtocol.self]
+        let client = APIClient(
+            baseURL: URL(string: "https://storyteller.test")!,
+            tokens: StubTokenProvider(), session: URLSession(configuration: configuration))
+        StatusQueueProtocol.prime([204])
+        #expect(await MutationDrain(queue: queue, client: client).drain() == 4)
+        #expect(try await queue.count == 0)
     }
 
     /// The item-specific case, which must keep working exactly as before: a

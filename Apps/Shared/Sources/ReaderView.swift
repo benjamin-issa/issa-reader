@@ -154,6 +154,7 @@ public struct ReaderView: View {
     @State private var showsContents = false
     @State private var showsSearch = false
     @State private var showsAnnotations = false
+    @State private var showsHistory = false
     @State private var showsTypography = false
     /// Whether the Aa sheet's margin control is being adjusted; the reader
     /// draws the margins as bands while it is.
@@ -304,7 +305,7 @@ public struct ReaderView: View {
     /// The latest-place alert among them: on the Mac it is a sheet on the
     /// window, and takes the keyboard the same way.
     private var anySheetShowing: Bool {
-        showsPlayer || showsContents || showsSearch || showsAnnotations || showsTypography
+        showsPlayer || showsContents || showsSearch || showsAnnotations || showsHistory || showsTypography
             || showsAsk || model.openNote != nil || model.latestPlaceOffer != nil
     }
     #endif
@@ -319,9 +320,9 @@ public struct ReaderView: View {
         #if os(tvOS)
         false
         #elseif os(macOS)
-        showsContents || showsSearch || showsAnnotations || showsTypography
+        showsContents || showsSearch || showsAnnotations || showsHistory || showsTypography
         #else
-        showsContents || showsPlayer || showsSearch || showsAnnotations || showsTypography || showsAsk
+        showsContents || showsPlayer || showsSearch || showsAnnotations || showsHistory || showsTypography || showsAsk
             || showsDefinition || model.openNote != nil
         #endif
     }
@@ -368,8 +369,7 @@ public struct ReaderView: View {
             // page starts clear of them, as the Duo's spread already does.
             let sides = ReaderInsets.sideClearance(
                 window: geometry.size, insets: deviceInsets, railWidth: layout.railWidth,
-                hasFoldOrOcclusion: !adaptiveSignals.folds.isEmpty
-                    || !adaptiveSignals.occlusions.isEmpty)
+                hasFold: !adaptiveSignals.folds.isEmpty)
             let chrome = ReaderChrome(
                 safeAreaTop: deviceInsets.top,
                 safeAreaBottom: deviceInsets.bottom,
@@ -382,8 +382,8 @@ public struct ReaderView: View {
                     window: geometry.size,
                     insets: deviceInsets,
                     railWidth: layout.railWidth,
-                    hasFoldOrOcclusion: !adaptiveSignals.folds.isEmpty
-                        || !adaptiveSignals.occlusions.isEmpty),
+                    hasFold: !adaptiveSignals.folds.isEmpty,
+                    occlusions: adaptiveSignals.occlusions.map(\.frame)),
                 sideLeading: sides.leading,
                 sideTrailing: sides.trailing,
             )
@@ -651,6 +651,10 @@ public struct ReaderView: View {
             .presentationDetents([.medium, .large])
             .macSheetSize()
             .latestPlaceAlert(model: model)
+        }
+        .sheet(isPresented: $showsHistory) {
+            HistorySheet(bookUUID: model.book.uuid)
+                .latestPlaceAlert(model: model)
         }
         // At body level like every other reader sheet, not inside pageContent:
         // that view exists only at `.ready`, while the "Aa" button lives in
@@ -942,6 +946,12 @@ public struct ReaderView: View {
             .help("Marks (⇧⌘B)")
             .accessibilityLabel("Bookmarks and highlights")
 
+        if settings.keepsHistory {
+            Button { perform(.history) } label: { Image(systemName: "clock.arrow.circlepath") }
+                .help("Sync History (⌘Y)")
+                .accessibilityLabel("Sync history")
+        }
+
         Button { perform(.bookmark) } label: {
             Image(systemName: model.isPageBookmarked ? "bookmark.fill" : "bookmark")
         }
@@ -1030,6 +1040,9 @@ public struct ReaderView: View {
         case .find: showsSearch = true
         case .contents: showsContents = true
         case .marks: showsAnnotations = true
+        case .history:
+            guard settings.keepsHistory else { return }
+            showsHistory = true
         case .bookmark: model.toggleBookmark()
         case .typography: showsTypography = true
         case .nextPage: turner.requestTurn(forward: true)
@@ -1177,7 +1190,8 @@ public struct ReaderView: View {
         #if os(iOS)
         if showsDefinition { return true }
         #endif
-        return showsContents || showsPlayer || showsSearch || showsAnnotations || showsTypography || showsAsk
+        return showsContents || showsPlayer || showsSearch || showsAnnotations || showsHistory || showsTypography
+            || showsAsk
             || model.latestPlaceOffer != nil
     }
 
@@ -1434,6 +1448,7 @@ public struct ReaderView: View {
         switch ReaderOverflow(
             foldsFind: !fit.showsFind, foldsMarks: !fit.showsMarks,
             hasNarration: model.hasNarration, offersReadAlong: model.offersReadAlong,
+            keepsHistory: settings.keepsHistory,
         ) {
         case .contentsButton:
             topBarItem(interactive, action: { showsContents = true }) {
@@ -1467,6 +1482,8 @@ public struct ReaderView: View {
                             StopNarrationMenuItem(model: model) {
                                 Task { await stopNarrationForThisBook() }
                             }
+                        case .history:
+                            Button("Sync history", systemImage: "clock.arrow.circlepath") { showsHistory = true }
                         }
                     }
                 }
@@ -1805,6 +1822,14 @@ public struct ReaderView: View {
         }
         #if !os(tvOS)
         .overlay(alignment: .bottom) { visitReturn(in: chrome) }
+        // The way back a reader has just taken from the history, and its Undo.
+        // Not under a sheet: the player says it itself.
+        .overlay(alignment: .bottom) {
+            if !presentsReaderSheet {
+                HistoryReturnToast(bookUUID: model.book.uuid)
+                    .padding(.bottom, visitReturnClearance(in: chrome))
+            }
+        }
         #endif
         // A chapter that would not open, said over the page it left in place.
         // Below the top bar's reserve, which the bar may be drawn over.
@@ -1936,6 +1961,9 @@ public struct ReaderView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: ReaderCommand.marks.notification)) { _ in
             if isActiveScene { perform(.marks) }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: ReaderCommand.history.notification)) { _ in
+            if isActiveScene { perform(.history) }
         }
         .onReceive(NotificationCenter.default.publisher(for: ReaderCommand.bookmark.notification)) { _ in
             if isActiveScene { perform(.bookmark) }
@@ -2544,13 +2572,13 @@ public struct ReaderView: View {
 /// so a menu of one row sits on the bar itself, over Find, the text options,
 /// Marks and the bookmark, in a thinner glass that lets them show through. A
 /// menu of two rows or more reaches below the bar. A narrated book's menu
-/// always has two, Contents and Stop Narration, and so has an ebook's whose
-/// read-along is on offer, Contents and the read-along's row; a book with
-/// nothing to narrate, nothing on offer and nothing folded into the menu has
-/// only Contents, which then stands in the bar as a button of its own.
+/// always has two, Contents and Stop Narration, and so has every book while
+/// its sync history is kept; with that turned off, a book with nothing to
+/// narrate, nothing on offer and nothing folded into the menu has only
+/// Contents, which then stands in the bar as a button of its own.
 enum ReaderOverflow: Equatable {
     enum Row: Hashable {
-        case find, marks, contents, readAlong, stopNarration
+        case find, marks, contents, readAlong, stopNarration, history
     }
 
     /// The ellipsis menu, with these rows in this order. Always two or more.
@@ -2561,7 +2589,11 @@ enum ReaderOverflow: Equatable {
     /// - Parameter offersReadAlong: the book is open as its ebook and there
     ///   is something to say about its read-along (`ReadAlongOffer`): to
     ///   download it, cancel that, or switch to it.
-    init(foldsFind: Bool, foldsMarks: Bool, hasNarration: Bool, offersReadAlong: Bool = false) {
+    /// - Parameter keepsHistory: the reader has not turned sync history off.
+    init(
+        foldsFind: Bool, foldsMarks: Bool, hasNarration: Bool, offersReadAlong: Bool = false,
+        keepsHistory: Bool = false,
+    ) {
         var rows: [Row] = []
         if foldsFind { rows.append(.find) }
         if foldsMarks { rows.append(.marks) }
@@ -2570,6 +2602,8 @@ enum ReaderOverflow: Equatable {
         // book, so everything about the voice is in one place.
         if offersReadAlong { rows.append(.readAlong) }
         if hasNarration { rows.append(.stopNarration) }
+        // Last, below what is reached for more often.
+        if keepsHistory { rows.append(.history) }
         self = rows.count < 2 ? .contentsButton : .menu(rows)
     }
 }

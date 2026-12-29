@@ -439,7 +439,7 @@ internal fun ReaderModel.landed(because: PageMove, forward: Boolean) {
         }
 
         PageMove.OPENED, PageMove.LATEST_PLACE, PageMove.NARRATION, PageMove.RETURN_TO_VOICE,
-        PageMove.CONTENTS, PageMove.PAGE_NUMBER, PageMove.SEARCH, PageMove.ASK_SOURCE, PageMove.MARK,
+        PageMove.CONTENTS, PageMove.PAGE_NUMBER, PageMove.SEARCH, PageMove.ASK_SOURCE, PageMove.MARK, PageMove.HISTORY,
         -> {
             // A place they chose, or the voice's. Either way it is theirs.
             endVisit()

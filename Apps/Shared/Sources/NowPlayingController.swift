@@ -32,6 +32,11 @@ public final class NowPlayingController {
     /// who set a timer has said they want the device to stop, and that is the
     /// one exception to the display staying awake while a book is open.
     public var onSleepTimerExpired: (@MainActor () -> Void)?
+    /// The books' sync history, told of every start, pause and move of
+    /// whatever is attached. `AppModel` hands its own over.
+    @ObservationIgnored weak var history: BookHistory?
+    /// What the listener is driving from: the car while one is connected.
+    var activeSurface: ControlSurface { remote.activeSurface }
     /// Cover art for the Lock Screen, CarPlay and AirPlay receivers.
     private var artwork: MPMediaItemArtwork?
     private var session: Session?
@@ -210,6 +215,9 @@ public final class NowPlayingController {
         let timer = SleepTimer(
             onExpire: { [weak coordinator, weak self] in
                 IssaLog.info("sleep timer ran out", [:])
+                // First: the pause below is the timer's, and not the
+                // listener's.
+                if let coordinator { self?.history?.sleepTimerEnded(coordinator, book: book) }
                 coordinator?.player.endSession()
                 self?.onSleepTimerExpired?()
             },
@@ -246,6 +254,24 @@ public final class NowPlayingController {
         // Publish the moment anything changes, rather than waiting up to five
         // seconds for the poll — a lock screen that lags a play tap looks broken.
         coordinator.player.setRateObserver(for: self) { [weak self] _ in self?.publish() }
+        if let history {
+            coordinator.onBeforeMove = { [weak history, weak coordinator] move in
+                guard let coordinator else { return }
+                history?.aboutToMove(coordinator, book: book, move)
+            }
+            // The listener's own choice, and not a timer carried across below.
+            timer.onChosen = { [weak history, weak coordinator] mode in
+                guard let coordinator else { return }
+                history?.sleepTimerSet(coordinator, book: book, mode)
+            }
+            coordinator.player.setRateObserver(for: history) { [weak history, weak coordinator] rate in
+                guard let coordinator else { return }
+                history?.rateChanged(coordinator, book: book, isPlaying: rate > 0)
+            }
+            // A read-along is attached from inside its own first play, which
+            // has already been announced.
+            if coordinator.player.isPlaying { history.rateChanged(coordinator, book: book, isPlaying: true) }
+        }
         // A speed chosen from a bound control — a wheel, headphone or CarPlay
         // button mapped to speed up or down — is the listener's speed, the same
         // as one picked from a menu or the lock screen. It used to change the

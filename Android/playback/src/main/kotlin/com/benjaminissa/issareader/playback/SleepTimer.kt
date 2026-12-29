@@ -63,6 +63,18 @@ class SleepTimer(
      */
     var isPlaying: (() -> Boolean)? = null
 
+    /**
+     * Told when the listener sets a timer. Not when one is carried from one
+     * engine to the next for the same book, which nobody set again.
+     */
+    var onChosen: ((Mode) -> Unit)? = null
+
+    /** Sets the timer, by the listener's own hand. */
+    fun choose(mode: Mode) {
+        start(mode)
+        if (mode != Mode.Off) onChosen?.invoke(mode)
+    }
+
     fun start(mode: Mode) {
         cancel()
         this.mode = mode

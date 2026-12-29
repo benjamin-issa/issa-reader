@@ -34,6 +34,10 @@ public struct BookPages: Sendable, Equatable {
             self.total = total
         }
 
+        /// Whether the label is a page number, Arabic or Roman, rather than a
+        /// titled page ("Cover Page").
+        public var isNumber: Bool { total != nil || BookPages.isNumberLike(label) }
+
         public var footerText: String {
             if let total { return "\(label) / \(total)" }
             return label
@@ -470,6 +474,15 @@ public struct BookPages: Sendable, Equatable {
               let number = Int(label), number > 0
         else { return nil }
         return number
+    }
+
+    /// Whether a label is a page number in either numeral system: what "p." may
+    /// go before. A Roman numeral in either case ("iv", "XIV"), and not
+    /// "Civil", which only shares its letters.
+    static func isNumberLike(_ label: String) -> Bool {
+        if plainArabicNumber(label) != nil { return true }
+        let numeral = /m{0,4}(?:cm|cd|d?c{0,3})(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3})/.ignoresCase()
+        return !label.isEmpty && label.wholeMatch(of: numeral) != nil
     }
 
     // MARK: - Fast visible-text length scanner

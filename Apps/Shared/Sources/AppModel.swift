@@ -215,6 +215,8 @@ public final class AppModel {
     public private(set) var store: LibraryStore?
     private var mutations: MutationQueue?
     public let reachability = Reachability()
+    /// Where the reader has been in each book, and the way back.
+    @ObservationIgnored private(set) lazy var history = BookHistory(app: self)
     private var listeningProgressTask: Task<Void, Never>?
     /// Whether the fifteen-second position writer is armed.
     ///
@@ -382,20 +384,28 @@ public final class AppModel {
     ///   working server with.
     static func firstReachable(
         of candidates: [URL], timeout: TimeInterval = 6, probesAlone: Bool = false,
-    ) async -> URL? {
-        guard candidates.count > 1 || probesAlone else { return candidates.first }
+        through transport: URLSession? = nil,
+    ) async -> Reached? {
+        guard candidates.count > 1 || probesAlone else {
+            return candidates.first.map { Reached(asked: $0, url: $0) }
+        }
         for candidate in candidates {
-            if await probe(candidate, timeout: timeout) { return candidate }
+            // Any answer from 200 to 499 means something is listening and
+            // speaking HTTP; an unauthenticated probe may legitimately be
+            // refused.
+            let heard = await probeOutcome(candidate, timeout: timeout, through: transport)
+            if heard.isReachable { return Reached(asked: candidate, url: heard.movedTo ?? candidate) }
         }
         // Nothing answered, so no candidate is known to be the server: none is
         // handed back to be stored as though it were.
         return nil
     }
 
-    private static func probe(_ url: URL, timeout: TimeInterval) async -> Bool {
-        // Any answer from 200 to 499 means something is listening and
-        // speaking HTTP; an unauthenticated probe may legitimately be refused.
-        await probeOutcome(url, timeout: timeout).isReachable
+    /// The candidate that answered, and the address to use for it: itself, or
+    /// the HTTPS one it leads to (`ServerAddress.movedToHTTPS`).
+    struct Reached: Equatable {
+        let asked: URL
+        let url: URL
     }
 
     /// One unauthenticated `server/public` probe, and what it heard.
@@ -405,9 +415,9 @@ public final class AppModel {
     /// sends this, and only this, to a plain-HTTP address before the reader
     /// has said yes to it.
     nonisolated static func probeOutcome(
-        _ url: URL, timeout: TimeInterval, followsRedirects: Bool = true,
+        _ url: URL, timeout: TimeInterval, followsRedirects: Bool = true, through transport: URLSession? = nil,
     ) async -> ServerProbe {
-        await ServerProbe.probe(url, timeout: timeout, followsRedirects: followsRedirects)
+        await ServerProbe.probe(url, timeout: timeout, followsRedirects: followsRedirects, through: transport)
     }
 
     /// What `connect` says when no candidate answered, naming every address
@@ -478,7 +488,8 @@ public final class AppModel {
     /// Test seams, nil in the app. `serverProbe` stands in for the rescue's
     /// two probes, which `connect` sends through a session of their own that
     /// no stub can reach; `sessionTransport` for the transport of the session
-    /// `connect` builds, which is otherwise `ServerTransport.shared`.
+    /// `connect` builds, which is otherwise `ServerTransport.shared`, and of
+    /// the probes that ask which address to build it for.
     var serverProbe: (@Sendable (URL) async -> ServerProbe)?
     var sessionTransport: URLSession?
 
@@ -547,7 +558,8 @@ public final class AppModel {
             if phase != .ready { phase = .chooseServer }
             return
         }
-        let answered = await Self.firstReachable(of: candidates, probesAlone: !sameAsStored)
+        let answered = await Self.firstReachable(
+            of: candidates, probesAlone: !sameAsStored, through: sessionTransport)
         // With no answer, the server the stored sign-in belongs to is still the
         // one to show the shelf of: a launch away from the network, or with the
         // server off, opens the library kept for it. Which candidate that is,
@@ -557,7 +569,11 @@ public final class AppModel {
         // afresh that cannot be reached has nothing to show.
         let url: URL
         if let answered {
-            url = answered
+            // Where the plain-HTTP address leads, rather than that address:
+            // what this device keeps for the one is the other's from here on.
+            let moves = answered.url != answered.asked
+                && carryOver(from: answered.asked, to: answered.url, inUse: sameAsStored)
+            url = moves ? answered.url : answered.asked
         } else if sameAsStored,
                   let kept = candidates.first(where: { keychain.read(account: $0.absoluteString) != nil }) {
             url = kept
@@ -569,7 +585,11 @@ public final class AppModel {
             if phase == .launching { phase = .chooseServer }
             return
         }
-        await open(url, storing: answered != nil ? address : nil)
+        // A lone stored address was taken at its word above, so where it leads
+        // is asked once its shelf is on screen.
+        await open(
+            url, storing: answered != nil ? address : nil,
+            asksWhereItLeads: sameAsStored && candidates.count == 1)
     }
 
     /// The rest of a connect, once it knows which URL to talk to: the session,
@@ -578,7 +598,9 @@ public final class AppModel {
     /// - Parameter typed: what to store as the server address, through
     ///   `ServerAddress.addressToStore`, or nil to leave the stored address as
     ///   it is.
-    private func open(_ url: URL, storing typed: String?) async {
+    /// - Parameter asksWhereItLeads: when nothing has yet asked whether `url`
+    ///   leads to HTTPS.
+    private func open(_ url: URL, storing typed: String?, asksWhereItLeads: Bool) async {
         // Before anything below is replaced, while `session` still says which
         // server the state in memory came from.
         await prepareForServer(url)
@@ -617,7 +639,7 @@ public final class AppModel {
         // Open the local store first and show what is already known. A reader
         // opening the app on a train should see their shelf, not a spinner that
         // resolves to an error.
-        store = try? LibraryStore(serverKey: url.absoluteString)
+        store = try? LibraryStore(serverKey: Self.libraryKey(for: url))
         // Whose annotations to show, before the identity call answers — which
         // offline it never does. Cached per server by `enterLibrary`.
         // Ratings come back with the cached shelf, so a rating set offline is
@@ -625,6 +647,11 @@ public final class AppModel {
         if let stored = try? await store?.ratings(), !stored.isEmpty { ratings = stored }
         if let account = UserDefaults.standard.string(forKey: Self.accountKey(for: url)) {
             try? await store?.setAccount(account)
+        }
+        // What the libraries of other servers kept goes in time too, whether
+        // or not they are ever opened again.
+        Task { [store] in
+            await store?.clearHistoryElsewhere(before: ProgressService.now() - HistoryRecorder.keptMilliseconds)
         }
         // A session again means the widget may be written again.
         currentBookPublisher.resume()
@@ -678,7 +705,72 @@ public final class AppModel {
             self?.downloadsDidReattach()
         }
 
+        if asksWhereItLeads { await followToHTTPS() }
         await resumeStoredSession()
+    }
+
+    /// Moves the session to HTTPS where the server's plain-HTTP address now
+    /// leads there, before anything is sent with the sign-in: a redirect would
+    /// drop it (`ServerAddress.movedToHTTPS`). The library stays as it is, on
+    /// screen and on disk.
+    private func followToHTTPS() async {
+        guard let old = session, old.serverURL.scheme?.lowercased() == "http" else { return }
+        if phase != .ready { phase = .signingIn }
+        guard let url = await Self.probeOutcome(old.serverURL, timeout: 6, through: sessionTransport).movedTo,
+              // A sign-out, or a connect elsewhere, while it was being asked.
+              session === old,
+              carryOver(from: old.serverURL, to: url, inUse: true)
+        else { return }
+        UserDefaults.standard.set(url.absoluteString, forKey: Self.lastServerKey)
+        serverAddress = url.absoluteString
+        let session = Session(serverURL: url, keychain: keychain, session: sessionTransport ?? ServerTransport.shared)
+        self.session = session
+        unidentifiedSession = session
+        await reopenMutationQueue()
+        downloads?.reconfigure(baseURL: url, tokens: session.tokenProvider)
+    }
+
+    /// Files what this device keeps for a server's plain-HTTP address under
+    /// the HTTPS one it leads to: the sign-in, whose it is, and the library,
+    /// with its highlights and unsent places. The library's file is not moved,
+    /// only named for both.
+    ///
+    /// - Parameter inUse: whether `old` is the server in use, whose sign-in and
+    ///   library then stand over any kept for `new`.
+    /// - Returns: false when the sign-in could not be saved, and nothing
+    ///   changed.
+    private func carryOver(from old: URL, to new: URL, inUse: Bool) -> Bool {
+        let token = keychain.read(account: old.absoluteString)
+        if let token, inUse || keychain.read(account: new.absoluteString) == nil,
+           !keychain.write(token, account: new.absoluteString)
+        {
+            IssaLog.error("could not save the sign-in under the https address", ["server": new.absoluteString])
+            return false
+        }
+        let defaults = UserDefaults.standard
+        if let account = defaults.string(forKey: Self.accountKey(for: old)),
+           inUse || defaults.string(forKey: Self.accountKey(for: new)) == nil
+        {
+            defaults.set(Self.libraryKey(for: old), forKey: Self.libraryNameKey(for: new))
+            defaults.set(account, forKey: Self.accountKey(for: new))
+        }
+        if token != nil { _ = keychain.delete(account: old.absoluteString) }
+        IssaLog.info("the http address leads to https; using that", [
+            "from": old.absoluteString, "to": new.absoluteString,
+        ])
+        return true
+    }
+
+    /// What the library kept for a server is filed under: the address itself,
+    /// unless it was first another (see `carryOver`).
+    nonisolated static func libraryKey(for url: URL) -> String {
+        UserDefaults.standard.string(forKey: libraryNameKey(for: url)) ?? url.absoluteString
+    }
+
+    /// Where the name of the library kept for a server is remembered, when it
+    /// is not the server's address.
+    private nonisolated static func libraryNameKey(for url: URL) -> String {
+        "issa.library.\(url.absoluteString)"
     }
 
     /// The reader pressed "Use http://… (not encrypted)".
@@ -708,8 +800,10 @@ public final class AppModel {
         IssaLog.warning("reader chose the saved sign-in over cleartext HTTP; address stored", [
             "tried": offer.tried.absoluteString, "offered": offer.offered.absoluteString, "stored": resolved,
         ])
-        await open(offer.offered, storing: nil)
-        guard let session, session.serverURL == offer.offered, case .signedIn = session.state else {
+        await open(offer.offered, storing: nil, asksWhereItLeads: true)
+        guard let session, Self.libraryKey(for: session.serverURL) == Self.libraryKey(for: offer.offered),
+              case .signedIn = session.state
+        else {
             IssaLog.warning("saved sign-in over cleartext HTTP was not accepted", [
                 "offered": offer.offered.absoluteString,
                 "state": String(describing: session?.state),
@@ -751,7 +845,7 @@ public final class AppModel {
     /// signing in again after an expiry, is the same library.
     func prepareForServer(_ url: URL) async {
         guard let current = session,
-              current.serverURL.absoluteString != url.absoluteString
+              Self.libraryKey(for: current.serverURL) != Self.libraryKey(for: url)
         else { return }
         IssaLog.info("leaving server", [
             "from": current.serverURL.absoluteString, "to": url.absoluteString,
@@ -1239,6 +1333,7 @@ public final class AppModel {
         // Not on a server switch. That file is the server's being left, and
         // its rows are its account's — queued writes included, which go with
         // the first drain when the reader comes back to it.
+        await history.accountIsLeaving()
         if exit != .serverSwitch {
             try? await store?.clearAccountData()
         }
@@ -1520,6 +1615,7 @@ public final class AppModel {
         // mark catches every write begun after it (`UnsentFence`).
         let generation = catalogueGeneration
         let fence = await unsentFence()
+        let askedAt = ProgressService.now()
         do {
             let service = LibraryService(client: session.client)
             // Everything fetched into locals and published in ONE assignment at
@@ -1568,7 +1664,10 @@ public final class AppModel {
                     with: fresh, keepingStatus: keepsLocal(.status, fresh.uuid, given: fence))
             }
             let merged = catalogue.shelf(fresh: fresh, previous: books)
+            let before = books
             books = merged
+            heedServersPlaces(before: before, after: merged)
+            history.serverAnswered(before: before, answer: fetched, after: merged, askedAt: askedAt)
             catalogueApplied = true
             lastCatalogue = (generation, catalogue.failures.count)
             reseedGuards(against: merged)
@@ -1620,6 +1719,8 @@ public final class AppModel {
                 // next one to read back at launch.
                 guard self.catalogueGeneration == generation else { return }
                 try? await self.store?.replaceRatings(ratingsToPersist)
+                guard self.catalogueGeneration == generation else { return }
+                await self.sendSettledPlaces(before: before, after: merged)
                 guard self.catalogueGeneration == generation else { return }
                 await self.drainPendingWrites()
             }
@@ -1797,6 +1898,7 @@ public final class AppModel {
             await refreshLibrary()
         } else {
             await drainPendingWrites()
+            await checkKeptPlaces()
         }
     }
 
@@ -3156,7 +3258,9 @@ public final class AppModel {
         _ coordinator: AudiobookCoordinator, book: Book,
         reading format: BookContentService.Format? = .readaloud,
         standIn: StandIn? = nil,
+        timeline: SMILTimeline? = nil,
     ) {
+        listeningTimeline = timeline
         listening = coordinator
         listeningBook = book
         listeningFormat = format
@@ -3417,6 +3521,7 @@ public final class AppModel {
         // book's screen lock.
         didSet {
             nowPlayingController?.onSleepTimerExpired = { [weak self] in self?.sleepTimerDidExpire() }
+            nowPlayingController?.history = history
         }
     }
 
@@ -3562,6 +3667,21 @@ public final class AppModel {
             guard let self, self.catalogueGeneration == generation else { return }
             snapshot.publish(book: book, session: session, to: self.currentBookPublisher)
         }
+        // What the server says it holds as the book opens. Taken in at once,
+        // so the app's copy has the answer before the reader can turn a page:
+        // after one, it would overrule a page turned by someone who had
+        // already been shown it. What follows from it, the page need not wait
+        // for.
+        model.onServerPlace = { [weak self] theirs in
+            guard let self, self.catalogueGeneration == generation else { return }
+            self.history.serverPlaced(bookUUID, theirs: theirs)
+            guard let settled = self.takeInPlace(theirs, for: bookUUID) else { return }
+            Task { await self.finishSettling(settled, generation: generation) }
+        }
+        model.placeIsUnchecked = { [weak self] in
+            guard let self, self.catalogueGeneration == generation else { return false }
+            return self.placeIsUnchecked(bookUUID)
+        }
         // Where the server says the reader is now, for the reader's check for
         // a newer place on another device (`ReaderModel.checkLatestPlace`).
         //
@@ -3663,6 +3783,11 @@ public final class AppModel {
     ///   the model — so no mini player, lock screen or sleep timer.
     private func installSharedHooks(on model: ReaderModel, generation: Int?) {
         let bookUUID = model.book.uuid
+        // Fenced to the account, as the saves are. A book of the reader's own
+        // has no fence.
+        model.history = history.ofReader(bookUUID) { [weak self] in
+            generation == nil || self?.catalogueGeneration == generation
+        }
         model.onVisibilityChanged = { [weak self] visible in
             self?.setReaderVisible(bookUUID, visible)
         }
@@ -3695,7 +3820,7 @@ public final class AppModel {
                     // longer applies, and the saves it was holding go out: an
                     // hour of listening must not go unsaved behind an alert
                     // nobody answered.
-                    readers[bookUUID]?.withdrawLatestPlaceCheck(releasingHold: true)
+                    readers[bookUUID]?.voiceStarted()
                     narrationDidStart(for: bookUUID)
                 }
                 // Not inside the `rate > 0` branch, which is what this observer
@@ -3707,6 +3832,7 @@ public final class AppModel {
                 // about. `AudioPlayer.pause()` writes `isPlaying` before it
                 // notifies, so the value read here is already the new one.
                 updateScreenAwake()
+                if rate <= 0 { readers[bookUUID]?.voiceStopped() }
             }
             // On a cold open the extraction finishes long after the screen
             // appeared, so the reader was not yet somewhere the car could hand
@@ -4404,6 +4530,10 @@ public final class AppModel {
     /// other session.
     private(set) var listeningStandIn: StandIn?
 
+    /// The book's media overlay, where the start of its audio had one: what
+    /// turns a place that was read into a place in the audio.
+    private var listeningTimeline: SMILTimeline?
+
     /// Whether the listening writer may record a place on the server for the
     /// engine in the slot. False only for a stand-in with no kept manifest of
     /// the file's length: it writes nothing, and resumes from the stored place.
@@ -4637,6 +4767,7 @@ public final class AppModel {
         listening = coordinator
         listeningBook = book
         listeningStandIn = standIn
+        listeningTimeline = timeline ?? readers[book.uuid]?.timeline
         // Which file this engine will actually be reading, taken from the
         // source rather than guessed later: `.files` is the read-along's own
         // extracted chunks, `.local` is the single downloaded upload, and a
@@ -4834,11 +4965,16 @@ public final class AppModel {
     public func stopListening(nowPlaying: NowPlayingController?) {
         listeningProgressTask?.cancel()
         listeningProgressTask = nil
+        // Told here, since the observer that would have told it is about to go.
+        if let listening, let listeningBook {
+            history.rateChanged(listening, book: listeningBook, isPlaying: false)
+        }
         listening?.player.removeRateObservers()
         nowPlaying?.attach(coordinator: nil, book: nil)
         listening?.player.pause()
         listening = nil
         listeningBook = nil
+        listeningTimeline = nil
         listeningFormat = nil
         listeningPausedAt = nil
     }
@@ -4947,10 +5083,11 @@ public final class AppModel {
                 // nothing, and leaves steering unspent so a held start stays
                 // held. Only the server write is skipped: the widget goes on
                 // reading the clock.
-                guard let place = self.listeningServerPlace(of: coordinator, book: book) else {
+                guard let place = self.listeningPlace(of: coordinator, book: book) else {
                     self.publishListeningSnapshot(book: book, coordinator: coordinator)
                     continue
                 }
+                self.history.passing(coordinator, book: book)
                 // A scrub is the listener naming a place; the clock arriving
                 // somewhere is not. The coordinator owns every seek entry point,
                 // so it is the only thing that can tell them apart.
@@ -5020,10 +5157,11 @@ public final class AppModel {
         let progress = coordinator.bookProgress
         guard abs(progress - listeningLastWritten) > 0.0005 else { return }
         listeningLastWritten = progress
-        guard let place = listeningServerPlace(of: coordinator, book: book) else {
+        guard let place = listeningPlace(of: coordinator, book: book) else {
             publishListeningSnapshot(book: book, coordinator: coordinator)
             return
         }
+        history.passing(coordinator, book: book)
         let origin: PositionOrigin = coordinator.consumeSteering() ? .chosen : .derived
         let accepted = await writePosition(
             place.locator,
@@ -5039,7 +5177,7 @@ public final class AppModel {
     /// The place to write to the server for the engine in the slot: its own
     /// locator and anchor, or for a stand-in the track and offset of the kept
     /// manifest the file's clock maps to. Nil for a stand-in that cannot say.
-    private func listeningServerPlace(
+    func listeningPlace(
         of coordinator: AudiobookCoordinator, book: Book,
     ) -> (locator: ReadiumLocator, anchor: AudioAnchor?)? {
         guard let standIn = listeningStandIn else {
@@ -5053,6 +5191,48 @@ public final class AppModel {
             audioHref: named.track.href, offset: named.offset,
             writtenAt: Date().timeIntervalSince1970)
         return (Self.locator(for: named, in: kept), anchor)
+    }
+
+    /// Takes the audiobook in the slot back to a place in its history: found as
+    /// a start finds one, and playing on if it was.
+    ///
+    /// - Returns: false when the place is nowhere in this audio.
+    func returnListening(to place: HistoryPlace) async -> Bool {
+        guard let coordinator = listening, let book = listeningBook else { return false }
+        let now = ProgressService.now()
+        // A second later than the place beside it: the two are one place, and
+        // the anchor is the exact half.
+        let anchor = place.anchor(now: now / 1000 + 1)
+        let stored = StoredPosition(locator: place.locator, timestamp: now)
+        let timeline = listeningTimeline ?? readers[book.uuid]?.timeline
+        var resolution = ListeningResume.resolve(
+            anchor: anchor, stored: stored, timeline: timeline, manifest: coordinator.manifest)
+        if let standIn = listeningStandIn {
+            resolution = Self.standInResolution(
+                standIn, anchor: anchor, stored: stored, timeline: timeline, playing: resolution)
+        }
+        let total = coordinator.totalDuration
+        guard let time = resolution.bookTime, total.isFinite, total > 0,
+              let progress = (time / total).asProgression
+        else { return false }
+        await coordinator.seek(toBookProgress: progress)
+        guard listening === coordinator else { return false }
+        // Not waited for: the write ends on the network.
+        Task { await writeListeningPositionNow() }
+        return true
+    }
+
+    /// An open book's model, for its history.
+    func openReader(_ bookUUID: String) -> ReaderModel? { readers[bookUUID] }
+
+    /// Whether a book's page is in front of the reader now.
+    func isReading(_ bookUUID: String) -> Bool {
+        isForeground && readers[bookUUID]?.isOnScreen == true
+    }
+
+    /// Whether a place in this book has yet to reach the server.
+    func hasUnsentPlace(_ bookUUID: String) async -> Bool {
+        ((try? await mutations?.pending()) ?? []).contains { $0.bookUUID == bookUUID && $0.kind == .position }
     }
 
     /// The server's locator for a place named in a manifest's terms, as a
@@ -5700,12 +5880,12 @@ public final class AppModel {
     /// queue, so the stale row won the merge. With the timestamp on disk,
     /// `reconciled(with:)` defends it.
     public func recordPosition(
-        _ locator: ReadiumLocator, timestamp: Double, for bookUUID: String,
+        _ locator: ReadiumLocator, timestamp: Double, for bookUUID: String, unchecked: Bool = false,
     ) async {
         guard let index = books.firstIndex(where: { $0.uuid == bookUUID }) else { return }
         let generation = catalogueGeneration
         let shelvedOn = LibraryArrangement.stage(of: books[index])
-        books[index].adopt(position: locator, timestamp: timestamp)
+        books[index].adopt(position: locator, timestamp: timestamp, unchecked: unchecked)
         // A book with no status is shelved by its position, so this write can
         // move it from To read to Reading, or on to Finished — and the shelf
         // counts and the Reading tab's rails are built from the shelf. Only
@@ -5880,6 +6060,7 @@ public final class AppModel {
             ?? Self.seededGuard(for: book, isAudioScaled: true).highWater
 
         if trusted {
+            startedWithNoPlace = nil
             // Released at the mark it already held, never lowered to wherever
             // this resume landed. A stale anchor can resolve to somewhere
             // earlier than a good same-clock position — that is exactly what a
@@ -5894,6 +6075,8 @@ public final class AppModel {
         // A book with no stored position anywhere has nothing to lose, and
         // holding its clock would mean a pure audiobook opened for the first
         // time recorded no position at all until the listener scrubbed.
+        // Unless the server turns out to hold one (`heedServersPlaces`).
+        startedWithNoPlace = book.position == nil ? book.uuid : nil
         guard book.position != nil else { return }
         positionGuards[key] = Self.seededGuard(
             for: book, isAudioScaled: true, highWater: mark, awaitingChoice: true)
@@ -5906,6 +6089,10 @@ public final class AppModel {
             "held": String(format: "%.4f", mark),
         ])
     }
+
+    /// The book whose listening began at the front because no place was known
+    /// for it, here or anywhere.
+    @ObservationIgnored private var startedWithNoPlace: String?
 
     /// Why each clock's last refused write was refused, so that a refusal is a
     /// line in the log rather than a state the log keeps repeating.
@@ -6038,9 +6225,20 @@ public final class AppModel {
         // never updated, which is exactly the failure this method's own doc
         // comment says the code was changed to prevent: "a chapter read offline
         // and then killed came back at the old percentage."
-        await recordPosition(locator, timestamp: timestamp, for: bookUUID)
+        let unchecked = placeIsUnchecked(bookUUID)
+        await recordPosition(locator, timestamp: timestamp, for: bookUUID, unchecked: unchecked)
         guard catalogueGeneration == generation else { return false }
         positionWriteObserver?(bookUUID, timestamp)
+        if unchecked { return await checkKeptPlace(bookUUID) }
+        return await sendPosition(locator, timestamp: timestamp, for: bookUUID)
+    }
+
+    /// Queues a place for the server, and files the book as the server would
+    /// have.
+    private func sendPosition(
+        _ locator: ReadiumLocator, timestamp: Double, for bookUUID: String,
+    ) async -> Bool {
+        let generation = catalogueGeneration
         await enqueue(
             .position, bookUUID: bookUUID,
             payload: MutationDrain.PositionPayload(locator: locator, timestamp: timestamp),
@@ -6050,6 +6248,169 @@ public final class AppModel {
         await advanceStatusIfUnset(after: locator, for: bookUUID)
         guard catalogueGeneration == generation else { return false }
         return true
+    }
+
+    // MARK: - A place the server was never asked about
+
+    /// Whether this book's place on the server is unknown here: nothing is
+    /// held for it, or only a place written before the server could be asked.
+    ///
+    /// "Nothing held" reads the same whether the reader has never opened the
+    /// book or read half of it on another device since the last refresh, and
+    /// only the server can say which. A book opened with no signal used to
+    /// have its front page saved as the newest place, and that replaced the
+    /// real one on every device once the queue drained (IR-11).
+    func placeIsUnchecked(_ bookUUID: String) -> Bool {
+        guard session != nil, let book = books.first(where: { $0.uuid == bookUUID }) else { return false }
+        guard let position = book.position else { return true }
+        return position.unchecked == true
+    }
+
+    /// Asks about the place just written without knowing the server's.
+    ///
+    /// - Returns: whether that place still stands.
+    private func checkKeptPlace(_ bookUUID: String) async -> Bool {
+        let generation = catalogueGeneration
+        let kept = books.first { $0.uuid == bookUUID }?.position?.timestamp
+        _ = await askAboutPlace(bookUUID)
+        return catalogueGeneration == generation
+            && books.first { $0.uuid == bookUUID }?.position?.timestamp == kept
+    }
+
+    /// Asks again about every place kept here unsent, until one gets no answer.
+    private func checkKeptPlaces() async {
+        for book in books where book.position?.unchecked == true {
+            guard await askAboutPlace(book.uuid) else { return }
+        }
+    }
+
+    /// What the server said of one book's place, carried out of a bounded wait.
+    private final class PlaceAnswer: @unchecked Sendable {
+        private let lock = NSLock()
+        private var answer: StoredPosition??
+        /// Nil for no answer; an answer of nil is a server that holds nothing.
+        var value: StoredPosition?? { lock.withLock { answer } }
+        func set(_ position: StoredPosition?) { lock.withLock { answer = .some(position) } }
+    }
+
+    /// Asks the server what place it holds for a book, and settles it with the
+    /// one here. With no answer the place stays on the device, unsent, and is
+    /// asked about again: at the next write, when the network comes back, and
+    /// by every refresh.
+    ///
+    /// - Returns: whether the server answered.
+    private func askAboutPlace(_ bookUUID: String) async -> Bool {
+        guard let session else { return false }
+        // As for a drain: nobody knows whose places this token would read.
+        guard identityIsKnown(for: session) else {
+            retryIdentityIfFailed()
+            return false
+        }
+        let generation = catalogueGeneration
+        let answer = PlaceAnswer()
+        let client = session.client
+        await BoundedWait.run(for: latestPlaceWait) {
+            do {
+                answer.set(try await ProgressService(client: client).current(for: bookUUID))
+            } catch {
+                // No answer, which is what is said of it below.
+            }
+        }
+        guard catalogueGeneration == generation else { return false }
+        guard let theirs = answer.value else {
+            IssaLog.info("place kept on this device: the server has not said what it holds", [
+                "book": bookUUID,
+            ])
+            return false
+        }
+        history.serverPlaced(bookUUID, theirs: theirs)
+        if let settled = takeInPlace(theirs, for: bookUUID) {
+            await finishSettling(settled, generation: generation)
+        }
+        return true
+    }
+
+    /// Takes in what the server says it holds for a book, nil for nothing,
+    /// where that was unknown here.
+    ///
+    /// Synchronous: the catalogue, and whatever is open, know of it before
+    /// anything else can be written.
+    ///
+    /// - Returns: the book before and after, or nil when nothing changed.
+    private func takeInPlace(
+        _ theirs: StoredPosition?, for bookUUID: String,
+    ) -> (before: Book, after: Book)? {
+        guard placeIsUnchecked(bookUUID), let index = books.firstIndex(where: { $0.uuid == bookUUID })
+        else { return nil }
+        let before = books[index]
+        let after = before.settling(theirs)
+        guard after != before else { return nil }
+        books[index] = after
+        heedServersPlaces(before: [before], after: [after])
+        rebuildDerived()
+        return (before, after)
+    }
+
+    /// Saves a book whose place has been settled, and sends the place if it is
+    /// this device's.
+    private func finishSettling(_ settled: (before: Book, after: Book), generation: Int) async {
+        // As it is now: the reader may have read on since.
+        if let book = books.first(where: { $0.uuid == settled.after.uuid }) {
+            await persist(book, generation: generation)
+        }
+        guard catalogueGeneration == generation else { return }
+        await sendSettledPlaces(before: [settled.before], after: [settled.after])
+    }
+
+    /// Where the server's place has taken over from none here, or from one
+    /// written without knowing it, whatever is open is somewhere else in the
+    /// book. The page asks its reader, holding its saves until they answer;
+    /// the audiobook writes nothing more until its listener chooses a place.
+    ///
+    /// Synchronous, and called with the catalogue's change: a page turned in
+    /// between would be saved over the place its reader has not been told of.
+    private func heedServersPlaces(before: [Book], after: [Book]) {
+        let now = Dictionary(after.map { ($0.uuid, $0) }, uniquingKeysWith: { first, _ in first })
+        for old in before where old.position == nil || old.position?.unchecked == true {
+            guard let book = now[old.uuid], let place = book.position,
+                  place.timestamp != old.position?.timestamp
+            else { continue }
+            if old.position != nil {
+                IssaLog.info("the server's place taken over one written without it", [
+                    "book": old.uuid,
+                    "here": old.progress.map { String(format: "%.4f", $0) } ?? "none",
+                    "server": place.locator.totalProgression.map { String(format: "%.4f", $0) } ?? "none",
+                ])
+                // The marks were set by the place that gave way, and so was
+                // the audio anchor: newer than the server's place, it would
+                // start the next listen from where this one was.
+                for isAudioScaled in [false, true] {
+                    positionGuards[Self.positionGuardKey(old.uuid, isAudioScaled: isAudioScaled)] = nil
+                }
+                if let store { Task { try? await store.deleteAudioAnchor(forBook: old.uuid) } }
+            }
+            readers[old.uuid]?.checkLatestPlace(owing: place)
+            if listeningBook?.uuid == old.uuid, old.position != nil || startedWithNoPlace == old.uuid {
+                prepareListeningGuard(for: book, trusted: false)
+            }
+        }
+    }
+
+    /// Sends the places kept on this device that an answer from the server has
+    /// let stand.
+    private func sendSettledPlaces(before: [Book], after: [Book]) async {
+        let generation = catalogueGeneration
+        let now = Dictionary(after.map { ($0.uuid, $0) }, uniquingKeysWith: { first, _ in first })
+        for old in before {
+            guard let kept = old.position, kept.unchecked == true,
+                  let place = now[old.uuid]?.position,
+                  place.unchecked != true, place.timestamp == kept.timestamp,
+                  // Read on since, and that place has gone ahead of this one.
+                  books.first(where: { $0.uuid == old.uuid })?.position?.timestamp == kept.timestamp
+            else { continue }
+            _ = await sendPosition(place.locator, timestamp: place.timestamp, for: old.uuid)
+            guard catalogueGeneration == generation else { return }
+        }
     }
 
     /// Files a book the way the server would have, where the server will not.
@@ -6290,6 +6651,7 @@ public final class AppModel {
         // that very screen, picks a status.
         let generation = catalogueGeneration
         let fence = await unsentFence()
+        let askedAt = ProgressService.now()
         guard let fresh = try? await LibraryService(client: session.client).book(book.uuid),
               // Not into another account's copy of the book, which has the
               // same uuid.
@@ -6306,6 +6668,10 @@ public final class AppModel {
         let reconciledFrom = books[index]
         books[index] = reconciledFrom.reconciled(
             with: fresh, keepingStatus: keepsLocal(.status, book.uuid, given: fence))
+        let refreshed = books[index]
+        heedServersPlaces(before: [reconciledFrom], after: [refreshed])
+        history.serverAnswered(
+            before: [reconciledFrom], answer: [fresh], after: [refreshed], askedAt: askedAt)
         // And the guards re-seeded from the answer, as the library refresh
         // re-seeds them. A newer, lower position from another device is taken
         // here — restarting the book there — and the guard this process held
@@ -6320,5 +6686,6 @@ public final class AppModel {
         // one pays for the whole rebuild (a status, a tag, a rating or a
         // position can each move a shelf, a rail or a grouping).
         if books[index] != reconciledFrom { rebuildDerived() }
+        await sendSettledPlaces(before: [reconciledFrom], after: [refreshed])
     }
 }

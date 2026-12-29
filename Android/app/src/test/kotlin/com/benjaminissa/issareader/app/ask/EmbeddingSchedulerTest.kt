@@ -114,6 +114,37 @@ class EmbeddingSchedulerTest {
     }
 
     @Test
+    fun `a wake that comes as the loop finds nothing left is not lost`() = runTest {
+        val rig = rig(read = 0, ahead = 0)
+        // "Skip intros and previews" turned off just after the book was counted as done.
+        rig.work.onCounted = {
+            rig.work.onCounted = null
+            rig.work.aheadPending[third.bookUuid] = 8
+            rig.scheduler.modelBecameReady()
+        }
+        rig.scheduler.activateBook(third, chapterIndex = 3)
+        runCurrent()
+        assertEquals(listOf(third.bookUuid), rig.work.batches.map { it.first })
+    }
+
+    @Test
+    fun `a wake that comes while a batch settles nothing starts the loop again, once`() = runTest {
+        val rig = rig(read = 0, ahead = 8)
+        rig.holdBatches()
+        rig.work.settlesNothing = true
+        rig.scheduler.activateBook(third, chapterIndex = 3)
+        runCurrent()
+        rig.scheduler.activateBook(third, chapterIndex = 3)
+        rig.release(0)
+        runCurrent()
+        assertEquals(2, rig.work.batches.size)
+        rig.release(1)
+        runCurrent()
+        assertFalse(rig.scheduler.isDriverRunning)
+        assertEquals("nobody asked a third time", 2, rig.work.batches.size)
+    }
+
+    @Test
     fun `stopping the driver cancels the batch it was running, and nothing more is embedded`() = runTest {
         val rig = rig()
         rig.holdBatches()

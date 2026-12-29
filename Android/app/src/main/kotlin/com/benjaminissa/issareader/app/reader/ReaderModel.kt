@@ -210,6 +210,22 @@ class ReaderModel(
      */
     internal var fetchLatestPosition: (suspend () -> StoredPosition?)? = null
 
+    /**
+     * Whether the place just written is being kept on the device until the
+     * server says what it holds. Installed by the app; see
+     * `AppModel.placeIsUnchecked`.
+     */
+    internal var placeIsUnchecked: (() -> Boolean)? = null
+
+    /** Tells the app what the server said it holds for this book as it opened, null for nothing. */
+    internal var onServerPlace: ((StoredPosition?) -> Unit)? = null
+
+    /** When this reader's last accepted write was stamped, sent or kept. */
+    private var lastWrittenStamp: Double? = null
+
+    /** False when the last open could not ask the server where the reader was. */
+    private var storedPlaceIsKnown = true
+
     /** The check under way, so a test can wait for it. */
     internal var latestPlaceJob: Job? = null
 
@@ -225,6 +241,14 @@ class ReaderModel(
      * suspends, so no page turn can be written ahead of the answer.
      */
     private var holdsSavesForLatestPlace = false
+
+    /**
+     * A place the server is known to hold that this reader has not been asked
+     * about yet. Not to be passed over as a routine check is: a voice that was
+     * already reading goes on, with its saves held, and the question is asked
+     * when it stops.
+     */
+    private var owedPlace: StoredPosition? = null
 
     /** Whether a save was asked for while the hold was on: written when the hold lifts, unless Go There abandons it. */
     private var saveWaitingOnLatestPlace = false
@@ -259,13 +283,23 @@ class ReaderModel(
      * playing (the voice is the live place), while a check or an offer is
      * already up, and within [latestPlaceRecheckMillis] of the last check
      * unless saves are being held, which only a new check can let go of.
+     *
+     * @param owing a place the server is known to hold that this reader has not
+     *   been shown: asked about however recent the last check, and, while
+     *   narration plays, once it has stopped.
      */
-    internal fun checkLatestPlace() {
-        if (phase != Phase.Ready || isLocal || isPlaying) return
+    internal fun checkLatestPlace(owing: StoredPosition? = null) {
+        if (phase != Phase.Ready || isLocal) return
         val fetch = fetchLatestPosition ?: return
+        if (owing != null) owedPlace = owing
+        val force = owedPlace != null
+        if (isPlaying) {
+            if (force) holdsSavesForLatestPlace = true
+            return
+        }
         if (latestPlaceJob?.isActive == true || latestPlaceOffer != null) return
         val last = lastLatestPlaceCheck
-        if (!holdsSavesForLatestPlace && last != null && System.nanoTime() - last < latestPlaceRecheckMillis * 1_000_000) return
+        if (!force && !holdsSavesForLatestPlace && last != null && System.nanoTime() - last < latestPlaceRecheckMillis * 1_000_000) return
         holdsSavesForLatestPlace = true
         latestPlaceGeneration += 1
         val generation = latestPlaceGeneration
@@ -280,8 +314,20 @@ class ReaderModel(
                 null
             }
             if (generation != latestPlaceGeneration) return@launch
-            decideLatestPlace(latest, generation)
+            decideLatestPlace(latest ?: owedPlace, generation)
         }
+    }
+
+    /**
+     * The voice has started. It is the live place, and a routine check is
+     * withdrawn for it, its held save let go. A question that is owed is not:
+     * Play is no answer to it.
+     */
+    internal fun voiceStarted() = withdrawLatestPlaceCheck(releasingHold = owedPlace == null)
+
+    /** The voice has stopped: the moment for a question it was not to be interrupted for. */
+    internal fun voiceStopped() {
+        if (owedPlace != null) checkLatestPlace()
     }
 
     /**
@@ -292,7 +338,7 @@ class ReaderModel(
     private suspend fun decideLatestPlace(latest: StoredPosition?, generation: Int) {
         lastLatestPlaceCheck = System.nanoTime()
         val known = knownPlaceStamp
-        if (latest == null || (known != null && latest.timestamp <= known)) {
+        if (latest == null || (known != null && latest.timestamp <= known) || latest.timestamp == lastWrittenStamp) {
             noteLatestPlace(if (latest == null) "unavailable" else "notNewer")
             releaseLatestPlaceHold()
             return
@@ -440,6 +486,7 @@ class ReaderModel(
 
     /** Lets saves through again, and writes the one that was held, if any. */
     private fun releaseLatestPlaceHold() {
+        owedPlace = null
         holdsSavesForLatestPlace = false
         if (!saveWaitingOnLatestPlace) return
         saveWaitingOnLatestPlace = false
@@ -545,6 +592,7 @@ class ReaderModel(
      */
     internal fun land(page: Int, because: PageMove, offset: Int? = null) {
         val forward = because == PageMove.NEXT_CHAPTER || (because == PageMove.PAGE_TURN && page > pageIndex)
+        noteJump(because, title(chapterIndex, offset ?: 0))
         pageIndex = if (scrolls) landScrolled(page, because, offset) else page
         landing = PageLanding(because, pageKey, offset, serial = (landing?.serial ?: 0) + 1)
         landed(because, forward)
@@ -1081,6 +1129,40 @@ class ReaderModel(
      * keeping this model alive after its screen has gone.
      */
     var onNarrationReady: ((ReadalongCoordinator) -> Unit)? = null
+
+    /** The book's sync history, told where the reader was and is. */
+    var history: ReaderHistory? = null
+
+    /** Tells the history the place a jump is about to leave. */
+    private fun noteJump(because: PageMove, chapter: String?) {
+        val history = history ?: return
+        val destination = because.destination(chapter) ?: return
+        val leaving = placeToSave() ?: return
+        history.moving(destination, historyPlace(leaving))
+    }
+
+    /** The history's line for a book opened in front of the reader, and not for one the voice was already reading to them. */
+    private fun noteOpened() {
+        val history = history ?: return
+        if (isPlaying) return
+        val place = placeToSave()?.let(::historyPlace) ?: return
+        val exactly = history.opened(place)
+        if (place.page != null || place.clock != null) return
+        // The page's number is known once the book's pages have been counted,
+        // which an open does not wait for.
+        val here = pageKey
+        val counting = bookPagesTask ?: return
+        services.scope.launch {
+            counting.join()
+            val page = currentBookPage?.takeIf { it.isNumber && pageKey == here } ?: return@launch
+            exactly(place.copy(page = page.label))
+        }
+    }
+
+    private fun noteClosed() {
+        if (isPlaying) return
+        placeToSave()?.let { history?.closed(historyPlace(it)) }
+    }
 
     /** Returns whether the write was accepted: a refused position must not reach the widget either. */
     var enqueuePosition: (suspend (ReadiumLocator, Double, PositionOrigin) -> Boolean)? = null
@@ -1644,10 +1726,20 @@ class ReaderModel(
             // chapter that would not open put the reader at the front, and
             // closing the book there must not write the front over the place
             // they were really at. A deliberate turn still saves.
-            settledPlace = if (stored == null) null else placeOffset?.let { SettledPlace(chapterIndex, it, null, null) }
-            // The newest place this reader knows of is the one it opened on.
-            stored?.let { adoptPlaceStamp(it.timestamp) }
+            // And when the server could not be asked, the front of the book is
+            // where this open landed for want of an answer, not a place the
+            // reader chose: saved on closing, it replaced the real one on every
+            // device (IR-11).
+            settledPlace = if (stored == null && storedPlaceIsKnown) {
+                null
+            } else {
+                placeOffset?.let { SettledPlace(chapterIndex, it, null, null) }
+            }
+            // The newest place this reader knows of is the one it opened on,
+            // unless that was written without knowing the server's.
+            stored?.takeIf { it.unchecked != true }?.let { adoptPlaceStamp(it.timestamp) }
             phase = Phase.Ready
+            if (isReaderVisible) noteOpened()
             // Said once the book is open, so the banner has a page to sit on.
             if (keptPlace) chapterNotice = ChapterNotice(PLACE_KEPT)
             IssaLog.info(
@@ -1786,12 +1878,17 @@ class ReaderModel(
      * server, reconciled by timestamp against the copy held here — a newer
      * position can still be undrained in the queue — and falls back to it when
      * the fetch fails; a local book asks the device store.
+     *
+     * Null when there is none. [storedPlaceIsKnown] then says whether the
+     * server said so, or could not be asked.
      */
     private suspend fun resolveStoredPosition(): StoredPosition? = when (val source = source) {
         is Source.Local -> loadStoredPosition?.invoke() ?: book.position
         is Source.Server -> try {
+            storedPlaceIsKnown = true
             val server = ProgressService(source.session.client).current(book.uuid)
-            val mine = book.position
+            onServerPlace?.invoke(server)
+            val mine = book.settling(server).position
             if (mine != null && (server?.let { mine.timestamp > it.timestamp } ?: true)) mine else server
         } catch (e: CancellationException) {
             throw e
@@ -1800,6 +1897,7 @@ class ReaderModel(
                 "stored position fetch", e,
                 mapOf("book" to book.title, "fallback" to if (book.position == null) "none" else "local"),
             )
+            storedPlaceIsKnown = false
             book.position
         }
     }
@@ -3080,12 +3178,17 @@ class ReaderModel(
     var onVisibilityChanged: ((Boolean) -> Unit)? = null
 
     private var isReaderVisible = false
+    private var isBeingRebuilt = false
 
     /**
      * The fine-grained clock is only worth running while the page is visible.
      * Leaving also notes the sentence the voice is on, for [syncToNarration].
+     *
+     * @param isRebuilding whether the screen leaves only to be built again, for
+     *   a change of the system's theme or type size. Its reader sees no book
+     *   closed, and the history is told of none.
      */
-    fun setReaderVisible(visible: Boolean) {
+    fun setReaderVisible(visible: Boolean, isRebuilding: Boolean = false) {
         isReaderVisible = visible
         // A question nobody is looking at is withdrawn, and the hold kept: the
         // save as the screen closes writes nothing over a place that may be
@@ -3095,12 +3198,17 @@ class ReaderModel(
         if (!visible) entryWhenHidden = readalong?.activeEntry
         readalong?.player?.setHighFrequencyUpdates(visible)
         onVisibilityChanged?.invoke(visible)
+        // A book still opening says so once it has.
+        if (phase == Phase.Ready && !isRebuilding && !isBeingRebuilt) if (visible) noteOpened() else noteClosed()
+        isBeingRebuilt = isRebuilding
         // After the app has been told, which is where a check is started. A
         // hold left from a check withdrawn as the reader closed, with no check
         // to answer it now (offline, say, or a hand-off under way), is lifted:
         // left on, a reader kept open for its paused narration would write
         // nothing for the rest of the session.
-        if (visible && holdsSavesForLatestPlace && latestPlaceJob?.isActive != true && latestPlaceOffer == null) {
+        // A question that is owed can be asked without the server's help.
+        if (visible && owedPlace != null) checkLatestPlace()
+        if (visible && holdsSavesForLatestPlace && owedPlace == null && latestPlaceJob?.isActive != true && latestPlaceOffer == null) {
             IssaLog.info("latest place hold lifted", mapOf("book" to book.title, "reason" to "noCheck"))
             releaseLatestPlaceHold()
         }
@@ -3181,6 +3289,7 @@ class ReaderModel(
         if (index !in epubPackage.spine.indices) return false
         val key = neighbourKey
         val layout = prepareOrReport(index) ?: return false
+        noteJump(reason, title(index, 0))
         commit(layout, index, key, reason, restoring)
         return true
     }
@@ -4208,14 +4317,19 @@ class ReaderModel(
         if (!voiceHasThePlace) return null
         val origin = if (voiceWasPlaced) PositionOrigin.CHOSEN else PositionOrigin.DERIVED
         val entry = readalong?.activeEntry ?: return null
-        val epubPackage = epubPackage ?: return null
-        val timeline = timeline ?: return null
         val page = if (entry.textHref == currentSpineHref) layout?.pageContainingFragment(entry.fragmentId) else null
         if (page != null) {
             val locator = locator(page) ?: return null
             val overall = locator.locations?.totalProgression ?: return null
             return PlaceToSave(locator, chapterIndex, page.characterRange, overall, voiceIsHere = true, origin, isElsewhere = true)
         }
+        return placeOfVoice(entry, origin)
+    }
+
+    /** A narrated sentence as a place, whichever chapter it is in: by the sentence itself, and not by a page. */
+    internal fun placeOfVoice(entry: SmilEntry, origin: PositionOrigin): PlaceToSave? {
+        val epubPackage = epubPackage ?: return null
+        val timeline = timeline ?: return null
         val (index, within) = spinePlace(entry, epubPackage, timeline) ?: return null
         val overall = epubPackage.bookProgress(index, within)
         val locator = ReadiumLocator(
@@ -4250,8 +4364,9 @@ class ReaderModel(
             IssaLog.warning("latest place question unseen", mapOf("book" to book.title))
             latestPlaceOffer = null
             latestPlaceOfferedAt = null
-        latestPlaceOfferedOn = null
+            latestPlaceOfferedOn = null
             lastLatestPlaceCheck = null
+            owedPlace = null
             holdsSavesForLatestPlace = false
             saveWaitingOnLatestPlace = false
         }
@@ -4309,10 +4424,14 @@ class ReaderModel(
         // Nothing newer has claimed the place since: it was never taken.
         if (!accepted && placeWrites == write) settledPlace = previousPlace
         // A place this reader wrote is not news when the server hands it back.
-        if (accepted) adoptPlaceStamp(timestamp)
+        // One kept on the device until the server is asked is no answer to
+        // whatever the server turns out to hold.
+        if (accepted) lastWrittenStamp = timestamp
+        if (accepted && placeIsUnchecked?.invoke() != true) adoptPlaceStamp(timestamp)
         if (accepted && saving.origin == PositionOrigin.CHOSEN) voiceWasPlaced = false
         // Only a position that was actually taken reaches the widget.
         if (accepted) publish()
+        if (accepted) history?.passing(historyPlace(saving))
         // The anchor, while the narration is part of where the reader is, and
         // only for an accepted position — the anchor is the more durable half.
         val anchor = readalong?.currentAnchor

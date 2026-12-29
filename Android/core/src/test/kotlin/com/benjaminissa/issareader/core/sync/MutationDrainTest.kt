@@ -127,6 +127,63 @@ class MutationDrainTest {
         assertEquals(1, StatusQueue.requestsMade)
     }
 
+    /**
+     * IR-2: a login page in the server's place takes no writes. A hotel's
+     * Wi-Fi or an expired login proxy answers everything with a page and a
+     * 200, and each unsent place was deleted as delivered. More drains than
+     * the abandonment limit, because one offline evening is many.
+     */
+    @Test
+    fun aLoginPageTakesNoWrites() {
+        for (redirecting in listOf(false, true)) aLoginPageTakesNoWrites(redirecting)
+    }
+
+    private fun aLoginPageTakesNoWrites(redirecting: Boolean) = withDrain { drain, queue ->
+        enqueueThree(queue)
+        queue.enqueue(MutationQueue.Kind.RATING, bookUuid = "a", payload = """{"rating":null}""".encodeToByteArray())
+
+        val asked = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val page = "<!DOCTYPE html><html><body>Welcome! Sign in to use the Wi-Fi.</body></html>"
+        val wifi = stubHttp { request ->
+            asked += request.url.host + request.url.encodedPath
+            if (redirecting && request.url.host != "wifi.test") {
+                Stub.Answer(302, "", mapOf("Location" to "https://wifi.test/login"))
+            } else {
+                Stub.Answer(200, page, mapOf("Content-Type" to "text/html"))
+            }
+        }
+        val behindIt = MutationDrain(queue, ApiClient(URI("https://storyteller.test"), StubTokenProvider(), wifi))
+        repeat(12) {
+            asked.clear()
+            assertEquals("nothing reached the server", 0, behindIt.drain())
+            assertEquals("the drain stops at the first, and follows it nowhere: $asked", 1, asked.size)
+        }
+
+        assertEquals("every write is still waiting", 4, queue.count())
+        assertTrue("and none is nearer being given up on", queue.pending().all { it.attempts == 0 })
+
+        // The Wi-Fi lets the reader through, and everything goes.
+        StatusQueue.prime(listOf(204))
+        assertEquals(4, drain.drain())
+        assertEquals(0, queue.count())
+    }
+
+    /** A page that says only "OK" is not the server's answer; every kind of JSON is. */
+    @Test
+    fun onlyAnEmptySuccessOrJsonIsTheServersAnswer() = runBlocking {
+        suspend fun took(status: Int, body: String): Boolean = runCatching {
+            ApiClient(URI("https://storyteller.test"), StubTokenProvider(), stubHttp { Stub.Answer(status, body) })
+                .put("/api/v2/books/a/status", MutationDrain.StatusPayload("reading"))
+        }.isSuccess
+        for (body in listOf("{}", """{"message":"ok"}""", "[]", "null", "true", "4", "\"ok\"")) {
+            assertTrue("$body is an answer", took(200, body))
+        }
+        assertTrue(took(204, ""))
+        for (body in listOf("", "OK", "<html></html>", "<", "Signed out")) {
+            assertEquals("'$body' is not", false, took(200, body))
+        }
+    }
+
     /** A refusal specific to one item does not block the rest of the queue. */
     @Test
     fun itemSpecificRefusalDoesNotBlockOthers() = withDrain { drain, queue ->

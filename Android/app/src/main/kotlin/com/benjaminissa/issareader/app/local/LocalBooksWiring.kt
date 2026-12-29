@@ -36,6 +36,8 @@ object LocalBooksWiring {
         afterLoad: (LocalLibrary) -> Unit = {},
     ) {
         app.localBookUuids = { local.uuids }
+        app.history.keeping = { settings.historyKeeping }
+        app.history.localStore = { local.store }
         local.onRemove = { uuid -> app.releaseLocalBook(uuid) }
         local.onForget = { uuid ->
             (ask ?: app.ask)?.remove(uuid)

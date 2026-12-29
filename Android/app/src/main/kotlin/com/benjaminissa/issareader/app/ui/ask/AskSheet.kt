@@ -92,6 +92,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
@@ -1889,20 +1896,27 @@ private fun Composer(
                         .background(Palette.surface, shape)
                         .border(1.dp, Palette.border, shape)
                         .padding(start = Metrics.spacing12),
-                    verticalAlignment = Alignment.CenterVertically,
+                    // The buttons stay at the foot as the question grows.
+                    verticalAlignment = Alignment.Bottom,
                 ) {
+                    fun send() = onSubmit(seriesTitle != null)
                     BasicTextField(
                         value = question,
                         onValueChange = onQuestionChange,
                         enabled = !waiting,
                         textStyle = Typography.body.copy(color = Palette.ink),
                         cursorBrush = SolidColor(Palette.tangerine),
-                        singleLine = true,
+                        maxLines = MOST_LINES,
                         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Send),
-                        keyboardActions = KeyboardActions(onSend = { onSubmit(seriesTitle != null) }),
-                        modifier = Modifier.weight(1f).focusRequester(focus).testTag("ask.field"),
+                        keyboardActions = KeyboardActions(onSend = { send() }),
+                        modifier = Modifier
+                            .weight(1f)
+                            .align(Alignment.CenterVertically)
+                            .onPreviewKeyEvent { sendsOnReturn(it, ::send) }
+                            .focusRequester(focus)
+                            .testTag("ask.field"),
                         decorationBox = { field ->
-                            Box(contentAlignment = Alignment.CenterStart) {
+                            Box(Modifier.padding(vertical = Metrics.spacing12), contentAlignment = Alignment.CenterStart) {
                                 if (question.isEmpty()) Text(placeholder, style = Typography.body, color = Palette.inkTertiary, maxLines = 1)
                                 field()
                             }
@@ -1919,6 +1933,23 @@ private fun Composer(
             }
         }
     }
+}
+
+/** How many lines of a question the field shows before it scrolls. */
+private const val MOST_LINES = 6
+
+/**
+ * Return on a real keyboard sends, as the one on the screen does. With Shift
+ * held it is the field's own, and starts a new line.
+ *
+ * @return whether the key was taken. Its release is too, or the field would
+ *   see half a key.
+ */
+private fun sendsOnReturn(event: KeyEvent, send: () -> Unit): Boolean {
+    if (event.key != Key.Enter && event.key != Key.NumPadEnter) return false
+    if (event.isShiftPressed) return false
+    if (event.type == KeyEventType.KeyDown) send()
+    return true
 }
 
 /** An up arrow in a circle: 30 seen, 48 to hit; the border's colour until there is text, then dark tangerine. */

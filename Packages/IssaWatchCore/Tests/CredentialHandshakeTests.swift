@@ -94,6 +94,57 @@ struct CredentialHandshakeTests {
         #expect(!Self.revokes(effects))
     }
 
+    // MARK: - An http address that leads to https (IR-21)
+
+    private static func following(server: String) -> CredentialHandshake {
+        var handshake = CredentialHandshake()
+        _ = handshake.handle(.launched)
+        _ = handshake.handle(.phoneSaid(AuthStatus(epoch: 3, state: .signedIn, server: server)))
+        _ = handshake.handle(.phoneAnswered(.grant(AuthGrant(server: server, token: "t", user: "ada"))))
+        return handshake
+    }
+
+    /// The iPhone has moved to its server's HTTPS address. What the Watch had
+    /// not sent yet was left behind in the library it kept for the other one.
+    @Test("the same library at its https address keeps what the Watch holds for it")
+    func movedToHTTPS() {
+        var handshake = Self.following(server: "http://library.example.com:8001/books")
+        _ = handshake.handle(.phoneSaid(AuthStatus(epoch: 4, state: .signedIn, server: nil)))
+        let grant = AuthGrant(server: "https://library.example.com/books", token: "t", user: "ada")
+        #expect(handshake.handle(.phoneAnswered(.grant(grant))) == [
+            .carryOver(from: "http://library.example.com:8001/books", to: "https://library.example.com/books"),
+            .forget(server: "http://library.example.com:8001/books"),
+            .adopt(grant, origin: .phone),
+        ])
+    }
+
+    @Test("another host, another path, or a step back to http carries nothing over", arguments: [
+        ("http://library.example.com", "https://other.example.com"),
+        ("http://library.example.com", "https://library.example.com/books"),
+        ("https://library.example.com", "http://library.example.com"),
+    ])
+    func notTheSameLibrary(from old: String, to new: String) {
+        var handshake = Self.following(server: old)
+        let grant = AuthGrant(server: new, token: "t", user: "ada")
+        #expect(handshake.handle(.phoneAnswered(.grant(grant)))
+            == [.forget(server: old), .adopt(grant, origin: .phone)])
+    }
+
+    /// Found out by the Watch itself, whose own sign-in it may be: nothing is
+    /// asked, forgotten or revoked, and the account is the same one.
+    @Test("an address the Watch finds has moved is replaced, and stays signed in")
+    func theWatchMoves() {
+        var handshake = Self.following(server: "http://library.example.com")
+        #expect(handshake.handle(.serverMoved(to: "https://library.example.com")) == [
+            .carryOver(from: "http://library.example.com", to: "https://library.example.com"),
+        ])
+        #expect(handshake.account == WatchAccount(
+            server: "https://library.example.com", user: "ada", origin: .phone, epoch: 3))
+        #expect(handshake.phase == handshake.account.map(CredentialHandshake.Phase.signedIn))
+        #expect(handshake.stored.knownServer == "https://library.example.com")
+        #expect(handshake.handle(.serverMoved(to: "https://other.example.com")) == [])
+    }
+
     // MARK: - None
 
     @Test("an iPhone that is not signed in leaves the Watch at Sign in on iPhone, with its last library")

@@ -221,6 +221,10 @@ final class EmbeddingScheduler {
 
     private var driverTask: Task<Void, Never>?
     private var driverID: UUID?
+    /// A wake since the driver's last pass began. A driver may be past the
+    /// point where that pass would have seen what the wake was for, so one
+    /// that ends with this set is started again.
+    private var isWoken = false
     private var sleepTask: Task<Void, Never>?
     private var prewarmTask: Task<Void, Never>?
     /// Which prewarm `prewarmTask` is, for one that finishes late to know it
@@ -494,6 +498,7 @@ final class EmbeddingScheduler {
         }
         #endif
         if driverTask != nil {
+            isWoken = true
             wakeSleep()
             return
         }
@@ -525,6 +530,7 @@ final class EmbeddingScheduler {
                 driverID = nil
                 embeddingEarlierUUID = nil
                 clearSpinner()
+                if isWoken { ensureDriverRunningOrWake() }
                 scheduleIdleUnloadIfIdle()
             }
         }
@@ -535,6 +541,7 @@ final class EmbeddingScheduler {
         var completedEarlier: Set<String> = []
 
         while !Task.isCancelled {
+            isWoken = false
             embeddingEarlierUUID = nil
             guard isAppActive,
                   let book = activeBook,

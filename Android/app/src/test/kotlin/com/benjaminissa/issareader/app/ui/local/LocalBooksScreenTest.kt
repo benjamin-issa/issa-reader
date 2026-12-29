@@ -13,15 +13,20 @@ import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.test.withKeyDown
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.longClick
 import com.benjaminissa.issareader.app.ui.SettingsFixture
+import com.benjaminissa.issareader.core.model.Annotation
+import com.benjaminissa.issareader.core.model.ReadiumLocator
 import com.benjaminissa.issareader.ui.IssaTheme
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -74,7 +79,7 @@ class LocalBooksScreenTest {
         compose.onAllNodesWithTag("localBook.row")[0].performTouchInput { longClick() }
         compose.onNodeWithText("Book Info").assertExists()
         compose.onNodeWithText("Remove from this phone").performClick()
-        compose.waitForIdle()
+        compose.waitUntil(5_000) { fixture.local.pendingRemoval != null }
         assertEquals(listOf(first.uuid), fixture.local.pendingRemoval?.books?.map { it.uuid })
         compose.onNodeWithTag("toast.action").performClick()
         compose.waitForIdle()
@@ -92,8 +97,73 @@ class LocalBooksScreenTest {
         assertEquals(null, fixture.local.pendingRemoval)
         compose.onAllNodes(hasClickAction() and hasAnyDescendant(hasTestTag("localBook.row")), useUnmergedTree = true)[1].requestFocus()
         compose.onRoot().performKeyInput { withKeyDown(Key.CtrlLeft) { pressKey(Key.Delete) } }
-        compose.waitForIdle()
+        compose.waitUntil(5_000) { fixture.local.pendingRemoval != null }
         assertEquals(listOf(second.uuid), fixture.local.pendingRemoval?.books?.map { it.uuid })
+    }
+
+    /**
+     * IR-10: removing a book deletes the highlights and bookmarks in it, and
+     * nothing said so until they were gone. On the last row, so that a
+     * question about another book would show.
+     */
+    @Test
+    fun `a book with highlights is asked about before it goes`() {
+        val book = SettingsFixture.localBooks.last()
+        mark(book.uuid, Annotation.Kind.HIGHLIGHT, Annotation.Kind.HIGHLIGHT, Annotation.Kind.NOTE, Annotation.Kind.BOOKMARK)
+        show()
+        removeFromMenu(SettingsFixture.localBooks.size - 1)
+
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Remove “${book.title}”?").fetchSemanticsNodes().isNotEmpty() }
+        assertEquals("the book went before the question was answered", null, fixture.local.pendingRemoval)
+        compose.onNodeWithText("Your 3 highlights, 1 bookmark and place will be deleted too.").assertExists()
+
+        compose.onNodeWithText("Cancel").performClick()
+        compose.waitForIdle()
+        assertEquals("Cancel removed it", null, fixture.local.pendingRemoval)
+        assertEquals(SettingsFixture.localBooks.size, fixture.local.books.size)
+
+        removeFromMenu(SettingsFixture.localBooks.size - 1)
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag("button.removeLocalBook", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("button.removeLocalBook", useUnmergedTree = true).performClick()
+        compose.waitUntil(5_000) { fixture.local.pendingRemoval != null }
+        assertEquals(listOf(book.uuid), fixture.local.pendingRemoval?.books?.map { it.uuid })
+        assertTrue("the question was left up", compose.onAllNodesWithTag("button.removeLocalBook", useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
+    }
+
+    /** The keyboard's removal asks the same question. */
+    @OptIn(ExperimentalTestApi::class)
+    @Test
+    fun `the keyboard asks first too`() {
+        val book = SettingsFixture.localBooks[1]
+        mark(book.uuid, Annotation.Kind.BOOKMARK)
+        show()
+        compose.onAllNodes(hasClickAction() and hasAnyDescendant(hasTestTag("localBook.row")), useUnmergedTree = true)[1].requestFocus()
+        compose.onRoot().performKeyInput { withKeyDown(Key.CtrlLeft) { pressKey(Key.Delete) } }
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Your 1 bookmark and place will be deleted too.").fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(null, fixture.local.pendingRemoval)
+    }
+
+    private fun removeFromMenu(row: Int) {
+        compose.onAllNodesWithTag("localBook.row")[row].performTouchInput { longClick() }
+        compose.onNodeWithText("Remove from this phone").performClick()
+        compose.waitForIdle()
+    }
+
+    /** Leaves marks of these kinds in the book, on disk. */
+    private fun mark(uuid: String, vararg kinds: Annotation.Kind) = runBlocking {
+        kinds.forEachIndexed { index, kind ->
+            fixture.local.store!!.save(
+                Annotation(
+                    bookUuid = uuid,
+                    kind = kind,
+                    locator = ReadiumLocator(
+                        href = "OEBPS/ch01.xhtml", type = "application/xhtml+xml",
+                        locations = ReadiumLocator.Locations(progression = index / 10.0, totalProgression = index / 100.0),
+                    ),
+                    excerpt = "All children, except one, grow up.",
+                ),
+            )
+        }
     }
 
     @Test

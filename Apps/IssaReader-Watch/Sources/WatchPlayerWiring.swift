@@ -50,6 +50,10 @@ final class WatchPlayerSyncPort: WatchSyncPort {
         model?.librarySync
     }
 
+    func historyStore() async -> LibraryStore? {
+        model?.store
+    }
+
     func bookmarkOwner() async -> BookmarkOwner? {
         model?.bookmarkOwner
     }

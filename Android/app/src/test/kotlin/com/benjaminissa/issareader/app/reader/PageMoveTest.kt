@@ -1,5 +1,6 @@
 package com.benjaminissa.issareader.app.reader
 
+import com.benjaminissa.issareader.core.sync.HistoryPlace
 import com.benjaminissa.issareader.app.AppSuite
 import com.benjaminissa.issareader.app.reader.ThreeNarratedChapters.Reading
 import com.benjaminissa.issareader.app.reader.ThreeNarratedChapters.SENTENCES
@@ -77,6 +78,11 @@ class PageMoveTest : AppSuite() {
                 model.latestPlaceJob?.join()
                 model.answerLatestPlace(checkNotNull(model.latestPlaceOffer), goThere = true)
                 model.latestPlaceJob?.join()
+                Arrival(chapter = 1, page = null, offset = reading.start("c2s20"))
+            }
+
+            PageMove.HISTORY -> {
+                model.goBack(HistoryPlace(locator = place(2, "c2s20", STORED_AT).locator))
                 Arrival(chapter = 1, page = null, offset = reading.start("c2s20"))
             }
 

@@ -27,6 +27,7 @@ import com.benjaminissa.issareader.core.model.StandInMapping
 import com.benjaminissa.issareader.core.model.Book
 import com.benjaminissa.issareader.core.model.ReadiumLocator
 import com.benjaminissa.issareader.core.model.Status
+import com.benjaminissa.issareader.core.model.StoredPosition
 import com.benjaminissa.issareader.core.model.User
 import com.benjaminissa.issareader.core.model.asProgression
 import com.benjaminissa.issareader.core.networking.ApiClient
@@ -36,6 +37,8 @@ import com.benjaminissa.issareader.core.networking.Reachability
 import com.benjaminissa.issareader.core.networking.ServerAddress
 import com.benjaminissa.issareader.core.networking.StorytellerError
 import com.benjaminissa.issareader.core.store.LibraryStore
+import com.benjaminissa.issareader.core.sync.HistoryPlace
+import com.benjaminissa.issareader.core.sync.HistoryRecorder
 import com.benjaminissa.issareader.core.sync.LibraryArrangement
 import com.benjaminissa.issareader.core.sync.LibraryDerivation
 import com.benjaminissa.issareader.core.sync.LibraryFacets
@@ -396,6 +399,9 @@ class AppModel(
     var rails: LibraryRails by mutableStateOf(LibraryRails.empty)
         private set
 
+    /** Where the reader has been in each book, and the way back. */
+    val history: BookHistory = BookHistory(this)
+
     /** The Reading tab, rebuilt whenever a position moves. */
     var readingHome: ReadingHome by mutableStateOf(ReadingHome.empty)
         private set
@@ -503,7 +509,7 @@ class AppModel(
             // has nothing to show, and opening it would pair its session with the
             // stored server's address. The keychain is asked directly, not through
             // a session built per candidate.
-            val url = answered
+            var url = answered?.url
                 ?: candidates.firstOrNull { sameAsStored && keychain.read(it.toString()) != null }
                 ?: run {
                     loadError = unreachableMessage(candidates)
@@ -511,6 +517,11 @@ class AppModel(
                     if (phase == Phase.LAUNCHING) phase = Phase.CHOOSE_SERVER
                     return
                 }
+            // Where the plain-HTTP address leads, rather than that address: what
+            // this device keeps for the one is the other's from here on.
+            if (answered != null && answered.url != answered.asked && !carryOver(answered.asked, answered.url, inUse = sameAsStored)) {
+                url = answered.asked
+            }
             // Before anything below is replaced, while `session` still says
             // which server the state in memory came from.
             prepareForServer(url)
@@ -525,7 +536,9 @@ class AppModel(
                 defaults.putString(LAST_SERVER_KEY, resolved)
                 serverAddress = resolved
             }
-            openSession(url)
+            // A lone stored address was taken at its word above, so where it
+            // leads is asked once its shelf is on screen.
+            openSession(url, asksWhereItLeads = sameAsStored && candidates.size == 1)
         } finally {
             isConnecting = false
         }
@@ -577,7 +590,7 @@ class AppModel(
         try {
             prepareForServer(offer.offered)
             var signedIn = false
-            openSession(offer.offered) { signedIn = true }
+            openSession(offer.offered, asksWhereItLeads = true) { signedIn = true }
             val session = session ?: return
             if (signedIn) {
                 IssaLog.info("the http sign-in was accepted", mapOf("server" to offer.offered.toString()))
@@ -603,9 +616,10 @@ class AppModel(
     /**
      * Builds the session for [url], shows what is kept for it, and restores
      * its stored sign-in. [onSignedIn] runs once the server has accepted that
-     * sign-in, before the library opens.
+     * sign-in, before the library opens. [asksWhereItLeads] when nothing has
+     * yet asked whether [url] leads to HTTPS.
      */
-    private suspend fun openSession(url: URI, onSignedIn: (() -> Unit)? = null) {
+    private suspend fun openSession(url: URI, asksWhereItLeads: Boolean, onSignedIn: (() -> Unit)? = null) {
         val session = makeSession(url)
         this.session = session
         departingSession = null
@@ -615,10 +629,13 @@ class AppModel(
         // The local store first, and what is already known on screen: a
         // reader opening the app on a train should see their shelf.
         val replacedStore = store
-        store = runCatching { LibraryStore(url.toString()) }.getOrNull()
+        store = runCatching { LibraryStore(libraryKey(url)) }.getOrNull()
         closeStore(replacedStore)
         runCatching { store?.ratings() }.getOrNull()?.takeIf { it.isNotEmpty() }?.let { ratings = it }
         defaults.getString(accountKey(url))?.let { account -> runCatching { store?.setAccount(account) } }
+        // What the libraries of other servers kept goes in time too, whether
+        // or not they are ever opened again.
+        store?.let { store -> scope.launch { store.clearHistoryElsewhere(before = ProgressService.now() - HistoryRecorder.KEPT_MILLIS) } }
         // A session again means the widget may be written again.
         currentBookPublisher.resume()
         reopenMutationQueue()
@@ -654,8 +671,60 @@ class AppModel(
             seriesFetchesReattached()
         }
 
+        if (asksWhereItLeads) followToHttps()
         resumeStoredSession(onSignedIn)
     }
+
+    /**
+     * Moves the session to HTTPS where the server's plain-HTTP address now
+     * leads there, before anything is sent with the sign-in: a redirect would
+     * drop it (`ServerAddress.movedToHttps`). The library stays as it is, on
+     * screen and on disk.
+     */
+    private suspend fun followToHttps() {
+        val old = session ?: return
+        if (old.serverUrl.scheme?.lowercase() != "http") return
+        if (phase != Phase.READY) phase = Phase.SIGNING_IN
+        val url = probe(old.serverUrl, PROBE_TIMEOUT_SECONDS, probeClient)?.movedTo ?: return
+        // A sign-out, or a connect elsewhere, while it was being asked.
+        if (session !== old || !carryOver(old.serverUrl, url, inUse = true)) return
+        defaults.putString(LAST_SERVER_KEY, url.toString())
+        serverAddress = url.toString()
+        val session = makeSession(url)
+        this.session = session
+        unidentifiedSession = session
+        reopenMutationQueue()
+        downloads?.reconfigure(url, session.tokenProvider)
+    }
+
+    /**
+     * Files what this device keeps for a server's plain-HTTP address under the
+     * HTTPS one it leads to: the sign-in, whose it is, and the library, with
+     * its highlights and unsent places. The library's file is not moved, only
+     * named for both.
+     *
+     * @param inUse whether [from] is the server in use, whose sign-in and
+     *   library then stand over any kept for [to].
+     * @return false when the sign-in could not be saved, and nothing changed.
+     */
+    private fun carryOver(from: URI, to: URI, inUse: Boolean): Boolean {
+        val token = keychain.read(from.toString())
+        if (token != null && (inUse || keychain.read(to.toString()) == null) && !keychain.write(token, to.toString())) {
+            IssaLog.error("could not save the sign-in under the https address", mapOf("server" to to.toString()))
+            return false
+        }
+        val account = defaults.getString(accountKey(from))
+        if (account != null && (inUse || defaults.getString(accountKey(to)) == null)) {
+            defaults.putString(libraryNameKey(to), libraryKey(from))
+            defaults.putString(accountKey(to), account)
+        }
+        if (token != null) keychain.delete(from.toString())
+        IssaLog.info("the http address leads to https; using that", mapOf("from" to from.toString(), "to" to to.toString()))
+        return true
+    }
+
+    /** What the library kept for [url] is filed under: the address itself, unless it was first another (see [carryOver]). */
+    private fun libraryKey(url: URI): String = defaults.getString(libraryNameKey(url)) ?: url.toString()
 
     /**
      * Leaves the previous server's account behind, when `connect` is moving to
@@ -665,7 +734,7 @@ class AppModel(
      */
     internal suspend fun prepareForServer(url: URI) {
         val current = session ?: return
-        if (current.serverUrl.toString() == url.toString()) return
+        if (libraryKey(current.serverUrl) == libraryKey(url)) return
         IssaLog.info("leaving server", mapOf("from" to current.serverUrl.toString(), "to" to url.toString()))
         // Before the exit moves the fence: a refresh started in the window
         // would take this session and the fence as it already stood.
@@ -919,6 +988,7 @@ class AppModel(
 
         // 7. The store's copy of the account. Annotations are device-local and
         // stay. Not on a server switch: that file is the server's being left.
+        history.accountIsLeaving()
         if (exit != AccountExit.SERVER_SWITCH) runCatching { store?.clearAccountData() }
 
         // 8. What the rest of the app keeps per book — reader styles, volume
@@ -1105,6 +1175,7 @@ class AppModel(
             // the answer may not include — both before the request is sent.
             val generation = catalogueGeneration
             val fence = unsentFence()
+            val askedAt = ProgressService.now()
             try {
                 val service = LibraryService(session.client)
                 // Everything fetched into locals and published in one go.
@@ -1131,7 +1202,10 @@ class AppModel(
                     mine.reconciled(fresh, keepingStatus = keepsLocal(MutationQueue.Kind.STATUS, fresh.uuid, fence))
                 }
                 val merged = catalogue.shelf(fresh, books)
+                val before = books
                 books = merged
+                heedServersPlaces(before, merged)
+                history.serverAnswered(before, answer = fetched, after = merged, askedAt)
                 catalogueApplied = true
                 lastCatalogue = LastCatalogue(generation, catalogue.failures.size)
                 reseedGuards(merged)
@@ -1166,6 +1240,8 @@ class AppModel(
                     runCatching { store?.replaceCatalogue(fresh, catalogue.unreadable, prunes = !catalogue.hasUnnamedRows) }
                     if (catalogueGeneration != generation) return@launch
                     runCatching { store?.replaceRatings(ratingsToPersist) }
+                    if (catalogueGeneration != generation) return@launch
+                    sendSettledPlaces(before, merged)
                     if (catalogueGeneration != generation) return@launch
                     drainPendingWrites()
                 }
@@ -1304,6 +1380,7 @@ class AppModel(
             refreshLibrary()
         } else {
             drainPendingWrites()
+            checkKeptPlaces()
         }
     }
 
@@ -2557,7 +2634,9 @@ class AppModel(
         coordinator: AudiobookCoordinator,
         book: Book,
         format: BookContentService.Format? = BookContentService.Format.READALOUD,
+        timeline: SmilTimeline? = null,
     ) {
+        listeningTimeline = timeline
         listening = coordinator
         listeningBook = book
         listeningFormat = format
@@ -2816,6 +2895,17 @@ class AppModel(
         model.loadStoredAnnotations = { if (catalogueGeneration != generation) emptyList() else annotations(bookUuid) }
         model.onSaveAnnotation = { if (catalogueGeneration == generation) save(it) }
         model.onDeleteAnnotation = { if (catalogueGeneration == generation) delete(it) }
+        // Not awaited, since settling can send a place and the page is waiting
+        // to open; but begun at once, so the book has the answer before the
+        // reader can turn a page. Taken in after one, it would overrule a page
+        // turned by someone who had already been shown it.
+        model.onServerPlace = { theirs ->
+            if (catalogueGeneration == generation) {
+                history.serverPlaced(bookUuid, theirs)
+                scope.launch(start = CoroutineStart.UNDISPATCHED) { settlePlace(bookUuid, theirs) }
+            }
+        }
+        model.placeIsUnchecked = { catalogueGeneration == generation && placeIsUnchecked(bookUuid) }
         model.publishReading = { snapshot ->
             if (catalogueGeneration == generation) snapshot.publish(book, session, currentBookPublisher)
         }
@@ -2894,6 +2984,9 @@ class AppModel(
      */
     private fun installSharedHooks(model: ReaderModel, generation: Int?) {
         val bookUuid = model.book.uuid
+        // Fenced to the account, as the saves are. A book of the reader's own
+        // has no fence.
+        model.history = history.ofReader(bookUuid) { generation == null || catalogueGeneration == generation }
         model.onVisibilityChanged = { visible -> setReaderVisible(bookUuid, visible) }
         // Every route into playback ends at the player's rate, so watching
         // that catches all of them.
@@ -2908,7 +3001,7 @@ class AppModel(
                     // The voice playing here is the live place: a question about
                     // another device's goes, and the saves it held are let go,
                     // or an hour of listening would wait behind an unanswered alert.
-                    model.withdrawLatestPlaceCheck(releasingHold = true)
+                    model.voiceStarted()
                     // Play pressed after the sleep timer ran out: the reader is back.
                     sleepTimerRanOut = false
                     narrationDidStart(bookUuid)
@@ -2916,6 +3009,7 @@ class AppModel(
                 // Zero is the release signal, and the only one that reaches
                 // every way a read-along stops.
                 updateScreenAwake()
+                if (rate <= 0) model.voiceStopped()
             }
             // On a cold open the extraction finishes long after the screen
             // appeared.
@@ -3591,6 +3685,7 @@ class AppModel(
         listeningBook = book
         listeningFormat = formatRead(source)
         listeningStandIn = standIn
+        listeningTimeline = timeline ?: readers[book.uuid]?.timeline
         listeningPausedAt = null
         // Play and pause both have to reach the widget; and a pause is timed,
         // so Listen pressed again after a long one asks where the book was left.
@@ -3687,6 +3782,10 @@ class AppModel(
     fun stopListening(nowPlaying: NowPlayingController?) {
         listeningProgressTask?.cancel()
         listeningProgressTask = null
+        listening?.let { stopping ->
+            // Told here, since the observer that would have told it is about to go.
+            listeningBook?.let { history.rateChanged(stopping, it, isPlaying = false) }
+        }
         listening?.player?.removeRateObservers()
         nowPlaying?.attach(null, null)
         listening?.player?.pause()
@@ -3695,6 +3794,7 @@ class AppModel(
         listeningBook = null
         listeningFormat = null
         listeningStandIn = null
+        listeningTimeline = null
         listeningPausedAt = null
     }
 
@@ -3804,6 +3904,12 @@ class AppModel(
      * the server's own track list. Set with the attachment and gone with it.
      */
     internal var listeningStandIn: StandIn? = null
+
+    /**
+     * The book's media overlay, where the start of its audio had one: what
+     * turns a place that was read into a place in the audio.
+     */
+    private var listeningTimeline: SmilTimeline? = null
         private set
 
     /** The book progress the listening writer last wrote, or -1 when it has written nothing since it was armed. */
@@ -3825,22 +3931,12 @@ class AppModel(
         // Only when it actually moved.
         if (abs(progress - listeningLastWritten) <= 0.0005) return false
         listeningLastWritten = progress
-        val standIn = listeningStandIn
         val now = ProgressService.now()
-        var locator = audioLocator(coordinator)
-        var anchor = coordinator.currentAnchor
-        if (standIn != null) {
-            val seconds = progress * coordinator.totalDuration
-            val kept = standIn.kept
-            val place = StandInMapping.locate(kept, seconds, standIn.fileLength)
-            // No track the server names for this place: nothing is written, and
-            // the listener's steer is not spent on a write that will not happen,
-            // so a held clock stays held. The widget still hears of the move.
-            if (place == null || kept == null) return true
-            locator = standInLocator(place, kept)
-            // A streamed session's anchor is null while no file is loaded.
-            anchor = if (anchor != null) AudioAnchor(place.track.href, place.offset, now / 1000) else null
-        }
+        // No track the server names for this place: nothing is written, and
+        // the listener's steer is not spent on a write that will not happen,
+        // so a held clock stays held. The widget still hears of the move.
+        val (locator, anchor) = listeningPlace(coordinator, now) ?: return true
+        history.passing(coordinator, book)
         // A scrub is the listener naming a place; the clock arriving
         // somewhere is not.
         val origin = if (coordinator.consumeSteering()) PositionOrigin.CHOSEN else PositionOrigin.DERIVED
@@ -3851,6 +3947,70 @@ class AppModel(
         if (accepted && anchor != null) runCatchingCancellable { store?.setAudioAnchor(anchor, book.uuid) }
         return true
     }
+
+    /**
+     * Where the engine in the slot is, by the track the server names and, once
+     * a file is loaded, by the second in it. Null for a stand-in at a place no
+     * track of the server's covers.
+     */
+    internal fun listeningPlace(
+        coordinator: AudiobookCoordinator,
+        now: Double = ProgressService.now(),
+    ): Pair<ReadiumLocator, AudioAnchor?>? {
+        val standIn = listeningStandIn ?: return audioLocator(coordinator) to coordinator.currentAnchor
+        val kept = standIn.kept ?: return null
+        val seconds = coordinator.bookProgress * coordinator.totalDuration
+        val place = StandInMapping.locate(kept, seconds, standIn.fileLength) ?: return null
+        // A streamed session's anchor is null while no file is loaded.
+        val anchor = coordinator.currentAnchor?.let { AudioAnchor(place.track.href, place.offset, now / 1000) }
+        return standInLocator(place, kept) to anchor
+    }
+
+    /**
+     * Takes the audiobook in the slot back to a place in its history: found as
+     * a start finds one, and playing on if it was.
+     *
+     * @return false when the place is nowhere in this audio.
+     */
+    internal suspend fun returnListening(to: HistoryPlace): Boolean {
+        val coordinator = listening ?: return false
+        val book = listeningBook ?: return false
+        val now = ProgressService.now()
+        val time = ListeningResume.resolve(
+            // A second later than the place beside it: the two are one place,
+            // and the anchor is the exact half.
+            to.anchor(now / 1000 + 1), StoredPosition(locator = to.locator, timestamp = now),
+            listeningTimeline ?: readers[book.uuid]?.timeline, manifestToReadAgainst(coordinator),
+        ).bookTime ?: return false
+        val total = coordinator.totalDuration
+        if (!total.isFinite() || total <= 0) return false
+        coordinator.seekToBookProgress((time / total).asProgression ?: return false)
+        if (listening !== coordinator) return false
+        // Not waited for: the write ends on the network.
+        scope.launch { writeListeningPositionNow() }
+        return true
+    }
+
+    /**
+     * The track list a stored place is read against. A stand-in plays the whole
+     * file as one track, whose clock is the file's seconds: when the kept
+     * manifest describes the file, seconds into the book are seconds into the
+     * file.
+     */
+    private fun manifestToReadAgainst(coordinator: AudiobookCoordinator): AudiobookManifest {
+        val standIn = listeningStandIn ?: return coordinator.manifest
+        return standIn.kept?.takeIf { StandInMapping.describes(it, standIn.fileLength) } ?: coordinator.manifest
+    }
+
+    /** The server's own file, for the history of the books in it. */
+    internal val historyStore: LibraryStore? get() = store
+
+    /** Whether a book's page is in front of the reader now. */
+    internal fun isReading(bookUuid: String): Boolean = isForeground && visibleReaderUuid == bookUuid
+
+    /** Whether a place in this book has yet to reach the server. */
+    internal suspend fun hasUnsentPlace(bookUuid: String): Boolean =
+        mutations?.pending()?.any { it.bookUuid == bookUuid && it.kind == MutationQueue.Kind.POSITION } == true
 
     /**
      * Writes where the audiobook is, now, as the writer's next tick would —
@@ -3894,13 +4054,8 @@ class AppModel(
         val anchor = runCatchingCancellable { store?.audioAnchor(book.uuid) }
         val stored = book.position?.locator
         val overlay = timeline ?: readers[book.uuid]?.timeline
-        // A stand-in plays the whole file as one track, whose clock is the file's
-        // seconds. When the kept manifest describes the file, a stored place is
-        // read against that manifest: seconds into the book are seconds into the
-        // file.
         val standIn = listeningStandIn
-        val readAgainst = standIn?.kept?.takeIf { StandInMapping.describes(it, standIn.fileLength) } ?: coordinator.manifest
-        var resolution = ListeningResume.resolve(anchor, book.position, overlay, readAgainst)
+        var resolution = ListeningResume.resolve(anchor, book.position, overlay, manifestToReadAgainst(coordinator))
         if (standIn != null) {
             resolution = resolution.copy(bookTime = resolution.bookTime?.coerceIn(0.0, coordinator.totalDuration))
         }
@@ -4215,12 +4370,15 @@ class AppModel(
      * and persists it, so a chapter read offline and then killed comes back
      * where it was.
      */
-    suspend fun recordPosition(locator: ReadiumLocator, timestamp: Double, bookUuid: String) {
+    suspend fun recordPosition(locator: ReadiumLocator, timestamp: Double, bookUuid: String, unchecked: Boolean = false) =
+        updatePosition(bookUuid) { it.adopting(locator, timestamp, unchecked) }
+
+    private suspend fun updatePosition(bookUuid: String, change: (Book) -> Book) {
         val index = books.indexOfFirst { it.uuid == bookUuid }
         if (index < 0) return
         val generation = catalogueGeneration
         val shelvedOn = LibraryArrangement.stage(books[index])
-        val updated = books[index].adopting(locator, timestamp)
+        val updated = change(books[index])
         books = books.toMutableList().also { it[index] = updated }
         // A book with no status is shelved by its position, so this write can
         // move it to another shelf: the whole rebuild then, the cheap one
@@ -4281,11 +4439,14 @@ class AppModel(
         val stored = book.position?.locator
         val mark = positionGuards[key]?.highWater ?: seededGuard(book, true).highWater
         if (trusted) {
+            startedWithNoPlace = null
             // Released at the mark it already held, never lowered.
             if (positionGuards[key]?.awaitingChoice == true) positionGuards[key] = seededGuard(book, true, mark)
             return
         }
-        // A book with no stored position anywhere has nothing to lose.
+        // A book with no stored position anywhere has nothing to lose, unless
+        // the server turns out to hold one ([heedServersPlaces]).
+        startedWithNoPlace = book.uuid.takeIf { book.position == null }
         if (book.position == null) return
         positionGuards[key] = seededGuard(book, true, mark, awaitingChoice = true)
         IssaLog.warning(
@@ -4297,6 +4458,9 @@ class AppModel(
             ),
         )
     }
+
+    /** The book whose listening began at the front because no place was known for it, here or anywhere. */
+    private var startedWithNoPlace: String? = null
 
     /** Why each clock's last refused write was refused, so a refusal is a line in the log, not a state it repeats. */
     private val refusalsLogged = mutableMapOf<String, String>()
@@ -4357,8 +4521,16 @@ class AppModel(
         }
         // Locally first, then the queue: the queue ends in a drain that can
         // wait on the network, and a page turned offline must be kept.
-        recordPosition(locator, timestamp, bookUuid)
+        val unchecked = placeIsUnchecked(bookUuid)
+        recordPosition(locator, timestamp, bookUuid, unchecked)
         if (catalogueGeneration != generation) return false
+        if (unchecked) return checkKeptPlace(bookUuid)
+        return sendPosition(locator, timestamp, bookUuid)
+    }
+
+    /** Queues a place for the server, and files the book as the server would have. */
+    private suspend fun sendPosition(locator: ReadiumLocator, timestamp: Double, bookUuid: String): Boolean {
+        val generation = catalogueGeneration
         enqueue(
             MutationQueue.Kind.POSITION, bookUuid,
             MutationDrain.PositionPayload(locator, timestamp), MutationDrain.PositionPayload.serializer(),
@@ -4367,6 +4539,139 @@ class AppModel(
         if (catalogueGeneration != generation) return false
         advanceStatusIfUnset(locator, bookUuid)
         return catalogueGeneration == generation
+    }
+
+    /**
+     * Whether this book's place on the server is unknown here: nothing is held
+     * for it, or only a place written before the server could be asked.
+     *
+     * "Nothing held" reads the same whether the reader has never opened the
+     * book or read half of it on another device since the last refresh, and
+     * only the server can say which. A book opened with no signal used to have
+     * its front page saved as the newest place, and that replaced the real one
+     * on every device once the queue drained (IR-11).
+     */
+    internal fun placeIsUnchecked(bookUuid: String): Boolean {
+        if (session == null) return false
+        val book = catalogueBook(bookUuid) ?: return false
+        return book.position?.let { it.unchecked == true } ?: true
+    }
+
+    /**
+     * Asks about the place just written without knowing the server's.
+     *
+     * @return whether that place still stands.
+     */
+    private suspend fun checkKeptPlace(bookUuid: String): Boolean {
+        val generation = catalogueGeneration
+        val kept = catalogueBook(bookUuid)?.position?.timestamp
+        askAboutPlace(bookUuid)
+        return catalogueGeneration == generation && catalogueBook(bookUuid)?.position?.timestamp == kept
+    }
+
+    /** Asks again about every place kept here unsent, until one gets no answer. */
+    private suspend fun checkKeptPlaces() {
+        for (book in books.filter { it.position?.unchecked == true }) if (!askAboutPlace(book.uuid)) return
+    }
+
+    /**
+     * Asks the server what place it holds for a book, and settles it with the
+     * one here. With no answer the place stays on the device, unsent, and is
+     * asked about again: at the next write, when the network comes back, and
+     * by every refresh.
+     *
+     * @return whether the server answered.
+     */
+    private suspend fun askAboutPlace(bookUuid: String): Boolean {
+        val session = session ?: return false
+        // As for a drain: nobody knows whose places this token would read.
+        if (!identityIsKnown(session)) {
+            retryIdentityIfFailed()
+            return false
+        }
+        val generation = catalogueGeneration
+        var answered = false
+        var theirs: StoredPosition? = null
+        BoundedWait.run(latestPlaceWait, scope) {
+            runCatchingCancellable {
+                theirs = ProgressService(session.client).current(bookUuid)
+                answered = true
+            }
+        }
+        if (catalogueGeneration != generation) return false
+        if (!answered) {
+            IssaLog.info("place kept on this device: the server has not said what it holds", mapOf("book" to bookUuid))
+            return false
+        }
+        history.serverPlaced(bookUuid, theirs)
+        settlePlace(bookUuid, theirs)
+        return true
+    }
+
+    /** Takes in what the server says it holds for a book, null for nothing, where that was unknown here. */
+    internal suspend fun settlePlace(bookUuid: String, theirs: StoredPosition?) {
+        if (!placeIsUnchecked(bookUuid)) return
+        val generation = catalogueGeneration
+        val before = catalogueBook(bookUuid) ?: return
+        val after = before.settling(theirs)
+        if (after == before) return
+        heedServersPlaces(listOf(before), listOf(after))
+        updatePosition(bookUuid) { it.settling(theirs) }
+        if (catalogueGeneration == generation) sendSettledPlaces(listOf(before), listOf(after))
+    }
+
+    /**
+     * Where the server's place has taken over from none here, or from one
+     * written without knowing it, whatever is open is somewhere else in the
+     * book. The page asks its reader, holding its saves until they answer; the
+     * audiobook writes nothing more until its listener chooses a place.
+     *
+     * Not suspending, and called with the catalogue's change: a page turned in
+     * between would be saved over the place its reader has not been told of.
+     */
+    private fun heedServersPlaces(before: List<Book>, after: List<Book>) {
+        val now = after.associateBy { it.uuid }
+        for (old in before) {
+            if (old.position != null && old.position?.unchecked != true) continue
+            val book = now[old.uuid] ?: continue
+            val place = book.position ?: continue
+            if (place.timestamp == old.position?.timestamp) continue
+            if (old.position != null) {
+                IssaLog.info(
+                    "the server's place taken over one written without it",
+                    mapOf(
+                        "book" to old.uuid, "here" to (old.progress?.let(::format4) ?: "none"),
+                        "server" to (place.locator.totalProgression?.let(::format4) ?: "none"),
+                    ),
+                )
+                // The marks were set by the place that gave way, and so was the
+                // audio anchor: newer than the server's place, it would start
+                // the next listen from where this one was.
+                for (audio in listOf(false, true)) positionGuards.remove(positionGuardKey(old.uuid, audio))
+                scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                    runCatchingCancellable { store?.deleteAudioAnchor(old.uuid) }
+                }
+            }
+            readers[old.uuid]?.checkLatestPlace(owing = place)
+            if (listeningBook?.uuid == old.uuid && (old.position != null || startedWithNoPlace == old.uuid)) {
+                prepareListeningGuard(book, trusted = false)
+            }
+        }
+    }
+
+    /** Sends the places kept on this device that an answer from the server has let stand. */
+    private suspend fun sendSettledPlaces(before: List<Book>, after: List<Book>) {
+        val generation = catalogueGeneration
+        val now = after.associateBy { it.uuid }
+        for (old in before) {
+            val kept = old.position?.takeIf { it.unchecked == true } ?: continue
+            val place = now[old.uuid]?.position ?: continue
+            if (place.unchecked == true || place.timestamp != kept.timestamp) continue
+            // Read on since, and that place has gone ahead of this one.
+            if (catalogueBook(old.uuid)?.position?.timestamp != kept.timestamp) continue
+            sendPosition(place.locator, place.timestamp, old.uuid)
+            if (catalogueGeneration != generation) return
+        }
     }
 
     /**
@@ -4475,6 +4780,7 @@ class AppModel(
         if (books.none { it.uuid == book.uuid }) return
         val generation = catalogueGeneration
         val fence = unsentFence()
+        val askedAt = ProgressService.now()
         val fresh = runCatchingCancellable { LibraryService(session.client).book(book.uuid) } ?: return
         if (catalogueGeneration != generation) return
         // Resolved after the suspension: `books` can be replaced during it.
@@ -4483,9 +4789,12 @@ class AppModel(
         val reconciledFrom = books[index]
         val updated = reconciledFrom.reconciled(fresh, keepingStatus = keepsLocal(MutationQueue.Kind.STATUS, book.uuid, fence))
         books = books.toMutableList().also { it[index] = updated }
+        heedServersPlaces(listOf(reconciledFrom), listOf(updated))
+        history.serverAnswered(listOf(reconciledFrom), answer = listOf(fresh), after = listOf(updated), askedAt)
         reseedGuards(listOf(updated))
         // Most appearances learn nothing: only a changed book pays for the rebuild.
         if (updated != reconciledFrom) rebuildDerived()
+        sendSettledPlaces(listOf(reconciledFrom), listOf(updated))
     }
 
     // Last in the class body, after every property it touches: Kotlin runs
@@ -4535,26 +4844,48 @@ class AppModel(
          * its word without a probe, unless [probesAlone]: an address that is not
          * the stored one has to be heard from before it is believed.
          */
-        suspend fun firstReachable(
+        internal suspend fun firstReachable(
             candidates: List<URI>,
             timeoutSeconds: Long = PROBE_TIMEOUT_SECONDS,
             probesAlone: Boolean = false,
             client: OkHttpClient = ApiClient.sharedHttpClient,
-        ): URI? {
-            if (candidates.size <= 1 && !probesAlone) return candidates.firstOrNull()
-            for (candidate in candidates) if (probe(candidate, timeoutSeconds, client)) return candidate
+        ): Reached? {
+            if (candidates.size <= 1 && !probesAlone) return candidates.firstOrNull()?.let { Reached(it, it) }
+            for (candidate in candidates) {
+                val heard = probe(candidate, timeoutSeconds, client) ?: continue
+                if (heard.isReachable) return Reached(candidate, heard.movedTo ?: candidate)
+            }
             return null
         }
 
         /** How long a probe waits for a server before counting it as not there. */
         internal const val PROBE_TIMEOUT_SECONDS = 6L
 
-        /** Whether [url] answered as a server worth signing in to: any status from 200 to 499. */
-        private suspend fun probe(url: URI, timeoutSeconds: Long, base: OkHttpClient): Boolean =
-            probeStatus(url, timeoutSeconds, base) in 200..499
+        /**
+         * The candidate that answered, and the address to use for it: itself,
+         * or the HTTPS one it leads to (`ServerAddress.movedToHttps`).
+         */
+        internal data class Reached(val asked: URI, val url: URI)
+
+        /** What a probe heard. */
+        private class Heard(val status: Int, movedTo: URI?) {
+            /** Whether it is a server worth signing in to: any status from 200 to 499. */
+            val isReachable = status in 200..499
+
+            /** The HTTPS address it was sent on to, on the same host. */
+            val movedTo = movedTo?.takeIf { isReachable }
+        }
+
+        /** The status `server/public` at [url] answered. See [probe]. */
+        internal suspend fun probeStatus(
+            url: URI,
+            timeoutSeconds: Long,
+            base: OkHttpClient,
+            followRedirects: Boolean = true,
+        ): Int? = probe(url, timeoutSeconds, base, followRedirects)?.status
 
         /**
-         * The status `server/public` at [url] answered, or null when no HTTP
+         * What `server/public` at [url] answered, or null when no HTTP
          * response came back at all: refused, timed out, a TLS failure. Sent
          * with no token and no cookie: the shared client carries neither.
          *
@@ -4562,12 +4893,12 @@ class AppModel(
          *   redirect is itself the answer: followed to somewhere unreachable,
          *   it read as silence from an HTTPS address that had in fact answered.
          */
-        internal suspend fun probeStatus(
+        private suspend fun probe(
             url: URI,
             timeoutSeconds: Long,
             base: OkHttpClient,
             followRedirects: Boolean = true,
-        ): Int? = withContext(Dispatchers.IO) {
+        ): Heard? = withContext(Dispatchers.IO) {
             // The shared client's threads and connections with the probe's own
             // timeouts: a client of its own per probe started a dispatcher and
             // a pool for one request, and the connection that answered was
@@ -4579,9 +4910,11 @@ class AppModel(
                 .followSslRedirects(followRedirects)
                 .build()
             try {
-                val target = url.toString().trimEnd('/') + "/api/v2/server/public"
+                val target = url.toString().trimEnd('/') + ServerAddress.PROBE_PATH
                 // Read and closed here, on this thread, whole.
-                client.newCall(Request.Builder().url(target).get().build()).execute().use { response -> response.code }
+                client.newCall(Request.Builder().url(target).get().build()).execute().use { response ->
+                    Heard(response.code, ServerAddress.movedToHttps(url, answeredAt = response.request.url.toUri()))
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -4603,6 +4936,9 @@ class AppModel(
 
         /** Where the last signed-in account for a server is remembered. */
         internal fun accountKey(url: URI): String = "issa.account.$url"
+
+        /** Where the name of the library kept for a server is remembered, when it is not the server's address. */
+        private fun libraryNameKey(url: URI): String = "issa.library.$url"
 
         /** Whether deleting one edition takes the audiobook engine with it. */
         fun removalSilencesListening(reading: BookContentService.Format?, removing: BookContentService.Format?): Boolean {

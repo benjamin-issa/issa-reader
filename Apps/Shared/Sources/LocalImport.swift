@@ -246,6 +246,22 @@ public enum LocalBooksCopy {
         return "Removed \(titles.count) books." + (originalsKept ? " Originals kept in \(originalsPlace)." : "")
     }
 
+    /// The question before a removal that takes the reader's own marks with it.
+    public static func removalTitle(_ titles: [String]) -> String {
+        if titles.count == 1, let title = titles.first { return "Remove “\(title)”?" }
+        return "Remove \(titles.count) books?"
+    }
+
+    /// "Your 12 highlights, 3 bookmarks, place and sync history will be deleted
+    /// too."
+    public static func removalDetail(highlights: Int, bookmarks: Int, history: Bool = false) -> String {
+        let marks = [(highlights, "highlight"), (bookmarks, "bookmark")]
+            .filter { $0.0 > 0 }
+            .map { "\($0.0) \($0.1)\($0.0 == 1 ? "" : "s")" }
+        let going = marks + ["place"] + (history ? ["sync history"] : [])
+        return "Your \(going.dropLast().joined(separator: ", ")) and \(going[going.count - 1]) will be deleted too."
+    }
+
     /// What VoiceOver says for the toast.
     public static func removedSpoken(_ titles: [String], originalsKept: Bool = true) -> String {
         if titles.count == 1, let title = titles.first {
@@ -289,6 +305,7 @@ enum LocalDevice {
         switch noun {
         case "iPad": "ipad"
         case "Mac": "laptopcomputer"
+        case "Apple TV": "appletv"
         default: "iphone"
         }
     }

@@ -25,6 +25,7 @@ import com.benjaminissa.issareader.playback.AudioPlayer
 import com.benjaminissa.issareader.playback.ChapterSpan
 import com.benjaminissa.issareader.playback.CommandMap
 import com.benjaminissa.issareader.playback.PlaybackAction
+import com.benjaminissa.issareader.playback.ListenerMove
 import com.benjaminissa.issareader.playback.PlaybackDriving
 import com.benjaminissa.issareader.playback.ProgressScope
 import com.benjaminissa.issareader.ui.IssaTheme
@@ -67,6 +68,7 @@ class PlayerPendingTest {
         override val totalDuration: Double = TOTAL
         override val currentChapterTitle: String = ""
         override val chapterSpan: ChapterSpan? = null
+        override var onBeforeMove: ((ListenerMove) -> Unit)? = null
         val performed = ArrayList<PlaybackAction>()
         val seeks = ArrayList<Double>()
         override suspend fun seekToBookProgress(progress: Double) {

@@ -29,8 +29,8 @@ settings:
     CODE_SIGN_STYLE: Automatic
     ENABLE_USER_SCRIPT_SANDBOXING: YES
     ISSA_MACOS_DEBUG_ENTITLEMENTS: Apps/IssaReader-macOS/IssaReader-Debug.entitlements
-    MARKETING_VERSION: "1.13.0"
-    CURRENT_PROJECT_VERSION: "86"
+    MARKETING_VERSION: "1.14.0"
+    CURRENT_PROJECT_VERSION: "109"
 
 packages:
   IssaReaderKit:
@@ -190,6 +190,23 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         # Matching the host: a bundle restricted to iPhone will not install on
         # an iPad destination, and the sweep runs on both.
+        TARGETED_DEVICE_FAMILY: "1,2"
+
+  # The player's own controls, pressed while a book plays. A target of its own
+  # so that Checks-Unit can run it on every push without the layout sweep.
+  IssaPlayerUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: Apps/IssaPlayerUITests/Sources
+    dependencies:
+      - target: IssaReader-iOS
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: "$(ISSA_BUNDLE_ID).playeruitests"
+        # As for IssaLayoutUITests.
+        TEST_TARGET_NAME: IssaReader-iOS
+        GENERATE_INFOPLIST_FILE: YES
         TARGETED_DEVICE_FAMILY: "1,2"
 
   # The release rule's live checks, against a running Storyteller. A target of
@@ -475,6 +492,7 @@ schemes:
         IssaReader-iOS: all
         IssaLayoutUITests: [test]
         IssaSharedTests: [test]
+        IssaPlayerUITests: [test]
         IssaLiveUITests: [test]
     run:
       config: Debug
@@ -491,6 +509,7 @@ schemes:
         # scripts/live-check.sh points it at a server, so a plain test run of
         # the scheme stays offline.
         - IssaSharedTests
+        - IssaPlayerUITests
         - IssaLayoutUITests
         - IssaLiveUITests
     profile:
@@ -499,6 +518,25 @@ schemes:
       config: Debug
     archive:
       config: Release
+  # For Xcode Cloud, which runs a scheme's whole test action and has no
+  # `-only-testing`: one scheme for each set of the iPhone's tests it runs.
+  # "Checks" runs the app suite and the player's controls on every push to a
+  # release branch. The two opt-in suites are left out by name, as
+  # scripts/release-tests.sh does.
+  Checks-Unit:
+    build:
+      targets:
+        IssaReader-iOS: all
+        IssaSharedTests: [test]
+        IssaPlayerUITests: [test]
+    test:
+      config: Debug
+      targets:
+        - name: IssaSharedTests
+          skippedTests:
+            - AskEvalRunner
+            - PrivateCloudSpikeTests
+        - IssaPlayerUITests
   # Explicit since 1.8.0. It used to be the scheme Xcode creates for a target
   # no shared scheme names; IssaMacEval below names this target, so Xcode
   # stopped creating it, and release.sh's Mac archive found no scheme.

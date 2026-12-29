@@ -51,6 +51,15 @@ subprojects {
                 isFailOnNoMatchingTests = false
             }
         }
+        // The live check (scripts/android-live-check.sh --jvm) needs a server
+        // and is run by its script, by name.
+        val live = System.getenv().filterKeys { it.startsWith("ISSA_LIVE_") }
+        if ("ISSA_LIVE_SERVER" in live) {
+            environment(live)
+            outputs.upToDateWhen { false }
+        } else {
+            exclude("**/LiveServerTest*")
+        }
         dependsOn(rootProject.tasks.named("syncRobolectricRuntime"))
         systemProperty("robolectric.offline", "true")
         systemProperty("robolectric.dependency.dir", rootProject.layout.buildDirectory.dir("robolectric-runtime").get().asFile.path)

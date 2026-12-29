@@ -6,7 +6,7 @@ of a release is in `SKILL.md`, beside this file.
 Contents:
 
 - Before any release: the servers, and items 1 to 5 for the Apple platforms
-- Android releases: items 1 to 5 for Android
+- Android releases: items 1 to 4 for Android
 - Older servers: the servers every release still works with
 
 ## Before any release: test against Storyteller 2 and Storyteller 3
@@ -143,24 +143,31 @@ bring them up is in the README, under "A local server to talk to".
    taller than a standard control or one a window should have is missing,
    writing `.build/mac-check/<label>.txt` as the record.
 
-4. **The layout sweep** (`scripts/layout-sweep.sh`), which uses the built-in
-   fixture rather than a server. Its quick pass includes iPhone Duo's outer
-   display (`iphone-duo-outer`, iOS 27.1), where `DuoLayoutTests` measures
-   the reader's rail and the shelf. The layout classes (the invariants, the
-   screenshots behind the contact sheets, the Duo's rail) run on all four
-   devices; the flow tests, which do not depend on the width, run once, on
-   the 17 Pro. The changed contact sheets are read by eye. A flow test that
-   fails and then passes when rerun alone is recorded as a flaky failure to
-   fix, not a reason to hold the release.
+4. **The iPhone's UI tests** (`scripts/layout-sweep.sh --tests-only`), which use
+   the built-in fixture rather than a server. Every test in `IssaLayoutUITests`
+   runs once: all of them on the 17 Pro, and `DuoLayoutTests` on iPhone Duo's
+   outer display. They press the menus and rows and assert which book each one
+   reached, and they hold every screen to its margins. A failure, a skip or a
+   class that ran no tests fails the run. `.build/layout-sweep/summary.txt` is
+   the record. A flow test that fails and then passes when rerun alone is
+   recorded as a flaky failure to fix, not a reason to hold the release.
+
+   With them go the player's menus while a book plays (`IssaPlayerUITests`). On
+   Xcode Cloud "Checks" runs them on every push; on a Mac it is `xcodebuild test`
+   with `-only-testing:IssaPlayerUITests` and the scheme `IssaReader-iOS`.
+
+   The UI sweep is no part of this. Drawing the screens at every size, for a
+   person to read, is a separate job, run when the maintainer asks for it:
+   `.agents/skills/ui-sweep/SKILL.md`.
 
 5. **The Apple Watch's UI check** (`scripts/watch-ui-check.sh`), which opens
    every screen from a fixture scene rather than a server. It builds once,
    creates and deletes its own Watch simulators (42 mm, 46 mm and the 49 mm
    Ultra) and runs all of `IssaWatchUITests` on each. A failure, a skip or a
    size that ran no tests fails the run. `.build/watch-ui-check/summary.txt`
-   has a PASS or FAIL per size and is the record; the contact sheets in
-   `docs/screenshots/watch/_sheets/` are read by eye. It needs a `python3`
-   with Pillow for the sheets. No simulator is paired with an iPhone here, so
+   has a PASS or FAIL per size and is the record. It also draws contact
+   sheets, and needs a `python3` with Pillow for them; a UI sweep reads those,
+   and a release does not. No simulator is paired with an iPhone here, so
    the link itself, the audio routes, the Crown, background downloads and
    complications on a face are tried on a wrist: the list is in
    `docs/RELEASE.md`, and what was tried is recorded.
@@ -245,11 +252,6 @@ tests" on Android means all of these:
    - the hand-off to the reader when the car disconnects.
 
    `.build/android-auto-check/<label>.txt` is the record.
-5. **The layout sweep.** `scripts/android-layout-sweep.sh` records every screen
-   at 360, 375, 402, 412 and 440 dp. Its contact sheets in
-   `docs/screenshots/android-sweep/_sheets` are compared by eye with the
-   iPhone's in `docs/screenshots/sweep/_sheets`. As on the iPhone, they are the
-   only coverage for a control whose inner padding drifted.
 
 The Android code is held to "Older servers" below exactly as the Swift is.
 Both platforms read the same fixtures, so a response captured for one is

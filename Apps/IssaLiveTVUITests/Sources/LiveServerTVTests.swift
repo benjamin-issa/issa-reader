@@ -61,6 +61,7 @@ final class LiveServerTVTests: XCTestCase {
         serverVersion(app)
         backToTheTop(app)
         readingPage(app)
+        syncHistory(app)
 
         let end = signedIn(app)
         record("sessionAtEnd", end.passed, end.detail)
@@ -266,6 +267,96 @@ final class LiveServerTVTests: XCTestCase {
         Thread.sleep(forTimeInterval: 1.5)
     }
 
+    /// A narrated book, a few seconds of it, and then its history from the
+    /// button at the end of the controls: the listening just done is there.
+    private func syncHistory(_ app: XCUIApplication) {
+        guard let title = setting("E2E_READALONG_TITLE") else { return }
+        let appearance = XCUIDevice.shared.appearance
+        XCUIDevice.shared.appearance = .dark
+        defer { XCUIDevice.shared.appearance = appearance }
+        guard focusTab("Library", in: app) else {
+            record("syncHistory", false, "could not reach the Library tab")
+            return
+        }
+        // From the start of the row: it is in the order the books were read,
+        // and focus may land on any of them.
+        for direction in [XCUIRemote.Button.left, .right] {
+            for _ in 0 ..< 6 where !isFocused(posterOver: title, app) {
+                remote.press(direction)
+                Thread.sleep(forTimeInterval: 0.6)
+            }
+        }
+        guard isFocused(posterOver: title, app) else {
+            capture(app, "history-no-book")
+            record("syncHistory", false, "no way to \"\(title)\": focus is on \"\(focusedLabel(app))\"")
+            return
+        }
+        remote.press(.select)
+        let button = app.buttons["Sync history"].firstMatch
+        guard button.waitForExistence(timeout: 90) else {
+            capture(app, "history-no-button")
+            record("syncHistory", false, "the playing screen has no Sync history button")
+            return
+        }
+        // Long enough for the voice to start, and then a pause, a line each.
+        Thread.sleep(forTimeInterval: 10)
+        remote.press(.playPause)
+        Thread.sleep(forTimeInterval: 2)
+        remote.press(.down)
+        Thread.sleep(forTimeInterval: 1)
+        for _ in 0 ..< 8 where !button.hasFocus {
+            remote.press(.right)
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        capture(app, "playing-screen")
+        hintIsWhole(app)
+        guard button.hasFocus else {
+            record("syncHistory", false, "Right stopped on \"\(focusedLabel(app))\"")
+            return
+        }
+        remote.press(.select)
+        let moment = app.descendants(matching: .any)["history.moment"].firstMatch
+        let listed = moment.waitForExistence(timeout: 15)
+        Thread.sleep(forTimeInterval: 1)
+        capture(app, "history")
+        remote.press(.down)
+        Thread.sleep(forTimeInterval: 0.8)
+        capture(app, "history-down")
+        record("syncHistory", listed, listed ? "the history opens on \"\(moment.label)\"" : "the history lists no places")
+        for _ in 0 ..< 2 {
+            remote.press(.menu)
+            Thread.sleep(forTimeInterval: 1.5)
+        }
+    }
+
+    /// What the remote does, beside the controls, to its last word.
+    ///
+    /// Words cut short still read in full to an accessibility query, so what
+    /// is measured is the room between them and the first control. Words that
+    /// fill the row to its end leave about 100 points there, which is what
+    /// 1.14.0's sixth control did to "Menu goes back"; whole, about 200.
+    private func hintIsWhole(_ app: XCUIApplication) {
+        let hint = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Menu goes back")).firstMatch
+        let first = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Back ")).firstMatch
+        guard hint.exists, first.exists else {
+            record("hint", false, "the playing screen has no hint, or no controls beside it")
+            return
+        }
+        let room = Int(first.frame.minX - hint.frame.maxX)
+        record("hint", room >= 150, "\(room) points between \"\(hint.label)\" and the controls")
+    }
+
+    /// A poster is the cover alone, and its title a text of its own under it.
+    private func isFocused(posterOver title: String, _ app: XCUIApplication) -> Bool {
+        let focused = app.descendants(matching: .any).matching(NSPredicate(format: "hasFocus == true")).firstMatch
+        guard focused.exists else { return false }
+        let poster = focused.frame
+        return app.staticTexts.matching(NSPredicate(format: "label == %@", title)).allElementsBoundByIndex.contains {
+            $0.frame.minX >= poster.minX - 1 && $0.frame.minX < poster.maxX
+                && $0.frame.minY > poster.midY && $0.frame.minY < poster.maxY + poster.height / 2
+        }
+    }
+
     // MARK: - The focus highlight
 
     /// The label of whatever has focus, or "" when nothing does.
@@ -313,8 +404,10 @@ final class LiveServerTVTests: XCTestCase {
             record(check, false, "could not read the screenshot")
             return
         }
-        // Points to pixels: the screenshot is the whole screen.
-        let scale = CGFloat(image.width) / shot.image.size.width
+        // Points to pixels: the screenshot is the whole screen. By the app's
+        // own width, since the picture's says nothing: tvOS 27.3's comes with
+        // a scale of 1 and all 3840 pixels.
+        let scale = CGFloat(image.width) / app.frame.width
         let x = (frame.minX + frame.width * 0.62) * scale
         let inset = frame.height * 0.18
         let samples = [frame.minY + inset, frame.midY, frame.maxY - inset].map { y in

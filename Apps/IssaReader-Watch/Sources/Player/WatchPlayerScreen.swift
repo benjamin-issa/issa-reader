@@ -146,6 +146,7 @@ struct WatchPlayerView: View {
                 chapters: { model.list = .chapters },
                 sleepTimer: { model.list = .sleepTimer },
                 addBookmark: { Task { await model.addBookmark() } },
+                history: session.history.isOffered ? { model.list = .history } : nil,
                 sound: { model.list = .sound },
                 playOnPhone: { Task { await model.playOnPhone() } }))
                 .tag(WatchPlayerModel.Page.more)
@@ -210,6 +211,10 @@ struct WatchPlayerView: View {
             SleepTimerList(current: model.sleepTimer.mode) { model.choose(sleep: $0) }
         case .sound:
             SoundListView(rows: session.soundRows) { Task { await model.chooseHeadphones() } }
+        case .history:
+            HistoryList(moments: session.history.moments) { moment in
+                Task { await model.goBack(to: moment) }
+            }
         }
     }
 }

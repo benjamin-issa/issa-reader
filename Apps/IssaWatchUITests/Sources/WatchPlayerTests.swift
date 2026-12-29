@@ -136,7 +136,9 @@ final class WatchPlayerTests: XCTestCase {
         ("player.nowPlaying.longTitle", "Now Playing", [
             "player.chapterTitle": "In Which the Ferry Leans into the Current at Dusk",
         ]),
-        ("player.more", "More", [:]),
+        ("player.more", "More", ["more.history": "Sync history"]),
+        ("player.history", "Sync history", [:]),
+        ("player.history.empty", "Sync history", [:]),
         ("player.speed", "Speed", [:]),
         ("player.chapters", "Chapters", [:]),
         ("player.sleepTimer", "Sleep timer", [:]),
@@ -296,6 +298,36 @@ final class WatchPlayerTests: XCTestCase {
         let left = element("player.leftInBook", in: app)
         let play = element("player.playPause", in: app)
         XCTAssertLessThan(left.frame.maxY, play.frame.minY + 0.5, "the line about the book runs into the controls")
+        app.terminate()
+    }
+
+    /// The words stand clear of one another however close they are set, which
+    /// on the smallest Watch is closer than on the others (`NowPlayingPage`).
+    /// Counted in ink and not in frames: a line's frame is taller than its
+    /// letters, and frames may overlap where nothing on the glass does.
+    func testTheLinesOfThePlainPageStandClear() throws {
+        let app = launch(scene: "player.nowPlaying")
+        XCTAssertTrue(element("player.playPause", in: app).waitForExistence(timeout: 30))
+        let lines = [
+            "player.chapterLabel", "player.chapterTitle", "player.bookTitle", "player.elapsed", "player.leftInBook",
+        ]
+        for identifier in lines {
+            XCTAssertTrue(element(identifier, in: app).exists, "nothing is identified as \(identifier)")
+        }
+        // Up and down the words beside the cover, and then the ones under the
+        // bar: between each line and the next, a row with nothing drawn on it.
+        for (upper, lower) in zip(lines, lines.dropFirst()) {
+            let above = element(upper, in: app).frame, below = element(lower, in: app).frame
+            XCTAssertLessThan(above.midY, below.midY, "\(lower) is not under \(upper)")
+            let left = max(above.minX, below.minX), right = min(above.maxX, below.maxX)
+            guard right > left else { continue }
+            // From the foot of the upper line's letters to the head of the
+            // lower one's: a title of two lines has a gap of its own inside.
+            let foot = above.maxY - 8, head = below.minY + 8
+            let between = CGRect(x: left, y: foot, width: right - left, height: head - foot)
+            XCTAssertTrue(
+                try hasEmptyRow(in: between, of: app), "\(upper) runs into \(lower): \(above) over \(below)")
+        }
         app.terminate()
     }
 
@@ -555,17 +587,7 @@ final class WatchPlayerTests: XCTestCase {
     private func pixels(
         near colours: [[Int]], in frame: CGRect, of app: XCUIApplication, tolerance: Int = 14,
     ) throws -> (matches: [Int], area: Int) {
-        let image = try XCTUnwrap(XCUIScreen.main.screenshot().image.cgImage, "no screenshot pixels")
-        let window = app.windows.element(boundBy: 0).frame
-        let scale = CGFloat(image.width) / window.width
-        let width = image.width, height = image.height
-        var data = [UInt8](repeating: 0, count: width * height * 4)
-        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
-        let context = try XCTUnwrap(CGContext(
-            data: &data, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
-            space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
-
+        let (data, width, height, scale) = try glass(of: app)
         let minX = max(0, Int(frame.minX * scale)), maxX = min(width, Int(frame.maxX * scale))
         let minY = max(0, Int(frame.minY * scale)), maxY = min(height, Int(frame.maxY * scale))
         var counts = colours.map { _ in 0 }
@@ -582,5 +604,34 @@ final class WatchPlayerTests: XCTestCase {
             }
         }
         return (counts, (maxX - minX) * (maxY - minY))
+    }
+
+    /// Whether some row of pixels across the frame has nothing drawn on it.
+    private func hasEmptyRow(in frame: CGRect, of app: XCUIApplication) throws -> Bool {
+        let (data, width, height, scale) = try glass(of: app)
+        let minX = max(0, Int(frame.minX * scale)), maxX = min(width, Int(frame.maxX * scale))
+        let minY = max(0, Int(frame.minY * scale)), maxY = min(height, Int(frame.maxY * scale))
+        guard minX < maxX, minY < maxY else { return false }
+        return (minY ..< maxY).contains { y in
+            (minX ..< maxX).allSatisfy { x in
+                let offset = (y * width + x) * 4
+                return data[offset] < 40 && data[offset + 1] < 40 && data[offset + 2] < 40
+            }
+        }
+    }
+
+    /// What is on the glass, four bytes to a pixel from the top, and how many
+    /// pixels there are to a point.
+    private func glass(of app: XCUIApplication) throws -> (data: [UInt8], width: Int, height: Int, scale: CGFloat) {
+        let image = try XCTUnwrap(XCUIScreen.main.screenshot().image.cgImage, "no screenshot pixels")
+        let window = app.windows.element(boundBy: 0).frame
+        let width = image.width, height = image.height
+        var data = [UInt8](repeating: 0, count: width * height * 4)
+        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let context = try XCTUnwrap(CGContext(
+            data: &data, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+            space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return (data, width, height, CGFloat(image.width) / window.width)
     }
 }

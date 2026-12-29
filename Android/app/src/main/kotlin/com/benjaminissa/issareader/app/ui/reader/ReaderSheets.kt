@@ -54,6 +54,7 @@ import com.benjaminissa.issareader.ui.SystemText
  *   sheet that changes how that page looks.
  * @param holdsItsHeight true to keep a half-height sheet at half height, its
  *   rows scrolling under a swipe rather than the sheet growing over the page.
+ *   Its handle still pulls it up; see [HeldSheetHeight].
  * @param hasTextField true for a sheet with a field to type in: its rows are
  *   kept clear of the keyboard, as the Ask sheet's are, and a half-height
  *   sheet grows to its full height when the field takes the focus, since at
@@ -70,7 +71,9 @@ fun ReaderSheet(
     hasTextField: Boolean = false,
     content: @Composable ColumnScope.(dismiss: () -> Unit) -> Unit,
 ) {
-    val state = rememberModalBottomSheetState(skipPartiallyExpanded = !halfHeight)
+    val held = halfHeight && holdsItsHeight
+    val state = rememberModalBottomSheetState(skipPartiallyExpanded = !halfHeight || holdsItsHeight)
+    val height = rememberHeldSheetHeight()
     val scope = rememberCoroutineScope()
     // Slid away first, then gone: what "Done" and a chosen row do.
     val dismiss: () -> Unit = {
@@ -82,10 +85,11 @@ fun ReaderSheet(
         sheetState = state,
         contentColor = Palette.ink,
         tonalElevation = 0.dp,
-        dragHandle = { BottomSheetDefaults.DragHandle(color = Palette.borderStrong) },
+        // A held sheet's handle is its own, with its rows.
+        dragHandle = if (held) null else ({ BottomSheetDefaults.DragHandle(color = Palette.borderStrong) }),
         contentWindowInsets = { if (hasTextField) WindowInsets.navigationBars.union(WindowInsets.ime) else WindowInsets.navigationBars },
         dimsBehind = dimsBehind,
-        gesturesEnabled = !(halfHeight && holdsItsHeight),
+        gesturesEnabled = !held,
     ) {
         // The iPhone's large detent is the whole height, however little is in it.
         val size = if (halfHeight) Modifier.fillMaxWidth() else Modifier.fillMaxSize()
@@ -96,7 +100,10 @@ fun ReaderSheet(
         } else {
             size
         }
-        Column(growsOnFocus) { content(dismiss) }
+        Column(if (held) growsOnFocus.then(height.bounding(below = navigationBarHeight())) else growsOnFocus) {
+            if (held) HeldSheetHandle(height, dismiss)
+            content(dismiss)
+        }
     }
 }
 

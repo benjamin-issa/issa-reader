@@ -74,6 +74,8 @@ class ReadalongCoordinator(
      */
     var onSeek: (() -> Unit)? = null
 
+    override var onBeforeMove: ((ListenerMove) -> Unit)? = null
+
     /**
      * How many moves are between the highlight moving and the audio following
      * it.
@@ -616,7 +618,8 @@ class ReadalongCoordinator(
         val within = minOf(maxOf(0.0, player.currentTime - entry.start), entry.duration)
         val current = entry.cumulativeEnd - entry.duration + within
         if (!current.isFinite()) return
-        seekToBookProgress(maxOf(0.0, minOf(current + by, total)) / total)
+        onBeforeMove?.invoke(ListenerMove.Skip(by))
+        seek(maxOf(0.0, minOf(current + by, total)) / total)
     }
 
     /**
@@ -639,6 +642,12 @@ class ReadalongCoordinator(
         // and the seek that followed was announced, so the position writer
         // persisted the result as a listener-*chosen* position — the one origin
         // the position guard may not refuse.
+        if (progress.asProgression == null) return
+        if (activeEntry != null) onBeforeMove?.invoke(ListenerMove.Scrub)
+        seek(progress)
+    }
+
+    private suspend fun seek(progress: Double) {
         val place = progress.asProgression ?: return
         val time = timeline.totalDuration * place
         val entry = timeline.entryAtBookTime(time) ?: return
@@ -711,6 +720,7 @@ class ReadalongCoordinator(
     private suspend fun moveChapter(forward: Boolean) {
         val current = activeEntry ?: return
         val entry = timeline.firstEntryOfRunAdjacentTo(current, forward) ?: return
+        onBeforeMove?.invoke(ListenerMove.Chapter(entry.textHref))
         jump(entry)
     }
 

@@ -282,6 +282,12 @@ struct BookPagesTests {
         #expect(pages.target(for: "999") == nil)
     }
 
+    @Test("a page's label is a number in either numeral system, and a word that shares its letters is not")
+    func numberLikeLabels() {
+        for label in ["1", "61", "iv", "XIV", "xcix", "MCMXII"] { #expect(BookPages.isNumberLike(label), "\(label)") }
+        for label in ["", "0", "Civil", "iiii", "cover", "12a", "p. 4"] { #expect(!BookPages.isNumberLike(label), "\(label)") }
+    }
+
     @Test("image-only book builds no simulated pages")
     func imageOnlyBookBuildsNoPages() throws {
         let pkg = try Self.makeEPUB(chapters: [("p1", "<img src=\"cover.jpg\"/>")])

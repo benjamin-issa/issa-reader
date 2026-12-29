@@ -231,6 +231,8 @@ class AudiobookCoordinator(
      */
     var onChapterChangeObserved: (() -> Unit)? = null
 
+    override var onBeforeMove: ((ListenerMove) -> Unit)? = null
+
     init {
         val playable = manifest.playableTracks
         val inRange = chapters.filter { it.trackIndex in playable.indices }
@@ -588,6 +590,7 @@ class AudiobookCoordinator(
         // See ReadalongCoordinator: a NaN survived the inline clamp and was then
         // written back as a chosen position.
         val place = progress.asProgression ?: return
+        onBeforeMove?.invoke(ListenerMove.Scrub)
         if (seekToBookTime(totalDuration * place) == MoveOutcome.LANDED) steeredAt = true
     }
 
@@ -604,6 +607,7 @@ class AudiobookCoordinator(
     suspend fun playChapter(index: Int) {
         if (index !in chapters.indices) return
         val chapter = chapters[index]
+        onBeforeMove?.invoke(ListenerMove.Chapter(chapter.title))
         // Into the chapter's own start, which on a synthesised manifest is part
         // of the way into its chunk. Loading the track at zero would land the
         // listener at the end of the *previous* chapter.
@@ -650,6 +654,7 @@ class AudiobookCoordinator(
             // the book clock. `chapterStarts` is built from exactly that pair, so
             // the round trip could only ever agree with itself or lose.
             val chapter = chapters[chapterIndex]
+            onBeforeMove?.invoke(ListenerMove.Chapter(chapter.title))
             if (seekToTrack(chapter.trackIndex, chapter.offset) == MoveOutcome.LANDED) steeredAt = true
         } else {
             playChapter(maxOf(chapterIndex - 1, 0))
@@ -671,6 +676,7 @@ class AudiobookCoordinator(
         // listener back to the start of the book — and the position writer then
         // persisted that zero.
         if (!bookTime.isFinite() || !(totalDuration > 0)) return
+        onBeforeMove?.invoke(ListenerMove.Skip(by))
         if (seekToBookTime(maxOf(0.0, minOf(bookTime + by, totalDuration))) == MoveOutcome.LANDED) {
             steeredAt = true
         }

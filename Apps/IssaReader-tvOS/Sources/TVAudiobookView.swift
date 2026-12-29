@@ -54,6 +54,7 @@ struct TVAudiobookView: View {
     }
 
     @State private var start = Start.idle
+    @State private var showsHistory = false
 
     private static let margin: CGFloat = Metrics.screenMargin
     private static let capsuleWidth: CGFloat = 96
@@ -79,6 +80,11 @@ struct TVAudiobookView: View {
         }
         .ignoresSafeArea()
         .toolbar(.hidden, for: .tabBar)
+        .overlay(alignment: .top) {
+            HistoryReturnNote(bookUUID: book.uuid)
+                .padding(.top, Self.margin)
+        }
+        .fullScreenCover(isPresented: $showsHistory) { HistorySheet(bookUUID: book.uuid) }
         .defaultFocus($focus, .playPause)
         .onAppear { begin() }
         // A start that was turned away because another was running is made
@@ -215,7 +221,12 @@ struct TVAudiobookView: View {
             transportButton(
                 "chevron.right.2", label: "Next chapter",
             ) { await coordinator.perform(.nextChapter, using: settings.commandMap) }
-            speedMenu(coordinator)
+            PlaybackRateMenu(
+                player: coordinator.player,
+                capsule: CGSize(width: Self.capsuleWidth, height: Self.capsuleHeight))
+            if settings.keepsHistory {
+                transportButton("clock.arrow.circlepath", label: "Sync history") { showsHistory = true }
+            }
         }
         .focusSection()
     }
@@ -237,26 +248,6 @@ struct TVAudiobookView: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
-    }
-
-    private func speedMenu(_ coordinator: AudiobookCoordinator) -> some View {
-        Menu {
-            ForEach(PlaybackRate.ladder, id: \.self) { rate in
-                Button(Self.rateText(rate)) {
-                    coordinator.player.rate = Float(rate)
-                    settings.playbackRate = rate
-                }
-            }
-        } label: {
-            Text(Self.rateText(Double(coordinator.player.rate)))
-                .font(Typography.sans(28, weight: .semibold))
-                .foregroundStyle(Palette.ink)
-                .frame(minWidth: Self.capsuleWidth, minHeight: Self.capsuleHeight)
-                .padding(.horizontal, Metrics.spacing12)
-                .background(Palette.ink.opacity(0.10), in: Capsule(style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Playback speed")
     }
 
     // MARK: - Chapters
@@ -304,9 +295,5 @@ struct TVAudiobookView: View {
         return hours > 0
             ? String(format: "%d:%02d:%02d", hours, minutes, secs)
             : String(format: "%d:%02d", minutes, secs)
-    }
-
-    static func rateText(_ rate: Double) -> String {
-        rate == rate.rounded() ? "\(Int(rate))×" : String(format: "%g×", rate)
     }
 }

@@ -40,6 +40,10 @@ struct LocalSettingsSheet: View {
                     NavigationLink { ReadingSettingsView() } label: {
                         Label("Reading & highlights", systemImage: "textformat").labelStyle(.gapped)
                     }
+                    NavigationLink { HistorySettingsView() } label: {
+                        Label("Sync history", systemImage: "clock.arrow.circlepath").labelStyle(.gapped)
+                    }
+                    .accessibilityIdentifier("settings.history")
                 } header: {
                     Text("Playback & reading")
                 }

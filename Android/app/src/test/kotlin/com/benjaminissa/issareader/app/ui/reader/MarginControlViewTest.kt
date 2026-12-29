@@ -14,6 +14,7 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.assertTextEquals
 import com.benjaminissa.issareader.ui.paperSection
 import androidx.compose.ui.unit.dp
@@ -153,7 +154,8 @@ class MarginControlViewTest {
 
         presented.value = ReaderSheetKind.TYPOGRAPHY
         compose.waitUntil(10_000) { compose.onAllNodes(hasTestTag("typography.margins.edge")).fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithTag("typography.margins.edge").performClick()
+        // Brought into the sheet's half of the screen first, as a reader has to.
+        compose.onNodeWithTag("typography.margins.edge").performScrollTo().performClick()
         compose.waitUntil(5_000) { model.style.pageMargin == 4.0 }
 
         assertEquals(4.0, settings.style(model.book.uuid).pageMargin, 0.0)
@@ -162,7 +164,7 @@ class MarginControlViewTest {
         assertEquals("another book follows the default", 24.0, settings.style("another-book").pageMargin, 0.0)
         assertTrue(compose.onAllNodes(hasTestTag("reader.marginBands")).fetchSemanticsNodes().isNotEmpty())
 
-        compose.onNodeWithTag("typography.margins.wide").performClick()
+        compose.onNodeWithTag("typography.margins.wide").performScrollTo().performClick()
         compose.waitUntil(5_000) { model.style.pageMargin == 48.0 }
         assertEquals(48.0, settings.override(model.book.uuid)!!.pageMargin!!, 0.0)
 

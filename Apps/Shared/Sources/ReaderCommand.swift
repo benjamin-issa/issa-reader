@@ -11,6 +11,8 @@ enum ReaderCommand: String, Sendable {
     case find
     case contents
     case marks
+    /// Where the reader has been in this book, and the way back.
+    case history
     case bookmark
     case nextPage
     case previousPage

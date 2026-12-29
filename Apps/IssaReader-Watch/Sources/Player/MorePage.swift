@@ -1,3 +1,4 @@
+import IssaCore
 import IssaPlayback
 import IssaWatchCore
 import SwiftUI
@@ -8,6 +9,8 @@ struct MoreActions {
     var chapters: () -> Void = {}
     var sleepTimer: () -> Void = {}
     var addBookmark: () -> Void = {}
+    /// Nil while no history is kept.
+    var history: (() -> Void)?
     var sound: () -> Void = {}
     var playOnPhone: () -> Void = {}
 }
@@ -35,6 +38,11 @@ struct MorePage: View {
                 PlayerRow(
                     systemImage: "bookmark", title: WatchPlayerText.addBookmark,
                     identifier: Identifier.addBookmark, action: actions.addBookmark)
+                if let history = actions.history {
+                    PlayerRow(
+                        systemImage: "clock.arrow.circlepath", title: WatchPlayerText.historyTitle,
+                        identifier: Identifier.history, action: history)
+                }
                 PlayerRow(
                     systemImage: content.output == .speaker ? "speaker.wave.2" : "headphones",
                     title: content.output.label, identifier: Identifier.sound, action: actions.sound)
@@ -51,6 +59,7 @@ struct MorePage: View {
         static let chapters = "more.chapters"
         static let sleepTimer = "more.sleepTimer"
         static let addBookmark = "more.addBookmark"
+        static let history = "more.history"
         static let sound = "more.sound"
         static let playOnPhone = "more.playOnPhone"
     }
@@ -107,6 +116,8 @@ struct PlayerRow: View {
 struct PlayerChoiceRow: View {
     let title: String
     var detail: String?
+    /// How many lines the detail may take.
+    var detailLines = 1
     let isCurrent: Bool
     let identifier: String
     let action: () -> Void
@@ -123,7 +134,7 @@ struct PlayerChoiceRow: View {
                         Text(detail)
                             .font(.footnote)
                             .foregroundStyle(WatchColors.secondaryText.color)
-                            .lineLimit(1)
+                            .lineLimit(detailLines)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -229,6 +240,32 @@ struct SleepTimerList: View {
         }
         .background(WatchColors.screen.color)
         .playerTitle(WatchPlayerText.sleepTimerTitle)
+    }
+}
+
+/// The book's sync history: the newest places, each a way back.
+struct HistoryList: View {
+    let moments: [HistoryMoment]
+    let goBack: (HistoryMoment) -> Void
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: WatchPlayerMetrics.rowGap) {
+                Text(moments.isEmpty ? WatchPlayerText.historyIsEmpty : WatchPlayerText.historyHint)
+                    .font(.footnote)
+                    .foregroundStyle(WatchColors.secondaryText.color)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                ForEach(moments) { moment in
+                    let line = WatchHistoryLine(moment) { $0.formatted(date: .omitted, time: .shortened) }
+                    PlayerChoiceRow(
+                        title: line.place, detail: line.detail, detailLines: 2, isCurrent: false,
+                        identifier: "history.\(line.id)", action: { goBack(moment) })
+                }
+            }
+            .padding(.horizontal, WatchMetrics.edgePadding - 4)
+        }
+        .background(WatchColors.screen.color)
+        .playerTitle(WatchPlayerText.historyTitle)
     }
 }
 

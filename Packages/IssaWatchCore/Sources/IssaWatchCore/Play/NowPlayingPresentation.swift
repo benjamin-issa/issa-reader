@@ -187,6 +187,11 @@ public enum WatchPlayerMetrics {
     public static let playFirstHeight: Double = 44
     public static let cardCorner: Double = 15
     public static let rowGap: Double = 4
+    /// What the Now Playing page takes out of each of the four gaps between
+    /// its lines before it leaves the line about the book out. watchOS 27.3
+    /// puts more space than 27.0 did above and below small text, which left a
+    /// 42 mm Watch about nine points short.
+    public static let gapTaken: Double = 3
     /// From the Now Playing page's controls to the bottom of the screen.
     public static let bottomMargin: Double = 9
     /// How much of the gap the system leaves under the title bar the Now

@@ -435,6 +435,13 @@ class EmbeddingScheduler(
     /** The one loop, and the handle a stop cancels. Cleared by [stopDriver], or by the loop itself as it ends — never by a loop that was replaced. */
     private var driver: Job? = null
 
+    /**
+     * A wake since the loop's last pass began. A loop may be past the point
+     * where that pass would have seen what the wake was for, so one that ends
+     * with this set is started again.
+     */
+    private var isWoken = false
+
     /** The loop's rest between bursts, cancelled to wake it early. */
     private var sleeper: Job? = null
     private var prewarm: Job? = null
@@ -664,6 +671,7 @@ class EmbeddingScheduler(
     private fun ensureDriverRunningOrWake() {
         if (!isAppActive || activeBook == null || !mayIndex() || activeEmbedder() == null) return
         if (driver != null) {
+            isWoken = true
             wakeSleep()
             return
         }
@@ -701,6 +709,7 @@ class EmbeddingScheduler(
             while (true) {
                 // A loop over work that never suspends still lets the main thread go.
                 yield()
+                isWoken = false
                 embeddingEarlierUuid = null
                 if (!isAppActive || !mayIndex()) break
                 val book = activeBook ?: break
@@ -897,6 +906,7 @@ class EmbeddingScheduler(
                 driver = null
                 embeddingEarlierUuid = null
                 clearSpinner()
+                if (isWoken) ensureDriverRunningOrWake()
                 scheduleIdleUnloadIfIdle()
             }
         }

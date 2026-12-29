@@ -363,5 +363,29 @@
   "server.rack": [
     "dns",
     false
+  ],
+  "clock.arrow.circlepath": [
+    "history",
+    false
+  ],
+  "cloud": [
+    "cloud",
+    false
+  ],
+  "icloud.and.arrow.up": [
+    "cloud_upload",
+    false
+  ],
+  "car": [
+    "directions_car",
+    false
+  ],
+  "applewatch": [
+    "watch",
+    false
+  ],
+  "arrow.uturn.backward": [
+    "undo",
+    false
   ]
 }

@@ -77,6 +77,7 @@ public struct NarrationFromPage {
 /// narrator, a scrubber, and transport whose skip buttons carry their own
 /// interval so the amount is never a mystery.
 public struct PlayerView: View {
+    @Environment(AppModel.self) private var app
     @Environment(PlaybackSettings.self) private var settings
     let book: Book
     let session: Session?
@@ -93,6 +94,11 @@ public struct PlayerView: View {
     let fromPage: NarrationFromPage?
 
     @Environment(NowPlayingController.self) private var nowPlaying
+    #if !os(tvOS)
+    @State private var showsHistory = false
+    /// Where the sleep timer that has run out was set (`SleepTimerReturn`).
+    @State private var timerPlace: HistoryEvent?
+    #endif
     @State private var scrubbing = false
     @State private var scrubValue: Double = 0
     /// Whether the slider has already set `scrubValue` for the gesture in
@@ -190,10 +196,18 @@ public struct PlayerView: View {
     private var total: TimeInterval { readout.spanDuration }
 
     public var body: some View {
-        switch arrangement {
-        case .stacked: stacked
-        case .landscape: landscape
+        Group {
+            switch arrangement {
+            case .stacked: stacked
+            case .landscape: landscape
+            }
         }
+        #if !os(tvOS)
+        .task(id: [book.uuid, "\(app.history.revision)"]) {
+            timerPlace = await app.history.sleepTimerPlace(in: book.uuid)
+        }
+        .sheet(isPresented: $showsHistory) { HistorySheet(bookUUID: book.uuid) }
+        #endif
     }
 
     /// The same pieces in a row: the book, then the scrubber over the
@@ -227,12 +241,16 @@ public struct PlayerView: View {
             VStack(spacing: Metrics.spacing16) {
                 scrubber
                 transport
+                sleepTimerReturn
             }
             .frame(maxWidth: .infinity)
 
             VStack(spacing: Metrics.spacing16) {
-                rateControl
-                sleepTimerControl
+                PlaybackRateMenu(player: coordinator?.player)
+                HStack(spacing: Metrics.spacing12) {
+                    historyButton
+                    SleepTimerMenu(timer: sleepTimer)
+                }
             }
             .fixedSize()
         }
@@ -265,6 +283,7 @@ public struct PlayerView: View {
                 }
             }
 
+            sleepTimerReturn
             scrubber
             transport
 
@@ -276,9 +295,12 @@ public struct PlayerView: View {
             #endif
 
             HStack(spacing: Metrics.spacing24) {
-                rateControl
+                PlaybackRateMenu(player: coordinator?.player)
                 Spacer()
-                sleepTimerControl
+                HStack(spacing: Metrics.spacing12) {
+                    historyButton
+                    SleepTimerMenu(timer: sleepTimer)
+                }
             }
             .padding(.horizontal, Metrics.spacing8)
         }
@@ -493,38 +515,6 @@ public struct PlayerView: View {
         .accessibilityHint(notPlayableHint ?? "")
     }
 
-    private var rateControl: some View {
-        Menu {
-            ForEach(PlaybackRate.ladder, id: \.self) { rate in
-                Button(Self.rateText(rate)) {
-                    coordinator?.player.rate = Float(rate)
-                    settings.playbackRate = rate
-                }
-            }
-        } label: {
-            #if os(macOS)
-            // Plain text. The Mac's pull-down draws its own bezel and
-            // indicator around the label, so the capsule came out as a second
-            // button inside the first. A pull-down rather than a pop-up: ⌘]
-            // and ⌘[ step by a quarter and clamp without snapping to the
-            // ladder, so 2.25× is a rate this can be showing, and a pop-up can
-            // only title itself with one of its own items.
-            Text(Self.rateText(Double(coordinator?.player.rate ?? Float(settings.playbackRate))))
-            #else
-            Text(Self.rateText(Double(coordinator?.player.rate ?? Float(settings.playbackRate))))
-                .font(Typography.subhead)
-                .padding(.horizontal, Metrics.spacing12)
-                .padding(.vertical, Metrics.spacing8)
-                .background(Palette.surface, in: Capsule())
-                .foregroundStyle(Palette.ink)
-            #endif
-        }
-        #if os(macOS)
-        .help("Playback speed")
-        #endif
-        .disabled(coordinator == nil)
-    }
-
     /// The timer belongs to the Now Playing controller, not this sheet — it has
     /// to keep running after the sheet is dismissed, which is the entire point.
     ///
@@ -539,28 +529,32 @@ public struct PlayerView: View {
         return nowPlaying.sleepTimer
     }
 
-    private var sleepTimerControl: some View {
-        Menu {
-            ForEach(SleepTimer.presets, id: \.self) { mode in
-                Button(mode.title) { sleepTimer?.start(mode) }
-            }
-            if sleepTimer?.mode != SleepTimer.Mode.off {
-                Divider()
-                Button("Cancel timer", role: .destructive) { sleepTimer?.cancel() }
-            }
-        } label: {
-            HStack(spacing: Metrics.spacing4) {
-                Image(systemName: sleepTimer?.mode == SleepTimer.Mode.off ? "moon" : "moon.fill")
+    /// The book's sync history, behind the clock beside the moon.
+    @ViewBuilder private var historyButton: some View {
+        #if !os(tvOS)
+        if settings.keepsHistory {
+            Button { showsHistory = true } label: {
+                Image(systemName: "clock.arrow.circlepath")
                     .font(.system(size: 16))
-                if let text = sleepTimer?.remainingText {
-                    Text(text).font(Typography.caption.monospacedDigit())
-                }
+                    .foregroundStyle(Palette.inkTertiary)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
             }
-            .foregroundStyle(sleepTimer?.mode == SleepTimer.Mode.off ? Palette.inkTertiary : Palette.tangerine)
+            .buttonStyle(.plain)
+            #if os(macOS)
+            .help("Sync History")
+            #endif
+            .accessibilityLabel("Sync history")
+            .accessibilityIdentifier("player.history")
         }
-        // On the timer, not the coordinator: an enabled moon over a nil timer
-        // was a menu whose every choice silently did nothing.
-        .disabled(sleepTimer == nil)
+        #endif
+    }
+
+    /// The way back to where the sleep timer was set, the morning after.
+    @ViewBuilder private var sleepTimerReturn: some View {
+        #if !os(tvOS)
+        if settings.keepsHistory { SleepTimerReturn(bookUUID: book.uuid, timer: timerPlace) }
+        #endif
     }
 
     static func rateText(_ rate: Double) -> String {

@@ -61,6 +61,17 @@ enum LinkSamples {
         return context
     }
 
+    /// The iPhone's context once its sync history has been turned off and
+    /// cleared. Written from 1.14.0 on; the builds before never said, and
+    /// `phoneContext` is theirs.
+    static var phoneContextHistory: PhoneContext {
+        var context = phoneContext
+        context.settings?.set(\.keepsHistory, to: false, at: Date(timeIntervalSince1970: 1_796_400_600), on: .phone)
+        context.settings?.set(
+            \.historyClearedAt, to: 1_796_400_700_000, at: Date(timeIntervalSince1970: 1_796_400_700), on: .phone)
+        return context
+    }
+
     static var watchStatus: WatchStatus {
         WatchStatus(
             signedIn: true,
@@ -155,6 +166,7 @@ enum LinkSamples {
             ("phone-context", phoneContext),
             ("phone-context-now-playing", phoneContextNowPlaying),
             ("phone-context-added", phoneContextAdded),
+            ("phone-context-history", phoneContextHistory),
             ("watch-context", watchContext),
             ("bookmark-add", WatchTransfer.bookmarkAdd(bookmark)),
             ("bookmark-add-owned", WatchTransfer.bookmarkAdd(bookmark, owner: bookmarkOwner)),

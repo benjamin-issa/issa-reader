@@ -18,6 +18,10 @@ enum LocalBooksWiring {
         afterLoad: @escaping @MainActor (LocalLibrary) -> Void = { _ in },
     ) {
         app.localBookUUIDs = { [local] in local.uuids }
+        // A book of the reader's own keeps its history where it keeps its
+        // place, on the device and in no account.
+        app.history.keeping = { [settings] in settings.historyKeeping }
+        app.history.localStore = { [local] in local.store }
         local.onRemove = { [app] uuid in app.releaseLocalBook(uuid) }
         local.onForget = { [ask, settings] uuid in
             ask.remove(bookUUID: uuid)

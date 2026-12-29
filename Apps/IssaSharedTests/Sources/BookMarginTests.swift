@@ -255,14 +255,34 @@ struct BookFillScreenTests {
         #expect(ReaderInsets.fillEdges(isPhone: false, window: portrait, insets: island, railWidth: 0) == nil)
         #expect(ReaderInsets.fillEdges(isPhone: true, window: CGSize(width: 874, height: 402), insets: island, railWidth: 0) == nil)
         #expect(ReaderInsets.fillEdges(isPhone: true, window: portrait, insets: island, railWidth: 84) == nil)
-        // No rail, but the window reports a fold or an occlusion: the Duo's
-        // inner display held tall.
+        // No rail, but the window reports a fold: the Duo's inner display held
+        // tall.
         #expect(ReaderInsets.fillEdges(
-            isPhone: true, window: portrait, insets: island, railWidth: 0, hasFoldOrOcclusion: true) == nil)
+            isPhone: true, window: portrait, insets: island, railWidth: 0, hasFold: true) == nil)
         let homeButton = EdgeInsets(top: 20, leading: 0, bottom: 0, trailing: 0)
         #expect(ReaderInsets.fillEdges(isPhone: true, window: portrait, insets: homeButton, railWidth: 0) == nil)
         let notch = EdgeInsets(top: 47, leading: 0, bottom: 34, trailing: 0)
         #expect(ReaderInsets.fillEdges(isPhone: true, window: portrait, insets: notch, railWidth: 0)?.sensorClearance == 0.8 * 47 + 4)
+    }
+
+    /// From iOS 27.1 every iPhone with a Dynamic Island reports it as a region
+    /// covering the window. Taken for the Duo's sensor bar, it turned the full
+    /// screen off and put sideways text under the housing.
+    @Test("an iPhone that reports its own Dynamic Island still fills its screen, and nothing else over the page does")
+    func fillEdgesWithTheIslandReported() {
+        let portrait = CGSize(width: 402, height: 874)
+        let island = EdgeInsets(top: 62, leading: 0, bottom: 34, trailing: 0)
+        func edges(_ occlusions: [CGRect], hasFold: Bool = false) -> FillEdges? {
+            ReaderInsets.fillEdges(
+                isPhone: true, window: portrait, insets: island, railWidth: 0, hasFold: hasFold, occlusions: occlusions)
+        }
+        let housing = CGRect(x: 138, y: 14, width: 126, height: 37)
+        #expect(edges([housing]) == edges([]))
+        #expect(edges([housing]) != nil)
+        #expect(edges([housing], hasFold: true) == nil)
+        #expect(edges([CGRect(x: 342, y: 14, width: 48, height: 126)]) == nil, "a sensor bar in a corner")
+        #expect(edges([housing.offsetBy(dx: 0, dy: 300)]) == nil, "something over the page itself")
+        #expect(edges([housing, CGRect(x: 342, y: 14, width: 48, height: 126)]) == nil, "the housing and something else")
     }
 
     @Test("the sides are cleared only by a phone on its side, with no rail and no fold")
@@ -286,7 +306,7 @@ struct BookFillScreenTests {
             isPhone: true, window: landscape, insets: EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 84), railWidth: 84)
         #expect(duoRail.leading == 0 && duoRail.trailing == 0, "the Duo's rail takes its own side")
         let folded = ReaderInsets.sideClearance(
-            isPhone: true, window: landscape, insets: island, railWidth: 0, hasFoldOrOcclusion: true)
+            isPhone: true, window: landscape, insets: island, railWidth: 0, hasFold: true)
         #expect(folded.leading == 0 && folded.trailing == 0)
     }
 }
