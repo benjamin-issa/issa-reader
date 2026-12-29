@@ -9,11 +9,13 @@
 #   iOS     the layout sweep: iPhone and iPad UI tests, and their contact sheets
 #   tvOS    the live checks, on iPhone, iPad and Apple TV, against real servers
 #
-# The servers are the maintainer's own, for tests. ISSA_LIVE_HOST, their address,
-# and ISSA_LIVE_USER and ISSA_LIVE_PASSWORD are secrets of the workflow, and
-# nothing here prints them. The same machine keeps the aligned books the
-# real-alignment suites read, and takes what a run leaves: summaries, logs and
-# screenshots, which Xcode Cloud has no place for.
+# The servers are the maintainer's own, for tests, on one machine with a port
+# each. ISSA_LIVE_HOST, its IP address, and ISSA_LIVE_USER and
+# ISSA_LIVE_PASSWORD are secrets of the workflow. It goes by its address, with
+# a certificate for it: Xcode Cloud's DNS answers for sslip.io and its like
+# with a machine of Apple's that hangs up. The same machine keeps the aligned
+# books the real-alignment suites read, and takes what a run leaves:
+# summaries, logs and screenshots, which Xcode Cloud has no place for.
 
 set -euo pipefail
 cd "${CI_PRIMARY_REPOSITORY_PATH:?}"
@@ -28,7 +30,8 @@ HEART=$!
 SCRATCH=$(mktemp -d)
 LOGIN="$SCRATCH/login"
 ( umask 077; printf 'user = "%s:%s"\n' "$ISSA_LIVE_USER" "$ISSA_LIVE_PASSWORD" > "$LOGIN" )
-FILES="https://files.$ISSA_LIVE_HOST.sslip.io"
+FILES="https://$ISSA_LIVE_HOST"
+v2="$FILES:8443" v3="$FILES:8444" old="$FILES:8445"
 RESULTS="$FILES/results/${CI_BUILD_NUMBER:-0}"
 FAILED=0
 
@@ -59,6 +62,12 @@ check() {
     "$@" || { echo "✘ failed: $1"; FAILED=1; }
 }
 
+# Hours of work end at a server that does not answer, so that is seen first.
+for port in 443 8443 8444 8445; do
+    curl -sS --max-time 20 --retry 3 --retry-all-errors -o /dev/null "$FILES:$port/api/v2/server/public" \
+        || { echo "error: the test server does not answer at port $port" >&2; exit 1; }
+done
+
 export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1
 brew install xcodegen
 python3 -m pip install --quiet --user pillow
@@ -85,9 +94,6 @@ tvOS)
     device iPhone "iPhone 17 Pro" iOS
     device iPad "iPad Pro 11-inch (M5)" iOS
     device TV "Apple TV 4K (3rd generation)" tvOS
-    v2="https://v2.$ISSA_LIVE_HOST.sslip.io"
-    v3="https://v3.$ISSA_LIVE_HOST.sslip.io"
-    old="https://old.$ISSA_LIVE_HOST.sslip.io"
     check scripts/live-check.sh "$v2" v2-iphone --device "Live iPhone" --fresh --audio
     check scripts/live-check.sh "$v3" v3-iphone --device "Live iPhone" --fresh --audio
     check scripts/live-check.sh "$old" old-iphone --device "Live iPhone" --fresh
