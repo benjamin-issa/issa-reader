@@ -471,6 +471,13 @@ final class LiveServerTests: XCTestCase {
                 if timer.label.localizedCaseInsensitiveContains("chapter") { trouble = "Cancel timer left the timer set" }
             }
         }
+        // A book that has run out stands still, and takes any press.
+        let left = app.staticTexts.matching(NSPredicate(format: "label MATCHES %@", "-[0-9:]+")).firstMatch
+        let before = left.exists ? left.label : ""
+        Thread.sleep(forTimeInterval: 2.5)
+        if trouble == nil, !left.exists || left.label == before {
+            trouble = "the voice had stopped by the end, so the presses show nothing"
+        }
         capture(app, "sleep-timer")
         record("sleepTimer", trouble == nil, trouble ?? "30 min, End of chapter and Cancel timer, each while the voice read")
         // The player is a sheet over the page, and is pulled down.

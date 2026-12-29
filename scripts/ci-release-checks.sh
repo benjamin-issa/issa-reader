@@ -83,9 +83,6 @@ python3 -m pip install --quiet --user pillow
 
 case "${CI_PRODUCT_PLATFORM:-}" in
 macOS)
-    # For now: only the tests of three faults, before their fixes.
-    check scripts/watch-ui-check.sh --only WatchPlayerTests/testThePlainPageLeavesNothingOut,WatchPlayerTests/testTheLinesOfThePlainPageStandClear 42mm
-    exit 0
     for book in pw2 pw3 pw3-loop pw3-beta{61,59,56,49,46,40} pw3-loop-beta{61,59,56,49,46,40}; do
         curl -sSf -K "$LOGIN" -o "/tmp/$book.epub" "$FILES/aligned/$book.epub"
     done
@@ -113,10 +110,6 @@ tvOS)
     device iPhone "iPhone 17 Pro" iOS
     device iPad "iPad Pro 11-inch (M5)" iOS
     device TV "Apple TV 4K (3rd generation)" tvOS
-    # For now: only the tests of three faults, before their fixes.
-    check scripts/live-check.sh "$v3" v3-iphone --device "Live iPhone" --fresh --audio
-    check scripts/live-check.sh "$v3" v3-tv --platform tvos --device "Live TV" --fresh
-    exit 0
     check scripts/live-check.sh "$v2" v2-iphone --device "Live iPhone" --fresh --audio
     check scripts/live-check.sh "$v3" v3-iphone --device "Live iPhone" --fresh --audio
     check scripts/live-check.sh "$old" old-iphone --device "Live iPhone" --fresh

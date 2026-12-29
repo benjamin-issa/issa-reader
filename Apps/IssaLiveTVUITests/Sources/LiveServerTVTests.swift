@@ -278,9 +278,13 @@ final class LiveServerTVTests: XCTestCase {
             record("syncHistory", false, "could not reach the Library tab")
             return
         }
-        for _ in 0 ..< 6 where !isFocused(posterOver: title, app) {
-            remote.press(.right)
-            Thread.sleep(forTimeInterval: 0.6)
+        // From the start of the row: it is in the order the books were read,
+        // and focus may land on any of them.
+        for direction in [XCUIRemote.Button.left, .right] {
+            for _ in 0 ..< 6 where !isFocused(posterOver: title, app) {
+                remote.press(direction)
+                Thread.sleep(forTimeInterval: 0.6)
+            }
         }
         guard isFocused(posterOver: title, app) else {
             capture(app, "history-no-book")
