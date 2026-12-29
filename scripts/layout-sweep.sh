@@ -254,12 +254,15 @@ keep_pictures() {
     >/dev/null 2>&1 || true
 }
 
-# "27 tests, 27 passed, 0 skipped", from a result bundle.
+# "27 tests, 27 passed, 0 skipped", from a result bundle. A test that meets the
+# failure it expects has passed, and xcodebuild says so, but the bundle counts
+# it apart: nine of LayoutInvariantsTests hand the checker a broken layout.
 tally() {
   xcrun xcresulttool get test-results summary --path "$1" --format json 2>/dev/null | python3 -c '
 import json, sys
 s = json.load(sys.stdin)
-print("%d tests, %d passed, %d skipped" % tuple(s.get(k, 0) for k in ("totalTestCount", "passedTests", "skippedTests")))' \
+passed = s.get("passedTests", 0) + s.get("expectedFailures", 0)
+print("%d tests, %d passed, %d skipped" % (s.get("totalTestCount", 0), passed, s.get("skippedTests", 0)))' \
     2>/dev/null || echo "not counted"
 }
 
