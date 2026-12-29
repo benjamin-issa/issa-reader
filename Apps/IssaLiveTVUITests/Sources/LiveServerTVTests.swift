@@ -313,8 +313,10 @@ final class LiveServerTVTests: XCTestCase {
             record(check, false, "could not read the screenshot")
             return
         }
-        // Points to pixels: the screenshot is the whole screen.
-        let scale = CGFloat(image.width) / shot.image.size.width
+        // Points to pixels: the screenshot is the whole screen. By the app's
+        // own width, since the picture's says nothing: tvOS 27.3's comes with
+        // a scale of 1 and all 3840 pixels.
+        let scale = CGFloat(image.width) / app.frame.width
         let x = (frame.minX + frame.width * 0.62) * scale
         let inset = frame.height * 0.18
         let samples = [frame.minY + inset, frame.midY, frame.maxY - inset].map { y in
