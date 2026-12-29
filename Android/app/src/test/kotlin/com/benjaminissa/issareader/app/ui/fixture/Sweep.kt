@@ -39,6 +39,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitCancellation
+import okhttp3.OkHttpClient
 
 /**
  * The layout sweep's app: an [AppEnvironment] in front of [FixtureServer], on
@@ -87,14 +88,14 @@ object Sweep {
      * the root again for each test, with the fixture's downloads planted
      * afresh, because a model test empties it after itself.
      */
-    private fun useStorage() {
+    private fun useStorage(planted: Boolean) {
         val storage = processStorageRoot
         // Emptied first, as the model suites empty it around themselves: the
         // library store lives here too, and a position an earlier test saved
         // (a book opened in the reader) changed which book Continue showed.
         storage.listFiles()?.forEach { it.deleteRecursively() }
         StorageRoot.configure(root = File(storage, "files"), caches = File(storage, "caches"), isPurgeable = false)
-        FixtureLibrary.plantDownloads()
+        if (planted) FixtureLibrary.plantDownloads()
     }
 
     /**
@@ -102,6 +103,8 @@ object Sweep {
      *   device are the process's (see [useStorage]).
      * @param signedInBefore whether anyone has signed in on this install,
      *   which is what the sign-in form's greeting turns on.
+     * @param live the client to reach a real server by, in place of the
+     *   fixture: nothing is planted then (`LiveServerTest`).
      */
     fun environment(
         root: File,
@@ -110,8 +113,10 @@ object Sweep {
         localRoute: LocalBooksRoute? = null,
         localBook: (String) -> com.benjaminissa.issareader.app.ui.reader.LocalReaderBook? = { null },
         signedInBefore: Boolean = false,
+        live: OkHttpClient? = null,
     ): AppEnvironment {
-        useStorage()
+        useStorage(planted = live == null)
+        val http = live ?: FixtureServer.client
         val defaults = InMemoryKeyValueStore()
         if (signedIn) defaults.putString("issa.lastServer", FixtureServer.SERVER)
         if (signedInBefore) SignInHistory.noteSignedIn(defaults)
@@ -122,8 +127,8 @@ object Sweep {
             defaults = defaults,
             reachability = MonitoredReachability(),
             scope = scope,
-            makeSession = { Session(it, tokens, http = FixtureServer.client) },
-            probeClient = FixtureServer.client,
+            makeSession = { Session(it, tokens, http = http) },
+            probeClient = http,
         )
         val covers = CoverCache(File(root, "caches/Covers"))
         val nowPlaying = NowPlayingController(scope)
@@ -143,7 +148,7 @@ object Sweep {
             nowPlaying = nowPlaying,
             settings = settings,
             browserSignIn = { url -> BrowserSignInModel(url, scope, isSupported = { true }) { awaitCancellation() } },
-            deviceSignIn = { url -> DeviceSignInModel(url, scope) { HttpDeviceGrantTransport(url, FixtureServer.client) } },
+            deviceSignIn = { url -> DeviceSignInModel(url, scope) { HttpDeviceGrantTransport(url, http) } },
             isBrowserSupported = { true },
             // The way in without Storyteller is offered wherever there is a
             // library on the device to go to, as in the app.

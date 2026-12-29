@@ -7,6 +7,7 @@
 #   scripts/android-live-check.sh http://<lan-address>:8003 v3-android --serial emulator-5554
 #   scripts/android-live-check.sh <server> <label> --audio    # also a read-along, out of the speaker
 #   scripts/android-live-check.sh <server> <label> --fresh    # accepted; every run pairs afresh (below)
+#   scripts/android-live-check.sh <server> <label> --jvm      # no phone or emulator: see below
 #
 # The Android twin of scripts/live-check.sh, and the same checks: it signs the
 # real app in by device code, then looks at what a reader would see — the
@@ -33,6 +34,12 @@
 # The phone has to reach the server: give a phone or an emulator the machine's
 # LAN address, never 10.0.2.2, since the server's sign-in must see one host.
 #
+# --jvm is for a machine that has neither: LiveServerTest runs the whole app
+# in the JVM, on Robolectric's Android, against the same server and to the same
+# verdicts. It also goes back to a page by Sync history. It cannot play a
+# book, and it proves nothing of the phone's own part (the Keystore, the media
+# session, drawing on a device), so it does not stand in for a run on one.
+#
 # Books are found by title, as live-check.sh finds them:
 #   LIVE_STATUS_TITLE, LIVE_READ_TITLE, LIVE_READALONG_TITLE, LIVE_READALONG_SECONDS
 
@@ -41,18 +48,20 @@ SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 ROOT="$PWD"
 
-usage() { sed -n '6,9p' "$SELF" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '6,10p' "$SELF" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 
 SERVER=""
 LABEL=""
 SERIAL=""
 AUDIO=0
+JVM=0
 BAD=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --serial) if [ $# -ge 2 ]; then SERIAL="$2"; shift; else BAD="--serial needs a device serial (adb devices)"; fi ;;
     --audio) AUDIO=1 ;;
     --fresh) ;;
+    --jvm) JVM=1 ;;
     --*) BAD="unknown option $1" ;;
     *)
       if [ -z "$SERVER" ]; then SERVER="${1%/}"
@@ -63,6 +72,7 @@ while [ $# -gt 0 ]; do
   shift
 done
 [ -n "$LABEL" ] || usage
+[ "$JVM$AUDIO" != 11 ] || BAD="--jvm has no speaker: run --audio on a phone or an emulator"
 case "$LABEL" in
   *[!A-Za-z0-9._-]*|.|..)
     echo "error: a label is letters, digits, dots, dashes and underscores" >&2; exit 2 ;;
@@ -119,7 +129,7 @@ trap finish EXIT
 trap 'exit 130' INT TERM
 
 if [ -n "$BAD" ]; then
-  sed -n '6,9p' "$SELF" | sed 's/^# \{0,1\}//' >&2
+  sed -n '6,10p' "$SELF" | sed 's/^# \{0,1\}//' >&2
   refuse "$BAD"
 fi
 [ -n "$SERVER" ] || refuse "no server given"
@@ -128,7 +138,7 @@ case "$SERVER" in
   *) refuse "the server must be a URL, such as http://<address>:8003" ;;
 esac
 case "$SERVER" in
-  *://10.0.2.2*|*://localhost*|*://127.*) refuse "give the machine's LAN address: the server's sign-in must see one host, and a phone cannot reach $SERVER" ;;
+  *://10.0.2.2*|*://localhost*|*://127.*) [ "$JVM" = 1 ] || refuse "give the machine's LAN address: the server's sign-in must see one host, and a phone cannot reach $SERVER" ;;
 esac
 
 # live-check.sh's names, so its server half below reads unchanged. Android
@@ -138,14 +148,16 @@ STATUS_TITLE="${LIVE_STATUS_TITLE:-Moby Dick; Or, The Whale}"
 READ_TITLE="${LIVE_READ_TITLE:-The Time Machine}"
 READALONG_TITLE="${LIVE_READALONG_TITLE:-The Gap Book}"
 
-command -v adb >/dev/null || die "adb not found (Android SDK platform-tools)"
+[ "$JVM" = 1 ] || command -v adb >/dev/null || die "adb not found (Android SDK platform-tools)"
 command -v node >/dev/null || die "node not found"
 [ -d "$ROOT/Tools/docker/node_modules/playwright" ] \
   || die "Playwright is not installed: (cd Tools/docker && npm install && npx playwright install chromium)"
 
 # ── The device ────────────────────────────────────────────────────────────
 
-if [ -z "$SERIAL" ]; then
+if [ "$JVM" = 1 ]; then
+  DEVICE="none: Robolectric, in the JVM"
+elif [ -z "$SERIAL" ]; then
   ATTACHED=$(adb devices | awk 'NR > 1 && $2 == "device" { print $1 }')
   case "$(printf '%s\n' "$ATTACHED" | grep -c .)" in
     1) SERIAL="$ATTACHED" ;;
@@ -153,11 +165,13 @@ if [ -z "$SERIAL" ]; then
     *) adb devices >&2; die "more than one device attached; name one with --serial" ;;
   esac
 fi
-export ANDROID_SERIAL="$SERIAL"
-adb get-state >/dev/null 2>&1 || die "device $SERIAL is not ready (adb devices)"
-SDK=$(adb shell getprop ro.build.version.sdk | tr -d '\r')
-DEVICE="$SERIAL, $(adb shell getprop ro.product.model | tr -d '\r'), Android $(adb shell getprop ro.build.version.release | tr -d '\r') (API $SDK)"
-[ "${SDK:-0}" -ge 30 ] || die "the app needs Android 11 (API 30) or later; $SERIAL is API $SDK"
+if [ "$JVM" = 0 ]; then
+  export ANDROID_SERIAL="$SERIAL"
+  adb get-state >/dev/null 2>&1 || die "device $SERIAL is not ready (adb devices)"
+  SDK=$(adb shell getprop ro.build.version.sdk | tr -d '\r')
+  DEVICE="$SERIAL, $(adb shell getprop ro.product.model | tr -d '\r'), Android $(adb shell getprop ro.build.version.release | tr -d '\r') (API $SDK)"
+  [ "${SDK:-0}" -ge 30 ] || die "the app needs Android 11 (API 30) or later; $SERIAL is API $SDK"
+fi
 echo "▸ $DEVICE"
 
 # ── The server ────────────────────────────────────────────────────────────
@@ -359,34 +373,40 @@ fi
 
 # ── The run ───────────────────────────────────────────────────────────────
 
-echo "▸ building the app and its live test"
-(cd "$ROOT/Android" && ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest --console=plain) \
-  > "$OUT/gradle.log" 2>&1 || die "the build failed; see $OUT/gradle.log"
-APK="$ROOT/Android/app/build/outputs/apk/debug/app-debug.apk"
-TEST_APK="$ROOT/Android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk"
+if [ "$JVM" = 0 ]; then
+  echo "▸ building the app and its live test"
+  (cd "$ROOT/Android" && ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest --console=plain) \
+    > "$OUT/gradle.log" 2>&1 || die "the build failed; see $OUT/gradle.log"
+  APK="$ROOT/Android/app/build/outputs/apk/debug/app-debug.apk"
+  TEST_APK="$ROOT/Android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk"
 
-# Uninstalled, which takes the Keystore key and the token with it; installed;
-# then cleared, so a backup restored at install leaves nothing behind either.
-adb uninstall "$PACKAGE" >/dev/null 2>&1 || true
-adb uninstall "$TEST_PACKAGE" >/dev/null 2>&1 || true
-adb install -r -t "$APK" > "$OUT/install.log" 2>&1 || die "could not install the app; see $OUT/install.log"
-adb install -r -t "$TEST_APK" >> "$OUT/install.log" 2>&1 || die "could not install the live test; see $OUT/install.log"
-adb shell pm clear "$PACKAGE" >/dev/null
-# The answer-ready notification is asked for in context; granted here so the
-# prompt does not sit over the screens the test reads.
-adb shell pm grant "$PACKAGE" android.permission.POST_NOTIFICATIONS >/dev/null 2>&1 || true
-# Android's "Viewing full screen" notice shows the first time an app hides the
-# bars on a device, over the page the test turns. An emulator that has never
-# seen it is told it has; a phone is left as its owner has it.
-if [ "$(adb shell getprop ro.boot.qemu | tr -d '\r')" = 1 ]; then
-  adb shell settings put secure immersive_mode_confirmations confirmed >/dev/null 2>&1 || true
+  # Uninstalled, which takes the Keystore key and the token with it; installed;
+  # then cleared, so a backup restored at install leaves nothing behind either.
+  adb uninstall "$PACKAGE" >/dev/null 2>&1 || true
+  adb uninstall "$TEST_PACKAGE" >/dev/null 2>&1 || true
+  adb install -r -t "$APK" > "$OUT/install.log" 2>&1 || die "could not install the app; see $OUT/install.log"
+  adb install -r -t "$TEST_APK" >> "$OUT/install.log" 2>&1 || die "could not install the live test; see $OUT/install.log"
+  adb shell pm clear "$PACKAGE" >/dev/null
+  # The answer-ready notification is asked for in context; granted here so the
+  # prompt does not sit over the screens the test reads.
+  adb shell pm grant "$PACKAGE" android.permission.POST_NOTIFICATIONS >/dev/null 2>&1 || true
+  # Android's "Viewing full screen" notice shows the first time an app hides the
+  # bars on a device, over the page the test turns. An emulator that has never
+  # seen it is told it has; a phone is left as its owner has it.
+  if [ "$(adb shell getprop ro.boot.qemu | tr -d '\r')" = 1 ]; then
+    adb shell settings put secure immersive_mode_confirmations confirmed >/dev/null 2>&1 || true
+  fi
 fi
 
 # A file the test wrote, or nothing. The redirect is the device shell's:
 # exec-out carries the remote command's errors on the same stream as its
 # output, so a host-side 2>/dev/null would let "No such file" through as if
 # the test had written it.
-remote() { adb exec-out "run-as $PACKAGE cat $REMOTE/$1 2>/dev/null" || true; }
+# In the JVM the test writes into $OUT/test, on this machine.
+remote() {
+  if [ "$JVM" = 1 ]; then cat "$OUT/test/$1" 2>/dev/null || true; return; fi
+  adb exec-out "run-as $PACKAGE cat $REMOTE/$1 2>/dev/null" || true
+}
 
 # Approves the pairing code the moment the test writes it, as live-check.sh's
 # approver does; stopped when the test ends.
@@ -399,26 +419,39 @@ remote() { adb exec-out "run-as $PACKAGE cat $REMOTE/$1 2>/dev/null" || true; }
 ) > "$OUT/approve.log" 2>&1 &
 APPROVER=$!
 
-# The settings go over as instrumentation arguments, base64'd: adb hands the
-# command line to the device's shell, and titles carry semicolons and quotes.
-# A blank one is left out (an empty value would swallow the next -e), and the
-# test reads a missing argument as blank, as the iPhone's reads an empty one.
-arg() { [ -z "$2" ] || printf -- '-e %s %s ' "$1" "$(printf '%s' "$2" | base64 | tr -d '\n')"; }
-ARGS="$(arg server "$SERVER")$(arg expectVersion "$EXPECT_VERSION")"
-ARGS+="$(arg statusBook "$STATUS_BOOK")$(arg statusTitle "$STATUS_TITLE")$(arg statusLabel "$STATUS_LABEL")"
-ARGS+="$(arg readBook "$READ_BOOK")$(arg readalongBook "$READALONG_BOOK")"
-ARGS+="$(arg audio "$([ "$AUDIO" = 1 ] && echo 1)")$(arg readalongSeconds "${LIVE_READALONG_SECONDS:-75}")"
+if [ "$JVM" = 1 ]; then
+  echo "▸ running LiveServerTest (log: $OUT/gradle.log)"
+  set +e
+  (cd "$ROOT/Android" && env \
+    ISSA_LIVE_SERVER="$SERVER" ISSA_LIVE_OUT="$OUT/test" ISSA_LIVE_EXPECT_VERSION="$EXPECT_VERSION" \
+    ISSA_LIVE_STATUS_BOOK="$STATUS_BOOK" ISSA_LIVE_STATUS_TITLE="$STATUS_TITLE" ISSA_LIVE_STATUS_LABEL="$STATUS_LABEL" \
+    ISSA_LIVE_READ_BOOK="$READ_BOOK" \
+    ./gradlew :app:testDebugUnitTest --tests '*.LiveServerTest' -Proborazzi.test.record=true --console=plain) > "$OUT/gradle.log" 2>&1
+  TEST_STATUS=$?
+  set -e
+  cp "$OUT/test/"*.png "$OUT/" 2>/dev/null || true
+else
+  # The settings go over as instrumentation arguments, base64'd: adb hands the
+  # command line to the device's shell, and titles carry semicolons and quotes.
+  # A blank one is left out (an empty value would swallow the next -e), and the
+  # test reads a missing argument as blank, as the iPhone's reads an empty one.
+  arg() { [ -z "$2" ] || printf -- '-e %s %s ' "$1" "$(printf '%s' "$2" | base64 | tr -d '\n')"; }
+  ARGS="$(arg server "$SERVER")$(arg expectVersion "$EXPECT_VERSION")"
+  ARGS+="$(arg statusBook "$STATUS_BOOK")$(arg statusTitle "$STATUS_TITLE")$(arg statusLabel "$STATUS_LABEL")"
+  ARGS+="$(arg readBook "$READ_BOOK")$(arg readalongBook "$READALONG_BOOK")"
+  ARGS+="$(arg audio "$([ "$AUDIO" = 1 ] && echo 1)")$(arg readalongSeconds "${LIVE_READALONG_SECONDS:-75}")"
 
-echo "▸ running LiveCheckTest (log: $OUT/instrument.log)"
-set +e
-adb shell am instrument -w -r $ARGS -e class "$TEST_CLASS" "$TEST_PACKAGE/$RUNNER" > "$OUT/instrument.log" 2>&1
-TEST_STATUS=$?
-set -e
+  echo "▸ running LiveCheckTest (log: $OUT/instrument.log)"
+  set +e
+  adb shell am instrument -w -r $ARGS -e class "$TEST_CLASS" "$TEST_PACKAGE/$RUNNER" > "$OUT/instrument.log" 2>&1
+  TEST_STATUS=$?
+  set -e
+fi
 stop_approver
 
 # The screenshots and the verdicts, off the device.
 remote checks.txt > "$OUT/checks.txt"
-for shot in $(adb exec-out run-as "$PACKAGE" ls "$REMOTE" 2>/dev/null | tr -d '\r' | grep '\.png$' || true); do
+[ "$JVM" = 1 ] || for shot in $(adb exec-out run-as "$PACKAGE" ls "$REMOTE" 2>/dev/null | tr -d '\r' | grep '\.png$' || true); do
   remote "$shot" > "$OUT/$shot"
 done
 
@@ -427,14 +460,22 @@ done
 # What ran, from the instrumentation's own status lines: in raw mode each test
 # ends with a status code, 0 for passed and negative for failed, errored,
 # ignored or assumed away. A test that never started reports no code at all.
-RAN=$(grep -c '^INSTRUMENTATION_STATUS_CODE: \(0\|-[1-4]\)' "$OUT/instrument.log" || true)
-BAD_ENDS=$(grep -c '^INSTRUMENTATION_STATUS_CODE: -[1-4]' "$OUT/instrument.log" || true)
-if [ "${RAN:-0}" -eq 0 ]; then
-  fail "test did not run: see $OUT/instrument.log"
-elif [ "$TEST_STATUS" != 0 ] || [ "${BAD_ENDS:-0}" -gt 0 ] || ! grep -q '^INSTRUMENTATION_CODE: -1' "$OUT/instrument.log"; then
-  fail "test: the instrumentation reported a failure; a failed check is listed below, and a failure outside the checks is in $OUT/instrument.log"
+if [ "$JVM" = 1 ]; then
+  if [ "$TEST_STATUS" = 0 ] && [ -s "$OUT/test/checks.txt" ]; then
+    pass "test ran: LiveServerTest OK"
+  else
+    fail "test: LiveServerTest failed or did not run; a failed check is listed below, and the rest is in $OUT/gradle.log"
+  fi
 else
-  pass "test ran: instrumentation OK"
+  RAN=$(grep -c '^INSTRUMENTATION_STATUS_CODE: \(0\|-[1-4]\)' "$OUT/instrument.log" || true)
+  BAD_ENDS=$(grep -c '^INSTRUMENTATION_STATUS_CODE: -[1-4]' "$OUT/instrument.log" || true)
+  if [ "${RAN:-0}" -eq 0 ]; then
+    fail "test did not run: see $OUT/instrument.log"
+  elif [ "$TEST_STATUS" != 0 ] || [ "${BAD_ENDS:-0}" -gt 0 ] || ! grep -q '^INSTRUMENTATION_CODE: -1' "$OUT/instrument.log"; then
+    fail "test: the instrumentation reported a failure; a failed check is listed below, and a failure outside the checks is in $OUT/instrument.log"
+  else
+    pass "test ran: instrumentation OK"
+  fi
 fi
 
 if [ -s "$OUT/code.txt" ]; then
@@ -537,7 +578,11 @@ fi
 # ── The log ───────────────────────────────────────────────────────────────
 
 # A second witness for the version row: what the app logged when it probed.
-adb exec-out run-as "$PACKAGE" cat files/Logs/current.log > "$OUT/current.log" 2>/dev/null || : > "$OUT/current.log"
+if [ "$JVM" = 1 ]; then
+  cp "$OUT/test/current.log" "$OUT/current.log" 2>/dev/null || : > "$OUT/current.log"
+else
+  adb exec-out run-as "$PACKAGE" cat files/Logs/current.log > "$OUT/current.log" 2>/dev/null || : > "$OUT/current.log"
+fi
 if [ -s "$OUT/current.log" ]; then
   python3 - "$OUT/current.log" > "$OUT/detected.txt" <<'PY' || : > "$OUT/detected.txt"
 import json, sys
