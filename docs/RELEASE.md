@@ -22,7 +22,7 @@ six-minute archive it already knows will be rejected.
 
 Building needs Xcode 27.1 (the 27.1 SDKs): iPhone Duo's reserved regions and
 `toolbarVerticalEdge` exist from 27.1, behind `#available`, so a 27.0 SDK does
-not compile them. The layout sweep below also needs the iOS 27.0 simulator
+not compile them. The iPhone's UI tests below also need the iOS 27.0 simulator
 runtime for every row but the Duo's, and 27.1 for the Duo's;
 `xcodebuild -downloadPlatform iOS` installs the latest.
 
@@ -207,9 +207,18 @@ carries no such risk.
 
 ## Xcode Cloud
 
-Xcode Cloud can build the Apple apps without this Mac. The repository is
-prepared for it, but no build has run there yet; the product and its workflow
-are made in Xcode, once, by the account holder. What it relies on here:
+Xcode Cloud can build and test the Apple apps without this Mac. It has run since
+1.14.0, with these workflows:
+
+| Workflow | Starts | What it does |
+| --- | --- | --- |
+| Checks | on a push to `release/`, or by hand | A push builds the apps and runs the package suites, the app suite and the player's menus. By hand it runs the release's checks (`scripts/ci-release-checks.sh`), about 3.3 hours of the month's. |
+| TestFlight | by hand | Archives iPhone with Watch, Mac and Apple TV and sends them to App Store Connect. |
+| UI sweep | by hand | The occasional sweep (`.agents/skills/ui-sweep/SKILL.md`). No release needs it. |
+| Release | by hand | Archives the same three and sends them nowhere. |
+
+`[ci skip]` in a commit's message keeps a push from starting "Checks". What it
+relies on here:
 
 - **The committed project**, and the `Package.resolved` inside it (README,
   "Layout"). Xcode Cloud does not run XcodeGen.
@@ -446,8 +455,8 @@ own player sounding that book) and `-IssaUITestCodeApprovedAfter <polls>`
 been polled that many times); the books behind them are a real read-along
 bundled with Debug builds only, so a book opens in the real player. The record is
 `.build/watch-ui-check/summary.txt`. A whole run rewrites the three contact
-sheets in `docs/screenshots/watch/_sheets/`, which are read by eye: the 42 mm
-sheet is where a word is cut short. The sheets need a `python3` with Pillow.
+sheets in `docs/screenshots/watch/_sheets/`, which a UI sweep reads and a release
+does not. The sheets need a `python3` with Pillow.
 
 `IssaWatchCoreTests` runs with the other package suites, on the Mac.
 
@@ -508,7 +517,28 @@ seen is recorded:
 The App Store asks for Apple Watch screenshots once an app has a Watch app.
 They are needed for an App Review submission, not for TestFlight.
 
-## Before a release: the layout sweep
+## Before a release: the iPhone's UI tests
+
+```bash
+scripts/layout-sweep.sh --tests-only                    # every UI test once, about 1 h 15 min
+scripts/layout-sweep.sh --only MenuTargetingFlowTests 402   # one class, on the 17 Pro
+```
+
+Builds once, then runs every test in `IssaLayoutUITests` on a 17 Pro, and
+`DuoLayoutTests` on iPhone Duo's outer display, creating and **deleting** each
+device. It keeps the pictures of failures only and leaves the contact sheets
+alone. A skipped test fails the run. The record is
+`.build/layout-sweep/summary.txt`.
+
+`LayoutInvariantsTests` is the test for the tests: it feeds the invariants
+hand-built trees shaped like each of the four bugs below and asserts that each
+one fails. If those ever start passing, the layout tests have stopped working.
+
+## Now and then: the UI sweep
+
+No release waits for this. The maintainer asks for it, and
+`.agents/skills/ui-sweep/SKILL.md` says when it is worth its time, how to run it
+on each platform or on Xcode Cloud, and how to read what it draws.
 
 ```bash
 scripts/layout-sweep.sh          # 375 / 402 / 440 and the Duo, about 1 h 45 min
@@ -526,7 +556,7 @@ each was found by eye, on one simulator, after shipping. Two of those four are
 catchable by assertion. The other two are a control whose *inner* padding
 drifted, and no assertion can see them: the text inside a `TextField` is not an
 accessibility element and has no frame. **The contact sheets are the only
-coverage for that class**, so do not drop them for being slow.
+coverage for that class**, so a release can ship one until the next sweep.
 
 The quick pass and `--all` both include iPhone Duo's outer display
 (`iphone-duo-outer`, on iOS 27.1), where `DuoLayoutTests` measures the
@@ -538,10 +568,6 @@ Hub by hand; see the release rule.
 
 `scripts/layout-sweep.sh --only DuoLayoutTests iphone-duo-outer` runs one test
 class on one row and leaves the tracked sheets alone.
-
-`LayoutInvariantsTests` is the test for the tests: it feeds the invariants
-hand-built trees shaped like each of the four bugs and asserts that each one
-fails. If those ever start passing, the sweep has stopped working.
 
 ## Android
 

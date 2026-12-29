@@ -93,7 +93,8 @@ are the record of them.
 - `scripts/android-layout-sweep.sh` draws the main Android screens at six
   widths, light, dark and E-Ink, with no device or server. Read the sheets in
   `docs/screenshots/android-sweep/_sheets` by eye.
-- `scripts/layout-sweep.sh` does the same on iPhone simulators and takes
-  hours. It runs at release. `--devices 402` runs one width.
+- `scripts/layout-sweep.sh` does the same on iPhone simulators. The whole sweep
+  takes hours and is run only when the maintainer asks (the `ui-sweep` skill).
+  `--devices 402` runs one width.
 - `scripts/mac-controls-check.sh` checks the Mac's menus against rule 3, with
   the Mac app open.

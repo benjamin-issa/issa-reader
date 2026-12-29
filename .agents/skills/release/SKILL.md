@@ -12,7 +12,7 @@ Three files hold it:
 
 - This file is the order of work.
 - `rule.md`, beside this file, is the release rule: which servers, which
-  suites, which live checks and which sweeps, on the Apple platforms and on
+  suites, which live checks and which UI tests, on the Apple platforms and on
   Android. Read all of it at the start of every release. Do not work from
   memory of it.
 - `docs/RELEASE.md` is the mechanics: credentials, signing, build numbers,
@@ -28,9 +28,13 @@ Three files hold it:
 - Each step that leaves this machine needs the maintainer's word, in the brief
   or at the time: an upload, a submission, a push, a merge into `main`, a tag.
   Word given for one release does not carry to the next.
-- The brief may put part of the rule off, most often the layout sweep on a
-  first candidate. Whatever was put off is named in the report, and is run
-  before that version goes to App Review.
+- The brief may put part of the rule off. Whatever was put off is named in the
+  report, and is run before that version goes to App Review.
+- After a small fix to a candidate, the maintainer says which tests to run
+  again. What passed on an earlier candidate of the same version then counts,
+  and the report names each part and the build it passed on.
+- The UI sweep is not part of a release. It is run when the maintainer asks for
+  it (`.agents/skills/ui-sweep/SKILL.md`). Do not start one here.
 
 ## The order
 
