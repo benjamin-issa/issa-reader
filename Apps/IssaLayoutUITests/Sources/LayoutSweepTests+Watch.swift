@@ -375,7 +375,16 @@ extension LayoutSweepTests {
 
     /// Swipes a row to its trailing action and presses "Remove", where the
     /// swipe left it showing rather than carried it out.
+    ///
+    /// The tab bar floats over the end of a list, and XCTest calls a row behind
+    /// it hittable: on the 17 Pro the last row's swipe went to the bar and
+    /// changed the tab. So the list is scrolled first, as a reader would, until
+    /// the row is clear of the bar. On an iPad the bar is at the top.
     private func watchSwipeRemove(_ row: XCUIElement, in app: XCUIApplication) {
+        let bar = app.tabBars.firstMatch
+        for _ in 0..<4 where bar.exists && bar.frame.minY > app.frame.midY && row.frame.maxY > bar.frame.minY {
+            app.swipeUp(velocity: .slow)
+        }
         row.swipeLeft(velocity: .slow)
         let remove = app.buttons["Remove"].firstMatch
         if remove.waitForExistence(timeout: 3) { remove.tap() }

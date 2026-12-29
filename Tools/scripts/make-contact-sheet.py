@@ -25,6 +25,9 @@ from a gallery into a check. They are also the only coverage for the class of
 bug the frame assertions cannot see: a control whose inner padding drifted from
 the token, where the text inside has no frame to measure.
 """
+# Xcode's own python3 is 3.9, which cannot read `dict | None` without this.
+from __future__ import annotations
+
 import sys
 from pathlib import Path
 

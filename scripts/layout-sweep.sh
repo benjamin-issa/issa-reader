@@ -3,6 +3,10 @@
 # Layout sweep: build once, then run the layout invariants on one simulator
 # width at a time, keep the screenshots, and delete the device.
 #
+# Two jobs share it. The sweep is run now and then, when the maintainer asks
+# (.agents/skills/ui-sweep/SKILL.md). `--tests-only` is part of every release
+# (.agents/skills/release/rule.md): each of the iPhone's UI tests, once.
+#
 #   scripts/layout-sweep.sh                     # the quick pass: three widths and the Duo
 #   scripts/layout-sweep.sh --all               # every width, plus iPad
 #   scripts/layout-sweep.sh --devices 375,440   # named widths
@@ -12,6 +16,7 @@
 #                                               # some classes, sheets untouched
 #   scripts/layout-sweep.sh --flows-everywhere  # the flow tests on every device too
 #   scripts/layout-sweep.sh --no-flows 375,820  # and on none: another run has them
+#   scripts/layout-sweep.sh --tests-only        # every UI test once, for a release: no sheets
 #
 # The layout classes (LAYOUT_CLASSES below: the invariants, the screenshots the
 # contact sheets are made from, and the Duo's rail) run on every device. The
@@ -20,6 +25,13 @@
 # (or the first device selected, when that is not among them). Run on all four
 # quick-pass devices they took about 75 of a sweep's 100 test-minutes, and in
 # 1.7.0's second candidate found no bug while multiplying the flaky failures.
+#
+# --tests-only runs every class on the 17 Pro, and the Duo's own on a Duo. It
+# keeps pictures of failures only, leaves the tracked sheets alone, and fails on
+# a skipped test: one that skips has checked nothing. The Duo's inner display is
+# left out by name, because no command line can open it (rule.md, item 3).
+#
+# Either way .build/layout-sweep/summary.txt is the record.
 #
 # Four of this app's recent bugs were one bug: a subview with a rigid minimum
 # width larger than its container, or a margin that drifted from the token.
@@ -38,7 +50,7 @@ SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 ROOT="$PWD"
 
-usage() { sed -n '6,14p' "$SELF" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '10,19p' "$SELF" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 
 RUNTIME="${ISSA_SWEEP_RUNTIME:-com.apple.CoreSimulator.SimRuntime.iOS-27-0}"
 SCHEME="IssaReader-iOS"
@@ -123,6 +135,11 @@ NO_FLOWS=0
 # layout class goes here; anything else in the target is a flow test.
 LAYOUT_CLASSES=(LayoutInvariantsTests LayoutSweepTests DuoLayoutTests)
 FLOW_DEVICE=iphone-17-pro
+# --tests-only: where the tests run. The Duo runs its own class and no other.
+TESTS_ONLY=0
+TEST_SLUGS="iphone-17-pro iphone-duo-outer"
+DUO_CLASS=DuoLayoutTests
+DUO_BY_HAND=DuoLayoutTests/testInnerDisplayHeldWide
 WANTED=""
 # One test class (or class/method) instead of the whole UI suite. Its
 # screenshots stay in $WORK and the tracked contact sheets are not touched:
@@ -137,6 +154,7 @@ for arg in "$@"; do
     --keep-devices) KEEP_DEVICES=1 ;;
     --flows-everywhere) FLOWS_EVERYWHERE=1 ;;
     --no-flows) NO_FLOWS=1 ;;
+    --tests-only) TESTS_ONLY=1 ;;
     --devices) MODE=named ;;
     --purge)
       xcrun simctl list devices | grep -o 'issa-sweep-[^ ]*([0-9A-F-]*)' >/dev/null 2>&1 || true
@@ -153,6 +171,14 @@ for arg in "$@"; do
   esac
 done
 [ "$EXPECT_ONLY" = 0 ] || { echo "error: --only needs a test class" >&2; usage; }
+if [ "$TESTS_ONLY" = 1 ]; then
+  # It names its own tests and devices, so it goes with nothing that would
+  # leave one of them out.
+  if [ "$MODE" != quick ] || [ -n "$ONLY_TESTS" ] || [ "$NO_FLOWS$FLOWS_EVERYWHERE" != 00 ]; then
+    echo "error: --tests-only is the whole set, on its own devices" >&2; usage
+  fi
+  MODE=tests
+fi
 ONLY_ARGS=()
 LINK_ONLY_ARGS=()
 # Whether --only named the link class (or one of its tests), which then gets
@@ -177,6 +203,10 @@ else
   # (`landscape-*.png`) would become contact sheets of every sweep.
   ONLY_ARGS=("-only-testing:IssaLayoutUITests" "-skip-testing:IssaLayoutUITests/$LINK_CLASS"
              "-skip-testing:IssaLayoutUITests/$LANDSCAPE_CLASS")
+  if [ "$TESTS_ONLY" = 1 ]; then
+    ONLY_ARGS+=("-skip-testing:IssaLayoutUITests/$DUO_CLASS")
+    OUT="$WORK/tests"
+  fi
 fi
 
 SELECTED=()
@@ -185,6 +215,7 @@ for row in "${ALL_DEVICES[@]}"; do
   case "$MODE" in
     all) SELECTED+=("$row") ;;
     quick) [[ " $QUICK_SLUGS " == *" $slug "* ]] && SELECTED+=("$row") ;;
+    tests) [[ " $TEST_SLUGS " == *" $slug "* ]] && SELECTED+=("$row") ;;
     named) [[ ",$WANTED," == *",$width,"* || ",$WANTED," == *",$slug,"* ]] && SELECTED+=("$row") ;;
   esac
 done
@@ -223,6 +254,36 @@ keep_pictures() {
     >/dev/null 2>&1 || true
 }
 
+# "27 tests, 27 passed, 0 skipped", from a result bundle.
+tally() {
+  xcrun xcresulttool get test-results summary --path "$1" --format json 2>/dev/null | python3 -c '
+import json, sys
+s = json.load(sys.stdin)
+print("%d tests, %d passed, %d skipped" % tuple(s.get(k, 0) for k in ("totalTestCount", "passedTests", "skippedTests")))' \
+    2>/dev/null || echo "not counted"
+}
+
+# One run's verdict, for the summary: its result bundle, what to call it,
+# xcodebuild's exit status, and its log.
+judge() {
+  local counts; counts=$(tally "$1")
+  case "$counts" in
+    "not counted" | "0 tests"*)
+      # A scheme whose Test action omits the UI-test target builds fine, runs
+      # nothing, and exits 0. That would be the worst outcome this whole
+      # exercise can produce, so it is checked rather than assumed.
+      echo "error: zero tests ran: $2 — check the scheme's Test action" >&2
+      FAILED=1; RESULTS+=("FAIL $2: NO TESTS RAN — $4"); return ;;
+  esac
+  if [ "$3" -ne 0 ]; then
+    FAILED=1; RESULTS+=("FAIL $2: $counts — $4")
+  elif [ "$TESTS_ONLY" = 1 ] && [[ "$counts" != *" 0 skipped" ]]; then
+    FAILED=1; RESULTS+=("FAIL $2: $counts, and a skipped test has checked nothing — $4")
+  else
+    RESULTS+=("PASS $2: $counts")
+  fi
+}
+
 cleanup() {
   local status=$?
   stop_watcher
@@ -239,9 +300,9 @@ trap cleanup EXIT INT TERM
 # three releases' quick passes ran for two hours and then failed at the
 # sheets, because the python3 first on the path had lost it to an upgrade.
 # Found before anything is built, as scripts/watch-ui-check.sh does. A run
-# under --only makes no sheets and needs none.
+# under --only or --tests-only makes no sheets and needs none.
 PYTHON=""
-if [ -z "$ONLY_TESTS" ]; then
+if [ -z "$ONLY_TESTS" ] && [ "$TESTS_ONLY" = 0 ]; then
   for candidate in python3 python3.14 python3.13 python3.12 /opt/homebrew/bin/python3 /opt/homebrew/bin/python3.14 \
                    /opt/homebrew/bin/python3.13 /opt/homebrew/bin/python3.12 /usr/local/bin/python3; do
     if command -v "$candidate" >/dev/null 2>&1 && "$candidate" -c 'import PIL' >/dev/null 2>&1; then
@@ -367,6 +428,13 @@ for row in "${SELECTED[@]}"; do
     SCOPE="layout"
     RUN_LINK=0
   fi
+  if [ "$TESTS_ONLY" = 1 ]; then
+    SCOPE="every test"
+    if [ "$slug" != "$FLOW_SLUG" ]; then
+      SCOPE="layout"
+      RUN_ARGS=("-only-testing:IssaLayoutUITests/$DUO_CLASS" "-skip-testing:IssaLayoutUITests/$DUO_BY_HAND")
+    fi
+  fi
   if [ -n "$ONLY_TESTS" ]; then
     SCOPE="--only"
     RUN_LINK=$ONLY_LINK
@@ -416,34 +484,23 @@ for row in "${SELECTED[@]}"; do
     # Extract before deleting the device, and before reacting to the status: a
     # failing sweep is exactly when the screenshots are wanted.
     rm -rf "$WORK/$slug-attachments"
-    if ! xcrun xcresulttool export attachments \
+    if [ "$TESTS_ONLY" = 1 ]; then
+      : # no pictures but a failure's, below
+    elif ! xcrun xcresulttool export attachments \
         --path "$RESULT" --output-path "$WORK/$slug-attachments" >/dev/null 2>&1; then
       echo "error: could not export attachments for $slug" >&2
       FAILED=1
-      RESULTS+=("$slug: attachment export failed")
+      RESULTS+=("FAIL $slug: attachment export failed")
     elif ! python3 Tools/scripts/collect-sweep-shots.py \
         "$WORK/$slug-attachments" "$OUT/$slug"; then
       echo "error: could not collect screenshots for $slug" >&2
       FAILED=1
-      RESULTS+=("$slug: screenshot collection failed")
+      RESULTS+=("FAIL $slug: screenshot collection failed")
     fi
 
     keep_pictures "$RESULT" "$slug" --only-failures
 
-    # A scheme whose Test action omits the UI-test target builds fine, runs
-    # nothing, and exits 0. That would be the worst outcome this whole exercise
-    # can produce, so it is checked rather than assumed.
-    if ! xcrun xcresulttool get test-results summary --path "$RESULT" --format json 2>/dev/null \
-        | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("totalTestCount",0) > 0 else 1)'; then
-      echo "error: zero tests ran on $slug — check the scheme's Test action" >&2
-      FAILED=1
-      RESULTS+=("$slug: NO TESTS RAN")
-    elif [ "$status" -ne 0 ]; then
-      FAILED=1
-      RESULTS+=("$slug (${width}pt, $SCOPE): FAILED — $WORK/$slug.log")
-    else
-      RESULTS+=("$slug (${width}pt, $SCOPE): ok")
-    fi
+    judge "$RESULT" "$slug (${width}pt, $SCOPE)" "$status" "$WORK/$slug.log"
   fi
 
   # The landscape class, after the main run and with its own result bundle,
@@ -469,17 +526,7 @@ for row in "${SELECTED[@]}"; do
         > "$WORK/$slug-landscape.log" 2>&1
     landscape_status=$?
     set -e
-    if ! xcrun xcresulttool get test-results summary --path "$LANDSCAPE_RESULT" --format json 2>/dev/null \
-        | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("totalTestCount",0) > 0 else 1)'; then
-      echo "error: zero landscape tests ran on $slug" >&2
-      FAILED=1
-      RESULTS+=("$slug: NO LANDSCAPE TESTS RAN")
-    elif [ "$landscape_status" -ne 0 ]; then
-      FAILED=1
-      RESULTS+=("$slug ($LANDSCAPE_CLASS): FAILED — $WORK/$slug-landscape.log")
-    else
-      RESULTS+=("$slug ($LANDSCAPE_CLASS): ok")
-    fi
+    judge "$LANDSCAPE_RESULT" "$slug ($LANDSCAPE_CLASS)" "$landscape_status" "$WORK/$slug-landscape.log"
     # The reader on its side is drawn nowhere else, so all of these are kept.
     keep_pictures "$LANDSCAPE_RESULT" "$slug-landscape"
     rm -rf "$LANDSCAPE_RESULT"
@@ -519,17 +566,7 @@ for row in "${SELECTED[@]}"; do
     link_status=$?
     set -e
     stop_watcher
-    if ! xcrun xcresulttool get test-results summary --path "$LINK_RESULT" --format json 2>/dev/null \
-        | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("totalTestCount",0) > 0 else 1)'; then
-      echo "error: zero link tests ran on $slug" >&2
-      FAILED=1
-      RESULTS+=("$slug: NO LINK TESTS RAN")
-    elif [ "$link_status" -ne 0 ]; then
-      FAILED=1
-      RESULTS+=("$slug ($LINK_CLASS): FAILED — $WORK/$slug-links.log")
-    else
-      RESULTS+=("$slug ($LINK_CLASS): ok")
-    fi
+    judge "$LINK_RESULT" "$slug ($LINK_CLASS)" "$link_status" "$WORK/$slug-links.log"
     keep_pictures "$LINK_RESULT" "$slug-links" --only-failures
     rm -rf "$LINK_RESULT"
   fi
@@ -543,17 +580,26 @@ done
 # Not `|| true`. Without Pillow the import raises, every device still reported
 # "ok", and the script named a sheets directory it had never written — while
 # the sheets are documented as the only coverage for inner-padding drift.
-if [ -n "$ONLY_TESTS" ]; then
-  : # a partial run; the tracked sheets stay as they are
+if [ -n "$ONLY_TESTS" ] || [ "$TESTS_ONLY" = 1 ]; then
+  : # not a sweep; the tracked sheets stay as they are
 elif ! "$PYTHON" Tools/scripts/make-contact-sheet.py "$OUT"; then
   echo "error: contact sheets were not written" >&2
   FAILED=1
-  RESULTS+=("contact sheets: FAILED")
+  RESULTS+=("FAIL contact sheets")
 fi
 
+{
+  echo "iphone ui tests  IssaLayoutUITests, $([ "$TESTS_ONLY" = 1 ] && echo "every test once (--tests-only)" || echo "sweep: ${*:-the quick pass}")"
+  # Dirty by `git status`: an untracked source file is compiled too.
+  echo "commit           $(git rev-parse --short HEAD 2>/dev/null || echo unknown)$([ -z "$(git status --porcelain 2>/dev/null)" ] || echo ' (dirty)')"
+  echo "when             $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  echo
+  for line in ${RESULTS[@]+"${RESULTS[@]}"}; do echo "$line"; done
+} > "$WORK/summary.txt"
 echo
-echo "── sweep ──"
-for line in ${RESULTS[@]+"${RESULTS[@]}"}; do echo "  $line"; done
-echo "  screenshots: $OUT"
-echo "  contact sheets: $OUT/_sheets"
+cat "$WORK/summary.txt"
+if [ "$TESTS_ONLY" = 0 ]; then
+  echo "screenshots: $OUT"
+  [ -n "$ONLY_TESTS" ] || echo "contact sheets: $OUT/_sheets"
+fi
 exit "$FAILED"

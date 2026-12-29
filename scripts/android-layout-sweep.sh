@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 #
-# The Android layout sweep: Android item 5 of .agents/skills/release/rule.md.
+# The Android layout sweep. Now and then, when the maintainer asks for a UI sweep
+# (.agents/skills/ui-sweep/SKILL.md), and no part of a release.
 #
 #   scripts/android-layout-sweep.sh
 #

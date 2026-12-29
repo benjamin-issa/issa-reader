@@ -9,17 +9,22 @@
 # cloud Mac has it. scripts/release-tests.sh runs them, on a Mac that does.
 #
 # Started by hand, and not by a push, the same workflow runs the checks a
-# release needs instead: see scripts/ci-release-checks.sh. They take hours.
+# release needs instead: see scripts/ci-release-checks.sh. They take hours. So
+# does the workflow named "UI sweep", which has no other way to start.
 
 set -euo pipefail
 
-[ "${CI_WORKFLOW:-}" = Checks ] || exit 0
+case "${CI_WORKFLOW:-}" in
+    Checks | "UI sweep") ;;
+    *) exit 0 ;;
+esac
 
 case "${CI_START_CONDITION:-}:${CI_XCODEBUILD_ACTION:-}" in
     manual*:build | manual*:build-for-testing)
         exec "${CI_PRIMARY_REPOSITORY_PATH:?}/scripts/ci-release-checks.sh" ;;
 esac
 
+[ "$CI_WORKFLOW" = Checks ] || exit 0
 [ "${CI_XCODEBUILD_ACTION:-}" = build ] || exit 0
 [ "${CI_PRODUCT_PLATFORM:-}" = macOS ] || exit 0
 
