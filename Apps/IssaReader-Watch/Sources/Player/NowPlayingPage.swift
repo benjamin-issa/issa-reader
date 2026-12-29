@@ -60,16 +60,19 @@ struct NowPlayingPage: View {
                 let sides = WatchPlayerMetrics.coverSides.map { fitted($0, in: room.size.width) }
                 // Everything above the controls, in the first form that
                 // fits, richest first. The cover gives way before any words
-                // do. Then the words, the ones that say least first: the
-                // line about the book, which the bar's own clocks half
-                // answer; the book's title, which the cover beside it says
-                // already; the clocks; and only then, with nothing else
-                // left to give, the cover.
+                // do, and then some of the space between the lines. Then the
+                // words, the ones that say least first: the line about the
+                // book, which the bar's own clocks half answer; the book's
+                // title, which the cover beside it says already; the clocks;
+                // and only then, with nothing else left to give, the cover.
                 ViewThatFits(in: .vertical) {
                     upper(cover: sides[0], clocks: true, bookLine: true)
                     upper(cover: sides[1], clocks: true, bookLine: true)
                     upper(cover: sides[2], clocks: true, bookLine: true)
                     upper(cover: sides[3], clocks: true, bookLine: true)
+                    upper(cover: sides[1], clocks: true, bookLine: true, close: true)
+                    upper(cover: sides[2], clocks: true, bookLine: true, close: true)
+                    upper(cover: sides[3], clocks: true, bookLine: true, close: true)
                     upper(cover: sides[1], clocks: true, bookLine: false)
                     upper(cover: sides[2], clocks: true, bookLine: false)
                     upper(cover: sides[3], clocks: true, bookLine: false)
@@ -126,8 +129,14 @@ struct NowPlayingPage: View {
         } ?? 0
     }
 
-    private func upper(cover side: Double, clocks: Bool, bookLine: Bool, bookTitle: Bool = true) -> some View {
-        VStack(alignment: .leading, spacing: WatchPlayerMetrics.rowGap) {
+    /// `close` brings the lines nearer one another, by taking from the space
+    /// between them: the text itself is what it was. (Asking for a smaller
+    /// line height does nothing on watchOS 27.3.)
+    private func upper(
+        cover side: Double, clocks: Bool, bookLine: Bool, bookTitle: Bool = true, close: Bool = false,
+    ) -> some View {
+        let taken = close ? WatchPlayerMetrics.gapTaken : 0
+        return VStack(alignment: .leading, spacing: WatchPlayerMetrics.rowGap) {
             notice
             HStack(alignment: .top, spacing: WatchPlayerMetrics.coverGap) {
                 if side > 0 {
@@ -141,9 +150,9 @@ struct NowPlayingPage: View {
                         PlayerCover(image: cover, title: content.bookTitle, side: side)
                     }
                 }
-                titles(bookTitle: bookTitle)
+                titles(bookTitle: bookTitle, taken: taken)
             }
-            progress(clocks: clocks, bookLine: bookLine)
+            progress(clocks: clocks, bookLine: bookLine, taken: taken)
         }
     }
 
@@ -203,7 +212,7 @@ struct NowPlayingPage: View {
 
     // MARK: - Beside the cover
 
-    private func titles(bookTitle: Bool) -> some View {
+    private func titles(bookTitle: Bool, taken: Double) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             if let label = content.chapterLabel {
                 Text(label)
@@ -219,6 +228,7 @@ struct NowPlayingPage: View {
                     .foregroundStyle(isDimmed ? WatchColors.Dimmed.title.color : .white)
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, content.chapterLabel == nil ? 0 : -taken)
                     .accessibilityIdentifier(Identifier.chapterTitle)
             }
             if bookTitle {
@@ -230,7 +240,7 @@ struct NowPlayingPage: View {
                     .foregroundStyle(secondary)
                     .lineLimit(content.chapterTitle == nil ? 2 : 1)
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, 1)
+                    .padding(.top, 1 - taken)
                     .accessibilityIdentifier(Identifier.bookTitle)
             }
         }
@@ -240,7 +250,7 @@ struct NowPlayingPage: View {
     // MARK: - The bar, and what is said under it
 
     @ViewBuilder
-    private func progress(clocks: Bool, bookLine: Bool) -> some View {
+    private func progress(clocks: Bool, bookLine: Bool, taken: Double) -> some View {
         PlayerProgressBar(fraction: content.fraction, isDimmed: isDimmed)
         if let pickedUp {
             VStack(alignment: .leading, spacing: 3) {
@@ -271,7 +281,7 @@ struct NowPlayingPage: View {
                 .font(.footnote)
                 .monospacedDigit()
                 .foregroundStyle(secondary)
-                .padding(.top, -3)
+                .padding(.top, -3 - taken)
             }
             if bookLine, !showsSpeakerBar {
                 Text(content.leftInBook)
@@ -279,7 +289,7 @@ struct NowPlayingPage: View {
                     .foregroundStyle(secondary)
                     .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .center)
-                    .padding(.top, -4)
+                    .padding(.top, -4 - taken)
                     .accessibilityIdentifier(Identifier.leftInBook)
             }
         }
