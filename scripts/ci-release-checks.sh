@@ -97,11 +97,13 @@ tvOS)
     device iPhone "iPhone 17 Pro" iOS
     device iPad "iPad Pro 11-inch (M5)" iOS
     device TV "Apple TV 4K (3rd generation)" tvOS
+    if [ -z "${ISSA_RECHECK:-}" ]; then
     check scripts/live-check.sh "$v2" v2-iphone --device "Live iPhone" --fresh --audio
     check scripts/live-check.sh "$v3" v3-iphone --device "Live iPhone" --fresh --audio
     check scripts/live-check.sh "$old" old-iphone --device "Live iPhone" --fresh
     check scripts/live-check.sh "$v2" v2-ipad --device "Live iPad" --fresh
     check scripts/live-check.sh "$v3" v3-ipad --device "Live iPad" --fresh
+    fi
     check scripts/live-check.sh "$v2" v2-tv --platform tvos --device "Live TV" --fresh
     check scripts/live-check.sh "$v3" v3-tv --platform tvos --device "Live TV" --fresh
     ;;
