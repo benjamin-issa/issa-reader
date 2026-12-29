@@ -21,6 +21,23 @@ case "${CI_START_CONDITION:-}:${CI_XCODEBUILD_ACTION:-}" in
 esac
 
 [ "${CI_XCODEBUILD_ACTION:-}" = build ] || exit 0
+
+# For now: where a cloud Mac's connection to the test server is reset.
+if [ "${CI_PRODUCT_PLATFORM:-}" = tvOS ] && [ -n "${ISSA_LIVE_HOST:-}" ]; then
+    look() {
+        echo "▸ $1"; shift
+        curl -sSv --max-time 15 -o /dev/null -w 'code %{http_code}, exit %{exitcode}, connected %{time_connect}s, tls %{time_appconnect}s\n' "$@" 2>&1 \
+            | grep -vE '^[{}] |^\* +Trying|^[*<>] *$' | sed "s/$ISSA_LIVE_HOST/<host>/g" | tail -14 || true
+    }
+    look "this Mac's own address, from AWS" https://checkip.amazonaws.com
+    look "the server by name, https" "https://v2.$ISSA_LIVE_HOST.sslip.io/api/v2/server/public"
+    look "the server by name, http" "http://v2.$ISSA_LIVE_HOST.sslip.io/api/v2/server/public"
+    look "the server by address, http" "http://$ISSA_LIVE_HOST/"
+    look "the server by address, https" "https://$ISSA_LIVE_HOST/"
+    look "the server under a name it does not have, https" --resolve "example.com:443:$ISSA_LIVE_HOST" https://example.com/
+    look "sslip.io itself, https" https://sslip.io/
+    look "a page anybody can read, https" https://example.com/
+fi
 [ "${CI_PRODUCT_PLATFORM:-}" = macOS ] || exit 0
 
 cd "${CI_PRIMARY_REPOSITORY_PATH:?}"
