@@ -598,8 +598,9 @@ class BookHistoryTest : AppSuite() {
                 waitUntil { stage.app.history.standing(uuid) == BookHistory.Standing.UpToDate(sent.timestamp) },
             )
 
-            model.go(toChapter = 2)
+            // Before the jump, which saves in its own time.
             stage.server.refuseWrites()
+            model.go(toChapter = 2)
             model.saveProgress()
             assertTrue(waitUntil { stage.app.history.standing(uuid) == BookHistory.Standing.Waiting(sent.timestamp) })
             stage.serve(model, sent.locator, sent.timestamp)
