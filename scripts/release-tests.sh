@@ -7,6 +7,7 @@
 #   scripts/release-tests.sh --only app        # IssaSharedTests alone, on a simulator
 #   scripts/release-tests.sh --device "iPhone 17 Pro"   # the device type it creates
 #   scripts/release-tests.sh --only app --device "iPhone Duo"   # on iOS 27.1
+#   scripts/release-tests.sh --without-apple-intelligence   # on a Mac that has none
 #
 # Every package suite runs through `swift test --filter`, one at a time (a
 # second SwiftPM job waits on the first's .build lock and looks like a hang),
@@ -34,16 +35,18 @@ SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 ROOT="$PWD"
 
-usage() { sed -n '5,8p' "$SELF" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '5,10p' "$SELF" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 
 PACKAGE_SUITES=(IssaCoreTests IssaEPUBTests IssaRenderTests IssaPlaybackTests IssaUITests IssaAskTests IssaWatchCoreTests)
 RUNTIME="com.apple.CoreSimulator.SimRuntime.iOS-27-0"
 DEVICE_TYPE="iPhone 17 Pro"
 ONLY=all
+WITHOUT_AI=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --only) [ $# -ge 2 ] || usage; ONLY="$2"; shift ;;
     --device) [ $# -ge 2 ] || usage; DEVICE_TYPE="$2"; shift ;;
+    --without-apple-intelligence) WITHOUT_AI=1 ;;
     -h|--help) usage ;;
     *) echo "error: unknown argument $1" >&2; usage ;;
   esac
@@ -65,6 +68,7 @@ RESULTS=()
 FAILED=0
 pass() { RESULTS+=("PASS $1"); }
 fail() { RESULTS+=("FAIL $1"); FAILED=1; }
+note() { RESULTS+=("NOT RUN $1"); }
 
 UDID=""
 finish() {
@@ -149,7 +153,9 @@ judge() {
 # skipped.
 skip_args() {
   case "$1" in
-    IssaAskTests) echo "--skip AskScorecardTests --skip RethinkExperiments --skip ProviderStudy --skip GemmaTokenizerParityTests --skip CoreMLLiveTests" ;;
+    IssaAskTests)
+      [ "$WITHOUT_AI" = 0 ] || echo "--skip RegressionQuestionsTests --skip SystemAnswerModelTests"
+      echo "--skip AskScorecardTests --skip RethinkExperiments --skip ProviderStudy --skip GemmaTokenizerParityTests --skip CoreMLLiveTests" ;;
   esac
 }
 
@@ -162,6 +168,9 @@ if [ "$ONLY" != app ]; then
     status=$?
     set -e
     judge "$suite" "$OUT/$suite.log" "$status"
+    if [ "$suite" = IssaAskTests ] && [ "$WITHOUT_AI" = 1 ]; then
+      note "RegressionQuestionsTests and SystemAnswerModelTests: they ask Apple Intelligence, which this Mac does not have"
+    fi
   done
 fi
 
@@ -179,7 +188,7 @@ if [ "$ONLY" != packages ]; then
   else
     fail "IssaReader.xcodeproj: the committed project is out of date (commit the regenerated one)"
   fi
-  UDID=$(xcrun simctl create "issa-release-tests-$$" "$DEVICE_TYPE" "$RUNTIME")
+  UDID=$(xcrun simctl create "issa-release-tests-$$" "$DEVICE_TYPE" "$(scripts/simulator-runtime.py "$RUNTIME")")
   xcrun simctl bootstatus "$UDID" -b > "$OUT/boot.log" 2>&1
   set +e
   # Signed, deliberately: CODE_SIGNING_ALLOWED=NO loses the simulator

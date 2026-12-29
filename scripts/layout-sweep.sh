@@ -292,7 +292,8 @@ for row in "${SELECTED[@]}"; do
   IFS='|' read -r width slug devtype extra runtime <<< "$row"
   echo "▸ $slug (${width}pt)"
 
-  CURRENT_UDID=$(xcrun simctl create "issa-sweep-$slug-$$" "$devtype" "${runtime:-$RUNTIME}")
+  CURRENT_UDID=$(xcrun simctl create "issa-sweep-$slug-$$" "$devtype" \
+      "$(scripts/simulator-runtime.py "${runtime:-$RUNTIME}")")
   xcrun simctl bootstatus "$CURRENT_UDID" -b >/dev/null
 
   xcrun simctl ui "$CURRENT_UDID" appearance light >/dev/null 2>&1 || true

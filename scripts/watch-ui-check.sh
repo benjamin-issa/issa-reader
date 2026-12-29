@@ -39,7 +39,7 @@ ROOT="$PWD"
 
 usage() { sed -n '7,12p' "$SELF" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 
-RUNTIME="com.apple.CoreSimulator.SimRuntime.watchOS-27-0"
+RUNTIME=$(scripts/simulator-runtime.py com.apple.CoreSimulator.SimRuntime.watchOS-27-0)
 SCHEME="IssaReader-Watch"
 TARGET="IssaWatchUITests"
 DERIVED="$ROOT/.build/dd-watch-check"
@@ -133,7 +133,7 @@ finish() {
     fail "run: stopped early (exit $status); the sizes after that point did not run"
   fi
   {
-    echo "watch ui check  $TARGET on watchOS 27.0$([ -z "$ONLY_TESTS" ] || echo "  --only $ONLY_TESTS")"
+    echo "watch ui check  $TARGET on ${RUNTIME##*.}$([ -z "$ONLY_TESTS" ] || echo "  --only $ONLY_TESTS")"
     # Dirty by `git status`, not `git diff`: an untracked source file is
     # compiled too, and is part of what was tested.
     echo "commit          $(git rev-parse --short HEAD 2>/dev/null || echo unknown)$([ -z "$(git status --porcelain 2>/dev/null)" ] || echo ' (dirty)')"

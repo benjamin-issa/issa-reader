@@ -28,7 +28,9 @@
 # or token is written into the repository. The only credentials used are the
 # local stack's fixture admin, which Tools/docker/setup.mjs creates and
 # approve-device.mjs already signs in as. The run signs the app in as that
-# admin, so the positions and statuses checked are the admin's.
+# admin, so the positions and statuses checked are the admin's. For a server
+# others can reach, ADMIN_USER and ADMIN_PASSWORD give an account whose password
+# is not written here.
 #
 # Books are found by title, and the defaults are books the local stack's
 # library has; override them for another library with
@@ -188,8 +190,10 @@ BUNDLE_ID=$(
 echo "▸ $SERVER"
 # Its own token, from the fixture admin, rather than one left lying around:
 # a saved token outlives the database it was minted against.
-TOKEN=$(curl -sf -X POST "$SERVER/api/v2/token" \
-          --data-urlencode usernameOrEmail=admin --data-urlencode password=issareader \
+export ADMIN_USER="${ADMIN_USER:-admin}" ADMIN_PASSWORD="${ADMIN_PASSWORD:-issareader}"
+TOKEN=$(printf '%s' "$ADMIN_PASSWORD" \
+        | curl -sf -X POST "$SERVER/api/v2/token" \
+          --data-urlencode "usernameOrEmail=$ADMIN_USER" --data-urlencode password@- \
         | python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])' 2>/dev/null) \
   || die "no admin token from $SERVER. Is it up, and provisioned by setup.mjs?"
 api() { curl -sf -H "Authorization: Bearer $TOKEN" "$@"; }
