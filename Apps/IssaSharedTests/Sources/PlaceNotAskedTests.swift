@@ -27,12 +27,12 @@ struct PlaceNotAskedTests {
         var uuid: String { opening.book.uuid }
         var place: StoredPosition? { app.books.first { $0.uuid == uuid }?.position }
 
-        init(_ label: String) throws {
+        init(_ label: String, epub: Data? = nil) throws {
             server = ScriptedServer.make("place-not-asked-\(label)")
             directory = FileManager.default.temporaryDirectory
                 .appending(path: "place-not-asked-\(UUID().uuidString)", directoryHint: .isDirectory)
             store = try LibraryStore(serverKey: server.absoluteString, directory: directory)
-            opening = try ReaderOpening(epub: Self.fourChapters())
+            opening = try ReaderOpening(epub: epub ?? Self.fourChapters())
             app = AppModel(keychain: LifecycleTokens(), notificationCentre: NotificationCenter())
             app.useStore(store)
             let session = ScriptedServer.session(on: server, storing: "token-A")
@@ -59,10 +59,16 @@ struct PlaceNotAskedTests {
 
         /// The server is back, holding a place read to on another device, or
         /// nothing.
-        func comeBack(holding progress: Double?, timestamp: Double = 1_765_000_060_000) {
-            let book = ScriptedServer.book(
+        func comeBack(
+            holding progress: Double?, timestamp: Double = 1_765_000_060_000, locator: [String: Any]? = nil,
+        ) {
+            var book = ScriptedServer.book(
                 uuid, title: opening.book.title, progress: progress, timestamp: timestamp,
                 href: "OEBPS/ch4.xhtml")
+            if let locator, var position = book["position"] as? [String: Any] {
+                position["locator"] = locator
+                book["position"] = position
+            }
             if let position = book["position"] {
                 ScriptedServer.answer(Endpoint.positions(uuid), on: server, json: position)
             }
@@ -184,6 +190,52 @@ struct PlaceNotAskedTests {
         it.model.answerLatestPlace(try #require(it.model.latestPlaceOffer), goThere: false)
         await it.turnPages(1)
         #expect(await it.eventually { it.sent > 0 })
+    }
+
+    /// The voice was already reading when the server came back: nothing it
+    /// passes goes over the real place, and the reader is asked when it stops.
+    /// Whichever clock the real place is on, and however often they press Play
+    /// before they answer.
+    @Test("a voice going on from the front does not carry over the real place", arguments: [
+        ("text", "OEBPS/ch3.xhtml", "application/xhtml+xml"), ("audio", TestEPUB.audioHref, "audio/wav"),
+    ])
+    func aVoiceGoingOn(clock: String, href: String, type: String) async throws {
+        let it = try Setting("voice-\(clock)", epub: PageMoveTests.epub())
+        defer { it.tearDown() }
+        it.goOffline()
+        it.model.setReaderVisible(true)
+        await it.model.open(pageSize: PageMoveTests.pageSize)
+        let readalong = try #require(it.model.readalong)
+        defer { readalong.player.pause() }
+        await it.model.cueNarration(toBookProgress: 5.5 / 90)
+        await it.model.togglePlayback()
+        try #require(readalong.player.isPlaying)
+        await it.model.saveProgress()
+
+        it.comeBack(holding: 0.75, locator: [
+            "href": href, "type": type, "locations": ["progression": 0.75, "totalProgression": 0.75],
+        ])
+        await it.app.cameBackOnline()
+        await it.app.refreshLibrary()
+        await readalong.seek(toBookProgress: 12.5 / 90)
+        await it.model.saveProgress()
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(it.sent == 0, "the voice went over the real place")
+        #expect(Self.isNear(it.place, 0.75))
+        #expect(readalong.player.isPlaying, "and it goes on reading")
+
+        readalong.player.pause()
+        #expect(await it.eventually { it.model.latestPlaceOffer != nil }, "the reader was never asked")
+        readalong.player.play()
+        await readalong.seek(toBookProgress: 20.5 / 90)
+        await it.model.saveProgress()
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(it.sent == 0, "Play is not an answer")
+        readalong.player.pause()
+        #expect(await it.eventually { it.model.latestPlaceOffer != nil }, "the reader was not asked again")
+
+        it.model.answerLatestPlace(try #require(it.model.latestPlaceOffer), goThere: false)
+        #expect(await it.eventually { it.sent > 0 }, "their answer was that they are here")
     }
 
     @Test("a place further on here is kept over an earlier one on the server")

@@ -58,6 +58,9 @@ public enum HistorySessions {
     /// And a page left open for longer than this with no move made on it: the
     /// time a slow page takes, and more.
     public static let silenceMilliseconds: Double = 12 * 60 * 1000
+    /// The longest a sitting goes without a line, where the reader chose to
+    /// have few of them kept. More than this is a night in between.
+    public static let nightMilliseconds: Double = 4 * 60 * 60 * 1000
     /// A pause shorter than this is the audio changing files, or a slip of the
     /// thumb.
     public static let blinkMilliseconds: Double = 5 * 1000
@@ -106,6 +109,8 @@ public enum HistorySessions {
         case .wentBack: return false
         case .read, .listened, .readAlong: break
         }
+        // What the server did, and a way back, end where they end.
+        guard [.read, .listened, .readAlong].contains(before) else { return false }
         // Reading along is reading with the voice on, and listening with the
         // page up: the voice stops and starts, and the phone goes into a
         // pocket, as its reader pleases.
@@ -117,7 +122,10 @@ public enum HistorySessions {
         if (next.kind == .started && before == after) || next.kind == .opened { return gap <= pauseMilliseconds }
         // Audio that was going is still the same audio, however few lines the
         // reader chose to have kept of it.
-        if last.mode != .reading || next.kind == .closed { return true }
+        if last.mode != .reading { return gap <= nightMilliseconds }
+        // A book closed was read until then, unless its quiet places are kept
+        // and had stopped coming.
+        if next.kind == .closed, last.kind != .tick { return gap <= nightMilliseconds }
         return gap <= silenceMilliseconds
     }
 

@@ -7,6 +7,7 @@ import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -125,6 +126,9 @@ internal const val NOT_PLAYABLE_HINT = "The narration is too far from this page 
  * propped open like a laptop (1.12.1). `PlayerView.Arrangement` in Swift.
  */
 enum class PlayerArrangement { STACKED, LANDSCAPE }
+
+/** The least height a cover is still worth drawing at: a row of the shelf's list has one of about this size. */
+private val SMALLEST_COVER = 48.dp
 
 /**
  * The player, as the design lays it out: square audiobook art, title and
@@ -293,8 +297,11 @@ internal fun PlayerView(
         verticalArrangement = Arrangement.spacedBy(Metrics.spacing24, Alignment.CenterVertically),
     ) {
         // Square art on the player, portrait on the shelf. It gives way when
-        // the phone is short, as the iPhone's `.fit` cover does.
-        Box(Modifier.weight(1f, fill = false), contentAlignment = Alignment.Center) {
+        // the phone is short, as the iPhone's `.fit` cover does, and is left
+        // out where what is left would not be a cover: with no height at all
+        // `aspectRatio` takes the width, and it lay behind the title.
+        BoxWithConstraints(Modifier.weight(1f, fill = false), contentAlignment = Alignment.Center) {
+            if (maxHeight < SMALLEST_COVER) return@BoxWithConstraints
             BookCoverImage(
                 book = book,
                 session = session,

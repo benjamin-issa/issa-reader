@@ -38,6 +38,7 @@ import com.benjaminissa.issareader.core.networking.ServerAddress
 import com.benjaminissa.issareader.core.networking.StorytellerError
 import com.benjaminissa.issareader.core.store.LibraryStore
 import com.benjaminissa.issareader.core.sync.HistoryPlace
+import com.benjaminissa.issareader.core.sync.HistoryRecorder
 import com.benjaminissa.issareader.core.sync.LibraryArrangement
 import com.benjaminissa.issareader.core.sync.LibraryDerivation
 import com.benjaminissa.issareader.core.sync.LibraryFacets
@@ -632,6 +633,9 @@ class AppModel(
         closeStore(replacedStore)
         runCatching { store?.ratings() }.getOrNull()?.takeIf { it.isNotEmpty() }?.let { ratings = it }
         defaults.getString(accountKey(url))?.let { account -> runCatching { store?.setAccount(account) } }
+        // What the libraries of other servers kept goes in time too, whether
+        // or not they are ever opened again.
+        store?.let { store -> scope.launch { store.clearHistoryElsewhere(before = ProgressService.now() - HistoryRecorder.KEPT_MILLIS) } }
         // A session again means the widget may be written again.
         currentBookPublisher.resume()
         reopenMutationQueue()
@@ -2630,7 +2634,9 @@ class AppModel(
         coordinator: AudiobookCoordinator,
         book: Book,
         format: BookContentService.Format? = BookContentService.Format.READALOUD,
+        timeline: SmilTimeline? = null,
     ) {
+        listeningTimeline = timeline
         listening = coordinator
         listeningBook = book
         listeningFormat = format
@@ -2978,7 +2984,9 @@ class AppModel(
      */
     private fun installSharedHooks(model: ReaderModel, generation: Int?) {
         val bookUuid = model.book.uuid
-        model.history = history.ofReader(bookUuid)
+        // Fenced to the account, as the saves are. A book of the reader's own
+        // has no fence.
+        model.history = history.ofReader(bookUuid) { generation == null || catalogueGeneration == generation }
         model.onVisibilityChanged = { visible -> setReaderVisible(bookUuid, visible) }
         // Every route into playback ends at the player's rate, so watching
         // that catches all of them.
@@ -2993,7 +3001,7 @@ class AppModel(
                     // The voice playing here is the live place: a question about
                     // another device's goes, and the saves it held are let go,
                     // or an hour of listening would wait behind an unanswered alert.
-                    model.withdrawLatestPlaceCheck(releasingHold = true)
+                    model.voiceStarted()
                     // Play pressed after the sleep timer ran out: the reader is back.
                     sleepTimerRanOut = false
                     narrationDidStart(bookUuid)
@@ -3001,6 +3009,7 @@ class AppModel(
                 // Zero is the release signal, and the only one that reaches
                 // every way a read-along stops.
                 updateScreenAwake()
+                if (rate <= 0) model.voiceStopped()
             }
             // On a cold open the extraction finishes long after the screen
             // appeared.
@@ -3676,6 +3685,7 @@ class AppModel(
         listeningBook = book
         listeningFormat = formatRead(source)
         listeningStandIn = standIn
+        listeningTimeline = timeline ?: readers[book.uuid]?.timeline
         listeningPausedAt = null
         // Play and pause both have to reach the widget; and a pause is timed,
         // so Listen pressed again after a long one asks where the book was left.
@@ -3784,6 +3794,7 @@ class AppModel(
         listeningBook = null
         listeningFormat = null
         listeningStandIn = null
+        listeningTimeline = null
         listeningPausedAt = null
     }
 
@@ -3893,6 +3904,12 @@ class AppModel(
      * the server's own track list. Set with the attachment and gone with it.
      */
     internal var listeningStandIn: StandIn? = null
+
+    /**
+     * The book's media overlay, where the start of its audio had one: what
+     * turns a place that was read into a place in the audio.
+     */
+    private var listeningTimeline: SmilTimeline? = null
         private set
 
     /** The book progress the listening writer last wrote, or -1 when it has written nothing since it was armed. */
@@ -3963,7 +3980,7 @@ class AppModel(
             // A second later than the place beside it: the two are one place,
             // and the anchor is the exact half.
             to.anchor(now / 1000 + 1), StoredPosition(locator = to.locator, timestamp = now),
-            readers[book.uuid]?.timeline, manifestToReadAgainst(coordinator),
+            listeningTimeline ?: readers[book.uuid]?.timeline, manifestToReadAgainst(coordinator),
         ).bookTime ?: return false
         val total = coordinator.totalDuration
         if (!total.isFinite() || total <= 0) return false
@@ -4635,7 +4652,7 @@ class AppModel(
                     runCatchingCancellable { store?.deleteAudioAnchor(old.uuid) }
                 }
             }
-            readers[old.uuid]?.checkLatestPlace(force = true)
+            readers[old.uuid]?.checkLatestPlace(owing = place)
             if (listeningBook?.uuid == old.uuid && (old.position != null || startedWithNoPlace == old.uuid)) {
                 prepareListeningGuard(book, trusted = false)
             }

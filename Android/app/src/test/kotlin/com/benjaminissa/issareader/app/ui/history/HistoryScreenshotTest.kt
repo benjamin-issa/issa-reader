@@ -104,22 +104,34 @@ class HistoryScreenshotTest {
         shot("history-settings-off-402-dark", dark = true) { HistorySettingsScreen(fixture.settings, fixture.app.history, onBack = {}) }
     }
 
-    /** The flat half of a foldable propped open, where the player is a row across. */
-    @Test
-    @Config(qualifiers = "w823dp-h340dp-xhdpi")
-    fun theTimersWayBackBelowAFold() {
+    /** The player with the way back to where the timer was set. */
+    private fun playerShot(name: String, arrangement: PlayerArrangement = PlayerArrangement.STACKED) {
         val store = LibraryStore("history", fixture.root)
         fixture.app.useStore(store)
         fixture.app.history.now = { HistorySamples.now }
         fixture.nowPlaying.history = fixture.app.history
         val book = SettingsFixture.peterAndWendy
         runBlocking { for (event in HistorySamples.events) store.addHistory(event.copy(bookUuid = book.uuid, id = 0)) }
-        shot("player-fold-timer") {
+        shot(name) {
             PlayerView(
                 book = book, session = null, coordinator = FixturePlayback(playing = false), chapterTitle = null,
                 settings = fixture.settings, nowPlaying = fixture.nowPlaying, modifier = Modifier.fillMaxSize(),
-                arrangement = PlayerArrangement.LANDSCAPE,
+                arrangement = arrangement,
             )
         }
     }
+
+    /** The flat half of a foldable propped open, where the player is a row across. */
+    @Test
+    @Config(qualifiers = "w823dp-h340dp-xhdpi")
+    fun theTimersWayBackBelowAFold() = playerShot("player-fold-timer", PlayerArrangement.LANDSCAPE)
+
+    /** A small phone, less its bars and the sheet's handle: everything under the cover still has its room. */
+    @Test
+    @Config(qualifiers = "w360dp-h640dp-xhdpi")
+    fun theTimersWayBackOnASmallPhone() = playerShot("player-360-timer")
+
+    @Test
+    @Config(qualifiers = "w360dp-h640dp-xhdpi", fontScale = 1.3f)
+    fun theTimersWayBackInLargeType() = playerShot("player-360-timer-large-type")
 }

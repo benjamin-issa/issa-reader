@@ -84,7 +84,10 @@ private fun rememberReturn(bookUuid: String, history: BookHistory): ReturnWords?
         delay(accessibility?.calculateRecommendedTimeoutMillis(TOAST_MILLIS, containsIcons = false, containsText = true, containsControls = true) ?: TOAST_MILLIS)
         if (history.returned === returned) history.dismissReturned()
     }
-    if (returned == null) return ReturnWords(NOT_FOUND, "OK", NOT_FOUND, history::dismissReturned)
+    if (returned == null) {
+        val words = if (history.mayBeInThePages(bookUuid)) IN_THE_PAGES else NOT_FOUND
+        return ReturnWords(words, "OK", words, history::dismissReturned)
+    }
     val words = "Back at ${HistoryWords.place(returned.to)}"
     return ReturnWords(words, "Undo", "$words. Undo available.", history::undoSoon)
 }
@@ -163,3 +166,6 @@ private val PILL_HEIGHT = 50.dp
 private const val TOAST_MILLIS = 10_000L
 
 private const val NOT_FOUND = "That place isn’t in this book any more."
+
+/** Listening, and the place was one read. */
+private const val IN_THE_PAGES = "Open the book to go back to that place."

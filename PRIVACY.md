@@ -99,9 +99,9 @@ described in the next section.
   listening. It is kept in the app's local database, which is included in device
   backups. A line is removed after 30 days, or sooner in a book with more than a
   thousand of them. You can choose what is kept, turn it off or clear it in
-  Settings › Sync history (Settings › Reading on a Mac). It is cleared when you sign out, and a book
-  you added yourself takes its own with it when you remove it. It is never sent
-  anywhere, your own server included.
+  Settings › Sync history (Settings › Reading on a Mac). Signing out clears it for
+  your server's books. A book you added yourself keeps its own until you remove
+  the book. It is never sent anywhere, your own server included.
 - **Books and audio you download**, stored in the app's own container and
   deliberately excluded from iCloud backup so that a large audiobook library does
   not consume your iCloud storage. From version 1.12.1 this includes ebooks the

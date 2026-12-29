@@ -67,17 +67,7 @@ class BookHistoryTest : AppSuite() {
         val app: AppModel = testApp(scope)
         val book: Book = SharedFixtures.book("A Book", uuid = "55555555-5555-4555-8555-555555555556", audiobook = true)
         val nowPlaying = NowPlayingController(scope)
-        val coordinator = AudiobookCoordinator(
-            manifest = AudiobookManifest(
-                metadata = AudiobookManifest.Metadata(title = mapOf("und" to "A Book")),
-                readingOrder = (0 until 3).map {
-                    AudiobookManifest.Track(href = "t$it.mp3", type = "audio/mpeg", duration = 1_000.0, title = "Chapter ${it + 1}")
-                },
-            ),
-            source = AudiobookCoordinator.Source.Local(File(directory, "book.mp3").also { it.writeBytes(ByteArray(8)) }),
-            player = AudioPlayer(ScriptedBackend()),
-            scope = scope,
-        )
+        val coordinator = audiobook(directory, scope)
 
         init {
             app.useStore(store)
@@ -95,6 +85,20 @@ class BookHistoryTest : AppSuite() {
             app.stopListening(nowPlaying)
             scope.close()
             directory.deleteRecursively()
+        }
+
+        companion object {
+            fun audiobook(directory: File, scope: kotlinx.coroutines.CoroutineScope) = AudiobookCoordinator(
+                manifest = AudiobookManifest(
+                    metadata = AudiobookManifest.Metadata(title = mapOf("und" to "A Book")),
+                    readingOrder = (0 until 3).map {
+                        AudiobookManifest.Track(href = "t$it.mp3", type = "audio/mpeg", duration = 1_000.0, title = "Chapter ${it + 1}")
+                    },
+                ),
+                source = AudiobookCoordinator.Source.Local(File(directory, "book.mp3").also { it.writeBytes(ByteArray(8)) }),
+                player = AudioPlayer(ScriptedBackend()),
+                scope = scope,
+            )
         }
     }
 
@@ -193,6 +197,69 @@ class BookHistoryTest : AppSuite() {
             }
         } finally {
             it.tearDown()
+        }
+    }
+
+    /**
+     * The words went with their screen, and would be there again when the book
+     * is next opened: Undo then took the reader back to a place long left, and
+     * saved it as their choice.
+     */
+    @Test
+    fun undoIsNotOfferedForLong() = mainTest {
+        val it = Listening()
+        try {
+            it.app.history.at(-700_000.0)
+            it.coordinator.player.play()
+            it.coordinator.seekToBookProgress(1_400.0 / 3_000)
+            it.coordinator.seekToBookProgress(2_400.0 / 3_000)
+            val place = it.app.lines(it.book.uuid).last { line -> line.kind == Kind.BEFORE_MOVE }.place
+            assertTrue(it.app.history.goBack(it.book.uuid, place))
+            val there = it.coordinator.bookTime
+
+            it.app.history.at(-600_000.0)
+            it.app.history.undo()
+            assertEquals("a place long left is not gone back to", there, it.coordinator.bookTime, 1.0)
+            assertNull(it.app.history.returned)
+        } finally {
+            it.tearDown()
+        }
+    }
+
+    /**
+     * Listening, a place that was read is found through the overlay the audio
+     * was begun with: the book itself is not open. With none, the words say
+     * where to look, and not that the place is gone.
+     */
+    @Test
+    fun aPlaceThatWasReadIsFoundInTheAudio() = mainTest {
+        val (stage, directory) = stage()
+        try {
+            val timeline = checkNotNull(stage.opened(ThreeNarratedChapters.epub()).timeline)
+            val entry = checkNotNull(timeline.exactEntryForFragment("c2s5", ThreeNarratedChapters.href(2)))
+            val book = SharedFixtures.book("Another Book", uuid = "55555555-5555-4555-8555-555555555557")
+            val audio = AudiobookCoordinator(
+                manifest = AudiobookManifest(
+                    metadata = AudiobookManifest.Metadata(title = mapOf("und" to "Another Book")),
+                    readingOrder = listOf(AudiobookManifest.Track(href = entry.audioHref, type = "audio/wav", duration = 90.0, title = "One")),
+                ),
+                source = AudiobookCoordinator.Source.Local(File(directory, "book.wav").also { it.writeBytes(ByteArray(8)) }),
+                player = AudioPlayer(ScriptedBackend()), scope = stage.scope,
+            )
+            stage.app.books = stage.app.books + book
+            stage.app.rebuildDerived()
+            val read = HistoryPlace(ThreeNarratedChapters.place(2, "c2s5", 1.0).locator)
+
+            stage.app.installListening(audio, book)
+            assertTrue("nowhere to be found without the overlay", !stage.app.history.goBack(book.uuid, read))
+            assertTrue(stage.app.history.mayBeInThePages(book.uuid))
+
+            stage.app.installListening(audio, book, timeline = timeline)
+            assertTrue(stage.app.history.goBack(book.uuid, read))
+            assertEquals(entry.start, audio.bookTime, 0.1)
+        } finally {
+            stage.tearDown()
+            directory.deleteRecursively()
         }
     }
 
@@ -305,6 +372,92 @@ class BookHistoryTest : AppSuite() {
     }
 
     /** A place that was read, gone back to while the voice is on: the voice goes on from there. */
+    /** A reader who turned Follow narration off named the place all the same. */
+    @Test
+    fun goingBackTurnsThePageThoughItDoesNotFollowTheVoice() = mainTest {
+        val (stage, directory) = stage()
+        try {
+            val model = stage.reader(ThreeNarratedChapters.epub())
+            stage.app.history.at(-700_000.0)
+            model.setReaderVisible(true)
+            model.open(ThreeNarratedChapters.pageSize)
+            model.style = model.style.copy(followNarration = false)
+            val readalong = checkNotNull(model.readalong)
+            model.cueNarration(5.0 / 90)
+            model.togglePlayback()
+            readalong.player.pause()
+            val heard = stage.app.lines(model.book.uuid).last { it.kind == Kind.STARTED }.place
+            repeat(3) { model.nextPage() }
+            val last = model.pageIndex
+            val page = model.layout?.pageContainingFragment("c1s5")?.index
+            assertTrue("the stage has to be on another page of the chapter", page != null && page < last && model.chapterIndex == 0)
+
+            assertTrue(stage.app.history.goBack(model.book.uuid, heard))
+            assertEquals("the voice", "c1s5", readalong.activeFragmentId)
+            assertEquals("and the page", 0 to page, model.chapterIndex to model.pageIndex)
+        } finally {
+            stage.tearDown()
+            directory.deleteRecursively()
+        }
+    }
+
+    /**
+     * A book with an audiobook of its own: that one stays in the player,
+     * paused, while its reader turns pages. Undo takes them back to the page
+     * they left, and not to where the audio was.
+     */
+    @Test
+    fun goingBackOnThePageLeavesThePage() = mainTest {
+        val (stage, directory) = stage()
+        try {
+            val model = stage.reader(ThreeNarratedChapters.epub())
+            model.setReaderVisible(true)
+            model.open(ThreeNarratedChapters.pageSize)
+            val audio = Listening.audiobook(directory, stage.scope)
+            audio.seekToBookProgress(0.9)
+            stage.app.installListening(audio, model.book, BookContentService.Format.AUDIOBOOK)
+            val heard = audio.bookTime
+            model.nextPage()
+            val page = model.pageIndex
+            model.go(toChapter = 2)
+            val last = model.pageIndex
+            val read = stage.app.lines(model.book.uuid).last { it.kind == Kind.BEFORE_MOVE }.place
+
+            assertTrue(stage.app.history.goBack(model.book.uuid, read))
+            assertEquals(0 to page, model.chapterIndex to model.pageIndex)
+            val line = stage.app.lines(model.book.uuid).last()
+            assertEquals(Kind.WENT_BACK, line.kind)
+            assertEquals("the page they left, and not the audio's place", "Chapter 3" to null, line.place.chapter to line.place.audioHref)
+            assertEquals(HistoryMode.READING, line.mode)
+
+            stage.app.history.undo()
+            assertEquals(2 to last, model.chapterIndex to model.pageIndex)
+            assertEquals("the audio stays where it was", heard, audio.bookTime, 1.0)
+        } finally {
+            stage.tearDown()
+            directory.deleteRecursively()
+        }
+    }
+
+    /** The system's theme or type size changed: the screen is built again, and its reader closed no book. */
+    @Test
+    fun aScreenBuiltAgainIsNoBookClosed() = mainTest {
+        val (stage, directory) = stage()
+        try {
+            val model = stage.opened(ThreeNarratedChapters.epub())
+            model.setReaderVisible(true)
+            assertEquals(listOf(Kind.OPENED), stage.app.lines(model.book.uuid).kinds())
+            model.setReaderVisible(false, isRebuilding = true)
+            model.setReaderVisible(true)
+            assertEquals(listOf(Kind.OPENED), stage.app.lines(model.book.uuid).kinds())
+            model.setReaderVisible(false)
+            assertEquals(listOf(Kind.OPENED, Kind.CLOSED), stage.app.lines(model.book.uuid).kinds())
+        } finally {
+            stage.tearDown()
+            directory.deleteRecursively()
+        }
+    }
+
     @Test
     fun goingBackToAPageThatWasReadTakesTheVoiceThere() = mainTest {
         val (stage, directory) = stage()
@@ -379,6 +532,55 @@ class BookHistoryTest : AppSuite() {
         }
     }
 
+    /**
+     * A page turned with no signal is newer than the place the server turns
+     * out to hold, and gives way to it where that is further on: the history
+     * says what happened, not what the clocks say.
+     */
+    @Test
+    fun aPlaceTheServerWasNeverAskedAboutGivesWay() = mainTest {
+        val (stage, directory) = stage()
+        try {
+            val model = stage.reader(ThreeNarratedChapters.epub())
+            val uuid = model.book.uuid
+            stage.app.books = stage.app.books.map {
+                if (it.uuid == uuid) it.copy(position = StoredPosition(locator = place(0.01), timestamp = 9_000.0, unchecked = true)) else it
+            }
+            stage.app.rebuildDerived()
+            checkNotNull(model.onServerPlace).invoke(StoredPosition(locator = place(0.6), timestamp = 5_000.0))
+            assertEquals("the server's place was taken", 0.6, stage.app.bookByUuid[uuid]?.progress ?: 0.0, 1e-9)
+
+            assertTrue(waitUntil { stage.app.lines(uuid).size == 2 })
+            val lines = stage.app.lines(uuid)
+            assertEquals(listOf(Kind.PLACE_BEFORE, Kind.SERVER_PLACE), lines.kinds())
+            assertEquals(listOf(0.01, 0.6), lines.map { it.place.progress })
+        } finally {
+            stage.tearDown()
+            directory.deleteRecursively()
+        }
+    }
+
+    /** The libraries of other servers stay on the device when it moves to another, and "all" is all of them. */
+    @Test
+    fun clearingReachesTheLibrariesOfOtherServers() = mainTest {
+        val (stage, directory) = stage()
+        try {
+            val uuid = "00000000-0000-4000-8000-000000000001"
+            val now = ProgressService.now()
+            fun line() = HistoryEvent(uuid, now, Kind.TICK, HistoryPlace(place(0.2)), HistoryMode.READING, HistorySource.DEVICE)
+            val others = listOf("https://one.example", "https://two.example").map { LibraryStore(it, directory) }
+            for (store in others + checkNotNull(stage.app.historyStore)) store.addHistory(line())
+
+            stage.app.history.clear()
+
+            assertTrue(stage.app.lines(uuid).isEmpty())
+            for (store in others) assertEquals(store.url.name, 0, store.history(uuid).size)
+        } finally {
+            stage.tearDown()
+            directory.deleteRecursively()
+        }
+    }
+
     /** A place delivered by this device comes back with the next refresh, and is nobody else's. */
     @Test
     fun aPlaceSentFromHereIsNoNewsWhenItComesBack() = mainTest {
@@ -391,8 +593,10 @@ class BookHistoryTest : AppSuite() {
             model.saveProgress()
             assertTrue("the place has to have been kept", waitUntil { stage.app.bookByUuid[uuid]?.position != null })
             val sent = checkNotNull(stage.app.bookByUuid[uuid]?.position)
-            assertTrue("the place has to have been sent", waitUntil { !stage.app.hasUnsentPlace(uuid) })
-            assertEquals(BookHistory.Standing.UpToDate(sent.timestamp), stage.app.history.standing(uuid))
+            assertTrue(
+                "the place has to have been sent",
+                waitUntil { stage.app.history.standing(uuid) == BookHistory.Standing.UpToDate(sent.timestamp) },
+            )
 
             model.go(toChapter = 2)
             stage.server.refuseWrites()

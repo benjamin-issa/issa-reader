@@ -101,6 +101,40 @@ struct HistoryTests {
         #expect(HistoryWords.aside(of: sessions[2]) == "another device")
     }
 
+    /// Reading along belongs with reading and with listening, and with nothing
+    /// else: a way back is its own, whatever follows it.
+    @Test("reading along after going back is a session of its own", arguments: [
+        (HistoryEvent.Kind.wentBack, "You went back"), (.serverPlace, "Updated from the server"),
+    ])
+    func readingAlongAfterGoingBack(kind: HistoryEvent.Kind, title: String) {
+        let sessions = HistorySessions.of(Self.numbered([
+            Self.event(kind, 0, Self.place(5, 245)),
+            Self.event(.started, 0.1, Self.place(5, 245), mode: .readingAlong),
+            Self.event(.tick, 5, Self.place(5, 545), mode: .readingAlong),
+        ]))
+        #expect(sessions.map { HistoryWords.title(of: $0, device: "this iPhone") } == ["Read along on this iPhone", title])
+    }
+
+    /// A book left on its page at night and closed in the morning was not read
+    /// all night, and a skip at breakfast is not last night's listening.
+    @Test("a night in between ends the session")
+    func aNightInBetween() {
+        let read = HistorySessions.of(Self.numbered([
+            Self.event(.opened, 0, Self.place(5, progress: 0.2), mode: .reading),
+            Self.event(.tick, 10, Self.place(5, progress: 0.22), mode: .reading),
+            Self.event(.closed, 540, Self.place(5, progress: 0.23), mode: .reading),
+        ]))
+        #expect(read.map(\.end) == [Self.evening + 10 * Self.minute])
+        let heard = HistorySessions.of(Self.numbered([
+            Self.event(.started, 0, Self.place(5, 245)),
+            Self.event(.paused, 20, Self.place(5, 1_445)),
+            Self.event(.beforeSkip, 21, Self.place(5, 1_445), seconds: -30),
+            Self.event(.beforeSkip, 540, Self.place(5, 1_415), seconds: -30),
+            Self.event(.tick, 545, Self.place(5, 1_685)),
+        ]))
+        #expect(heard.map(\.start) == [Self.evening + 540 * Self.minute, Self.evening])
+    }
+
     /// With only the timer kept, or the app gone without a word.
     @Test("audio still going is one session however few lines are kept, and a new start is a new one")
     func howLongASessionLasts() {

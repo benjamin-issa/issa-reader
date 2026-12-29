@@ -335,9 +335,9 @@ public final class WatchListeningSession {
             manifest: book.manifest, source: .files(book.files), chapters: book.chapters)
         let settings = await ports.settings.settings()
         guard turn == closings else { return }
-        let library = await ports.sync.library()
+        let library = await ports.sync.historyStore()
         guard turn == closings else { return }
-        await history.begin(in: library?.store, settings: settings)
+        await history.begin(in: library, settings: settings)
         guard turn == closings else { return }
         speed = PlaybackRate.clamped(settings.playbackSpeed.value)
         coordinator.player.rate = Float(speed)
@@ -990,6 +990,12 @@ public final class WatchListeningSession {
         }
         moved(to: pickedUp.wayBack)
         await save(origin: .chosen, stopping: !coordinator.player.isPlaying, always: true)
+    }
+
+    /// The Watch has signed in or out, or to another library: the open book's
+    /// history is kept there from now on.
+    public func libraryChanged() async {
+        await history.begin(in: await ports.sync.historyStore(), settings: await ports.settings.settings())
     }
 
     /// Back to a place in the book's history: named by the wearer, and saved

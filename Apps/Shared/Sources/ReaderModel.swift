@@ -157,6 +157,11 @@ public final class ReaderModel {
     /// over the newer place before the server had been asked. Page turns are
     /// never refused; only the writing of them waits.
     @ObservationIgnored private var holdsSavesForLatestPlace = false
+    /// A place the server is known to hold that this reader has not been asked
+    /// about yet. Not to be passed over as a routine check is: a voice that
+    /// was already reading goes on, with its saves held, and the question is
+    /// asked when it stops.
+    @ObservationIgnored private var owedPlace: StoredPosition?
     /// Whether a save arrived while they were held, and so is owed once the
     /// hold lifts.
     @ObservationIgnored private var saveWaitingOnLatestPlace = false
@@ -198,12 +203,18 @@ public final class ReaderModel {
     /// a decision less than `latestPlaceRecheckInterval` ago, unless saves are
     /// held, which only a new answer can lift.
     ///
-    /// - Parameter force: ask however recent the last check: the server is
-    ///   known to hold a place this reader has not been shown.
-    func checkLatestPlace(force: Bool = false) {
-        guard phase == .ready, !isLocal, fetchLatestPosition != nil, !isPlaying,
-              !latestPlaceBusy, latestPlaceOffer == nil
-        else { return }
+    /// - Parameter place: one the server is known to hold that this reader has
+    ///   not been shown: asked about however recent the last check, and, while
+    ///   narration plays, once it has stopped.
+    func checkLatestPlace(owing place: StoredPosition? = nil) {
+        guard phase == .ready, !isLocal, fetchLatestPosition != nil else { return }
+        if let place { owedPlace = place }
+        let force = owedPlace != nil
+        guard !isPlaying else {
+            if force { holdsSavesForLatestPlace = true }
+            return
+        }
+        guard !latestPlaceBusy, latestPlaceOffer == nil else { return }
         if !force, !holdsSavesForLatestPlace, let last = lastLatestPlaceCheck,
            Date().timeIntervalSince(last) < latestPlaceRecheckInterval
         {
@@ -216,8 +227,21 @@ public final class ReaderModel {
         latestPlaceTask = Task { [weak self] in
             let fetched = await self?.fetchLatestPosition?()
             guard let self, generation == latestPlaceGeneration else { return }
-            await decideLatestPlace(fetched, generation: generation)
+            await decideLatestPlace(fetched ?? owedPlace, generation: generation)
         }
+    }
+
+    /// The voice has started. It is the live place, and a routine check is
+    /// withdrawn for it, its held save let go. A question that is owed is not:
+    /// Play is no answer to it.
+    func voiceStarted() {
+        withdrawLatestPlaceCheck(releasingHold: owedPlace == nil)
+    }
+
+    /// The voice has stopped: the moment for a question it was not to be
+    /// interrupted for.
+    func voiceStopped() {
+        if owedPlace != nil { checkLatestPlace() }
     }
 
     /// What the server's answer means for this reader.
@@ -383,9 +407,9 @@ public final class ReaderModel {
     ///
     /// The reader closing keeps the hold (`setReaderVisible(false)`): the save
     /// on closing must not write the old page over a place nobody has looked
-    /// at yet, and the next appearance asks again. Narration starting here,
-    /// and a new open, release it: the voice is then the live place, and the
-    /// open resolves the place for itself.
+    /// at yet, and the next appearance asks again. Narration starting here
+    /// (`voiceStarted`), and a new open, release it: the voice is then the
+    /// live place, and the open resolves the place for itself.
     func withdrawLatestPlaceCheck(releasingHold: Bool) {
         let withdrew = latestPlaceBusy || latestPlaceOffer != nil
         latestPlaceGeneration &+= 1
@@ -423,6 +447,7 @@ public final class ReaderModel {
     /// has not moved since it was last written or restored is still not
     /// written again.
     private func releaseLatestPlaceHold() {
+        owedPlace = nil
         guard holdsSavesForLatestPlace else { return }
         holdsSavesForLatestPlace = false
         guard saveWaitingOnLatestPlace else { return }
@@ -3490,7 +3515,9 @@ public final class ReaderModel {
         // They were let go of as it was left, and coming back lands nowhere.
         if visible, scroll != nil { getNeighboursReady() }
         // After the app has been told, which is where the check is started.
-        if visible, holdsSavesForLatestPlace, !latestPlaceBusy, latestPlaceOffer == nil {
+        // A question that is owed can be asked without the server's help.
+        if visible, owedPlace != nil { checkLatestPlace() }
+        if visible, holdsSavesForLatestPlace, owedPlace == nil, !latestPlaceBusy, latestPlaceOffer == nil {
             IssaLog.info("latest place hold lifted", ["book": book.uuid, "reason": "noCheck"])
             releaseLatestPlaceHold()
         }
@@ -5004,7 +5031,8 @@ public final class ReaderModel {
             IssaLog.warning("latest place question unseen", ["book": book.uuid])
             latestPlaceOffer = nil
             latestPlaceOfferedAt = nil
-        latestPlaceOfferedOn = nil
+            latestPlaceOfferedOn = nil
+            owedPlace = nil
             latestPlaceLanding = nil
             lastLatestPlaceCheck = nil
             holdsSavesForLatestPlace = false

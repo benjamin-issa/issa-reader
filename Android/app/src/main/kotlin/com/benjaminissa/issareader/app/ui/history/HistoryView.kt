@@ -229,7 +229,7 @@ private fun StandingCard(standing: BookHistory.Standing, time: HistoryTime) {
                 when (standing) {
                     is BookHistory.Standing.UpToDate ->
                         standing.at?.let { "Last saved there ${time.lastSaved(it)}" } ?: "No place saved there yet"
-                    else -> "Your place is safe on this ${LocalDevice.noun}. It will be sent when you’re back online."
+                    else -> "Your place is safe on this ${LocalDevice.noun}. It will be sent when your server can be reached."
                 },
                 style = Typography.footnote,
                 color = if (waits) ink else Palette.inkCaption,

@@ -18,6 +18,9 @@ struct TVReadalongView: View {
     @Environment(AppModel.self) private var app
     @Environment(PlaybackSettings.self) private var settings
     @State private var model: ReaderModel?
+    /// Whether the book's history is up. It covers the screen, and may take
+    /// it away as leaving the book does: the book is not left.
+    @State private var showsHistory = false
     let book: Book
     let session: Session
 
@@ -25,7 +28,7 @@ struct TVReadalongView: View {
         ZStack {
             settings.readerStyle.theme.background.ignoresSafeArea()
             if let model {
-                TVReadalongContent(model: model, book: book, session: session)
+                TVReadalongContent(model: model, showsHistory: $showsHistory, book: book, session: session)
             }
         }
         .onAppear {
@@ -37,12 +40,13 @@ struct TVReadalongView: View {
             // while any sentence shorter than the tick was never marked at all.
             model?.setReaderVisible(true)
         }
-        .onDisappear { model?.setReaderVisible(false) }
+        .onDisappear { if !showsHistory { model?.setReaderVisible(false) } }
     }
 }
 
 private struct TVReadalongContent: View {
     let model: ReaderModel
+    @Binding var showsHistory: Bool
     @Environment(AppModel.self) private var app
     @Environment(PlaybackSettings.self) private var settings
     let book: Book
@@ -58,7 +62,10 @@ private struct TVReadalongContent: View {
     /// Whether opening the screen left the voice unstarted because a question
     /// about a newer place was up; answering it starts the voice instead.
     @State private var startsNarrationAfterAnswer = false
-    @State private var showsHistory = false
+    /// Whether the book has begun, by the voice or by a question. Once: coming
+    /// back from its history is not opening it, and a voice left paused stays
+    /// paused.
+    @State private var hasBegun = false
 
     /// The overscan-safe gutter, matching the shelf.
     private static let margin: CGFloat = Metrics.screenMargin
@@ -152,7 +159,7 @@ private struct TVReadalongContent: View {
                 // The page is where the remote should be, and `defaultFocus`
                 // alone cannot deliver it: the page does not exist yet while
                 // the book is still opening, so there was nothing to focus.
-                if case .ready = model.phase { focus = .page }
+                if case .ready = model.phase, !hasBegun { focus = .page }
                 // Not from under a question. A book reopened here after
                 // another device read further is checked against the server
                 // as the screen appears (`ReaderModel.checkLatestPlace`), and
@@ -163,7 +170,8 @@ private struct TVReadalongContent: View {
                 await model.latestPlaceTask?.value
                 // Left, or a new page size: the screen gone has nothing to
                 // start, and the task that replaced this one starts it.
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, !hasBegun else { return }
+                hasBegun = model.phase == .ready
                 if model.latestPlaceOffer != nil {
                     startsNarrationAfterAnswer = model.hasNarration
                 } else if model.hasNarration, !model.isPlaying {
@@ -180,6 +188,7 @@ private struct TVReadalongContent: View {
         .defaultFocus($focus, .page)
         .onDisappear {
             Task { await model.saveProgress() }
+            guard !showsHistory else { return }
             Task { @MainActor in app.readerDidClose(model) }
         }
         .onPlayPauseCommand { Task { await model.playFromVisiblePage() } }

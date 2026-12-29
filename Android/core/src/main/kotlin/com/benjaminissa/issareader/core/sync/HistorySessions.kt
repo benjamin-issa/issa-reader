@@ -59,6 +59,12 @@ object HistorySessions {
     /** And a page left open for longer than this with no move made on it: the time a slow page takes, and more. */
     const val SILENCE_MILLIS: Double = 12.0 * 60 * 1000
 
+    /**
+     * The longest a sitting goes without a line, where the reader chose to
+     * have few of them kept. More than this is a night in between.
+     */
+    const val NIGHT_MILLIS: Double = 4.0 * 60 * 60 * 1000
+
     /** A pause shorter than this is the audio changing files, or a slip of the thumb. */
     const val BLINK_MILLIS: Double = 5.0 * 1000
 
@@ -99,10 +105,11 @@ object HistorySessions {
             HistorySession.Kind.SERVER, HistorySession.Kind.KEPT -> before == after && gap < 1000
             HistorySession.Kind.WENT_BACK -> false
             else -> {
+                // What the server did, and a way back, end where they end.
                 // Reading along is reading with the voice on, and listening with
                 // the page up: the voice stops and starts, and the phone goes
                 // into a pocket, as its reader pleases.
-                val same = before == after || HistorySession.Kind.READ_ALONG in setOf(before, after)
+                val same = before in SITTINGS && (before == after || HistorySession.Kind.READ_ALONG in setOf(before, after))
                 last.source == next.source && same && when {
                     last.kind in STOPS -> gap <= PAUSE_MILLIS
                     // Begun again with no word of its having stopped: the app
@@ -110,13 +117,17 @@ object HistorySessions {
                     (next.kind == HistoryEvent.Kind.STARTED && before == after) || next.kind == HistoryEvent.Kind.OPENED -> gap <= PAUSE_MILLIS
                     // Audio that was going is still the same audio, however
                     // few lines the reader chose to have kept of it.
-                    last.mode != HistoryMode.READING || next.kind == HistoryEvent.Kind.CLOSED -> true
+                    last.mode != HistoryMode.READING -> gap <= NIGHT_MILLIS
+                    // A book closed was read until then, unless its quiet
+                    // places are kept and had stopped coming.
+                    next.kind == HistoryEvent.Kind.CLOSED && last.kind != HistoryEvent.Kind.TICK -> gap <= NIGHT_MILLIS
                     else -> gap <= SILENCE_MILLIS
                 }
             }
         }
     }
 
+    private val SITTINGS = setOf(HistorySession.Kind.READ, HistorySession.Kind.LISTENED, HistorySession.Kind.READ_ALONG)
     private val STOPS = setOf(HistoryEvent.Kind.PAUSED, HistoryEvent.Kind.CLOSED, HistoryEvent.Kind.SLEEP_ENDED)
 
     /** One session, its short pauses folded into one line each. Null for a book opened and shut again. */

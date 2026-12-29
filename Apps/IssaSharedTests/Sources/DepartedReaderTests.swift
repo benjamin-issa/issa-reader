@@ -78,6 +78,41 @@ extension WidgetStorage {
             #expect(!highlighted, "A's highlight was saved into B's account")
         }
 
+        /// The history. The screen of a departed reader closes after the exit,
+        /// and closing is a line: it was written into the arriving account's
+        /// history, with the departed account's place in it.
+        @Test("a reader the account left adds nothing to the history")
+        func aDepartedReaderAddsNothingToTheHistory() async throws {
+            let fixture = try await StoredTokenHandOverTests.fixture(storing: "token-B")
+            defer { fixture.tearDown() }
+            let app = fixture.app
+            app.currentBookPublisher = CurrentBookPublisher()
+            app.phase = .ready
+            let session = try #require(app.session)
+            let model = app.reader(for: try #require(app.bookByUUID[Self.first]), session: session)
+            let told = try #require(model.history, "the app's reader has to tell the history")
+            let place = HistoryPlace(locator: ReadiumLocator(
+                href: "OEBPS/ch01.xhtml", type: "application/xhtml+xml",
+                locations: .init(progression: 0.6, totalProgression: 0.6)))
+            func lines() async -> [HistoryEvent.Kind] {
+                await app.history.recorder.settle()
+                return await app.history.events(of: Self.first).map(\.kind)
+            }
+            // The control: while its account is signed in, its screen tells.
+            _ = told.opened(place)
+            #expect(await lines() == [.opened])
+
+            await app.resumeStoredSession()
+            try #require(Self.reader(of: app.session) == "reader-B")
+            let before = await lines()
+            told.closed(place)
+            _ = told.opened(place)
+            told.moving(to: "Chapter Two", from: place)
+            told.passing(place)
+
+            #expect(await lines() == before, "A's reading was told as B's")
+        }
+
         /// The same model's narration. Its play button is still on screen, and a
         /// read-along started from it used to play the departed account's book
         /// with nothing tracking it: no mini player, no lock screen, no sleep

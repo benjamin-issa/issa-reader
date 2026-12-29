@@ -38,6 +38,47 @@ class HistoryTest {
 
     // Told as sessions
 
+    /**
+     * A book left on its page at night and closed in the morning was not read
+     * all night, and a skip at breakfast is not last night's listening.
+     */
+    @Test
+    fun `a night in between ends the session`() {
+        val read = HistorySessions.of(
+            listOf(
+                event(Kind.OPENED, 0.0, place(5, progress = 0.2), mode = HistoryMode.READING),
+                event(Kind.TICK, 10.0, place(5, progress = 0.22), mode = HistoryMode.READING),
+                event(Kind.CLOSED, 540.0, place(5, progress = 0.23), mode = HistoryMode.READING),
+            ),
+        )
+        assertEquals(listOf(evening + 10 * minute), read.map { it.end })
+        val heard = HistorySessions.of(
+            listOf(
+                event(Kind.STARTED, 0.0, place(5, 245.0)),
+                event(Kind.PAUSED, 20.0, place(5, 1_445.0)),
+                event(Kind.BEFORE_SKIP, 21.0, place(5, 1_445.0), seconds = -30.0),
+                event(Kind.BEFORE_SKIP, 540.0, place(5, 1_415.0), seconds = -30.0),
+                event(Kind.TICK, 545.0, place(5, 1_685.0)),
+            ),
+        )
+        assertEquals(listOf(evening + 540 * minute, evening), heard.map { it.start })
+    }
+
+    /** Reading along belongs with reading and with listening, and with nothing else: a way back is its own, whatever follows it. */
+    @Test
+    fun `reading along after going back is a session of its own`() {
+        for ((kind, title) in listOf(Kind.WENT_BACK to "You went back", Kind.SERVER_PLACE to "Updated from the server")) {
+            val sessions = HistorySessions.of(
+                listOf(
+                    event(kind, 0.0, place(5, 245.0)),
+                    event(Kind.STARTED, 0.1, place(5, 245.0), mode = HistoryMode.READING_ALONG),
+                    event(Kind.TICK, 5.0, place(5, 545.0), mode = HistoryMode.READING_ALONG),
+                ),
+            )
+            assertEquals(listOf("Read along on this phone", title), sessions.map { HistoryWords.title(it, "this phone", "Android Auto") })
+        }
+    }
+
     /** The evening of the design: listened, skipped back, set the timer, and fell asleep. */
     @Test
     fun `an evening's listening is one session, newest line first`() {

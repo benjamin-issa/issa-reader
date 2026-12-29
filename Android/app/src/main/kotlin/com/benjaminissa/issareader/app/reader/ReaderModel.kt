@@ -242,6 +242,14 @@ class ReaderModel(
      */
     private var holdsSavesForLatestPlace = false
 
+    /**
+     * A place the server is known to hold that this reader has not been asked
+     * about yet. Not to be passed over as a routine check is: a voice that was
+     * already reading goes on, with its saves held, and the question is asked
+     * when it stops.
+     */
+    private var owedPlace: StoredPosition? = null
+
     /** Whether a save was asked for while the hold was on: written when the hold lifts, unless Go There abandons it. */
     private var saveWaitingOnLatestPlace = false
 
@@ -276,12 +284,19 @@ class ReaderModel(
      * already up, and within [latestPlaceRecheckMillis] of the last check
      * unless saves are being held, which only a new check can let go of.
      *
-     * @param force ask however recent the last check: the server is known to
-     *   hold a place this reader has not been shown.
+     * @param owing a place the server is known to hold that this reader has not
+     *   been shown: asked about however recent the last check, and, while
+     *   narration plays, once it has stopped.
      */
-    internal fun checkLatestPlace(force: Boolean = false) {
-        if (phase != Phase.Ready || isLocal || isPlaying) return
+    internal fun checkLatestPlace(owing: StoredPosition? = null) {
+        if (phase != Phase.Ready || isLocal) return
         val fetch = fetchLatestPosition ?: return
+        if (owing != null) owedPlace = owing
+        val force = owedPlace != null
+        if (isPlaying) {
+            if (force) holdsSavesForLatestPlace = true
+            return
+        }
         if (latestPlaceJob?.isActive == true || latestPlaceOffer != null) return
         val last = lastLatestPlaceCheck
         if (!force && !holdsSavesForLatestPlace && last != null && System.nanoTime() - last < latestPlaceRecheckMillis * 1_000_000) return
@@ -299,8 +314,20 @@ class ReaderModel(
                 null
             }
             if (generation != latestPlaceGeneration) return@launch
-            decideLatestPlace(latest, generation)
+            decideLatestPlace(latest ?: owedPlace, generation)
         }
+    }
+
+    /**
+     * The voice has started. It is the live place, and a routine check is
+     * withdrawn for it, its held save let go. A question that is owed is not:
+     * Play is no answer to it.
+     */
+    internal fun voiceStarted() = withdrawLatestPlaceCheck(releasingHold = owedPlace == null)
+
+    /** The voice has stopped: the moment for a question it was not to be interrupted for. */
+    internal fun voiceStopped() {
+        if (owedPlace != null) checkLatestPlace()
     }
 
     /**
@@ -459,6 +486,7 @@ class ReaderModel(
 
     /** Lets saves through again, and writes the one that was held, if any. */
     private fun releaseLatestPlaceHold() {
+        owedPlace = null
         holdsSavesForLatestPlace = false
         if (!saveWaitingOnLatestPlace) return
         saveWaitingOnLatestPlace = false
@@ -3150,12 +3178,17 @@ class ReaderModel(
     var onVisibilityChanged: ((Boolean) -> Unit)? = null
 
     private var isReaderVisible = false
+    private var isBeingRebuilt = false
 
     /**
      * The fine-grained clock is only worth running while the page is visible.
      * Leaving also notes the sentence the voice is on, for [syncToNarration].
+     *
+     * @param isRebuilding whether the screen leaves only to be built again, for
+     *   a change of the system's theme or type size. Its reader sees no book
+     *   closed, and the history is told of none.
      */
-    fun setReaderVisible(visible: Boolean) {
+    fun setReaderVisible(visible: Boolean, isRebuilding: Boolean = false) {
         isReaderVisible = visible
         // A question nobody is looking at is withdrawn, and the hold kept: the
         // save as the screen closes writes nothing over a place that may be
@@ -3166,13 +3199,16 @@ class ReaderModel(
         readalong?.player?.setHighFrequencyUpdates(visible)
         onVisibilityChanged?.invoke(visible)
         // A book still opening says so once it has.
-        if (phase == Phase.Ready) if (visible) noteOpened() else noteClosed()
+        if (phase == Phase.Ready && !isRebuilding && !isBeingRebuilt) if (visible) noteOpened() else noteClosed()
+        isBeingRebuilt = isRebuilding
         // After the app has been told, which is where a check is started. A
         // hold left from a check withdrawn as the reader closed, with no check
         // to answer it now (offline, say, or a hand-off under way), is lifted:
         // left on, a reader kept open for its paused narration would write
         // nothing for the rest of the session.
-        if (visible && holdsSavesForLatestPlace && latestPlaceJob?.isActive != true && latestPlaceOffer == null) {
+        // A question that is owed can be asked without the server's help.
+        if (visible && owedPlace != null) checkLatestPlace()
+        if (visible && holdsSavesForLatestPlace && owedPlace == null && latestPlaceJob?.isActive != true && latestPlaceOffer == null) {
             IssaLog.info("latest place hold lifted", mapOf("book" to book.title, "reason" to "noCheck"))
             releaseLatestPlaceHold()
         }
@@ -4328,8 +4364,9 @@ class ReaderModel(
             IssaLog.warning("latest place question unseen", mapOf("book" to book.title))
             latestPlaceOffer = null
             latestPlaceOfferedAt = null
-        latestPlaceOfferedOn = null
+            latestPlaceOfferedOn = null
             lastLatestPlaceCheck = null
+            owedPlace = null
             holdsSavesForLatestPlace = false
             saveWaitingOnLatestPlace = false
         }

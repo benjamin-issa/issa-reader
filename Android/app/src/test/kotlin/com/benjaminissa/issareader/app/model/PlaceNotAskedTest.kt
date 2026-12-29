@@ -5,6 +5,8 @@ import com.benjaminissa.issareader.app.ScriptedServer
 import com.benjaminissa.issareader.app.mainTest
 import com.benjaminissa.issareader.app.reader.PageSize
 import com.benjaminissa.issareader.app.reader.ReaderModel
+import com.benjaminissa.issareader.app.ReaderOpening
+import com.benjaminissa.issareader.app.reader.ThreeNarratedChapters
 import com.benjaminissa.issareader.app.temporaryDirectory
 import com.benjaminissa.issareader.app.waitUntil
 import com.benjaminissa.issareader.core.model.AudioAnchor
@@ -66,7 +68,7 @@ class PlaceNotAskedTest : AppSuite() {
         suspend fun waiting() = MutationQueue(store).use { it.pending() }.count { it.kind == MutationQueue.Kind.POSITION }
     }
 
-    private fun offline(body: suspend (Offline) -> Unit) = mainTest {
+    private fun offline(epub: ByteArray = ReaderOpening.aliceFixture(), body: suspend (Offline) -> Unit) = mainTest {
         val stage = LatestPlaceStage()
         val directory = temporaryDirectory("place-not-asked")
         try {
@@ -74,7 +76,7 @@ class PlaceNotAskedTest : AppSuite() {
             stage.app.useStore(store)
             stage.app.latestPlaceWait = 2_000.milliseconds
             val setting = Offline(stage, store)
-            setting.model = stage.reader()
+            setting.model = stage.reader(epub)
             setting.goOffline()
             body(setting)
         } finally {
@@ -161,6 +163,53 @@ class PlaceNotAskedTest : AppSuite() {
         turnPages(1)
         assertTrue(waitUntil { sent().isNotEmpty() })
     } }
+
+    /**
+     * The voice was already reading when the server came back: nothing it
+     * passes goes over the real place, and the reader is asked when it stops.
+     * Whichever clock the real place is on, and however often they press Play
+     * before they answer.
+     */
+    @Test
+    fun `a voice going on from the front does not carry over the real place`() {
+        val text = ThreeNarratedChapters.place(3, "c3s5", LatestPlaceStage.NEWER_STAMP).locator
+        val audio = ReadiumLocator(
+            href = "OEBPS/audio.wav", type = "audio/wav",
+            locations = ReadiumLocator.Locations(progression = 0.75, totalProgression = 0.75),
+        )
+        for (elsewhere in listOf(text, audio)) offline(ThreeNarratedChapters.epub()) { it.apply {
+            model.setReaderVisible(true)
+            model.open(ThreeNarratedChapters.pageSize)
+            val readalong = checkNotNull(model.readalong)
+            model.cueNarration(5.0 / 90)
+            model.togglePlayback()
+            assertTrue(readalong.player.isPlaying)
+            model.saveProgress()
+
+            comeBack(elsewhere)
+            app.cameBackOnline()
+            app.refreshLibrary()
+            readalong.seekToBookProgress(12.0 / 90)
+            model.saveProgress()
+            delay(200)
+            assertEquals("the voice went over the real place", emptyList<String>(), sent())
+            assertEquals(elsewhere.locations?.totalProgression, place?.locator?.totalProgression)
+            assertTrue("and it goes on reading", readalong.player.isPlaying)
+
+            readalong.player.pause()
+            assertTrue("the reader was never asked", waitUntil { model.latestPlaceOffer != null })
+            readalong.player.play()
+            readalong.seekToBookProgress(20.0 / 90)
+            model.saveProgress()
+            delay(200)
+            assertEquals("Play is not an answer", emptyList<String>(), sent())
+            readalong.player.pause()
+            assertTrue("the reader was not asked again", waitUntil { model.latestPlaceOffer != null })
+
+            model.answerLatestPlace(checkNotNull(model.latestPlaceOffer), goThere = false)
+            assertTrue("their answer was that they are here", waitUntil { sent().isNotEmpty() })
+        } }
+    }
 
     @Test
     fun `Go There takes the reader to it and writes nothing`() = offline { it.apply {

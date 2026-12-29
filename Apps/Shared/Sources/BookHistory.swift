@@ -131,13 +131,19 @@ final class BookHistory {
 
     /// What an open book tells of itself.
     private final class OfReader: ReaderHistory {
-        private weak var history: BookHistory?
+        private weak var book: BookHistory?
         private let bookUUID: String
+        private let isCurrent: @MainActor () -> Bool
 
-        init(_ history: BookHistory, bookUUID: String) {
-            self.history = history
+        init(_ history: BookHistory, bookUUID: String, isCurrent: @escaping @MainActor () -> Bool) {
+            book = history
             self.bookUUID = bookUUID
+            self.isCurrent = isCurrent
         }
+
+        /// Nil once the account the book was opened under has left: its screen
+        /// closes after the next one has arrived, and closing is a line.
+        private var history: BookHistory? { isCurrent() ? book : nil }
 
         private var isPlaying: Bool { history?.app?.openReader(bookUUID)?.isPlaying == true }
 
@@ -166,8 +172,10 @@ final class BookHistory {
         }
     }
 
-    func ofReader(_ bookUUID: String) -> any ReaderHistory {
-        OfReader(self, bookUUID: bookUUID)
+    /// - Parameter isCurrent: whether the account the book was opened under is
+    ///   still the one signed in.
+    func ofReader(_ bookUUID: String, while isCurrent: @escaping @MainActor () -> Bool) -> any ReaderHistory {
+        OfReader(self, bookUUID: bookUUID, isCurrent: isCurrent)
     }
 
     // MARK: - The server
@@ -224,13 +232,13 @@ final class BookHistory {
     }
 
     /// The same, where the server was asked for one book's place alone: as the
-    /// book opens, which goes to whichever place is newer without asking.
+    /// book opens, which goes to whichever place wins without asking.
     func serverPlaced(_ bookUUID: String, theirs: StoredPosition?) {
         guard let theirs, let book = app?.books.first(where: { $0.uuid == bookUUID }) else { return }
-        var answer = book, after = book
+        var answer = book
         answer.position = theirs
-        if theirs.timestamp > book.position?.timestamp ?? 0 { after.position = theirs }
-        serverAnswered(before: [book], answer: [answer], after: [after], askedAt: ProgressService.now())
+        serverAnswered(
+            before: [book], answer: [answer], after: [book.reconciled(with: answer)], askedAt: ProgressService.now())
     }
 
     private static func place(of position: StoredPosition) -> HistoryPlace {
@@ -285,19 +293,21 @@ final class BookHistory {
         if let bookUUID {
             try? await store(for: bookUUID)?.clearHistory(of: bookUUID)
         } else {
-            for store in [app?.store, localStore()].compactMap(\.self) { try? await store.clearHistory() }
+            for store in [app?.store, localStore()].compactMap(\.self) {
+                try? await store.clearHistory()
+                await store.clearHistoryElsewhere()
+            }
             onCleared()
         }
         recorder.forget(bookUUID)
-        returned = nil
+        dismissReturned()
         revision += 1
     }
 
     /// An account is leaving: what it did is written before its rows are
     /// deleted, or they would be written after.
     func accountIsLeaving() async {
-        returned = nil
-        couldNotReturn = nil
+        dismissReturned()
         await recorder.settle()
         recorder.forget()
     }
@@ -308,8 +318,20 @@ final class BookHistory {
     struct Returned: Equatable {
         let bookUUID: String
         let to: HistoryPlace
-        let from: HistoryPlace
+        /// Where the audiobook was, and the page: a book with both has a place
+        /// in each.
+        let heard: HistoryPlace?
+        let read: HistoryPlace?
+        /// When, by `now`.
+        let at: Double
     }
+
+    /// How long the offer to undo stands, in milliseconds. The words on screen
+    /// go sooner. This is for the ones that went with their screen, and would
+    /// be there again when the book is next opened, with a place long left.
+    static let offerMilliseconds: Double = 60 * 1000
+
+    @ObservationIgnored private var offerEnds: Task<Void, Never>?
 
     private(set) var returned: Returned?
 
@@ -318,9 +340,27 @@ final class BookHistory {
 
     /// `goBack`, in a task of its own: the sheet it was asked from is closing.
     func goBackSoon(_ bookUUID: String, to place: HistoryPlace) {
-        returned = nil
-        couldNotReturn = nil
-        Task { if await !goBack(bookUUID, to: place) { couldNotReturn = bookUUID } }
+        dismissReturned()
+        Task {
+            guard await !goBack(bookUUID, to: place) else { return }
+            couldNotReturn = bookUUID
+            endOfferInTime()
+        }
+    }
+
+    private func endOfferInTime() {
+        offerEnds?.cancel()
+        offerEnds = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(Self.offerMilliseconds))
+            if !Task.isCancelled { self?.dismissReturned() }
+        }
+    }
+
+    /// Whether a place not found in the audiobook may yet be in the book's
+    /// pages, which are not open to look in.
+    func mayBeInThePages(_ bookUUID: String) -> Bool {
+        guard let book = app?.listeningBook, book.uuid == bookUUID else { return false }
+        return book.isReadable && app?.openReader(bookUUID) == nil
     }
 
     func undoSoon() {
@@ -328,16 +368,15 @@ final class BookHistory {
     }
 
     func dismissReturned() {
+        offerEnds?.cancel()
         returned = nil
         couldNotReturn = nil
     }
 
-    /// Where the book is now, whichever has it: the audiobook, or the page.
-    private func currentPlace(_ bookUUID: String) -> HistoryPlace? {
-        if let listening = app?.listening, let book = app?.listeningBook, book.uuid == bookUUID {
-            return place(of: listening, in: book)
-        }
-        return app?.openReader(bookUUID)?.historyPlaceNow()
+    /// Where the audiobook of a book is now, if it is in the player.
+    private func heardPlace(_ bookUUID: String) -> HistoryPlace? {
+        guard let listening = app?.listening, let book = app?.listeningBook, book.uuid == bookUUID else { return nil }
+        return place(of: listening, in: book)
     }
 
     /// Takes the book back to a place in its history, and leaves a way to undo
@@ -346,14 +385,20 @@ final class BookHistory {
     /// - Returns: false when the book would not go there.
     @discardableResult
     func goBack(_ bookUUID: String, to place: HistoryPlace) async -> Bool {
-        guard let app, let from = currentPlace(bookUUID) else { return false }
-        let isHeard = app.listeningBook?.uuid == bookUUID || app.openReader(bookUUID)?.isPlaying == true
+        guard let app else { return false }
+        let heard = heardPlace(bookUUID), read = app.openReader(bookUUID)?.historyPlaceNow()
+        // An audiobook left paused stays in the player while its reader turns
+        // pages: the place they are leaving is the one in front of them.
+        let isAudiobooks = heard != nil && (app.listening?.player.isPlaying == true || !app.isReading(bookUUID))
+        guard let from = isAudiobooks ? heard ?? read : read ?? heard else { return false }
+        let isHeard = isAudiobooks || app.openReader(bookUUID)?.isPlaying == true
         let mode = isHeard ? modeOfVoice(bookUUID) : .reading
         let source = isHeard ? self.source : .device
-        guard await move(bookUUID, to: place) else { return false }
+        guard await move(bookUUID, heard: place, read: place) else { return false }
         recorder.wentBack(bookUUID, from: from, mode: mode, source: source)
         if let (coordinator, book) = playing(bookUUID) { rateChanged(coordinator, book: book, isPlaying: true) }
-        returned = Returned(bookUUID: bookUUID, to: place, from: from)
+        returned = Returned(bookUUID: bookUUID, to: place, heard: heard, read: read, at: now())
+        endOfferInTime()
         return true
     }
 
@@ -361,8 +406,11 @@ final class BookHistory {
     /// was.
     func undo() async {
         guard let last = returned else { return }
-        returned = nil
-        guard await move(last.bookUUID, to: last.from) else { return }
+        dismissReturned()
+        // A device asleep counts no time, and its clock does.
+        guard now() - last.at <= Self.offerMilliseconds,
+              await move(last.bookUUID, heard: last.heard, read: last.read)
+        else { return }
         recorder.tookBackGoingBack(last.bookUUID, isPlaying: playing(last.bookUUID) != nil)
     }
 
@@ -377,15 +425,15 @@ final class BookHistory {
         return (readalong, reader.book)
     }
 
-    private func move(_ bookUUID: String, to place: HistoryPlace) async -> Bool {
+    /// Moves the audiobook, and the page where it is open: the two would
+    /// otherwise save over each other.
+    private func move(_ bookUUID: String, heard: HistoryPlace?, read: HistoryPlace?) async -> Bool {
         guard let app else { return false }
         isGoingBack = true
         defer { isGoingBack = false }
-        var isHeard = false
-        if app.listeningBook?.uuid == bookUUID { isHeard = await app.returnListening(to: place) }
-        // The page too, where it is open: the two would otherwise save over
-        // each other.
-        let isRead = await app.openReader(bookUUID)?.goBack(to: place) == true
-        return isHeard || isRead
+        var hasMoved = false
+        if let heard, app.listeningBook?.uuid == bookUUID { hasMoved = await app.returnListening(to: heard) }
+        if let read, await app.openReader(bookUUID)?.goBack(to: read) == true { hasMoved = true }
+        return hasMoved
     }
 }

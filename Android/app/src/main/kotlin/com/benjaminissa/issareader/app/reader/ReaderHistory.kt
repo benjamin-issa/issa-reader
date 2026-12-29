@@ -87,7 +87,12 @@ internal suspend fun ReaderModel.goBack(to: HistoryPlace): Boolean {
     if (readalong != null && anchor != null && sentence != null && readalong.totalDuration > 0) {
         val time = sentence.cumulativeEnd - sentence.duration + (anchor.offset - sentence.start).coerceIn(0.0, sentence.duration)
         cueNarration((time / readalong.totalDuration).asProgression ?: return false)
-        if (readalong.activeEntry != null) return true
+        if (readalong.activeEntry != null) {
+            // The page as well, whatever the setting that has it follow the
+            // voice: the reader named this place.
+            turnToNarration(PositionOrigin.CHOSEN)
+            return true
+        }
     }
     val landing = ReaderModel.resolveLanding(
         to.locator, java.time.Instant.ofEpochMilli(now.toLong()), anchor, epubPackage, timeline,

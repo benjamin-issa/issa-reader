@@ -6,6 +6,8 @@ import SwiftUI
 /// Ch. 11 · 4:12", with Undo.
 private struct ReturnWords: Equatable {
     static let notFound = "That place isn’t in this book any more."
+    /// Listening, and the place was one read.
+    static let isInThePages = "Open the book to go back to that place."
 
     let message: String
     let action: String
@@ -25,9 +27,9 @@ private struct ReturnWords: Equatable {
             #endif
             isUndo = true
         } else if history.couldNotReturn == bookUUID {
-            message = Self.notFound
+            message = history.mayBeInThePages(bookUUID) ? Self.isInThePages : Self.notFound
             action = "OK"
-            spoken = Self.notFound
+            spoken = message
             isUndo = false
         } else {
             return nil

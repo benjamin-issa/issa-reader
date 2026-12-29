@@ -585,6 +585,33 @@ public actor LibraryStore {
         }
     }
 
+    /// Deletes the history in the libraries kept beside this one: those of the
+    /// servers the device has been moved away from, whose files stay for when
+    /// it is moved back.
+    ///
+    /// - Parameter before: the oldest line to keep, in milliseconds since
+    ///   1970; nil to keep none.
+    public func clearHistoryElsewhere(before: Double? = nil) {
+        let files = (try? FileManager.default.contentsOfDirectory(
+            at: url.deletingLastPathComponent(), includingPropertiesForKeys: nil)) ?? []
+        for file in files where file.pathExtension == "sqlite" && file.lastPathComponent.hasPrefix("library-")
+            && file.lastPathComponent != url.lastPathComponent
+        {
+            do {
+                var configuration = Configuration()
+                configuration.busyMode = .timeout(5)
+                let other = try DatabaseQueue(path: file.path, configuration: configuration)
+                try other.write { db in
+                    // A library last opened by a build that kept none.
+                    guard try db.tableExists("history") else { return }
+                    try db.execute(sql: "DELETE FROM history WHERE at < ?", arguments: [before ?? .greatestFiniteMagnitude])
+                }
+            } catch {
+                IssaLog.failure("clear another library's history", error)
+            }
+        }
+    }
+
     /// Deletes what has been kept long enough.
     ///
     /// - Parameters:

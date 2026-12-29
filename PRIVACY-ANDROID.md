@@ -165,8 +165,8 @@ described in the next section.
   listening. It is kept in the app's local database, which is backed up with
   the app's preferences. A line is removed after 30 days, or sooner in a book with more than a
   thousand of them. You can choose what is kept, turn it off or clear it in
-  Settings › Sync history. It is cleared when you sign out, and a book
-  you added yourself takes its own with it when you remove it. It is never sent
+  Settings › Sync history. Signing out clears it for your server's books. A book
+  you added yourself keeps its own until you remove the book. It is never sent
   anywhere, your own server included.
 - **Your reading preferences** — typeface, text size, page colour, playback speed
   and control mappings.

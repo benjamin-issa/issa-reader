@@ -24,6 +24,8 @@ import com.benjaminissa.issareader.playback.ControlSurface
 import com.benjaminissa.issareader.playback.ListenerMove
 import com.benjaminissa.issareader.playback.PlaybackDriving
 import com.benjaminissa.issareader.playback.SleepTimer
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
@@ -127,20 +129,31 @@ class BookHistory internal constructor(private val app: AppModel) {
 
     // The reader
 
-    /** What an open book tells of itself. */
-    internal fun ofReader(bookUuid: String): ReaderHistory = object : ReaderHistory {
+    /**
+     * What an open book tells of itself.
+     *
+     * @param isCurrent whether the account the book was opened under is still
+     *   the one signed in. Its screen closes after the next one has arrived,
+     *   and closing is a line.
+     */
+    internal fun ofReader(bookUuid: String, isCurrent: () -> Boolean): ReaderHistory = object : ReaderHistory {
         private val isPlaying: Boolean get() = app.openReader(bookUuid)?.isPlaying == true
 
         private fun mode() = if (isPlaying) modeOfVoice(bookUuid) else HistoryMode.READING
 
         private fun from() = if (isPlaying) source() else HistorySource.DEVICE
 
-        override fun opened(place: HistoryPlace) = recorder.opened(bookUuid, place)
-        override fun closed(place: HistoryPlace) = recorder.closed(bookUuid, place)
-        override fun moving(destination: String, place: HistoryPlace) {
-            if (!isGoingBack) recorder.moving(bookUuid, destination, mode(), from(), place)
+        override fun opened(place: HistoryPlace): (HistoryPlace) -> Unit =
+            if (isCurrent()) recorder.opened(bookUuid, place) else { _ -> }
+        override fun closed(place: HistoryPlace) {
+            if (isCurrent()) recorder.closed(bookUuid, place)
         }
-        override fun passing(place: HistoryPlace) = recorder.passing(bookUuid, mode(), from(), place)
+        override fun moving(destination: String, place: HistoryPlace) {
+            if (isCurrent() && !isGoingBack) recorder.moving(bookUuid, destination, mode(), from(), place)
+        }
+        override fun passing(place: HistoryPlace) {
+            if (isCurrent()) recorder.passing(bookUuid, mode(), from(), place)
+        }
     }
 
     // The server
@@ -197,14 +210,13 @@ class BookHistory internal constructor(private val app: AppModel) {
 
     /**
      * The same, where the server was asked for one book's place alone: as the
-     * book opens, which goes to whichever place is newer without asking.
+     * book opens, which goes to whichever place wins without asking.
      */
     internal fun serverPlaced(bookUuid: String, theirs: StoredPosition?) {
         val book = app.books.firstOrNull { it.uuid == bookUuid } ?: return
         theirs ?: return
-        val mine = book.position
-        val kept = if (mine == null || theirs.timestamp > mine.timestamp) theirs else mine
-        serverAnswered(listOf(book), listOf(book.copy(position = theirs)), listOf(book.copy(position = kept)), ProgressService.now())
+        val answer = book.copy(position = theirs)
+        serverAnswered(listOf(book), listOf(answer), listOf(book.reconciled(answer)), ProgressService.now())
     }
 
     private fun place(position: StoredPosition): HistoryPlace = HistoryPlace(
@@ -249,10 +261,13 @@ class BookHistory internal constructor(private val app: AppModel) {
         if (bookUuid != null) {
             store(bookUuid)?.let { store -> runCatchingCancellable { store.clearHistory(bookUuid) } }
         } else {
-            for (store in listOfNotNull(app.historyStore, localStore())) runCatchingCancellable { store.clearHistory() }
+            for (store in listOfNotNull(app.historyStore, localStore())) {
+                runCatchingCancellable { store.clearHistory() }
+                store.clearHistoryElsewhere()
+            }
         }
         recorder.forget(bookUuid)
-        returned = null
+        dismissReturned()
         revision += 1
     }
 
@@ -261,16 +276,23 @@ class BookHistory internal constructor(private val app: AppModel) {
      * deleted, or they would be written after.
      */
     internal suspend fun accountIsLeaving() {
-        returned = null
-        couldNotReturn = null
+        dismissReturned()
         recorder.settle()
         recorder.forget()
     }
 
     // Going back
 
-    /** A way back just taken, for the "Undo" beside it. */
-    data class Returned(val bookUuid: String, val to: HistoryPlace, val from: HistoryPlace)
+    /**
+     * A way back just taken, for the "Undo" beside it.
+     *
+     * @property heard where the audiobook was, and [read] the page: a book with
+     *   both has a place in each.
+     * @property at when, by [now].
+     */
+    data class Returned(val bookUuid: String, val to: HistoryPlace, val heard: HistoryPlace?, val read: HistoryPlace?, val at: Double)
+
+    private var offerEnds: Job? = null
 
     var returned: Returned? by mutableStateOf(null)
         private set
@@ -284,20 +306,39 @@ class BookHistory internal constructor(private val app: AppModel) {
 
     /** [goBack], on the app's own scope: the sheet it was asked from is closing. */
     fun goBackSoon(bookUuid: String, to: HistoryPlace) {
-        returned = null
-        couldNotReturn = null
-        app.scope.launch { if (!goBack(bookUuid, to)) couldNotReturn = bookUuid }
+        dismissReturned()
+        app.scope.launch {
+            if (goBack(bookUuid, to)) return@launch
+            couldNotReturn = bookUuid
+            endOfferInTime()
+        }
     }
+
+    private fun endOfferInTime() {
+        offerEnds?.cancel()
+        offerEnds = app.scope.launch {
+            delay(OFFER_MILLIS.toLong())
+            returned = null
+            couldNotReturn = null
+        }
+    }
+
+    /** Whether a place not found in the audiobook may yet be in the book's pages, which are not open to look in. */
+    fun mayBeInThePages(bookUuid: String): Boolean =
+        app.listeningBook?.let { it.uuid == bookUuid && it.isReadable } == true && app.openReader(bookUuid) == null
 
     fun undoSoon() {
         app.scope.launch { undo() }
     }
 
-    /** Where the book is now, whichever has it: the audiobook, or the page. */
-    private fun currentPlace(bookUuid: String): HistoryPlace? {
-        val listening = app.listening
-        val book = app.listeningBook
-        if (listening != null && book?.uuid == bookUuid) return place(listening, book)
+    /** Where the audiobook of a book is now, if it is in the player. */
+    private fun heardPlace(bookUuid: String): HistoryPlace? {
+        val listening = app.listening ?: return null
+        return app.listeningBook?.takeIf { it.uuid == bookUuid }?.let { place(listening, it) }
+    }
+
+    /** Where its page is, if it is open. */
+    private fun readPlace(bookUuid: String): HistoryPlace? {
         val reader = app.openReader(bookUuid) ?: return null
         return if (reader.isPlaying) reader.historyPlaceOfVoice() else reader.placeToSave()?.let(reader::historyPlace)
     }
@@ -309,22 +350,29 @@ class BookHistory internal constructor(private val app: AppModel) {
      * @return false when the book would not go there.
      */
     suspend fun goBack(bookUuid: String, to: HistoryPlace): Boolean {
-        val from = currentPlace(bookUuid) ?: return false
-        val listening = app.listeningBook?.uuid == bookUuid
-        val mode = if (listening || app.openReader(bookUuid)?.isPlaying == true) modeOfVoice(bookUuid) else HistoryMode.READING
+        val heard = heardPlace(bookUuid)
+        val read = readPlace(bookUuid)
+        // An audiobook left paused stays in the player while its reader turns
+        // pages: the place they are leaving is the one in front of them.
+        val isAudiobooks = heard != null && (app.listening?.player?.isPlaying == true || !app.isReading(bookUuid))
+        val from = (if (isAudiobooks) heard ?: read else read ?: heard) ?: return false
+        val mode = if (isAudiobooks || app.openReader(bookUuid)?.isPlaying == true) modeOfVoice(bookUuid) else HistoryMode.READING
         val source = if (mode == HistoryMode.READING) HistorySource.DEVICE else source()
-        if (!move(bookUuid, to)) return false
+        if (!move(bookUuid, heard = to, read = to)) return false
         recorder.wentBack(bookUuid, from, mode, source)
         playing(bookUuid)?.let { (coordinator, book) -> rateChanged(coordinator, book, isPlaying = true) }
-        returned = Returned(bookUuid, to, from)
+        returned = Returned(bookUuid, to, heard, read, now())
+        endOfferInTime()
         return true
     }
 
     /** Puts the book where it was before the last way back, which then never was. */
     suspend fun undo() {
         val last = returned ?: return
-        returned = null
-        if (move(last.bookUuid, last.from)) recorder.tookBackGoingBack(last.bookUuid, playing(last.bookUuid) != null)
+        dismissReturned()
+        // A device asleep counts no time, and its clock does.
+        if (now() - last.at > OFFER_MILLIS) return
+        if (move(last.bookUuid, last.heard, last.read)) recorder.tookBackGoingBack(last.bookUuid, playing(last.bookUuid) != null)
     }
 
     /** What is playing a book aloud now, if anything is. */
@@ -337,20 +385,29 @@ class BookHistory internal constructor(private val app: AppModel) {
     }
 
     fun dismissReturned() {
+        offerEnds?.cancel()
         returned = null
         couldNotReturn = null
     }
 
-    private suspend fun move(bookUuid: String, to: HistoryPlace): Boolean {
+    /** Moves the audiobook, and the page where it is open: the two would otherwise save over each other. */
+    private suspend fun move(bookUuid: String, heard: HistoryPlace?, read: HistoryPlace?): Boolean {
         isGoingBack = true
         try {
-            val heard = app.listeningBook?.uuid == bookUuid && app.returnListening(to)
-            // The page too, where it is open: the two would otherwise save
-            // over each other.
-            val read = app.openReader(bookUuid)?.goBack(to) == true
-            return heard || read
+            val hasHeard = heard != null && app.listeningBook?.uuid == bookUuid && app.returnListening(heard)
+            val hasRead = read != null && app.openReader(bookUuid)?.goBack(read) == true
+            return hasHeard || hasRead
         } finally {
             isGoingBack = false
         }
+    }
+
+    companion object {
+        /**
+         * How long the offer to undo stands. The words on screen go sooner.
+         * This is for the ones that went with their screen, and would be there
+         * again when the book is next opened, with a place long left.
+         */
+        const val OFFER_MILLIS: Double = 60.0 * 1000
     }
 }

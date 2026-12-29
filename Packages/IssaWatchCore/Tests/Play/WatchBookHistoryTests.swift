@@ -155,6 +155,41 @@ struct WatchBookHistoryTests {
         await rig.tearDown()
     }
 
+    /// The Action button can have a book open before the library has said who
+    /// is signed in; and a sign-out leaves the book in the wearer's ears.
+    @Test("a sign-in that comes later is where the history is kept, and a sign-out leaves nothing in it")
+    func theSignInComesAndGoes() async throws {
+        let rig = await Rig()
+        try rig.claimLengths([30, 30, 30, 24_000, 24_000, 24_000])
+        rig.sound.answer = SoundActivation(activated: true, route: .speaker)
+        await rig.session.open()
+        await rig.session.skip(by: 30.05)
+        #expect(!rig.session.history.isOffered)
+
+        try await rig.signIn(holding: nil)
+        await rig.session.libraryChanged()
+        #expect(rig.session.history.isOffered)
+        rig.time.advance(by: 60)
+        await rig.session.skip(by: 30)
+        #expect(await Self.rows(rig) == [.beforeSkip])
+
+        // Signed out as the app does it: let go of, and then cleared.
+        let store = try #require(await rig.fakes.sync.library()).store
+        rig.time.advance(by: 60)
+        await rig.session.skip(by: -15)
+        await rig.fakes.sync.signIn(nil)
+        await rig.session.libraryChanged()
+        #expect(try await store.history(of: Self.bookID).count == 2, "what was told before is written before")
+        try await store.clearAccountData()
+        #expect(!rig.session.history.isOffered)
+        rig.time.advance(by: 60)
+        await rig.session.play(chapter: 3)
+        #expect(await Self.rows(rig) == [])
+        #expect(try await store.history(of: Self.bookID).isEmpty, "a line outlived the sign-out")
+        await rig.session.settle()
+        await rig.tearDown()
+    }
+
     @Test("a Watch with no sign-in has nowhere to keep a history, and offers none")
     func signedOut() async throws {
         let rig = await Rig()

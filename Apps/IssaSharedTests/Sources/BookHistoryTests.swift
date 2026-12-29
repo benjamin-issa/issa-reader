@@ -44,15 +44,19 @@ struct BookHistoryTests {
         let nowPlaying = NowPlayingController()
         let coordinator: AudiobookCoordinator
 
-        init() throws {
+        static func audiobook() -> AudiobookCoordinator {
             let tracks = (0 ..< 3).map { "t\($0).wav" }
-            coordinator = AudiobookCoordinator(
+            return AudiobookCoordinator(
                 manifest: AudiobookManifest(
                     metadata: .init(title: ["und": "A Book"]),
                     readingOrder: tracks.enumerated().map { index, href in
                         .init(href: href, type: "audio/wav", title: "Chapter \(index + 1)", duration: 1_000)
                     }),
                 source: .files(Dictionary(uniqueKeysWithValues: tracks.map { ($0, SilentAudio.url) })))
+        }
+
+        init() throws {
+            coordinator = Self.audiobook()
             app.useStore(try LibraryStore(serverKey: "history", directory: directory))
             app.books = [book]
             app.rebuildDerived()
@@ -168,6 +172,56 @@ struct BookHistoryTests {
             #expect(it.app.history.returned == nil)
             #expect(await Self.lines(it.app, it.book.uuid).map(\.id) == started.map(\.id), "it never was")
         }
+    }
+
+    /// The words went with their screen, and would be there again when the book
+    /// is next opened: Undo then took the reader back to a place long left, and
+    /// saved it as their choice.
+    @Test("Undo is not offered for long")
+    func undoLapses() async throws {
+        let it = try Listening()
+        defer { it.tearDown() }
+        Self.at(-700_000, it.app)
+        it.coordinator.player.play()
+        await it.coordinator.seek(toBookProgress: 1_400 / 3_000)
+        await it.coordinator.seek(toBookProgress: 2_400 / 3_000)
+        let place = try #require(await Self.lines(it.app, it.book.uuid).last { $0.kind == .beforeMove }).place
+        #expect(await it.app.history.goBack(it.book.uuid, to: place))
+        let there = it.coordinator.bookTime
+
+        Self.at(-600_000, it.app)
+        await it.app.history.undo()
+        #expect(abs(it.coordinator.bookTime - there) < 8, "a place long left is not gone back to")
+        #expect(it.app.history.returned == nil)
+    }
+
+    /// Listening, a place that was read is found through the overlay the audio
+    /// was begun with: the book itself is not open. With none, the words say
+    /// where to look, and not that the place is gone.
+    @Test("a place that was read is found in the audio")
+    func aReadPlaceIsFoundInTheAudio() async throws {
+        let it = try await Stage()
+        defer { it.tearDown() }
+        try await it.open()
+        let timeline = try #require(it.model.timeline)
+        let entry = try #require(timeline.exactEntry(forFragment: "c2s5", inDocument: PageMoveTests.href(2)))
+        let book = SharedFixtures.book("Another Book", uuid: UUID().uuidString.lowercased())
+        let audio = AudiobookCoordinator(
+            manifest: AudiobookManifest(
+                metadata: .init(title: ["und": "Another Book"]),
+                readingOrder: [.init(href: entry.audioHref, type: "audio/wav", title: "One", duration: 90)]),
+            source: .files([entry.audioHref: SilentAudio.url]))
+        it.app.books.append(book)
+        it.app.rebuildDerived()
+        let read = HistoryPlace(locator: PageMoveTests.place(2, "c2s5", at: 1).locator)
+
+        it.app.installListening(audio, book: book)
+        #expect(await !it.app.history.goBack(book.uuid, to: read), "nowhere to be found without the overlay")
+        #expect(it.app.history.mayBeInThePages(book.uuid))
+
+        it.app.installListening(audio, book: book, timeline: timeline)
+        #expect(await it.app.history.goBack(book.uuid, to: read))
+        #expect(abs(audio.bookTime - entry.start) < 0.5)
     }
 
     @Test("nothing is kept when the reader turned it off")
@@ -325,7 +379,111 @@ struct BookHistoryTests {
         #expect(model.readalong?.activeEntry?.textHref == PageMoveTests.href(1))
     }
 
+    /// A reader who turned Follow narration off named the place all the same.
+    @Test("going back turns the page, though it does not follow the voice")
+    func goingBackTurnsThePage() async throws {
+        let it = try await Stage()
+        defer { it.tearDown() }
+        Self.at(-700_000, it.app)
+        try await it.open()
+        let model = it.model, uuid = it.opening.book.uuid
+        model.style.followNarration = false
+        let readalong = try #require(model.readalong)
+        await model.cueNarration(toBookProgress: 5.5 / 90)
+        await model.togglePlayback()
+        readalong.player.pause()
+        let heard = try #require(await Self.lines(it.app, uuid).last { $0.kind == .started }).place
+        for _ in 0 ..< 3 { await model.nextPage() }
+        let page = try #require(model.layout?.page(containingFragment: "c1s5")?.index)
+        try #require(page < model.pageIndex && model.chapterIndex == 0, "it has to be on another page of the chapter")
+
+        #expect(await it.app.history.goBack(uuid, to: heard))
+        #expect(readalong.activeEntry?.fragmentID == "c1s5", "the voice")
+        #expect(model.chapterIndex == 0 && model.pageIndex == page, "and the page")
+    }
+
+    /// A book with an audiobook of its own: that one stays in the player,
+    /// paused, while its reader turns pages. Undo takes them back to the page
+    /// they left, and not to where the audio was.
+    @Test("going back on the page leaves the page, whatever is paused in the player")
+    func goingBackOnThePage() async throws {
+        let it = try await Stage()
+        defer { it.tearDown() }
+        try await it.open()
+        let model = it.model, uuid = it.opening.book.uuid
+        let audio = Listening.audiobook()
+        await audio.seek(toBookProgress: 0.9)
+        it.app.installListening(audio, book: it.opening.book, reading: .audiobook)
+        let heard = audio.bookTime
+        await model.nextPage()
+        let page = model.pageIndex
+        await model.go(toChapter: 2)
+        let last = model.pageIndex
+        let read = try #require(await Self.lines(it.app, uuid).last { $0.kind == .beforeMove }).place
+
+        #expect(await it.app.history.goBack(uuid, to: read))
+        #expect(model.chapterIndex == 0 && model.pageIndex == page)
+        let line = try #require(await Self.lines(it.app, uuid).last)
+        #expect(line.kind == .wentBack)
+        #expect(line.place.chapter == "Chapter 3" && line.place.audioHref == nil, "the page they left, and not the audio's place")
+        #expect(line.mode == .reading)
+
+        await it.app.history.undo()
+        #expect(model.chapterIndex == 2 && model.pageIndex == last)
+        #expect(abs(audio.bookTime - heard) < 1, "the audio stays where it was")
+    }
+
     // MARK: - The server
+
+    /// A page turned with no signal is newer than the place the server turns
+    /// out to hold, and gives way to it where that is further on: the history
+    /// says what happened, not what the clocks say.
+    @Test("a place the server was never asked about gives way, and the history says so")
+    func anUncheckedPlaceGivesWay() async throws {
+        let it = try await Stage()
+        defer { it.tearDown() }
+        let uuid = it.opening.book.uuid
+        func locator(_ progress: Double) -> ReadiumLocator {
+            ReadiumLocator(
+                href: PageMoveTests.href(1), type: "application/xhtml+xml",
+                locations: .init(progression: progress, totalProgression: progress))
+        }
+        var here = StoredPosition(locator: locator(0.01), timestamp: 9_000)
+        here.unchecked = true
+        let index = try #require(it.app.books.firstIndex { $0.uuid == uuid })
+        it.app.books[index].position = here
+        it.app.rebuildDerived()
+        let tell = try #require(it.model.onServerPlace)
+        tell(StoredPosition(locator: locator(0.6), timestamp: 5_000))
+        #expect(it.app.bookByUUID[uuid]?.progress == 0.6, "the server's place was taken")
+
+        #expect(await waitUntil { await Self.lines(it.app, uuid).count == 2 })
+        let lines = await Self.lines(it.app, uuid)
+        #expect(lines.map(\.kind) == [.placeBefore, .serverPlace])
+        #expect(lines.map(\.place.progress) == [0.01, 0.6])
+    }
+
+    /// The libraries of other servers stay on the device when it moves to
+    /// another, and "all" is all of them.
+    @Test("clearing reaches the libraries of other servers")
+    func clearingReachesOtherLibraries() async throws {
+        let it = try await Stage()
+        defer { it.tearDown() }
+        let uuid = UUID().uuidString.lowercased()
+        let line = HistoryEvent(
+            bookUUID: uuid, at: ProgressService.now(), kind: .tick,
+            place: HistoryPlace(locator: PageMoveTests.place(1, "c1s5", at: 1).locator))
+        let others = try ["https://one.example", "https://two.example"].map {
+            try LibraryStore(serverKey: $0, directory: it.directory)
+        }
+        let own = try #require(it.app.store)
+        for store in others + [own] { _ = try await store.addHistory(line) }
+
+        await it.app.history.clear()
+
+        #expect(await Self.lines(it.app, uuid).isEmpty)
+        for store in others { #expect(try await store.history(of: uuid).isEmpty) }
+    }
 
     @Test("another device's place is told with the one it replaced, and an older one with the one that stayed")
     func anotherDevicesPlace() async throws {

@@ -305,7 +305,7 @@ fun ReaderView(
             // theme or type size, which leaves the reader looking at it.
             val isRebuilding = context.findActivity()?.isChangingConfigurations == true
             if (!isRebuilding) model.readerLeft()
-            model.setReaderVisible(false)
+            model.setReaderVisible(false, isRebuilding)
             environment.appScope.launch { model.saveProgress() }
             // Released only if nothing is playing it, and a turn later, so the
             // release does not land inside the update that closed this screen.

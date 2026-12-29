@@ -46,9 +46,16 @@ public final class WatchBookHistory {
         self.place = place
     }
 
-    /// The book has opened, with this library behind it.
+    /// The book has opened with this library behind it, or the Watch has
+    /// signed in or out with the book open: from here on its lines are kept
+    /// there, and with none nowhere. What was told before is on disk by the
+    /// time this returns, so that a library let go of is written to no more.
     func begin(in store: LibraryStore?, settings: WatchSettings) async {
-        self.store = store
+        if self.store !== store {
+            self.store = store
+            await recorder.settle()
+            recorder.forget(bookID)
+        }
         await follow(settings)
     }
 

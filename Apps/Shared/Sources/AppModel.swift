@@ -648,6 +648,11 @@ public final class AppModel {
         if let account = UserDefaults.standard.string(forKey: Self.accountKey(for: url)) {
             try? await store?.setAccount(account)
         }
+        // What the libraries of other servers kept goes in time too, whether
+        // or not they are ever opened again.
+        Task { [store] in
+            await store?.clearHistoryElsewhere(before: ProgressService.now() - HistoryRecorder.keptMilliseconds)
+        }
         // A session again means the widget may be written again.
         currentBookPublisher.resume()
         await reopenMutationQueue()
@@ -3253,7 +3258,9 @@ public final class AppModel {
         _ coordinator: AudiobookCoordinator, book: Book,
         reading format: BookContentService.Format? = .readaloud,
         standIn: StandIn? = nil,
+        timeline: SMILTimeline? = nil,
     ) {
+        listeningTimeline = timeline
         listening = coordinator
         listeningBook = book
         listeningFormat = format
@@ -3776,7 +3783,11 @@ public final class AppModel {
     ///   the model — so no mini player, lock screen or sleep timer.
     private func installSharedHooks(on model: ReaderModel, generation: Int?) {
         let bookUUID = model.book.uuid
-        model.history = history.ofReader(bookUUID)
+        // Fenced to the account, as the saves are. A book of the reader's own
+        // has no fence.
+        model.history = history.ofReader(bookUUID) { [weak self] in
+            generation == nil || self?.catalogueGeneration == generation
+        }
         model.onVisibilityChanged = { [weak self] visible in
             self?.setReaderVisible(bookUUID, visible)
         }
@@ -3809,7 +3820,7 @@ public final class AppModel {
                     // longer applies, and the saves it was holding go out: an
                     // hour of listening must not go unsaved behind an alert
                     // nobody answered.
-                    readers[bookUUID]?.withdrawLatestPlaceCheck(releasingHold: true)
+                    readers[bookUUID]?.voiceStarted()
                     narrationDidStart(for: bookUUID)
                 }
                 // Not inside the `rate > 0` branch, which is what this observer
@@ -3821,6 +3832,7 @@ public final class AppModel {
                 // about. `AudioPlayer.pause()` writes `isPlaying` before it
                 // notifies, so the value read here is already the new one.
                 updateScreenAwake()
+                if rate <= 0 { readers[bookUUID]?.voiceStopped() }
             }
             // On a cold open the extraction finishes long after the screen
             // appeared, so the reader was not yet somewhere the car could hand
@@ -4518,6 +4530,10 @@ public final class AppModel {
     /// other session.
     private(set) var listeningStandIn: StandIn?
 
+    /// The book's media overlay, where the start of its audio had one: what
+    /// turns a place that was read into a place in the audio.
+    private var listeningTimeline: SMILTimeline?
+
     /// Whether the listening writer may record a place on the server for the
     /// engine in the slot. False only for a stand-in with no kept manifest of
     /// the file's length: it writes nothing, and resumes from the stored place.
@@ -4751,6 +4767,7 @@ public final class AppModel {
         listening = coordinator
         listeningBook = book
         listeningStandIn = standIn
+        listeningTimeline = timeline ?? readers[book.uuid]?.timeline
         // Which file this engine will actually be reading, taken from the
         // source rather than guessed later: `.files` is the read-along's own
         // extracted chunks, `.local` is the single downloaded upload, and a
@@ -4957,6 +4974,7 @@ public final class AppModel {
         listening?.player.pause()
         listening = nil
         listeningBook = nil
+        listeningTimeline = nil
         listeningFormat = nil
         listeningPausedAt = nil
     }
@@ -5186,7 +5204,7 @@ public final class AppModel {
         // the anchor is the exact half.
         let anchor = place.anchor(now: now / 1000 + 1)
         let stored = StoredPosition(locator: place.locator, timestamp: now)
-        let timeline = readers[book.uuid]?.timeline
+        let timeline = listeningTimeline ?? readers[book.uuid]?.timeline
         var resolution = ListeningResume.resolve(
             anchor: anchor, stored: stored, timeline: timeline, manifest: coordinator.manifest)
         if let standIn = listeningStandIn {
@@ -6371,7 +6389,7 @@ public final class AppModel {
                 }
                 if let store { Task { try? await store.deleteAudioAnchor(forBook: old.uuid) } }
             }
-            readers[old.uuid]?.checkLatestPlace(force: true)
+            readers[old.uuid]?.checkLatestPlace(owing: place)
             if listeningBook?.uuid == old.uuid, old.position != nil || startedWithNoPlace == old.uuid {
                 prepareListeningGuard(for: book, trusted: false)
             }

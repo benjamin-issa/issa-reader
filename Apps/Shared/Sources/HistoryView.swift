@@ -279,7 +279,7 @@ private struct StandingCard: View {
         if case let .upToDate(at) = standing {
             return at.map { "Last saved there \(time.lastSaved($0))" } ?? "No place saved there yet"
         }
-        return "Your place is safe on this \(LocalDevice.noun). It will be sent when you’re back online."
+        return "Your place is safe on this \(LocalDevice.noun). It will be sent when your server can be reached."
     }
 
     var body: some View {

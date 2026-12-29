@@ -2,6 +2,7 @@ package com.benjaminissa.issareader.core.store
 
 import com.benjaminissa.issareader.core.IssaJson
 import com.benjaminissa.issareader.core.StorageRoot
+import com.benjaminissa.issareader.core.diagnostics.IssaLog
 import com.benjaminissa.issareader.core.model.Annotation
 import com.benjaminissa.issareader.core.model.AudioAnchor
 import com.benjaminissa.issareader.core.model.Book
@@ -327,6 +328,30 @@ class LibraryStore(
                 return@writing
             }
             db.execute("DELETE FROM history WHERE bookUUID = ?", bookUuid)
+        }
+    }
+
+    /**
+     * Deletes the history in the libraries kept beside this one: those of the
+     * servers the device has been moved away from, whose files stay for when
+     * it is moved back.
+     *
+     * @param before the oldest line to keep, in milliseconds since 1970; null
+     *   to keep none.
+     */
+    suspend fun clearHistoryElsewhere(before: Double? = null) = withContext(io) {
+        val files = url.parentFile?.listFiles { file -> file.name.startsWith("library-") && file.extension == "sqlite" && file.name != url.name }
+        for (file in files.orEmpty()) {
+            runCatching {
+                SqliteDatabase(file.path, busyTimeoutMillis = 5000).use { other ->
+                    other.write { db ->
+                        // A library last opened by a build that kept none has no such table.
+                        if (db.queryOne("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'history'") { true } == true) {
+                            db.execute("DELETE FROM history WHERE at < ?", before ?: Double.MAX_VALUE)
+                        }
+                    }
+                }
+            }.onFailure { IssaLog.failure("clear another library's history", it) }
         }
     }
 

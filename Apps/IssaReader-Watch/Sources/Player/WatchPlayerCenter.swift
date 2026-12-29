@@ -141,6 +141,12 @@ final class WatchPlayerCenter {
         await player.close(savingPlace: savingPlace)
     }
 
+    /// The Watch's copy of the library is another one now, or gone: the open
+    /// book's history follows it.
+    func libraryChanged() async {
+        await player?.session.libraryChanged()
+    }
+
     /// Lets go of every place the Watch has kept, and of the book that is
     /// open: another reader has signed in, and where the last one left each
     /// book is not theirs to start from or to have written into their

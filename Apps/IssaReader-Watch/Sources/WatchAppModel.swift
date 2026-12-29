@@ -742,6 +742,7 @@ final class WatchAppModel {
         } catch {
             IssaLog.failure("open watch store", error)
         }
+        await player.libraryChanged()
     }
 
     /// The session for this library is over. Its downloads stop; the books
@@ -779,9 +780,13 @@ final class WatchAppModel {
         books = [:]
         libraryState = .idle
         covers.prune(keeping: Set(shelf.shelf.onWatch.map(\.id)))
-        try? await store?.clearAccountData()
+        // Let go of first: a book still playing keeps its history in it, and
+        // a line written after the clearing would outlive the sign-out.
+        let leaving = store
         store = nil
         storeServer = nil
+        await player.libraryChanged()
+        try? await leaving?.clearAccountData()
     }
 
     /// The wearer has read the news: OK, or the sheet closed.

@@ -133,7 +133,12 @@ extension ReaderModel {
             let time = sentence.cumulativeEnd - length + min(max(anchor.offset - sentence.start, 0), length)
             guard let progress = (time / readalong.totalDuration).asProgression else { return false }
             await cueNarration(toBookProgress: progress)
-            if readalong.activeEntry != nil { return true }
+            if readalong.activeEntry != nil {
+                // The page as well, whatever the setting that has it follow
+                // the voice: the reader named this place.
+                await turnToNarration(origin: .chosen)
+                return true
+            }
         }
         let landing = Self.resolveLanding(
             stored: place.locator, storedAt: Date(timeIntervalSince1970: now / 1000), anchor: anchor,

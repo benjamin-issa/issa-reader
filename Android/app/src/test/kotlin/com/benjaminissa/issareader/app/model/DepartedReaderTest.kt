@@ -14,6 +14,8 @@ import com.benjaminissa.issareader.app.reader.ReaderModel
 import com.benjaminissa.issareader.core.model.Annotation
 import com.benjaminissa.issareader.core.model.AudioAnchor
 import com.benjaminissa.issareader.core.model.ReadiumLocator
+import com.benjaminissa.issareader.core.sync.HistoryEvent
+import com.benjaminissa.issareader.core.sync.HistoryPlace
 import com.benjaminissa.issareader.playback.ListeningHandoff
 import kotlinx.coroutines.async
 import kotlinx.coroutines.yield
@@ -197,6 +199,44 @@ class DepartedReaderTest : AppSuite() {
             assertNull("the departed account's book was published as the arriving one's", publisher.owner)
         } finally {
             opened.directory.deleteRecursively()
+            fixture.tearDown()
+        }
+    }
+
+    /**
+     * The history. The screen of a departed reader closes after the exit, and
+     * closing is a line: it was written into the arriving account's history,
+     * with the departed account's place in it.
+     */
+    @Test
+    fun aDepartedReaderAddsNothingToTheHistory() = mainTest {
+        val fixture = HandOverFixture.storing("token-B")
+        val app = fixture.app
+        app.currentBookPublisher = CurrentBookPublisher(fixture.scope)
+        app.phase = AppModel.Phase.READY
+        val session = checkNotNull(app.session)
+        val model = app.reader(checkNotNull(app.bookByUuid[first]), session)
+        val told = checkNotNull(model.history) { "the app's reader has to tell the history" }
+        val place = HistoryPlace(HandOverFixture.locator(0.6))
+        suspend fun lines(): List<HistoryEvent.Kind> {
+            app.history.recorder.settle()
+            return app.history.events(first).map { it.kind }
+        }
+        try {
+            // The control: while its account is signed in, its screen tells.
+            told.opened(place)
+            assertEquals(listOf(HistoryEvent.Kind.OPENED), lines())
+
+            app.resumeStoredSession()
+            assertEquals("reader-B", HandOverFixture.reader(app.session))
+            val before = lines()
+            told.closed(place)
+            told.opened(place)
+            told.moving("Chapter Two", place)
+            told.passing(place)
+
+            assertEquals("A's reading was told as B's", before, lines())
+        } finally {
             fixture.tearDown()
         }
     }
