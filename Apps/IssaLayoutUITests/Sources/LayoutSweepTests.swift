@@ -1121,7 +1121,9 @@ final class LayoutSweepTests: XCTestCase {
         XCTAssertLessThanOrEqual(send.frame.maxX, reference.window.maxX + 0.5)
         capture(app, "askLongQuestion")
 
-        field.typeText(" " + long + " " + long)
+        // Past six lines on the widest sheet too: on an iPad three of these
+        // are five lines, and the next one still had room to grow.
+        field.typeText(String(repeating: " " + long, count: 4))
         let most = field.frame.height
         field.typeText(" " + long)
         XCTAssertEqual(field.frame.height, most, accuracy: 1, "the field grows past its last line")

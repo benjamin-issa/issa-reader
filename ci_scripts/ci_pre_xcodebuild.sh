@@ -20,6 +20,11 @@ case "${CI_START_CONDITION:-}:${CI_XCODEBUILD_ACTION:-}" in
         exec "${CI_PRIMARY_REPOSITORY_PATH:?}/scripts/ci-release-checks.sh" ;;
 esac
 
+# For now: a push runs again, on the Apple TV's machine, the screen tests that
+# failed in the release checks. The Mac's runs the player's suite by itself.
+[ "${CI_XCODEBUILD_ACTION:-}:${CI_PRODUCT_PLATFORM:-}" != build:tvOS ] \
+    || ISSA_RECHECK=1 exec "${CI_PRIMARY_REPOSITORY_PATH:?}/scripts/ci-release-checks.sh"
+
 [ "${CI_XCODEBUILD_ACTION:-}" = build ] || exit 0
 [ "${CI_PRODUCT_PLATFORM:-}" = macOS ] || exit 0
 

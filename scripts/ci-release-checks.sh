@@ -77,6 +77,13 @@ export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1
 brew install xcodegen
 python3 -m pip install --quiet --user pillow
 
+if [ -n "${ISSA_RECHECK:-}" ]; then
+    check scripts/layout-sweep.sh \
+        --only LayoutSweepTests/testAskFieldGrows,LayoutSweepTests/testWithoutStorytellerScreens,LayoutSweepTests/testWatchScreens \
+        iphone-17-pro,iphone-duo-outer,ipad-a16
+    exit
+fi
+
 case "${CI_PRODUCT_PLATFORM:-}" in
 macOS)
     for book in pw2 pw3 pw3-loop pw3-beta{61,59,56,49,46,40} pw3-loop-beta{61,59,56,49,46,40}; do
