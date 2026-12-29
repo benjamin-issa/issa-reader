@@ -38,6 +38,20 @@
          </BuildActionEntry>
          <BuildActionEntry
             buildForTesting = "YES"
+            buildForRunning = "NO"
+            buildForProfiling = "NO"
+            buildForArchiving = "NO"
+            buildForAnalyzing = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "41FE131E07F8B01675EA7A44"
+               BuildableName = "IssaPlayerUITests.xctest"
+               BlueprintName = "IssaPlayerUITests"
+               ReferencedContainer = "container:IssaReader.xcodeproj">
+            </BuildableReference>
+         </BuildActionEntry>
+         <BuildActionEntry
+            buildForTesting = "YES"
             buildForRunning = "YES"
             buildForProfiling = "YES"
             buildForArchiving = "YES"
@@ -90,6 +104,17 @@
                BlueprintIdentifier = "88D6D9FE2475425C48CED7A3"
                BuildableName = "IssaSharedTests.xctest"
                BlueprintName = "IssaSharedTests"
+               ReferencedContainer = "container:IssaReader.xcodeproj">
+            </BuildableReference>
+         </TestableReference>
+         <TestableReference
+            skipped = "NO"
+            parallelizable = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "41FE131E07F8B01675EA7A44"
+               BuildableName = "IssaPlayerUITests.xctest"
+               BlueprintName = "IssaPlayerUITests"
                ReferencedContainer = "container:IssaReader.xcodeproj">
             </BuildableReference>
          </TestableReference>

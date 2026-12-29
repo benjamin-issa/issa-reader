@@ -10,6 +10,20 @@
       <BuildActionEntries>
          <BuildActionEntry
             buildForTesting = "YES"
+            buildForRunning = "NO"
+            buildForProfiling = "NO"
+            buildForArchiving = "NO"
+            buildForAnalyzing = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "41FE131E07F8B01675EA7A44"
+               BuildableName = "IssaPlayerUITests.xctest"
+               BlueprintName = "IssaPlayerUITests"
+               ReferencedContainer = "container:IssaReader.xcodeproj">
+            </BuildableReference>
+         </BuildActionEntry>
+         <BuildActionEntry
+            buildForTesting = "YES"
             buildForRunning = "YES"
             buildForProfiling = "YES"
             buildForArchiving = "YES"
@@ -72,6 +86,17 @@
                   Identifier = "PrivateCloudSpikeTests">
                </Test>
             </SkippedTests>
+         </TestableReference>
+         <TestableReference
+            skipped = "NO"
+            parallelizable = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "41FE131E07F8B01675EA7A44"
+               BuildableName = "IssaPlayerUITests.xctest"
+               BlueprintName = "IssaPlayerUITests"
+               ReferencedContainer = "container:IssaReader.xcodeproj">
+            </BuildableReference>
          </TestableReference>
       </Testables>
       <CommandLineArguments>

@@ -305,6 +305,7 @@ final class LiveServerTVTests: XCTestCase {
             Thread.sleep(forTimeInterval: 0.5)
         }
         capture(app, "playing-screen")
+        hintIsWhole(app)
         guard button.hasFocus else {
             record("syncHistory", false, "Right stopped on \"\(focusedLabel(app))\"")
             return
@@ -322,6 +323,23 @@ final class LiveServerTVTests: XCTestCase {
             remote.press(.menu)
             Thread.sleep(forTimeInterval: 1.5)
         }
+    }
+
+    /// What the remote does, beside the controls, to its last word.
+    ///
+    /// Words cut short still read in full to an accessibility query, so what
+    /// is measured is the room between them and the first control. Words that
+    /// fill the row to its end leave about 100 points there, which is what
+    /// 1.14.0's sixth control did to "Menu goes back"; whole, about 200.
+    private func hintIsWhole(_ app: XCUIApplication) {
+        let hint = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Menu goes back")).firstMatch
+        let first = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Back ")).firstMatch
+        guard hint.exists, first.exists else {
+            record("hint", false, "the playing screen has no hint, or no controls beside it")
+            return
+        }
+        let room = Int(first.frame.minX - hint.frame.maxX)
+        record("hint", room >= 150, "\(room) points between \"\(hint.label)\" and the controls")
     }
 
     /// A poster is the cover alone, and its title a text of its own under it.

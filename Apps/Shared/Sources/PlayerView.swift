@@ -545,6 +545,7 @@ public struct PlayerView: View {
         .help("Playback speed")
         #endif
         .disabled(coordinator == nil)
+        .accessibilityIdentifier("player.rate")
     }
 
     /// The timer belongs to the Now Playing controller, not this sheet — it has
@@ -602,6 +603,9 @@ public struct PlayerView: View {
             HStack(spacing: Metrics.spacing4) {
                 Image(systemName: sleepTimer?.mode == SleepTimer.Mode.off ? "moon" : "moon.fill")
                     .font(.system(size: 16))
+                    .accessibilityLabel(
+                        sleepTimer?.mode == SleepTimer.Mode.endOfChapter
+                            ? "Sleep timer, end of chapter" : "Sleep timer")
                 if let text = sleepTimer?.remainingText {
                     Text(text).font(Typography.caption.monospacedDigit())
                 }
@@ -611,6 +615,7 @@ public struct PlayerView: View {
         // On the timer, not the coordinator: an enabled moon over a nil timer
         // was a menu whose every choice silently did nothing.
         .disabled(sleepTimer == nil)
+        .accessibilityIdentifier("player.sleepTimer")
     }
 
     static func rateText(_ rate: Double) -> String {

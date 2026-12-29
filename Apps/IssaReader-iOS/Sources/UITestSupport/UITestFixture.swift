@@ -84,6 +84,7 @@ enum UITestFixture {
         app.sessionTransport = URLSession(
             configuration: ServerTransport.configuration(protocolClasses: [FixtureServer.self]))
         HistoryFixture.plantIfRequested(in: app)
+        PlayerFixture.startIfRequested(in: app)
         guard wantsCleartextOffer else { return }
         app.serverProbe = { url in
             url.scheme == "https" ? .noResponse : .answered(status: 404)

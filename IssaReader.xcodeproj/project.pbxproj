@@ -388,6 +388,7 @@
 		7B2714DD73BB1895A2A3311D /* RatingRaceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 637F48B30284CBA3CA516E23 /* RatingRaceTests.swift */; };
 		7BCF36BE93553EBABAAE4971 /* AppModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 21C5ACBCF67CDFD788D2A9C4 /* AppModel.swift */; };
 		7BD4911F2A2F93416F0E4DB6 /* DuoLayoutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4F5AB5670CF47490E38A8845 /* DuoLayoutTests.swift */; };
+		7BDAE0F8DEEEB05241944078 /* PlayerFixture.swift in Sources */ = {isa = PBXBuildFile; fileRef = 67B60EB437142486405233E3 /* PlayerFixture.swift */; };
 		7BEA4AE8B89D898C2384C065 /* AskSeriesShelf.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC779D8A00781B193D65FC53 /* AskSeriesShelf.swift */; };
 		7C44B536B950F2E9EB1026DE /* ReaderModel+Place.swift in Sources */ = {isa = PBXBuildFile; fileRef = 19D0AF00DEDD6F0CD56FAD25 /* ReaderModel+Place.swift */; };
 		7CE2557C8EF5C0E8F761669B /* ChapterListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F26535DE8E62AAD245AF2754 /* ChapterListView.swift */; };
@@ -523,6 +524,7 @@
 		A725877BD4396552CDADE73D /* ReaderModel+Links.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2451D15DD56C8473859C969 /* ReaderModel+Links.swift */; };
 		A79D62C3C2035E3DB52ED2D1 /* WidgetViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 141BC31B578F040605D5BFB3 /* WidgetViews.swift */; };
 		A7B7CA9D5F840F33CF4FBF93 /* CatalogLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = 455D4E3849832D79DCD8F39B /* CatalogLibrary.swift */; };
+		A7BD777652F488771E67AD8E /* PlayerMenuTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD8393C35D625C73C9829B2E /* PlayerMenuTests.swift */; };
 		A8AD4A55A7B93699BF3902EB /* ReaderNoteView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DDD050601F89FFB68825D6BE /* ReaderNoteView.swift */; };
 		A8F42D8313B450AB4C5A68FB /* WatchGlanceViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 184DE0806D5520DCC187F23B /* WatchGlanceViews.swift */; };
 		A94986EA542A5A874EE8F2C4 /* DownloadsSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF0288D927E95EBD6B59A45D /* DownloadsSection.swift */; };
@@ -852,6 +854,13 @@
 			remoteGlobalIDString = C2CC48442F2F56AAE766908F;
 			remoteInfo = "IssaReader-Watch";
 		};
+		D451369D9C842DA96E67AAC5 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 852DFA74EDBEBB25664BF4DB /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 073AE34F6E24099FE98C6F6D;
+			remoteInfo = "IssaReader-iOS";
+		};
 		FE09414ED1165FAE664E8BB7 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = 852DFA74EDBEBB25664BF4DB /* Project object */;
@@ -925,6 +934,7 @@
 		01014754370B4C2B33FBB8E3 /* DuoProbe.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DuoProbe.swift; sourceTree = "<group>"; };
 		012144333349FF9D1E79EEF7 /* EmptyLibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EmptyLibraryView.swift; sourceTree = "<group>"; };
 		020D4F1692EF6041D87799F7 /* PlayerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerView.swift; sourceTree = "<group>"; };
+		03313557A75BCC1E8BAB3349 /* IssaPlayerUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = IssaPlayerUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		035AAAD8C7133C53BE1FD69D /* WatchCover.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchCover.swift; sourceTree = "<group>"; };
 		038F69C33DA78405C97FE228 /* ReaderLandingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderLandingTests.swift; sourceTree = "<group>"; };
 		03C3647437B7FE9365DB4E71 /* ReadAlongInReaderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReadAlongInReaderTests.swift; sourceTree = "<group>"; };
@@ -1093,6 +1103,7 @@
 		67669DC936DDD1144332607E /* SignOutStateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SignOutStateTests.swift; sourceTree = "<group>"; };
 		67819584EF76ADE40B5E0816 /* CatalogStubs.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CatalogStubs.swift; sourceTree = "<group>"; };
 		6784D50DFEEDBC420C2D6BFE /* WatchAppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchAppDelegate.swift; sourceTree = "<group>"; };
+		67B60EB437142486405233E3 /* PlayerFixture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerFixture.swift; sourceTree = "<group>"; };
 		685E3B82CD82B12DEF7819FE /* LayoutSweepTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LayoutSweepTests.swift; sourceTree = "<group>"; };
 		68B2517367946154BE3C65CB /* OnWatchView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnWatchView.swift; sourceTree = "<group>"; };
 		68EFF0BDF5399200CEB0AAC8 /* DownloadRemovalTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DownloadRemovalTests.swift; sourceTree = "<group>"; };
@@ -1292,6 +1303,7 @@
 		DB32B0042E01A1DFBFE03E76 /* LibraryModeSwitch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryModeSwitch.swift; sourceTree = "<group>"; };
 		DBFD1B12F28027A1FEC7EDBB /* WatchControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchControls.swift; sourceTree = "<group>"; };
 		DC2380F843FA91A4FC11F79A /* IssaSharedTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = IssaSharedTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		DD8393C35D625C73C9829B2E /* PlayerMenuTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerMenuTests.swift; sourceTree = "<group>"; };
 		DDD050601F89FFB68825D6BE /* ReaderNoteView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderNoteView.swift; sourceTree = "<group>"; };
 		DDEDE5187C43C3CE75E6926E /* ReaderOpenTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderOpenTests.swift; sourceTree = "<group>"; };
 		DE928325EE4742A5045C2632 /* NarrationStopTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NarrationStopTests.swift; sourceTree = "<group>"; };
@@ -1614,6 +1626,7 @@
 				FA1323BECD4DD4B9F00F36D3 /* IssaLiveTVUITests.xctest */,
 				003D18B8A485DC9DED06B66B /* IssaLiveUITests.xctest */,
 				ED0E163678D7A290EEC08286 /* IssaMacEvalTests.xctest */,
+				03313557A75BCC1E8BAB3349 /* IssaPlayerUITests.xctest */,
 				BFFF7C46E3056AAF805A3A74 /* IssaReader-iOS.app */,
 				55D5D07096A0500B4981A2F0 /* IssaReader-macOS.app */,
 				F94D513B5FD0F82F48E9276E /* IssaReader-tvOS.app */,
@@ -1647,6 +1660,7 @@
 				DA7B4EE3A857527DC0B1072D /* LayoutProbe.swift */,
 				67472B8ED1E16C42E1C93FE5 /* LinkDecisionProbe.swift */,
 				63D1174D64FDA6603332834E /* LocalImportFixture.swift */,
+				67B60EB437142486405233E3 /* PlayerFixture.swift */,
 				2CEB4D2D6DB93BFBEEB1BC63 /* ReadAlongOfferFixture.swift */,
 				7072C78ACC22E82362C9D502 /* SeriesEbookFixture.swift */,
 				0BC1F1C4BB20EAEB66A7EABE /* UITestFixture.swift */,
@@ -1832,6 +1846,14 @@
 				60194CB02B660D8C62D7191E /* SignInScreens.swift */,
 			);
 			path = SignIn;
+			sourceTree = "<group>";
+		};
+		840AF6EA9569D760497D4C14 /* Sources */ = {
+			isa = PBXGroup;
+			children = (
+				DD8393C35D625C73C9829B2E /* PlayerMenuTests.swift */,
+			);
+			path = Sources;
 			sourceTree = "<group>";
 		};
 		8601208F6A23392A5F89CD4E /* Sources */ = {
@@ -2136,6 +2158,14 @@
 			path = IssaWatchWidgets;
 			sourceTree = "<group>";
 		};
+		BCF6CAF14C60B5E2F00BE6F6 /* IssaPlayerUITests */ = {
+			isa = PBXGroup;
+			children = (
+				840AF6EA9569D760497D4C14 /* Sources */,
+			);
+			path = IssaPlayerUITests;
+			sourceTree = "<group>";
+		};
 		CB9A3813FEA1ACF48F55A776 /* Fixtures */ = {
 			isa = PBXGroup;
 			children = (
@@ -2216,6 +2246,7 @@
 				0D50D101095D5B970C18AC9A /* IssaLayoutUITests */,
 				6473B1AA89902BBC3103D2E6 /* IssaLiveTVUITests */,
 				CC42C64650058EBE8EDE86A7 /* IssaLiveUITests */,
+				BCF6CAF14C60B5E2F00BE6F6 /* IssaPlayerUITests */,
 				0422713399B04A57E7C35F52 /* IssaReader-iOS */,
 				51D9F3B5535CECD24216EC26 /* IssaReader-macOS */,
 				CC1E87D3F01AF139928420AF /* IssaReader-tvOS */,
@@ -2436,6 +2467,24 @@
 			productName = IssaWatchWidgets;
 			productReference = EEB8CF5AFBD71501D6CB92D0 /* IssaWatchWidgets.appex */;
 			productType = "com.apple.product-type.app-extension";
+		};
+		41FE131E07F8B01675EA7A44 /* IssaPlayerUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 086258D5589D28B3A82F1BE2 /* Build configuration list for PBXNativeTarget "IssaPlayerUITests" */;
+			buildPhases = (
+				736423C22A43A0DEE9586282 /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				6CE8550A37849E76F4432B04 /* PBXTargetDependency */,
+			);
+			name = IssaPlayerUITests;
+			packageProductDependencies = (
+			);
+			productName = IssaPlayerUITests;
+			productReference = 03313557A75BCC1E8BAB3349 /* IssaPlayerUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
 		};
 		45E4F7E46428943987863496 /* IssaWidgets */ = {
 			isa = PBXNativeTarget;
@@ -2660,6 +2709,11 @@
 					3D707898AD9D01669EDE2325 = {
 						DevelopmentTeam = "$(ISSA_TEAM_ID)";
 					};
+					41FE131E07F8B01675EA7A44 = {
+						DevelopmentTeam = "$(ISSA_TEAM_ID)";
+						ProvisioningStyle = Automatic;
+						TestTargetID = 073AE34F6E24099FE98C6F6D;
+					};
 					45E4F7E46428943987863496 = {
 						DevelopmentTeam = "$(ISSA_TEAM_ID)";
 					};
@@ -2725,6 +2779,7 @@
 				FBF135364862B4AD19764710 /* IssaWatchUITests */,
 				88D6D9FE2475425C48CED7A3 /* IssaSharedTests */,
 				ECA7B19573112053F3AC5E17 /* IssaLayoutUITests */,
+				41FE131E07F8B01675EA7A44 /* IssaPlayerUITests */,
 				CC21ED28A445D4EAC5B384EF /* IssaLiveUITests */,
 				7594DFD1B2D02C661B43BFEA /* IssaLiveTVUITests */,
 				45E4F7E46428943987863496 /* IssaWidgets */,
@@ -3286,6 +3341,7 @@
 				55F1C692C986FDE946E24A47 /* PageTurner.swift in Sources */,
 				8FCD9B34267EBC988BD04B5F /* PaperList.swift in Sources */,
 				913175C65205DD0F8FDA8004 /* PlaybackSettings.swift in Sources */,
+				7BDAE0F8DEEEB05241944078 /* PlayerFixture.swift in Sources */,
 				CD8EFF36D9F6EA36BFB43E7F /* PlayerView.swift in Sources */,
 				8894096573CE256518B34035 /* ProviderKeySetup.swift in Sources */,
 				5DB0791886010FFF5A64E142 /* ReadAlongOfferFixture.swift in Sources */,
@@ -3505,6 +3561,14 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		736423C22A43A0DEE9586282 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A7BD777652F488771E67AD8E /* PlayerMenuTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		7E34205FBD40784A5D3CE3A5 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -3652,6 +3716,11 @@
 			isa = PBXTargetDependency;
 			target = C2CC48442F2F56AAE766908F /* IssaReader-Watch */;
 			targetProxy = 28086A851F82A17C4E9B743A /* PBXContainerItemProxy */;
+		};
+		6CE8550A37849E76F4432B04 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 073AE34F6E24099FE98C6F6D /* IssaReader-iOS */;
+			targetProxy = D451369D9C842DA96E67AAC5 /* PBXContainerItemProxy */;
 		};
 		AD2935247B6C9D06F96ACAEE /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
@@ -3873,6 +3942,23 @@
 				TARGETED_DEVICE_FAMILY = 4;
 			};
 			name = Release;
+		};
+		43C1C95C5D3B52CD6D1BEFC9 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(ISSA_BUNDLE_ID).playeruitests";
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = "IssaReader-iOS";
+			};
+			name = Debug;
 		};
 		4D3AF69400B455C1E17AC95C /* Release */ = {
 			isa = XCBuildConfiguration;
@@ -4297,6 +4383,23 @@
 			};
 			name = Release;
 		};
+		EE1F3285B3EA97DEA1E769D2 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(ISSA_BUNDLE_ID).playeruitests";
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = "IssaReader-iOS";
+			};
+			name = Release;
+		};
 		F99458A97D3442BA1D957D2F /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -4352,6 +4455,15 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
+		086258D5589D28B3A82F1BE2 /* Build configuration list for PBXNativeTarget "IssaPlayerUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				43C1C95C5D3B52CD6D1BEFC9 /* Debug */,
+				EE1F3285B3EA97DEA1E769D2 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
 		1017FA59B4C2CB649A4DDA39 /* Build configuration list for PBXNativeTarget "IssaLiveUITests" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (

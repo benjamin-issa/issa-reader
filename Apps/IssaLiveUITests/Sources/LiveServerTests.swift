@@ -385,11 +385,15 @@ final class LiveServerTests: XCTestCase {
             return
         }
         let seconds = setting("E2E_READALONG_SECONDS").flatMap(TimeInterval.init) ?? 75
+        // The first of it with the player open over the page.
+        let began = Date()
+        setSleepTimer(app)
+        let spentOnTimer = Date().timeIntervalSince(began)
         // Home while the first file plays, and back with a little of the run
         // left for the reader to draw itself again. A run too short to leave
         // room for both stays in front, as it always did.
-        let before = min(15, seconds / 5), after: TimeInterval = 8
-        let away = seconds - before - after
+        let before = max(0, min(15, seconds / 5) - spentOnTimer), after: TimeInterval = 8
+        let away = seconds - spentOnTimer - before - after
         if away > 0 {
             Thread.sleep(forTimeInterval: before)
             XCUIDevice.shared.press(.home)
@@ -404,7 +408,7 @@ final class LiveServerTests: XCTestCase {
                 return
             }
         } else {
-            Thread.sleep(forTimeInterval: seconds)
+            Thread.sleep(forTimeInterval: max(0, seconds - spentOnTimer))
         }
         capture(app, "readalong")
         let playing = pause.exists
@@ -417,6 +421,61 @@ final class LiveServerTests: XCTestCase {
         // same two-second debounce, and the script reads what it leaves: the
         // test ending first would take that write with it.
         Thread.sleep(forTimeInterval: 10)
+    }
+
+    /// The sleep timer, set from the player over the page while the voice
+    /// reads: a middle row, then the last with that timer running, then off.
+    ///
+    /// Each press is held past the next tick of the player's clock, which is
+    /// what used to take the open menu from under a reader's finger. See
+    /// `PlayerMenuTests`, which asks the same of a book of silence; this is
+    /// the reader's own player, over a book the server aligned.
+    private func setSleepTimer(_ app: XCUIApplication) {
+        let opener = app.buttons["Open player"].firstMatch
+        guard opener.waitForExistence(timeout: 10) else {
+            record("sleepTimer", false, "no way from the page to the player")
+            return
+        }
+        opener.tap()
+        let timer = app.buttons["player.sleepTimer"].firstMatch
+        guard timer.waitForExistence(timeout: 10) else {
+            capture(app, "sleep-timer-no-player")
+            record("sleepTimer", false, "the player has no sleep timer")
+            return
+        }
+        var trouble: String?
+        for title in ["30 min", "End of chapter", "Cancel timer"] where trouble == nil {
+            timer.tap()
+            let row = app.buttons[title].firstMatch
+            guard row.waitForExistence(timeout: 5) else {
+                trouble = "the menu has no \"\(title)\""
+                break
+            }
+            Thread.sleep(forTimeInterval: 0.6)
+            row.press(forDuration: 1.2)
+            guard row.waitForNonExistence(timeout: 3) else {
+                trouble = "\"\(title)\" was pressed and the menu is still open"
+                // Beside the menu, to be rid of it.
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12)).tap()
+                break
+            }
+            let clock = app.descendants(matching: .any)
+                .matching(NSPredicate(format: "label MATCHES %@", "([^-]*[^-0-9:])?(30:00|29:[0-9]{2})")).firstMatch
+            switch title {
+            case "30 min":
+                if !clock.waitForExistence(timeout: 5) { trouble = "30 min set no timer" }
+            case "End of chapter":
+                if !timer.label.localizedCaseInsensitiveContains(title) { trouble = "End of chapter set \"\(timer.label)\"" }
+            default:
+                if timer.label.localizedCaseInsensitiveContains("chapter") { trouble = "Cancel timer left the timer set" }
+            }
+        }
+        capture(app, "sleep-timer")
+        record("sleepTimer", trouble == nil, trouble ?? "30 min, End of chapter and Cancel timer, each while the voice read")
+        // The player is a sheet over the page, and is pulled down.
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12))
+            .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95)))
+        _ = timer.waitForNonExistence(timeout: 5)
     }
 
     // MARK: - Helpers
