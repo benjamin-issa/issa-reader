@@ -74,7 +74,8 @@ extension WidgetStorage {
                 UserDefaults.standard.removeObject(forKey: "issa.account.\(server.absoluteString)")
             }
             let store = try LibraryStore(serverKey: server.absoluteString)
-            defer { try? FileManager.default.removeItem(at: store.url) }
+            let file = await store.url
+            defer { try? FileManager.default.removeItem(at: file) }
             try await store.replaceCatalogue([SharedFixtures.book("Kept", uuid: LifecycleServer.first)])
             let tokens = LifecycleTokens()
             tokens.write("token-A", account: server.absoluteString)
