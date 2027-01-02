@@ -10,8 +10,12 @@ import androidx.annotation.DrawableRes
  * regenerate rather than editing this file.
  */
 object Symbols {
+    /** `airplane` */
+    @DrawableRes val airplane: Int = R.drawable.ms_flight
     /** `applewatch` */
     @DrawableRes val applewatch: Int = R.drawable.ms_watch
+    /** `archivebox` */
+    @DrawableRes val archivebox: Int = R.drawable.ms_inventory_2
     /** `arrow.clockwise` */
     @DrawableRes val arrowClockwise: Int = R.drawable.ms_refresh
     /** `arrow.down.circle` */
@@ -26,12 +30,18 @@ object Symbols {
     @DrawableRes val arrowUpRight: Int = R.drawable.ms_arrow_outward
     /** `arrow.uturn.backward` */
     @DrawableRes val arrowUturnBackward: Int = R.drawable.ms_undo
+    /** `atom` */
+    @DrawableRes val atom: Int = R.drawable.ms_orbit
+    /** `bolt` */
+    @DrawableRes val bolt: Int = R.drawable.ms_bolt
     /** `book` */
     @DrawableRes val book: Int = R.drawable.ms_menu_book
     /** `book.closed` */
     @DrawableRes val bookClosed: Int = R.drawable.ms_book_2
     /** `book.fill` */
     @DrawableRes val bookFill: Int = R.drawable.ms_menu_book_fill
+    /** `book.pages` */
+    @DrawableRes val bookPages: Int = R.drawable.ms_auto_stories
     /** `bookmark` */
     @DrawableRes val bookmark: Int = R.drawable.ms_bookmark
     /** `bookmark.fill` */
@@ -42,12 +52,22 @@ object Symbols {
     @DrawableRes val booksVertical: Int = R.drawable.ms_library_books
     /** `books.vertical.fill` */
     @DrawableRes val booksVerticalFill: Int = R.drawable.ms_library_books_fill
+    /** `brain` */
+    @DrawableRes val brain: Int = R.drawable.ms_neurology
     /** `bubble.left` */
     @DrawableRes val bubbleLeft: Int = R.drawable.ms_chat_bubble
     /** `building.2` */
     @DrawableRes val building2: Int = R.drawable.ms_apartment
+    /** `calendar` */
+    @DrawableRes val calendar: Int = R.drawable.ms_calendar_today
+    /** `camera` */
+    @DrawableRes val camera: Int = R.drawable.ms_photo_camera
+    /** `camera.macro` */
+    @DrawableRes val cameraMacro: Int = R.drawable.ms_local_florist
     /** `car` */
     @DrawableRes val car: Int = R.drawable.ms_directions_car
+    /** `carrot` */
+    @DrawableRes val carrot: Int = R.drawable.ms_nutrition
     /** `character.book.closed` */
     @DrawableRes val characterBookClosed: Int = R.drawable.ms_dictionary
     /** `chart.bar.fill` */
@@ -70,6 +90,8 @@ object Symbols {
     @DrawableRes val chevronRight: Int = R.drawable.ms_chevron_right
     /** `chevron.up.chevron.down` */
     @DrawableRes val chevronUpChevronDown: Int = R.drawable.ms_unfold_more
+    /** `circle` */
+    @DrawableRes val circle: Int = R.drawable.ms_radio_button_unchecked
     /** `circle.fill` */
     @DrawableRes val circleFill: Int = R.drawable.ms_circle_fill
     /** `clock` */
@@ -80,12 +102,20 @@ object Symbols {
     @DrawableRes val cloud: Int = R.drawable.ms_cloud
     /** `creditcard` */
     @DrawableRes val creditcard: Int = R.drawable.ms_credit_card
+    /** `crown` */
+    @DrawableRes val crown: Int = R.drawable.ms_crown
+    /** `cup.and.saucer` */
+    @DrawableRes val cupAndSaucer: Int = R.drawable.ms_local_cafe
+    /** `diamond` */
+    @DrawableRes val diamond: Int = R.drawable.ms_diamond
     /** `doc` */
     @DrawableRes val doc: Int = R.drawable.ms_draft
     /** `doc.on.doc` */
     @DrawableRes val docOnDoc: Int = R.drawable.ms_content_copy
     /** `doc.text.magnifyingglass` */
     @DrawableRes val docTextMagnifyingglass: Int = R.drawable.ms_find_in_page
+    /** `ellipsis` */
+    @DrawableRes val ellipsis: Int = R.drawable.ms_more_horiz
     /** `ellipsis.circle` */
     @DrawableRes val ellipsisCircle: Int = R.drawable.ms_pending
     /** `exclamationmark.circle` */
@@ -94,6 +124,14 @@ object Symbols {
     @DrawableRes val exclamationmarkCircleFill: Int = R.drawable.ms_error_fill
     /** `exclamationmark.triangle` */
     @DrawableRes val exclamationmarkTriangle: Int = R.drawable.ms_warning
+    /** `figure.run` */
+    @DrawableRes val figureRun: Int = R.drawable.ms_sprint
+    /** `film` */
+    @DrawableRes val film: Int = R.drawable.ms_movie
+    /** `flame` */
+    @DrawableRes val flame: Int = R.drawable.ms_local_fire_department
+    /** `flask` */
+    @DrawableRes val flask: Int = R.drawable.ms_science
     /** `folder` */
     @DrawableRes val folder: Int = R.drawable.ms_folder
     /** `gearshape` */
@@ -104,18 +142,24 @@ object Symbols {
     @DrawableRes val globe: Int = R.drawable.ms_language
     /** `gobackward` */
     @DrawableRes val gobackward: Int = R.drawable.ms_replay
+    /** `graduationcap` */
+    @DrawableRes val graduationcap: Int = R.drawable.ms_school
     /** `hand.point.up.left` */
     @DrawableRes val handPointUpLeft: Int = R.drawable.ms_pan_tool_alt
     /** `hand.tap` */
     @DrawableRes val handTap: Int = R.drawable.ms_touch_app
     /** `headphones` */
     @DrawableRes val headphones: Int = R.drawable.ms_headphones
+    /** `heart` */
+    @DrawableRes val heart: Int = R.drawable.ms_favorite
     /** `highlighter` */
     @DrawableRes val highlighter: Int = R.drawable.ms_ink_highlighter
     /** `icloud.and.arrow.up` */
     @DrawableRes val icloudAndArrowUp: Int = R.drawable.ms_cloud_upload
     /** `icloud.slash` */
     @DrawableRes val icloudSlash: Int = R.drawable.ms_cloud_off
+    /** `infinity` */
+    @DrawableRes val infinity: Int = R.drawable.ms_all_inclusive
     /** `info.circle` */
     @DrawableRes val infoCircle: Int = R.drawable.ms_info
     /** `ipad` */
@@ -124,12 +168,22 @@ object Symbols {
     @DrawableRes val iphone: Int = R.drawable.ms_mobile
     /** `key` */
     @DrawableRes val key: Int = R.drawable.ms_key
+    /** `leaf` */
+    @DrawableRes val leaf: Int = R.drawable.ms_eco
+    /** `line.3.horizontal.decrease` */
+    @DrawableRes val line3HorizontalDecrease: Int = R.drawable.ms_filter_list
     /** `list.bullet` */
     @DrawableRes val listBullet: Int = R.drawable.ms_format_list_bulleted
+    /** `location.north.line` */
+    @DrawableRes val locationNorthLine: Int = R.drawable.ms_explore
     /** `lock` */
     @DrawableRes val lock: Int = R.drawable.ms_lock
     /** `magnifyingglass` */
     @DrawableRes val magnifyingglass: Int = R.drawable.ms_search
+    /** `map` */
+    @DrawableRes val map: Int = R.drawable.ms_map
+    /** `mic` */
+    @DrawableRes val mic: Int = R.drawable.ms_mic
     /** `mic.fill` */
     @DrawableRes val micFill: Int = R.drawable.ms_mic_fill
     /** `minus` */
@@ -140,6 +194,16 @@ object Symbols {
     @DrawableRes val moon: Int = R.drawable.ms_bedtime
     /** `moon.fill` */
     @DrawableRes val moonFill: Int = R.drawable.ms_bedtime_fill
+    /** `mountain.2` */
+    @DrawableRes val mountain2: Int = R.drawable.ms_landscape
+    /** `music.note` */
+    @DrawableRes val musicNote: Int = R.drawable.ms_music_note
+    /** `note.text` */
+    @DrawableRes val noteText: Int = R.drawable.ms_sticky_note_2
+    /** `paintbrush` */
+    @DrawableRes val paintbrush: Int = R.drawable.ms_brush
+    /** `paintpalette` */
+    @DrawableRes val paintpalette: Int = R.drawable.ms_palette
     /** `pause.circle` */
     @DrawableRes val pauseCircle: Int = R.drawable.ms_pause_circle
     /** `pause.circle.fill` */
@@ -150,6 +214,8 @@ object Symbols {
     @DrawableRes val pencil: Int = R.drawable.ms_edit
     /** `person` */
     @DrawableRes val person: Int = R.drawable.ms_person
+    /** `person.2` */
+    @DrawableRes val person2: Int = R.drawable.ms_group
     /** `play.circle` */
     @DrawableRes val playCircle: Int = R.drawable.ms_play_circle
     /** `play.circle.fill` */
@@ -160,12 +226,18 @@ object Symbols {
     @DrawableRes val plus: Int = R.drawable.ms_add
     /** `plus.circle` */
     @DrawableRes val plusCircle: Int = R.drawable.ms_add_circle
+    /** `scope` */
+    @DrawableRes val scope: Int = R.drawable.ms_travel_explore
     /** `server.rack` */
     @DrawableRes val serverRack: Int = R.drawable.ms_dns
+    /** `shield` */
+    @DrawableRes val shield: Int = R.drawable.ms_shield
     /** `slider.horizontal.3` */
     @DrawableRes val sliderHorizontal3: Int = R.drawable.ms_tune
     /** `sparkles` */
     @DrawableRes val sparkles: Int = R.drawable.ms_stars_2
+    /** `square.3.layers.3d` */
+    @DrawableRes val square3Layers3d: Int = R.drawable.ms_layers
     /** `square.and.arrow.up` */
     @DrawableRes val squareAndArrowUp: Int = R.drawable.ms_ios_share
     /** `square.grid.2x2` */
@@ -180,10 +252,14 @@ object Symbols {
     @DrawableRes val stopCircle: Int = R.drawable.ms_stop_circle
     /** `stop.fill` */
     @DrawableRes val stopFill: Int = R.drawable.ms_stop_fill
+    /** `sun.max` */
+    @DrawableRes val sunMax: Int = R.drawable.ms_light_mode
     /** `tag` */
     @DrawableRes val tag: Int = R.drawable.ms_sell
     /** `tags` */
     @DrawableRes val tags: Int = R.drawable.ms_sell
+    /** `target` */
+    @DrawableRes val target: Int = R.drawable.ms_target
     /** `text.book.closed` */
     @DrawableRes val textBookClosed: Int = R.drawable.ms_book_3
     /** `text.quote` */
@@ -196,8 +272,14 @@ object Symbols {
     @DrawableRes val textformatSize: Int = R.drawable.ms_format_size
     /** `trash` */
     @DrawableRes val trash: Int = R.drawable.ms_delete
+    /** `tree` */
+    @DrawableRes val tree: Int = R.drawable.ms_park
+    /** `trophy` */
+    @DrawableRes val trophy: Int = R.drawable.ms_trophy
     /** `waveform` */
     @DrawableRes val waveform: Int = R.drawable.ms_graphic_eq
+    /** `wineglass` */
+    @DrawableRes val wineglass: Int = R.drawable.ms_wine_bar
     /** `xmark` */
     @DrawableRes val xmark: Int = R.drawable.ms_close
     /** `xmark.circle` */

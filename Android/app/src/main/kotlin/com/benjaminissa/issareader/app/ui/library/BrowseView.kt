@@ -22,11 +22,13 @@ import com.benjaminissa.issareader.app.model.AppModel
 import com.benjaminissa.issareader.app.ui.book.BookCover
 import com.benjaminissa.issareader.app.ui.book.BookRail
 import com.benjaminissa.issareader.app.ui.book.CoverGrid
+import com.benjaminissa.issareader.app.ui.personal.ShelvesRail
 import com.benjaminissa.issareader.app.ui.shell.LocalTabNavigator
 import com.benjaminissa.issareader.app.ui.shell.PushedScreen
 import com.benjaminissa.issareader.app.ui.shell.SeriesListRoute
 import com.benjaminissa.issareader.app.ui.shell.SeriesRoute
 import com.benjaminissa.issareader.app.ui.shell.appModel
+import com.benjaminissa.issareader.core.model.Shelf
 import com.benjaminissa.issareader.core.sync.LibraryArrangement
 import com.benjaminissa.issareader.core.sync.SeriesGroup
 import com.benjaminissa.issareader.ui.LocalPlayerBand
@@ -44,9 +46,10 @@ import com.benjaminissa.issareader.ui.Symbols
  * rather than shown empty. Swift's `BrowseView`, whose rails are its lazy
  * stack's own items, as they are the list's here.
  */
-fun LazyListScope.browseRails(app: AppModel) {
+fun LazyListScope.browseRails(app: AppModel, shelves: List<Shelf> = emptyList()) {
     val rails = app.rails
-    val hasRails = rails.recentlyAdded.isNotEmpty() || rails.series.isNotEmpty() || rails.withAudio.isNotEmpty() || rails.tagRails.isNotEmpty()
+    val hasRails = rails.recentlyAdded.isNotEmpty() || rails.series.isNotEmpty() || rails.withAudio.isNotEmpty() || rails.tagRails.isNotEmpty() ||
+        shelves.isNotEmpty()
     if (!hasRails) {
         if (app.books.isNotEmpty()) {
             item(key = "browse.nothing") {
@@ -72,6 +75,7 @@ fun LazyListScope.browseRails(app: AppModel) {
         }
     }
     if (rails.series.isNotEmpty()) item(key = "browse.series") { SeriesRail(rails.series) }
+    if (shelves.isNotEmpty()) item(key = "browse.shelves") { ShelvesRail(shelves) }
     if (rails.withAudio.isNotEmpty()) {
         item(key = "browse.audio") {
             BookRail("With audio", rails.withAudio, coverWidth = 74.dp) {
@@ -138,7 +142,7 @@ fun SeriesListScreen() {
 }
 
 /** `GridItem(.adaptive(minimum: 104, maximum: 140))`. */
-private val SeriesTileCells: GridCells = object : GridCells {
+internal val SeriesTileCells: GridCells = object : GridCells {
     override fun Density.calculateCrossAxisCellSizes(availableSize: Int, spacing: Int): List<Int> {
         val (count, width) = CoverGrid.columns(availableSize, spacing, 104.dp.roundToPx(), 140.dp.roundToPx())
         return List(count) { width }

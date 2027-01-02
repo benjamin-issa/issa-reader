@@ -65,6 +65,12 @@ import com.benjaminissa.issareader.app.model.AppModel
 import com.benjaminissa.issareader.app.model.BookActions
 import com.benjaminissa.issareader.app.model.BookLinks
 import com.benjaminissa.issareader.app.model.BookRouter
+import com.benjaminissa.issareader.app.ui.personal.RatingRow
+import com.benjaminissa.issareader.app.ui.personal.RatingSheet
+import com.benjaminissa.issareader.app.ui.personal.RatingSheets
+import com.benjaminissa.issareader.app.ui.personal.ReadAlongSection
+import com.benjaminissa.issareader.app.ui.personal.ReviewSection
+import com.benjaminissa.issareader.app.ui.personal.ShelvesSection
 import com.benjaminissa.issareader.app.ui.shell.LocalAppEnvironment
 import com.benjaminissa.issareader.app.ui.shell.LocalShellActions
 import com.benjaminissa.issareader.app.ui.shell.LocalTabNavigator
@@ -170,11 +176,13 @@ private fun BookDetailContent(book: Book) {
         }
     }
 
+    var ratingSheet by rememberSaveable(book.uuid) { mutableStateOf<RatingSheet?>(null) }
+
     // The hero and the action row read as one block, the row full width
     // rather than trapped in the column beside the cover.
     Column(margin, verticalArrangement = Arrangement.spacedBy(Metrics.spacing16)) {
         Hero(book)
-        RatingControl(book)
+        RatingRow(book) { ratingSheet = it }
         ActionRow(book, downloaded)
     }
     val description = book.description
@@ -189,13 +197,17 @@ private fun BookDetailContent(book: Book) {
             )
         }
     }
+    ReviewSection(book, margin) { ratingSheet = it }
     if (book.distinctTags.isNotEmpty()) Tags(book, margin)
+    ShelvesSection(book, margin)
+    ReadAlongSection(book, margin)
     Facts(book, margin)
     // Editions are a fetch-a-file detail, not a reading choice, so they sit
     // one disclosure down rather than competing with Read and Listen.
     ManageDownloads(book, downloaded, downloadStates, margin)
     ExternalRatings(book, margin)
     RelatedRails(book)
+    ratingSheet?.let { sheet -> RatingSheets(book, sheet, { ratingSheet = it }) }
 }
 
 // The hero
@@ -346,93 +358,6 @@ private fun Badge(title: String, duration: Double? = null, pages: Long? = null) 
         maxLines = 1,
         modifier = Modifier.background(Palette.surfaceRaised, CircleShape).padding(horizontal = Metrics.spacing8, vertical = 3.dp),
     )
-}
-
-// Rating
-
-/**
- * This reader's own rating, tappable; tapping the current score clears it.
- * Unrated, a faint "Rate" chip marks the stars as an input. The row is tried
- * first and the chip drops above the stars when it does not fit; the stars
- * never shrink.
- */
-@Composable
-private fun RatingControl(book: Book) {
-    val app = LocalAppEnvironment.current.app
-    val mine = app.ratings[book.uuid]?.rating
-    FitsOrStacks(
-        modifier = Modifier.semantics { contentDescription = BookDetail.ratingLabel(mine) },
-        row = {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Metrics.spacing8)) {
-                RateCue(mine)
-                Stars(app, book, mine)
-                Average(book, mine)
-            }
-        },
-        stacked = {
-            Column(verticalArrangement = Arrangement.spacedBy(Metrics.spacing4)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Metrics.spacing8)) {
-                    RateCue(mine)
-                    Average(book, mine)
-                }
-                Stars(app, book, mine)
-            }
-        },
-    )
-}
-
-@Composable
-private fun RateCue(mine: Double?) {
-    if (mine != null) return
-    Text(
-        "Rate",
-        style = Typography.caption.copy(fontWeight = FontWeight.SemiBold),
-        color = Palette.inkTertiary,
-        maxLines = 1,
-        modifier = Modifier.border(1.dp, Palette.borderStrong, CircleShape).padding(horizontal = Metrics.spacing8, vertical = 3.dp),
-    )
-}
-
-/** The community's number, muted and named, so it never reads as the reader's own tangerine stars. */
-@Composable
-private fun Average(book: Book, mine: Double?) {
-    val average = book.rating ?: return
-    if (mine != null) return
-    Text(String.format(java.util.Locale.getDefault(), "%.1f average", average), style = Typography.caption, color = Palette.inkTertiary, maxLines = 1)
-}
-
-@Composable
-private fun Stars(app: AppModel, book: Book, mine: Double?) {
-    // The app's: the first rating changes the row's layout, which disposes this
-    // composable's own scope while the write is still being made.
-    val scope = app.scope
-    Row(horizontalArrangement = Arrangement.spacedBy(Metrics.spacing4)) {
-        for (star in 1..5) {
-            val filled = star.toDouble() <= (mine ?: 0.0)
-            val isCurrent = mine == star.toDouble()
-            // A 14-point glyph grown to the 44-point floor, so a tap does not
-            // land on the neighbouring star.
-            Box(
-                Modifier
-                    .size(44.dp)
-                    .clickable(role = Role.Button, onClickLabel = if (isCurrent) "Remove your rating" else null) {
-                        scope.launch { app.setRating(if (isCurrent) null else star.toDouble(), book) }
-                    }
-                    .semantics {
-                        contentDescription = "Rate $star star${if (star == 1) "" else "s"}"
-                        selected = isCurrent
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    painterResource(if (filled) Symbols.starFill else Symbols.star),
-                    contentDescription = null,
-                    tint = if (mine == null) Palette.inkQuaternary else Palette.tangerine,
-                    modifier = Modifier.size(17.dp),
-                )
-            }
-        }
-    }
 }
 
 // Read and Listen

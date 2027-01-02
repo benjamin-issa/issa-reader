@@ -26,6 +26,9 @@ class BookRouter {
         data class Series(val name: String) : Route
         data class Author(val name: String) : Route
         data class Tag(val name: String) : Route
+
+        /** One of the reader's own shelves, by uuid. */
+        data class Shelf(val uuid: String) : Route
     }
 
     /** The screen to push on top of this one. */
@@ -33,6 +36,9 @@ class BookRouter {
 
     /** The full player, for "Now Playing". */
     var showsPlayer: Boolean by mutableStateOf(false)
+
+    /** The book whose shelves are being chosen. */
+    var shelving: Book? by mutableStateOf(null)
 
     /** Something a menu item tried and could not do. */
     var alert: BookAlert? by mutableStateOf(null)

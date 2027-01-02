@@ -55,6 +55,14 @@ data class TagRoute(val name: String)
 @Serializable
 data class AuthorRoute(val name: String)
 
+/** One of the reader's own shelves, by uuid. */
+@Serializable
+data class ShelfRoute(val uuid: String)
+
+/** Every shelf, from the Shelves rail's "See all". */
+@Serializable
+data object ShelfListRoute
+
 /** The Downloads screen, from the Reading tab's "Manage". */
 @Serializable
 data object DownloadsRoute
@@ -88,6 +96,7 @@ class TabNavigator(
             is BookRouter.Route.Series -> SeriesRoute(route.name)
             is BookRouter.Route.Author -> AuthorRoute(route.name)
             is BookRouter.Route.Tag -> TagRoute(route.name)
+            is BookRouter.Route.Shelf -> ShelfRoute(route.uuid)
         }
         push(destination)
     }

@@ -387,5 +387,169 @@
   "arrow.uturn.backward": [
     "undo",
     false
+  ],
+  "circle": [
+    "radio_button_unchecked",
+    false
+  ],
+  "ellipsis": [
+    "more_horiz",
+    false
+  ],
+  "line.3.horizontal.decrease": [
+    "filter_list",
+    false
+  ],
+  "book.pages": [
+    "auto_stories",
+    false
+  ],
+  "note.text": [
+    "sticky_note_2",
+    false
+  ],
+  "music.note": [
+    "music_note",
+    false
+  ],
+  "mic": [
+    "mic",
+    false
+  ],
+  "film": [
+    "movie",
+    false
+  ],
+  "camera": [
+    "photo_camera",
+    false
+  ],
+  "archivebox": [
+    "inventory_2",
+    false
+  ],
+  "square.3.layers.3d": [
+    "layers",
+    false
+  ],
+  "leaf": [
+    "eco",
+    false
+  ],
+  "tree": [
+    "park",
+    false
+  ],
+  "camera.macro": [
+    "local_florist",
+    false
+  ],
+  "sun.max": [
+    "light_mode",
+    false
+  ],
+  "atom": [
+    "orbit",
+    false
+  ],
+  "flask": [
+    "science",
+    false
+  ],
+  "brain": [
+    "neurology",
+    false
+  ],
+  "graduationcap": [
+    "school",
+    false
+  ],
+  "scope": [
+    "travel_explore",
+    false
+  ],
+  "paintpalette": [
+    "palette",
+    false
+  ],
+  "paintbrush": [
+    "brush",
+    false
+  ],
+  "map": [
+    "map",
+    false
+  ],
+  "location.north.line": [
+    "explore",
+    false
+  ],
+  "airplane": [
+    "flight",
+    false
+  ],
+  "mountain.2": [
+    "landscape",
+    false
+  ],
+  "figure.run": [
+    "sprint",
+    false
+  ],
+  "trophy": [
+    "trophy",
+    false
+  ],
+  "target": [
+    "target",
+    false
+  ],
+  "flame": [
+    "local_fire_department",
+    false
+  ],
+  "cup.and.saucer": [
+    "local_cafe",
+    false
+  ],
+  "carrot": [
+    "nutrition",
+    false
+  ],
+  "wineglass": [
+    "wine_bar",
+    false
+  ],
+  "person.2": [
+    "group",
+    false
+  ],
+  "heart": [
+    "favorite",
+    false
+  ],
+  "bolt": [
+    "bolt",
+    false
+  ],
+  "shield": [
+    "shield",
+    false
+  ],
+  "crown": [
+    "crown",
+    false
+  ],
+  "diamond": [
+    "diamond",
+    false
+  ],
+  "infinity": [
+    "all_inclusive",
+    false
+  ],
+  "calendar": [
+    "calendar_today",
+    false
   ]
 }

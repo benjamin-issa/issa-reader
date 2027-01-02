@@ -11,6 +11,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -24,6 +25,7 @@ import com.benjaminissa.issareader.app.model.AppModel
 import com.benjaminissa.issareader.app.ui.book.BookGridItem
 import com.benjaminissa.issareader.app.ui.book.BookRoutes
 import com.benjaminissa.issareader.app.ui.book.CoverGrid
+import com.benjaminissa.issareader.app.ui.personal.allowed
 import com.benjaminissa.issareader.app.ui.shell.LargeTitleScreen
 import com.benjaminissa.issareader.app.ui.shell.LoadingOverlay
 import com.benjaminissa.issareader.app.ui.shell.LocalLibraryNavigator
@@ -142,12 +144,14 @@ internal fun CenteredPlaceholder(content: @Composable () -> Unit) {
 @Composable
 private fun BrowseList() {
     val app = appModel
+    val kept by app.shelves.state.collectAsState()
+    val shelves = if (allowed().shelves) kept.shelves.orEmpty() else emptyList()
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(top = Metrics.screenMargin, bottom = Metrics.screenMargin + LocalPlayerBand.current),
         verticalArrangement = Arrangement.spacedBy(Metrics.spacing32),
     ) {
-        browseRails(app)
+        browseRails(app, shelves)
     }
 }
 

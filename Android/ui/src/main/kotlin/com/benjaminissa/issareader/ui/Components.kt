@@ -103,6 +103,7 @@ fun ProgressBar(
     thickness: Dp = 3.dp,
     track: Color = Palette.ink.copy(alpha = 0.25f),
     einkThickness: Dp = EInk.progress,
+    fill: Color = Palette.tangerine,
 ) {
     val eink = Palette.isEInk
     val barHeight = if (eink) einkThickness else thickness
@@ -110,15 +111,15 @@ fun ProgressBar(
         modifier = modifier.height(barHeight),
         content = {
             Box(Modifier.clip(CircleShape).background(if (eink) Palette.paper else track).einkOutline(CircleShape))
-            Box(Modifier.clip(CircleShape).background(Palette.tangerine))
+            Box(Modifier.clip(CircleShape).background(fill))
         },
     ) { measurables, constraints ->
         // Unbounded when asked for its intrinsic size: a bar has no width of its own.
         val width = if (constraints.hasBoundedWidth) constraints.maxWidth else constraints.minWidth
         val height = barHeight.roundToPx()
-        val fill = maxOf(2.dp.roundToPx(), (width * (value.asProgression ?: 0.0)).toInt()).coerceAtMost(width)
+        val filled = maxOf(2.dp.roundToPx(), (width * (value.asProgression ?: 0.0)).toInt()).coerceAtMost(width)
         val trackPlaceable = measurables[0].measure(androidx.compose.ui.unit.Constraints.fixed(width, height))
-        val fillPlaceable = measurables[1].measure(androidx.compose.ui.unit.Constraints.fixed(fill, height))
+        val fillPlaceable = measurables[1].measure(androidx.compose.ui.unit.Constraints.fixed(filled, height))
         layout(width, height) {
             trackPlaceable.place(0, 0)
             fillPlaceable.place(0, 0)

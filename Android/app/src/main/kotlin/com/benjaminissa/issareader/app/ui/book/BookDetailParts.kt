@@ -106,7 +106,7 @@ fun FitsOrStacks(modifier: Modifier = Modifier, row: @Composable () -> Unit, sta
  * every chip sits in a 44-point frame, the whole of it the target.
  */
 @Composable
-fun TagChip(name: String, isLinked: Boolean, modifier: Modifier = Modifier, onClick: (() -> Unit)? = null) {
+fun TagChip(name: String, isLinked: Boolean, modifier: Modifier = Modifier, mark: (@Composable () -> Unit)? = null, onClick: (() -> Unit)? = null) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     Box(
@@ -127,10 +127,11 @@ fun TagChip(name: String, isLinked: Boolean, modifier: Modifier = Modifier, onCl
             Modifier
                 .background(if (pressed && !Palette.isEInk) Palette.borderStrong.copy(alpha = 0.4f) else Palette.surface, CircleShape)
                 .border(1.dp, Palette.border, CircleShape)
-                .padding(horizontal = Metrics.spacing8, vertical = 4.dp),
+                .padding(start = if (mark == null) Metrics.spacing8 else 4.dp, end = Metrics.spacing8, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(Metrics.spacing4),
         ) {
+            mark?.invoke()
             Text(name, style = Typography.caption, color = Palette.inkSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (isLinked) {
                 Icon(painterResource(Symbols.chevronForward), contentDescription = null, tint = Palette.tangerine, modifier = Modifier.size(9.dp))

@@ -37,6 +37,8 @@ import com.benjaminissa.issareader.app.ui.shell.LocalAppEnvironment
 import com.benjaminissa.issareader.ask.ProviderKind
 import com.benjaminissa.issareader.core.Session
 import com.benjaminissa.issareader.core.model.ServerCapabilities
+import com.benjaminissa.issareader.core.model.ServerFeature
+import com.benjaminissa.issareader.core.model.User
 import com.benjaminissa.issareader.playback.ProgressScope
 import com.benjaminissa.issareader.ui.ButtonRow
 import com.benjaminissa.issareader.ui.LabeledRow
@@ -137,6 +139,7 @@ internal data class SettingsAccount(
     val username: String,
     val server: String,
     val capabilities: ServerCapabilities,
+    val user: User? = null,
 )
 
 /** The account a signed-in session describes, or null while there is none. */
@@ -146,7 +149,7 @@ internal fun rememberSettingsAccount(session: Session?): SettingsAccount? {
     val state by session.state.collectAsState()
     val capabilities by session.capabilities.collectAsState()
     val user = (state as? Session.State.SignedIn)?.user ?: return null
-    return SettingsAccount(user.username ?: user.name ?: "—", session.serverUrl.toString(), capabilities)
+    return SettingsAccount(user.username ?: user.name ?: "—", session.serverUrl.toString(), capabilities, user)
 }
 
 /** The Settings list itself, reading the app's session. */
@@ -317,7 +320,7 @@ internal fun AdvancedDisclosure(expanded: Boolean, onToggle: () -> Unit) {
 }
 
 /**
- * What "Advanced" holds: server capabilities, for self-hosters; the books on
+ * What "Advanced" holds: which Storyteller this is and what the reader can do on it; the books on
  * this phone; and the log, for support. Swift's `AdvancedSettingsRows`. The
  * reader's own AI accounts are on Ask AI's page now.
  */
@@ -329,28 +332,35 @@ internal fun PaperSectionScope.advancedSettingsRows(
 ) {
     if (account != null) {
         val capabilities = account.capabilities
-        // Surfacing this makes it obvious which server generation is in play,
-        // and why some rails are computed locally.
-        row { OverlineRow("Server capabilities") }
-        // The generation as detected, with the version the server reports
-        // where it reports one — the first thing a self-hoster diagnosing "it
-        // behaves differently since I upgraded" needs to see.
+        // "Storyteller 3.0.1": the first thing somebody running a server needs
+        // to see, when it behaves differently since they upgraded.
+        val version = capabilities.serverName ?: "Not known yet"
         row {
             LabeledRow(
-                "Server version",
-                capabilities.displayVersion,
+                "Storyteller",
+                version,
                 // The value is the row's state, so the live check reads the
                 // plain version from it rather than parsing the merged label.
                 Modifier
                     .testTag("settings.serverVersion")
-                    .semantics(mergeDescendants = true) { stateDescription = capabilities.displayVersion },
+                    .semantics(mergeDescendants = true) { stateDescription = version },
             )
         }
-        row { CapabilityRow("Home sections", capabilities.homeSections) }
-        row { CapabilityRow("Shelves", capabilities.shelves) }
-        row { CapabilityRow("Library facets", capabilities.libraryFacets) }
-        row { CapabilityRow("Server discovery", capabilities.serverDiscovery) }
-        row { FootnoteRow("Features your server does not provide are computed on this device instead.") }
+        val features = ServerFeature.entries.mapNotNull { feature ->
+            account.user?.let { feature.answer(capabilities, it) }?.let { feature to it }
+        }
+        if (features.isNotEmpty()) {
+            row { OverlineRow("What you can do on this server") }
+            for ((feature, answer) in features) {
+                row {
+                    LabeledRow(
+                        feature.title, answer.words,
+                        Modifier.testTag("settings.feature.${feature.name.lowercase()}").semantics(mergeDescendants = true) { stateDescription = answer.words },
+                    )
+                }
+            }
+            row { FootnoteRow("Whoever runs your server can change what your account may do.") }
+        }
     }
     if (local != null) localBooksRows(local, onOpenLocalBooks)
     row {
@@ -383,25 +393,6 @@ private fun PaperSectionScope.localBooksRows(local: LocalLibrary, onOpenLocalBoo
         FootnoteRow(
             "Books you add from ${LocalBooksCopy.ORIGINALS_PLACE} or an OPDS catalog stay on this ${LocalDevice.noun}. " +
                 "They aren’t sent to your server and don’t appear in Library.",
-        )
-    }
-}
-
-/** A capability and whether this server has it: a filled check in moss, or a quiet minus. */
-@Composable
-private fun CapabilityRow(name: String, available: Boolean) {
-    PaperRowFrame(Modifier.semantics(mergeDescendants = true) { stateDescription = if (available) "Available" else "Not available" }) {
-        TitleAndValue(
-            title = { Text(name, style = SystemText.body, color = Palette.ink) },
-            value = {
-                Icon(
-                    painterResource(if (available) Symbols.checkmarkCircleFill else Symbols.minusCircle),
-                    contentDescription = null,
-                    tint = if (available) Palette.moss else Palette.inkQuaternary,
-                    modifier = Modifier.size(22.dp),
-                )
-            },
-            modifier = Modifier.weight(1f),
         )
     }
 }

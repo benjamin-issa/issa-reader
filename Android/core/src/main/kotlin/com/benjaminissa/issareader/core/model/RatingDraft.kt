@@ -1,11 +1,14 @@
 package com.benjaminissa.issareader.core.model
 
+import kotlinx.serialization.Serializable
+
 /**
  * What a reader thinks of a book, while they are saying it.
  *
  * Where there are category scores the stars are their average, and move with
  * them, until the reader taps a star of their own.
  */
+@Serializable
 data class RatingDraft(
     val original: PersonalRating,
     val value: PersonalRating,

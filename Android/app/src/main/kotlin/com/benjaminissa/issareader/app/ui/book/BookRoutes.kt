@@ -10,6 +10,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.text.font.FontWeight
 import com.benjaminissa.issareader.app.model.BookAlert
 import com.benjaminissa.issareader.app.model.BookRouter
+import com.benjaminissa.issareader.app.ui.personal.ShelfPickerSheet
 import com.benjaminissa.issareader.app.ui.shell.LocalShellActions
 import com.benjaminissa.issareader.app.ui.shell.LocalTabNavigator
 import com.benjaminissa.issareader.core.download.BookMenu
@@ -58,6 +59,7 @@ fun BookRoutes(place: BookMenu.Place, content: @Composable () -> Unit) {
     CompositionLocalProvider(LocalBookRouter provides router, LocalBookPlace provides place) {
         content()
     }
+    router.shelving?.let { book -> ShelfPickerSheet(book) { router.shelving = null } }
     router.alert?.let { alert -> BookAlertDialog(alert) { router.alert = null } }
 }
 

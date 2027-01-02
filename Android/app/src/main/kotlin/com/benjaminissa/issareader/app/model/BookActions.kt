@@ -56,10 +56,13 @@ class BookActions(
         val byAuthor = book.authors.firstOrNull()?.let { author ->
             (app.booksByAuthor[author.name] ?: emptyList()).map { it.uuid }.toSet().size
         } ?: 0
+        val allowed = app.allowed
         return BookMenu.Inputs(
             isSignedIn = app.session != null,
             statuses = app.statuses,
             rating = app.ratings[book.uuid]?.rating,
+            canChangeThings = allowed.changes,
+            hasShelves = allowed.shelves,
             isPlaying = app.playbackBook?.uuid == book.uuid,
             downloadedFormats = downloaded,
             downloadStates = states,
@@ -115,6 +118,18 @@ class BookActions(
 
     fun setRating(stars: Int?, book: Book) {
         scope.launch { app.setRating(stars?.toDouble(), book) }
+    }
+
+    // Shelves
+
+    fun editShelves(book: Book) {
+        router?.shelving = book
+    }
+
+    fun removeFromShelf(book: Book, uuid: String) {
+        scope.launch {
+            app.changeShelf { it.put(listOf(book.uuid), isOn = false, uuid) }?.let { router?.alert = BookAlert("That didn’t work", it) }
+        }
     }
 
     // Going somewhere

@@ -125,6 +125,14 @@ fun BookMenuDropdown(
                         }
                         is BookMenu.Item.MarkAs -> SubmenuRow("Mark as", Symbols.bookmark) { submenu = Submenu.MARK_AS }
                         is BookMenu.Item.Rate -> SubmenuRow("Rate", Symbols.star) { submenu = Submenu.RATE }
+                        BookMenu.Item.EditShelves -> MenuRow("Edit shelves…", Symbols.booksVertical) {
+                            dismiss()
+                            actions.editShelves(live)
+                        }
+                        is BookMenu.Item.RemoveFromShelf -> MenuRow("Remove from shelf", Symbols.minusCircle) {
+                            dismiss()
+                            actions.removeFromShelf(live, item.uuid)
+                        }
                         is BookMenu.Item.GoToSeries -> MenuRow("Go to Series", Symbols.booksVertical) {
                             dismiss()
                             actions.push(BookRouter.Route.Series(item.name))

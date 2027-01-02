@@ -27,6 +27,30 @@ import kotlinx.coroutines.launch
  */
 val AppModel.account: User? get() = (session?.state?.value as? Session.State.SignedIn)?.user
 
+/** What the account may do, and so which controls a screen has. */
+data class Allowed(
+    /** The server keeps shelves for this reader. */
+    val shelves: Boolean,
+    /**
+     * Whether the account's own things may be changed: its stars, its shelves.
+     * Refused only where the server said so, so a launch without a connection
+     * still offers what the queue can keep.
+     */
+    val changes: Boolean,
+    /** Whether it may make read-alongs. Only once the server has said so. */
+    val readAlongs: Boolean,
+) {
+    companion object {
+        fun of(account: User?, shelves: ShelfModel.State) = Allowed(
+            shelves = shelves.shelves != null && account?.canKeepShelves != false,
+            changes = account?.canChangeThings != false,
+            readAlongs = account?.canMakeReadAlongs == true,
+        )
+    }
+}
+
+val AppModel.allowed: Allowed get() = Allowed.of(account, shelves.state.value)
+
 /**
  * What was kept from last time, for a launch with no connection.
  */

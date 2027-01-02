@@ -182,10 +182,11 @@ fun EInkDialogWindow() {
 
 /** A dialog's button: E-Ink mode outlines it, having no accent to say it is one. */
 @Composable
-fun DialogTextButton(onClick: () -> Unit, enabled: Boolean = true, content: @Composable RowScope.() -> Unit) {
+fun DialogTextButton(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, content: @Composable RowScope.() -> Unit) {
     val eink = Palette.isEInk
     TextButton(
         onClick = onClick,
+        modifier = modifier,
         enabled = enabled,
         shape = if (eink) RoundedCornerShape(EInk.radius) else ButtonDefaults.textShape,
         border = if (eink) BorderStroke(EInk.outline, Palette.ink) else null,

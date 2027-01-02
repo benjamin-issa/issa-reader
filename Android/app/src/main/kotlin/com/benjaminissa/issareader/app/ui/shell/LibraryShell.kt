@@ -50,6 +50,8 @@ import com.benjaminissa.issareader.app.ui.library.LibraryScreen
 import com.benjaminissa.issareader.app.ui.library.LibrarySplit
 import com.benjaminissa.issareader.app.ui.library.SeriesListScreen
 import com.benjaminissa.issareader.app.ui.local.LocalBooksScreen
+import com.benjaminissa.issareader.app.ui.personal.ShelfScreen
+import com.benjaminissa.issareader.app.ui.personal.ShelvesListScreen
 import com.benjaminissa.issareader.app.ui.reading.ReadingScreen
 import com.benjaminissa.issareader.app.ui.settings.DownloadsScreen
 import com.benjaminissa.issareader.app.ui.settings.SettingsScreen
@@ -241,6 +243,8 @@ private fun Tabs(nav: NavHostController, switching: TabSwitch, app: AppModel) {
         composable<SeriesListRoute> { SeriesListScreen() }
         composable<TagRoute> { TagScreen(it.toRoute<TagRoute>().name) }
         composable<AuthorRoute> { AuthorScreen(it.toRoute<AuthorRoute>().name) }
+        composable<ShelfRoute> { ShelfScreen(it.toRoute<ShelfRoute>().uuid) }
+        composable<ShelfListRoute> { ShelvesListScreen() }
         composable<DownloadsRoute> { DownloadsScreen(app, onBack = { nav.popBackStack() }) }
         composable<LocalBooksRoute> { LocalBooksScreen(standalone = false, onConnectServer = {}) }
     }
