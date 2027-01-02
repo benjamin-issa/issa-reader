@@ -66,10 +66,17 @@ enum class CapturedServer(val rawValue: String) {
     V3_BETA61("web-v3.0.0-beta.61"),
 
     /**
-     * `Fixtures/v3/beta68/` — and on the current pin, which added no
-     * migration and changed no response the client reads.
+     * `Fixtures/v3/beta68/` — a pin later, which added no migration and
+     * changed no response the client reads.
      */
     V3_BETA68("web-v3.0.0-beta.68"),
+
+    /**
+     * `Fixtures/v3/3-0-1/` — the current pin and the first 3.x that is not a
+     * beta, on a small library of its own. Its shelves, scores and statuses
+     * are read in `PersonalTest`.
+     */
+    V3_0_1("web-v3.0.1"),
     ;
 
     /** The capture's name under `Fixtures/`, without `.json`. */
@@ -84,10 +91,12 @@ enum class CapturedServer(val rawValue: String) {
         V3_BETA59 -> "v3/beta59/$name"
         V3_BETA61 -> "v3/beta61/$name"
         V3_BETA68 -> "v3/beta68/$name"
+        V3_0_1 -> "v3/3-0-1/$name"
     }
 
     val isV3: Boolean get() = this == V3_BETA40 || this == V3_BETA46 || this == V3_BETA49 ||
-        this == V3_BETA56 || this == V3_BETA59 || this == V3_BETA61 || this == V3_BETA68
+        this == V3_BETA56 || this == V3_BETA59 || this == V3_BETA61 || this == V3_BETA68 ||
+        this == V3_0_1
 
     fun books(): List<Book> = fixtureBooks(fixture("books"))
 
@@ -130,7 +139,9 @@ class CapturedGenerationsTest {
             assertTrue("$server", fixture(name).contains("\"restartPending\": \"full\""))
             val book = fixtureBooks(name).firstOrNull { it.title == "The Gap Book" }
                 ?: error("no Gap Book in the $server capture")
-            assertEquals("$server", "PROCESSING", book.readaloud?.status)
+            // 3.0.1 says "queued" until the job begins, and drops the restart then.
+            val status = if (server == CapturedServer.V3_0_1) "QUEUED" else "PROCESSING"
+            assertEquals("$server", status, book.readaloud?.status)
         }
     }
 
@@ -322,12 +333,13 @@ class CapturedGenerationsTest {
         }
     }
 
-    /** A 3.x beta's identity says 3.x, and its details report that beta. */
+    /** A 3.x server's identity says 3.x, and its details report that version. */
     @Test
     fun betaIdentity() = runBlocking {
         for (server in listOf(
             CapturedServer.V3_BETA46, CapturedServer.V3_BETA49, CapturedServer.V3_BETA56,
             CapturedServer.V3_BETA59, CapturedServer.V3_BETA61, CapturedServer.V3_BETA68,
+            CapturedServer.V3_0_1,
         )) {
             val identity = fixture(server.fixture("server-public")).encodeToByteArray()
             assertEquals(ServerGeneration.V3, Session.generation(ProbeResponse(200, identity)))
@@ -350,6 +362,7 @@ class CapturedGenerationsTest {
             CapturedServer.V3_BETA59 to "beta59.storyteller.test",
             CapturedServer.V3_BETA61 to "beta61.storyteller.test",
             CapturedServer.V3_BETA68 to "beta68.storyteller.test",
+            CapturedServer.V3_0_1 to "v301.storyteller.test",
         )
 
         /**

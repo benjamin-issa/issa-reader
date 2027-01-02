@@ -34,9 +34,13 @@ enum CapturedServer: String, CaseIterable, CustomTestStringConvertible, Sendable
     /// `Fixtures/v3/beta61/` — a pin later, which added API tokens and an
     /// event log and changed no response the client reads.
     case v3_beta61 = "web-v3.0.0-beta.61"
-    /// `Fixtures/v3/beta68/` — and on the current pin, which added no
-    /// migration and changed no response the client reads.
+    /// `Fixtures/v3/beta68/` — a pin later, which added no migration and
+    /// changed no response the client reads.
     case v3_beta68 = "web-v3.0.0-beta.68"
+    /// `Fixtures/v3/3-0-1/` — the current pin and the first 3.x that is not a
+    /// beta, on a small library of its own. Its shelves, scores and statuses
+    /// are read in `PersonalTests`.
+    case v3_0_1 = "web-v3.0.1"
 
     var testDescription: String { rawValue }
 
@@ -53,11 +57,13 @@ enum CapturedServer: String, CaseIterable, CustomTestStringConvertible, Sendable
         case .v3_beta59: "v3/beta59/\(name)"
         case .v3_beta61: "v3/beta61/\(name)"
         case .v3_beta68: "v3/beta68/\(name)"
+        case .v3_0_1: "v3/3-0-1/\(name)"
         }
     }
 
     var isV3: Bool { self == .v3_beta40 || self == .v3_beta46 || self == .v3_beta49 || self == .v3_beta56
-        || self == .v3_beta59 || self == .v3_beta61 || self == .v3_beta68 }
+        || self == .v3_beta59 || self == .v3_beta61 || self == .v3_beta68
+        || self == .v3_0_1 }
 
     func books() throws -> [Book] {
         try JSONDecoder().decode([Book].self, from: BookDecodingTests.fixture(fixture("books")))
@@ -102,12 +108,14 @@ struct CapturedGenerationsTests {
         let gap = try #require(raw.first { $0["title"] as? String == "The Gap Book" })
         let readaloud = try #require(gap["readaloud"] as? [String: Any])
         #expect(readaloud["restartPending"] as? String == "full")
-        #expect(readaloud["status"] as? String == "PROCESSING")
+        // 3.0.1 says "queued" until the job begins, and drops the restart then.
+        let status = server == .v3_0_1 ? "QUEUED" : "PROCESSING"
+        #expect(readaloud["status"] as? String == status)
 
         let books = try JSONDecoder().decode([Book].self, from: data)
         #expect(books.count == raw.count)
         let book = try #require(books.first { $0.title == "The Gap Book" })
-        #expect(book.readaloud?.status == "PROCESSING")
+        #expect(book.readaloud?.status == status)
         #expect(book.readaloud?.isAligned == false)
     }
 
@@ -277,10 +285,12 @@ struct CapturedGenerationsTests {
         .v3_beta46: "beta46.storyteller.test", .v3_beta49: "beta49.storyteller.test",
         .v3_beta56: "beta56.storyteller.test", .v3_beta59: "beta59.storyteller.test",
         .v3_beta61: "beta61.storyteller.test", .v3_beta68: "beta68.storyteller.test",
+        .v3_0_1: "v301.storyteller.test",
     ]
 
-    @Test("a 3.x beta's identity says 3.x, and its details report that beta",
-          arguments: [CapturedServer.v3_beta46, .v3_beta49, .v3_beta56, .v3_beta59, .v3_beta61, .v3_beta68])
+    @Test("a 3.x server's identity says 3.x, and its details report that version",
+          arguments: [CapturedServer.v3_beta46, .v3_beta49, .v3_beta56, .v3_beta59, .v3_beta61, .v3_beta68,
+                      .v3_0_1])
     func betaIdentity(_ server: CapturedServer) async throws {
         let identity = try BookDecodingTests.fixture(server.fixture("server-public"))
         #expect(Session.generation(fromPublicProbe: (200, identity)) == .v3)
