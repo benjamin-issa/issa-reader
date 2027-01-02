@@ -1887,12 +1887,24 @@ class ReaderModel(
         is Source.Local -> loadStoredPosition?.invoke() ?: book.position
         is Source.Server -> try {
             storedPlaceIsKnown = true
-            val server = ProgressService(source.session.client).current(book.uuid, openedBookFormat)
+            val held = ProgressService(source.session.client).held(book.uuid, openedBookFormat)
+            val server = held.place
             onServerPlace?.invoke(server)
             val mine = book.settling(server).position
+            val words = held.words
             // The same place counts as this device's, which says more of it: the
             // words there, and where on the page they are.
-            if (mine != null && (server?.let { mine.timestamp >= it.timestamp } ?: true)) mine else server
+            val stands = if (mine != null && (server?.let { mine.timestamp >= it.timestamp } ?: true)) mine else server
+            // Somebody was listening, and an ebook has no audio to find the second
+            // in. Not for a read-along, which has, and whose words can be an older
+            // place's where the server matched the audio to none.
+            if (openedBookFormat == BookFormat.EBOOK && words != null && stands != null &&
+                stands.locator.isAudioScaled && stands.timestamp == words.timestamp
+            ) {
+                words
+            } else {
+                stands
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

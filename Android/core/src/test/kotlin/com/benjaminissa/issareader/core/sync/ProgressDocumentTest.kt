@@ -84,6 +84,13 @@ class ProgressDocumentTest {
         assertEquals("OEBPS/a%20b.xhtml", ProgressDocument.path("/OEBPS/a%20b.xhtml#x"))
         assertEquals("100%25.mp3", ProgressDocument.path("100%.mp3"))
         assertEquals("Part%201%3A%20Dawn.mp3", ProgressDocument.path("Part 1: Dawn.mp3"))
+        // As `encodeURIComponent` writes each. 3.0.1 took a comma left bare and
+        // matched the place to nothing.
+        assertEquals(
+            "OEBPS/Audio/Tr%202%2C%20a%20%26%20b's%20(x)%3D%2B%40%3B%24!*~.mp3",
+            ProgressDocument.path("OEBPS/Audio/Tr 2, a & b's (x)=+@;\$!*~.mp3"),
+        )
+        assertEquals("%C3%9Cnder.mp3", ProgressDocument.path("Ünder.mp3"))
         assertNull(ProgressDocument.path(""))
         assertNull(ProgressDocument.path("https://elsewhere.test/a.mp3"))
     }
@@ -165,6 +172,18 @@ class ProgressDocumentTest {
         assertEquals("p1", same.uuid)
     }
 
+    /**
+     * The server finds the words for a second in an audio file. Found again from
+     * the words, without the read-along, it is no second at all.
+     */
+    @Test
+    fun `a listening place keeps its second, beside the words the server found`() {
+        val document = requireNotNull(document.position(BookFormat.READALOUD))
+        val same = StoredPosition(uuid = "p1", locator = audio("a.mp3", 12.5), timestamp = at)
+        assertEquals(same, ProgressService.newer(document, same))
+        assertEquals(document, ProgressService.newer(document, same.copy(timestamp = 1.0)))
+    }
+
     @Test
     fun `the device's number is kept`() {
         val kept = InMemoryKeyValueStore()
@@ -236,7 +255,7 @@ class ProgressDocumentTest {
 
     private fun client(
         publicStatus: Int = 200, capabilities: List<String> = listOf("server-info", "progress-sync/v3"),
-        writeStatus: Int = 201, document: String? = null, position: String? = null,
+        writeStatus: Int = 201, positionStatus: Int = 204, document: String? = null, position: String? = null,
     ): ApiClient {
         made.clear()
         return ApiClient(
@@ -250,6 +269,7 @@ class ProgressDocumentTest {
                         Stub.Answer(publicStatus, """{"id":"s1","capabilities":[${capabilities.joinToString { "\"$it\"" }}]}""")
                     path.startsWith("/api/v3/") -> if (request.method == "POST") Stub.Answer(writeStatus, "{}") else held(document)
                     request.method == "GET" && path.endsWith("/positions") -> held(position)
+                    path.endsWith("/positions") -> Stub.Answer(positionStatus, "{}")
                     else -> Stub.Answer(200, "{}")
                 }
             },
@@ -274,19 +294,60 @@ class ProgressDocumentTest {
     @Test
     fun `a server that keeps documents is sent one, for the edition the place is in`() {
         assertEquals(1 to 0, drain(client(), Triple(book, BookFormat.READALOUD, text(source = 1600))))
-        val request = made.last()
-        assertEquals(listOf("POST", documents, "readaloud"), listOf(request.method, request.path, request.format))
+        val request = made.first { it.method == "POST" }
+        assertEquals(listOf(documents, "readaloud"), listOf(request.path, request.format))
         val sent = IssaJson.decodeFromString(ProgressDocument.serializer(), request.body)
         assertEquals(listOf("OEBPS/text/ch2.xhtml#char=1600"), sent.references)
         assertEquals("2027-01-02T02:18:29.314Z", sent.modified)
         assertEquals(0.4, sent.progression, 0.0)
-        assertEquals("the server keeps the older kind itself", 0, count("POST", positions))
+        // And as the older kind, of the same moment: the library goes by it, and
+        // the server makes it from a document only for words it has audio for.
+        val older = made.last()
+        assertEquals(listOf("POST", positions), listOf(older.method, older.path))
+        assertEquals(at, IssaJson.parseToJsonElement(older.body).jsonObject["timestamp"]!!.jsonPrimitive.double, 0.0)
+    }
+
+    /**
+     * It answers 409 for a time it already has another place at, and that is its
+     * own, made from the document a moment before.
+     */
+    @Test
+    fun `a place the server has made its own position from is saved`() {
+        for (status in listOf(409, 404)) {
+            val sent = drain(client(positionStatus = status), Triple(book, BookFormat.EBOOK, text(source = 1600)))
+            assertEquals(1 to 0, sent)
+            assertEquals(1 to 1, count("POST", documents) to count("POST", positions))
+        }
+    }
+
+    @Test
+    fun `a place only half saved waits to be sent again`() {
+        assertEquals(0 to 1, drain(client(positionStatus = 503), Triple(book, BookFormat.EBOOK, text(source = 1600))))
+    }
+
+    /**
+     * Seen on 3.0.1: as a document, a second in an audiobook with no read-along
+     * stayed with the audiobook, and no other device was told of it.
+     */
+    @Test
+    fun `a place in the audiobook goes the older way alone, to the second`() {
+        assertEquals(1 to 0, drain(client(), Triple(book, BookFormat.AUDIOBOOK, audio("a.mp3", 12.5))))
+        assertEquals(0, count("POST", documents))
+        assertEquals(positions, made.last().path)
+        assertTrue("t=12.5" in made.last().body)
+    }
+
+    @Test
+    fun `a place in a read-along's audio is said as a document`() {
+        assertEquals(1 to 0, drain(client(), Triple(book, BookFormat.READALOUD, audio("OEBPS/Audio/1.mp3", 12.5))))
+        assertEquals("readaloud", made.first { it.path == documents }.format)
+        assertEquals(1, count("POST", positions))
     }
 
     @Test
     fun `the server is asked what it keeps once, and not for every save`() {
         val sent = drain(
-            client(), Triple(book, BookFormat.EBOOK, text(source = 1600)), Triple(other, BookFormat.AUDIOBOOK, audio("a.mp3", 3.0)),
+            client(), Triple(book, BookFormat.EBOOK, text(source = 1600)), Triple(other, BookFormat.READALOUD, audio("a.mp3", 3.0)),
         )
         assertEquals(2 to 0, sent)
         assertEquals(1, count("GET", Endpoint.V3.serverPublic))
@@ -353,6 +414,18 @@ class ProgressDocumentTest {
         assertEquals(0, count("GET", documents))
 
         assertNull(ProgressService(client()).current(book, BookFormat.EBOOK))
+
+        // Somebody was listening: the second, and the words there beside it. Not
+        // the words of an older place.
+        fun listening(timestamp: Long) = """{"uuid":"p1","timestamp":$timestamp,"locator":{"href":"a.mp3",""" +
+            """"type":"audio/mpeg","locations":{"fragments":["t=12.5"],"totalProgression":0.9}}}"""
+        var held = ProgressService(client(document = answered, position = listening(1_798_856_309_314)))
+            .held(book, BookFormat.EBOOK)
+        assertEquals(12.5, held.place!!.locator.audioOffset!!, 0.0)
+        assertEquals(1600, held.words!!.locator.locations?.sourceOffset)
+        held = ProgressService(client(document = answered, position = listening(1_798_856_309_999))).held(book, BookFormat.EBOOK)
+        assertEquals(12.5, held.place!!.locator.audioOffset!!, 0.0)
+        assertNull(held.words)
     }
 
     private fun assertNotNullAnd(place: StoredPosition?): StoredPosition {

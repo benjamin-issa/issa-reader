@@ -142,6 +142,11 @@ data class ProgressDocument(
         /**
          * A file's path as a URI reference: percent-encoded once, whether or not
          * it already was, and from the book's root.
+         *
+         * Encoded as the server encodes its own, by JavaScript's
+         * `encodeURIComponent`. It compares the two as they are written, so a comma
+         * or an ampersand left bare is a file it does not have, and the place is
+         * taken and matched to nothing.
          */
         internal fun path(href: String): String? {
             val bare = href.substringBefore('#')
@@ -150,9 +155,8 @@ data class ProgressDocument(
             return encode(rooted, PATH)
         }
 
-        // What Foundation leaves alone in a path, without the colon, which in the
-        // first part of a relative reference reads as a scheme; and in a fragment.
-        private const val PATH = "-._~!\$&'()*+,;=@/"
+        // What the server leaves alone in a path, and Foundation in a fragment.
+        private const val PATH = "-_.!~*'()/"
         private const val FRAGMENT = "-._~!\$&'()*+,;=:@/?"
 
         private fun encode(text: String, allowed: String): String = buildString {

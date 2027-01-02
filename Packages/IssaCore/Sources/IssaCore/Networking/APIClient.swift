@@ -210,7 +210,14 @@ public actor APIClient {
 
     private func request(_ path: String, method: String, query: [URLQueryItem] = []) -> URLRequest {
         var url = baseURL.appending(path: path)
-        if !query.isEmpty { url.append(queryItems: query) }
+        if !query.isEmpty {
+            url.append(queryItems: query)
+            // Foundation leaves a plus as it is, and a server reads one as a space.
+            if var parts = URLComponents(url: url, resolvingAgainstBaseURL: false), let written = parts.percentEncodedQuery {
+                parts.percentEncodedQuery = written.replacingOccurrences(of: "+", with: "%2B")
+                url = parts.url ?? url
+            }
+        }
         var req = URLRequest(url: url)
         req.httpMethod = method
         // The server derives device-verification URLs from Origin when no webUrl

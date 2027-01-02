@@ -17,7 +17,7 @@ import Synchronization
 ///
 /// Verified against a running 3.0.1. What the older route does with a place is
 /// why this one is used where there is one: it has to guess which edition the
-/// place is in, and a place in an audio file without its seconds it drops.
+/// place is in. Which places go which way is in `ProgressService.send`.
 public struct ProgressDocument: Codable, Hashable, Sendable {
     /// What saved the place. The server keeps it and shows it to no one yet; its
     /// own app sends the device's name here.
@@ -139,14 +139,21 @@ public struct ProgressDocument: Codable, Hashable, Sendable {
 
     /// A file's path as a URI reference: percent-encoded once, whether or not it
     /// already was, and from the book's root.
+    ///
+    /// Encoded as the server encodes its own, by JavaScript's
+    /// `encodeURIComponent`. It compares the two as they are written, so a comma
+    /// or an ampersand left bare is a file it does not have, and the place is
+    /// taken and matched to nothing.
     static func path(_ href: String) -> String? {
         let bare = href.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? ""
         let plain = bare.removingPercentEncoding ?? bare
         let rooted = String(plain.drop { $0 == "/" })
         guard !rooted.isEmpty, !rooted.contains("://") else { return nil }
-        // A colon in the first part of a relative reference reads as a scheme.
-        return rooted.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting([":", "?", "#"]))
+        return rooted.addingPercentEncoding(withAllowedCharacters: unescaped)
     }
+
+    private static let unescaped = CharacterSet(
+        charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.!~*'()/")
 
     private static func audioType(of path: String) -> String {
         switch path.split(separator: ".").last.map({ $0.lowercased() }) {

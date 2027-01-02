@@ -56,6 +56,11 @@ struct ProgressDocumentTests {
         #expect(ProgressDocument.path("/OEBPS/a%20b.xhtml#x") == "OEBPS/a%20b.xhtml")
         #expect(ProgressDocument.path("100%.mp3") == "100%25.mp3")
         #expect(ProgressDocument.path("Part 1: Dawn.mp3") == "Part%201%3A%20Dawn.mp3")
+        // As `encodeURIComponent` writes each. 3.0.1 took a comma left bare and
+        // matched the place to nothing.
+        #expect(ProgressDocument.path("OEBPS/Audio/Tr 2, a & b's (x)=+@;$!*~.mp3")
+            == "OEBPS/Audio/Tr%202%2C%20a%20%26%20b's%20(x)%3D%2B%40%3B%24!*~.mp3")
+        #expect(ProgressDocument.path("Ünder.mp3") == "%C3%9Cnder.mp3")
         #expect(ProgressDocument.path("") == nil)
         #expect(ProgressDocument.path("https://elsewhere.test/a.mp3") == nil)
     }
@@ -144,6 +149,20 @@ struct ProgressDocumentTests {
         #expect(same.uuid == "p1")
     }
 
+    /// The server finds the words for a second in an audio file. Found again from
+    /// the words, without the read-along, it is no second at all.
+    @Test("a listening place keeps its second, beside the words the server found")
+    func newerListening() throws {
+        let document = try #require(
+            try JSONDecoder().decode(ProgressDocument.self, from: Self.answered).position(in: .readaloud))
+        func listening(_ timestamp: Double) -> StoredPosition {
+            StoredPosition(uuid: "p1", locator: Self.audio("a.mp3", 12.5), timestamp: timestamp)
+        }
+        let same = listening(document.timestamp)
+        #expect(ProgressService.newer(document: document, position: same) == same)
+        #expect(ProgressService.newer(document: document, position: listening(1)) == document)
+    }
+
     @Test("the device is named for a person, and its number is kept")
     func deviceIdentity() throws {
         let suite = "progress-device-\(UUID().uuidString)"
@@ -213,17 +232,19 @@ private final class ProgressServer: URLProtocol {
     nonisolated(unsafe) private static var publicStatus = 200
     nonisolated(unsafe) private static var capabilities = ["progress-sync/v3"]
     nonisolated(unsafe) private static var writeStatus = 201
+    nonisolated(unsafe) private static var positionStatus = 204
     nonisolated(unsafe) private static var held: (document: Data?, position: Data?) = (nil, nil)
     nonisolated(unsafe) private static var requests: [Request] = []
 
     static func prime(
         publicStatus: Int = 200, capabilities: [String] = ["server-info", "progress-sync/v3"], writeStatus: Int = 201,
-        document: Data? = nil, position: Data? = nil,
+        positionStatus: Int = 204, document: Data? = nil, position: Data? = nil,
     ) {
         lock.withLock {
             Self.publicStatus = publicStatus
             Self.capabilities = capabilities
             Self.writeStatus = writeStatus
+            Self.positionStatus = positionStatus
             held = (document, position)
             requests = []
         }
@@ -262,6 +283,8 @@ private final class ProgressServer: URLProtocol {
                 return Self.held.document.map { (200, $0) } ?? (404, Data("{}".utf8))
             case ("GET", let path) where path.hasSuffix("/positions"):
                 return Self.held.position.map { (200, $0) } ?? (404, Data("{}".utf8))
+            case ("POST", let path) where path.hasSuffix("/positions"):
+                return (Self.positionStatus, Data("{}".utf8))
             default:
                 return (200, Data("{}".utf8))
             }
@@ -318,13 +341,59 @@ struct ProgressRouteTests {
         ProgressServer.prime()
         let result = try await drain([(book, .readaloud, ProgressDocumentTests.text(source: 1600))])
         #expect(result == (1, 0))
-        let request = try #require(ProgressServer.made.last)
-        #expect(request.method == "POST" && request.path == documents && request.format == "readaloud")
+        let request = try #require(ProgressServer.made.first { $0.method == "POST" })
+        #expect(request.path == documents && request.format == "readaloud")
         let document = try JSONDecoder().decode(ProgressDocument.self, from: request.body)
         #expect(document.references == ["OEBPS/text/ch2.xhtml#char=1600"])
         #expect(document.modified == "2027-01-02T02:18:29.314Z")
         #expect(document.progression == 0.4)
-        #expect(ProgressServer.count("POST", positions) == 0, "the server keeps the older kind itself")
+        // And as the older kind, of the same moment: the library goes by it, and
+        // the server makes it from a document only for words it has audio for.
+        let older = try #require(ProgressServer.made.last)
+        #expect(older.method == "POST" && older.path == positions)
+        let body = try #require(try JSONSerialization.jsonObject(with: older.body) as? [String: Any])
+        #expect(body["timestamp"] as? Double == 1_798_856_309_314)
+    }
+
+    /// It answers 409 for a time it already has another place at, and that is
+    /// its own, made from the document a moment before.
+    @Test("a place the server has made its own position from is saved", arguments: [409, 404])
+    func savedBothWays(status: Int) async throws {
+        ProgressServer.prime(positionStatus: status)
+        let result = try await drain([(book, .ebook, ProgressDocumentTests.text(source: 1600))])
+        #expect(result == (1, 0))
+        #expect(ProgressServer.count("POST", documents) == 1)
+        #expect(ProgressServer.count("POST", positions) == 1)
+    }
+
+    @Test("a place only half saved waits to be sent again")
+    func halfSaved() async throws {
+        ProgressServer.prime(positionStatus: 503)
+        let result = try await drain([(book, .ebook, ProgressDocumentTests.text(source: 1600))])
+        #expect(result == (0, 1))
+    }
+
+    /// Seen on 3.0.1: as a document, a second in an audiobook with no read-along
+    /// stayed with the audiobook, and no other device was told of it.
+    @Test("a place in the audiobook goes the older way alone, to the second")
+    func audiobookPlace() async throws {
+        ProgressServer.prime()
+        let result = try await drain([(book, .audiobook, ProgressDocumentTests.audio("a.mp3", 12.5))])
+        #expect(result == (1, 0))
+        #expect(ProgressServer.count("POST", documents) == 0)
+        let request = try #require(ProgressServer.made.last)
+        #expect(request.path == positions)
+        #expect(String(decoding: request.body, as: UTF8.self).contains("t=12.5"))
+    }
+
+    @Test("a place in a read-along's audio is said as a document")
+    func readAlongAudioPlace() async throws {
+        ProgressServer.prime()
+        let result = try await drain([(book, .readaloud, ProgressDocumentTests.audio("OEBPS/Audio/1.mp3", 12.5))])
+        #expect(result == (1, 0))
+        let request = try #require(ProgressServer.made.first { $0.path == documents })
+        #expect(request.format == "readaloud")
+        #expect(ProgressServer.count("POST", positions) == 1)
     }
 
     /// The question is asked once for as long as the client lives, by whoever
@@ -335,7 +404,7 @@ struct ProgressRouteTests {
         let other = "7293065a-29b6-450a-b0a5-d677b6596f2d"
         let result = try await drain([
             (book, .ebook, ProgressDocumentTests.text(source: 1600)),
-            (other, .audiobook, ProgressDocumentTests.audio("a.mp3", 3)),
+            (other, .readaloud, ProgressDocumentTests.audio("a.mp3", 3)),
         ])
         #expect(result == (2, 0))
         #expect(ProgressServer.count("GET", Endpoint.V3.serverPublic) == 1)
@@ -416,5 +485,25 @@ struct ProgressRouteTests {
 
         ProgressServer.prime()
         #expect(try await ProgressService(client: client()).current(for: book, format: .ebook) == nil)
+    }
+
+    @Test("where somebody was listening, the server's words for it come beside the second")
+    func wordsBesideTheSecond() async throws {
+        func listening(_ timestamp: Int) -> Data {
+            Data(#"""
+                {"uuid":"p1","timestamp":\#(timestamp),"locator":{"href":"a.mp3","type":"audio/mpeg",
+                "locations":{"fragments":["t=12.5"],"totalProgression":0.9}}}
+                """#.utf8)
+        }
+        ProgressServer.prime(document: ProgressDocumentTests.answered, position: listening(1_798_856_309_314))
+        var held = try await ProgressService(client: client()).held(for: book, format: .ebook)
+        #expect(held.place?.locator.audioOffset == 12.5)
+        #expect(held.words?.locator.locations?.sourceOffset == 1600)
+
+        // Not the words of an older place.
+        ProgressServer.prime(document: ProgressDocumentTests.answered, position: listening(1_798_856_309_999))
+        held = try await ProgressService(client: client()).held(for: book, format: .ebook)
+        #expect(held.place?.locator.audioOffset == 12.5)
+        #expect(held.words == nil)
     }
 }

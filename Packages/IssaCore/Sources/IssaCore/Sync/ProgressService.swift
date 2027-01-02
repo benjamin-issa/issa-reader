@@ -40,10 +40,30 @@ public struct ProgressService: Sendable {
     ///   nothing in it the server can find in the book again, is kept as that
     ///   kind alone. The newer is where the reader is.
     public func current(for bookUUID: String, format: BookFormat? = nil) async throws -> StoredPosition? {
-        guard let format, await client.takesProgressDocuments() else { return try await position(for: bookUUID) }
+        try await held(for: bookUUID, format: format).place
+    }
+
+    /// What a server holds for a book.
+    public struct Held: Sendable {
+        /// Where the reader is.
+        public var place: StoredPosition?
+        /// The words there, where `place` is a second in an audio file and the
+        /// server has found what is said in it. An ebook is opened at these: it
+        /// has no audio to find the second in.
+        public var words: StoredPosition?
+    }
+
+    /// The same, with the words there beside it where somebody was listening.
+    public func held(for bookUUID: String, format: BookFormat?) async throws -> Held {
+        guard let format, await client.takesProgressDocuments()
+        else { return Held(place: try await position(for: bookUUID)) }
         async let document = document(for: bookUUID, format: format)
         let position = try await position(for: bookUUID)
-        return Self.newer(document: await document, position: position)
+        let place = Self.newer(document: await document, position: position)
+        guard let place, place.locator.isAudioScaled, let words = await document,
+              !words.locator.isAudioScaled, words.timestamp == place.timestamp
+        else { return Held(place: place) }
+        return Held(place: place, words: words)
     }
 
     /// The place the server holds for a book whose older kind of position is
@@ -80,6 +100,11 @@ public struct ProgressService: Sendable {
     /// The fraction is taken from the other then. The document's is whatever the
     /// app that saved it was counting in, audio or text, for every edition; the
     /// server works the position's out for the text it is in.
+    ///
+    /// A place somebody was listening at is one place said two ways: the position
+    /// has the file and the second, and the document the words found there. The
+    /// second is kept, because without the read-along to hand nothing finds it
+    /// again from the words.
     static func newer(document: StoredPosition?, position: StoredPosition?) -> StoredPosition? {
         guard var document else { return position }
         guard let position, position.timestamp >= document.timestamp else { return document }
@@ -87,6 +112,7 @@ public struct ProgressService: Sendable {
         // they are on the page.
         guard position.timestamp == document.timestamp, position.locator.locations?.charOffset == nil
         else { return position }
+        if position.locator.isAudioScaled, !document.locator.isAudioScaled { return position }
         if position.locator.isAudioScaled == document.locator.isAudioScaled,
            let fraction = position.locator.totalProgression {
             document.locator.locations?.totalProgression = fraction
@@ -104,17 +130,31 @@ public struct ProgressService: Sendable {
     /// no place is lost to it: an edition it cannot open, a chapter it cannot
     /// find (3.0.1 answers that one with a 500), or a server put back to an
     /// older version. Anything else, a newer place above all, is its answer.
+    ///
+    /// What it does take is sent the older way as well, at the same time of
+    /// writing. The library and every other device go by the older kind, and the
+    /// server makes one from a document only where the place is among words it has
+    /// matched to the audio: a foreword nobody reads aloud left it where it was.
+    /// Where it did make one, it says so with a conflict, and that one stands.
+    ///
+    /// A place in the audiobook's own files goes the older way alone. It is kept
+    /// there to the second, and 3.0.1 works the documents out from it wherever it
+    /// can. Sent as a document it came back as the words near it, which a device
+    /// without the read-along cannot play from, and for a book with no read-along,
+    /// or an audiobook in one file, it reached no other device at all.
     static func send(
         _ locator: ReadiumLocator, for bookUUID: String, timestamp: Double, format: BookFormat?,
         using client: APIClient,
     ) async throws {
-        if let format, let document = ProgressDocument(locator, timestamp: timestamp),
+        var isKept = false
+        if let format, !(locator.isAudioScaled && format == .audiobook),
+           let document = ProgressDocument(locator, timestamp: timestamp),
            await client.takesProgressDocuments() {
             do {
                 try await client.post(
                     Endpoint.V3.progress(bookUUID),
                     query: [URLQueryItem(name: "format", value: format.rawValue)], body: document)
-                return
+                isKept = true
             } catch StorytellerError.notFound {
                 await client.lostProgressDocuments()
             } catch let StorytellerError.server(status, message) where status == 400 || status == 500 {
@@ -124,8 +164,14 @@ public struct ProgressService: Sendable {
                 ])
             }
         }
-        try await client.post(
-            Endpoint.positions(bookUUID), body: PositionBody(locator: locator, timestamp: timestamp))
+        do {
+            try await client.post(
+                Endpoint.positions(bookUUID), body: PositionBody(locator: locator, timestamp: timestamp))
+        } catch StorytellerError.positionConflict where isKept {
+            // The server made its own from the document.
+        } catch StorytellerError.notFound where isKept {
+            // A server that has given the older route up.
+        }
     }
 
     /// Writes a position, reconciling if the server already has a newer one.

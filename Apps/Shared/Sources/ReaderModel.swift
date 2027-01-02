@@ -1960,13 +1960,22 @@ public final class ReaderModel {
             // first page turn saved that older place over the real one.
             do {
                 storedPlaceIsKnown = true
-                let server = try await ProgressService(client: session.client)
-                    .current(for: book.uuid, format: openedEdition)
+                let held = try await ProgressService(client: session.client)
+                    .held(for: book.uuid, format: openedEdition)
+                let server = held.place
                 onServerPlace?(server)
+                let mine = book.settling(server).position
+                // Somebody was listening, and an ebook has no audio to find the
+                // second in. Not for a read-along, which has, and whose words
+                // can be an older place's where the server matched the audio to
+                // none.
+                if openedEdition == .ebook, let words = held.words,
+                   mine.map({ $0.locator.isAudioScaled && $0.timestamp == words.timestamp }) ?? true {
+                    return words
+                }
                 // The same place counts as this device's, which says more of it:
                 // the words there, and where on the page they are.
-                if let mine = book.settling(server).position,
-                   server.map({ mine.timestamp >= $0.timestamp }) ?? true {
+                if let mine, server.map({ mine.timestamp >= $0.timestamp }) ?? true {
                     return mine
                 }
                 return server

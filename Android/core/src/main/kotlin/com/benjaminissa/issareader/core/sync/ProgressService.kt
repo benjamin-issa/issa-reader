@@ -45,12 +45,33 @@ class ProgressService(private val client: ApiClient) {
      *   server can find in the book again, is kept as that kind alone. The newer
      *   is where the reader is.
      */
-    suspend fun current(bookUuid: String, format: BookFormat? = null): StoredPosition? {
-        if (format == null || !client.takesProgressDocuments()) return position(bookUuid)
+    suspend fun current(bookUuid: String, format: BookFormat? = null): StoredPosition? = held(bookUuid, format).place
+
+    /**
+     * What a server holds for a book.
+     *
+     * @property place where the reader is.
+     * @property words the words there, where [place] is a second in an audio file
+     *   and the server has found what is said in it. An ebook is opened at these:
+     *   it has no audio to find the second in.
+     */
+    data class Held(val place: StoredPosition?, val words: StoredPosition? = null)
+
+    /** The same as [current], with the words there beside it where somebody was listening. */
+    suspend fun held(bookUuid: String, format: BookFormat?): Held {
+        if (format == null || !client.takesProgressDocuments()) return Held(position(bookUuid))
         return coroutineScope {
-            val document = async { document(bookUuid, format) }
+            val asked = async { document(bookUuid, format) }
             val position = position(bookUuid)
-            newer(document.await(), position)
+            val document = asked.await()
+            val place = newer(document, position)
+            Held(
+                place,
+                document?.takeIf {
+                    place != null && place.locator.isAudioScaled && !it.locator.isAudioScaled &&
+                        it.timestamp == place.timestamp
+                },
+            )
         }
     }
 
@@ -108,6 +129,11 @@ class ProgressService(private val client: ApiClient) {
          * The fraction is taken from the other then. The document's is whatever
          * the app that saved it was counting in, audio or text, for every edition;
          * the server works the position's out for the text it is in.
+         *
+         * A place somebody was listening at is one place said two ways: the
+         * position has the file and the second, and the document the words found
+         * there. The second is kept, because without the read-along to hand nothing
+         * finds it again from the words.
          */
         internal fun newer(document: StoredPosition?, position: StoredPosition?): StoredPosition? {
             if (document == null) return position
@@ -115,6 +141,7 @@ class ProgressService(private val client: ApiClient) {
             // This app's own, which says more: the words at the place, and where
             // they are on the page.
             if (position.timestamp > document.timestamp || position.locator.locations?.charOffset != null) return position
+            if (position.locator.isAudioScaled && !document.locator.isAudioScaled) return position
             val fraction = position.locator.totalProgression
                 ?.takeIf { position.locator.isAudioScaled == document.locator.isAudioScaled }
             return position.copy(
@@ -134,18 +161,32 @@ class ProgressService(private val client: ApiClient) {
          * no place is lost to it: an edition it cannot open, a chapter it cannot
          * find (3.0.1 answers that one with a 500), or a server put back to an
          * older version. Anything else, a newer place above all, is its answer.
+         *
+         * What it does take is sent the older way as well, at the same time of
+         * writing. The library and every other device go by the older kind, and the
+         * server makes one from a document only where the place is among words it
+         * has matched to the audio: a foreword nobody reads aloud left it where it
+         * was. Where it did make one, it says so with a conflict, and that one stands.
+         *
+         * A place in the audiobook's own files goes the older way alone. It is kept
+         * there to the second, and 3.0.1 works the documents out from it wherever it
+         * can. Sent as a document it came back as the words near it, which a device
+         * without the read-along cannot play from, and for a book with no
+         * read-along, or an audiobook in one file, it reached no other device at all.
          */
         internal suspend fun send(
             client: ApiClient, locator: ReadiumLocator, bookUuid: String, timestamp: Double, format: BookFormat?,
         ) {
-            val document = format?.let { ProgressDocument.of(locator, timestamp) }
+            val document = format?.takeUnless { locator.isAudioScaled && it == BookFormat.AUDIOBOOK }
+                ?.let { ProgressDocument.of(locator, timestamp) }
+            var isKept = false
             if (format != null && document != null && client.takesProgressDocuments()) {
                 try {
                     client.post(
                         Endpoint.V3.progress(bookUuid), document, ProgressDocument.serializer(),
                         listOf(QueryItem("format", format.rawValue)),
                     )
-                    return
+                    isKept = true
                 } catch (_: StorytellerError.NotFound) {
                     client.lostProgressDocuments()
                 } catch (e: StorytellerError.Server) {
@@ -159,7 +200,15 @@ class ProgressService(private val client: ApiClient) {
                     )
                 }
             }
-            client.post(Endpoint.positions(bookUuid), PositionBody(locator, timestamp), PositionBody.serializer())
+            try {
+                client.post(Endpoint.positions(bookUuid), PositionBody(locator, timestamp), PositionBody.serializer())
+            } catch (e: StorytellerError.PositionConflict) {
+                // The server made its own from the document.
+                if (!isKept) throw e
+            } catch (e: StorytellerError.NotFound) {
+                // A server that has given the older route up.
+                if (!isKept) throw e
+            }
         }
 
         /** Epoch milliseconds, matching what the server stores and compares. */
