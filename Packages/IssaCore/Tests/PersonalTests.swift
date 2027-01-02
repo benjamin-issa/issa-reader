@@ -410,6 +410,35 @@ struct ShelfTests {
         }
     }
 
+    @Test("a comparison reads on from what goes before it")
+    func leads() throws {
+        func said(_ id: String, counting: Bool = false) throws -> [String] {
+            let field = try #require(ShelfField.named(id))
+            return field.comparisons(counting: counting).map {
+                "\(ShelfWords.lead(for: field, counting: counting)) \(words.choice($0, for: field, counting: counting))"
+            }
+        }
+        #expect(try said("duration") == [
+            "It is less than", "It is at most", "It is more than", "It is at least", "It is exactly", "It is not",
+            "It is between", "It is not known", "It is known",
+        ])
+        #expect(try said("authors") == [
+            "It has any of", "It has all of", "It has none of", "It has none at all", "It has at least one",
+            "It has one who is also the",
+        ])
+        #expect(try said("authors", counting: true).first == "It is less than")
+        #expect(try said("language").prefix(3) == ["It is any of", "It is none of", "It contains"])
+        #expect(try said("status") == [
+            "It is this", "It is not this", "It is any of", "It is none of", "It is not there yet", "It is there",
+        ])
+        #expect(try said("format") == ["It has", "It doesn’t have", "It has any of", "It has none of"])
+        #expect(try said("createdAt").suffix(4) == ["It is on", "It is not on", "It is not known", "It is known"])
+        // And on one line with the field's name, as the Mac has it.
+        let tags = try #require(ShelfField.named("tags")), length = try #require(ShelfField.named("duration"))
+        #expect(words.phrase(.excludes, for: tags) == "don’t include")
+        #expect(words.phrase(.lessThan, for: length) == "is less than")
+    }
+
     @Test("every field has a first condition the server would take, once filled in")
     func blanks() throws {
         for field in ShelfField.all {

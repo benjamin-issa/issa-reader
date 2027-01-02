@@ -7,6 +7,11 @@ public struct LibraryNames: Sendable, Equatable {
     public struct Option: Hashable, Sendable, Identifiable {
         public let id: String
         public let name: String
+
+        public init(id: String, name: String) {
+            self.id = id
+            self.name = name
+        }
     }
 
     private var names: [ShelfWords.NameKind: [String: String]] = [:]

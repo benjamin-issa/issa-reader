@@ -483,6 +483,7 @@ struct MacRootView: View {
     @State private var inspected = MacBookSelection()
     /// This window's "Show in Library" requests, and no other window's.
     @State private var navigator = LibraryNavigator()
+    @State private var isMakingShelf = false
 
     /// The sidebar's entries; see `MacSidebar`.
     typealias Destination = MacSidebar
@@ -714,6 +715,10 @@ struct MacRootView: View {
         // this for its own toolbar since it was written; the library window
         // simply never got the same treatment.
         .toolbarBackground(Palette.paper, for: .windowToolbar)
+        .onChange(of: app.shelves.shelves?.map(\.uuid)) { _, shelves in
+            if let shelves { column.settle(userShelves: shelves) }
+        }
+        .sheet(isPresented: $isMakingShelf) { NewShelfSheet { column.select(.userShelf($0.uuid)) } }
         // Picking a sidebar shelf sets the same arrangement the phone
         // uses, rather than a second, parallel idea of what a shelf is.
         .onChange(of: column.selection) { _, new in
@@ -753,6 +758,7 @@ struct MacRootView: View {
                         .tag(destination)
                 }
             }
+            if app.hasShelves { userShelves }
             Section("Audio & storage") {
                 Label(Destination.listening.title, systemImage: Destination.listening.symbol)
                     .tag(Destination.listening)
@@ -764,6 +770,40 @@ struct MacRootView: View {
         .scrollContentBackground(.hidden)
         .background(Palette.paper)
         .navigationSplitViewColumnWidth(min: 200, ideal: 220)
+    }
+
+    /// The reader's own shelves, which Storyteller 3 keeps, with how many books
+    /// are on each.
+    private var userShelves: some View {
+        Section {
+            ForEach(app.shelves.shelves ?? []) { shelf in
+                Label {
+                    Text(shelf.name).lineLimit(1)
+                } icon: {
+                    ShelfMark(shelf: shelf, size: 18)
+                }
+                .badge(app.shelves.count(of: shelf).map { Text("\($0)") })
+                .tag(Destination.userShelf(shelf.uuid))
+            }
+        } header: {
+            HStack {
+                Text("Shelves")
+                Spacer()
+                if app.canChangeThings {
+                    Button("New shelf", systemImage: "plus") { isMakingShelf = true }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.borderless)
+                        .help("New shelf")
+                }
+            }
+        }
+    }
+
+    /// The window's title for a sidebar row. A reader's shelf is called what they
+    /// called it.
+    private var selectionTitle: String {
+        if case let .userShelf(uuid)? = selection { return app.shelves.shelf(uuid)?.name ?? "Shelf" }
+        return (selection ?? .shelf(.all)).title
     }
 
     /// The sidebar row's own screen, at the root of the content column.
@@ -779,6 +819,7 @@ struct MacRootView: View {
                     column.select(.shelf(app.arrangement.shelf))
                 }
             case .shelf: LibraryView()
+            case let .userShelf(uuid): ShelfPage(uuid: uuid) { column.showLibrary() }
             case .listening: ListeningView()
             case .downloads: DownloadsView()
             }
@@ -787,7 +828,7 @@ struct MacRootView: View {
         // shelf's search and scroll position are not the next one's. The
         // root's identity, not the stack's — see `MacContentColumn`.
         .id(selection)
-        .navigationTitle((selection ?? .shelf(.all)).title)
+        .navigationTitle(selectionTitle)
     }
 }
 

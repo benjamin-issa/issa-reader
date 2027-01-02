@@ -26,6 +26,8 @@ final class BookRouter {
         case series(String)
         case author(String)
         case tag(String)
+        /// One of the reader's own shelves, by uuid.
+        case shelf(String)
 
         var id: Self { self }
     }
@@ -34,6 +36,10 @@ final class BookRouter {
     var route: Route?
     /// The full player, for "Now Playing" (iPhone and iPad).
     var showsPlayer = false
+    /// The book whose shelves are being chosen (iPhone and iPad).
+    var shelving: Book?
+    /// The book a shelf is being made for.
+    var makesShelfFor: Book?
     /// Something a menu item tried and could not do.
     var alert: BookAlert?
 
@@ -61,6 +67,13 @@ final class BookRouter {
         case let .series(name): SeriesView(name: name)
         case let .author(name): AuthorView(name: name)
         case let .tag(name): TagView(name: name)
+        case let .shelf(uuid):
+            #if os(tvOS)
+            // No way there leads here.
+            EmptyView()
+            #else
+            ShelfPage(uuid: uuid)
+            #endif
         }
     }
 }
@@ -115,7 +128,12 @@ private struct BookRoutes: ViewModifier {
             // for another window's reader leaves this one's player up.
             .onChange(of: app.coverCloseRequests) {
                 if app.coverCloseConcerns(app.playbackBook?.uuid) { router.showsPlayer = false }
+                router.shelving = nil
             }
+            #endif
+            #if !os(tvOS)
+            .sheet(item: $router.shelving) { ShelfPicker(book: $0) }
+            .sheet(item: $router.makesShelfFor) { NewShelfSheet(book: $0) }
             #endif
             .alert(
                 router.alert?.title ?? "",

@@ -251,4 +251,26 @@ struct BookMenuTests {
         #expect(action.title(namingEdition: true) == "Save Read-along for offline")
         #expect(BookMenu.EditionAction(format: .ebook, kind: .remove).isDestructive)
     }
+
+    @Test("shelves are offered where there are some, and a book is taken off the shelf it is shown on")
+    func shelves() {
+        func opinion(_ inputs: BookMenu.Inputs) -> [BookMenu.Item] {
+            menu(book(), inputs).items.filter {
+                switch $0 {
+                case .rate, .editShelves, .removeFromShelf: true
+                default: false
+                }
+            }
+        }
+        #expect(opinion(.init()) == [.rate(current: nil)])
+        #expect(opinion(.init(hasShelves: true)) == [.rate(current: nil), .editShelves])
+        #expect(opinion(.init(hasShelves: true, place: .userShelf("s2", isSmart: false)))
+            == [.rate(current: nil), .editShelves, .removeFromShelf("s2")])
+        // A smart shelf's rules put the book there.
+        #expect(opinion(.init(hasShelves: true, place: .userShelf("s3", isSmart: true)))
+            == [.rate(current: nil), .editShelves])
+        // A demo account changes nothing, and the television has nowhere to.
+        #expect(opinion(.init(canChangeThings: false, hasShelves: true)).isEmpty)
+        #expect(opinion(.init(hasShelves: true, capabilities: .television)) == [.rate(current: nil)])
+    }
 }

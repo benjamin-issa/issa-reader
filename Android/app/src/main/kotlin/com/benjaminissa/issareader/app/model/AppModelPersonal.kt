@@ -4,6 +4,8 @@ import com.benjaminissa.issareader.core.Session
 import com.benjaminissa.issareader.core.diagnostics.IssaLog
 import com.benjaminissa.issareader.core.model.Book
 import com.benjaminissa.issareader.core.model.LibraryNames
+import com.benjaminissa.issareader.core.model.PersonalRating
+import com.benjaminissa.issareader.core.model.RatingDimension
 import com.benjaminissa.issareader.core.model.ReadAlongRequest
 import com.benjaminissa.issareader.core.model.ServerGeneration
 import com.benjaminissa.issareader.core.model.User
@@ -61,6 +63,13 @@ internal suspend fun AppModel.refreshPersonal(session: Session, generation: Int)
         runCatching { store?.setAccountValue(AccountKey.ratingDimensions, answer) }
     }
 }
+
+/**
+ * The categories to score a book in, or to show its scores by. None on a server
+ * that has no such thing, unless the book has scores all the same.
+ */
+fun AppModel.scoreCategories(rating: PersonalRating?): List<RatingDimension> =
+    if (ratingDimensions == null && rating?.scores.isNullOrEmpty()) emptyList() else RatingDimension.shown(ratingDimensions, rating)
 
 /** The names a smart shelf's rules are shown with. */
 val AppModel.libraryNames: LibraryNames get() = LibraryNames(books, statuses, ratingDimensions)

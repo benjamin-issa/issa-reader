@@ -12,7 +12,7 @@ import Foundation
 ///
 /// The items come in groups, drawn with a divider between them:
 /// 1. View details · Read or Resume · Listen or Now Playing
-/// 2. Mark as ▸ · Rate ▸
+/// 2. Mark as ▸ · Rate ▸ · Edit shelves… · Remove from shelf
 /// 3. Go to Series · More by ‹author›
 /// 4. The editions: one inline, or several behind "Downloads ▸"
 /// 5. A Downloads row's own "Remove download", last
@@ -31,6 +31,9 @@ public struct BookMenu: Equatable, Sendable {
         case author(String)
         /// A tag's page, by name.
         case tag(String)
+        /// A shelf of the reader's own, by uuid. Books are taken off one the
+        /// reader fills, and never off a smart one, whose rules put them there.
+        case userShelf(String, isSmart: Bool)
     }
 
     /// What the platform drawing the menu can do.
@@ -51,9 +54,11 @@ public struct BookMenu: Equatable, Sendable {
         public static let navigate = Capabilities(rawValue: 1 << 3)
         /// Save, pause, resume and remove editions.
         public static let downloads = Capabilities(rawValue: 1 << 4)
+        /// Somewhere to choose the reader's shelves.
+        public static let shelves = Capabilities(rawValue: 1 << 5)
 
         /// iPhone, iPad and the Mac's library window.
-        public static let all: Capabilities = [.details, .read, .listen, .navigate, .downloads]
+        public static let all: Capabilities = [.details, .read, .listen, .navigate, .downloads, .shelves]
         /// The Mac's Settings window: no stack to push a page onto.
         public static let settingsWindow: Capabilities = [.details, .read, .listen, .downloads]
         /// Apple TV. Pressing a poster already opens the book's one screen,
@@ -69,6 +74,11 @@ public struct BookMenu: Equatable, Sendable {
         public var statuses: [Status]
         /// This reader's own rating of the book.
         public var rating: Double?
+        /// Whether the account may rate books and change shelves. A server's demo
+        /// account may not.
+        public var canChangeThings: Bool
+        /// Whether the server keeps shelves for this reader.
+        public var hasShelves: Bool
         /// Whether this book's audio is what is playing.
         public var isPlaying: Bool
         /// Editions on this device and staying there (a removal inside its
@@ -92,6 +102,8 @@ public struct BookMenu: Equatable, Sendable {
             isSignedIn: Bool = true,
             statuses: [Status] = [],
             rating: Double? = nil,
+            canChangeThings: Bool = true,
+            hasShelves: Bool = false,
             isPlaying: Bool = false,
             downloadedFormats: Set<BookContentService.Format> = [],
             downloadStates: [BookContentService.Format: DownloadManager.State] = [:],
@@ -104,6 +116,8 @@ public struct BookMenu: Equatable, Sendable {
             self.isSignedIn = isSignedIn
             self.statuses = statuses
             self.rating = rating
+            self.canChangeThings = canChangeThings
+            self.hasShelves = hasShelves
             self.isPlaying = isPlaying
             self.downloadedFormats = downloadedFormats
             self.downloadStates = downloadStates
@@ -127,6 +141,10 @@ public struct BookMenu: Equatable, Sendable {
         /// The current whole-star rating, nil when unrated. Clear rating is
         /// offered only when there is one to clear.
         case rate(current: Int?)
+        /// Which of the reader's shelves it is on.
+        case editShelves
+        /// On the page of a shelf the reader fills: takes the book off it.
+        case removeFromShelf(String)
         case goToSeries(name: String)
         case moreBy(author: String)
         /// The one edition there is, drawn inline.
@@ -242,7 +260,13 @@ public struct BookMenu: Equatable, Sendable {
         }
         // Through `StarRating`, never `Int(_:)` on the server's number: a
         // rating of 1e300 trapped every time this menu was built.
-        opinion.append(.rate(current: inputs.rating.map(StarRating.wholeStars)))
+        if inputs.canChangeThings {
+            opinion.append(.rate(current: inputs.rating.map(StarRating.wholeStars)))
+            if inputs.hasShelves, can.contains(.shelves) {
+                opinion.append(.editShelves)
+                if case let .userShelf(uuid, isSmart: false) = inputs.place { opinion.append(.removeFromShelf(uuid)) }
+            }
+        }
         add(opinion)
 
         // 3. Where it sits in the library.

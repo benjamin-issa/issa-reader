@@ -88,6 +88,16 @@ struct BookMenuItems: View {
             markAs(choices, book: book)
         case let .rate(current):
             rate(current, book: book)
+        case .editShelves:
+            #if os(macOS)
+            Menu("Shelves", systemImage: "books.vertical") {
+                ShelfToggles(book: book, makes: { actions.makeShelf(for: book) }, tells: actions.tellShelfProblem)
+            }
+            #else
+            Button("Edit shelves…", systemImage: "books.vertical") { actions.editShelves(of: book) }
+            #endif
+        case let .removeFromShelf(uuid):
+            Button("Remove from shelf", systemImage: "minus.circle") { actions.remove(book, fromShelf: uuid) }
         case let .goToSeries(name):
             Button("Go to Series", systemImage: "books.vertical") { actions.push(.series(name)) }
         case let .moreBy(author):
@@ -262,6 +272,8 @@ struct BookActions: DynamicProperty {
             isSignedIn: app.session != nil,
             statuses: app.statuses,
             rating: app.ratings[book.uuid]?.rating,
+            canChangeThings: app.canChangeThings,
+            hasShelves: app.hasShelves,
             isPlaying: app.playbackBook?.uuid == book.uuid,
             downloadedFormats: downloaded,
             downloadStates: states,
@@ -353,6 +365,23 @@ struct BookActions: DynamicProperty {
 
     func setRating(_ stars: Int?, for book: Book) {
         Task { await app.setRating(stars.map(Double.init), for: book) }
+    }
+
+    // MARK: - Shelves
+
+    func editShelves(of book: Book) { router?.shelving = book }
+    func makeShelf(for book: Book) { router?.makesShelfFor = book }
+
+    func tellShelfProblem(_ problem: String) {
+        router?.alert = BookAlert(title: "That didn’t work", message: problem)
+    }
+
+    func remove(_ book: Book, fromShelf uuid: String) {
+        Task {
+            if let problem = await app.changeShelf({ try await $0.put([book.uuid], on: false, shelf: uuid) }) {
+                tellShelfProblem(problem)
+            }
+        }
     }
 
     // MARK: - Going somewhere

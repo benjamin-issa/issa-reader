@@ -17,7 +17,7 @@ import com.benjaminissa.issareader.core.sync.StarRating
  *
  * The items come in groups, drawn with a divider between them:
  * 1. View details · Read or Resume · Listen or Now Playing
- * 2. Mark as ▸ · Rate ▸
+ * 2. Mark as ▸ · Rate ▸ · Edit shelves… · Remove from shelf
  * 3. Go to Series · More by ‹author›
  * 4. The editions: one inline, or several behind "Downloads ▸"
  * 5. A Downloads row's own "Remove download", last
@@ -42,6 +42,12 @@ data class BookMenu(
 
         /** A tag's page, by name. */
         data class Tag(val name: String) : Place
+
+        /**
+         * A shelf of the reader's own, by uuid. Books are taken off one the
+         * reader fills, and never off a smart one, whose rules put them there.
+         */
+        data class UserShelf(val uuid: String, val isSmart: Boolean) : Place
     }
 
     /**
@@ -71,8 +77,11 @@ data class BookMenu(
             /** Save, pause, resume and remove editions. */
             val DOWNLOADS = Capabilities(1 shl 4)
 
+            /** Somewhere to choose the reader's shelves. */
+            val SHELVES = Capabilities(1 shl 5)
+
             /** Phones, tablets and the library window. */
-            val ALL = DETAILS + READ + LISTEN + NAVIGATE + DOWNLOADS
+            val ALL = DETAILS + READ + LISTEN + NAVIGATE + DOWNLOADS + SHELVES
 
             /** A settings window: no stack to push a page onto. */
             val SETTINGS_WINDOW = DETAILS + READ + LISTEN + DOWNLOADS
@@ -94,6 +103,10 @@ data class BookMenu(
         val statuses: List<Status> = emptyList(),
         /** This reader's own rating of the book. */
         val rating: Double? = null,
+        /** Whether the account may rate books and change shelves. A server's demo account may not. */
+        val canChangeThings: Boolean = true,
+        /** Whether the server keeps shelves for this reader. */
+        val hasShelves: Boolean = false,
         /** Whether this book's audio is what is playing. */
         val isPlaying: Boolean = false,
         /** Editions on this device and staying there (a removal inside its undo window is not one). */
@@ -125,6 +138,12 @@ data class BookMenu(
 
         /** The current whole-star rating, null when unrated. Clear rating is offered only when there is one. */
         data class Rate(val current: Int?) : Item
+
+        /** Which of the reader's shelves it is on. */
+        data object EditShelves : Item
+
+        /** On the page of a shelf the reader fills: takes the book off it. */
+        data class RemoveFromShelf(val uuid: String) : Item
 
         data class GoToSeries(val name: String) : Item
 
@@ -234,7 +253,14 @@ data class BookMenu(
             }
             // Through `StarRating`, never a bare conversion of the server's
             // number: a rating of 1e300 trapped every time this menu was built.
-            opinion.add(Item.Rate(inputs.rating?.let(StarRating::wholeStars)))
+            if (inputs.canChangeThings) {
+                opinion.add(Item.Rate(inputs.rating?.let(StarRating::wholeStars)))
+                if (inputs.hasShelves && Capabilities.SHELVES in can) {
+                    opinion.add(Item.EditShelves)
+                    val place = inputs.place
+                    if (place is Place.UserShelf && !place.isSmart) opinion.add(Item.RemoveFromShelf(place.uuid))
+                }
+            }
             add(opinion)
 
             // 3. Where it sits in the library.

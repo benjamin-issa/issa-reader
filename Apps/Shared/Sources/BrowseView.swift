@@ -15,9 +15,18 @@ struct BrowseView: View {
 
     private var rails: LibraryRails { app.rails }
 
+    /// The reader's own, which a television has no page for.
+    private var shelves: [Shelf] {
+        #if os(tvOS)
+        []
+        #else
+        app.hasShelves ? app.shelves.shelves ?? [] : []
+        #endif
+    }
+
     private var hasRails: Bool {
         !rails.recentlyAdded.isEmpty || !rails.series.isEmpty
-            || !rails.withAudio.isEmpty || !rails.tagRails.isEmpty
+            || !rails.withAudio.isEmpty || !rails.tagRails.isEmpty || !shelves.isEmpty
     }
 
     var body: some View {
@@ -30,6 +39,11 @@ struct BrowseView: View {
             if !rails.series.isEmpty {
                 SeriesRail(series: rails.series)
             }
+            #if !os(tvOS)
+            if !shelves.isEmpty {
+                ShelvesRail(shelves: shelves)
+            }
+            #endif
             if !rails.withAudio.isEmpty {
                 BookRail(title: "With audio", books: rails.withAudio, coverWidth: 74) {
                     app.showAllBooks(shelf: .withNarration)

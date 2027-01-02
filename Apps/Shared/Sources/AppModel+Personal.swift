@@ -47,6 +47,13 @@ extension AppModel {
         try? await store?.setAccountValue(answer, for: .ratingDimensions)
     }
 
+    /// The categories to score a book in, or to show its scores by. None on a
+    /// server that has no such thing, unless the book has scores all the same.
+    func scoreCategories(for rating: PersonalRating?) -> [RatingDimension] {
+        guard ratingDimensions != nil || rating?.scores.isEmpty == false else { return [] }
+        return RatingDimension.shown(ratingDimensions, scored: rating)
+    }
+
     /// The names a smart shelf's rules are shown with.
     var libraryNames: LibraryNames {
         LibraryNames(books: books, statuses: statuses, dimensions: ratingDimensions)

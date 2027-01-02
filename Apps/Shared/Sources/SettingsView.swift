@@ -339,10 +339,10 @@ enum SettingsPlatform: CaseIterable {
 /// same rows rather than two lists that drift.
 ///
 /// The phone has them inside a `DisclosureGroup`, which holds rows and no
-/// sections, so there "Server capabilities" is an overline row. The
+/// sections, so there "What you can do on this server" is an overline row. The
 /// television and the Mac's Advanced tab list them in sections of their own,
-/// where it is the capabilities' header: drawn as a row, a heading there
-/// looked like one more thing to choose.
+/// where it is a header: drawn as a row, a heading there looked like one more
+/// thing to choose.
 struct AdvancedSettingsRows: View {
     /// The Mac Settings window's colon after each name (`SettingsList`).
     @Environment(\.settingsColumnLabels) private var columns
@@ -361,24 +361,32 @@ struct AdvancedSettingsRows: View {
     var body: some View {
         #if os(iOS)
         if let session = app.session, case .signedIn = session.state {
-            // Surfacing this makes it obvious which server generation is in
-            // play, and why some rails are computed locally.
-            Text("Server capabilities")
-                .overlineStyle()
-            capabilityRows(session)
-            Text(Self.capabilityNote)
-                .font(Typography.footnote)
-                .foregroundStyle(Palette.inkTertiary)
+            versionRow(session)
+            if let user = app.account, !features(session, user).isEmpty {
+                Text(Self.featuresTitle).overlineStyle()
+                featureRows(session, user)
+                Text(Self.featuresNote)
+                    .font(Typography.footnote)
+                    .foregroundStyle(Palette.inkSecondary)
+            }
         }
         otherRows
         #else
-        if let session = app.session, case .signedIn = session.state {
-            SettingsSection(note: Self.capabilityNote) {
-                capabilityRows(session)
+        if let session = app.session, case let .signedIn(user) = session.state {
+            Section {
+                versionRow(session)
             } header: {
-                capabilitiesHeader
+                if let leadingHeader { Text(leadingHeader) }
             }
             .paperRowBackground()
+            if !features(session, user).isEmpty {
+                SettingsSection(note: Self.featuresNote) {
+                    featureRows(session, user)
+                } header: {
+                    Text(Self.featuresTitle)
+                }
+                .paperRowBackground()
+            }
             Section { otherRows }
                 .paperRowBackground()
         } else if let leadingHeader {
@@ -391,44 +399,37 @@ struct AdvancedSettingsRows: View {
         #endif
     }
 
-    private static let capabilityNote =
-        "Features your server does not provide are computed on this device instead."
+    private static let featuresTitle = "What you can do on this server"
+    private static let featuresNote = "Whoever runs your server can change what your account may do."
 
-    #if !os(iOS)
-    /// "Server capabilities", under the screen's "Advanced" where the screen
-    /// has not said it already.
-    @ViewBuilder private var capabilitiesHeader: some View {
-        if let leadingHeader {
-            VStack(alignment: .leading, spacing: Metrics.spacing12) {
-                Text(leadingHeader)
-                Text("Server capabilities").overlineStyle()
-            }
-        } else {
-            Text("Server capabilities")
+    /// "Storyteller 3.0.1": the first thing somebody running a server needs to
+    /// see, when it behaves differently since they upgraded.
+    @ViewBuilder private func versionRow(_ session: Session) -> some View {
+        #if os(tvOS)
+        stop { LabeledContent("Storyteller", value: session.capabilities.serverName ?? "Not known yet") }
+            .accessibilityIdentifier("settings.serverVersion")
+        #else
+        LabeledContent("Storyteller".settingsLabel(columns), value: session.capabilities.serverName ?? "Not known yet")
+            .accessibilityIdentifier("settings.serverVersion")
+        #endif
+    }
+
+    /// What the server and the account allow between them, once the server has
+    /// said which Storyteller it is.
+    private func features(_ session: Session, _ user: User) -> [(feature: ServerFeature, answer: ServerFeature.Answer)] {
+        ServerFeature.allCases.compactMap { feature in
+            feature.answer(session.capabilities, for: user).map { (feature, $0) }
         }
     }
-    #endif
 
-    /// The generation as detected, with the version the server reports
-    /// where it reports one — the first thing a self-hoster diagnosing
-    /// "it behaves differently since I upgraded" needs to see. The
-    /// wording is `displayVersion`'s, so every platform says the same.
-    @ViewBuilder private func capabilityRows(_ session: Session) -> some View {
-        #if os(tvOS)
-        stop { LabeledContent("Server version", value: session.capabilities.displayVersion) }
-            .accessibilityIdentifier("settings.serverVersion")
-        stop { capabilityRow("Home sections", session.capabilities.homeSections) }
-        stop { capabilityRow("Shelves", session.capabilities.shelves) }
-        stop { capabilityRow("Library facets", session.capabilities.libraryFacets) }
-        stop { capabilityRow("Server discovery", session.capabilities.serverDiscovery) }
-        #else
-        LabeledContent("Server version".settingsLabel(columns), value: session.capabilities.displayVersion)
-            .accessibilityIdentifier("settings.serverVersion")
-        capabilityRow("Home sections", session.capabilities.homeSections)
-        capabilityRow("Shelves", session.capabilities.shelves)
-        capabilityRow("Library facets", session.capabilities.libraryFacets)
-        capabilityRow("Server discovery", session.capabilities.serverDiscovery)
-        #endif
+    private func featureRows(_ session: Session, _ user: User) -> some View {
+        ForEach(features(session, user), id: \.feature) { feature, answer in
+            #if os(tvOS)
+            stop { LabeledContent(feature.title, value: answer.words) }
+            #else
+            LabeledContent(feature.title.settingsLabel(columns), value: answer.words)
+            #endif
+        }
     }
 
     #if os(tvOS)
@@ -490,13 +491,6 @@ struct AdvancedSettingsRows: View {
         }
     }
     #endif
-
-    private func capabilityRow(_ name: String, _ available: Bool) -> some View {
-        LabeledContent(name.settingsLabel(columns)) {
-            Image(systemName: available ? "checkmark.circle.fill" : "minus.circle")
-                .foregroundStyle(available ? Palette.moss : Palette.inkQuaternary)
-        }
-    }
 }
 
 extension View {

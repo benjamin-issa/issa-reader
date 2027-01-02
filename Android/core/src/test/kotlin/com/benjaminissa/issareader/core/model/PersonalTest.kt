@@ -420,6 +420,36 @@ class ShelfTest {
     }
 
     @Test
+    fun `a comparison reads on from what goes before it`() {
+        fun said(id: String, counting: Boolean = false): List<String> {
+            val field = ShelfField.named(id)!!
+            return field.comparisons(counting).map { "${ShelfWords.lead(field, counting)} ${words.choice(it, field, counting)}" }
+        }
+        assertEquals(
+            listOf(
+                "It is less than", "It is at most", "It is more than", "It is at least", "It is exactly", "It is not",
+                "It is between", "It is not known", "It is known",
+            ),
+            said("duration"),
+        )
+        assertEquals(
+            listOf(
+                "It has any of", "It has all of", "It has none of", "It has none at all", "It has at least one",
+                "It has one who is also the",
+            ),
+            said("authors"),
+        )
+        assertEquals("It is less than", said("authors", counting = true).first())
+        assertEquals(listOf("It is any of", "It is none of", "It contains"), said("language").take(3))
+        assertEquals(
+            listOf("It is this", "It is not this", "It is any of", "It is none of", "It is not there yet", "It is there"),
+            said("status"),
+        )
+        assertEquals(listOf("It has", "It doesn’t have", "It has any of", "It has none of"), said("format"))
+        assertEquals(listOf("It is on", "It is not on", "It is not known", "It is known"), said("createdAt").takeLast(4))
+    }
+
+    @Test
     fun `every field has a first condition the server would take, once filled in`() {
         assertEquals(35, ShelfField.all.size)
         for (field in ShelfField.all) {

@@ -84,4 +84,33 @@ struct MacContentColumnTests {
         #expect(!LibraryModeSwitch.showsRails(grid))
         #expect(grid.shelf == .all && !grid.isSearching)
     }
+
+    @Test("a shelf that was deleted is no longer where the window is, nor a page over it")
+    func deletedShelf() {
+        var column = MacContentColumn()
+        column.select(.userShelf("s2"))
+        column.push(.tag("Gothic"))
+        column.settle(userShelves: ["s1", "s2", "s3"])
+        #expect(column.selection == .userShelf("s2"))
+        #expect(column.path == [.tag("Gothic")])
+        column.settle(userShelves: ["s1", "s3"])
+        #expect(column.selection == .shelf(.all))
+        #expect(column.path.isEmpty)
+
+        // Reached from a book's page, it is a page over another row.
+        column.select(.reading)
+        column.push(.shelf("s3"))
+        column.push(.tag("Gothic"))
+        column.settle(userShelves: ["s1"])
+        #expect(column.selection == .reading)
+        #expect(column.path == [.tag("Gothic")])
+    }
+
+    @Test("a book asked for from outside leaves a reader's shelf for All books")
+    func revealFromUserShelf() {
+        var column = MacContentColumn()
+        column.select(.userShelf("s2"))
+        column.revealBook(isOnCurrentShelf: true)
+        #expect(column.selection == .shelf(.all))
+    }
 }

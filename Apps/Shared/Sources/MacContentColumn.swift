@@ -12,6 +12,9 @@ import IssaCore
 enum MacSidebar: Hashable {
     case reading
     case shelf(LibraryArrangement.Shelf)
+    /// One of the reader's own shelves, by uuid. Its name and picture are the
+    /// server's: see `ShelfModel`.
+    case userShelf(String)
     case listening
     case downloads
 
@@ -19,6 +22,7 @@ enum MacSidebar: Hashable {
         switch self {
         case .reading: "Reading"
         case let .shelf(shelf): shelf.title
+        case .userShelf: "Shelf"
         case .listening: "Listening"
         case .downloads: "Downloads"
         }
@@ -35,6 +39,7 @@ enum MacSidebar: Hashable {
         case .shelf(.finished): "checkmark.circle"
         case .shelf(.downloaded): "arrow.down.circle"
         case .shelf(.withNarration): "waveform"
+        case .userShelf: "books.vertical"
         case .listening: "headphones"
         case .downloads: "internaldrive"
         }
@@ -86,6 +91,15 @@ struct MacContentColumn: Equatable {
     mutating func showLibrary() {
         selection = .shelf(.all)
         path = []
+    }
+
+    /// The reader's shelves, as they are now. One that has gone, deleted here or
+    /// on another device, is no place to be: All books is.
+    mutating func settle(userShelves: [String]) {
+        if case let .userShelf(uuid) = selection, !userShelves.contains(uuid) { showLibrary() }
+        path.removeAll { route in
+            if case let .shelf(uuid) = route { !userShelves.contains(uuid) } else { false }
+        }
     }
 
     /// A book asked for in the inspector from outside the window — Settings'

@@ -70,19 +70,55 @@ public struct ShelfWords: Sendable {
     /// For a rule this version cannot show.
     public static let unknown = "A rule made on Storyteller’s website"
 
+    /// What goes before the comparison where the two are on a row of their own: "It
+    /// is", and then `choice`.
+    public static func lead(for field: ShelfField, counting: Bool = false) -> String {
+        if counting { return "It is" }
+        return switch field.kind {
+        case .number, .date, .status: "It is"
+        case .list: "It has"
+        case .choice: field.id == "format" ? "It" : "It is"
+        case .text: "It"
+        }
+    }
+
     /// The comparison by itself, for the list a reader picks from: "less than".
     public func choice(_ comparison: ShelfComparison, for field: ShelfField, counting: Bool = false) -> String {
+        let isFormat = field.id == "format"
         // Said alone, so that no two in the list read the same.
         switch comparison {
-        case .isAnyOf: return "any of"
-        case .isNoneOf: return "none of"
+        case .isAnyOf: return isFormat ? "has any of" : field.kind == .text ? "is any of" : "any of"
+        case .isNoneOf: return isFormat ? "has none of" : field.kind == .text ? "is none of" : "none of"
         case .includes: return "any of"
         case .includesAll: return "all of"
         case .excludes: return "none of"
         default: break
         }
         let verb = verb(comparison, for: field, counting: counting)
-        return verb.hasPrefix("is ") ? String(verb.dropFirst(3)) : verb
+        guard !isFormat, counting || field.kind != .text else { return verb }
+        switch (comparison, field.kind) {
+        case (.intersects, _): return "one who is also the"
+        case (.isEmpty, .list): return "none at all"
+        case (.isNotEmpty, .list): return "at least one"
+        case (.isEmpty, _): return field.group == .you ? "not there yet" : "not known"
+        case (.isNot, .date): return "not on"
+        case (.is, .date): return "on"
+        case (.is, .status), (.is, .choice): return "this"
+        case (.isNot, .status), (.isNot, .choice): return "not this"
+        case (.isNot, _): return "not"
+        default: return verb.hasPrefix("is ") ? String(verb.dropFirst(3)) : verb
+        }
+    }
+
+    /// The comparison as it follows the field's name on one line, in the Mac's
+    /// pop-up: "is less than".
+    public func phrase(_ comparison: ShelfComparison, for field: ShelfField, counting: Bool = false) -> String {
+        switch comparison {
+        case .includes: return field.isPeople ? "is any of" : "include any of"
+        case .isAnyOf: return field.id == "format" ? "has any of" : "is any of"
+        case .isNoneOf: return field.id == "format" ? "has none of" : "is none of"
+        default: return verb(comparison, for: field, counting: counting)
+        }
     }
 
     private func verb(_ comparison: ShelfComparison, for field: ShelfField?, counting: Bool) -> String {

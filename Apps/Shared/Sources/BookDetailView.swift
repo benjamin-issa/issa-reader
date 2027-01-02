@@ -35,9 +35,9 @@ public struct BookDetailView: View {
     @State private var showsPlayer = false
     #if os(macOS)
     @Environment(\.openWindow) private var openWindow
-    /// Present only inside the Mac's library window, where the inspector
-    /// lives; nil in a reader window and everywhere else.
-    @Environment(MacBookSelection.self) private var selection: MacBookSelection?
+    #endif
+    #if !os(tvOS)
+    @State private var ratingSheet: RatingSheet?
     #endif
     /// The book as it was when this screen opened. Identity only — everything
     /// drawn comes from `book` below.
@@ -107,7 +107,14 @@ public struct BookDetailView: View {
                         .textSelection(.enabled)
                         #endif
                 }
+                #if !os(tvOS)
+                review
+                #endif
                 if !book.distinctTags.isEmpty { tags }
+                #if !os(tvOS)
+                if app.hasShelves { ShelvesSection(book: book, isInspector: layout == .inspector) }
+                ReadAlongSection(book: book)
+                #endif
                 facts
                 // Editions are a fetch-a-file detail, not a reading choice, so
                 // they sit one disclosure down (item 03) rather than competing
@@ -189,6 +196,8 @@ public struct BookDetailView: View {
             guard app.coverCloseConcerns(book.uuid) else { return }
             #if os(iOS)
             showsReader = false
+            // Not the editor: what is being written in it is not lost to a link.
+            if ratingSheet == .details { ratingSheet = nil }
             #endif
             showsPlayer = false
         }
@@ -375,17 +384,8 @@ public struct BookDetailView: View {
     /// reason `MacBookSelection.pushed` gives. One helper for both, building
     /// the page through `BookRouter.destination(for:)`, where the series line
     /// and the tag chips each had a copy.
-    @ViewBuilder
     private func pageLink(_ route: BookRouter.Route, @ViewBuilder label: () -> some View) -> some View {
-        #if os(macOS)
-        if layout == .inspector, let selection {
-            Button { selection.pushed = route } label: { label() }
-        } else {
-            NavigationLink { BookRouter.destination(for: route) } label: { label() }
-        }
-        #else
-        NavigationLink { BookRouter.destination(for: route) } label: { label() }
-        #endif
+        PageLink(route: route, isInspector: layout == .inspector, label: label)
     }
 
     /// The line itself, in the hero's own secondary voice so it reads as one
@@ -645,20 +645,37 @@ public struct BookDetailView: View {
     /// row is tried first and the chip drops above the stars when it does not
     /// fit; the stars never shrink, and the chip never wraps.
     private var ratingControl: some View {
-        let mine = app.ratings[book.uuid]?.rating
-        return ViewThatFits(in: .horizontal) {
-            HStack(spacing: Metrics.spacing8) {
-                rateCue(mine)
-                stars(mine)
-                average(mine)
-            }
-            VStack(alignment: .leading, spacing: Metrics.spacing4) {
+        let rating = app.ratings[book.uuid], mine = rating?.rating
+        return HStack(spacing: Metrics.spacing8) {
+            ViewThatFits(in: .horizontal) {
                 HStack(spacing: Metrics.spacing8) {
                     rateCue(mine)
+                    stars(rating)
                     average(mine)
                 }
-                stars(mine)
+                VStack(alignment: .leading, spacing: Metrics.spacing4) {
+                    HStack(spacing: Metrics.spacing8) {
+                        rateCue(mine)
+                        average(mine)
+                    }
+                    stars(rating)
+                }
             }
+            Spacer(minLength: 0)
+            #if !os(tvOS)
+            if app.canChangeThings {
+                Button { ratingSheet = .editor } label: {
+                    Image(systemName: "square.and.pencil")
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(Palette.tangerineText.color)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(rating?.words == nil ? "Write a review" : "Edit your review")
+                .accessibilityIdentifier("bookDetail.editRating")
+            }
+            #endif
         }
         // The score goes in the container LABEL, not its value/hint: a
         // `.contain` element is a container VoiceOver steps into rather than a
@@ -669,7 +686,36 @@ public struct BookDetailView: View {
         // separately focusable so the rating can still be changed.
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Self.ratingLabel(mine))
+        #if !os(tvOS)
+        .sheet(item: $ratingSheet) { sheet in
+            switch sheet {
+            case .editor: RatingEditor(book: book, rating: rating)
+            case .details: RatingDetails(book: book)
+            }
+        }
+        #endif
     }
+
+    #if !os(tvOS)
+    private enum RatingSheet: Identifiable {
+        case editor, details
+        var id: Self { self }
+    }
+
+    /// What the reader wrote, and the scores they gave: nothing when they did
+    /// neither, whose stars are in the row above.
+    @ViewBuilder
+    private var review: some View {
+        if let rating = app.ratings[book.uuid], rating.words != nil || !rating.scores.isEmpty {
+            VStack(alignment: .leading, spacing: Metrics.spacing8) {
+                SectionHeading(title: rating.words == nil ? "Your scores" : "Your review") {
+                    if app.canChangeThings { HeadingButton(title: "Edit") { ratingSheet = .editor } }
+                }
+                ReviewCard(rating: rating, categories: app.scoreCategories(for: rating)) { ratingSheet = .details }
+            }
+        }
+    }
+    #endif
 
     /// What VoiceOver says on entering the rating row.
     ///
@@ -688,9 +734,19 @@ public struct BookDetailView: View {
     /// outline stars read as "tap to rate" rather than an average already
     /// earned. Hidden from VoiceOver, which reads the star buttons and the
     /// row's own hint instead.
+    ///
+    /// Rated, it is the number: an average of scores is 4.2, which the stars can
+    /// only hint at.
     @ViewBuilder
     private func rateCue(_ mine: Double?) -> some View {
-        if mine == nil {
+        if let mine {
+            Text(PersonalRating.text(mine))
+                .font(Typography.headline)
+                .monospacedDigit()
+                .foregroundStyle(Palette.tangerineText.color)
+                .fixedSize()
+                .accessibilityHidden(true)
+        } else if app.canChangeThings {
             Text("Rate")
                 .font(Typography.caption.weight(.semibold))
                 .foregroundStyle(Palette.inkTertiary)
@@ -714,32 +770,19 @@ public struct BookDetailView: View {
         }
     }
 
-    private func stars(_ mine: Double?) -> some View {
-        HStack(spacing: Metrics.spacing4) {
-            ForEach(1 ... 5, id: \.self) { star in
-                Button {
-                    Task { await app.setRating(mine == Double(star) ? nil : Double(star), for: book) }
-                } label: {
-                    Image(systemName: Double(star) <= (mine ?? 0) ? "star.fill" : "star")
-                        .font(.system(size: 14))
-                        .foregroundStyle(mine == nil ? Palette.inkQuaternary : Palette.tangerine)
-                }
-                .buttonStyle(.plain)
-                // A 14pt glyph is a ~15pt target; grow each to the 44pt
-                // floor the rest of this build's controls meet, so a tap
-                // does not land on the neighbouring star.
-                .frame(minWidth: 44, minHeight: 44)
-                .contentShape(Rectangle())
-                .accessibilityLabel("Rate \(star) star\(star == 1 ? "" : "s")")
-                // The fill and the tangerine never reach the accessibility
-                // tree, so VoiceOver read five identical buttons whether or
-                // not the book was rated. The current score carries the trait,
-                // and its hint says what a second tap does — silently deleting
-                // the rating is not discoverable any other way.
-                .accessibilityAddTraits(mine == Double(star) ? .isSelected : [])
-                .accessibilityHint(mine == Double(star) ? "Removes your rating." : "")
-            }
+    private func stars(_ rating: PersonalRating?) -> some View {
+        let mine = rating?.rating
+        // With category scores a second tap takes the rating back to their
+        // average, as Storyteller's own page does.
+        let tap: (Int) -> Void = { star in
+            var draft = RatingDraft(rating)
+            draft.tapStar(star)
+            let value = draft.value
+            Task { await app.setPersonalRating(value, for: book) }
         }
+        return StarRow(
+            rating: mine, clearing: rating?.scores.isEmpty == false ? "" : "Removes your rating.",
+            tap: app.canChangeThings ? tap : nil)
     }
 
     /// The shelf this book sits on, changeable in place.
@@ -1296,16 +1339,53 @@ public struct BookDetailView: View {
     }
 }
 
+/// A link from a book's page to another page.
+///
+/// In the Mac's inspector, which has no stack, it asks the window to push.
+struct PageLink<Label: View>: View {
+    let route: BookRouter.Route
+    let isInspector: Bool
+    let label: Label
+    #if os(macOS)
+    /// Present only inside the Mac's library window, where the inspector
+    /// lives; nil in a reader window and everywhere else.
+    @Environment(MacBookSelection.self) private var selection: MacBookSelection?
+    #endif
+
+    init(route: BookRouter.Route, isInspector: Bool, @ViewBuilder label: () -> Label) {
+        self.route = route
+        self.isInspector = isInspector
+        self.label = label()
+    }
+
+    var body: some View {
+        #if os(macOS)
+        if isInspector, let selection {
+            Button { selection.pushed = route } label: { label }
+        } else {
+            NavigationLink { BookRouter.destination(for: route) } label: { label }
+        }
+        #else
+        NavigationLink { BookRouter.destination(for: route) } label: { label }
+        #endif
+    }
+}
+
 /// A tag on a book's page: the quiet capsule, and for a tag with a page of its
 /// own, the chevron after the name.
 struct TagChip: View {
     let name: String
     let isLinked: Bool
     let isPressed: Bool
+    /// The shelf it stands for, whose mark goes before the name.
+    var shelf: Shelf?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         HStack(spacing: Metrics.spacing4) {
+            #if !os(tvOS)
+            if let shelf { ShelfMark(shelf: shelf, size: 16).padding(.leading, -Metrics.spacing4) }
+            #endif
             Text(name)
                 .font(Typography.caption)
                 .foregroundStyle(Palette.inkSecondary)

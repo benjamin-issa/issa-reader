@@ -286,4 +286,26 @@ class BookMenuTest {
         assertEquals("Save Read-along for offline", action.title(namingEdition = true))
         assertTrue(EditionAction(ebookFormat, EditionAction.Kind.REMOVE).isDestructive)
     }
+
+    /** Shelves are offered where there are some, and a book is taken off the shelf it is shown on. */
+    @Test
+    fun shelves() {
+        fun opinion(inputs: BookMenu.Inputs) =
+            menu(book(), inputs).items.filter { it is Item.Rate || it is Item.EditShelves || it is Item.RemoveFromShelf }
+        val rate = Item.Rate(null)
+        assertEquals(listOf(rate), opinion(BookMenu.Inputs()))
+        assertEquals(listOf(rate, Item.EditShelves), opinion(BookMenu.Inputs(hasShelves = true)))
+        assertEquals(
+            listOf(rate, Item.EditShelves, Item.RemoveFromShelf("s2")),
+            opinion(BookMenu.Inputs(hasShelves = true, place = BookMenu.Place.UserShelf("s2", isSmart = false))),
+        )
+        // A smart shelf's rules put the book there.
+        assertEquals(
+            listOf(rate, Item.EditShelves),
+            opinion(BookMenu.Inputs(hasShelves = true, place = BookMenu.Place.UserShelf("s3", isSmart = true))),
+        )
+        // A demo account changes nothing, and the television has nowhere to.
+        assertTrue(opinion(BookMenu.Inputs(canChangeThings = false, hasShelves = true)).isEmpty())
+        assertEquals(listOf(rate), opinion(BookMenu.Inputs(hasShelves = true, capabilities = BookMenu.Capabilities.TELEVISION)))
+    }
 }

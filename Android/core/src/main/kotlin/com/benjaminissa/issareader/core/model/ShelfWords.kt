@@ -68,13 +68,36 @@ class ShelfWords(
 
     /**
      * The comparison by itself, for the list a reader picks from: "less than".
-     * Said alone, so that no two in the list read the same.
+     * [lead] goes before it.
      */
-    fun choice(comparison: ShelfComparison, field: ShelfField, counting: Boolean = false): String = when (comparison) {
-        ShelfComparison.IS_ANY_OF, ShelfComparison.INCLUDES -> "any of"
-        ShelfComparison.IS_NONE_OF, ShelfComparison.EXCLUDES -> "none of"
-        ShelfComparison.INCLUDES_ALL -> "all of"
-        else -> verb(comparison, field, counting).removePrefix("is ")
+    fun choice(comparison: ShelfComparison, field: ShelfField, counting: Boolean = false): String {
+        val isFormat = field.id == "format"
+        val isText = field.kind == ShelfField.Kind.Text
+        // Said alone, so that no two in the list read the same.
+        when (comparison) {
+            ShelfComparison.IS_ANY_OF -> return if (isFormat) "has any of" else if (isText) "is any of" else "any of"
+            ShelfComparison.IS_NONE_OF -> return if (isFormat) "has none of" else if (isText) "is none of" else "none of"
+            ShelfComparison.INCLUDES -> return "any of"
+            ShelfComparison.INCLUDES_ALL -> return "all of"
+            ShelfComparison.EXCLUDES -> return "none of"
+            else -> Unit
+        }
+        val verb = verb(comparison, field, counting)
+        if (isFormat || (!counting && isText)) return verb
+        val kind = field.kind
+        val isPicked = kind == ShelfField.Kind.Status || kind is ShelfField.Kind.Choice
+        return when {
+            comparison == ShelfComparison.INTERSECTS -> "one who is also the"
+            comparison == ShelfComparison.IS_EMPTY && kind == ShelfField.Kind.Items -> "none at all"
+            comparison == ShelfComparison.IS_NOT_EMPTY && kind == ShelfField.Kind.Items -> "at least one"
+            comparison == ShelfComparison.IS_EMPTY -> if (field.group == ShelfField.Group.YOU) "not there yet" else "not known"
+            comparison == ShelfComparison.IS_NOT && kind == ShelfField.Kind.Date -> "not on"
+            comparison == ShelfComparison.IS && kind == ShelfField.Kind.Date -> "on"
+            comparison == ShelfComparison.IS && isPicked -> "this"
+            comparison == ShelfComparison.IS_NOT && isPicked -> "not this"
+            comparison == ShelfComparison.IS_NOT -> "not"
+            else -> verb.removePrefix("is ")
+        }
     }
 
     private fun verb(comparison: ShelfComparison, field: ShelfField?, counting: Boolean): String {
@@ -156,6 +179,15 @@ class ShelfWords(
     companion object {
         /** For a rule this version cannot show. */
         const val UNKNOWN = "A rule made on Storyteller’s website"
+
+        /** What goes before the comparison where the two are on a row of their own: "It is", and then [choice]. */
+        fun lead(field: ShelfField, counting: Boolean = false): String = when {
+            counting -> "It is"
+            field.kind == ShelfField.Kind.Items -> "It has"
+            field.kind == ShelfField.Kind.Text || field.id == "format" -> "It"
+            else -> "It is"
+        }
+
         private const val GONE_STATUS = "a status that’s gone"
 
         fun nameKind(field: ShelfField?): NameKind? = when (field?.id) {
