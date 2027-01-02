@@ -1,6 +1,6 @@
 # Privacy Policy — Issa Reader
 
-**Effective 29 December 2026.**
+**Effective 2 January 2027.**
 
 ## The short version
 
@@ -8,9 +8,9 @@
 analytics, no crash reporting, no advertising, and no tracking of any kind.**
 
 The app is a client for [Storyteller](https://storyteller-platform.dev/), a
-server you or somebody you know runs. Your books, your reading position and your
-sign-in all travel between your device and *that* server. The developer of Issa
-Reader operates no server, receives no copy of any of it, and has no technical
+server you or somebody you know runs. Your books, your reading position, your
+ratings, reviews and shelves, and your sign-in all travel between your device and
+*that* server. The developer of Issa Reader operates no server, receives no copy of any of it, and has no technical
 means of obtaining it.
 
 Issa Reader can also open EPUB books you choose from your own files, or
@@ -48,7 +48,7 @@ so they are named up front.
 | | |
 | --- | --- |
 | **Issa Reader** (this app) | Software that runs on your Apple devices. Published by the developer named at the end of this policy. Collects nothing. |
-| **Your Storyteller server** | A computer you or somebody you know operates, at an address you type into the app. It holds your library and your reading position. **It is not operated by the developer of Issa Reader.** |
+| **Your Storyteller server** | A computer you or somebody you know operates, at an address you type into the app. It holds your library, your reading position, and your ratings, reviews and shelves. **It is not operated by the developer of Issa Reader.** |
 | **Apple** | Distributes the app, and provides system features the app uses. Apple's own privacy policy governs anything Apple receives. |
 | **An AI provider or server you choose** (optional) | Anthropic or OpenAI (with your own API key or ChatGPT sign-in), or an OpenAI-compatible server you configure by address in Settings › Ask AI. Its privacy policy — or whoever operates the server — governs what it receives. |
 | **A catalog you add** (optional) | A book catalog (OPDS) at an address you type into the app, run by whoever publishes it. **It is not operated by the developer of Issa Reader.** Its operator's own policy governs what it receives. |
@@ -89,8 +89,14 @@ described in the next section.
   local preferences (and any API key you add is stored in the device-only
   Keychain above).
 - **The address of your server**, as you typed it.
-- **A cached copy of your library** — titles, authors, cover images, chapters and
-  reading progress — in a local database, so the app works offline.
+- **A cached copy of your library** — titles, authors, cover images, chapters,
+  reading progress and, from version 1.15.0, your ratings, scores, reviews and
+  shelves — in a local database, so the app works offline. A rating, review or
+  reading status you change with no connection waits there until it can be sent.
+- **A random identifier for saving your place** (from version 1.15.0), made up
+  by the app the first time it is needed and kept with its preferences. It says
+  nothing about you or the device. It is sent only to your own server, if that
+  server runs Storyteller 3, as described below.
 - **Your sync history** (from version 1.14.0) — for each book, the places you
   have been in it: when you started, paused, skipped or changed chapter, when a
   sleep timer was set and ran out, a place every five minutes while you read or
@@ -190,7 +196,16 @@ book, and a word you look up. Each is described below. There are no others.
 thereafter an authentication token, in order to list your library, download books
 and audio (including, with "Ask across a series" on, the ebooks of a series'
 earlier books, which it downloads by itself when you download a later one), and
-record how far through a book you are. It contacts no server other
+record how far through a book you are and its reading status. It also sends what
+you choose to change there: your star rating, and, from version 1.15.0, your
+written review, your score for each of the server's categories, your shelves (a
+shelf's name, the books on it and a smart shelf's rules, which are also sent
+while you edit them, to count the books that match), and a request to make a
+read-along or to stop one. From version 1.15.0, a place saved on a server that
+runs Storyteller 3 also carries the kind of device it came from, such as "Issa
+Reader on iPhone", and the random identifier above, because that server asks
+which device saved it. It is the same for every place saved from that device. The
+app contacts no server other
 than the address you enter. What that server logs or retains is determined by its
 operator and by the Storyteller software, not by this app.
 
@@ -375,6 +390,8 @@ the next heading.
 - For each of those books: its size, your place in it, and when you last opened
   it and finished it. Your place is kept after a book is removed, so you can
   pick it up again.
+- From version 1.15.0, a random identifier for saving your place, as the iPhone
+  has (see *What stays on your device*, above).
 - Places not yet sent to your server, which wait on the Watch until it can
   reach the server. If the Watch signs out first, it tries for a few seconds
   to send them and then deletes any it could not; they are never sent under
@@ -408,7 +425,9 @@ the next heading.
 *Your Storyteller server*, directly from the Watch. It sends the sign-in token
 in order to list your library and its covers, download a book (over Wi-Fi), and
 record how far through it you are: the same requests your iPhone makes, to the
-same address.
+same address. From version 1.15.0, a place saved on a server that runs
+Storyteller 3 also carries the words "Issa Reader on Apple Watch" and a random
+identifier of the Watch's own, as the iPhone's do.
 
 *Your own iPhone*, over Apple's link between an iPhone and the Watch paired with
 it. That link is Apple's, runs only between your two devices, and is governed by

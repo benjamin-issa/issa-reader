@@ -1,6 +1,6 @@
 # Privacy Policy — Issa Reader for Android
 
-**Effective 29 December 2026.**
+**Effective 2 January 2027.**
 
 ## The short version
 
@@ -8,9 +8,9 @@
 analytics, no crash reporting, no advertising, and no tracking of any kind.**
 
 The app is a client for [Storyteller](https://storyteller-platform.dev/), a
-server you or somebody you know runs. Your books, your reading position and your
-sign-in all travel between your device and *that* server. The developer of Issa
-Reader operates no server, receives no copy of any of it, and has no technical
+server you or somebody you know runs. Your books, your reading position, your
+ratings, reviews and shelves, and your sign-in all travel between your device and
+*that* server. The developer of Issa Reader operates no server, receives no copy of any of it, and has no technical
 means of obtaining it.
 
 Issa Reader can also open EPUB books you choose from your own files, or (from
@@ -64,7 +64,7 @@ so they are named up front.
 | | |
 | --- | --- |
 | **Issa Reader** (this app) | Software that runs on your Android device. Published by the developer named at the end of this policy. Collects nothing. |
-| **Your Storyteller server** | A computer you or somebody you know operates, at an address you type into the app. It holds your library and your reading position. **It is not operated by the developer of Issa Reader.** |
+| **Your Storyteller server** | A computer you or somebody you know operates, at an address you type into the app. It holds your library, your reading position, and your ratings, reviews and shelves. **It is not operated by the developer of Issa Reader.** |
 | **Google** | Distributes the app through Google Play, and provides system features the app uses. Google's own privacy policy governs anything Google receives. |
 | **An AI provider or server you choose** (optional) | Anthropic or OpenAI, only if you add your own API key in Settings › Ask AI or, from version 1.9.0, sign in there with your ChatGPT account; or, from version 1.12.0, an OpenAI-compatible AI server you configure there by its address (for example Ollama or LM Studio on your own computer, or a hosted service such as OpenRouter). A provider's privacy policy governs what it receives, under your account with it; a server's is governed by whoever operates it. **A server you configure is not operated by the developer of Issa Reader.** |
 | **A catalog you add** (optional, from version 1.11.0) | A book catalog (OPDS) at an address you type into the app, run by whoever publishes it. **It is not operated by the developer of Issa Reader.** Its operator's own policy governs what it receives. |
@@ -139,8 +139,14 @@ described in the next section.
   app's preferences, are a random identifier for this installation and the
   client identifier OpenAI issued when you first signed in; both are sent to
   OpenAI when you sign in, as its sign-in requires, and to no one else.
-- **A cached copy of your library** — titles, authors, cover images, chapters and
-  reading progress — in a local database, so the app works offline.
+- **A cached copy of your library** — titles, authors, cover images, chapters,
+  reading progress and, from version 1.15.0, your ratings, scores, reviews and
+  shelves — in a local database, so the app works offline. A rating, review or
+  reading status you change with no connection waits there until it can be sent.
+- **A random identifier for saving your place** (from version 1.15.0), made up
+  by the app the first time it is needed and kept with its preferences, which are
+  backed up. It says nothing about you or the device. It is sent only to your own
+  server, if that server runs Storyteller 3, as described below.
 - **Books and audio you download**, stored in the app's own storage and
   deliberately excluded from Android's backup to your Google account so that a
   large audiobook library does not consume your Google storage.
@@ -235,7 +241,15 @@ described below. There are no others.
 
 **1. The Storyteller server you configured.** The app sends your sign-in, and
 thereafter an authentication token, in order to list your library, download books
-and audio, and record how far through a book you are. It contacts no server other
+and audio, and record how far through a book you are and its reading status. It
+also sends what you choose to change there: your star rating, and, from version
+1.15.0, your written review, your score for each of the server's categories, your
+shelves (a shelf's name, the books on it and a smart shelf's rules, which are also
+sent while you edit them, to count the books that match), and a request to make a
+read-along or to stop one. From version 1.15.0, a place saved on a server that
+runs Storyteller 3 also carries the words "Issa Reader on Android" and the random
+identifier above, because that server asks which device saved it. It is the same
+for every place saved from this device. The app contacts no server other
 than the address you enter. What that server logs or retains is determined by its
 operator and by the Storyteller software, not by this app.
 
