@@ -31,14 +31,22 @@ extension AppModel {
 
     /// Asks for the shelves and the rating categories, with the library.
     ///
-    /// A server known to be Storyteller 2 is not asked. One not yet known is: what
-    /// it is, is found out beside the first refresh and not before it.
+    /// A server known to be Storyteller 2 is not asked, unless something is kept
+    /// from when it was Storyteller 3: one put back to version 2 has no shelves,
+    /// and its answer takes them off the screen. One not yet known is asked too:
+    /// what it is, is found out beside the first refresh and not before it.
     func refreshPersonal(session: Session, generation: Int) async {
-        guard catalogueGeneration == generation, self.session === session,
-              session.capabilities.generation != .v2
-        else { return }
+        guard catalogueGeneration == generation, self.session === session else { return }
+        let isVersion2 = session.capabilities.generation == .v2
+        if isVersion2, shelves.shelves == nil, ratingDimensions == nil { return }
         await shelves.open(client: session.client, store: store)
         guard catalogueGeneration == generation, self.session === session else { return }
+        if isVersion2 {
+            ratingDimensions = nil
+            try? await store?.setAccountValue([RatingDimension]?.none, for: .ratingDimensions)
+            await shelves.refresh()
+            return
+        }
         async let refreshing: Void = shelves.refresh()
         let answer = try? await LibraryService(client: session.client).ratingDimensions()
         await refreshing

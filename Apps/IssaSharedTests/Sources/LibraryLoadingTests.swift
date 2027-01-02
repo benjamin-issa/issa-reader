@@ -399,5 +399,31 @@ extension WidgetStorage {
             #expect(app.libraryLoad == .settled)
             #expect(app.books.count == Self.library.count)
         }
+
+        /// Kept shelves are for a launch with no connection, and not for a server
+        /// that was put back to version 2.
+        @Test("shelves kept from Storyteller 3 go when the server is version 2 again")
+        func keptShelvesGoWithVersion3() async throws {
+            let (fixture, store, directory) = try await Self.withTheLibraryHere()
+            defer {
+                fixture.tearDown()
+                try? FileManager.default.removeItem(at: directory)
+            }
+            let app = fixture.app
+            let session = try #require(app.session)
+            try #require(await waitUntil { session.capabilities.generation == .v2 })
+            let club = Shelf(uuid: "shelf-club", name: "Book club", bookUUIDs: [Self.library[2].uuid])
+            try await store.setAccountValue([club], for: .shelves)
+            try await store.setAccountValue([RatingDimension(id: "plot", label: "Plot")], for: .ratingDimensions)
+            await app.openPersonal(session: session, store: store)
+            try #require(app.hasShelves, "the fixture has to begin with the kept shelf")
+
+            await app.refreshLibrary()
+
+            #expect(await waitUntil { !app.hasShelves }, "shelves are offered by a server that has none")
+            #expect(app.ratingDimensions == nil)
+            #expect(await waitUntil { (try? await store.accountValue(.shelves, as: [Shelf].self)) == nil })
+            #expect(try await store.accountValue(.ratingDimensions, as: [RatingDimension].self) == nil)
+        }
     }
 }

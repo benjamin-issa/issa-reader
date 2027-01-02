@@ -140,8 +140,9 @@ final class PersonalFlowTests: XCTestCase {
         XCTAssertTrue(app.element("screen.chooseBooks").waitForExistence(timeout: 15))
         // One in the middle of "Everything else", and the last.
         for title in ["Peter and Wendy", "This Is How You Lose the Time War"] {
-            let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@ AND label CONTAINS %@", title, ",")).firstMatch
+            let row = app.element("chooseBooks.row.\(title)")
             app.reveal(row)
+            XCTAssertTrue(row.label.hasPrefix(title), "read out as \(row.label)")
             row.tap()
         }
         app.element("chooseBooks.done").tap()
@@ -300,7 +301,11 @@ final class PersonalFlowTests: XCTestCase {
     func testStoryteller2ShowsNoneOfWhatItHasNot() {
         let app = onBookPage("Peter and Wendy", version3: false)
         XCTAssertTrue(app.element("bookDetail.editRating").waitForExistence(timeout: 10), "the stars are there")
-        for name in ["bookDetail.editShelves", "bookDetail.grade"] { XCTAssertFalse(app.element(name).exists, name) }
+        // Another test may have left this phone with what Storyteller 3 had here,
+        // and that goes once the server has answered.
+        for name in ["bookDetail.editShelves", "bookDetail.grade"] {
+            XCTAssertTrue(app.element(name).waitForNonExistence(timeout: 15), name)
+        }
         app.terminate()
         let browse = launch(["-issa.library.mode", "browse"], version3: false)
         let inBar = browse.tabBars.buttons["Library"].firstMatch

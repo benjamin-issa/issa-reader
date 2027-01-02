@@ -884,11 +884,13 @@ private struct NumberBox: View {
     /// when the keyboard goes, and a number pad has no key for that.
     @State private var text = ""
     @State private var hasAppeared = false
+    @FocusState private var isTyping: Bool
 
     var body: some View {
         HStack(spacing: Metrics.spacing4) {
             TextField(suffix ?? "Number", text: $text)
                 .labelsHidden()
+                .focused($isTyping)
                 .multilineTextAlignment(.trailing)
                 .onAppear { show(value) }
                 .onChange(of: text) { _, typed in
@@ -902,6 +904,9 @@ private struct NumberBox: View {
                 .padding(.horizontal, Metrics.spacing8)
                 .frame(minWidth: 52, maxWidth: 88, minHeight: 34)
                 .background(Palette.surfaceRaised, in: RoundedRectangle(cornerRadius: Metrics.radiusSmall))
+                // The whole box, and not the line of digits across its middle.
+                .contentShape(Rectangle())
+                .onTapGesture { isTyping = true }
                 #else
                 .frame(width: 56)
                 #endif

@@ -174,6 +174,7 @@ class PersonalFlowTest {
             (node.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text } + node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()).joinToString(" ")
         }
         assertEquals(6, labels.size)
+        assertTrue("a row reads out something before its title: $labels", labels.all { label -> app.books.any { label.startsWith(it.title) } })
         val at = if (index < 0) labels.lastIndex else index
         val book = app.books.first { it.title in labels[at] }
         val before = server.booksOn(Storyteller3.CLUB)

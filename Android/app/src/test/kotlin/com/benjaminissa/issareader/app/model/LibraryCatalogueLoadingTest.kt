@@ -13,7 +13,10 @@ import com.benjaminissa.issareader.app.testApp
 import com.benjaminissa.issareader.app.testDownloads
 import com.benjaminissa.issareader.app.testScope
 import com.benjaminissa.issareader.app.waitUntil
+import com.benjaminissa.issareader.core.model.RatingDimension
 import com.benjaminissa.issareader.core.model.ReadiumLocator
+import com.benjaminissa.issareader.core.model.ServerGeneration
+import com.benjaminissa.issareader.core.model.Shelf
 import com.benjaminissa.issareader.core.networking.Endpoint
 import com.benjaminissa.issareader.core.store.LibraryStore
 import kotlinx.coroutines.CoroutineScope
@@ -331,5 +334,26 @@ class LibraryCatalogueLoadingTest : AppSuite() {
         server.close()
         scope.close()
         directory.deleteRecursively()
+    }
+
+    /** Kept shelves are for a launch with no connection, and not for a server that was put back to version 2. */
+    @Test
+    fun `shelves kept from Storyteller 3 go when the server is version 2 again`() = mainTest {
+        val fixture = withTheLibraryHere()
+        val app = fixture.app
+        val session = checkNotNull(app.session)
+        assertTrue(waitUntil { session.capabilities.value.generation == ServerGeneration.V2 })
+        fixture.store.setAccountValue(LibraryStore.AccountKey.shelves, listOf(Shelf(uuid = "shelf-club", name = "Book club")))
+        fixture.store.setAccountValue(LibraryStore.AccountKey.ratingDimensions, listOf(RatingDimension("plot", "Plot")))
+        app.openPersonal(session, fixture.store)
+        assertTrue("the fixture has to begin with the kept shelf", app.allowed.shelves)
+
+        app.refreshLibrary()
+
+        assertTrue("shelves are offered by a server that has none", waitUntil { !app.allowed.shelves })
+        assertNull(app.ratingDimensions)
+        assertTrue(waitUntil { fixture.store.accountValue(LibraryStore.AccountKey.shelves) == null })
+        assertNull(fixture.store.accountValue(LibraryStore.AccountKey.ratingDimensions))
+        fixture.tearDown()
     }
 }

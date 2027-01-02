@@ -491,6 +491,9 @@ struct BookChooser: View {
         return Button { set(book.uuid, !isOn) } label: {
             HStack(spacing: Metrics.spacing12) {
                 CoverImage(book: book, session: app.session, cornerRadius: 3).frame(width: 34)
+                    // Until there is a cover it draws a letter, which was read
+                    // out before the title.
+                    .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(book.title).font(Typography.body).foregroundStyle(Palette.ink).lineLimit(2)
                     Text(book.byline).font(Typography.footnote).foregroundStyle(Palette.inkSecondary).lineLimit(1)
@@ -503,6 +506,7 @@ struct BookChooser: View {
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(isOn ? .isSelected : [])
+        .accessibilityIdentifier("chooseBooks.row.\(book.title)")
     }
 }
 

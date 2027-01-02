@@ -64,15 +64,25 @@ internal suspend fun AppModel.openPersonal(session: Session, store: LibraryStore
 /**
  * Asks for the shelves and the rating categories, with the library.
  *
- * A server known to be Storyteller 2 is not asked. One not yet known is: what
- * it is, is found out beside the first refresh and not before it.
+ * A server known to be Storyteller 2 is not asked, unless something is kept
+ * from when it was Storyteller 3: one put back to version 2 has no shelves, and
+ * its answer takes them off the screen. One not yet known is asked too: what it
+ * is, is found out beside the first refresh and not before it.
  */
 internal suspend fun AppModel.refreshPersonal(session: Session, generation: Int) {
     fun isStill() = catalogueGeneration == generation && this.session === session
-    if (!isStill() || session.capabilities.value.generation == ServerGeneration.V2) return
+    if (!isStill()) return
+    val isVersion2 = session.capabilities.value.generation == ServerGeneration.V2
+    if (isVersion2 && shelves.state.value.shelves == null && ratingDimensions == null) return
     val store = store
     shelves.open(session.client, store)
     if (!isStill()) return
+    if (isVersion2) {
+        ratingDimensions = null
+        runCatching { store?.setAccountValue(AccountKey.ratingDimensions, null) }
+        shelves.refresh()
+        return
+    }
     coroutineScope {
         launch { shelves.refresh() }
         val answer = try {

@@ -571,7 +571,8 @@ private fun ChooserRow(book: Book, isOn: Boolean, set: (Boolean) -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(Metrics.spacing12),
     ) {
-        BookCover(book, Modifier.width(34.dp))
+        // Until there is a cover it draws a letter, which was read out before the title.
+        BookCover(book, Modifier.width(34.dp).clearAndSetSemantics {})
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
             Text(book.title, style = Typography.body, color = Palette.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text(book.byline, style = Typography.footnote, color = Palette.inkSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
