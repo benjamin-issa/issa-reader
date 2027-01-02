@@ -33,9 +33,33 @@ public struct ShelfService: Sendable {
         try await client.get(Endpoint.V3.shelf(uuid))
     }
 
-    /// The uuids of the books on a shelf, in its order.
-    public func books(on uuid: String) async throws -> [String] {
-        try Self.uuids(await client.get(Endpoint.V3.shelfBooks(uuid)))
+    /// The uuids of the books on a shelf, in its order: all of them, or the first
+    /// few.
+    public func books(on uuid: String, first limit: Int? = nil) async throws -> [String] {
+        try Self.uuids(await client.get(
+            Endpoint.V3.shelfBooks(uuid), query: limit.map { [URLQueryItem(name: "limit", value: String($0))] } ?? []))
+    }
+
+    /// How many books each shelf holds, by uuid. One answer for all of them.
+    public func counts() async throws -> [String: Int] {
+        struct Counts: Decodable { let shelves: [String: Int]? }
+        let counts: Counts = try await client.get(Endpoint.V3.libraryCounts)
+        return counts.shelves ?? [:]
+    }
+
+    /// Whether a smart shelf holds a book.
+    ///
+    /// The shelf is asked for the books of this one's title, and not for all it
+    /// holds. Except a shelf that keeps to so many: a book can match its rules and
+    /// still come after the last it has room for.
+    func holds(_ book: Book, on shelf: Shelf) async throws -> Bool {
+        guard shelf.limitCount == nil else { return try await books(on: shelf.uuid).contains(book.uuid) }
+        let title = ShelfRule.condition(.init(field: "title", comparison: .is, value: .text(book.title)))
+        let query = [
+            URLQueryItem(name: "filter", value: String(decoding: try JSONEncoder().encode(title), as: UTF8.self)),
+            URLQueryItem(name: "limit", value: "100"),
+        ]
+        return try Self.uuids(await client.get(Endpoint.V3.shelfBooks(shelf.uuid), query: query)).contains(book.uuid)
     }
 
     private struct Named: Decodable, Sendable { let uuid: String? }

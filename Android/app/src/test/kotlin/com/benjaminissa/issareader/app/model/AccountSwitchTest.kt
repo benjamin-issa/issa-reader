@@ -10,6 +10,7 @@ import com.benjaminissa.issareader.app.mainTest
 import com.benjaminissa.issareader.app.testApp
 import com.benjaminissa.issareader.app.testScope
 import com.benjaminissa.issareader.core.KeyValueStore
+import com.benjaminissa.issareader.core.model.PersonalRating
 import com.benjaminissa.issareader.core.model.Status
 import com.benjaminissa.issareader.core.networking.Endpoint
 import kotlinx.coroutines.CoroutineScope
@@ -49,7 +50,7 @@ class AccountSwitchTest : AppSuite() {
         // Seeded, so the assertions that these are cleared are about the clearing.
         app.books = listOf(SharedFixtures.book("Dracula", uuid = "11111111-1111-4111-8111-111111111111"))
         app.statuses = listOf(Status(uuid = "reading", name = "Reading"))
-        app.ratings = app.ratings + ("11111111-1111-4111-8111-111111111111" to 4.0)
+        app.ratings = app.ratings + ("11111111-1111-4111-8111-111111111111" to PersonalRating(4.0))
         app.requestBook("11111111-1111-4111-8111-111111111111", AppModel.PendingBook.Destination.READ)
         return app
     }

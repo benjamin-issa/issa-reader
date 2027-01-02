@@ -113,6 +113,7 @@ object Endpoint {
         const val userSettings = "/api/v2/user/settings"
         const val sidebar = "/api/v2/sidebar"
         const val libraryFacets = "/api/v2/library/facets"
+        const val libraryCounts = "/api/v2/library/counts"
         const val nextUp = "/api/v2/books/next-up"
     }
 }

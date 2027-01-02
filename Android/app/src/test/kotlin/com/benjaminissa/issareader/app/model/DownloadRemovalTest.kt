@@ -19,6 +19,7 @@ import com.benjaminissa.issareader.core.download.DownloadManager
 import com.benjaminissa.issareader.core.model.Annotation
 import com.benjaminissa.issareader.core.model.AudiobookManifest
 import com.benjaminissa.issareader.core.model.Book
+import com.benjaminissa.issareader.core.model.PersonalRating
 import com.benjaminissa.issareader.core.model.ReadiumLocator
 import com.benjaminissa.issareader.core.store.LibraryStore
 import com.benjaminissa.issareader.core.sync.CarCatalogue
@@ -219,7 +220,7 @@ class DownloadRemovalTest : AppSuite() {
         val book = SharedFixtures.book("Dracula", uuid = uuid, status = "Reading", progress = 0.42, positionTimestamp = 99.0)
         app.books = listOf(book)
         app.rebuildDerived()
-        app.ratings = app.ratings + (uuid to 4.0)
+        app.ratings = app.ratings + (uuid to PersonalRating(4.0))
         val directory = temporaryDirectory("removal-store")
         val store = LibraryStore("removal-test-${UUID.randomUUID()}", directory)
         store.save(
@@ -234,7 +235,7 @@ class DownloadRemovalTest : AppSuite() {
         app.removeDownload(book, BookContentService.Format.EBOOK)
 
         assertFalse(file.exists())
-        assertEquals(4.0, app.ratings[uuid])
+        assertEquals(4.0, app.ratings[uuid]?.rating)
         assertEquals(99.0, app.books.first().position?.timestamp)
         val progression = app.bookByUuid[uuid]?.progress
         assertTrue(progression != null && abs(progression - 0.42) < 0.0001)

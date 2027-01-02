@@ -44,7 +44,7 @@ extension WidgetStorage {
         @Test("the catalogue and everything derived from it is dropped")
         func catalogueStateIsCleared() async {
             let app = AppModel(keychain: InMemoryTokens(), notificationCentre: NotificationCenter())
-            app.ratings["11111111-1111-4111-8111-111111111111"] = 4
+            app.ratings["11111111-1111-4111-8111-111111111111"] = .init(rating: 4)
 
             await app.signOut(keepDownloads: true)
             #expect(app.books.isEmpty)

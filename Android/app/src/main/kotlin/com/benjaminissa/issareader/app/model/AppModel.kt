@@ -24,6 +24,8 @@ import com.benjaminissa.issareader.core.model.Annotation
 import com.benjaminissa.issareader.core.model.AudioAnchor
 import com.benjaminissa.issareader.core.model.AudiobookManifest
 import com.benjaminissa.issareader.core.model.BookFormat
+import com.benjaminissa.issareader.core.model.PersonalRating
+import com.benjaminissa.issareader.core.model.RatingDimension
 import com.benjaminissa.issareader.core.model.StandInMapping
 import com.benjaminissa.issareader.core.model.Book
 import com.benjaminissa.issareader.core.model.ReadiumLocator
@@ -52,6 +54,7 @@ import com.benjaminissa.issareader.core.sync.PositionOrigin
 import com.benjaminissa.issareader.core.sync.ProgressService
 import com.benjaminissa.issareader.core.sync.ReadingHome
 import com.benjaminissa.issareader.core.sync.SeriesEbookPlan
+import com.benjaminissa.issareader.core.sync.ShelfModel
 import com.benjaminissa.issareader.core.sync.StatusAdvance
 import com.benjaminissa.issareader.epub.SmilTimeline
 import com.benjaminissa.issareader.playback.AudioExtraction
@@ -300,8 +303,20 @@ class AppModel(
     /** The shelves this server defines. Fetched once per sign-in. */
     var statuses: List<Status> by mutableStateOf(emptyList())
 
-    /** This user's own ratings, keyed by book. */
-    var ratings: Map<String, Double> by mutableStateOf(emptyMap())
+    /** What this user thinks of each book: stars, category scores, review. Keyed by book. */
+    var ratings: Map<String, PersonalRating> by mutableStateOf(emptyMap())
+
+    /**
+     * The categories this user scores books in, on a server that has them. They
+     * are chosen on Storyteller's website.
+     */
+    var ratingDimensions: List<RatingDimension>? by mutableStateOf(null)
+
+    /** This user's shelves, on a server that has them. */
+    val shelves = ShelfModel()
+
+    /** The parts of a rating changed and not yet in the queue, by book. See [setPersonalRating]. */
+    private val ratingChanges = mutableMapOf<String, Set<PersonalRating.Field>>()
     var loadError: String? by mutableStateOf(null)
 
     /**
@@ -653,6 +668,7 @@ class AppModel(
                 rebuildDerived()
                 phase = Phase.READY
             }
+            openPersonal(session, store)
         }
 
         // After the shelf is on screen. The manager already alive is kept
@@ -965,6 +981,9 @@ class AppModel(
         autoFiledBookUuids.clear()
         localWrites.removeAll()
         ratings = emptyMap()
+        ratingChanges.clear()
+        ratingDimensions = null
+        shelves.close()
         loadError = null
         libraryRefreshesInFlight = 0
         downloadRefusals = emptyMap()
@@ -1227,6 +1246,7 @@ class AppModel(
                 pumpSeriesEbooks()
                 // A refresh that worked is the proof the server is there.
                 scope.launch { backfillAudiobookManifests(session, generation) }
+                scope.launch { refreshPersonal(session, generation) }
 
                 // Off the refresh gesture entirely, and behind the same fence:
                 // a full catalogue rewrite and a drain have no business holding
@@ -1487,7 +1507,13 @@ class AppModel(
             return
         }
         try {
-            val recorded = mutations.enqueue(kind, bookUuid, data, supersedes)
+            // A rating by its own way in, which keeps what an earlier one still
+            // waiting had to say.
+            val recorded = if (payload is MutationDrain.RatingPayload) {
+                mutations.enqueueRating(payload, bookUuid)
+            } else {
+                mutations.enqueue(kind, bookUuid, data, supersedes)
+            }
             if (!recorded) {
                 IssaLog.info("write superseded by a queued newer one", mapOf("book" to bookUuid, "kind" to kind.rawValue))
             }
@@ -4333,6 +4359,7 @@ class AppModel(
             }
             // Queued, not sent directly: a shelf change made offline must survive.
             enqueue(MutationQueue.Kind.STATUS, book.uuid, MutationDrain.StatusPayload(status.uuid), MutationDrain.StatusPayload.serializer())
+            shelves.forgetSmartShelves(book.uuid)
         } finally {
             // Not after a switch: the records were cleared with the account.
             if (catalogueGeneration == generation) localWrites.end(MutationQueue.Kind.STATUS, book.uuid)
@@ -4342,9 +4369,29 @@ class AppModel(
     /** Runs between a status's local save and the queueing of its row. A test seam. */
     internal var beforeQueueingStatus: (suspend (String) -> Unit)? = null
 
-    /** Rates a book, or clears its rating: counted and queued the way [applyStatus] counts and queues a status. */
+    /**
+     * Gives a book its stars, or takes them away. Only the stars: what else the
+     * reader has said about it stays.
+     */
     suspend fun setRating(value: Double?, book: Book) {
+        setPersonalRating((ratings[book.uuid] ?: PersonalRating()).settingStars(value), book)
+    }
+
+    /**
+     * Saves what a reader thinks of a book: stars, category scores, review.
+     * Counted and queued the way [applyStatus] counts and queues a status.
+     *
+     * Only what changed is sent, so a superseded one still has something to say:
+     * a review saved and then a star tapped are changes to two parts. Each adds
+     * its parts to [ratingChanges], and the one that queues takes them all, with
+     * the values there are now.
+     */
+    suspend fun setPersonalRating(new: PersonalRating, book: Book) {
         if (session == null) return
+        val changed = new.changes(ratings[book.uuid] ?: PersonalRating())
+        if (changed.isEmpty()) return
+        ratingChanges[book.uuid] = ratingChanges[book.uuid].orEmpty() + changed
+        val value = new.takeIf { !it.isEmpty }
         val generation = catalogueGeneration
         val mark = localWrites.begin(MutationQueue.Kind.RATING, book.uuid)
         try {
@@ -4357,7 +4404,9 @@ class AppModel(
                 runCatchingCancellable { store?.setRating(ratings[book.uuid], book.uuid) }
                 return
             }
-            enqueue(MutationQueue.Kind.RATING, book.uuid, MutationDrain.RatingPayload(value), MutationDrain.RatingPayload.serializer())
+            val fields = ratingChanges.remove(book.uuid) ?: changed
+            enqueue(MutationQueue.Kind.RATING, book.uuid, MutationDrain.RatingPayload(new, fields), MutationDrain.RatingPayload.serializer())
+            shelves.forgetSmartShelves(book.uuid)
         } finally {
             if (catalogueGeneration == generation) localWrites.end(MutationQueue.Kind.RATING, book.uuid)
         }

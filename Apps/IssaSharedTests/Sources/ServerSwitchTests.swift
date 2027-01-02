@@ -70,7 +70,7 @@ extension WidgetStorage {
             app.books = shelf
             app.rebuildDerived()
             app.statuses = [Status(uuid: "status-reading", name: Status.readingName)]
-            app.ratings[book] = 4
+            app.ratings[book] = .init(rating: 4)
             app.positionGuards[AppModel.positionGuardKey(book, isAudioScaled: false)] =
                 AppModel.seededGuard(for: shelf[0], isAudioScaled: false)
             app.requestBook(book, .read)
@@ -132,7 +132,7 @@ extension WidgetStorage {
 
             #expect(fixture.app.catalogueGeneration == generation)
             #expect(fixture.app.books.count == 1)
-            #expect(fixture.app.ratings[Self.book] == 4)
+            #expect(fixture.app.ratings[Self.book]?.rating == 4)
             #expect(fixture.app.pendingBook != nil)
         }
 

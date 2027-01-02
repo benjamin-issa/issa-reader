@@ -538,7 +538,7 @@ public actor LibraryStore {
     public enum AccountKey: String, Sendable {
         /// `[Shelf]`.
         case shelves
-        /// What each smart shelf held when last asked: `[String: [String]]`.
+        /// What each smart shelf held when last asked: `[String: ShelfModel.Contents]`.
         case smartShelfBooks
         /// `[RatingDimension]`, from a server that has such a thing.
         case ratingDimensions

@@ -15,6 +15,7 @@ import com.benjaminissa.issareader.app.testScope
 import com.benjaminissa.issareader.app.waitUntil
 import com.benjaminissa.issareader.core.IssaJson
 import com.benjaminissa.issareader.core.Session
+import com.benjaminissa.issareader.core.model.PersonalRating
 import com.benjaminissa.issareader.core.model.Status
 import com.benjaminissa.issareader.core.networking.Endpoint
 import com.benjaminissa.issareader.core.store.LibraryStore
@@ -168,7 +169,7 @@ class ServerSwitchTest : AppSuite() {
         app.books = shelf
         app.rebuildDerived()
         app.statuses = listOf(Status(uuid = "status-reading", name = Status.readingName))
-        app.ratings = app.ratings + (book to 4.0)
+        app.ratings = app.ratings + (book to PersonalRating(4.0))
         app.positionGuards[AppModel.positionGuardKey(book, isAudioScaled = false)] = AppModel.seededGuard(shelf[0], isAudioScaled = false)
         app.requestBook(book, AppModel.PendingBook.Destination.READ)
         return Fixture(app, store, directory, broadcasts, server, scope)
@@ -223,7 +224,7 @@ class ServerSwitchTest : AppSuite() {
 
             assertEquals(generation, fixture.app.catalogueGeneration)
             assertEquals(1, fixture.app.books.size)
-            assertEquals(4.0, fixture.app.ratings[book])
+            assertEquals(4.0, fixture.app.ratings[book]?.rating)
             assertNotNull(fixture.app.pendingBook)
         } finally {
             fixture.tearDown()

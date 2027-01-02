@@ -124,9 +124,18 @@ public final class AppModel {
     /// The shelves this server defines. Fetched once per sign-in; an admin can
     /// add their own beyond the default To read / Reading / Read.
     public var statuses: [Status] = []
-    /// This user's own ratings, keyed by book, kept alongside the catalogue so
-    /// the library and detail screens agree without extra requests.
-    public var ratings: [String: Double] = [:]
+    /// What this user thinks of each book — stars, category scores, review —
+    /// keyed by book, kept alongside the catalogue so the library and detail
+    /// screens agree without extra requests.
+    public var ratings: [String: PersonalRating] = [:]
+    /// The categories this user scores books in, on a server that has them.
+    /// They are chosen on Storyteller's website.
+    public internal(set) var ratingDimensions: [RatingDimension]?
+    /// This user's shelves, on a server that has them.
+    public let shelves = ShelfModel()
+    /// The parts of a rating changed and not yet in the queue, by book. See
+    /// `setPersonalRating`.
+    @ObservationIgnored private var ratingChanges: [String: Set<PersonalRating.Field>] = [:]
     public var loadError: String?
     /// The last catalogue to arrive: whose it was, by its account's generation,
     /// and how many of the rows it listed could not be read. Nil until one has
@@ -671,6 +680,7 @@ public final class AppModel {
                 rebuildDerived()
                 phase = .ready
             }
+            await openPersonal(session: session, store: store)
         }
 
         // After the shelf is on screen, not before it. Building a background
@@ -1271,6 +1281,9 @@ public final class AppModel {
         // account's. Only the records go; the serial runs on (`LocalWrites`).
         localWrites.removeAll()
         ratings = [:]
+        ratingChanges = [:]
+        ratingDimensions = nil
+        shelves.close()
         loadError = nil
         // The departing account's refreshes, still counted towards the
         // spinner. Each counts itself out only while its own account is
@@ -1693,6 +1706,9 @@ public final class AppModel {
             Task { [weak self] in
                 await self?.backfillAudiobookManifests(session: session, generation: generation)
             }
+            Task { [weak self] in
+                await self?.refreshPersonal(session: session, generation: generation)
+            }
 
             // Off the refresh gesture entirely: a full catalogue rewrite and a
             // serial drain of queued writes have no business holding the
@@ -2044,8 +2060,13 @@ public final class AppModel {
             return
         }
         do {
-            let recorded = try await mutations.enqueue(
-                kind, bookUUID: bookUUID, payload: data, supersedes: ordering)
+            // A rating by its own way in, which keeps what an earlier one still
+            // waiting had to say.
+            let recorded = if let rating = payload as? MutationDrain.RatingPayload {
+                try await mutations.enqueueRating(rating, bookUUID: bookUUID)
+            } else {
+                try await mutations.enqueue(kind, bookUUID: bookUUID, payload: data, supersedes: ordering)
+            }
             if !recorded {
                 // Not a loss — a newer write for this book is already queued and
                 // is the only remaining copy of where the reader is. Rare enough
@@ -5805,6 +5826,7 @@ public final class AppModel {
         // submitted, so a newer write, which has yet to begin, queues after it.
         await enqueue(.status, bookUUID: book.uuid,
                       payload: MutationDrain.StatusPayload(status: status.uuid))
+        shelves.forgetSmartShelves(holding: book.uuid)
     }
 
     /// Runs between a status's local save and the queueing of its row, when
@@ -5819,7 +5841,13 @@ public final class AppModel {
     /// the order under test would be left to chance.
     @ObservationIgnored var beforeQueueingStatus: (@MainActor (String) async -> Void)?
 
-    /// Rates a book, or clears its rating.
+    /// Gives a book its stars, or takes them away. Only the stars: what else the
+    /// reader has said about it stays.
+    public func setRating(_ value: Double?, for book: Book) async {
+        await setPersonalRating((ratings[book.uuid] ?? .init()).settingStars(value), for: book)
+    }
+
+    /// Saves what a reader thinks of a book: stars, category scores, review.
     ///
     /// Counted in `localWrites` the way `applyStatus` counts a status, so a
     /// refresh keeps a rating set while its request was in flight, and queued
@@ -5833,14 +5861,23 @@ public final class AppModel {
     /// while the screen said five, and the next refresh after the drain put
     /// four back. A superseded rating queues nothing and saves the newer one
     /// again, since its own save may have reached the store after it.
-    public func setRating(_ value: Double?, for book: Book) async {
+    ///
+    /// Only what changed is sent, so a superseded one still has something to
+    /// say: a review saved and then a star tapped are changes to two parts.
+    /// Each adds its parts to `ratingChanges`, and the one that queues takes
+    /// them all, with the values there are now.
+    public func setPersonalRating(_ new: PersonalRating, for book: Book) async {
         guard session != nil else { return }
+        let changed = new.changes(from: ratings[book.uuid] ?? .init())
+        guard !changed.isEmpty else { return }
+        ratingChanges[book.uuid, default: []].formUnion(changed)
         let generation = catalogueGeneration
         let mark = localWrites.begin(.rating, book.uuid)
         defer {
             if catalogueGeneration == generation { localWrites.end(.rating, book.uuid) }
         }
-        if let value { ratings[book.uuid] = value } else { ratings.removeValue(forKey: book.uuid) }
+        let value = new.isEmpty ? nil : new
+        ratings[book.uuid] = value
         // Persisted the way `setStatus` persists a shelf change. Without this
         // the map lived only in memory and was repopulated solely from
         // `myRatings()`, so a rating set offline vanished on the next cold
@@ -5855,8 +5892,10 @@ public final class AppModel {
         }
         // Nothing suspends between the check above and the INSERT being
         // submitted, so a newer rating, which has yet to begin, queues after.
+        let fields = ratingChanges.removeValue(forKey: book.uuid) ?? changed
         await enqueue(.rating, bookUUID: book.uuid,
-                      payload: MutationDrain.RatingPayload(rating: value))
+                      payload: MutationDrain.RatingPayload(new, changing: fields))
+        shelves.forgetSmartShelves(holding: book.uuid)
     }
 
     /// Runs between a rating's local save and the queueing of its row, when

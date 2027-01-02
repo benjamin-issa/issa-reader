@@ -508,3 +508,39 @@ struct CustomStatusTests {
         #expect(staged.sections.flatMap(\.books).count == books.count)
     }
 }
+
+@Suite("What Settings says a reader can do on their server")
+struct ServerFeatureTests {
+    private func user(_ json: String) throws -> User { try JSONDecoder().decode(User.self, from: Data(json.utf8)) }
+    private func server(_ generation: ServerGeneration?, _ version: String? = nil) -> ServerCapabilities {
+        var capabilities = ServerCapabilities()
+        capabilities.generation = generation
+        capabilities.reportedVersion = version
+        return capabilities
+    }
+    private func answers(_ capabilities: ServerCapabilities, _ user: User) -> [String?] {
+        ServerFeature.allCases.map { $0.answer(capabilities, for: user)?.words }
+    }
+
+    @Test("each answer, by server and by account")
+    func answers() throws {
+        let admin = try Captured301.decode(User.self, from: "user")
+        let reader = try user(#"{"id":"1","permissions":{"bookList":true,"bookProcess":false}}"#)
+        let shown = try user(#"{"id":"1","readOnly":true,"permissions":{"bookList":true,"bookProcess":true}}"#)
+        #expect(answers(server(.v3), admin) == ["Yes", "Yes", "Yes", "Yes"])
+        #expect(answers(server(.v2), admin) == ["Needs Storyteller 3", "Yes", "Needs Storyteller 3", "Yes"])
+        #expect(answers(server(.v3), reader) == ["Yes", "Yes", "Yes", "Not with your account"])
+        #expect(answers(server(.v3), shown) == .init(repeating: "Not with your account", count: 4))
+        // Nothing is said of a server that has not said what it is.
+        #expect(answers(server(nil), admin) == [nil, nil, nil, nil])
+    }
+
+    @Test("the server by name")
+    func name() {
+        #expect(server(.v3, "3.0.1").serverName == "3.0.1")
+        #expect(server(.v3).serverName == "3")
+        #expect(server(.v2).serverName == "2")
+        #expect(server(.v3, "2.14.21").serverName == "3.x (reports 2.14.21)")
+        #expect(server(nil).serverName == nil)
+    }
+}

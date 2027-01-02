@@ -133,7 +133,7 @@ public struct ShelfWords: Sendable {
             return Self.either(items.map { item in
                 switch field?.kind {
                 case .status: names(.status, item) ?? "a status that’s gone"
-                case .list: nameKind(of: field).flatMap { names($0, item) } ?? "one that’s gone"
+                case .list: Self.nameKind(of: field).flatMap { names($0, item) } ?? "one that’s gone"
                 case .choice: Self.option(item, of: field)
                 default: "“\(item)”"
                 }
@@ -163,7 +163,7 @@ public struct ShelfWords: Sendable {
         return "\((factor * 100).formatted(.number.precision(.fractionLength(0 ... 1))))% of its \(words)"
     }
 
-    public func nameKind(of field: ShelfField?) -> NameKind? {
+    public static func nameKind(of field: ShelfField?) -> NameKind? {
         switch field?.id {
         case "tags": .tag
         case "series": .series

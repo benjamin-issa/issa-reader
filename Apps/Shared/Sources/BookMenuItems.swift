@@ -261,7 +261,7 @@ struct BookActions: DynamicProperty {
         return BookMenu.Inputs(
             isSignedIn: app.session != nil,
             statuses: app.statuses,
-            rating: app.ratings[book.uuid],
+            rating: app.ratings[book.uuid]?.rating,
             isPlaying: app.playbackBook?.uuid == book.uuid,
             downloadedFormats: downloaded,
             downloadStates: states,

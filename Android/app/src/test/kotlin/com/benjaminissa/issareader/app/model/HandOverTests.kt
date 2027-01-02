@@ -13,6 +13,7 @@ import com.benjaminissa.issareader.app.waitUntil
 import com.benjaminissa.issareader.core.IssaJson
 import com.benjaminissa.issareader.core.KeyValueStore
 import com.benjaminissa.issareader.core.Session
+import com.benjaminissa.issareader.core.model.PersonalRating
 import com.benjaminissa.issareader.core.model.ReadiumLocator
 import com.benjaminissa.issareader.core.model.ServerGeneration
 import com.benjaminissa.issareader.core.model.Status
@@ -85,7 +86,7 @@ class HandOverFixture(
                     SharedFixtures.book("Second (A's copy)", uuid = second, progress = 0.3, positionTimestamp = 50.0),
                 ),
             )
-            store.replaceRatings(mapOf(first to 4.0))
+            store.replaceRatings(mapOf(first to PersonalRating(4.0)))
             MutationQueue(store).use { queue ->
                 queue.enqueue(
                     MutationQueue.Kind.POSITION, first,
@@ -198,7 +199,7 @@ class StoredTokenHandOverTest : AppSuite() {
             assertEquals("reader-A", HandOverFixture.reader(fixture.app.session))
             assertEquals("the same reader is not a hand-over", generation, fixture.app.catalogueGeneration)
             assertEquals("the reader's own queued writes are theirs to send", 3, fixture.server.writes("token-A").size)
-            assertEquals("the reader's own rating was discarded", 4.0, fixture.app.ratings[first])
+            assertEquals("the reader's own rating was discarded", 4.0, fixture.app.ratings[first]?.rating)
             val kept = checkNotNull(fixture.app.bookByUuid[first])
             assertEquals("the reader's own place was discarded", 0.6, kept.position?.locator?.totalProgression)
         } finally {

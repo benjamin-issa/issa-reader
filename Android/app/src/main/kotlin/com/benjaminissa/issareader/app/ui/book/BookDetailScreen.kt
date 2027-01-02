@@ -81,6 +81,7 @@ import com.benjaminissa.issareader.core.model.DurationText
 import com.benjaminissa.issareader.core.model.PublishedYearText
 import com.benjaminissa.issareader.core.model.ReadingProgress
 import com.benjaminissa.issareader.core.model.SeriesText
+import com.benjaminissa.issareader.core.model.hasFinishedReadalong
 import com.benjaminissa.issareader.core.networking.isWebLink
 import com.benjaminissa.issareader.ui.EInk
 import com.benjaminissa.issareader.ui.HtmlText
@@ -358,7 +359,7 @@ private fun Badge(title: String, duration: Double? = null, pages: Long? = null) 
 @Composable
 private fun RatingControl(book: Book) {
     val app = LocalAppEnvironment.current.app
-    val mine = app.ratings[book.uuid]
+    val mine = app.ratings[book.uuid]?.rating
     FitsOrStacks(
         modifier = Modifier.semantics { contentDescription = BookDetail.ratingLabel(mine) },
         row = {
@@ -708,7 +709,7 @@ private fun EditionsCard(book: Book, downloaded: Set<BookContentService.Format>,
         book.readaloud?.let { readaloud ->
             EditionRow(
                 book, BookContentService.Format.READALOUD,
-                detail = if (readaloud.isAligned) DurationText.text(readaloud.duration ?: 0.0) else BookDetail.capitalized(readaloud.status ?: "processing"),
+                detail = if (book.hasFinishedReadalong) DurationText.text(readaloud.duration ?: 0.0) else BookDetail.capitalized(readaloud.status ?: "processing"),
                 size = readaloud.fileSize, missing = readaloud.missing == true, downloaded = downloaded, states = states,
             )
         }

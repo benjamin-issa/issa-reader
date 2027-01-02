@@ -88,6 +88,7 @@ public enum Endpoint {
         public static let userSettings = "/api/v2/user/settings"
         public static let sidebar = "/api/v2/sidebar"
         public static let libraryFacets = "/api/v2/library/facets"
+        public static let libraryCounts = "/api/v2/library/counts"
         public static let nextUp = "/api/v2/books/next-up"
     }
 }

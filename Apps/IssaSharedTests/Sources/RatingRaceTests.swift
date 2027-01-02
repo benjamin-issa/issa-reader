@@ -32,11 +32,13 @@ struct RatingRaceTests {
         let directory: URL
 
         @MainActor
-        func queuedRating() async throws -> Double?? {
-            guard let row = try await MutationQueue(store: store).pending()
-                .first(where: { $0.kind == .rating && $0.bookUUID == RatingRaceTests.uuid })
-            else { return nil }
-            return .some(try JSONDecoder().decode(MutationDrain.RatingPayload.self, from: row.payload).rating)
+        func queuedRating() async throws -> Double?? { try await queuedPayload().map(\.rating) }
+
+        @MainActor
+        func queuedPayload() async throws -> MutationDrain.RatingPayload? {
+            try await MutationQueue(store: store).pending()
+                .first { $0.kind == .rating && $0.bookUUID == RatingRaceTests.uuid }
+                .map { try JSONDecoder().decode(MutationDrain.RatingPayload.self, from: $0.payload) }
         }
 
         func tearDown() {
@@ -84,8 +86,33 @@ struct RatingRaceTests {
 
         #expect(try await fixture.queuedRating() == .some(5),
                 "the older rating was queued last and replaced the newer one")
-        #expect(app.ratings[Self.uuid] == 5)
-        #expect(try await fixture.store.ratings()[Self.uuid] == 5)
+        #expect(app.ratings[Self.uuid]?.rating == 5)
+        #expect(try await fixture.store.ratings()[Self.uuid]?.rating == 5)
+    }
+
+    /// Only what changed is sent, so the one that queues has to speak for both: a
+    /// review saved, and a star tapped before it reached the queue.
+    @Test("a review saved just before a star is sent with it")
+    func aReviewSavedJustBeforeAStarIsSentWithIt() async throws {
+        let fixture = try Self.fixture(label: "rating-review")
+        defer { fixture.tearDown() }
+        ScriptedServer.refuseWrites(on: fixture.server)
+        let app = fixture.app
+        let book = try #require(app.bookByUUID[Self.uuid])
+        let hold = FirstArrivalHold()
+        app.beforeQueueingRating = { _ in await hold.arrive() }
+
+        let review = Task { await app.setPersonalRating(.init(rating: 4, review: "Good."), for: book) }
+        try #require(await waitUntil { hold.arrivals == 1 }, "the review has to be waiting to queue")
+        await app.setRating(5, for: book)
+        hold.release()
+        await review.value
+
+        let sent = try #require(try await fixture.queuedPayload())
+        #expect(sent.rating == 5)
+        #expect(sent.review == "Good.")
+        #expect(sent.fields == [.rating, .review])
+        #expect(try await fixture.store.ratings()[Self.uuid] == .init(rating: 5, review: "Good."))
     }
 
     /// The finding V11-a. The refresh's ratings request is answered with the
@@ -109,7 +136,7 @@ struct RatingRaceTests {
         ScriptedServer.release(Endpoint.userRatings, on: fixture.server)
         await refreshing.value
 
-        #expect(app.ratings[Self.uuid] == 5,
+        #expect(app.ratings[Self.uuid]?.rating == 5,
                 "an answer older than the reader's rating took it off the screen")
     }
 }

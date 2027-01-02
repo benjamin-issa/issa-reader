@@ -72,7 +72,7 @@ extension WidgetStorage {
             // in a fixture that never filled them.
             app.books = [SharedFixtures.book("Dracula", uuid: "11111111-1111-4111-8111-111111111111")]
             app.statuses = [Status(uuid: "reading", name: "Reading")]
-            app.ratings["11111111-1111-4111-8111-111111111111"] = 4
+            app.ratings["11111111-1111-4111-8111-111111111111"] = .init(rating: 4)
             app.requestBook("11111111-1111-4111-8111-111111111111", .read)
             return app
         }

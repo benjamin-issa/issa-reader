@@ -1,0 +1,103 @@
+package com.benjaminissa.issareader.app.model
+
+import com.benjaminissa.issareader.core.Session
+import com.benjaminissa.issareader.core.diagnostics.IssaLog
+import com.benjaminissa.issareader.core.model.Book
+import com.benjaminissa.issareader.core.model.LibraryNames
+import com.benjaminissa.issareader.core.model.ReadAlongRequest
+import com.benjaminissa.issareader.core.model.ServerGeneration
+import com.benjaminissa.issareader.core.model.User
+import com.benjaminissa.issareader.core.store.LibraryStore
+import com.benjaminissa.issareader.core.store.LibraryStore.AccountKey
+import com.benjaminissa.issareader.core.sync.LibraryMutationService
+import com.benjaminissa.issareader.core.sync.LibraryService
+import com.benjaminissa.issareader.core.sync.ShelfModel
+import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+
+// What this account keeps about its books beyond its place in them: shelves,
+// rating categories, and the making of read-alongs. `AppModel+Personal.swift`.
+
+/**
+ * The account the server answered for. Null until it has, and with no
+ * connection at launch. A screen that shows by it collects `session.state`.
+ */
+val AppModel.account: User? get() = (session?.state?.value as? Session.State.SignedIn)?.user
+
+/**
+ * What was kept from last time, for a launch with no connection.
+ */
+internal suspend fun AppModel.openPersonal(session: Session, store: LibraryStore) {
+    val generation = catalogueGeneration
+    shelves.open(session.client, store)
+    val kept = runCatching { store.accountValue(AccountKey.ratingDimensions) }.getOrNull()
+    if (catalogueGeneration == generation && ratingDimensions == null) ratingDimensions = kept
+}
+
+/**
+ * Asks for the shelves and the rating categories, with the library.
+ *
+ * A server known to be Storyteller 2 is not asked. One not yet known is: what
+ * it is, is found out beside the first refresh and not before it.
+ */
+internal suspend fun AppModel.refreshPersonal(session: Session, generation: Int) {
+    fun isStill() = catalogueGeneration == generation && this.session === session
+    if (!isStill() || session.capabilities.value.generation == ServerGeneration.V2) return
+    val store = store
+    shelves.open(session.client, store)
+    if (!isStill()) return
+    coroutineScope {
+        launch { shelves.refresh() }
+        val answer = try {
+            LibraryService(session.client).ratingDimensions()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            null
+        }
+        if (answer == null || !isStill()) return@coroutineScope
+        ratingDimensions = answer
+        runCatching { store?.setAccountValue(AccountKey.ratingDimensions, answer) }
+    }
+}
+
+/** The names a smart shelf's rules are shown with. */
+val AppModel.libraryNames: LibraryNames get() = LibraryNames(books, statuses, ratingDimensions)
+
+/**
+ * Changes a shelf, and says why where the server would not.
+ *
+ * @return null once it is done.
+ */
+suspend fun AppModel.changeShelf(change: suspend (ShelfModel) -> Unit): String? = saying("shelf change") { change(shelves) }
+
+// Making a read-along
+
+/**
+ * Asks the server to make a book's read-along, and then how it stands.
+ *
+ * @return why not, where the server would not.
+ */
+suspend fun AppModel.makeReadAlong(request: ReadAlongRequest, book: Book): String? =
+    tellingServer(book) { it.makeReadAlong(request, book.uuid) }
+
+/** Takes it out of the queue, or stops it part-way. */
+suspend fun AppModel.stopReadAlong(book: Book): String? = tellingServer(book) { it.stopReadAlong(book.uuid) }
+
+private suspend fun AppModel.tellingServer(book: Book, tell: suspend (LibraryMutationService) -> Unit): String? {
+    val session = session ?: return null
+    saying("read-along") { tell(LibraryMutationService(session.client)) }?.let { return it }
+    refresh(book)
+    return null
+}
+
+private suspend fun saying(what: String, change: suspend () -> Unit): String? = try {
+    change()
+    null
+} catch (error: CancellationException) {
+    throw error
+} catch (error: Exception) {
+    IssaLog.failure(what, error)
+    describe(error)
+}

@@ -101,11 +101,47 @@ data class ServerCapabilities(
             }
         }
 
+    /**
+     * The server's version as the Settings row states it after "Storyteller".
+     * Null until it has said which it is.
+     */
+    val serverName: String?
+        get() = when (generation) {
+            null -> null
+            // 2.x has no route that says which.
+            ServerGeneration.V2 -> "2"
+            ServerGeneration.V3 -> if (reportedVersion == null) "3" else displayVersion
+        }
+
     companion object {
         /**
          * Everything this client can derive on its own, so a 2.x server loses
          * no user-visible capability — only the chance to offload the work.
          */
         val baseline = ServerCapabilities()
+    }
+}
+
+/**
+ * What Settings says a reader can do on their server, and why not where they
+ * cannot.
+ */
+enum class ServerFeature(val title: String) {
+    SHELVES("Shelves"), REVIEWS("Reviews"), CATEGORY_SCORES("Category scores"), READ_ALONGS("Create read-alongs");
+
+    enum class Answer(val words: String) {
+        YES("Yes"), NEEDS_STORYTELLER_3("Needs Storyteller 3"), NOT_WITH_YOUR_ACCOUNT("Not with your account"),
+    }
+
+    /** Null until the server has said which Storyteller it is. */
+    fun answer(capabilities: ServerCapabilities, user: User): Answer? {
+        val generation = capabilities.generation ?: return null
+        if ((this == SHELVES || this == CATEGORY_SCORES) && generation == ServerGeneration.V2) return Answer.NEEDS_STORYTELLER_3
+        val allowed = when (this) {
+            SHELVES -> user.canChangeThings && user.canKeepShelves
+            REVIEWS, CATEGORY_SCORES -> user.canChangeThings
+            READ_ALONGS -> user.canMakeReadAlongs
+        }
+        return if (allowed) Answer.YES else Answer.NOT_WITH_YOUR_ACCOUNT
     }
 }

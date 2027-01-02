@@ -14,6 +14,7 @@ import com.benjaminissa.issareader.app.testScope
 import com.benjaminissa.issareader.app.waitUntil
 import com.benjaminissa.issareader.core.IssaJson
 import com.benjaminissa.issareader.core.download.BookContentService
+import com.benjaminissa.issareader.core.model.PersonalRating
 import com.benjaminissa.issareader.core.networking.Endpoint
 import com.benjaminissa.issareader.core.store.LibraryStore
 import com.benjaminissa.issareader.core.sync.MutationDrain
@@ -52,7 +53,7 @@ class SignOutStateTest : AppSuite() {
     fun catalogueStateIsCleared() = mainTest {
         val scope = testScope()
         val app = testApp(scope)
-        app.ratings = app.ratings + ("11111111-1111-4111-8111-111111111111" to 4.0)
+        app.ratings = app.ratings + ("11111111-1111-4111-8111-111111111111" to PersonalRating(4.0))
 
         app.signOut(keepDownloads = true)
         assertTrue(app.books.isEmpty())
@@ -158,11 +159,11 @@ class RatingRaceTest : AppSuite() {
 
     private class Fixture(val app: AppModel, val server: ScriptedServer, val store: LibraryStore, val directory: File, val scope: CoroutineScope) {
         /** The queued rating: null when there is no row, a row whose rating may itself be null otherwise. */
-        suspend fun queuedRating(uuid: String): Pair<Double?, Unit>? {
-            val row = MutationQueue(store).use { it.pending() }.firstOrNull { it.kind == MutationQueue.Kind.RATING && it.bookUuid == uuid }
-                ?: return null
-            return IssaJson.decodeFromString(MutationDrain.RatingPayload.serializer(), row.payload.decodeToString()).rating to Unit
-        }
+        suspend fun queuedRating(uuid: String): Pair<Double?, Unit>? = queuedPayload(uuid)?.let { it.rating to Unit }
+
+        suspend fun queuedPayload(uuid: String): MutationDrain.RatingPayload? =
+            MutationQueue(store).use { it.pending() }.firstOrNull { it.kind == MutationQueue.Kind.RATING && it.bookUuid == uuid }
+                ?.let { IssaJson.decodeFromString(MutationDrain.RatingPayload.serializer(), it.payload.decodeToString()) }
 
         fun tearDown() {
             server.close()
@@ -206,8 +207,38 @@ class RatingRaceTest : AppSuite() {
             older.await()
 
             assertEquals("the older rating was queued last and replaced the newer one", 5.0, fixture.queuedRating(uuid)?.first)
-            assertEquals(5.0, app.ratings[uuid])
-            assertEquals(5.0, fixture.store.ratings()[uuid])
+            assertEquals(5.0, app.ratings[uuid]?.rating)
+            assertEquals(5.0, fixture.store.ratings()[uuid]?.rating)
+        } finally {
+            fixture.tearDown()
+        }
+    }
+
+    /**
+     * Only what changed is sent, so the one that queues has to speak for both: a
+     * review saved, and a star tapped before it reached the queue.
+     */
+    @Test
+    fun aReviewSavedJustBeforeAStarIsSentWithIt() = mainTest {
+        val fixture = fixture()
+        try {
+            fixture.server.refuseWrites()
+            val app = fixture.app
+            val book = checkNotNull(app.bookByUuid[uuid])
+            val hold = FirstArrivalHold()
+            app.beforeQueueingRating = { hold.arrive() }
+
+            val review = fixture.scope.async { app.setPersonalRating(PersonalRating(4.0, "Good."), book) }
+            assertTrue("the review has to be waiting to queue", waitUntil { hold.arrivals == 1 })
+            app.setRating(5.0, book)
+            hold.release()
+            review.await()
+
+            val sent = checkNotNull(fixture.queuedPayload(uuid))
+            assertEquals(5.0, sent.rating)
+            assertEquals("Good.", sent.review)
+            assertEquals(setOf(PersonalRating.Field.RATING, PersonalRating.Field.REVIEW), sent.fields)
+            assertEquals(PersonalRating(5.0, "Good."), fixture.store.ratings()[uuid])
         } finally {
             fixture.tearDown()
         }
@@ -229,7 +260,7 @@ class RatingRaceTest : AppSuite() {
             fixture.server.release(Endpoint.userRatings)
             refreshing.await()
 
-            assertEquals("an answer older than the reader's rating took it off the screen", 5.0, app.ratings[uuid])
+            assertEquals("an answer older than the reader's rating took it off the screen", 5.0, app.ratings[uuid]?.rating)
         } finally {
             fixture.tearDown()
         }

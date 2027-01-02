@@ -236,7 +236,7 @@ extension WidgetStorage {
             // by accident, on the download set it assigned whether or not it had
             // changed.
             app.rebuildDerived()
-            app.ratings[uuid] = 4
+            app.ratings[uuid] = .init(rating: 4)
 
             // A real annotation in a real store, because "device-local and this is
             // their only copy" is the whole reason it must survive.
@@ -261,7 +261,7 @@ extension WidgetStorage {
             app.removeDownload(book, format: .ebook)
 
             #expect(!Self.exists(file))
-            #expect(app.ratings[uuid] == 4)
+            #expect(app.ratings[uuid]?.rating == 4)
             #expect(app.books.first?.position?.timestamp == 99)
             let progression = app.bookByUUID[uuid]?.progress
             #expect(progression != nil && abs(progression! - 0.42) < 0.0001)

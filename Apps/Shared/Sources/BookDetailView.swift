@@ -645,7 +645,7 @@ public struct BookDetailView: View {
     /// row is tried first and the chip drops above the stars when it does not
     /// fit; the stars never shrink, and the chip never wraps.
     private var ratingControl: some View {
-        let mine = app.ratings[book.uuid]
+        let mine = app.ratings[book.uuid]?.rating
         return ViewThatFits(in: .horizontal) {
             HStack(spacing: Metrics.spacing8) {
                 rateCue(mine)
@@ -1008,7 +1008,7 @@ public struct BookDetailView: View {
             if let readaloud = book.readaloud {
                 editionRow(
                     BookContentService.Format.readaloud.displayName, format: .readaloud,
-                    detail: readaloud.isAligned
+                    detail: book.hasFinishedReadalong
                         ? DurationText.text(readaloud.duration ?? 0)
                         : (readaloud.status ?? "processing").capitalized,
                     size: readaloud.fileSize, missing: readaloud.missing == true,

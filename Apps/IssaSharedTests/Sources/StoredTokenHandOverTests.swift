@@ -74,7 +74,7 @@ extension WidgetStorage {
                     progress: 0.6, positionTimestamp: 50),
                 SharedFixtures.book("Second (A's copy)", uuid: second, progress: 0.3, positionTimestamp: 50),
             ])
-            try await store.replaceRatings([first: 4])
+            try await store.replaceRatings([first: .init(rating: 4)])
             let queue = try MutationQueue(store: store)
             try await queue.enqueue(
                 .position, bookUUID: first,
@@ -187,7 +187,7 @@ extension WidgetStorage {
             #expect(fixture.app.catalogueGeneration == generation, "the same reader is not a hand-over")
             #expect(LifecycleServer.writes(to: fixture.server, bearer: "token-A").count == 3,
                     "the reader's own queued writes are theirs to send")
-            #expect(fixture.app.ratings[Self.first] == 4, "the reader's own rating was discarded")
+            #expect(fixture.app.ratings[Self.first]?.rating == 4, "the reader's own rating was discarded")
             let kept = try #require(fixture.app.bookByUUID[Self.first])
             #expect(kept.position?.locator.totalProgression == 0.6, "the reader's own place was discarded")
         }

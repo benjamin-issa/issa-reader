@@ -82,4 +82,55 @@ public struct ServerCapabilities: Codable, Hashable, Sendable {
             return major == "3" ? reportedVersion : "3.x (reports \(reportedVersion))"
         }
     }
+
+    /// The server's name, as the Settings row states it: "Storyteller 3.0.1".
+    /// The product's name and its version are one thing to a reader.
+    public var serverName: String? {
+        switch generation {
+        case nil: nil
+        // 2.x has no route that says which.
+        case .v2: "2"
+        case .v3: reportedVersion == nil ? "3" : displayVersion
+        }
+    }
+}
+
+/// What Settings says a reader can do on their server, and why not where they
+/// cannot.
+public enum ServerFeature: CaseIterable, Hashable, Sendable {
+    case shelves, reviews, categoryScores, readAlongs
+
+    public enum Answer: Hashable, Sendable {
+        case yes, needsStoryteller3, notWithYourAccount
+
+        public var words: String {
+            switch self {
+            case .yes: "Yes"
+            case .needsStoryteller3: "Needs Storyteller 3"
+            case .notWithYourAccount: "Not with your account"
+            }
+        }
+    }
+
+    public var title: String {
+        switch self {
+        case .shelves: "Shelves"
+        case .reviews: "Reviews"
+        case .categoryScores: "Category scores"
+        case .readAlongs: "Create read-alongs"
+        }
+    }
+
+    /// Nil until the server has said which Storyteller it is.
+    public func answer(_ capabilities: ServerCapabilities, for user: User) -> Answer? {
+        guard let generation = capabilities.generation else { return nil }
+        let needs3 = self == .shelves || self == .categoryScores
+        if needs3, generation == .v2 { return .needsStoryteller3 }
+        let allowed = switch self {
+        case .shelves: user.canChangeThings && user.canKeepShelves
+        case .reviews, .categoryScores: user.canChangeThings
+        case .readAlongs: user.canMakeReadAlongs
+        }
+        return allowed ? .yes : .notWithYourAccount
+    }
 }

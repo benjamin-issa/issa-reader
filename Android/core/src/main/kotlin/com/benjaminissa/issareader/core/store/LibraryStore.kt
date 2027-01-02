@@ -12,6 +12,7 @@ import com.benjaminissa.issareader.core.model.Shelf
 import com.benjaminissa.issareader.core.sync.HistoryEvent
 import com.benjaminissa.issareader.core.sync.HistoryRecorder
 import com.benjaminissa.issareader.core.sync.ProgressService
+import com.benjaminissa.issareader.core.sync.ShelfModel
 import com.benjaminissa.issareader.core.toEpochSecondsDouble
 import java.io.File
 import java.security.MessageDigest
@@ -296,7 +297,7 @@ class LibraryStore(
 
             /** What each smart shelf held when last asked. */
             val smartShelfBooks =
-                AccountKey("smartShelfBooks", MapSerializer(String.serializer(), ListSerializer(String.serializer())))
+                AccountKey("smartShelfBooks", MapSerializer(String.serializer(), ShelfModel.Contents.serializer()))
 
             /** From a server that has such a thing. */
             val ratingDimensions = AccountKey("ratingDimensions", ListSerializer(RatingDimension.serializer()))

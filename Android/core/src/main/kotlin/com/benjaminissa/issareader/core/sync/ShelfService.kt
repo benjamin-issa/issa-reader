@@ -2,11 +2,15 @@ package com.benjaminissa.issareader.core.sync
 
 import com.benjaminissa.issareader.core.IssaJson
 import com.benjaminissa.issareader.core.diagnostics.IssaLog
+import com.benjaminissa.issareader.core.model.Book
 import com.benjaminissa.issareader.core.model.Shelf
+import com.benjaminissa.issareader.core.model.ShelfComparison
 import com.benjaminissa.issareader.core.model.ShelfRule
 import com.benjaminissa.issareader.core.model.ShelfSort
+import com.benjaminissa.issareader.core.model.ShelfValue
 import com.benjaminissa.issareader.core.networking.ApiClient
 import com.benjaminissa.issareader.core.networking.Endpoint
+import com.benjaminissa.issareader.core.networking.QueryItem
 import com.benjaminissa.issareader.core.networking.StorytellerError
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
@@ -47,8 +51,27 @@ class ShelfService(private val client: ApiClient) {
 
     suspend fun shelf(uuid: String): Shelf = client.get(Endpoint.V3.shelf(uuid), Shelf.serializer())
 
-    /** The uuids of the books on a shelf, in its order. */
-    suspend fun books(uuid: String): List<String> = client.get(Endpoint.V3.shelfBooks(uuid), named).mapNotNull { it.uuid }
+    /** The uuids of the books on a shelf, in its order: all of them, or the first few. */
+    suspend fun books(uuid: String, first: Int? = null): List<String> =
+        client.get(Endpoint.V3.shelfBooks(uuid), named, first?.let { listOf(QueryItem("limit", it.toString())) }.orEmpty())
+            .mapNotNull { it.uuid }
+
+    /** How many books each shelf holds, by uuid. One answer for all of them. */
+    suspend fun counts(): Map<String, Int> = client.get(Endpoint.V3.libraryCounts, Counts.serializer()).shelves
+
+    /**
+     * Whether a smart shelf holds a book.
+     *
+     * The shelf is asked for the books of this one's title, and not for all it
+     * holds. Except a shelf that keeps to so many: a book can match its rules
+     * and still come after the last it has room for.
+     */
+    internal suspend fun holds(book: Book, shelf: Shelf): Boolean {
+        if (shelf.limitCount != null) return book.uuid in books(shelf.uuid)
+        val title = ShelfRule.Condition("title", ShelfComparison.IS, ShelfValue.Text(book.title))
+        val query = listOf(QueryItem("filter", title.json.toString()), QueryItem("limit", "100"))
+        return client.get(Endpoint.V3.shelfBooks(shelf.uuid), named, query).any { it.uuid == book.uuid }
+    }
 
     /** What rules would gather if they were saved. */
     data class Preview(
@@ -151,6 +174,9 @@ class ShelfService(private val client: ApiClient) {
 
     @Serializable
     private data class Named(val uuid: String? = null)
+
+    @Serializable
+    private data class Counts(val shelves: Map<String, Int> = emptyMap())
 
     private companion object {
         val named = ListSerializer(Named.serializer())
