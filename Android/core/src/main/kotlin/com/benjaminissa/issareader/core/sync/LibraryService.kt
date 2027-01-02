@@ -376,11 +376,12 @@ class LibraryDerivation(val books: List<Book>) {
         }
     }
 
-    private fun fold(text: String): String =
-        Normalizer.normalize(text, Normalizer.Form.NFD).replace(COMBINING_MARKS, "").lowercase()
+    companion object {
+        private val COMBINING_MARKS = Regex("\\p{M}+")
 
-    private companion object {
-        val COMBINING_MARKS = Regex("\\p{M}+")
+        /** Words as a search reads them: in small letters, and without their accents. */
+        fun fold(text: String): String =
+            Normalizer.normalize(text, Normalizer.Form.NFD).replace(COMBINING_MARKS, "").lowercase()
     }
 }
 

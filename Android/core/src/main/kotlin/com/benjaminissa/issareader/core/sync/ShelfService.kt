@@ -21,6 +21,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import java.util.Locale
 
 /** A reader's shelves on a Storyteller 3 server. */
 class ShelfService(private val client: ApiClient) {
@@ -64,10 +65,13 @@ class ShelfService(private val client: ApiClient) {
      *
      * The shelf is asked for the books of this one's title, and not for all it
      * holds. Except a shelf that keeps to so many: a book can match its rules
-     * and still come after the last it has room for.
+     * and still come after the last it has room for. And except a title with a
+     * capital outside A to Z, which the server's two ways of making small letters
+     * leave unlike itself.
      */
     internal suspend fun holds(book: Book, shelf: Shelf): Boolean {
-        if (shelf.limitCount != null) return book.uuid in books(shelf.uuid)
+        val small = book.title.map { if (it in 'A'..'Z') it + 32 else it }.joinToString("")
+        if (shelf.limitCount != null || small != book.title.lowercase(Locale.ROOT)) return book.uuid in books(shelf.uuid)
         val title = ShelfRule.Condition("title", ShelfComparison.IS, ShelfValue.Text(book.title))
         val query = listOf(QueryItem("filter", title.json.toString()), QueryItem("limit", "100"))
         return client.get(Endpoint.V3.shelfBooks(shelf.uuid), named, query).any { it.uuid == book.uuid }
@@ -123,9 +127,19 @@ class ShelfService(private val client: ApiClient) {
 
     suspend fun rename(uuid: String, name: String): Shelf = send(uuid, change(name = name))
 
-    /** Saves a smart shelf's rules, order and limit. */
-    suspend fun saveRules(shelf: Shelf): Shelf =
-        send(shelf.uuid, change(rules = shelf.rules, order = ShelfSort.of(shelf) to shelf.limitCount))
+    /**
+     * Saves what was changed of a smart shelf's rules, order and limit. What was
+     * not is left as the server has it: the rules may have been changed on the
+     * website since this device last asked for them.
+     */
+    suspend fun saveRules(shelf: Shelf, original: Shelf): Shelf {
+        val order = ShelfSort.of(shelf) to shelf.limitCount
+        val change = change(
+            rules = shelf.rules.takeIf { it != original.rules },
+            order = order.takeIf { it != ShelfSort.of(original) to original.limitCount },
+        )
+        return if (change.isEmpty()) this.shelf(shelf.uuid) else send(shelf.uuid, change)
+    }
 
     /**
      * Puts books on a shelf the reader fills, or takes them off.

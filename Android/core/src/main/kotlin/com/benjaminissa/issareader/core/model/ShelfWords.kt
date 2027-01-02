@@ -47,7 +47,7 @@ class ShelfWords(
         if (condition.comparison == ShelfComparison.INTERSECTS && value is ShelfValue.Reference) {
             return "$verb ${value.qualifier?.let { role(it).lowercase() } ?: reference(value, field)}"
         }
-        return "$verb ${said(value, field, condition.counts)}"
+        return "$verb ${said(value, field, condition.counts, all = condition.comparison == ShelfComparison.INCLUDES_ALL)}"
     }
 
     /** A rule as one line of a group. */
@@ -93,6 +93,7 @@ class ShelfWords(
             comparison == ShelfComparison.IS_EMPTY -> if (field.group == ShelfField.Group.YOU) "not there yet" else "not known"
             comparison == ShelfComparison.IS_NOT && kind == ShelfField.Kind.Date -> "not on"
             comparison == ShelfComparison.IS && kind == ShelfField.Kind.Date -> "on"
+            comparison == ShelfComparison.AFTER -> "on or after"
             comparison == ShelfComparison.IS && isPicked -> "this"
             comparison == ShelfComparison.IS_NOT && isPicked -> "not this"
             comparison == ShelfComparison.IS_NOT -> "not"
@@ -121,7 +122,9 @@ class ShelfWords(
             ShelfComparison.LESS_OR_EQUAL -> "is at most"
             ShelfComparison.BETWEEN -> "is between"
             ShelfComparison.BEFORE -> "is before"
-            ShelfComparison.AFTER -> "is after"
+            // The server holds a day against a day and its hour, as text, so what
+            // comes after a day begins with it.
+            ShelfComparison.AFTER -> "is on or after"
             ShelfComparison.INCLUDES -> if (isPeople) "is" else "include"
             ShelfComparison.INCLUDES_ALL -> if (isPeople) "are all of" else "include all of"
             ShelfComparison.EXCLUDES -> if (isPeople) "isn’t" else "don’t include"
@@ -135,7 +138,7 @@ class ShelfWords(
 
     // A value
 
-    private fun said(value: ShelfValue, field: ShelfField?, counting: Boolean): String = when (value) {
+    private fun said(value: ShelfValue, field: ShelfField?, counting: Boolean, all: Boolean = false): String = when (value) {
         is ShelfValue.Text -> when (field?.kind) {
             ShelfField.Kind.Status -> if (value.text.isEmpty()) "…" else names(NameKind.STATUS, value.text) ?: GONE_STATUS
             is ShelfField.Kind.Choice -> option(value.text, field)
@@ -143,14 +146,14 @@ class ShelfWords(
             else -> if (value.text.isEmpty()) "…" else "“${value.text}”"
         }
         is ShelfValue.Number -> number(value.number, unit(field, counting))
-        is ShelfValue.Items -> if (value.items.isEmpty()) "…" else either(value.items.map { item ->
+        is ShelfValue.Items -> if (value.items.isEmpty()) "…" else listed(value.items.map { item ->
             when (field?.kind) {
                 ShelfField.Kind.Status -> names(NameKind.STATUS, item) ?: GONE_STATUS
                 ShelfField.Kind.Items -> nameKind(field)?.let { names(it, item) } ?: "one that’s gone"
                 is ShelfField.Kind.Choice -> option(item, field)
                 else -> "“$item”"
             }
-        })
+        }, all)
         is ShelfValue.Between -> {
             fun bound(bound: ShelfValue.Bound): String = when (bound) {
                 is ShelfValue.Number -> number(bound.number, unit(field, counting))
@@ -240,19 +243,21 @@ class ShelfWords(
             "ebook-only" -> "only an ebook"
             "audiobook-only" -> "only an audiobook"
             "readaloud-only" -> "only a read-along"
-            "missing-readaloud" -> "no read-along"
+            // An ebook and an audiobook, and nothing made of them yet.
+            "missing-readaloud" -> "a read-along still to make"
             "missing-files" -> "missing files"
             "no-media" -> "nothing to open"
             else -> value
         }
 
-        /** "A, B or C". */
-        private fun either(items: List<String>): String =
-            if (items.size < 2) items.firstOrNull().orEmpty() else items.dropLast(1).joinToString(", ") + " or " + items.last()
+        /** "A, B or C", or "A, B and C". */
+        private fun listed(items: List<String>, all: Boolean): String =
+            if (items.size < 2) items.firstOrNull().orEmpty()
+            else items.dropLast(1).joinToString(", ") + (if (all) " and " else " or ") + items.last()
 
         private fun edition(format: BookFormat): String = if (format == BookFormat.READALOUD) "read-along" else format.rawValue
 
-        private fun role(code: String): String = when (code) {
+        fun role(code: String): String = when (code) {
             "aut" -> "Author"
             "nrt" -> "Narrator"
             "trl" -> "Translator"

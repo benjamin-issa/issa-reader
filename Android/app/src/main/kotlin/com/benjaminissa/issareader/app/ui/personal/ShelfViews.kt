@@ -48,6 +48,7 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -78,12 +79,14 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.benjaminissa.issareader.app.model.BookAlert
 import com.benjaminissa.issareader.app.model.BookRouter
 import com.benjaminissa.issareader.app.model.changeShelf
 import com.benjaminissa.issareader.app.ui.book.BookCover
 import com.benjaminissa.issareader.app.ui.book.BookGridItem
 import com.benjaminissa.issareader.app.ui.book.BookRoutes
 import com.benjaminissa.issareader.app.ui.book.CoverGrid
+import com.benjaminissa.issareader.app.ui.book.LocalBookRouter
 import com.benjaminissa.issareader.app.ui.book.TagChip
 import com.benjaminissa.issareader.app.ui.library.SeriesTileCells
 import com.benjaminissa.issareader.app.ui.settings.keyFieldColors
@@ -98,6 +101,7 @@ import com.benjaminissa.issareader.core.model.Book
 import com.benjaminissa.issareader.core.model.Shelf
 import com.benjaminissa.issareader.core.model.ShelfIcon
 import com.benjaminissa.issareader.core.model.ShelfRule
+import com.benjaminissa.issareader.core.sync.LibraryDerivation
 import com.benjaminissa.issareader.ui.DialogTextButton
 import com.benjaminissa.issareader.ui.EInk
 import com.benjaminissa.issareader.ui.InlineTitleBar
@@ -268,6 +272,14 @@ internal fun ShelfPicker(book: Book, onNew: () -> Unit, open: (String) -> Unit) 
     val app = appModel
     val state by app.shelves.state.collectAsState()
     var problem by remember { mutableStateOf<String?>(null) }
+    // A tick is refused when the server is asked, and the sheet can be shut by
+    // then. The page it was opened from says so.
+    val router = LocalBookRouter.current
+    val isOpen = remember { mutableStateOf(true) }
+    DisposableEffect(Unit) { onDispose { isOpen.value = false } }
+    fun tell(why: String) {
+        if (isOpen.value) problem = why else router?.alert = BookAlert("That didn’t work", why)
+    }
     LaunchedEffect(book.uuid, state.revision) { app.shelves.findSmartShelves(book) }
     Column(
         Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).testTag("screen.editShelves").padding(bottom = Metrics.spacing24),
@@ -284,7 +296,7 @@ internal fun ShelfPicker(book: Book, onNew: () -> Unit, open: (String) -> Unit) 
                         shelf, bookCount(shelf.bookUuids.size),
                         Modifier
                             .toggleable(isOn, role = Role.Checkbox) { on ->
-                                app.scope.launch { app.changeShelf { it.put(listOf(book.uuid), on, shelf.uuid) }?.let { problem = it } }
+                                app.scope.launch { app.changeShelf { it.put(listOf(book.uuid), on, shelf.uuid) }?.let(::tell) }
                             }
                             .testTag("shelves.row.${shelf.name}"),
                     ) { TickMark(isOn) }
@@ -511,8 +523,10 @@ internal fun BookChooser(
         app.books.filter { it.uuid !in before }.sortedWith(compareBy(order) { it.title })
     }
     val words = query.trim()
+    val folded = remember(words) { LibraryDerivation.fold(words) }
     fun found(books: List<Book>) =
-        if (words.isEmpty()) books else books.filter { it.title.contains(words, ignoreCase = true) || it.byline.contains(words, ignoreCase = true) }
+        if (words.isEmpty()) books
+        else books.filter { folded in LibraryDerivation.fold(it.title) || folded in LibraryDerivation.fold(it.byline) }
     val on = found(before.mapNotNull { app.bookByUuid[it] })
     val rest = found(everythingElse)
     SheetPage(
@@ -654,7 +668,10 @@ internal fun ShelfScreen(uuid: String) {
                             }
                         }
                     }
-                    if (books.isEmpty()) {
+                    // What a smart shelf holds is the server's to say, and may not
+                    // be known yet. That is not a shelf nothing matches.
+                    val isPartial = shelf.isSmart && state.count(shelf).let { it == null || state.bookUuids(shelf).size < it }
+                    if (books.isEmpty() && !isPartial) {
                         item(span = { GridItemSpan(maxLineSpan) }) {
                             PalettePlaceholder(
                                 drawing(shelf),
@@ -666,11 +683,10 @@ internal fun ShelfScreen(uuid: String) {
                         }
                     }
                     items(books, key = { it.uuid }) { BookGridItem(it) }
-                    val known = state.bookUuids(shelf).size
-                    if (books.isNotEmpty() && shelf.isSmart && known < (state.count(shelf) ?: 0)) {
+                    if (isPartial) {
                         item(span = { GridItemSpan(maxLineSpan) }) {
                             if (couldNotLoad) {
-                                Text("The rest will show when your server can be reached.", style = Typography.footnote, color = Palette.inkSecondary)
+                                Text("${if (books.isEmpty()) "Its books" else "The rest"} will show when your server can be reached.", style = Typography.footnote, color = Palette.inkSecondary)
                             } else {
                                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { WaitingIndicator(Palette.tangerine, 2.dp, 24.dp) }
                             }
@@ -699,7 +715,7 @@ internal fun ShelfScreen(uuid: String) {
             app.scope.launch {
                 problem = app.changeShelf {
                     it.delete(uuid)
-                    navigator.back()
+                    navigator.leaveShelf(uuid)
                 }
             }
         }

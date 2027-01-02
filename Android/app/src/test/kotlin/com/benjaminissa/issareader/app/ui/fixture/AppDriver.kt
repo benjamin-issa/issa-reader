@@ -1,5 +1,6 @@
 package com.benjaminissa.issareader.app.ui.fixture
 
+import androidx.compose.ui.test.hasAnyAncestor
 import com.benjaminissa.issareader.app.local.LocalBooksRoute
 import com.benjaminissa.issareader.app.local.LocalLibrary
 import android.os.Looper
@@ -130,7 +131,11 @@ class AppDriver(
     /** Opens a shelf from Browse, on a launch against [Storyteller3]. */
     fun openShelf(uuid: String) {
         scrollTo(hasTestTag("rail.shelves"))
-        compose.onNodeWithTag("cell.shelf.$uuid").performScrollTo().performClick()
+        // The rail has only what is near the screen in it: it is the rail that is
+        // scrolled to the shelf.
+        compose.onNode(hasScrollToNodeAction() and (hasTestTag("rail.shelves") or hasAnyAncestor(hasTestTag("rail.shelves"))))
+            .performScrollToNode(hasTestTag("cell.shelf.$uuid"))
+        compose.onNodeWithTag("cell.shelf.$uuid").performClick()
         waitForNode(hasTestTag("content.shelf"))
         settle()
     }

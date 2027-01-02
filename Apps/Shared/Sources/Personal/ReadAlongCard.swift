@@ -95,9 +95,12 @@ struct ReadAlongSection: View {
 
     private func ask(_ request: ReadAlongRequest) {
         isAsking = true
+        // Said before asking: a short job can have come and gone by the answer,
+        // and would then be waited for again.
+        isExpected = true
         Task {
             problem = await app.makeReadAlong(request, for: book)
-            isExpected = problem == nil
+            if problem != nil { isExpected = false }
             isAsking = false
         }
     }
@@ -131,13 +134,15 @@ struct ReadAlongSection: View {
     }
 
     private func working(_ work: ReadAlongState.Work, isAnother: Bool, canStop: Bool) -> some View {
-        let isWaiting = work == .waiting
+        let title = switch work {
+        case .waiting: "Waiting for your server"
+        case .paused: "Paused"
+        case .making: isAnother ? "Making a new one" : "Making the read-along"
+        }
+        let isMaking = if case .making = work { true } else { false }
         return VStack(alignment: .leading, spacing: Metrics.spacing8) {
-            line(
-                isWaiting ? "Waiting for your server" : isAnother ? "Making a new one" : "Making the read-along",
-                ReadAlongState.line(for: work),
-            ) {
-                if canStop { pill(isWaiting ? "Cancel" : "Stop", action: stop) }
+            line(title, ReadAlongState.line(for: work)) {
+                if canStop { pill(isMaking ? "Stop" : "Cancel", action: stop) }
             }
             if case let .making(_, _, _, progress) = work {
                 ProgressView(value: progress ?? 0)

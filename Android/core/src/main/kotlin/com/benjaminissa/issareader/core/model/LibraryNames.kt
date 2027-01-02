@@ -18,7 +18,13 @@ class LibraryNames(books: List<Book>, statuses: List<Status> = emptyList(), dime
      */
     private val people = mutableMapOf<String, MutableSet<String>>()
     private val values = mutableMapOf<String, MutableSet<String>>()
-    private val statuses = statuses.map { Option(it.uuid, it.displayName) }
+
+    /**
+     * The books' own where the server's list has not come: a rule about a status
+     * is not about one that has gone.
+     */
+    private val statuses = statuses.ifEmpty { books.mapNotNull { it.status } }.distinctBy { it.uuid }
+        .map { Option(it.uuid, it.displayName) }
 
     /** The reader's rating categories, for a rule about one. */
     val ratingDimensions: List<Option> = (dimensions ?: RatingDimension.standard).map { Option(it.id, it.label) }

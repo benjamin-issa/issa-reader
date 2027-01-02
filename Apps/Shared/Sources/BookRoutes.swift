@@ -132,7 +132,7 @@ private struct BookRoutes: ViewModifier {
             }
             #endif
             #if !os(tvOS)
-            .sheet(item: $router.shelving) { ShelfPicker(book: $0) }
+            .sheet(item: $router.shelving) { ShelfPicker(book: $0).environment(router) }
             .sheet(item: $router.makesShelfFor) { NewShelfSheet(book: $0) }
             #endif
             .alert(

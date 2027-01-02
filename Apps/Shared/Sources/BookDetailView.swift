@@ -38,6 +38,7 @@ public struct BookDetailView: View {
     #endif
     #if !os(tvOS)
     @State private var ratingSheet: RatingSheet?
+    @State private var isWritingReview = false
     #endif
     /// The book as it was when this screen opened. Identity only — everything
     /// drawn comes from `book` below.
@@ -152,6 +153,13 @@ public struct BookDetailView: View {
         // Writing a position moves the status server-side, so the shelf shown
         // here is stale after a reading session unless it is re-read.
         .task { await app.refresh(book: book) }
+        #if !os(tvOS)
+        // Here, and not on the section: one that only smart shelves would fill is
+        // not there until they have been asked.
+        .task(id: [app.hasShelves ? 1 : 0, app.shelves.revision]) {
+            if app.hasShelves { await app.shelves.findSmartShelves(holding: book) }
+        }
+        #endif
         #if os(iOS)
         // A widget tap, a Handoff or a link meant "carry on with this book", so
         // this screen is a waypoint rather than the destination. One-shot, so
@@ -197,7 +205,7 @@ public struct BookDetailView: View {
             #if os(iOS)
             showsReader = false
             // Not the editor: what is being written in it is not lost to a link.
-            if ratingSheet == .details { ratingSheet = nil }
+            if ratingSheet == .details, !isWritingReview { ratingSheet = nil }
             #endif
             showsPlayer = false
         }
@@ -690,7 +698,7 @@ public struct BookDetailView: View {
         .sheet(item: $ratingSheet) { sheet in
             switch sheet {
             case .editor: RatingEditor(book: book, rating: rating)
-            case .details: RatingDetails(book: book)
+            case .details: RatingDetails(book: book, isEditing: $isWritingReview)
             }
         }
         #endif

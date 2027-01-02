@@ -107,13 +107,15 @@ class LibraryMutationService(private val client: ApiClient) {
                 held == null -> return clearRating(bookUuid)
                 PersonalRating.Field.REVIEW !in fields && held.words != null ->
                     RatingBody(values.copy(review = held.words), fields + PersonalRating.Field.REVIEW)
+                // Before the scores: said on their own, they would have the
+                // server put their average over stars the reader chose.
+                PersonalRating.Field.RATING !in fields && held.rating != null ->
+                    RatingBody(values.copy(rating = held.rating), fields + PersonalRating.Field.RATING)
                 // Sent without the stars, which the server then works out again.
                 PersonalRating.Field.DIMENSIONS !in fields && held.scores.isNotEmpty() -> RatingBody(
                     values.copy(dimensions = held.scores),
                     fields + PersonalRating.Field.DIMENSIONS - PersonalRating.Field.RATING,
                 )
-                PersonalRating.Field.RATING !in fields && held.rating != null ->
-                    RatingBody(values.copy(rating = held.rating), fields + PersonalRating.Field.RATING)
                 else -> return clearRating(bookUuid)
             }
         }

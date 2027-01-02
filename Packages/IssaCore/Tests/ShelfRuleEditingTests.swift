@@ -183,6 +183,22 @@ struct RatingDraftTests {
         #expect(own.value.changes(from: own.original) == [.dimensions, .rating])
     }
 
+    /// Another device's words can come while this one's are being written.
+    @Test("what came while it was open stays, but for what the reader changed")
+    func applied() {
+        let opened = PersonalRating(rating: 4, review: "Old.", dimensions: ["plot": 3, "prose": 5])
+        var draft = RatingDraft(opened)
+        draft.tapStar(2)
+        let since = PersonalRating(rating: 4, review: "From the website.", dimensions: ["plot": 1, "world": 2])
+        #expect(draft.applied(to: since) == .init(rating: 2, review: "From the website.", dimensions: ["plot": 1, "world": 2]))
+        var scored = RatingDraft(opened)
+        scored.tapScore(4, for: "prose")
+        #expect(scored.applied(to: since).scores == ["plot": 1, "prose": 4, "world": 2])
+        #expect(scored.applied(to: since).review == "From the website.")
+        #expect(RatingDraft(opened).applied(to: since) == since)
+        #expect(draft.applied(to: nil) == .init(rating: 2))
+    }
+
     @Test("only a review changed is only a review sent, and blank is none")
     func review() {
         var draft = RatingDraft(.init(rating: 4, review: "Good."))

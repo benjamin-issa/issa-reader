@@ -159,7 +159,7 @@ internal fun ShelfRulesForm(
                 if (isNew) {
                     saved(shelves.createSmart(draft.shelf))
                 } else {
-                    shelves.saveRules(draft.shelf)
+                    shelves.saveRules(draft.shelf, draft.original)
                     saved(draft.shelf)
                 }
             }
@@ -361,7 +361,8 @@ private fun RulePage(draft: ShelfRulesDraft, place: List<Int>, push: (ShelfStep)
                 row {
                     val words = draft.names.words
                     Choice(
-                        ShelfWords.lead(field, condition.counts), condition.comparison, field.comparisons(condition.counts),
+                        ShelfWords.lead(field, condition.counts), condition.comparison,
+                        (field.comparisons(condition.counts) + condition.comparison).distinct(),
                         { words.choice(it, field, condition.counts) }, tag = "rule.comparison",
                     ) { set(condition.comparing(it)) }
                 }
@@ -473,7 +474,8 @@ private fun PaperSectionScope.ruleOptions(condition: ShelfRule.Condition, field:
         row {
             val names = kinds.options.associate { it.id to it.name }
             val ids = (listOf(null) + names.keys + condition.qualifier).distinct()
-            Choice(kinds.title, condition.qualifier, ids, { if (it == null) kinds.any else names[it] ?: GONE }, tag = "rule.qualifier") {
+            val other = { id: String -> if (field.id == "creators") ShelfWords.role(id) else GONE }
+            Choice(kinds.title, condition.qualifier, ids, { if (it == null) kinds.any else names[it] ?: other(it) }, tag = "rule.qualifier") {
                 set(condition.copy(qualifier = it))
             }
         }
@@ -550,12 +552,13 @@ private fun PaperSectionScope.ruleValueRows(
                 }
                 DayRow("From", dates.from, "rule.from", fills = false) { set(condition.copy(value = dates.copy(from = it))) }
             }
-            row { DayRow("To", dates.to, "rule.to", fills = false) { set(condition.copy(value = dates.copy(to = it))) } }
+            // The day itself is left out, as it is on the website.
+            row { DayRow("Before", dates.to, "rule.to", fills = false) { set(condition.copy(value = dates.copy(to = it))) } }
         }
         ShelfValueKind.Role -> row {
             val role = (value as? ShelfValue.Reference)?.qualifier.orEmpty()
             val names = roles.filter { it.id != field.role }.associate { it.id to it.name.lowercase() }
-            Choice("Part", role, (names.keys + role).distinct(), { names[it] ?: GONE }, tag = "rule.role") {
+            Choice("Part", role, (names.keys + role).distinct(), { names[it] ?: ShelfWords.role(it).lowercase() }, tag = "rule.role") {
                 set(condition.copy(value = ShelfValue.Reference(qualifier = it)))
             }
         }

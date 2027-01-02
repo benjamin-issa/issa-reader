@@ -27,6 +27,10 @@ struct LibrarySplit<Stack: View>: View {
     @State private var minX: CGFloat = 0
     /// The divider as the split last showed it, kept for as long as `held`.
     @State private var heldDivider: CGFloat?
+    /// The book whose shelves are being chosen from the pane's menu.
+    @State private var shelving: Book?
+    /// Why a change to them was refused, when their list had gone by then.
+    @State private var problem: String?
 
     /// Whether something stands over the split, so that it stays as it is.
     ///
@@ -84,7 +88,7 @@ struct LibrarySplit<Stack: View>: View {
                             // has what a long press on its cover has. Several
                             // rows, never one: see `ReaderOverflow`.
                             Menu {
-                                BookMenuItems(book: book)
+                                BookMenuItems(book: book, onEditShelves: { shelving = book })
                             } label: {
                                 Label("More", systemImage: "ellipsis.circle")
                             }
@@ -102,5 +106,7 @@ struct LibrarySplit<Stack: View>: View {
             }
         }
         .accessibilityIdentifier("split.detail")
+        .sheet(item: $shelving) { ShelfPicker(book: $0, tellsLater: { problem = $0 }) }
+        .tells($problem)
     }
 }

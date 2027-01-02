@@ -10,6 +10,7 @@ import com.benjaminissa.issareader.core.model.Book
 import com.benjaminissa.issareader.core.model.LibraryNames
 import com.benjaminissa.issareader.core.model.RatingDimension
 import com.benjaminissa.issareader.core.model.Shelf
+import com.benjaminissa.issareader.core.model.ShelfComparison
 import com.benjaminissa.issareader.core.model.ShelfField
 import com.benjaminissa.issareader.core.model.ShelfQuickRule
 import com.benjaminissa.issareader.core.model.ShelfRule
@@ -93,7 +94,9 @@ private class ShelfServer {
             var books = gathers[parts[1]].orEmpty()
             request.url.queryParameter("filter")?.let { filter ->
                 val rule = ShelfRule.of(IssaJson.parseToJsonElement(filter)) as ShelfRule.Condition
-                books = books.filter { it.startsWith((rule.value as ShelfValue.Text).text) }
+                // Its title is small in A to Z alone, and the one asked for in full.
+                fun small(title: String) = title.map { if (it in 'A'..'Z') it.lowercaseChar() else it }.joinToString("")
+                books = books.filter { small(it) == (rule.value as ShelfValue.Text).text.lowercase() }
             }
             val limit = request.url.queryParameter("limit")?.toInt() ?: Int.MAX_VALUE
             return 200 to JsonArray(books.take(limit).map { JsonObject(mapOf("uuid" to JsonPrimitive(it))) })
@@ -211,6 +214,27 @@ class ShelfModelTest {
         assertEquals(listOf("Holiday", "Aloud"), holding("b"))
     }
 
+    /** The server's count is of the books that match, and the shelf keeps to fewer. */
+    @Test
+    fun `a shelf that keeps to so many says so many`() = opened({ shelves[3] = shelves[3] + ("limitCount" to JsonPrimitive(4)) }) {
+        assertEquals(4, now.count(now.shelf("short")!!))
+        server.gathers["short"] = listOf("b", "c")
+        model.refresh()
+        assertEquals(2, now.count(now.shelf("short")!!))
+    }
+
+    @Test
+    fun `a title the server would not find again by itself is still found`() = opened {
+        for (title in listOf("Élan", "1+1", "Ø & Å", "Plain")) {
+            server.gathers["short"] = listOf("b", title, "z")
+            model.refresh()
+            model.findSmartShelves(book(title))
+            assertEquals(title, listOf("Short ones"), holding(title))
+            model.findSmartShelves(book("Another"))
+            assertEquals(emptyList<String>(), holding("Another"))
+        }
+    }
+
     /** A book can match and still come after the last one there is room for. */
     @Test
     fun `a shelf that keeps to so many is asked for them, and not whether the book matches`() = opened({
@@ -269,8 +293,19 @@ class ShelfModelTest {
         refuses { model.put(listOf("x"), true, "two") }
         assertEquals(listOf("b", "c", "d"), now.shelf("two")?.bookUuids)
         refuses { model.put(listOf("c"), false, "two") }
-        assertEquals(setOf("b", "c", "d"), now.shelf("two")?.bookUuids?.toSet())
+        assertEquals("back where it was, and not at the end", listOf("b", "c", "d"), now.shelf("two")?.bookUuids)
         assertEquals(listOf("a", "b"), now.shelf("one")?.bookUuids)
+    }
+
+    /** The second took its "before" from a screen the first had already changed. */
+    @Test
+    fun `two changes the server will not have are both put back`() = opened({ refuses = setOf("PUT shelves/two"); delayMillis = 20 }) {
+        val changes = listOf(
+            async { runCatching { model.put(listOf("x"), true, "two") } }, async { runCatching { model.put(listOf("c"), false, "two") } },
+        )
+        for (change in changes) assertTrue(change.await().isFailure)
+        assertEquals(listOf("b", "c", "d"), now.shelf("two")?.bookUuids)
+        assertEquals(listOf("b", "c", "d"), server.books("two"))
     }
 
     @Test
@@ -292,9 +327,10 @@ class ShelfModelTest {
     fun `new rules are saved with their order and limit, and what they gather is asked again`() = opened {
         model.findSmartShelves(book("b"))
         val rules = ShelfRule.Group(ShelfRule.Match.ANY, listOf(ShelfQuickRule.all[1].condition))
-        val short = now.shelf("short")!!.copy(filter = rules, orderBy = "title", orderDirection = "asc", limitCount = 25)
+        val before = now.shelf("short")!!
+        val short = before.copy(filter = rules, orderBy = "title", orderDirection = "asc", limitCount = 25)
         server.gathers["short"] = listOf("z")
-        model.saveRules(short)
+        model.saveRules(short, before)
         val saved = server.shelves[3]
         assertEquals(rules.json, saved["filter"])
         assertEquals(JsonPrimitive("title"), saved["orderBy"])
@@ -302,6 +338,13 @@ class ShelfModelTest {
         assertEquals(JsonPrimitive("Short ones"), saved["name"])
         assertEquals(1, now.count(short))
         assertEquals(listOf("Holiday", "Aloud"), holding("b"))
+        // The rules changed on the website since, and here only how many.
+        val website = ShelfRule.Group(ShelfRule.Match.ALL, listOf(ShelfQuickRule.all[0].condition)).json
+        server.shelves[3] = server.shelves[3] + ("filter" to website)
+        val current = now.shelf("short")!!
+        model.saveRules(current.copy(limitCount = 5), current)
+        assertEquals(website, server.shelves[3]["filter"])
+        assertEquals(JsonPrimitive(5), server.shelves[3]["limitCount"])
     }
 
     @Test
@@ -327,6 +370,11 @@ class ShelfModelTest {
         assertTrue("Lewis Carroll" in options("creators"))
         assertEquals(listOf("S", "A", "B", "C", "D", "F"), options("alignmentGrade"))
         assertEquals(listOf("Prose"), names.ratingDimensions.map { it.name })
+        // Without the server's own list, the books say what theirs are called.
+        val offline = LibraryNames(fixtureBooks("v3/3-0-1/books"), emptyList(), emptyList())
+        val known = offline.options(ShelfField.named("status")!!).first()
+        val rule = ShelfRule.Condition("status", ShelfComparison.IS, ShelfValue.Text(known.id))
+        assertEquals("Status is ${known.name}", offline.words.sentence(rule))
         val every = IssaJson.decodeFromString(ListSerializer(Shelf.serializer()), fixture("v3/3-0-1/shelves"))
             .first { it.name == "Every kind of rule" }
         for (rule in every.rules.rules) {

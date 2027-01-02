@@ -68,6 +68,8 @@ data class ShelfSort(val field: String, val descending: Boolean) {
     val title: String
         get() {
             val named = ShelfField.named(this.field) ?: return "The website’s order"
+            // The server puts grades in order of merit: an S is its highest.
+            if (this.field == "alignmentGrade") return "${named.name}, ${if (descending) "best first" else "worst first"}"
             val order = when (val kind = named.kind) {
                 ShelfField.Kind.Date -> if (descending) "newest first" else "oldest first"
                 is ShelfField.Kind.Number ->

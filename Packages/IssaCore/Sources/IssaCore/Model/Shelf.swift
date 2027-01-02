@@ -142,6 +142,8 @@ public struct ShelfSort: Hashable, Sendable, Identifiable {
     public var title: String {
         guard let named = ShelfField.named(field) else { return "The website’s order" }
         let order = switch named.kind {
+        // The server puts them in order of merit: an S is its highest.
+        case .choice where field == "alignmentGrade": descending ? "best first" : "worst first"
         case .date: descending ? "newest first" : "oldest first"
         case .text, .list, .status, .choice: descending ? "Z to A" : "A to Z"
         case .number(.seconds): descending ? "longest first" : "shortest first"

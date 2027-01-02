@@ -174,6 +174,20 @@ class RatingDraftTest {
         assertEquals(setOf(PersonalRating.Field.DIMENSIONS, PersonalRating.Field.RATING), changed.value.changes(changed.original))
     }
 
+    /** Another device's words can come while this one's are being written. */
+    @Test
+    fun `what came while it was open stays, but for what the reader changed`() {
+        val opened = PersonalRating(4.0, "Old.", mapOf("plot" to 3.0, "prose" to 5.0))
+        val draft = RatingDraft(opened).tappingStar(2)
+        val since = PersonalRating(4.0, "From the website.", mapOf("plot" to 1.0, "world" to 2.0))
+        assertEquals(PersonalRating(2.0, "From the website.", mapOf("plot" to 1.0, "world" to 2.0)), draft.applied(since))
+        val scored = RatingDraft(opened).tappingScore(4, "prose").applied(since)
+        assertEquals(mapOf("plot" to 1.0, "prose" to 4.0, "world" to 2.0), scored.scores)
+        assertEquals("From the website.", scored.review)
+        assertEquals(since, RatingDraft(opened).applied(since))
+        assertEquals(PersonalRating(2.0), draft.applied(null))
+    }
+
     @Test
     fun `only a review changed is only a review sent, and blank is none`() {
         val draft = RatingDraft(PersonalRating(4.0, "Good."))

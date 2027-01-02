@@ -23,11 +23,14 @@ import androidx.compose.ui.test.junit4.ComposeContentTestRule
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.unit.dp
 import com.benjaminissa.issareader.app.model.AppModel
 import com.benjaminissa.issareader.app.ui.book.SPLIT_SELECTION_RING_TAG
 import com.benjaminissa.issareader.app.ui.fixture.AppDriver
+import com.benjaminissa.issareader.app.ui.fixture.Storyteller3
 import com.benjaminissa.issareader.app.ui.reader.SEEN_COACH_KEY
 import com.benjaminissa.issareader.app.ui.reader.SEEN_NARRATION_TIP_KEY
 import com.benjaminissa.issareader.app.ui.shell.FoldedDisplay
@@ -36,6 +39,7 @@ import com.benjaminissa.issareader.core.download.BookPrimaryAction
 import com.benjaminissa.issareader.core.model.Book
 import com.benjaminissa.issareader.render.AdaptiveLayout
 import com.benjaminissa.issareader.ui.IssaColors
+import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -72,8 +76,8 @@ class LibrarySplitTest {
     private fun inPane(title: String) = hasText(title) and hasAnyAncestor(hasTestTag("split.detail"))
 
     /** Signed in, on the Library tab's flat shelf, where every book has one cover. */
-    private fun launchToShelf(eink: Boolean = false): AppModel {
-        val environment = driver.launch(signedIn = true, eink = eink)
+    private fun launchToShelf(eink: Boolean = false, storyteller3: Storyteller3? = null): AppModel {
+        val environment = driver.launch(signedIn = true, eink = eink, storyteller3 = storyteller3)
         // The reader's first-time guide would cover its bar and Back.
         environment.readerEnvironment()?.defaults?.apply {
             putBoolean(SEEN_COACH_KEY, true)
@@ -107,6 +111,27 @@ class LibrarySplitTest {
             assertTrue("${book.title}: the shelf stayed beside it", showing("screen.library"))
             assertFalse(driver.exists(hasText("Choose a Book")))
         }
+    }
+
+    /** The pane went as the phone closed, and a half-written review with it. */
+    @Test
+    fun `closing the phone over a review being written keeps its words`() {
+        val server = Storyteller3()
+        val app = launchToShelf(storyteller3 = server)
+        tapCover(app.bookByUuid.getValue(Storyteller3.TIME_WAR))
+        driver.waitForNode(hasTestTag("bookDetail.editRating"))
+        compose.onNodeWithTag("bookDetail.editRating").performScrollTo().performClick()
+        driver.settle()
+        compose.onNodeWithTag("rating.review").performTextReplacement("Half a thought")
+        driver.settle()
+        open = false
+        driver.settle()
+        assertTrue("the words went", driver.exists(hasText("Half a thought")))
+        compose.onNodeWithTag("rating.save").performClick()
+        driver.waitFor { server.rating(Storyteller3.TIME_WAR)?.get("review") == JsonPrimitive("Half a thought") }
+        // And the phone is then the one it was folded into, on the book's page.
+        driver.waitFor { !showing("split.detail") }
+        driver.waitForNode(hasTestTag("screen.bookDetail"))
     }
 
     /** Every book cell on the shelf that is composed now: the shelf's, not the pane's. */

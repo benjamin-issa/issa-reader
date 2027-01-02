@@ -257,6 +257,7 @@ final class PersonalFlowTests: XCTestCase {
         let row = app.descendants(matching: .any)
             .matching(NSPredicate(format: "label BEGINSWITH %@", "Your rating, not rated")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 10), "the stars stayed")
+        XCTAssertTrue(changes(app, "\(dracula)/rating ", count: 2)[1].hasPrefix("DELETE "), "the server still has them")
     }
 
     // MARK: - The read-along card
@@ -300,7 +301,11 @@ final class PersonalFlowTests: XCTestCase {
         let app = onBookPage("Peter and Wendy", version3: false)
         XCTAssertTrue(app.element("bookDetail.editRating").waitForExistence(timeout: 10), "the stars are there")
         for name in ["bookDetail.editShelves", "bookDetail.grade"] { XCTAssertFalse(app.element(name).exists, name) }
-        app.goBack()
-        XCTAssertFalse(app.element("rail.shelves").exists)
+        app.terminate()
+        let browse = launch(["-issa.library.mode", "browse"], version3: false)
+        let inBar = browse.tabBars.buttons["Library"].firstMatch
+        (inBar.exists ? inBar : browse.buttons["Library"].firstMatch).tap()
+        XCTAssertTrue(browse.element("rail.series").waitForExistence(timeout: 15), "the rails are there to look at")
+        XCTAssertFalse(browse.element("rail.shelves").exists)
     }
 }

@@ -103,6 +103,8 @@ data class BookMenu(
         val statuses: List<Status> = emptyList(),
         /** This reader's own rating of the book. */
         val rating: Double? = null,
+        /** The stars are what the reader's category scores come to. Taken away, they would come straight back. */
+        val ratingFollowsScores: Boolean = false,
         /** Whether the account may rate books and change shelves. A server's demo account may not. */
         val canChangeThings: Boolean = true,
         /** Whether the server keeps shelves for this reader. */
@@ -137,7 +139,7 @@ data class BookMenu(
         data class MarkAs(val choices: List<StatusChoice>) : Item
 
         /** The current whole-star rating, null when unrated. Clear rating is offered only when there is one. */
-        data class Rate(val current: Int?) : Item
+        data class Rate(val current: Int?, val canClear: Boolean) : Item
 
         /** Which of the reader's shelves it is on. */
         data object EditShelves : Item
@@ -254,7 +256,7 @@ data class BookMenu(
             // Through `StarRating`, never a bare conversion of the server's
             // number: a rating of 1e300 trapped every time this menu was built.
             if (inputs.canChangeThings) {
-                opinion.add(Item.Rate(inputs.rating?.let(StarRating::wholeStars)))
+                opinion.add(Item.Rate(inputs.rating?.let(StarRating::wholeStars), canClear = inputs.rating != null && !inputs.ratingFollowsScores))
                 if (inputs.hasShelves && Capabilities.SHELVES in can) {
                     opinion.add(Item.EditShelves)
                     val place = inputs.place

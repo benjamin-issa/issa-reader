@@ -51,9 +51,14 @@ public struct ShelfService: Sendable {
     ///
     /// The shelf is asked for the books of this one's title, and not for all it
     /// holds. Except a shelf that keeps to so many: a book can match its rules and
-    /// still come after the last it has room for.
+    /// still come after the last it has room for. And except a title with a capital
+    /// outside A to Z, which the server's two ways of making small letters leave
+    /// unlike itself.
     func holds(_ book: Book, on shelf: Shelf) async throws -> Bool {
-        guard shelf.limitCount == nil else { return try await books(on: shelf.uuid).contains(book.uuid) }
+        let small = String(String.UnicodeScalarView(book.title.unicodeScalars.map {
+            ("A" ... "Z").contains($0) ? Unicode.Scalar($0.value + 32)! : $0
+        }))
+        guard shelf.limitCount == nil, small == book.title.lowercased() else { return try await books(on: shelf.uuid).contains(book.uuid) }
         let title = ShelfRule.condition(.init(field: "title", comparison: .is, value: .text(book.title)))
         let query = [
             URLQueryItem(name: "filter", value: String(decoding: try JSONEncoder().encode(title), as: UTF8.self)),
@@ -145,10 +150,16 @@ public struct ShelfService: Sendable {
         try await send(Change(name: name), to: uuid)
     }
 
-    /// Saves a smart shelf's rules, order and limit.
-    public func saveRules(of shelf: Shelf) async throws -> Shelf {
-        try await send(
-            Change(filter: .group(shelf.rules), order: (ShelfSort(of: shelf), shelf.limitCount)), to: shelf.uuid)
+    /// Saves what was changed of a smart shelf's rules, order and limit. What was
+    /// not is left as the server has it: the rules may have been changed on the
+    /// website since this device last asked for them.
+    public func saveRules(of shelf: Shelf, from original: Shelf) async throws -> Shelf {
+        let (sort, was) = (ShelfSort(of: shelf), ShelfSort(of: original))
+        var change = Change()
+        if shelf.rules != original.rules { change.filter = .group(shelf.rules) }
+        if sort != was || shelf.limitCount != original.limitCount { change.order = (sort, shelf.limitCount) }
+        guard change.filter != nil || change.order != nil else { return try await self.shelf(shelf.uuid) }
+        return try await send(change, to: shelf.uuid)
     }
 
     /// Puts a book on a shelf the reader fills, or takes it off.

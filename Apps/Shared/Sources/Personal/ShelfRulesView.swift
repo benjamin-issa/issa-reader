@@ -168,7 +168,7 @@ struct ShelfRulesForm: View {
                 if isNew {
                     saved(try await shelves.create(smart: draft.shelf))
                 } else {
-                    try await shelves.saveRules(of: draft.shelf)
+                    try await shelves.saveRules(of: draft.shelf, from: draft.original)
                     saved(draft.shelf)
                 }
             }
@@ -469,7 +469,10 @@ private struct RulePage: View {
         let condition = last ?? draft.condition(at: place)
         Form {
             if let condition, let field = ShelfField.named(condition.field) {
-                let binding = Binding(get: { condition }, set: { draft.set($0, at: place) })
+                // Read afresh: two rows that fill themselves in as they appear
+                // would each start from a copy without the other's.
+                let binding = Binding(
+                    get: { last ?? draft.condition(at: place) ?? condition }, set: { draft.set($0, at: place) })
                 Section {
                     NavigationLink(value: ShelfStep.field(place)) {
                         LabeledContent("Look at") { Text(field.name).foregroundStyle(Palette.inkSecondary) }
@@ -594,7 +597,7 @@ private struct RuleOptions: View {
                 Text(choices.any).tag(String?.none)
                 ForEach(choices.options) { Text($0.name).tag(String?.some($0.id)) }
                 if let now = condition.qualifier, !choices.options.contains(where: { $0.id == now }) {
-                    Text("One that’s gone").tag(String?.some(now))
+                    Text(field.id == "creators" ? ShelfWords.role(now) : "One that’s gone").tag(String?.some(now))
                 }
             }
         }
@@ -639,11 +642,13 @@ private struct RuleComparison: View {
     let words: ShelfWords
 
     var body: some View {
+        let offered = field.comparisons(counting: condition.counts)
+        let kept = offered.contains(condition.comparison) ? [] : [condition.comparison]
         Picker(
             ShelfWords.lead(for: field, counting: condition.counts),
             selection: Binding(get: { condition.comparison }, set: { condition.compare($0) }),
         ) {
-            ForEach(field.comparisons(counting: condition.counts), id: \.self) { comparison in
+            ForEach(offered + kept, id: \.self) { comparison in
                 #if os(macOS)
                 Text(words.phrase(comparison, for: field, counting: condition.counts)).tag(comparison)
                 #else
@@ -679,10 +684,15 @@ private struct RuleValueRows: View {
         case .day: DayRow(title: "Day", text: text)
         case .days:
             DayRow(title: "From", text: day(first: true))
-            DayRow(title: "To", text: day(first: false))
+            // The day itself is left out, as it is on the website.
+            DayRow(title: "Before", text: day(first: false))
         case .role:
+            let roles = RuleOptions.roles.filter { $0.id != field.role }
             Picker("Part", selection: role) {
-                ForEach(RuleOptions.roles.filter { $0.id != field.role }) { Text($0.name.lowercased()).tag($0.id) }
+                ForEach(roles) { Text($0.name.lowercased()).tag($0.id) }
+                if !roles.contains(where: { $0.id == role.wrappedValue }) {
+                    Text(ShelfWords.role(role.wrappedValue).lowercased()).tag(role.wrappedValue)
+                }
             }
         }
     }
@@ -882,6 +892,8 @@ private struct NumberBox: View {
                 .multilineTextAlignment(.trailing)
                 .onAppear { show(value) }
                 .onChange(of: text) { _, typed in
+                    // What the box says by itself is rounded, and no change.
+                    if typed == ShelfWords.box(value, isWhole: isWhole) { return }
                     if let number = ShelfWords.typed(typed) { value = number } else if typed.isEmpty { value = 0 }
                 }
                 .onChange(of: value) { _, new in show(new) }
@@ -949,11 +961,19 @@ private struct ManyWords: View {
                     guard rows.indices.contains(index) else { return }
                     rows[index] = $0
                     if rows.last?.isEmpty == false { rows.append("") }
-                    items = rows.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+                    items = Self.filled(rows)
                 }), prompt: Text(index == 0 ? "This" : "Or this"))
             .autocorrectionDisabled()
         }
         .onAppear { if rows.isEmpty { rows = items + [""] } }
+        // On the Mac the box stays while the rule it belongs to is another.
+        .onChange(of: items) { _, now in
+            if now != Self.filled(rows) { rows = now + [""] }
+        }
+    }
+
+    private static func filled(_ rows: [String]) -> [String] {
+        rows.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
     }
 }
 

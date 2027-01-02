@@ -44,6 +44,10 @@ public final class ShelfModel {
     /// What the reader has put on or taken off and the server has yet to confirm:
     /// shelf → book → whether it is on, and which change said so.
     @ObservationIgnored private var pending: [String: [String: (isOn: Bool, change: Int)]] = [:]
+    /// What the server last said is on each shelf the reader fills: where a change
+    /// it will not have goes back to. What is on the screen has in it every other
+    /// change still on its way.
+    @ObservationIgnored private var confirmed: [String: [String]] = [:]
 
     public init() {}
 
@@ -62,6 +66,7 @@ public final class ShelfModel {
               epoch == self.epoch, shelves == nil
         else { return }
         shelves = kept
+        confirm(kept)
         let contents = (try? await store?.accountValue(.smartShelfBooks, as: [String: Contents].self)) ?? nil
         guard epoch == self.epoch, smart.isEmpty else { return }
         smart = contents ?? [:]
@@ -77,6 +82,7 @@ public final class ShelfModel {
         smart = [:]
         standing = [:]
         pending = [:]
+        confirmed = [:]
         tail = nil
         revision += 1
     }
@@ -118,6 +124,8 @@ public final class ShelfModel {
         do { answer = try await service.all() } catch { return }
         guard epoch == self.epoch, changes == self.changes else { return }
         shelves = answer
+        confirmed = [:]
+        confirm(answer ?? [])
         standing = [:]
         revision += 1
         let gathering = (answer ?? []).filter(\.isSmart)
@@ -129,7 +137,9 @@ public final class ShelfModel {
 
         let counts = try? await service.counts()
         let asked = await Self.each(gathering, atOnce: 3) { shelf -> Contents? in
-            if let count = counts?[shelf.uuid] {
+            if let matches = counts?[shelf.uuid] {
+                // How many match. The shelf keeps to fewer where it has a limit.
+                let count = min(matches, shelf.limitCount ?? matches)
                 return (try? await service.books(on: shelf.uuid, first: Self.peek)).map { .init(count: count, bookUUIDs: $0) }
             }
             return (try? await service.books(on: shelf.uuid)).map { .init(count: $0.count, bookUUIDs: $0) }
@@ -209,20 +219,21 @@ public final class ShelfModel {
         changes += 1
         let change = changes
         for book in bookUUIDs { pending[uuid, default: [:]][book] = (isOn, change) }
-        let before = shelf(uuid)
         show(uuid)
+        let epoch = epoch
         do {
             try await inTurn { service in
                 try await service.put(bookUUIDs, on: isOn, shelf: uuid)
             } then: { self.settle(bookUUIDs, shelf: uuid, change: change); self.adopt($0) }
         } catch {
+            guard epoch == self.epoch else { throw error }
             settle(bookUUIDs, shelf: uuid, change: change)
-            if let before {
-                // Only these books. Another change may have gone through since.
-                let was = Set(before.bookUUIDs)
-                apply(bookUUIDs.map { ($0, was.contains($0)) }, to: uuid)
+            if var all = shelves, let index = all.firstIndex(where: { $0.uuid == uuid }), let books = confirmed[uuid] {
+                all[index].bookUUIDs = books
+                shelves = all
                 show(uuid)
             }
+            await keep()
             throw error
         }
     }
@@ -245,9 +256,9 @@ public final class ShelfModel {
         try await inTurn { try await $0.rename(uuid, to: name) } then: { self.adopt($0) }
     }
 
-    /// Saves a smart shelf's rules, order and limit.
-    public func saveRules(of shelf: Shelf) async throws {
-        await gatherAgain(try await inTurn { try await $0.saveRules(of: shelf) } then: { self.adopt($0) })
+    /// Saves what was changed of a smart shelf's rules, order and limit.
+    public func saveRules(of shelf: Shelf, from original: Shelf) async throws {
+        await gatherAgain(try await inTurn { try await $0.saveRules(of: shelf, from: original) } then: { self.adopt($0) })
     }
 
     public func delete(_ uuid: String) async throws {
@@ -255,6 +266,7 @@ public final class ShelfModel {
             self.shelves?.removeAll { $0.uuid == uuid }
             self.smart[uuid] = nil
             self.pending[uuid] = nil
+            self.confirmed[uuid] = nil
         }
     }
 
@@ -288,7 +300,12 @@ public final class ShelfModel {
         var all = shelves ?? []
         if let index = all.firstIndex(where: { $0.uuid == shelf.uuid }) { all[index] = shelf } else { all.append(shelf) }
         shelves = all
+        confirm([shelf])
         show(shelf.uuid)
+    }
+
+    private func confirm(_ shelves: [Shelf]) {
+        for shelf in shelves { confirmed[shelf.uuid] = shelf.bookUUIDs }
     }
 
     private func show(_ uuid: String) {

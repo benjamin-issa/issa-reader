@@ -2679,6 +2679,13 @@ class AppModel(
     private var visibleReaderUuidState by mutableStateOf<String?>(null)
 
     /**
+     * How many sheets have something in them that is not saved yet. The page under
+     * one stays where it is while it does: a page that goes takes its sheet with
+     * it, and the words in it.
+     */
+    var sheetsHeld by mutableIntStateOf(0)
+
+    /**
      * The book whose reader is on screen right now, or null. A book on screen
      * is what holds the display awake, so every write recomputes.
      */

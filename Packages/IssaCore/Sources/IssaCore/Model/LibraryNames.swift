@@ -23,7 +23,11 @@ public struct LibraryNames: Sendable, Equatable {
     private let dimensions: [Option]
 
     public init(books: [Book], statuses: [Status] = [], dimensions: [RatingDimension]? = nil) {
-        self.statuses = statuses.map { .init(id: $0.uuid, name: $0.displayName) }
+        // The books' own where the server's list has not come: a rule about a
+        // status is not about one that has gone.
+        let known = statuses.isEmpty ? books.compactMap(\.status) : statuses
+        var seen: Set<String> = []
+        self.statuses = known.filter { seen.insert($0.uuid).inserted }.map { .init(id: $0.uuid, name: $0.displayName) }
         self.dimensions = (dimensions ?? RatingDimension.standard).map { .init(id: $0.id, name: $0.label) }
         for book in books {
             for tag in book.tags { names[.tag, default: [:]][tag.uuid] = tag.name }

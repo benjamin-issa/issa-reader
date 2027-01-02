@@ -108,8 +108,7 @@ public struct ShelfField: Hashable, Sendable, Identifiable {
 
     // MARK: - How it can be compared
 
-    /// The comparisons the server takes for this field, in the order to offer
-    /// them: the likeliest first.
+    /// The comparisons worth offering for this field, the likeliest first.
     public func comparisons(counting: Bool = false) -> [ShelfComparison] {
         let numbers: [ShelfComparison] = [.lessThan, .lessOrEqual, .greaterThan, .greaterOrEqual, .is, .isNot, .between]
         if counting { return numbers }
@@ -122,7 +121,9 @@ public struct ShelfField: Hashable, Sendable, Identifiable {
                 ? [.isAnyOf, .isNoneOf] + matches + [.isEmpty, .isNotEmpty]
                 : matches + [.isAnyOf, .isNoneOf, .isEmpty, .isNotEmpty]
         case .number: return numbers + [.isEmpty, .isNotEmpty]
-        case .date: return [.after, .before, .between, .is, .isNot, .isEmpty, .isNotEmpty]
+        // Not "on" or "not on", which the server takes and no book answers to: it
+        // holds the day against the day and its hour. A rule that has one keeps it.
+        case .date: return [.after, .before, .between, .isEmpty, .isNotEmpty]
         case .status: return [.is, .isNot, .isAnyOf, .isNoneOf, .isEmpty, .isNotEmpty]
         case .list: return [.includes, .includesAll, .excludes, .isEmpty, .isNotEmpty]
             + (isPeople ? [.intersects] : [])

@@ -164,7 +164,8 @@ struct RatingDetails: View {
     @Environment(AppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
     let book: Book
-    @State private var isEditing = false
+    /// The editor is up, on top of this.
+    @Binding var isEditing: Bool
 
     private var rating: PersonalRating { app.ratings[book.uuid] ?? .init() }
 
@@ -427,7 +428,7 @@ struct RatingEditor: View {
                     Button("Cancel") { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") { save(draft.value) }.disabled(!draft.isChanged)
+                    Button("Save") { save(draft.applied(to: app.ratings[book.uuid])) }.disabled(!draft.isChanged)
                 }
             }
             .accessibilityIdentifier("screen.rate")
@@ -451,21 +452,23 @@ struct RatingEditor: View {
                 .font(Typography.footnote)
                 .foregroundStyle(Palette.inkSecondary)
         case let .own(stars, average):
-            FlowRow(spacing: Metrics.spacing4, lineSpacing: 0) {
-                Text("\(stars). Your scores average \(average).")
-                    .font(Typography.footnote)
-                    .foregroundStyle(Palette.inkSecondary)
+            let words = Text("\(stars). Your scores average \(average).")
+                .font(Typography.footnote)
+                .foregroundStyle(Palette.inkSecondary)
+                .frame(minHeight: 30)
+            let use = Button { draft.useAverage() } label: {
+                Text("Use that")
+                    .font(Typography.footnote.weight(.semibold))
+                    .foregroundStyle(Palette.tangerineText.color)
                     .frame(minHeight: 30)
-                Button { draft.useAverage() } label: {
-                    Text("Use that")
-                        .font(Typography.footnote.weight(.semibold))
-                        .foregroundStyle(Palette.tangerineText.color)
-                        .frame(minHeight: 30)
-                        .contentShape(Rectangle().inset(by: -7))
-                }
-                .buttonStyle(.plain)
+                    .contentShape(Rectangle().inset(by: -7))
             }
-            .fixedSize(horizontal: true, vertical: false)
+            .buttonStyle(.plain)
+            // On two lines where the text is too large for one.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: Metrics.spacing4) { words; use }
+                VStack(spacing: 0) { words; use }
+            }
         case nil: EmptyView()
         }
     }

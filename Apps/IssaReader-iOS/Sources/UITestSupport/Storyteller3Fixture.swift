@@ -103,6 +103,11 @@ final class Storyteller3Fixture: @unchecked Sendable {
         }
         guard let (uuid, rest) = Self.split(path, after: Endpoint.books) else { return nil }
         switch rest {
+        case "/rating" where method == "GET":
+            return ratings[uuid].map { (200, Self.data($0)) } ?? (404, Data())
+        case "/rating" where method == "DELETE":
+            ratings[uuid] = nil
+            return (204, Data())
         case "/rating":
             let change = Self.json(body) as? Object ?? [:]
             ratings[uuid] = (ratings[uuid] ?? [:]).merging(change) { $1 }.merging(["bookUuid": uuid]) { $1 }

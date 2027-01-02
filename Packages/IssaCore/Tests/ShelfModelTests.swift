@@ -51,7 +51,11 @@ private final class ShelfServer: URLProtocol {
         state.requests.append("\(method) \(path)")
         guard state.hasShelves else { return (404, .null) }
         if state.refuses.contains("\(method) \(path)") { return (500, .null) }
-        let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        // A plus is a space to the server, and its title is small in A to Z alone.
+        let query = URLComponents(string: url.absoluteString.replacingOccurrences(of: "+", with: "%20"))?.queryItems ?? []
+        func small(_ title: String) -> String {
+            String(title.map { $0.isASCII ? Character($0.lowercased()) : $0 })
+        }
         func value(_ name: String) -> String? { query.first { $0.name == name }?.value }
         var sent = (try? JSONDecoder().decode([String: JSONValue].self, from: body)) ?? [:]
         if let books = sent["books"]?.array {
@@ -74,7 +78,7 @@ private final class ShelfServer: URLProtocol {
         if parts.count == 3 {
             var books = state.gathers[parts[1]] ?? []
             if let filter = value("filter"), let rule = try? JSONDecoder().decode(ShelfRule.self, from: Data(filter.utf8)),
-               case let .condition(title) = rule, case let .text(text) = title.value { books = books.filter { $0.hasPrefix(text) } }
+               case let .condition(title) = rule, case let .text(text) = title.value { books = books.filter { small($0) == text.lowercased() } }
             return (200, .array(books.prefix(value("limit").flatMap(Int.init) ?? .max).map { .object(["uuid": .string($0)]) }))
         }
         switch method {
@@ -185,6 +189,25 @@ struct ShelfModelTests {
         #expect(model.shelves(holding: "b").map(\.name) == ["Holiday", "Aloud"])
     }
 
+    /// The server's count is of the books that match, and the shelf keeps to fewer.
+    @Test("a shelf that keeps to so many says so many")
+    func limitedCount() async throws {
+        let (model, _) = try await opened { $0.shelves[3]["limitCount"] = .number(4) }
+        #expect(model.shelf("short").map(model.count) == 4)
+        ShelfServer.set { $0.gathers["short"] = ["b", "c"] }
+        await model.refresh()
+        #expect(model.shelf("short").map(model.count) == 2)
+    }
+
+    @Test("a title the server would not find again by itself is still found", arguments: ["Élan", "1+1", "Ø & Å", "Plain"])
+    func titles(title: String) async throws {
+        let (model, _) = try await opened { $0.gathers["short"] = ["b", title, "z"] }
+        await model.findSmartShelves(holding: book(title))
+        #expect(model.shelves(holding: title).map(\.name) == ["Short ones"])
+        await model.findSmartShelves(holding: book("Another"))
+        #expect(model.shelves(holding: "Another").isEmpty)
+    }
+
     /// A book can match and still come after the last one there is room for.
     @Test("a shelf that keeps to so many is asked for them, and not whether the book matches")
     func limited() async throws {
@@ -236,8 +259,19 @@ struct ShelfModelTests {
         await #expect(throws: (any Error).self) { try await model.put(["x"], on: true, shelf: "two") }
         #expect(model.shelf("two")?.bookUUIDs == ["b", "c", "d"])
         await #expect(throws: (any Error).self) { try await model.put(["c"], on: false, shelf: "two") }
-        #expect(Set(model.shelf("two")?.bookUUIDs ?? []) == ["b", "c", "d"])
+        #expect(model.shelf("two")?.bookUUIDs == ["b", "c", "d"], "back where it was, and not at the end")
         #expect(model.shelf("one")?.bookUUIDs == ["a", "b"])
+    }
+
+    /// The second took its "before" from a screen the first had already changed.
+    @Test("two changes the server will not have are both put back")
+    func bothRefused() async throws {
+        let (model, _) = try await opened { $0.refuses = ["PUT shelves/two"]; $0.delay = 0.02 }
+        async let first: Void = model.put(["x"], on: true, shelf: "two")
+        async let second: Void = model.put(["c"], on: false, shelf: "two")
+        for change in [try? await first, try? await second] { #expect(change == nil) }
+        #expect(model.shelf("two")?.bookUUIDs == ["b", "c", "d"])
+        #expect(ShelfServer.books(on: "two") == ["b", "c", "d"])
     }
 
     @Test("shelves are made, renamed and deleted, the right one each time")
@@ -259,14 +293,15 @@ struct ShelfModelTests {
     @Test("new rules are saved with their order and limit, and what they gather is asked again")
     func rules() async throws {
         let (model, _) = try await opened()
-        var short = try #require(model.shelf("short"))
+        let before = try #require(model.shelf("short"))
+        var short = before
         await model.findSmartShelves(holding: book("b"))
         short.rules = .init(match: .any, rules: [.condition(ShelfQuickRule.all[1].condition)])
         short.orderBy = "title"
         short.orderDirection = "asc"
         short.limitCount = 25
         ShelfServer.set { $0.gathers["short"] = ["z"] }
-        try await model.saveRules(of: short)
+        try await model.saveRules(of: short, from: before)
         let saved = try #require(ShelfServer.get { $0.shelves[3] })
         #expect(saved["filter"] == ShelfRule.group(short.rules).json)
         #expect(saved["orderBy"] == .string("title"))
@@ -274,6 +309,15 @@ struct ShelfModelTests {
         #expect(saved["name"] == .string("Short ones"))
         #expect(model.count(of: short) == 1)
         #expect(model.shelves(holding: "b").map(\.name) == ["Holiday", "Aloud"])
+        // The rules changed on the website since, and here only how many.
+        let website = ShelfRule.group(.init(match: .all, rules: [.condition(ShelfQuickRule.all[0].condition)])).json
+        ShelfServer.set { $0.shelves[3]["filter"] = website }
+        let now = try #require(model.shelf("short"))
+        var fewer = now
+        fewer.limitCount = 5
+        try await model.saveRules(of: fewer, from: now)
+        #expect(ShelfServer.get { $0.shelves[3]["filter"] } == website)
+        #expect(ShelfServer.get { $0.shelves[3]["limitCount"] } == .number(5))
     }
 
     @Test("a reader who signs out takes their shelves, even ones on their way")
@@ -305,5 +349,11 @@ struct ShelfModelTests {
             let sentence = names.words.sentence(for: rule)
             #expect(!sentence.contains("gone"), "\(sentence)")
         }
+        // Without the server's own list, the books say what theirs are called.
+        let offline = LibraryNames(books: try Captured301.decode(from: "books"), statuses: [], dimensions: [])
+        let status = try #require(ShelfField.named("status"))
+        let known = try #require(offline.options(for: status).first)
+        let rule = ShelfRule.condition(.init(field: "status", comparison: .is, value: .text(known.id)))
+        #expect(offline.words.sentence(for: rule) == "Status is \(known.name)")
     }
 }

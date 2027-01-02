@@ -61,6 +61,7 @@ class BookActions(
             isSignedIn = app.session != null,
             statuses = app.statuses,
             rating = app.ratings[book.uuid]?.rating,
+            ratingFollowsScores = app.ratings[book.uuid]?.followsScores == true,
             canChangeThings = allowed.changes,
             hasShelves = allowed.shelves,
             isPlaying = app.playbackBook?.uuid == book.uuid,

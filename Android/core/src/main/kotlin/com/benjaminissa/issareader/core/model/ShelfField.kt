@@ -49,8 +49,7 @@ data class ShelfField(
     // How it can be compared
 
     /**
-     * The comparisons the server takes for this field, in the order to offer
-     * them: the likeliest first.
+     * The comparisons worth offering for this field, the likeliest first.
      */
     fun comparisons(counting: Boolean = false): List<ShelfComparison> {
         if (counting) return numbers
@@ -62,9 +61,10 @@ data class ShelfField(
                 else -> matches + listOf(ShelfComparison.IS_ANY_OF, ShelfComparison.IS_NONE_OF) + known
             }
             is Kind.Number -> numbers + known
-            Kind.Date -> listOf(
-                ShelfComparison.AFTER, ShelfComparison.BEFORE, ShelfComparison.BETWEEN, ShelfComparison.IS, ShelfComparison.IS_NOT,
-            ) + known
+            // Not "on" or "not on", which the server takes and no book answers
+            // to: it holds the day against the day and its hour. A rule that has
+            // one keeps it.
+            Kind.Date -> listOf(ShelfComparison.AFTER, ShelfComparison.BEFORE, ShelfComparison.BETWEEN) + known
             Kind.Status -> choices + known
             Kind.Items -> listOf(ShelfComparison.INCLUDES, ShelfComparison.INCLUDES_ALL, ShelfComparison.EXCLUDES) + known +
                 if (isPeople) listOf(ShelfComparison.INTERSECTS) else emptyList()

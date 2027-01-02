@@ -78,20 +78,28 @@ public struct ProcessingJob: Codable, Hashable, Sendable {
     public var stage: String?
     /// 0...1, within the stage.
     public var progress: Double?
+    /// What the work is: `book_align`, or `book_transcode`, which is the audio
+    /// being put in another format.
+    public var type: String?
 
-    public init(status: String?, stage: String? = nil, progress: Double? = nil) {
+    public init(status: String?, stage: String? = nil, progress: Double? = nil, type: String? = nil) {
         self.status = status
         self.stage = stage
         self.progress = progress
+        self.type = type
     }
 
-    private enum CodingKeys: String, CodingKey { case status, stage, progress }
+    /// The work is on the book's read-along. One that does not say is taken to be.
+    public var isReadAlong: Bool { type == nil || type == "book_align" }
+
+    private enum CodingKeys: String, CodingKey { case status, stage, progress, type }
 
     public init(from decoder: any Decoder) throws {
         let container = try? decoder.container(keyedBy: CodingKeys.self)
         status = (try? container?.decodeIfPresent(String.self, forKey: .status)) ?? nil
         stage = (try? container?.decodeIfPresent(String.self, forKey: .stage)) ?? nil
         progress = (try? container?.decodeIfPresent(Double.self, forKey: .progress)) ?? nil
+        type = (try? container?.decodeIfPresent(String.self, forKey: .type)) ?? nil
     }
 }
 
@@ -102,6 +110,8 @@ public struct ReadAlongState: Hashable, Sendable {
     public enum Work: Hashable, Sendable {
         /// Asked for, behind other books.
         case waiting
+        /// Held by someone on the server until they let it go on.
+        case paused
         /// Being made: which step of how many, what the step is, and how far
         /// through it, 0...1.
         case making(step: Int, of: Int, stage: Stage, progress: Double?)
@@ -136,15 +146,17 @@ public struct ReadAlongState: Hashable, Sendable {
         canBeMade = book.ebook != nil && book.ebook?.missing != true
             && book.audiobook != nil && book.audiobook?.missing != true
         summary = isMade && book.alignmentSummary?.grade != nil ? book.alignmentSummary : nil
-        work = Self.work(readaloud: readaloud, job: book.processingJob)
+        work = Self.work(readaloud: readaloud, job: book.processingJob.flatMap { $0.isReadAlong ? $0 : nil })
         isUnfinished = !isMade && work == nil && ["STOPPED", "ERROR"].contains(readaloud?.status)
     }
 
     private static func work(readaloud: ReadaloudFormat?, job: ProcessingJob?) -> Work? {
         let status = job?.status ?? readaloud?.status
         switch status {
-        case "QUEUED", "CREATED", "PAUSED":
+        case "QUEUED", "CREATED":
             return .waiting
+        case "PAUSED":
+            return .paused
         case "RUNNING", "PROCESSING":
             let progress = (job?.progress ?? readaloud?.stageProgress)?.asProgression
             // 3.x listens and matches. 2.x has a step before, in which it cuts
@@ -170,6 +182,7 @@ public struct ReadAlongState: Hashable, Sendable {
     public static func line(for work: Work) -> String {
         switch work {
         case .waiting: "It’s working on other books first."
+        case .paused: "It goes on when it’s resumed on your server."
         case let .making(step, count, stage, progress):
             "Step \(step) of \(count): \(stage.words)" + (progress.map { ", \(Int($0 * 100))%" } ?? "")
         }

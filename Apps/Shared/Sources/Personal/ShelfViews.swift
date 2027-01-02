@@ -63,7 +63,6 @@ struct ShelvesSection: View {
                     }
                 }
             }
-            .task(id: app.shelves.revision) { await app.shelves.findSmartShelves(holding: book) }
             .sheet(isPresented: $isEditing) { ShelfPicker(book: book) }
             .sheet(isPresented: $isMaking) { NewShelfSheet(book: book) }
             .tells($problem)
@@ -146,9 +145,27 @@ struct ShelfToggles: View {
 struct ShelfPicker: View {
     @Environment(AppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
+    @Environment(BookRouter.self) private var router: BookRouter?
     let book: Book
+    /// Says a change was refused once this has gone, where no router stands to.
+    var tellsLater: (@MainActor (String) -> Void)?
     @State private var isMaking = false
     @State private var problem: String?
+    @State private var presence = Presence()
+
+    /// Whether this is still up. A tick is refused when the server is asked, and
+    /// the sheet can be shut by then: the page it was opened from says so.
+    @MainActor private final class Presence { var isGone = false }
+
+    private func tell(_ why: String) {
+        if !presence.isGone {
+            problem = why
+        } else if let tellsLater {
+            tellsLater(why)
+        } else {
+            router?.alert = BookAlert(title: "That didn’t work", message: why)
+        }
+    }
 
     var body: some View {
         NavigationStack {
@@ -158,9 +175,9 @@ struct ShelfPicker: View {
                         let isOn = shelf.bookUUIDs.contains(book.uuid)
                         Button {
                             Task {
-                                problem = await app.changeShelf {
+                                if let why = await app.changeShelf({
                                     try await $0.put([book.uuid], on: !isOn, shelf: shelf.uuid)
-                                }
+                                }) { tell(why) }
                             }
                         } label: {
                             ShelfRow(shelf: shelf, caption: BookCount.words(shelf.bookUUIDs.count)) { TickMark(isOn: isOn) }
@@ -218,6 +235,8 @@ struct ShelfPicker: View {
         .macSheetSize()
         .task(id: app.shelves.revision) { await app.shelves.findSmartShelves(holding: book) }
         .sheet(isPresented: $isMaking) { NewShelfSheet(book: book) }
+        .onAppear { presence.isGone = false }
+        .onDisappear { presence.isGone = true }
         .tells($problem)
     }
 }
@@ -523,12 +542,15 @@ struct ShelfPage: View {
             if let shelf {
                 VStack(alignment: .leading, spacing: Metrics.spacing16) {
                     header(shelf)
-                    if books.isEmpty { empty(shelf) } else {
-                        BookGrid(books: books, session: app.session)
-                        if shelf.isSmart, let count = app.shelves.count(of: shelf),
-                           app.shelves.bookUUIDs(on: shelf).count < count {
+                    // What a smart shelf holds is the server's to say, and may not
+                    // be known yet. That is not a shelf nothing matches.
+                    let isPartial = shelf.isSmart
+                        && app.shelves.count(of: shelf).map { app.shelves.bookUUIDs(on: shelf).count < $0 } ?? true
+                    if books.isEmpty, !isPartial { empty(shelf) } else {
+                        if !books.isEmpty { BookGrid(books: books, session: app.session) }
+                        if isPartial {
                             if couldNotLoad {
-                                Text("The rest will show when your server can be reached.")
+                                Text("\(books.isEmpty ? "Its books" : "The rest") will show when your server can be reached.")
                                     .font(Typography.footnote)
                                     .foregroundStyle(Palette.inkSecondary)
                             } else {

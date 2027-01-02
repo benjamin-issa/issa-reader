@@ -74,6 +74,9 @@ public struct BookMenu: Equatable, Sendable {
         public var statuses: [Status]
         /// This reader's own rating of the book.
         public var rating: Double?
+        /// The stars are what the reader's category scores come to. Taken away,
+        /// they would come straight back.
+        public var ratingFollowsScores: Bool
         /// Whether the account may rate books and change shelves. A server's demo
         /// account may not.
         public var canChangeThings: Bool
@@ -102,6 +105,7 @@ public struct BookMenu: Equatable, Sendable {
             isSignedIn: Bool = true,
             statuses: [Status] = [],
             rating: Double? = nil,
+            ratingFollowsScores: Bool = false,
             canChangeThings: Bool = true,
             hasShelves: Bool = false,
             isPlaying: Bool = false,
@@ -116,6 +120,7 @@ public struct BookMenu: Equatable, Sendable {
             self.isSignedIn = isSignedIn
             self.statuses = statuses
             self.rating = rating
+            self.ratingFollowsScores = ratingFollowsScores
             self.canChangeThings = canChangeThings
             self.hasShelves = hasShelves
             self.isPlaying = isPlaying
@@ -140,7 +145,7 @@ public struct BookMenu: Equatable, Sendable {
         case markAs([StatusChoice])
         /// The current whole-star rating, nil when unrated. Clear rating is
         /// offered only when there is one to clear.
-        case rate(current: Int?)
+        case rate(current: Int?, canClear: Bool)
         /// Which of the reader's shelves it is on.
         case editShelves
         /// On the page of a shelf the reader fills: takes the book off it.
@@ -261,7 +266,9 @@ public struct BookMenu: Equatable, Sendable {
         // Through `StarRating`, never `Int(_:)` on the server's number: a
         // rating of 1e300 trapped every time this menu was built.
         if inputs.canChangeThings {
-            opinion.append(.rate(current: inputs.rating.map(StarRating.wholeStars)))
+            opinion.append(.rate(
+                current: inputs.rating.map(StarRating.wholeStars),
+                canClear: inputs.rating != nil && !inputs.ratingFollowsScores))
             if inputs.hasShelves, can.contains(.shelves) {
                 opinion.append(.editShelves)
                 if case let .userShelf(uuid, isSmart: false) = inputs.place { opinion.append(.removeFromShelf(uuid)) }

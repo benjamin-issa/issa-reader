@@ -58,6 +58,8 @@ struct BookMenuItems: View {
     let book: Book
     var focusEdition: BookContentService.Format?
     var onRemoveFocused: (() -> Void)?
+    /// For a menu that stands outside the screen whose router would do it.
+    var onEditShelves: (() -> Void)?
     private var actions = BookActions()
 
     var body: some View {
@@ -86,15 +88,17 @@ struct BookMenuItems: View {
             Button("Now Playing", systemImage: "waveform") { actions.showPlayer() }
         case let .markAs(choices):
             markAs(choices, book: book)
-        case let .rate(current):
-            rate(current, book: book)
+        case let .rate(current, canClear):
+            rate(current, canClear: canClear, book: book)
         case .editShelves:
             #if os(macOS)
             Menu("Shelves", systemImage: "books.vertical") {
                 ShelfToggles(book: book, makes: { actions.makeShelf(for: book) }, tells: actions.tellShelfProblem)
             }
             #else
-            Button("Edit shelves…", systemImage: "books.vertical") { actions.editShelves(of: book) }
+            Button("Edit shelves…", systemImage: "books.vertical") {
+                if let onEditShelves { onEditShelves() } else { actions.editShelves(of: book) }
+            }
             #endif
         case let .removeFromShelf(uuid):
             Button("Remove from shelf", systemImage: "minus.circle") { actions.remove(book, fromShelf: uuid) }
@@ -169,7 +173,7 @@ struct BookMenuItems: View {
     }
 
     @ViewBuilder
-    private func rate(_ current: Int?, book: Book) -> some View {
+    private func rate(_ current: Int?, canClear: Bool, book: Book) -> some View {
         #if os(macOS)
         Menu("Rate", systemImage: "star") {
             Picker("Rate", selection: Binding<Int?>(
@@ -180,7 +184,7 @@ struct BookMenuItems: View {
             }
             .pickerStyle(.inline)
             .labelsHidden()
-            if current != nil {
+            if canClear {
                 Divider()
                 Button("Clear rating") { actions.setRating(nil, for: book) }
             }
@@ -198,7 +202,7 @@ struct BookMenuItems: View {
                     }
                 }
             }
-            if current != nil {
+            if canClear {
                 Divider()
                 Button("Clear rating", systemImage: "star.slash") { actions.setRating(nil, for: book) }
             }
@@ -272,6 +276,7 @@ struct BookActions: DynamicProperty {
             isSignedIn: app.session != nil,
             statuses: app.statuses,
             rating: app.ratings[book.uuid]?.rating,
+            ratingFollowsScores: app.ratings[book.uuid]?.followsScores == true,
             canChangeThings: app.canChangeThings,
             hasShelves: app.hasShelves,
             isPlaying: app.playbackBook?.uuid == book.uuid,

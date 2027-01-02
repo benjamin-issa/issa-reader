@@ -285,6 +285,20 @@ class ReadAlongStateTest {
     }
 
     @Test
+    fun `work on the audio is not work on a read-along, and one on hold says so`() {
+        fun state(job: String) = ReadAlongState.of(
+            book("""{"uuid":"r","status":"ALIGNED","filepath":"r.epub","identifiers":[]}""", ",\"processingJob\":$job"),
+        )
+        val audio = state("""{"type":"book_transcode","status":"RUNNING","stage":"TRANSCODE","progress":0.5}""")
+        assertTrue(audio.work == null && audio.isMade)
+        assertEquals(
+            ReadAlongState.Work.Paused,
+            state("""{"type":"book_align","status":"PAUSED","stage":"SYNC_CHAPTERS","progress":0.5}""").work,
+        )
+        assertEquals(ReadAlongState.Work.Waiting, state("""{"type":"book_align","status":"QUEUED"}""").work)
+    }
+
+    @Test
     fun `an answer this version does not know is no grade and no work, and the book is still a book`() {
         val odd = ReadAlongState.of(
             book(
@@ -333,7 +347,9 @@ class ShelfTest {
                 continue
             }
             val field = ShelfField.named(rule.field)!!
-            assertTrue("${rule.field} ${rule.comparison} is not offered", rule.comparison in field.comparisons(rule.counts))
+            // The day itself is taken by the server, and no book answers to it.
+            val isOnADay = field.kind is ShelfField.Kind.Date && rule.comparison in listOf(ShelfComparison.IS, ShelfComparison.IS_NOT)
+            assertTrue("${rule.field} ${rule.comparison} is not offered", isOnADay || rule.comparison in field.comparisons(rule.counts))
             val sentence = words.sentence(rule)
             assertFalse(sentence, "…" in sentence || "gone" in sentence)
         }
@@ -381,6 +397,10 @@ class ShelfTest {
             condition("duration", ShelfComparison.BETWEEN, ShelfValue.Between(ShelfValue.Number(5400.0), ShelfValue.Number(7260.0))) to
                 "Length is between 1 hour 30 minutes and 2 hours 1 minute",
             condition("tags", ShelfComparison.EXCLUDES, ShelfValue.Items(listOf("t"))) to "Tags don’t include Fantasy",
+            condition("tags", ShelfComparison.INCLUDES_ALL, ShelfValue.Items(listOf("t", "t", "t"))) to
+                "Tags include all of Fantasy, Fantasy and Fantasy",
+            condition("tags", ShelfComparison.INCLUDES, ShelfValue.Items(listOf("t", "t"))) to "Tags include Fantasy or Fantasy",
+            condition("format", ShelfComparison.IS, ShelfValue.Text("missing-readaloud")) to "It has a read-along still to make",
             condition("authors", ShelfComparison.INCLUDES, ShelfValue.Items(listOf("p"))) to "Author is Lewis Carroll",
             condition("authors", ShelfComparison.GREATER_OR_EQUAL, ShelfValue.Number(2.0), counts = true) to
                 "Number of authors is at least 2",
@@ -446,7 +466,8 @@ class ShelfTest {
             said("status"),
         )
         assertEquals(listOf("It has", "It doesn’t have", "It has any of", "It has none of"), said("format"))
-        assertEquals(listOf("It is on", "It is not on", "It is not known", "It is known"), said("createdAt").takeLast(4))
+        // The server's "after" has the day itself in it, and its "on" has no book.
+        assertEquals(listOf("It is on or after", "It is before", "It is between", "It is not known", "It is known"), said("createdAt"))
     }
 
     @Test
@@ -472,6 +493,8 @@ class ShelfTest {
         assertEquals(holiday, IssaJson.decodeFromString(Shelf.serializer(), IssaJson.encodeToString(Shelf.serializer(), holiday)))
         assertEquals("Date added, newest first", ShelfSort.of(shelf("Groups")).title)
         assertEquals("Title, A to Z", ShelfSort("title", false).title)
+        assertEquals("Grade, best first", ShelfSort("alignmentGrade", true).title)
+        assertEquals("Grade, worst first", ShelfSort("alignmentGrade", false).title)
         assertEquals(ShelfSort.standard, ShelfSort.all.first())
         assertTrue(Shelf.isSameName(" Lent Out", "lent out "))
     }

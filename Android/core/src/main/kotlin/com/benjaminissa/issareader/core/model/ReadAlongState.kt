@@ -68,16 +68,22 @@ data class ProcessingJob(
     val stage: String? = null,
     /** 0...1, within the stage. */
     val progress: Double? = null,
-)
+    /** What the work is: `book_align`, or `book_transcode`, which is the audio being put in another format. */
+    val type: String? = null,
+) {
+    /** The work is on the book's read-along. One that does not say is taken to be. */
+    val isReadAlong: Boolean get() = type == null || type == "book_align"
+}
 
 internal object ProcessingJobSerializer : LenientObject<ProcessingJob>("ProcessingJob") {
     override fun read(fields: kotlinx.serialization.json.JsonObject) =
-        ProcessingJob(fields.text("status"), fields.text("stage"), fields.number("progress"))
+        ProcessingJob(fields.text("status"), fields.text("stage"), fields.number("progress"), fields.text("type"))
 
     override fun write(value: ProcessingJob) = buildJsonObject {
         value.status?.let { put("status", JsonPrimitive(it)) }
         value.stage?.let { put("stage", JsonPrimitive(it)) }
         value.progress?.let { put("progress", jsonNumber(it)) }
+        value.type?.let { put("type", JsonPrimitive(it)) }
     }
 }
 
@@ -104,6 +110,9 @@ data class ReadAlongState(
         /** Asked for, behind other books. */
         data object Waiting : Work
 
+        /** Held by someone on the server until they let it go on. */
+        data object Paused : Work
+
         /**
          * Being made: which step of how many, what the step is, and how far
          * through it, 0...1.
@@ -120,7 +129,7 @@ data class ReadAlongState(
     companion object {
         fun of(book: Book): ReadAlongState {
             val made = book.hasFinishedReadalong
-            val work = work(book.readaloud, book.processingJob)
+            val work = work(book.readaloud, book.processingJob?.takeIf { it.isReadAlong })
             return ReadAlongState(
                 isMade = made,
                 work = work,
@@ -132,7 +141,8 @@ data class ReadAlongState(
         }
 
         private fun work(readaloud: ReadaloudFormat?, job: ProcessingJob?): Work? = when (job?.status ?: readaloud?.status) {
-            "QUEUED", "CREATED", "PAUSED" -> Work.Waiting
+            "QUEUED", "CREATED" -> Work.Waiting
+            "PAUSED" -> Work.Paused
             "RUNNING", "PROCESSING" -> {
                 val progress = (job?.progress ?: readaloud?.stageProgress)?.takeIf { it.isFinite() }?.coerceIn(0.0, 1.0)
                 // 3.x listens and matches. 2.x has a step before, in which it
@@ -151,6 +161,7 @@ data class ReadAlongState(
         /** "Step 1 of 2: listening to the audiobook, 42%". */
         fun line(work: Work): String = when (work) {
             Work.Waiting -> "It’s working on other books first."
+            Work.Paused -> "It goes on when it’s resumed on your server."
             is Work.Making ->
                 "Step ${work.step} of ${work.of}: ${work.stage.words}" +
                     (work.progress?.let { ", ${(it * 100).toInt()}%" } ?: "")

@@ -22,6 +22,32 @@ data class RatingDraft(
     val stars: Double? get() = value.rating
     val isChanged: Boolean get() = value.changes(original).isNotEmpty()
 
+    /**
+     * The rating as it is by now, with what the reader changed here put on it.
+     *
+     * A review written on the website can arrive while this is open. Saving the
+     * draft whole would put back what it opened with over what came since.
+     */
+    fun applied(current: PersonalRating?): PersonalRating {
+        var result = current ?: PersonalRating()
+        if (value.words != original.words) result = result.copy(review = value.review)
+        val (scored, before) = value.scores to original.scores
+        if (scored != before) {
+            val scores = result.scores.toMutableMap()
+            for (id in scored.keys + before.keys) {
+                if (scored[id] == before[id]) continue
+                val score = scored[id]
+                if (score == null) scores.remove(id) else scores[id] = score
+            }
+            result = result.copy(dimensions = scores.takeIf { it.isNotEmpty() })
+        }
+        return when {
+            isOwn -> if (value.rating != original.rating) result.copy(rating = value.rating) else result
+            value.rating != original.rating || scored != before -> result.copy(rating = result.average)
+            else -> result
+        }
+    }
+
     fun withReview(text: String): RatingDraft = copy(value = value.copy(review = text))
 
     /**

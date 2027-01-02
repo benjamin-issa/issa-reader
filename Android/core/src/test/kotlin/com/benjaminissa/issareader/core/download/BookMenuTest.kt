@@ -117,15 +117,18 @@ class BookMenuTest {
     /** Rate carries the current rating, so Clear rating appears only when there is one. */
     @Test
     fun rateCarriesRating() {
-        assertTrue(Item.Rate(null) in menu(book()).items)
-        assertTrue(Item.Rate(4) in menu(book(), BookMenu.Inputs(rating = 4.0)).items)
+        assertTrue(Item.Rate(null, canClear = false) in menu(book()).items)
+        assertTrue(Item.Rate(4, canClear = true) in menu(book(), BookMenu.Inputs(rating = 4.0)).items)
+        // Stars that are the scores' average come back as soon as they are cleared.
+        val following = BookMenu.Inputs(rating = 4.0, ratingFollowsScores = true)
+        assertTrue(Item.Rate(4, canClear = false) in menu(book(), following).items)
     }
 
     /** R-07. A rating far outside five stars is clamped, not a crash. */
     @Test
     fun absurdRatingIsClamped() {
         for ((rating, stars) in listOf(1e300 to 5, -1e300 to 0, 7.6 to 5, -2.0 to 0, 3.4 to 3)) {
-            assertTrue("$rating", Item.Rate(stars) in menu(book(), BookMenu.Inputs(rating = rating)).items)
+            assertTrue("$rating", Item.Rate(stars, canClear = true) in menu(book(), BookMenu.Inputs(rating = rating)).items)
         }
     }
 
@@ -292,7 +295,7 @@ class BookMenuTest {
     fun shelves() {
         fun opinion(inputs: BookMenu.Inputs) =
             menu(book(), inputs).items.filter { it is Item.Rate || it is Item.EditShelves || it is Item.RemoveFromShelf }
-        val rate = Item.Rate(null)
+        val rate = Item.Rate(null, canClear = false)
         assertEquals(listOf(rate), opinion(BookMenu.Inputs()))
         assertEquals(listOf(rate, Item.EditShelves), opinion(BookMenu.Inputs(hasShelves = true)))
         assertEquals(

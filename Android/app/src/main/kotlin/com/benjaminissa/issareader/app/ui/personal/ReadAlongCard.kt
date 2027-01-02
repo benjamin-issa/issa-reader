@@ -130,15 +130,20 @@ internal fun ReadAlongSection(book: Book, modifier: Modifier) {
             }
         }
     }
-    fun tell(change: suspend (AppModel) -> String?, done: () -> Unit) {
+    fun tell(change: suspend (AppModel) -> String?, answered: (isDone: Boolean) -> Unit) {
         isAsking = true
         app.scope.launch {
             problem = change(app)
-            if (problem == null) done()
+            answered(problem == null)
             isAsking = false
         }
     }
-    fun ask(request: ReadAlongRequest) = tell({ it.makeReadAlong(request, book) }) { isExpected = true }
+    fun ask(request: ReadAlongRequest) {
+        // Said before asking: a short job can have come and gone by the answer,
+        // and would then be waited for again.
+        isExpected = true
+        tell({ it.makeReadAlong(request, book) }) { isDone -> if (!isDone) isExpected = false }
+    }
     if (showsReadAlong(state, canMake, work != null)) {
         Column(modifier.testTag("bookDetail.readAlong"), verticalArrangement = Arrangement.spacedBy(Metrics.spacing8)) {
             SectionHeading("Read-along")
@@ -148,7 +153,7 @@ internal fun ReadAlongSection(book: Book, modifier: Modifier) {
                     if (work != null) Hairline()
                 }
                 if (work != null) {
-                    WorkingRow(work, isAnother = state.isMade, canStop = canMake, isAsking) { tell({ it.stopReadAlong(book) }) { isExpected = false } }
+                    WorkingRow(work, isAnother = state.isMade, canStop = canMake, isAsking) { tell({ it.stopReadAlong(book) }) { isDone -> if (isDone) isExpected = false } }
                 } else if (!state.isMade) {
                     UnmadeRow(state.isUnfinished, isAsking) { ask(ReadAlongRequest.MAKE) }
                 }
@@ -174,12 +179,15 @@ private fun UnmadeRow(isUnfinished: Boolean, isAsking: Boolean, make: () -> Unit
 
 @Composable
 private fun WorkingRow(work: ReadAlongState.Work, isAnother: Boolean, canStop: Boolean, isAsking: Boolean, stop: () -> Unit) {
-    val isWaiting = work == ReadAlongState.Work.Waiting
+    val title = when (work) {
+        ReadAlongState.Work.Waiting -> "Waiting for your server"
+        ReadAlongState.Work.Paused -> "Paused"
+        is ReadAlongState.Work.Making -> if (isAnother) "Making a new one" else "Making the read-along"
+    }
     Column {
-        Line(
-            if (isWaiting) "Waiting for your server" else if (isAnother) "Making a new one" else "Making the read-along",
-            ReadAlongState.line(work),
-        ) { if (canStop) ActionPill(if (isWaiting) "Cancel" else "Stop", isAsking, onClick = stop) }
+        Line(title, ReadAlongState.line(work)) {
+            if (canStop) ActionPill(if (work is ReadAlongState.Work.Making) "Stop" else "Cancel", isAsking, onClick = stop)
+        }
         if (work is ReadAlongState.Work.Making) {
             ProgressBar(
                 work.progress ?: 0.0,

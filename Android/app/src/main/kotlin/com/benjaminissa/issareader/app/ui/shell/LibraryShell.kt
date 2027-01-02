@@ -157,8 +157,9 @@ fun LibraryShell(state: RootState) {
     }
 
     // A link can arrive before the library has loaded, so this waits for the
-    // book to exist rather than dropping the request.
-    LaunchedEffect(app.pendingBook, app.books) { openPendingBook() }
+    // book to exist rather than dropping the request. And for a sheet with
+    // something unsaved in it, which would go with the page under it.
+    LaunchedEffect(app.pendingBook, app.books, app.sheetsHeld > 0) { if (app.sheetsHeld == 0) openPendingBook() }
     // An intent runs outside the screens and cannot navigate, so it leaves
     // the book in an inbox, collected as the library appears and whenever it
     // is written.

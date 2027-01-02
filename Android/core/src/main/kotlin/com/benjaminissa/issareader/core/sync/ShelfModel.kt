@@ -6,6 +6,7 @@ import com.benjaminissa.issareader.core.networking.ApiClient
 import com.benjaminissa.issareader.core.store.LibraryStore
 import com.benjaminissa.issareader.core.store.LibraryStore.AccountKey
 import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -17,6 +18,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 
 /**
@@ -108,6 +110,13 @@ class ShelfModel {
      */
     private val pending = mutableMapOf<String, MutableMap<String, Pending>>()
 
+    /**
+     * What the server last said is on each shelf the reader fills: where a
+     * change it will not have goes back to. What is on the screen has in it
+     * every other change still on its way.
+     */
+    private val confirmed = mutableMapOf<String, List<String>>()
+
     // Whose
 
     /** Shows what was kept for this account, and asks [client] from now on. */
@@ -119,6 +128,7 @@ class ShelfModel {
         val kept = store?.let { runCatchingUncancelled { it.accountValue(AccountKey.shelves) } } ?: return
         if (epoch != this.epoch || state.value.shelves != null) return
         mutableState.update { it.copy(shelves = kept) }
+        confirm(kept)
         val contents = runCatchingUncancelled { store.accountValue(AccountKey.smartShelfBooks) } ?: return
         if (epoch != this.epoch || state.value.allContents.isNotEmpty()) return
         mutableState.update { it.withSmart(contents) }
@@ -133,6 +143,7 @@ class ShelfModel {
         service = null
         store = null
         pending.clear()
+        confirmed.clear()
         turn = Mutex()
         mutableState.update { State(revision = it.revision + 1) }
     }
@@ -147,6 +158,8 @@ class ShelfModel {
         if (epoch != this.epoch || changes != this.changes) return
         val shelves = answer.value
         val gathering = shelves.orEmpty().filter { it.isSmart }
+        confirmed.clear()
+        confirm(shelves.orEmpty())
         mutableState.update { state ->
             state.copy(shelves = shelves).forgettingAll()
                 .withSmart(state.allContents.filterKeys { uuid -> gathering.any { it.uuid == uuid } })
@@ -158,8 +171,10 @@ class ShelfModel {
 
         val counts = attempt { service.counts() }?.value
         val asked = each(gathering, atOnce = 3) { shelf ->
-            val count = counts?.get(shelf.uuid)
-            if (count != null) {
+            val matches = counts?.get(shelf.uuid)
+            if (matches != null) {
+                // How many match. The shelf keeps to fewer where it has a limit.
+                val count = minOf(matches, shelf.limitCount ?: matches)
                 attempt { service.books(shelf.uuid, PEEK) }?.let { Contents(count, it.value) }
             } else {
                 attempt { service.books(shelf.uuid) }?.let { Contents(it.value.size, it.value) }
@@ -234,21 +249,21 @@ class ShelfModel {
         changes += 1
         val change = changes
         pending.getOrPut(uuid) { mutableMapOf() }.putAll(bookUuids.associateWith { Pending(isOn, change) })
-        val before = state.value.shelf(uuid)
         show(uuid)
+        val epoch = epoch
         try {
             inTurn({ it.put(bookUuids, isOn, uuid) }) {
                 settle(bookUuids, uuid, change)
                 adopt(it)
             }
         } catch (error: Throwable) {
+            if (epoch != this.epoch) throw error
             settle(bookUuids, uuid, change)
-            if (before != null) {
-                // Only these books. Another change may have gone through since.
-                val was = before.bookUuids.toSet()
-                apply(bookUuids.map { it to (it in was) }, uuid)
+            confirmed[uuid]?.let { books ->
+                mutableState.update { state -> state.copy(shelves = state.shelves?.map { if (it.uuid == uuid) it.withBooks(books) else it }) }
                 show(uuid)
             }
+            withContext(NonCancellable) { keep() }
             throw error
         }
     }
@@ -267,14 +282,15 @@ class ShelfModel {
         inTurn({ it.rename(uuid, name) }) { adopt(it) }
     }
 
-    /** Saves a smart shelf's rules, order and limit. */
-    suspend fun saveRules(shelf: Shelf) {
-        gatherAgain(inTurn({ it.saveRules(shelf) }) { adopt(it) })
+    /** Saves what was changed of a smart shelf's rules, order and limit. */
+    suspend fun saveRules(shelf: Shelf, original: Shelf) {
+        gatherAgain(inTurn({ it.saveRules(shelf, original) }) { adopt(it) })
     }
 
     suspend fun delete(uuid: String) {
         inTurn({ it.delete(uuid) }) {
             pending.remove(uuid)
+            confirmed.remove(uuid)
             mutableState.update { state ->
                 state.copy(shelves = state.shelves?.filter { it.uuid != uuid }).withSmart(state.allContents - uuid)
             }
@@ -303,8 +319,11 @@ class ShelfModel {
             val index = all.indexOfFirst { it.uuid == shelf.uuid }
             state.copy(shelves = if (index < 0) all + shelf else all.mapIndexed { at, old -> if (at == index) shelf else old })
         }
+        confirm(listOf(shelf))
         show(shelf.uuid)
     }
+
+    private fun confirm(shelves: List<Shelf>) = shelves.forEach { confirmed[it.uuid] = it.bookUuids }
 
     private fun show(uuid: String) {
         val waiting = pending[uuid] ?: return

@@ -102,7 +102,7 @@
   "processingJob": {
    "uuid": "7d7aec8b-bf81-4244-b754-26e87fb9e75a",
    "bookUuid": "31699856-8622-46e3-bb00-276f54818a14",
-   "type": "align",
+   "type": "book_align",
    "status": "RUNNING",
    "stage": "SYNC_CHAPTERS",
    "progress": 0.71,

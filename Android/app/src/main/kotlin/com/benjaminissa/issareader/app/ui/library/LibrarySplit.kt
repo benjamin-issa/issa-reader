@@ -78,8 +78,9 @@ fun LibrarySplit(
 
     val live = if (active) signals.divider?.let { it - minX } else null
     // Something stands over the split, so it stays as it is: the reader, or
-    // a page pushed over the one closing put on the stack.
-    val held = app.visibleReaderUuid != null || selection.holdsSplit(path)
+    // a page pushed over the one closing put on the stack, or a sheet with
+    // something unsaved in it, which would go with the page under it.
+    val held = app.visibleReaderUuid != null || app.sheetsHeld > 0 || selection.holdsSplit(path)
     val holding = (live != null || selection.heldDivider != null) && held
     val divider = if (holding) selection.heldDivider else live
     val split = divider != null

@@ -2,6 +2,8 @@ package com.benjaminissa.issareader.app.ui.shell
 
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.navigation.NavController
+import androidx.navigation.NavDestination.Companion.hasRoute
+import androidx.navigation.toRoute
 import com.benjaminissa.issareader.app.model.BookRouter
 import kotlinx.serialization.Serializable
 
@@ -108,6 +110,15 @@ class TabNavigator(
 
     fun back() {
         controller?.popBackStack()
+    }
+
+    /**
+     * Leaves a shelf's page, if that is the page showing: the reader can have
+     * gone on from it, or back, while the server was being asked to delete it.
+     */
+    fun leaveShelf(uuid: String) {
+        val top = controller?.currentBackStackEntry ?: return
+        if (top.destination.hasRoute<ShelfRoute>() && top.toRoute<ShelfRoute>().uuid == uuid) controller.popBackStack()
     }
 
     /** Whether there is a page under this one to go back to. */

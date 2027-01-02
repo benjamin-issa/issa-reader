@@ -110,8 +110,10 @@ struct BookMenuTests {
 
     @Test("Rate carries the current rating, so Clear rating appears only when there is one")
     func rateCarriesRating() {
-        #expect(menu(book()).items.contains(.rate(current: nil)))
-        #expect(menu(book(), .init(rating: 4)).items.contains(.rate(current: 4)))
+        #expect(menu(book()).items.contains(.rate(current: nil, canClear: false)))
+        #expect(menu(book(), .init(rating: 4)).items.contains(.rate(current: 4, canClear: true)))
+        // Stars that are the scores' average come back as soon as they are cleared.
+        #expect(menu(book(), .init(rating: 4, ratingFollowsScores: true)).items.contains(.rate(current: 4, canClear: false)))
     }
 
     /// R-07. The rating is the server's number, decoded as any `Double`, and
@@ -122,7 +124,7 @@ struct BookMenuTests {
         (1e300, 5), (-1e300, 0), (7.6, 5), (-2, 0), (3.4, 3),
     ])
     func absurdRatingIsClamped(rating: Double, stars: Int) {
-        #expect(menu(book(), .init(rating: rating)).items.contains(.rate(current: stars)))
+        #expect(menu(book(), .init(rating: rating)).items.contains(.rate(current: stars, canClear: true)))
     }
 
     // MARK: - Editions
@@ -262,15 +264,15 @@ struct BookMenuTests {
                 }
             }
         }
-        #expect(opinion(.init()) == [.rate(current: nil)])
-        #expect(opinion(.init(hasShelves: true)) == [.rate(current: nil), .editShelves])
+        #expect(opinion(.init()) == [.rate(current: nil, canClear: false)])
+        #expect(opinion(.init(hasShelves: true)) == [.rate(current: nil, canClear: false), .editShelves])
         #expect(opinion(.init(hasShelves: true, place: .userShelf("s2", isSmart: false)))
-            == [.rate(current: nil), .editShelves, .removeFromShelf("s2")])
+            == [.rate(current: nil, canClear: false), .editShelves, .removeFromShelf("s2")])
         // A smart shelf's rules put the book there.
         #expect(opinion(.init(hasShelves: true, place: .userShelf("s3", isSmart: true)))
-            == [.rate(current: nil), .editShelves])
+            == [.rate(current: nil, canClear: false), .editShelves])
         // A demo account changes nothing, and the television has nowhere to.
         #expect(opinion(.init(canChangeThings: false, hasShelves: true)).isEmpty)
-        #expect(opinion(.init(hasShelves: true, capabilities: .television)) == [.rate(current: nil)])
+        #expect(opinion(.init(hasShelves: true, capabilities: .television)) == [.rate(current: nil, canClear: false)])
     }
 }

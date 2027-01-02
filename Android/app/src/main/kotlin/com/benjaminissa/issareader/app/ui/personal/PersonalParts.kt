@@ -32,6 +32,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
@@ -69,6 +70,7 @@ import com.benjaminissa.issareader.ui.PaperSheet
 import com.benjaminissa.issareader.ui.Symbols
 import com.benjaminissa.issareader.ui.SystemText
 import com.benjaminissa.issareader.ui.Typography
+import com.benjaminissa.issareader.ui.dashedOutline
 
 /** What the signed-in account may do, kept up with what the server says. */
 @Composable
@@ -95,6 +97,13 @@ internal inline fun <reified T : Any> jsonSaver(): Saver<T, String> =
 @Composable
 internal fun PersonalSheet(onDismiss: () -> Unit, wholeHeight: Boolean = true, holds: Boolean = false, content: @Composable () -> Unit) {
     val isHeld by rememberUpdatedState(holds)
+    val app = appModel
+    if (holds) {
+        DisposableEffect(app) {
+            app.sheetsHeld += 1
+            onDispose { app.sheetsHeld -= 1 }
+        }
+    }
     PaperSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(
@@ -146,7 +155,9 @@ internal fun SheetPage(
 /** A word in a sheet's bar: "Cancel", "Save". */
 @Composable
 internal fun BarButton(title: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, strong: Boolean = false) {
-    DialogTextButton(onClick, modifier = modifier, enabled = enabled) {
+    // A panel draws no half-tones: what cannot be pressed is dashed instead.
+    val dashed = if (Palette.isEInk && !enabled) Modifier.dashedOutline(Palette.ink, EInk.radius) else Modifier
+    DialogTextButton(onClick, modifier = modifier.then(dashed), enabled = enabled) {
         Text(
             title,
             style = SystemText.body.copy(fontWeight = if (strong) FontWeight.SemiBold else FontWeight.Normal),
@@ -216,7 +227,10 @@ internal fun Pill(title: String, onClick: () -> Unit, modifier: Modifier = Modif
         Row(
             Modifier
                 .heightIn(min = 36.dp)
-                .border(if (eink) EInk.outline else 1.dp, if (enabled) Palette.outline else Palette.borderStrong, shape)
+                .then(
+                    if (eink && !enabled) Modifier.dashedOutline(Palette.ink, EInk.radius)
+                    else Modifier.border(if (eink) EInk.outline else 1.dp, if (enabled) Palette.outline else Palette.borderStrong, shape),
+                )
                 .padding(horizontal = Metrics.spacing16),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(Metrics.spacing8),

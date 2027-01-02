@@ -24,6 +24,27 @@ public struct RatingDraft: Equatable, Sendable {
 
     public var isChanged: Bool { !value.changes(from: original).isEmpty }
 
+    /// The rating as it is by now, with what the reader changed here put on it.
+    ///
+    /// A review written on the website can arrive while this is open. Saving the
+    /// draft whole would put back what it opened with over what came since.
+    public func applied(to current: PersonalRating?) -> PersonalRating {
+        var result = current ?? .init()
+        if value.words != original.words { result.review = value.review }
+        let (scored, before) = (value.scores, original.scores)
+        if scored != before {
+            var scores = result.scores
+            for id in Set(scored.keys).union(before.keys) where scored[id] != before[id] { scores[id] = scored[id] }
+            result.dimensions = scores.isEmpty ? nil : scores
+        }
+        if isOwn {
+            if value.rating != original.rating { result.rating = value.rating }
+        } else if value.rating != original.rating || scored != before {
+            result.rating = result.average
+        }
+        return result
+    }
+
     /// Taps a star. The one already tapped is taken away, and the stars go back
     /// to saying what the scores come to.
     public mutating func tapStar(_ star: Int) {

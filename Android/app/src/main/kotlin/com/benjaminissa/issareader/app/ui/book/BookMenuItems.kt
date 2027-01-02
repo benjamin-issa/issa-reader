@@ -167,14 +167,14 @@ fun BookMenuDropdown(
             Submenu.RATE -> {
                 BackRow("Rate") { submenu = null }
                 MenuDivider()
-                val current = menu.items.filterIsInstance<BookMenu.Item.Rate>().firstOrNull()?.current
+                val rate = menu.items.filterIsInstance<BookMenu.Item.Rate>().firstOrNull()
                 for (stars in 1..5) {
-                    CheckRow(stars(stars), checked = stars == current) {
+                    CheckRow(stars(stars), checked = stars == rate?.current) {
                         dismiss()
                         actions.setRating(stars, live)
                     }
                 }
-                if (current != null) {
+                if (rate?.canClear == true) {
                     MenuDivider()
                     MenuRow("Clear rating", Symbols.starSlash) {
                         dismiss()

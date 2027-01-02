@@ -5,6 +5,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -22,6 +23,8 @@ import com.benjaminissa.issareader.app.ui.fixture.AppDriver
 import com.benjaminissa.issareader.app.ui.fixture.FixtureLibrary
 import com.benjaminissa.issareader.app.ui.fixture.Storyteller3
 import com.benjaminissa.issareader.core.IssaJson
+import java.util.concurrent.CountDownLatch
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
@@ -216,6 +219,55 @@ class PersonalFlowTest {
         driver.waitForNode(hasTestTag("rail.shelves"))
     }
 
+    /** The answer took the page that was showing with it, whichever it was. */
+    @Test
+    fun `a shelf deleted after the reader went on leaves them where they are`() {
+        val app = launch()
+        driver.openShelf(Storyteller3.FAVOURITES)
+        server.hold = CountDownLatch(1)
+        press("shelf.options")
+        compose.onNode(hasText("Delete shelf…")).performClick()
+        driver.settle()
+        press("dialog.confirm")
+        driver.waitFor { changes("/shelves/").isNotEmpty() }
+        press("cell.book.${Storyteller3.PRIDE}")
+        driver.waitForNode(hasTestTag("screen.bookDetail"))
+        server.hold!!.countDown()
+        driver.waitFor { app.shelves.state.value.shelf(Storyteller3.FAVOURITES) == null }
+        driver.settle()
+        assertTrue("the book's page went with the shelf", driver.exists(hasTestTag("screen.bookDetail")))
+    }
+
+    @Test
+    fun `a tick refused after the sheet is shut is still said to have failed`() {
+        val app = launch()
+        app.page(Storyteller3.PRIDE)
+        server.hold = CountDownLatch(1)
+        server.refusesShelves = true
+        compose.onNodeWithTag("bookDetail.editShelves").performScrollTo()
+        press("bookDetail.editShelves")
+        press("shelves.row.Rainy afternoons")
+        driver.waitFor { changes("/shelves/").isNotEmpty() }
+        androidx.test.espresso.Espresso.pressBack()
+        driver.waitFor { !driver.exists(hasTestTag("screen.editShelves")) }
+        server.hold!!.countDown()
+        driver.waitForNode(hasText("That didn’t work"))
+        assertFalse(Storyteller3.PRIDE in app.shelves.state.value.shelf(Storyteller3.RAINY)!!.bookUuids)
+    }
+
+    @Test
+    fun `books to choose from are found with or without their accents`() {
+        launch()
+        driver.openShelf(Storyteller3.CLUB)
+        press("shelf.options")
+        compose.onNode(hasText("Choose books…")).performClick()
+        driver.waitForNode(hasTestTag("chooseBooks.row"))
+        compose.onNode(hasSetTextAction() and hasAnyAncestor(hasTestTag("screen.chooseBooks"))).performTextInput("drácula")
+        driver.settle()
+        assertEquals(1, compose.onAllNodesWithTag("chooseBooks.row").fetchSemanticsNodes().size)
+        assertTrue(driver.exists(hasText("Dracula")))
+    }
+
     // Rules
 
     private fun rulesOf(shelf: String) = server.shelf(shelf).getValue("filter").jsonObject.getValue("children").jsonArray
@@ -324,8 +376,40 @@ class PersonalFlowTest {
         compose.onNodeWithContentDescription("Rate 4 stars").performClick()
         driver.waitFor { server.rating(Storyteller3.DRACULA)?.get("rating")?.jsonPrimitive?.content?.startsWith("4") == true }
         compose.onNodeWithContentDescription("Rate 4 stars").performClick()
-        driver.waitFor { server.rating(Storyteller3.DRACULA)?.get("rating") == JsonNull || app.ratings[Storyteller3.DRACULA] == null }
+        driver.waitFor { changes("/rating").any { it.first.startsWith("DELETE") } }
+        assertNull("the server has none", server.rating(Storyteller3.DRACULA))
         assertNull(app.ratings[Storyteller3.DRACULA])
+    }
+
+    /** The whole of it was deleted once, the review and every score with the stars. */
+    @Test
+    fun `stars cleared on a reviewed book leave its review and its scores`() {
+        val app = launch()
+        driver.waitFor { app.ratings[Storyteller3.TIME_WAR] != null }
+        val before = server.rating(Storyteller3.TIME_WAR)!!
+        runBlocking { app.setRating(null, app.bookByUuid.getValue(Storyteller3.TIME_WAR)) }
+        driver.waitFor { changes("/rating").isNotEmpty() }
+        driver.settle()
+        val after = server.rating(Storyteller3.TIME_WAR)!!
+        assertEquals(before["review"], after["review"])
+        assertEquals(before["dimensions"], after["dimensions"])
+        assertTrue(changes("/rating").none { it.first.startsWith("DELETE") })
+    }
+
+    /** A widget or a link opened its book, and took the page and the words on it away. */
+    @Test
+    fun `a book asked for from outside waits for a review being written`() {
+        val app = launch()
+        app.page(Storyteller3.TIME_WAR)
+        press("bookDetail.editRating")
+        compose.onNodeWithTag("rating.review").performTextReplacement("Half a thought")
+        driver.settle()
+        app.requestBook(Storyteller3.DRACULA, AppModel.PendingBook.Destination.DETAILS)
+        driver.settle()
+        assertTrue("the words went", driver.exists(hasText("Half a thought")))
+        press("rating.save")
+        driver.waitFor { server.rating(Storyteller3.TIME_WAR)?.get("review") == JsonPrimitive("Half a thought") }
+        driver.waitForNode(hasText("Dracula") and hasAnyAncestor(hasTestTag("screen.bookDetail")))
     }
 
     @Test

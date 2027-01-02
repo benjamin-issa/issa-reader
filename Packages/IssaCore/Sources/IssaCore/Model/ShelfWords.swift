@@ -45,7 +45,7 @@ public struct ShelfWords: Sendable {
         if condition.comparison == .intersects, case let .field(other) = value {
             return "\(verb) \(other.qualifier.map { Self.role($0).lowercased() } ?? reference(other, for: field))"
         }
-        return "\(verb) \(said(value, for: field, counting: condition.counts))"
+        return "\(verb) \(said(value, for: field, counting: condition.counts, all: condition.comparison == .includesAll))"
     }
 
     /// A rule as one line of a group.
@@ -103,6 +103,7 @@ public struct ShelfWords: Sendable {
         case (.isEmpty, _): return field.group == .you ? "not there yet" : "not known"
         case (.isNot, .date): return "not on"
         case (.is, .date): return "on"
+        case (.after, .date): return "on or after"
         case (.is, .status), (.is, .choice): return "this"
         case (.isNot, .status), (.isNot, .choice): return "not this"
         case (.isNot, _): return "not"
@@ -140,7 +141,9 @@ public struct ShelfWords: Sendable {
         case .lessOrEqual: return "is at most"
         case .between: return "is between"
         case .before: return "is before"
-        case .after: return "is after"
+        // The server holds a day against a day and its hour, as text, so what
+        // comes after a day begins with it.
+        case .after: return "is on or after"
         case .includes: return field?.isPeople == true ? "is" : "include"
         case .includesAll: return field?.isPeople == true ? "are all of" : "include all of"
         case .excludes: return field?.isPeople == true ? "isn’t" : "don’t include"
@@ -154,7 +157,7 @@ public struct ShelfWords: Sendable {
 
     // MARK: - A value
 
-    private func said(_ value: ShelfValue, for field: ShelfField?, counting: Bool) -> String {
+    private func said(_ value: ShelfValue, for field: ShelfField?, counting: Bool, all: Bool = false) -> String {
         switch value {
         case let .text(text):
             switch field?.kind {
@@ -166,14 +169,14 @@ public struct ShelfWords: Sendable {
         case let .number(number): return Self.number(number, unit: counting ? .count : unit(of: field))
         case let .list(items):
             guard !items.isEmpty else { return "…" }
-            return Self.either(items.map { item in
+            return Self.listed(items.map { item in
                 switch field?.kind {
                 case .status: names(.status, item) ?? "a status that’s gone"
                 case .list: Self.nameKind(of: field).flatMap { names($0, item) } ?? "one that’s gone"
                 case .choice: Self.option(item, of: field)
                 default: "“\(item)”"
                 }
-            })
+            }, all: all)
         case let .between(from, to):
             let unit = counting ? ShelfField.Unit.count : unit(of: field)
             func bound(_ bound: ShelfValue.Bound) -> String {
@@ -278,7 +281,8 @@ public struct ShelfWords: Sendable {
             case "ebook-only": "only an ebook"
             case "audiobook-only": "only an audiobook"
             case "readaloud-only": "only a read-along"
-            case "missing-readaloud": "no read-along"
+            // An ebook and an audiobook, and nothing made of them yet.
+            case "missing-readaloud": "a read-along still to make"
             case "missing-files": "missing files"
             case "no-media": "nothing to open"
             default: value
@@ -287,10 +291,10 @@ public struct ShelfWords: Sendable {
         return value
     }
 
-    /// "A, B or C".
-    private static func either(_ items: [String]) -> String {
+    /// "A, B or C", or "A, B and C".
+    private static func listed(_ items: [String], all: Bool) -> String {
         guard let last = items.last, items.count > 1 else { return items.first ?? "" }
-        return items.dropLast().joined(separator: ", ") + " or " + last
+        return items.dropLast().joined(separator: ", ") + (all ? " and " : " or ") + last
     }
 
     private static func edition(_ format: BookFormat) -> String {
@@ -301,7 +305,7 @@ public struct ShelfWords: Sendable {
         }
     }
 
-    private static func role(_ code: String) -> String {
+    public static func role(_ code: String) -> String {
         switch code {
         case "aut": "Author"
         case "nrt": "Narrator"

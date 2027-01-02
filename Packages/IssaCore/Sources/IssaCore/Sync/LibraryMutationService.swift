@@ -102,13 +102,15 @@ public struct LibraryMutationService: Sendable {
             if !fields.contains(.review), let words = held.words {
                 body.values.review = words
                 body.fields.insert(.review)
+            } else if !fields.contains(.rating), held.rating != nil {
+                // Before the scores: said on their own, they would have the
+                // server put their average over stars the reader chose.
+                body.values.rating = held.rating
+                body.fields.insert(.rating)
             } else if !fields.contains(.dimensions), !held.scores.isEmpty {
                 // Sent without the stars, which the server then works out again.
                 body.values.dimensions = held.scores
                 body.fields = body.fields.union([.dimensions]).subtracting([.rating])
-            } else if !fields.contains(.rating), held.rating != nil {
-                body.values.rating = held.rating
-                body.fields.insert(.rating)
             } else {
                 try await clearRating(for: bookUUID)
                 return

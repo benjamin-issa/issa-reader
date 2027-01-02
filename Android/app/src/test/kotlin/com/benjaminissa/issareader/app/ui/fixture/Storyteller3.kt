@@ -2,6 +2,8 @@ package com.benjaminissa.issareader.app.ui.fixture
 
 import com.benjaminissa.issareader.core.IssaJson
 import com.benjaminissa.issareader.core.networking.Endpoint
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -56,10 +58,23 @@ class Storyteller3(private val canMakeReadAlongs: Boolean = true) {
         making += PRIDE
     }
 
+    /** Held, and no change is answered until it is let go: what a slow server is to a reader who goes on. */
+    @Volatile var hold: CountDownLatch? = null
+
+    /** Whether a change to a shelf is one the server will not have. */
+    @Volatile var refusesShelves = false
+
     /** What the server answers, or null for what [FixtureServer] answers itself. */
-    @Synchronized
     fun answer(method: String, path: String, body: String, filter: String?): Pair<Int, String>? {
-        if (method != "GET") changes += "$method $path" to body
+        if (method != "GET") {
+            synchronized(this) { changes += "$method $path" to body }
+            hold?.await(20, TimeUnit.SECONDS)
+            if (refusesShelves && path.startsWith(Endpoint.V3.shelves)) return 500 to ""
+        }
+        return synchronized(this) { reply(method, path, body, filter) }
+    }
+
+    private fun reply(method: String, path: String, body: String, filter: String?): Pair<Int, String>? {
         val shelf = Regex("^${Endpoint.V3.shelves}/([^/]+)$").find(path)?.groupValues?.get(1)
         val shelfBooks = Regex("^${Endpoint.V3.shelves}/([^/]+)/books$").find(path)?.groupValues?.get(1)
         val book = Regex("^${Endpoint.books}/([^/]+)(/.*)?$").find(path)?.groupValues
@@ -82,6 +97,8 @@ class Storyteller3(private val canMakeReadAlongs: Boolean = true) {
                 val titled = filter?.let { IssaJson.parseToJsonElement(it).jsonObject["value"]?.jsonPrimitive?.content }
                 200 to named(booksOn(shelves.getValue(shelfBooks)).filter { titled == null || title(it) == titled })
             }
+            book != null && book[2] == "/rating" && method == "GET" -> ratings[book[1]]?.let { 200 to it.toString() } ?: (404 to "")
+            book != null && book[2] == "/rating" && method == "DELETE" -> (204 to "").also { ratings.remove(book[1]) }
             book != null && book[2] == "/rating" -> {
                 val now = ratings[book[1]].orEmpty() + IssaJson.parseToJsonElement(body).jsonObject
                 ratings[book[1]] = JsonObject(now + ("bookUuid" to JsonPrimitive(book[1])))

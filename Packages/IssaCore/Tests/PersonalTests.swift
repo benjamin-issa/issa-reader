@@ -286,6 +286,18 @@ struct ReadAlongStateTests {
         #expect(BookContentService.preferredReadingFormat(for: first) == .ebook)
     }
 
+    @Test("work on the audio is not work on a read-along, and one on hold says so")
+    func otherWork() throws {
+        func state(_ job: String) throws -> ReadAlongState {
+            ReadAlongState(of: try book(
+                #"{"uuid":"r","status":"ALIGNED","filepath":"r.epub","identifiers":[]}"#, ",\"processingJob\":\(job)"))
+        }
+        let audio = try state(#"{"type":"book_transcode","status":"RUNNING","stage":"TRANSCODE","progress":0.5}"#)
+        #expect(audio.work == nil && audio.isMade)
+        #expect(try state(#"{"type":"book_align","status":"PAUSED","stage":"SYNC_CHAPTERS","progress":0.5}"#).work == .paused)
+        #expect(try state(#"{"type":"book_align","status":"QUEUED"}"#).work == .waiting)
+    }
+
     @Test("an answer this version does not know is no grade and no work, and the book is still a book")
     func unknown() throws {
         let odd = try book(
@@ -330,7 +342,9 @@ struct ShelfTests {
                 continue
             }
             let field = try #require(ShelfField.named(condition.field))
-            #expect(field.comparisons(counting: condition.counts).contains(condition.comparison),
+            // The day itself is taken by the server, and no book answers to it.
+            let isOnADay = field.kind == .date && [.is, .isNot].contains(condition.comparison)
+            #expect(isOnADay || field.comparisons(counting: condition.counts).contains(condition.comparison),
                     "\(condition.field) \(condition.comparison) is not offered")
             let sentence = words.sentence(for: rule)
             #expect(!sentence.contains("…") && !sentence.contains("gone"), "\(sentence)")
@@ -371,6 +385,9 @@ struct ShelfTests {
         (.init(field: "duration", comparison: .between, value: .between(.number(5400), .number(7260))),
          "Length is between 1 hour 30 minutes and 2 hours 1 minute"),
         (.init(field: "tags", comparison: .excludes, value: .list(["t"])), "Tags don’t include Fantasy"),
+        (.init(field: "tags", comparison: .includesAll, value: .list(["t", "t", "t"])),
+         "Tags include all of Fantasy, Fantasy and Fantasy"),
+        (.init(field: "tags", comparison: .includes, value: .list(["t", "t"])), "Tags include Fantasy or Fantasy"),
         (.init(field: "authors", comparison: .includes, value: .list(["p"])), "Author is Lewis Carroll"),
         (.init(field: "authors", comparison: .greaterOrEqual, value: .number(2), counts: true),
          "Number of authors is at least 2"),
@@ -386,6 +403,7 @@ struct ShelfTests {
         (.init(field: "creators", comparison: .intersects, value: .field(.init(qualifier: "nrt")), qualifier: "aut"),
          "Author is also the narrator"),
         (.init(field: "format", comparison: .is, value: .text("readaloud")), "It has a read-along"),
+        (.init(field: "format", comparison: .is, value: .text("missing-readaloud")), "It has a read-along still to make"),
         (.init(field: "title", comparison: .contains, value: .text("")), "Title contains …"),
     ] as [(ShelfCondition, String)])
     func sentences(condition: ShelfCondition, sentence: String) {
@@ -432,7 +450,8 @@ struct ShelfTests {
             "It is this", "It is not this", "It is any of", "It is none of", "It is not there yet", "It is there",
         ])
         #expect(try said("format") == ["It has", "It doesn’t have", "It has any of", "It has none of"])
-        #expect(try said("createdAt").suffix(4) == ["It is on", "It is not on", "It is not known", "It is known"])
+        // The server's "after" has the day itself in it, and its "on" has no book.
+        #expect(try said("createdAt") == ["It is on or after", "It is before", "It is between", "It is not known", "It is known"])
         // And on one line with the field's name, as the Mac has it.
         let tags = try #require(ShelfField.named("tags")), length = try #require(ShelfField.named("duration"))
         #expect(words.phrase(.excludes, for: tags) == "don’t include")
@@ -463,6 +482,8 @@ struct ShelfTests {
         #expect(try JSONDecoder().decode(Shelf.self, from: JSONEncoder().encode(holiday)) == holiday)
         #expect(ShelfSort(of: try shelf("Groups")).title == "Date added, newest first")
         #expect(ShelfSort(field: "title", descending: false).title == "Title, A to Z")
+        #expect(ShelfSort(field: "alignmentGrade", descending: true).title == "Grade, best first")
+        #expect(ShelfSort(field: "alignmentGrade", descending: false).title == "Grade, worst first")
         #expect(ShelfSort.all.first == ShelfSort.standard)
         #expect(Shelf.isSameName(" Lent Out", "lent out "))
     }

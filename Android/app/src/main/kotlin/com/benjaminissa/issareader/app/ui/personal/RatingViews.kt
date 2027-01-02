@@ -480,7 +480,7 @@ internal fun RatingEditor(book: Book, rating: PersonalRating?, onChanged: (Boole
     SheetPage(
         "Rating and review", "screen.rate",
         leading = { BarButton("Cancel", onDone) },
-        trailing = { BarButton("Save", { save(draft.value) }, Modifier.testTag("rating.save"), enabled = draft.isChanged, strong = true) },
+        trailing = { BarButton("Save", { save(draft.applied(app.ratings[book.uuid])) }, Modifier.testTag("rating.save"), enabled = draft.isChanged, strong = true) },
     ) { room ->
         Column(room.verticalScroll(rememberScrollState()).padding(bottom = Metrics.spacing32)) {
             Column(
