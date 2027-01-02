@@ -27,10 +27,18 @@ object LocatorAnchoring {
      * @param locator the stored position.
      * @param text the chapter as rendered now.
      * @param fragmentRanges element id → range, from the parser.
+     * @param offsets where each character is in the chapter's file, from the
+     *   parser: what a place Storyteller worked out is measured in.
      */
-    fun characterOffset(locator: ReadiumLocator, text: String, fragmentRanges: Map<String, TextRange>): Int? {
+    fun characterOffset(
+        locator: ReadiumLocator,
+        text: String,
+        fragmentRanges: Map<String, TextRange>,
+        offsets: TextOffsetMap = TextOffsetMap.none,
+    ): Int? {
         val length = text.length
         if (length <= 0) return null
+        val recorded = recordedOffset(locator, offsets)
 
         // 1. The narrated sentence id. Exact, and stable across renderings,
         //    because it comes from the markup rather than from the layout.
@@ -58,7 +66,7 @@ object LocatorAnchoring {
         val fragment = locator.sentenceId
         val range = fragment?.let { fragmentRanges[it] }
         if (range != null) {
-            val offset = locator.locations?.charOffset
+            val offset = recorded
             val quote = locator.text?.highlight
             if (quote != null) {
                 val found = nearestOccurrence(
@@ -77,12 +85,22 @@ object LocatorAnchoring {
         // 3. The offset we recorded, if the chapter is still roughly that long.
         //    A wildly different length means a different revision of the file,
         //    where a raw index would point somewhere arbitrary.
-        val recorded = locator.locations?.charOffset
         if (recorded != null && recorded >= 0 && recorded < length) return recorded
 
         // 4. Progression. Always available, never precise.
         return offset(locator.locations?.progression, length)
     }
+
+    /**
+     * The character a locator recorded, in the chapter as drawn.
+     *
+     * This app's own places say so outright. One Storyteller 3.0 worked out, for
+     * a place saved in another app, says where it is in the file, which is
+     * further on than the same number of characters on the page: taken for one,
+     * it opened the book ahead of where the reader had got to.
+     */
+    fun recordedOffset(locator: ReadiumLocator, offsets: TextOffsetMap): Int? =
+        locator.locations?.charOffset ?: locator.locations?.sourceOffset?.let { offsets.text(it) }
 
     /**
      * The character a progression names in text of [length], or `null` when

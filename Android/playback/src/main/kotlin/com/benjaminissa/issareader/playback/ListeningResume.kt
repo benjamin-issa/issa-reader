@@ -172,6 +172,14 @@ object ListeningResume {
         //    upload — the two track lists are the same audio cut up
         //    differently, so both numbers look perfectly reasonable and only
         //    one of them is a place in this book.
+        //
+        //    By the file and the seconds into it, where the place says them, as
+        //    every one written since 1.15.0 does and every one Storyteller 3
+        //    works out: exact, where a fraction of the book is a second or two
+        //    out as soon as two apps measure a file differently.
+        locator?.audioOffset?.let { offset ->
+            manifest.bookTime(locator.href, offset)?.let { return Resolution(it, Reason.AUDIO_POSITION) }
+        }
         var foreignAudioProgress: Double? = null
         if (locator != null && locator.isAudioScaled) {
             val progress = locator.totalProgression?.asProgression

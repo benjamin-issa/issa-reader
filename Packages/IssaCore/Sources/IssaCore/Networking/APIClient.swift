@@ -55,8 +55,10 @@ public actor APIClient {
     }
 
     @discardableResult
-    public func post<Body: Encodable & Sendable>(_ path: String, body: Body) async throws -> Data {
-        var req = request(path, method: "POST")
+    public func post<Body: Encodable & Sendable>(
+        _ path: String, query: [URLQueryItem] = [], body: Body,
+    ) async throws -> Data {
+        var req = request(path, method: "POST", query: query)
         req.httpBody = try JSONEncoder().encode(body)
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         return try await send(req).0
@@ -156,6 +158,53 @@ public actor APIClient {
         else { return nil }
         return (http.statusCode, data)
     }
+
+    // MARK: - Progress documents
+
+    /// Whether this server takes a place as a `ProgressDocument`, once something
+    /// it said has settled it.
+    private var keepsProgressDocuments: Bool?
+
+    /// Takes in what `/server/public` said, whoever asked.
+    ///
+    /// The server lists what it can do, and `progress-sync/v3` is its name for
+    /// this. Never the version: see `ServerGeneration`.
+    ///
+    /// - Returns: the answer, or nil when it is none: no reply, a server error,
+    ///   or a page from something in front of the server.
+    @discardableResult
+    func heedPublicProbe(_ probe: (status: Int, data: Data)?) -> Bool? {
+        struct Listed: Decodable {
+            let id: String
+            let capabilities: [String]
+        }
+        guard let probe else { return nil }
+        if probe.status == 404 {
+            keepsProgressDocuments = false
+        } else if (200 ..< 300).contains(probe.status),
+                  let listed = try? JSONDecoder().decode(Listed.self, from: probe.data) {
+            keepsProgressDocuments = listed.capabilities.contains("progress-sync/v3")
+        } else {
+            return nil
+        }
+        return keepsProgressDocuments
+    }
+
+    /// Whether to send a place as a `ProgressDocument`.
+    ///
+    /// Asked here and not of `Session.capabilities`, because a save does not wait
+    /// for those: the queue drains at launch, before they are known, and the
+    /// Watch has none. One question for as long as this client lives. Until
+    /// there is an answer it is no, and the older route, which every version
+    /// has, takes the place.
+    public func takesProgressDocuments() async -> Bool {
+        if let keepsProgressDocuments { return keepsProgressDocuments }
+        return heedPublicProbe(await probeResponse(Endpoint.V3.serverPublic)) ?? false
+    }
+
+    /// The route was not there after all: the server was put back to an older
+    /// version, and there is no use trying it first every time.
+    func lostProgressDocuments() { keepsProgressDocuments = nil }
 
     // MARK: - Plumbing
 

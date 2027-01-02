@@ -262,7 +262,11 @@ data class Book(
         if (mine.unchecked == true) return merged.copy(position = settling(fresh.position).position)
         // A server that has never heard of our position must not clear it: the
         // write may simply not have drained yet.
-        if (fresh.position?.let { mine.timestamp > it.timestamp } ?: true) {
+        //
+        // And one it has heard of is still better said here. A Storyteller 3
+        // server works the place out again from what it was sent, and what comes
+        // back under the same timestamp has lost the words at it.
+        if (fresh.position?.let { mine.timestamp >= it.timestamp } ?: true) {
             merged = merged.copy(position = mine)
         }
         return merged

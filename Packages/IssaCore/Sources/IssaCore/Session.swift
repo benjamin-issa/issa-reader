@@ -302,7 +302,9 @@ public final class Session {
     /// the session.
     static func probeCapabilities(using client: APIClient) async -> ServerCapabilities {
         var caps = ServerCapabilities()
-        async let discovery = client.probeResponse(Endpoint.V3.serverPublic)
+        // The client keeps its own answer from this one; see
+        // `APIClient.takesProgressDocuments`.
+        async let discovery = Self.askWhoAnswers(using: client)
         async let home = client.probeStatus(Endpoint.V3.homeSections)
         async let shelves = client.probeStatus(Endpoint.V3.shelves)
         async let sidebar = client.probeStatus(Endpoint.V3.sidebar)
@@ -332,6 +334,12 @@ public final class Session {
             "version": caps.reportedVersion ?? "unreported",
         ])
         return caps
+    }
+
+    private static func askWhoAnswers(using client: APIClient) async -> (status: Int, data: Data)? {
+        let answer = await client.probeResponse(Endpoint.V3.serverPublic)
+        await client.heedPublicProbe(answer)
+        return answer
     }
 
     /// What one `/server/public` answer says about the generation.

@@ -1,12 +1,17 @@
 package com.benjaminissa.issareader.core.sync
 
+import com.benjaminissa.issareader.core.diagnostics.IssaLog
+import com.benjaminissa.issareader.core.model.BookFormat
 import com.benjaminissa.issareader.core.model.ReadiumLocator
 import com.benjaminissa.issareader.core.model.StoredPosition
 import com.benjaminissa.issareader.core.model.roundedHalfAwayFromZero
 import com.benjaminissa.issareader.core.networking.ApiClient
 import com.benjaminissa.issareader.core.networking.Endpoint
+import com.benjaminissa.issareader.core.networking.QueryItem
 import com.benjaminissa.issareader.core.networking.StorytellerError
 import com.benjaminissa.issareader.core.toEpochSecondsDouble
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.Serializable
 import java.time.Instant
 
@@ -30,7 +35,46 @@ class ProgressService(private val client: ApiClient) {
     @Serializable
     internal data class PositionBody(val locator: ReadiumLocator, val timestamp: Double)
 
-    suspend fun current(bookUuid: String): StoredPosition? = try {
+    /**
+     * The place the server holds for a book, or null when it holds none.
+     *
+     * @param format the edition it is wanted in. A Storyteller 3 server is then
+     *   asked for the place in that edition, which it works out better than this
+     *   app can from a place in the other. And for the older kind as well, because
+     *   the two can differ: a place an older app saves, with nothing in it the
+     *   server can find in the book again, is kept as that kind alone. The newer
+     *   is where the reader is.
+     */
+    suspend fun current(bookUuid: String, format: BookFormat? = null): StoredPosition? {
+        if (format == null || !client.takesProgressDocuments()) return position(bookUuid)
+        return coroutineScope {
+            val document = async { document(bookUuid, format) }
+            val position = position(bookUuid)
+            newer(document.await(), position)
+        }
+    }
+
+    /**
+     * The place the server holds for a book whose older kind of position is
+     * already to hand, as a book fetched from it carries one.
+     */
+    suspend fun newest(bookUuid: String, format: BookFormat, beside: StoredPosition?): StoredPosition? =
+        if (client.takesProgressDocuments()) newer(document(bookUuid, format), beside) else beside
+
+    /**
+     * The place in one edition, as Storyteller 3 keeps it. Null when it has none,
+     * or cannot be asked: the older kind is always asked for beside it, and says
+     * whether the server is there at all.
+     */
+    private suspend fun document(bookUuid: String, format: BookFormat): StoredPosition? = try {
+        client.get(
+            Endpoint.V3.progress(bookUuid), ProgressDocument.serializer(), listOf(QueryItem("format", format.rawValue)),
+        ).position(format)
+    } catch (_: StorytellerError) {
+        null
+    }
+
+    private suspend fun position(bookUuid: String): StoredPosition? = try {
         client.get(Endpoint.positions(bookUuid), StoredPosition.serializer())
     } catch (_: StorytellerError.NotFound) {
         // No position yet simply means the book has not been opened.
@@ -44,16 +88,80 @@ class ProgressService(private val client: ApiClient) {
      * rather than silently continuing from a place the user has already moved
      * past on another device.
      */
-    suspend fun save(locator: ReadiumLocator, bookUuid: String, timestamp: Double = now()): StoredPosition? = try {
-        client.post(Endpoint.positions(bookUuid), PositionBody(locator, timestamp), PositionBody.serializer())
+    suspend fun save(
+        locator: ReadiumLocator, bookUuid: String, timestamp: Double = now(), format: BookFormat? = null,
+    ): StoredPosition? = try {
+        send(client, locator, bookUuid, timestamp, format)
         StoredPosition(uuid = null, locator = locator, timestamp = timestamp)
     } catch (_: StorytellerError.PositionConflict) {
         // Another device is further along, or wrote a different locator at
         // the same instant. The server's copy wins; report it back.
-        current(bookUuid)
+        current(bookUuid, format)
     }
 
     companion object {
+        /**
+         * Which of the two kinds says where the reader is: the newer, and the
+         * document when they are one place, as they are after every save the
+         * server understood.
+         *
+         * The fraction is taken from the other then. The document's is whatever
+         * the app that saved it was counting in, audio or text, for every edition;
+         * the server works the position's out for the text it is in.
+         */
+        internal fun newer(document: StoredPosition?, position: StoredPosition?): StoredPosition? {
+            if (document == null) return position
+            if (position == null || position.timestamp < document.timestamp) return document
+            // This app's own, which says more: the words at the place, and where
+            // they are on the page.
+            if (position.timestamp > document.timestamp || position.locator.locations?.charOffset != null) return position
+            val fraction = position.locator.totalProgression
+                ?.takeIf { position.locator.isAudioScaled == document.locator.isAudioScaled }
+            return position.copy(
+                locator = if (fraction == null) {
+                    document.locator
+                } else {
+                    document.locator.copy(locations = document.locator.locations?.copy(totalProgression = fraction))
+                },
+            )
+        }
+
+        /**
+         * Sends a place, as the server at the other end takes one.
+         *
+         * A Storyteller 3 server is given a [ProgressDocument], where the place can
+         * be said in one. What it will not take goes the older way instead, so that
+         * no place is lost to it: an edition it cannot open, a chapter it cannot
+         * find (3.0.1 answers that one with a 500), or a server put back to an
+         * older version. Anything else, a newer place above all, is its answer.
+         */
+        internal suspend fun send(
+            client: ApiClient, locator: ReadiumLocator, bookUuid: String, timestamp: Double, format: BookFormat?,
+        ) {
+            val document = format?.let { ProgressDocument.of(locator, timestamp) }
+            if (format != null && document != null && client.takesProgressDocuments()) {
+                try {
+                    client.post(
+                        Endpoint.V3.progress(bookUuid), document, ProgressDocument.serializer(),
+                        listOf(QueryItem("format", format.rawValue)),
+                    )
+                    return
+                } catch (_: StorytellerError.NotFound) {
+                    client.lostProgressDocuments()
+                } catch (e: StorytellerError.Server) {
+                    if (e.status != 400 && e.status != 500) throw e
+                    IssaLog.warning(
+                        "progress document refused; sent as a position",
+                        mapOf(
+                            "book" to bookUuid, "format" to format.rawValue, "status" to e.status.toString(),
+                            "reference" to document.references.first(), "message" to (e.serverMessage ?: "none"),
+                        ),
+                    )
+                }
+            }
+            client.post(Endpoint.positions(bookUuid), PositionBody(locator, timestamp), PositionBody.serializer())
+        }
+
         /** Epoch milliseconds, matching what the server stores and compares. */
         fun now(): Double = (Instant.now().toEpochSecondsDouble() * 1000).roundedHalfAwayFromZero()
     }

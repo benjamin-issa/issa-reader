@@ -359,7 +359,9 @@ class Session(
          * held on the session.
          */
         internal suspend fun probeCapabilities(client: ApiClient): ServerCapabilities = coroutineScope {
-            val discovery = async { client.probeResponse(Endpoint.V3.serverPublic) }
+            // The client keeps its own answer from this one; see
+            // `ApiClient.takesProgressDocuments`.
+            val discovery = async { client.probeResponse(Endpoint.V3.serverPublic).also(client::heedPublicProbe) }
             val home = async { client.probeStatus(Endpoint.V3.homeSections) }
             val shelves = async { client.probeStatus(Endpoint.V3.shelves) }
             val sidebar = async { client.probeStatus(Endpoint.V3.sidebar) }

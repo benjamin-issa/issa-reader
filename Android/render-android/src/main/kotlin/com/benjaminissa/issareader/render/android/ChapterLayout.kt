@@ -24,6 +24,7 @@ import com.benjaminissa.issareader.render.RenderedPage
 import com.benjaminissa.issareader.render.Rgba
 import com.benjaminissa.issareader.render.StyledChapter
 import com.benjaminissa.issareader.render.TextAlignment
+import com.benjaminissa.issareader.render.TextOffsetMap
 import com.benjaminissa.issareader.render.TextRange
 import java.text.Bidi
 import java.util.Locale
@@ -74,6 +75,9 @@ class ChapterLayout(
     /** The rendered string, which every offset here is into. */
     val text: String get() = chapter.text
     val fragmentRanges: Map<String, TextRange> get() = chapter.fragmentRanges
+
+    /** Where each character is in the chapter's own file. */
+    val offsets: TextOffsetMap get() = chapter.offsets
 
     /** The links a tap can follow, in reading order. See [link]. */
     val links: List<ChapterLink> get() = chapter.links

@@ -164,7 +164,8 @@ extension ReaderModel {
         guard scroll != nil else { return Self.offset(restoring: locator, in: layout) }
         return locator.flatMap {
             LocatorAnchoring.lineOffset(
-                for: $0, in: layout.attributedText.string, fragmentRanges: layout.fragmentRanges)
+                for: $0, in: layout.attributedText.string, fragmentRanges: layout.fragmentRanges,
+                offsets: layout.offsets)
         }
     }
 

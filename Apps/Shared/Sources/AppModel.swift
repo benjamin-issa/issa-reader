@@ -343,6 +343,9 @@ public final class AppModel {
         self.keychain = keychain
         self.notificationCentre = notificationCentre
         InstallMarker.settle(keychain)
+        // What a Storyteller 3 server is told saved a place: an iPad runs the
+        // iPhone's app, and is not one.
+        ProgressDevice.named(LocalDevice.noun)
         serverAddress = UserDefaults.standard.string(forKey: Self.lastServerKey) ?? ""
         reachability.onBecameOnline = { [weak self] in
             Task { await self?.cameBackOnline() }
@@ -5245,6 +5248,7 @@ public final class AppModel {
             type: place.track.type ?? "audio/mpeg",
             title: manifest.title(of: place.track, at: place.trackIndex),
             locations: .init(
+                fragments: ReadiumLocator.fragment(atSeconds: place.offset).map { [$0] },
                 progression: place.progression, totalProgression: place.totalProgression),
         )
     }
@@ -5400,9 +5404,8 @@ public final class AppModel {
         let index = min(coordinator.trackIndex, max(tracks.count - 1, 0))
         let track = tracks.indices.contains(index) ? tracks[index] : nil
         let trackStart = coordinator.manifest.startTime(ofTrackAt: index)
-        let within = (track?.duration ?? 0) > 0
-            ? (coordinator.bookProgress * coordinator.totalDuration - trackStart) / (track?.duration ?? 1)
-            : 0
+        let seconds = coordinator.bookProgress * coordinator.totalDuration - trackStart
+        let within = (track?.duration ?? 0) > 0 ? seconds / (track?.duration ?? 1) : 0
         // The chapter the listener is in, which on a manifest synthesised over
         // narration chunks is not the same as the track: `title(of:at:)` would
         // hand back "Track 87" for a place the reader knows as chapter twelve,
@@ -5414,6 +5417,7 @@ public final class AppModel {
             type: track?.type ?? "audio/mpeg",
             title: track.map { chapter.isEmpty ? coordinator.manifest.title(of: $0, at: index) : chapter },
             locations: .init(
+                fragments: ReadiumLocator.fragment(atSeconds: max(seconds, 0)).map { [$0] },
                 progression: (within.asProgression ?? 0),
                 totalProgression: coordinator.bookProgress,
             ),
@@ -6241,13 +6245,40 @@ public final class AppModel {
         let generation = catalogueGeneration
         await enqueue(
             .position, bookUUID: bookUUID,
-            payload: MutationDrain.PositionPayload(locator: locator, timestamp: timestamp),
+            payload: MutationDrain.PositionPayload(
+                locator: locator, timestamp: timestamp, format: edition(of: locator, in: bookUUID)),
             supersedes: timestamp,
         )
         guard catalogueGeneration == generation else { return false }
         await advanceStatusIfUnset(after: locator, for: bookUUID)
         guard catalogueGeneration == generation else { return false }
         return true
+    }
+
+    /// Which of a book's files a place is in, for a server that has to be told.
+    ///
+    /// What is open says so itself. With nothing open, a place kept here and sent
+    /// later goes by what it names: a sentence is a read-along's where the book
+    /// has one, which is how the server reads the older kind of position too.
+    func edition(of locator: ReadiumLocator, in bookUUID: String) -> BookFormat? {
+        let formats = bookByUUID[bookUUID]?.servableFormats ?? []
+        if locator.isAudioScaled {
+            if listeningBook?.uuid == bookUUID {
+                return listeningFormat == .readaloud ? .readaloud : .audiobook
+            }
+            return formats.contains(.audiobook) ? .audiobook : formats.contains(.readaloud) ? .readaloud : nil
+        }
+        if let opened = readers[bookUUID]?.openedEdition { return opened }
+        if locator.sentenceID != nil, formats.contains(.readaloud) { return .readaloud }
+        return formats.contains(.ebook) ? .ebook : formats.contains(.readaloud) ? .readaloud : nil
+    }
+
+    /// The edition to ask for a book's place in: the one open, or the one it
+    /// would open in.
+    func edition(toAskAbout bookUUID: String) -> BookFormat? {
+        if let opened = readers[bookUUID]?.openedEdition { return opened }
+        let formats = bookByUUID[bookUUID]?.servableFormats ?? []
+        return [BookFormat.readaloud, .ebook, .audiobook].first(where: formats.contains)
     }
 
     // MARK: - A place the server was never asked about
@@ -6309,9 +6340,10 @@ public final class AppModel {
         let generation = catalogueGeneration
         let answer = PlaceAnswer()
         let client = session.client
+        let edition = edition(toAskAbout: bookUUID)
         await BoundedWait.run(for: latestPlaceWait) {
             do {
-                answer.set(try await ProgressService(client: client).current(for: bookUUID))
+                answer.set(try await ProgressService(client: client).current(for: bookUUID, format: edition))
             } catch {
                 // No answer, which is what is said of it below.
             }
@@ -6652,11 +6684,15 @@ public final class AppModel {
         let generation = catalogueGeneration
         let fence = await unsentFence()
         let askedAt = ProgressService.now()
-        guard let fresh = try? await LibraryService(client: session.client).book(book.uuid),
-              // Not into another account's copy of the book, which has the
-              // same uuid.
-              catalogueGeneration == generation
-        else { return }
+        guard var fresh = try? await LibraryService(client: session.client).book(book.uuid) else { return }
+        // The book carries its place as the older kind of position, and on a
+        // server that keeps another beside it, either can be the newer.
+        if let edition = edition(toAskAbout: book.uuid) {
+            fresh.position = await ProgressService(client: session.client)
+                .newest(for: book.uuid, format: edition, beside: fresh.position)
+        }
+        // Not into another account's copy of the book, which has the same uuid.
+        guard catalogueGeneration == generation else { return }
         // Resolved *after* the await, not before it. The index used to be bound
         // in the same guard that then suspends on a network round trip, and
         // `books` can be replaced entirely during that suspension — signing out

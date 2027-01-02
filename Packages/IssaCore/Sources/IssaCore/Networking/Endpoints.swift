@@ -72,6 +72,9 @@ public enum Endpoint {
         /// deprecated `/books/{uuid}/cover` redirects. `sha256` must already
         /// have passed `CoverReference.isUsable`: it lands in a URL path.
         public static func image(_ sha256: String) -> String { "/api/v2/images/\(sha256)" }
+        /// A reading place as `ProgressDocument` has it, for one edition of the
+        /// book (`format`). Listed by `/server/public` as `progress-sync/v3`.
+        public static func progress(_ uuid: String) -> String { "/api/v3/books/\(uuid)/progress" }
         public static let homeSections = "/api/v2/home/sections"
         public static let shelves = "/api/v2/shelves"
         public static let sidebar = "/api/v2/sidebar"

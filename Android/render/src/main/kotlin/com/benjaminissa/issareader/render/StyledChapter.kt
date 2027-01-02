@@ -37,6 +37,11 @@ data class StyledChapter(
      * two clients compare.
      */
     val links: List<ChapterLink> = emptyList(),
+    /**
+     * Where each character of [text] is in the file it was drawn from, as
+     * Storyteller 3.0 counts one.
+     */
+    val offsets: TextOffsetMap = TextOffsetMap.none,
 ) {
     /** The run holding the character at [index], or `null` past the end. */
     fun runAt(index: Int): StyleRun? {

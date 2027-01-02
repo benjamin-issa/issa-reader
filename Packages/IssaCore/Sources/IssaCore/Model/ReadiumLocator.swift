@@ -4,7 +4,8 @@ import Foundation
 ///
 /// Verified against `applications/web/src/database/positions.ts` at tag `web-v2.14.21`:
 /// the server persists this verbatim as JSON and compares stored vs incoming
-/// locators with a deep equality check. That comparison is why this client always
+/// locators with a deep equality check. (So do 2.14.27 and 3.0.1, which keep
+/// `textOffset`, a key neither knows.) That comparison is why this client always
 /// authors its own locators rather than echoing one the server returned: an equal
 /// timestamp paired with a structurally different locator is rejected with a 409.
 public struct ReadiumLocator: Codable, Hashable, Sendable {
@@ -31,13 +32,24 @@ public struct ReadiumLocator: Codable, Hashable, Sendable {
         public var cssSelector: String?
         public var partialCfi: String?
         public var domRange: DOMRange?
-        /// Character index into the rendered text of the resource.
+        /// Character index into the rendered text of the resource: the words as
+        /// this app draws them, with the markup's indentation gone.
         ///
-        /// An Issa extension: the server stores the locator as opaque JSON, and
-        /// other clients ignore keys they do not know. It is the tie-breaker
-        /// when the same sentence appears twice in a chapter, and it survives a
-        /// font change, which a page number does not.
+        /// An Issa extension. It is the tie-breaker when the same sentence
+        /// appears twice in a chapter, and it survives a font change, which a
+        /// page number does not.
+        ///
+        /// **Written as `textOffset`.** It used to go out as `charOffset`, a
+        /// name no one else read until Storyteller 3.0 gave it a meaning of its
+        /// own (`sourceOffset`, below) and began to open books there.
         public var charOffset: Int?
+        /// Character index into the resource's own text, counted as Storyteller
+        /// 3.0 counts it: every UTF-16 unit of every text node under `<body>`,
+        /// indentation and all, and one for each element with nothing in it.
+        /// See `TextOffsetMap`, which turns one into the other.
+        ///
+        /// **Written as `charOffset`**, which is the server's name for it.
+        public var sourceOffset: Int?
 
         public init(
             fragments: [String]? = nil,
@@ -48,6 +60,7 @@ public struct ReadiumLocator: Codable, Hashable, Sendable {
             partialCfi: String? = nil,
             domRange: DOMRange? = nil,
             charOffset: Int? = nil,
+            sourceOffset: Int? = nil,
         ) {
             self.fragments = fragments
             self.progression = progression
@@ -57,6 +70,28 @@ public struct ReadiumLocator: Codable, Hashable, Sendable {
             self.partialCfi = partialCfi
             self.domRange = domRange
             self.charOffset = charOffset
+            self.sourceOffset = sourceOffset
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case fragments, progression, position, totalProgression
+            case cssSelector, partialCfi, domRange
+            case charOffset = "textOffset"
+            case sourceOffset = "charOffset"
+        }
+
+        /// Puts right an offset this app wrote before 1.15.0, when it sent the
+        /// rendered one under the name the server now uses for the other.
+        ///
+        /// Told apart by what came with it. This app has always quoted the words
+        /// at its place, and never named a node; a place Storyteller works out
+        /// names the node and quotes nothing.
+        mutating func settleOffsets(quoted: Bool) {
+            guard charOffset == nil, let written = sourceOffset, quoted,
+                  cssSelector == nil, partialCfi == nil, domRange == nil
+            else { return }
+            charOffset = written
+            sourceOffset = nil
         }
     }
 
@@ -108,6 +143,16 @@ public struct ReadiumLocator: Codable, Hashable, Sendable {
         self.locations = locations
         self.text = text
     }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        href = try container.decode(String.self, forKey: .href)
+        type = try container.decode(String.self, forKey: .type)
+        title = try container.decodeIfPresent(String.self, forKey: .title)
+        text = try container.decodeIfPresent(Text.self, forKey: .text)
+        locations = try container.decodeIfPresent(Locations.self, forKey: .locations)
+        locations?.settleOffsets(quoted: text?.highlight != nil)
+    }
 }
 
 public extension ReadiumLocator {
@@ -115,7 +160,47 @@ public extension ReadiumLocator {
     var totalProgression: Double? { locations?.totalProgression }
 
     /// The media-overlay sentence id this locator points at, when there is one.
-    var sentenceID: String? { locations?.fragments?.first }
+    /// Not a time: in a place inside an audio file the fragment says when.
+    var sentenceID: String? {
+        locations?.fragments?.first.flatMap { Self.seconds(inFragment: $0) == nil ? $0 : nil }
+    }
+
+    /// How far into its audio file this locator is, in seconds, when it says:
+    /// the `t=` of a media fragment, which is how Readium and Storyteller both
+    /// write it.
+    var audioOffset: TimeInterval? {
+        isAudioScaled ? locations?.fragments?.lazy.compactMap { Self.seconds(inFragment: $0) }.first : nil
+    }
+
+    /// A time as the fragment an audio locator carries. Storyteller 3.0 reads a
+    /// listening place by this and nothing else: without it a place in an
+    /// audiobook reached none of its other apps.
+    ///
+    /// To the millisecond, and never in exponent form or with a comma.
+    static func fragment(atSeconds seconds: TimeInterval) -> String? {
+        guard seconds.isFinite, seconds >= 0, seconds < 1e9 else { return nil }
+        // 64 bits by name: an older Apple Watch's `Int` has 32.
+        let thousandths = Int64((seconds * 1000).rounded())
+        let (whole, part) = thousandths.quotientAndRemainder(dividingBy: 1000)
+        guard part > 0 else { return "t=\(whole)" }
+        var digits = String(part)
+        digits = String(repeating: "0", count: 3 - digits.count) + digits
+        while digits.hasSuffix("0") { digits.removeLast() }
+        return "t=\(whole).\(digits)"
+    }
+
+    /// The seconds a `t=` fragment begins at, or nil for any other fragment.
+    static func seconds(inFragment fragment: String) -> TimeInterval? {
+        guard fragment.hasPrefix("t=") else { return nil }
+        let value = fragment.dropFirst(2).split(separator: ",", omittingEmptySubsequences: false).first ?? ""
+        let stripped = value.hasPrefix("npt:") ? value.dropFirst(4) : value
+        // Digits and a point, and nothing else `Double` would take: an id can
+        // begin "t=" as well.
+        guard !stripped.isEmpty, stripped.allSatisfy({ $0 == "." || ("0" ... "9").contains($0) }),
+              let seconds = TimeInterval(String(stripped)), seconds.isFinite
+        else { return nil }
+        return seconds
+    }
 
     /// Whether `totalProgression` is a fraction of the **audio** rather than of
     /// the text.

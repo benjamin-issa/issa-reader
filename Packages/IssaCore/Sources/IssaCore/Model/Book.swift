@@ -233,7 +233,11 @@ public extension Book {
         }
         // A server that has never heard of our position must not clear it: the
         // write may simply not have drained yet.
-        if fresh.position.map({ mine.timestamp > $0.timestamp }) ?? true {
+        //
+        // And one it has heard of is still better said here. A Storyteller 3
+        // server works the place out again from what it was sent, and what comes
+        // back under the same timestamp has lost the words at it.
+        if fresh.position.map({ mine.timestamp >= $0.timestamp }) ?? true {
             merged.position = mine
         }
         return merged

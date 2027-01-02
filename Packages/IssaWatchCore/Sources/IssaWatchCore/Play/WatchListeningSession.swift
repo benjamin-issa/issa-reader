@@ -394,7 +394,9 @@ public final class WatchListeningSession {
         let fresh = await Self.fetchPosition(bookID: bookID, client: library.client)
         guard let fresh else { return cached }
         guard let cached else { return fresh }
-        return fresh.timestamp >= cached.timestamp ? fresh : cached
+        // The same place is better said by the Watch's own copy, which has the
+        // second it was left at.
+        return fresh.timestamp > cached.timestamp ? fresh : cached
     }
 
     /// Asks the server where the book was left, and gives up after a few
@@ -403,7 +405,8 @@ public final class WatchListeningSession {
     private static func fetchPosition(bookID: String, client: APIClient) async -> StoredPosition? {
         let answer = PositionAnswer()
         let answered = await BoundedWait.run(for: .seconds(WatchTimings.serverPlaceWait)) {
-            await answer.set(try? await ProgressService(client: client).current(for: bookID))
+            await answer.set(try? await ProgressService(client: client)
+                .current(for: bookID, format: .readaloud))
         }
         return answered ? await answer.position : nil
     }

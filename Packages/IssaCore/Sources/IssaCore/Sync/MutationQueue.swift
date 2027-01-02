@@ -371,9 +371,13 @@ public struct MutationDrain: Sendable {
     public struct PositionPayload: Codable, Sendable {
         public let locator: ReadiumLocator
         public let timestamp: Double
-        public init(locator: ReadiumLocator, timestamp: Double) {
+        /// The edition the place is in, which a Storyteller 3 server has to be
+        /// told. Nil in a row an older build queued, which goes as it would have.
+        public let format: BookFormat?
+        public init(locator: ReadiumLocator, timestamp: Double, format: BookFormat? = nil) {
             self.locator = locator
             self.timestamp = timestamp
+            self.format = format
         }
     }
 
@@ -596,7 +600,9 @@ public struct MutationDrain: Sendable {
         switch item.kind {
         case .position:
             let payload = try JSONDecoder().decode(PositionPayload.self, from: item.payload)
-            try await client.post(Endpoint.positions(item.bookUUID), body: payload)
+            try await ProgressService.send(
+                payload.locator, for: item.bookUUID, timestamp: payload.timestamp, format: payload.format,
+                using: client)
         case .status:
             let payload = try JSONDecoder().decode(StatusPayload.self, from: item.payload)
             try await client.put(Endpoint.status(item.bookUUID), body: payload)

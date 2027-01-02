@@ -300,7 +300,9 @@ public final class WatchPositionWriter {
 
         guard let queue = await queue(for: library.store),
               let payload = try? JSONEncoder().encode(
-                  MutationDrain.PositionPayload(locator: place.locator, timestamp: place.timestamp))
+                  // What the Watch plays is a read-along's own audio, always.
+                  MutationDrain.PositionPayload(
+                      locator: place.locator, timestamp: place.timestamp, format: .readaloud))
         else { return false }
         do {
             // An older place never replaces a newer one still waiting: the

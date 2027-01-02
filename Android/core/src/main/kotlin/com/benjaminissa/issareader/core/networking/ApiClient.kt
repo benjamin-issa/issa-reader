@@ -6,6 +6,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.DeserializationStrategy
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationStrategy
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -110,8 +111,9 @@ class ApiClient(
     suspend fun getData(path: String, query: List<QueryItem> = emptyList()): ByteArray =
         send(request(path, "GET", query), redirects = RedirectMode.ASSET).first
 
-    suspend fun <B> post(path: String, body: B, serializer: SerializationStrategy<B>): ByteArray =
-        write(request(path, "POST", body = jsonBody(body, serializer)))
+    suspend fun <B> post(
+        path: String, body: B, serializer: SerializationStrategy<B>, query: List<QueryItem> = emptyList(),
+    ): ByteArray = write(request(path, "POST", query, jsonBody(body, serializer)))
 
     suspend inline fun <reified B> post(path: String, body: B): ByteArray = post(path, body, serializer<B>())
 
@@ -220,6 +222,56 @@ class ApiClient(
         } catch (_: IOException) {
             null
         }
+    }
+
+    // Progress documents
+
+    /** Whether this server takes a place as a `ProgressDocument`, once something it said has settled it. */
+    @Volatile
+    private var keepsProgressDocuments: Boolean? = null
+
+    @Serializable
+    private class Listed(val id: String, val capabilities: List<String>)
+
+    /**
+     * Takes in what `/server/public` said, whoever asked.
+     *
+     * The server lists what it can do, and `progress-sync/v3` is its name for
+     * this. Never the version: see `ServerGeneration`.
+     *
+     * @return the answer, or null when it is none: no reply, a server error, or a
+     *   page from something in front of the server.
+     */
+    internal fun heedPublicProbe(probe: ProbeResponse?): Boolean? {
+        val answer = when (probe?.status) {
+            null -> null
+            404 -> false
+            in 200..299 -> runCatching {
+                IssaJson.decodeFromString(Listed.serializer(), probe.data.decodeToString())
+            }.getOrNull()?.let { "progress-sync/v3" in it.capabilities }
+            else -> null
+        } ?: return null
+        keepsProgressDocuments = answer
+        return answer
+    }
+
+    /**
+     * Whether to send a place as a `ProgressDocument`.
+     *
+     * Asked here and not of `Session.capabilities`, because a save does not wait
+     * for those: the queue drains at launch, before they are known. One question
+     * for as long as this client lives. Until there is an answer it is no, and
+     * the older route, which every version has, takes the place.
+     */
+    suspend fun takesProgressDocuments(): Boolean =
+        keepsProgressDocuments ?: heedPublicProbe(probeResponse(Endpoint.V3.serverPublic)) ?: false
+
+    /**
+     * The route was not there after all: the server was put back to an older
+     * version, and there is no use trying it first every time.
+     */
+    internal fun lostProgressDocuments() {
+        keepsProgressDocuments = null
     }
 
     // Plumbing

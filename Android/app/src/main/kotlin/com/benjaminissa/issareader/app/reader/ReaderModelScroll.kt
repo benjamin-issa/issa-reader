@@ -349,7 +349,7 @@ internal val ReaderModel.placePage: RenderedPage?
  */
 internal fun ReaderModel.exactOffset(locator: ReadiumLocator, layout: ChapterLayout): Int? {
     if (!scrolls) return null
-    val offset = locator.locations?.charOffset ?: return null
+    val offset = LocatorAnchoring.recordedOffset(locator, layout.offsets) ?: return null
     val words = locator.text?.highlight ?: return null
     if (LocatorAnchoring.quote(layout.text, offset)?.highlight == words) return offset
     return LocatorAnchoring.nearestOccurrence(words, layout.text, offset, locator.text?.before)?.location

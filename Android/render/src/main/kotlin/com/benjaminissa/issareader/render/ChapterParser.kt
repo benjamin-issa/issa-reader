@@ -109,10 +109,11 @@ class ChapterParser(
         val ranges = LinkedHashMap<String, TextRange>()
         val complexity = ComplexityTally()
         val links = LinkTally()
+        val source = TextOffsetMap.Tally()
 
         val context =
             Context(style = style, baseHref = baseHref, sheet = styleSheet(document, baseHref, loadStyleSheet))
-        for (element in elements) render(element, output, ranges, links, complexity, context)
+        for (element in elements) render(element, output, ranges, links, source, complexity, context)
 
         // Trimming the ends shifts every recorded range, so they move with it;
         // an off-by-one here misplaces every highlight in the chapter.
@@ -164,6 +165,7 @@ class ChapterParser(
             links = links.found
                 .mapNotNull { trimmed(it, offset, words) }
                 .sortedBy { it.ordinal },
+            offsets = source.finished(lead = offset, length = trimmedLength),
         )
     }
 
@@ -238,6 +240,7 @@ class ChapterParser(
         output: Output,
         ranges: MutableMap<String, TextRange>,
         links: LinkTally,
+        source: TextOffsetMap.Tally,
         complexity: ComplexityTally,
         context: Context,
     ) {
@@ -256,6 +259,7 @@ class ChapterParser(
                 // web view, and its interactive content dropped with no
                 // fallback.
                 if (node.name.lowercase() == "script") complexity.value = complexity.value.copy(hasScripting = true)
+                source.pass(node)
                 return
             }
             "b", "strong" -> child = child.copy(bold = true)
@@ -283,6 +287,8 @@ class ChapterParser(
             }
 
             "br" -> {
+                source.draw(output.length)
+                source.pass(node)
                 output.append("\n", attributes(context))
                 return
             }
@@ -290,6 +296,8 @@ class ChapterParser(
             "img", "image" -> {
                 complexity.value = complexity.value.copy(imageCount = complexity.value.imageCount + 1)
                 appendImage(node, output, child)
+                if (output.length > start) source.draw(start)
+                source.pass(node)
                 // Not a bare `return`: an id on the image itself — a contents
                 // entry's `#plate-3`, a hand-made overlay's `<par>` — is as
                 // much a place in the chapter as one on a sentence, and
@@ -374,15 +382,22 @@ class ChapterParser(
         // above, and reading the incoming context collapsed the very text the
         // element exists to preserve — nested <pre><code> worked while a bare
         // <pre> (Gutenberg's poetry markup) lost every line break.
-        if (node.text.isNotEmpty()) append(node.text, output, child)
-
-        for (sub in node.children) {
-            render(sub, output, ranges, links, complexity, child)
-            // Text following a child element belongs to this element.
-            if (sub.tail.isNotEmpty()) append(sub.tail, output, child)
+        if (node.text.isNotEmpty()) {
+            append(node.text, output, source, child)
+        } else if (node.children.isEmpty()) {
+            source.pass(node)
         }
 
-        if (isBlock(node.name)) appendParagraphBreak(output, child)
+        for (sub in node.children) {
+            render(sub, output, ranges, links, source, complexity, child)
+            // Text following a child element belongs to this element.
+            if (sub.tail.isNotEmpty()) append(sub.tail, output, source, child)
+        }
+
+        if (isBlock(node.name)) {
+            source.draw(output.length)
+            appendParagraphBreak(output, child)
+        }
 
         recordFragment(node, start, output, ranges)
         followed?.let { (href, ordinal) ->
@@ -492,19 +507,35 @@ class ChapterParser(
      * and then ignored, and a blockquote's first line lost its indent whenever
      * the source had a newline before it.
      */
-    private fun append(text: String, output: Output, context: Context) {
+    private fun append(text: String, output: Output, source: TextOffsetMap.Tally, context: Context) {
         if (context.isPreformatted) {
+            source.draw(output.length)
+            source.pass(text.length)
             output.append(text, attributes(context))
             return
         }
-        var collapsed = collapseWhitespace(text)
+        val steps = ArrayList<Pair<Int, Int>>()
+        var collapsed = collapseWhitespace(text) { drawn, read -> steps.add(drawn to read) }
         // Only at the start of a block. A lone space between two inline
         // elements is real, and dropping that one would run two words together.
         //
         // Ordinary spaces only: `collapseWhitespace` deliberately spares the
         // no-break space and its relatives, and a book that opens a line with
         // one is asking for it.
-        if (output.length == 0 || output.endsWith("\n")) collapsed = dropLeadingSpaces(collapsed)
+        var dropped = 0
+        if (output.length == 0 || output.endsWith("\n")) {
+            val whole = collapsed.length
+            collapsed = dropLeadingSpaces(collapsed)
+            dropped = whole - collapsed.length
+        }
+        if (collapsed.isNotEmpty()) {
+            for ((drawn, read) in steps) {
+                // What was dropped leaves the character after it first.
+                val short = maxOf(dropped - drawn, 0)
+                source.draw(output.length + drawn + short - dropped, read + short)
+            }
+        }
+        source.pass(text.length)
         if (collapsed.isEmpty()) return
         output.append(collapsed, attributes(context))
     }
@@ -689,17 +720,31 @@ class ChapterParser(
          * compares whole clusters, so a no-break space carrying a mark is not
          * exempt. Kotlin's `Char.isWhitespace` would be wrong twice over: it
          * leaves out U+00A0, U+2007 and U+202F and takes in U+001C–U+001F.
+         *
+         * @param stepping told where the result and [text] stop moving in step:
+         *   how many units came before the next character kept, in each. Always
+         *   told of the first.
          */
-        fun collapseWhitespace(text: String): String {
+        fun collapseWhitespace(text: String, stepping: (drawn: Int, read: Int) -> Unit = { _, _ -> }): String {
             val result = StringBuilder(text.length)
             var lastWasSpace = false
+            var behind = -1
+            fun keep(read: Int) {
+                if (behind == read - result.length) return
+                behind = read - result.length
+                stepping(result.length, read)
+            }
             forEachCluster(text) { start, end ->
                 val first = text.codePointAt(start)
                 val exempt = end - start == 1 && text[start] in nonCollapsing
                 if (isSwiftWhitespace(first) && !exempt) {
-                    if (!lastWasSpace) result.append(' ')
+                    if (!lastWasSpace) {
+                        keep(start)
+                        result.append(' ')
+                    }
                     lastWasSpace = true
                 } else {
+                    keep(start)
                     result.append(text, start, end)
                     lastWasSpace = false
                 }

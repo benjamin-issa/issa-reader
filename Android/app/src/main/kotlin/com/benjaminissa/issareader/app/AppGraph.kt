@@ -64,6 +64,7 @@ import com.benjaminissa.issareader.core.model.Book
 import com.benjaminissa.issareader.core.networking.ApiClient
 import com.benjaminissa.issareader.core.networking.ServerAddress
 import com.benjaminissa.issareader.core.sync.LibraryService
+import com.benjaminissa.issareader.core.sync.ProgressDevice
 import com.benjaminissa.issareader.playback.MediaBackend
 import com.benjaminissa.issareader.playback.MicrophoneSession
 import com.benjaminissa.issareader.playback.android.AndroidDurationMeasurer
@@ -106,6 +107,7 @@ class AppGraph(
 
     /** The small preferences: `UserDefaults`, as `SharedPreferences`, which the backup rules include. */
     val defaults = SharedPreferencesKeyValueStore(context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE))
+        .also { ProgressDevice.store = it }
 
     /** The sign-in tokens, sealed by the Keystore, in no-backup storage. */
     val keychain = KeystoreTokenStorage(File(context.noBackupFilesDir, "Tokens"))

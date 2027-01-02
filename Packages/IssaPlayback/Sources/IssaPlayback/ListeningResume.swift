@@ -150,6 +150,15 @@ public enum ListeningResume {
         //    upload — the two track lists are the same audio cut up
         //    differently, so both numbers look perfectly reasonable and only
         //    one of them is a place in this book.
+        //
+        //    By the file and the seconds into it, where the place says them, as
+        //    every one written since 1.15.0 does and every one Storyteller 3
+        //    works out: exact, where a fraction of the book is a second or two
+        //    out as soon as two apps measure a file differently.
+        if let locator, locator.isAudioScaled, let offset = locator.audioOffset,
+           let time = manifest.bookTime(inFile: locator.href, offset: offset) {
+            return Resolution(bookTime: time, reason: .audioPosition)
+        }
         var foreignAudioProgress: Double?
         if let locator, locator.isAudioScaled, let progress = locator.totalProgression?.asProgression {
             if manifest.trackIndex(matching: locator.href) != nil {

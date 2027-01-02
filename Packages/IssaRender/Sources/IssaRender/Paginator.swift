@@ -79,11 +79,18 @@ public final class ChapterLayout {
     /// The links a tap can follow, in reading order. See
     /// `link(at:on:reach:)`.
     public let links: [ChapterLink]
+    /// Where each character is in the chapter's own file. Knows nothing unless
+    /// the text came from one.
+    public let offsets: TextOffsetMap
 
-    public init(text: NSAttributedString, fragmentRanges: [String: NSRange], links: [ChapterLink] = []) {
+    public init(
+        text: NSAttributedString, fragmentRanges: [String: NSRange], links: [ChapterLink] = [],
+        offsets: TextOffsetMap = .init(),
+    ) {
         attributedText = text
         self.fragmentRanges = fragmentRanges
         self.links = links
+        self.offsets = offsets
 
         container = NSTextContainer(size: CGSize(width: 320, height: CGFloat.greatestFiniteMagnitude))
         container.lineFragmentPadding = 0

@@ -314,7 +314,8 @@ public final class ReaderModel {
         guard let place = readersPlace(), place.chapter == index, let words = words(ofChapter: index)
         else { return false }
         let offset = landing.restoring.flatMap {
-            LocatorAnchoring.characterOffset(for: $0, in: words.text, fragmentRanges: words.fragmentRanges)
+            LocatorAnchoring.characterOffset(
+                for: $0, in: words.text, fragmentRanges: words.fragmentRanges, offsets: words.offsets)
         } ?? 0
         return NSLocationInRange(offset, place.characters)
     }
@@ -1048,6 +1049,9 @@ public final class ReaderModel {
     /// and can answer differently once a download lands; what is on screen is
     /// whatever this says.
     public private(set) var openedFormat: BookContentService.Format?
+    /// The same, as the server names one: which of the book's files a place here
+    /// is in.
+    var openedEdition: BookFormat? { openedFormat.flatMap { BookFormat(rawValue: $0.rawValue) } }
 
     /// Whether the reader has anything to say about this book's read-along
     /// while its ebook is open: a row in the menu, and on the Mac a toolbar
@@ -1956,10 +1960,13 @@ public final class ReaderModel {
             // first page turn saved that older place over the real one.
             do {
                 storedPlaceIsKnown = true
-                let server = try await ProgressService(client: session.client).current(for: book.uuid)
+                let server = try await ProgressService(client: session.client)
+                    .current(for: book.uuid, format: openedEdition)
                 onServerPlace?(server)
+                // The same place counts as this device's, which says more of it:
+                // the words there, and where on the page they are.
                 if let mine = book.settling(server).position,
-                   server.map({ mine.timestamp > $0.timestamp }) ?? true {
+                   server.map({ mine.timestamp >= $0.timestamp }) ?? true {
                     return mine
                 }
                 return server
@@ -3674,7 +3681,8 @@ public final class ReaderModel {
             loadStyleSheet: { sheets[$0] },
             isLiveLink: followsLinks ? { package.link($0, from: item.href) != nil } : nil,
         ).parse(xhtml: data, baseHref: item.href)
-        let layout = ChapterLayout(text: parsed.text, fragmentRanges: parsed.fragmentRanges, links: parsed.links)
+        let layout = ChapterLayout(
+            text: parsed.text, fragmentRanges: parsed.fragmentRanges, links: parsed.links, offsets: parsed.offsets)
         layout.layout(pageSize: pageSize)
         return layout
     }
@@ -3730,7 +3738,8 @@ public final class ReaderModel {
     static func offset(restoring locator: ReadiumLocator?, in layout: ChapterLayout) -> Int? {
         locator.flatMap {
             LocatorAnchoring.characterOffset(
-                for: $0, in: layout.attributedText.string, fragmentRanges: layout.fragmentRanges)
+                for: $0, in: layout.attributedText.string, fragmentRanges: layout.fragmentRanges,
+                offsets: layout.offsets)
         }
     }
 
@@ -4080,7 +4089,8 @@ public final class ReaderModel {
                 return .unreadable
             case let .success(result):
                 let layout = ChapterLayout(
-                    text: result.text, fragmentRanges: result.fragmentRanges, links: result.links)
+                    text: result.text, fragmentRanges: result.fragmentRanges, links: result.links,
+                    offsets: result.offsets)
                 layout.layout(pageSize: size)
                 landing = PreparedChapter(index: index, layout: layout)
                 return ChapterWalk.isEmpty(layout.attributedText.string) ? .empty : .content
@@ -4792,6 +4802,7 @@ public final class ReaderModel {
                 progression: chapterProgress,
                 totalProgression: overall,
                 charOffset: range.location,
+                sourceOffset: layout?.offsets.source(at: range.location),
             ),
             text: layout.flatMap {
                 LocatorAnchoring.quote(from: $0.attributedText.string, at: range.location,
@@ -5002,6 +5013,7 @@ public final class ReaderModel {
                 progression: chapterProgress,
                 totalProgression: overall,
                 charOffset: offset,
+                sourceOffset: layout.offsets.source(at: offset),
             ),
             text: LocatorAnchoring.quote(from: layout.attributedText.string, at: offset),
         )
@@ -5075,7 +5087,7 @@ public final class ReaderModel {
             accepted = await enqueuePosition(locator, timestamp, positionOrigin)
         } else if case let .server(session) = source {
             accepted = (try? await ProgressService(client: session.client)
-                .save(locator, for: book.uuid, timestamp: timestamp)) != nil
+                .save(locator, for: book.uuid, timestamp: timestamp, format: openedEdition)) != nil
         } else {
             // A local book with nowhere to keep its place: refused, so nothing
             // below records an anchor for a position that went nowhere.

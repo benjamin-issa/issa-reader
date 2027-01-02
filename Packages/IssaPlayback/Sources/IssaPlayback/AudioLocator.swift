@@ -33,14 +33,16 @@ public enum AudioLocator {
         let index = min(trackIndex, max(tracks.count - 1, 0))
         let track = tracks.indices.contains(index) ? tracks[index] : nil
         let trackStart = manifest.startTime(ofTrackAt: index)
-        let within = (track?.duration ?? 0) > 0
-            ? (bookProgress * manifest.totalDuration - trackStart) / (track?.duration ?? 1)
-            : 0
+        let seconds = bookProgress * manifest.totalDuration - trackStart
+        let within = (track?.duration ?? 0) > 0 ? seconds / (track?.duration ?? 1) : 0
         return ReadiumLocator(
             href: track?.href ?? "",
             type: track?.type ?? "audio/mpeg",
             title: track.map { chapterTitle.isEmpty ? manifest.title(of: $0, at: index) : chapterTitle },
             locations: .init(
+                // The seconds, which is all Storyteller 3 goes by; see
+                // `ReadiumLocator.fragment(atSeconds:)`.
+                fragments: ReadiumLocator.fragment(atSeconds: max(seconds, 0)).map { [$0] },
                 progression: (within.asProgression ?? 0),
                 totalProgression: bookProgress,
             ),

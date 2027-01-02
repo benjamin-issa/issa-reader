@@ -23,6 +23,7 @@ import com.benjaminissa.issareader.core.download.DownloadsInventory
 import com.benjaminissa.issareader.core.model.Annotation
 import com.benjaminissa.issareader.core.model.AudioAnchor
 import com.benjaminissa.issareader.core.model.AudiobookManifest
+import com.benjaminissa.issareader.core.model.BookFormat
 import com.benjaminissa.issareader.core.model.StandInMapping
 import com.benjaminissa.issareader.core.model.Book
 import com.benjaminissa.issareader.core.model.ReadiumLocator
@@ -4533,12 +4534,40 @@ class AppModel(
         val generation = catalogueGeneration
         enqueue(
             MutationQueue.Kind.POSITION, bookUuid,
-            MutationDrain.PositionPayload(locator, timestamp), MutationDrain.PositionPayload.serializer(),
+            MutationDrain.PositionPayload(locator, timestamp, edition(locator, bookUuid)),
+            MutationDrain.PositionPayload.serializer(),
             supersedes = timestamp,
         )
         if (catalogueGeneration != generation) return false
         advanceStatusIfUnset(locator, bookUuid)
         return catalogueGeneration == generation
+    }
+
+    /**
+     * Which of a book's files a place is in, for a server that has to be told.
+     *
+     * What is open says so itself. With nothing open, a place kept here and sent
+     * later goes by what it names: a sentence is a read-along's where the book has
+     * one, which is how the server reads the older kind of position too.
+     */
+    internal fun edition(locator: ReadiumLocator, bookUuid: String): BookFormat? {
+        val formats = catalogueBook(bookUuid)?.servableFormats.orEmpty()
+        if (locator.isAudioScaled) {
+            if (listeningBook?.uuid == bookUuid) {
+                return if (listeningFormat == BookContentService.Format.READALOUD) BookFormat.READALOUD else BookFormat.AUDIOBOOK
+            }
+            return listOf(BookFormat.AUDIOBOOK, BookFormat.READALOUD).firstOrNull { it in formats }
+        }
+        readers[bookUuid]?.openedBookFormat?.let { return it }
+        if (locator.sentenceId != null && BookFormat.READALOUD in formats) return BookFormat.READALOUD
+        return listOf(BookFormat.EBOOK, BookFormat.READALOUD).firstOrNull { it in formats }
+    }
+
+    /** The edition to ask for a book's place in: the one open, or the one it would open in. */
+    private fun editionToAskAbout(bookUuid: String): BookFormat? {
+        readers[bookUuid]?.openedBookFormat?.let { return it }
+        val formats = catalogueBook(bookUuid)?.servableFormats.orEmpty()
+        return listOf(BookFormat.READALOUD, BookFormat.EBOOK, BookFormat.AUDIOBOOK).firstOrNull { it in formats }
     }
 
     /**
@@ -4592,9 +4621,10 @@ class AppModel(
         val generation = catalogueGeneration
         var answered = false
         var theirs: StoredPosition? = null
+        val edition = editionToAskAbout(bookUuid)
         BoundedWait.run(latestPlaceWait, scope) {
             runCatchingCancellable {
-                theirs = ProgressService(session.client).current(bookUuid)
+                theirs = ProgressService(session.client).current(bookUuid, edition)
                 answered = true
             }
         }
@@ -4781,7 +4811,15 @@ class AppModel(
         val generation = catalogueGeneration
         val fence = unsentFence()
         val askedAt = ProgressService.now()
-        val fresh = runCatchingCancellable { LibraryService(session.client).book(book.uuid) } ?: return
+        val fetched = runCatchingCancellable { LibraryService(session.client).book(book.uuid) } ?: return
+        // The book carries its place as the older kind of position, and on a
+        // server that keeps another beside it, either can be the newer.
+        val edition = editionToAskAbout(book.uuid)
+        val fresh = if (edition == null) {
+            fetched
+        } else {
+            fetched.copy(position = ProgressService(session.client).newest(book.uuid, edition, fetched.position))
+        }
         if (catalogueGeneration != generation) return
         // Resolved after the suspension: `books` can be replaced during it.
         val index = books.indexOfFirst { it.uuid == book.uuid }
@@ -4991,6 +5029,7 @@ class AppModel(
                 type = place.track.type ?: "audio/mpeg",
                 title = manifest.title(place.track, place.trackIndex),
                 locations = ReadiumLocator.Locations(
+                    fragments = ReadiumLocator.timeFragment(place.offset)?.let { listOf(it) },
                     progression = (if (duration > 0) place.offset / duration else 0.0).asProgression ?: 0.0,
                     totalProgression = place.totalProgression,
                 ),
@@ -5008,17 +5047,16 @@ class AppModel(
             val track = tracks.getOrNull(index)
             val trackStart = coordinator.manifest.startTime(index)
             val trackDuration = track?.duration ?: 0.0
-            val within = if (trackDuration > 0) {
-                (coordinator.bookProgress * coordinator.totalDuration - trackStart) / trackDuration
-            } else {
-                0.0
-            }
+            val seconds = coordinator.bookProgress * coordinator.totalDuration - trackStart
+            val within = if (trackDuration > 0) seconds / trackDuration else 0.0
             val chapter = coordinator.chapterTitle
             return ReadiumLocator(
                 href = track?.href ?: "",
                 type = track?.type ?: "audio/mpeg",
                 title = track?.let { if (chapter.isEmpty()) coordinator.manifest.title(it, index) else chapter },
                 locations = ReadiumLocator.Locations(
+                    // The seconds, which is all Storyteller 3 goes by.
+                    fragments = ReadiumLocator.timeFragment(maxOf(seconds, 0.0))?.let { listOf(it) },
                     progression = within.asProgression ?: 0.0,
                     totalProgression = coordinator.bookProgress,
                 ),

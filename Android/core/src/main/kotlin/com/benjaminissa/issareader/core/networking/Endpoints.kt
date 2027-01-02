@@ -90,6 +90,12 @@ object Endpoint {
          * have passed `CoverReference.isUsable`: it lands in a URL path.
          */
         fun image(sha256: String): String = "/api/v2/images/$sha256"
+
+        /**
+         * A reading place as `ProgressDocument` has it, for one edition of the
+         * book (`format`). Listed by `/server/public` as `progress-sync/v3`.
+         */
+        fun progress(uuid: String): String = "/api/v3/books/$uuid/progress"
         const val homeSections = "/api/v2/home/sections"
         const val shelves = "/api/v2/shelves"
         const val sidebar = "/api/v2/sidebar"

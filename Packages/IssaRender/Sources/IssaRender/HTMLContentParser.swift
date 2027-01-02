@@ -35,6 +35,9 @@ public struct HTMLContentParser {
         /// The links a tap can follow, in reading order. Empty unless the
         /// parser was given `isLiveLink`.
         public let links: [ChapterLink]
+        /// Where each character of `text` is in the file it was drawn from, as
+        /// Storyteller 3.0 counts one.
+        public let offsets: TextOffsetMap
         /// Structure this parser could not represent faithfully.
         public let complexity: ChapterComplexity
     }
@@ -170,13 +173,14 @@ public struct HTMLContentParser {
         var ranges: [String: NSRange] = [:]
         var complexity = ChapterComplexity()
         var links = LinkTally()
+        var source = TextOffsetMap.Tally()
         var context = Context(
             style: style, baseHref: baseHref, sheet: Self.styleSheet(
                 for: document, baseHref: baseHref, load: loadStyleSheet))
         for element in elements {
             render(
                 node: element, into: output, ranges: &ranges, links: &links,
-                complexity: &complexity, context: &context)
+                source: &source, complexity: &complexity, context: &context)
         }
 
         // Trimming the ends shifts every recorded range, so they move with it;
@@ -203,6 +207,7 @@ public struct HTMLContentParser {
             text: trimmed, fragmentRanges: adjusted,
             links: links.found.compactMap { Self.trimmed($0, by: offset, in: words) }
                 .sorted { $0.ordinal < $1.ordinal },
+            offsets: source.finished(trimming: offset, to: trimmed.length),
             complexity: complexity)
     }
 
@@ -307,6 +312,7 @@ public struct HTMLContentParser {
         into output: NSMutableAttributedString,
         ranges: inout [String: NSRange],
         links: inout LinkTally,
+        source: inout TextOffsetMap.Tally,
         complexity: inout ChapterComplexity,
         context: inout Context,
     ) {
@@ -323,6 +329,7 @@ public struct HTMLContentParser {
             // silently linearised by the native path instead of being routed to
             // a web view, and its interactive content dropped with no fallback.
             if node.name.lowercased() == "script" { complexity.hasScripting = true }
+            source.pass(over: node)
             return
 
         case "b", "strong":
@@ -358,12 +365,16 @@ public struct HTMLContentParser {
             }
 
         case "br":
+            source.draw(at: output.length)
+            source.pass(over: node)
             output.append(NSAttributedString(string: "\n", attributes: attributes(for: context)))
             return
 
         case "img", "image":
             complexity.imageCount += 1
             appendImage(node: node, to: output, context: child)
+            if output.length > start { source.draw(at: start) }
+            source.pass(over: node)
             // Not a bare `return`: an id on the image itself — a contents
             // entry's `#plate-3`, a hand-made overlay's `<par>` — is as much a
             // place in the chapter as one on a sentence, and returning before
@@ -454,20 +465,23 @@ public struct HTMLContentParser {
         // element exists to preserve — nested <pre><code> worked while a bare
         // <pre> (Gutenberg's poetry markup) lost every line break.
         if !node.text.isEmpty {
-            append(node.text, to: output, context: child)
+            append(node.text, to: output, source: &source, context: child)
+        } else if node.children.isEmpty {
+            source.pass(over: node)
         }
 
         for sub in node.children {
             render(
                 node: sub, into: output, ranges: &ranges, links: &links,
-                complexity: &complexity, context: &child)
+                source: &source, complexity: &complexity, context: &child)
             // Text following a child element belongs to this element.
             if !sub.tail.isEmpty {
-                append(sub.tail, to: output, context: child)
+                append(sub.tail, to: output, source: &source, context: child)
             }
         }
 
         if Self.isBlock(node.name) {
+            source.draw(at: output.length)
             appendParagraphBreak(to: output, context: child)
         }
 
@@ -593,13 +607,15 @@ public struct HTMLContentParser {
     /// computed correctly and then ignored, and a blockquote's first line lost
     /// its indent whenever the source had a newline before it.
     private func append(
-        _ text: String, to output: NSMutableAttributedString, context: Context,
+        _ text: String, to output: NSMutableAttributedString,
+        source: inout TextOffsetMap.Tally, context: Context,
     ) {
         if context.isPreformatted {
+            source.draw(at: output.length)
+            source.pass(text.utf16.count)
             output.append(NSAttributedString(string: text, attributes: attributes(for: context)))
             return
         }
-        var collapsed = Self.collapseWhitespace(text)
         // Only at the start of a block. A lone space between two inline
         // elements is real, and dropping that one would run two words together.
         //
@@ -607,9 +623,22 @@ public struct HTMLContentParser {
         // no-break space and its relatives, and a book that opens a line with
         // one is asking for it.
         let string = output.string as NSString
+        var steps: [(drawn: Int, read: Int)] = []
+        var collapsed = Self.collapseWhitespace(text) { steps.append(($0, $1)) }
+        var dropped = 0
         if string.length == 0 || string.hasSuffix("\n") {
+            let whole = collapsed.utf16.count
             collapsed = String(collapsed.drop(while: { $0 == " " }))
+            dropped = whole - collapsed.utf16.count
         }
+        if !collapsed.isEmpty {
+            for step in steps {
+                // What was dropped leaves the character after it first.
+                let short = max(dropped - step.drawn, 0)
+                source.draw(at: string.length + step.drawn + short - dropped, from: step.read + short)
+            }
+        }
+        source.pass(text.utf16.count)
         guard !collapsed.isEmpty else { return }
         output.append(NSAttributedString(string: collapsed, attributes: attributes(for: context)))
     }
@@ -789,18 +818,40 @@ public struct HTMLContentParser {
     /// into an ordinary space — losing exactly the line-breaking behaviour the
     /// author asked for, in places like "Chapter 1" or "10 km" where a break
     /// would read badly.
-    static func collapseWhitespace(_ text: String) -> String {
+    ///
+    /// - Parameter stepping: told where the result and `text` stop moving in
+    ///   step: how many UTF-16 units came before the next character kept, in
+    ///   each. Always told of the first.
+    static func collapseWhitespace(
+        _ text: String, stepping: (_ drawn: Int, _ read: Int) -> Void = { _, _ in },
+    ) -> String {
         var result = ""
-        result.reserveCapacity(text.count)
+        result.reserveCapacity(text.utf8.count)
         var lastWasSpace = false
+        var drawn = 0
+        var read = 0
+        var behind: Int?
+        func keep() {
+            guard behind != read - drawn else { return }
+            behind = read - drawn
+            stepping(drawn, read)
+        }
         for character in text {
+            let units = character.utf16.count
             if character.isWhitespace, !Self.nonCollapsing.contains(character) {
-                if !lastWasSpace { result.append(" ") }
+                if !lastWasSpace {
+                    keep()
+                    result.append(" ")
+                    drawn += 1
+                }
                 lastWasSpace = true
             } else {
+                keep()
                 result.append(character)
+                drawn += units
                 lastWasSpace = false
             }
+            read += units
         }
         return result
     }

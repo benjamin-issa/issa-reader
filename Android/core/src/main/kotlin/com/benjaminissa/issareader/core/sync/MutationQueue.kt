@@ -3,6 +3,7 @@ package com.benjaminissa.issareader.core.sync
 import com.benjaminissa.issareader.core.IssaJson
 import com.benjaminissa.issareader.core.diagnostics.IssaLog
 import com.benjaminissa.issareader.core.instantOfEpochSeconds
+import com.benjaminissa.issareader.core.model.BookFormat
 import com.benjaminissa.issareader.core.model.ReadiumLocator
 import com.benjaminissa.issareader.core.model.User
 import com.benjaminissa.issareader.core.networking.ApiClient
@@ -444,8 +445,13 @@ class MutationQueue(store: LibraryStore, private val io: CoroutineDispatcher = D
 
 /** Sends what the queue holds, and keeps what it cannot send. */
 class MutationDrain(private val queue: MutationQueue, private val client: ApiClient) {
+    /**
+     * @property format the edition the place is in, which a Storyteller 3 server
+     *   has to be told. Null in a row an older build queued, which goes as it
+     *   would have.
+     */
     @Serializable
-    data class PositionPayload(val locator: ReadiumLocator, val timestamp: Double)
+    data class PositionPayload(val locator: ReadiumLocator, val timestamp: Double, val format: BookFormat? = null)
 
     @Serializable
     data class StatusPayload(val status: String)
@@ -683,7 +689,7 @@ class MutationDrain(private val queue: MutationQueue, private val client: ApiCli
         when (item.kind) {
             MutationQueue.Kind.POSITION -> {
                 val payload = IssaJson.decodeFromString(PositionPayload.serializer(), text)
-                client.post(Endpoint.positions(item.bookUuid), payload, PositionPayload.serializer())
+                ProgressService.send(client, payload.locator, item.bookUuid, payload.timestamp, payload.format)
             }
             MutationQueue.Kind.STATUS -> {
                 val payload = IssaJson.decodeFromString(StatusPayload.serializer(), text)

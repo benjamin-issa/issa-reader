@@ -16,13 +16,17 @@ public enum LocatorAnchoring {
     ///   - locator: the stored position.
     ///   - text: the chapter as rendered now.
     ///   - fragmentRanges: element id → range, from the parser.
+    ///   - offsets: where each character is in the chapter's file, from the
+    ///     parser: what a place Storyteller worked out is measured in.
     public static func characterOffset(
         for locator: ReadiumLocator,
         in text: String,
         fragmentRanges: [String: NSRange],
+        offsets: TextOffsetMap = .init(),
     ) -> Int? {
         let length = (text as NSString).length
         guard length > 0 else { return nil }
+        let recorded = recordedOffset(in: locator, offsets: offsets)
 
         // 1. The narrated sentence id. Exact, and stable across renderings,
         //    because it comes from the markup rather than from the layout.
@@ -48,7 +52,7 @@ public enum LocatorAnchoring {
         //    words are not inside it, and it lands on the sentence's start as it
         //    always did.
         if let fragment = locator.sentenceID, let range = fragmentRanges[fragment] {
-            let offset = locator.locations?.charOffset
+            let offset = recorded
             if let quote = locator.text?.highlight,
                let found = nearestOccurrence(
                    of: quote, in: text, near: offset ?? range.location,
@@ -69,7 +73,7 @@ public enum LocatorAnchoring {
         // 3. The offset we recorded, if the chapter is still roughly that long.
         //    A wildly different length means a different revision of the file,
         //    where a raw index would point somewhere arbitrary.
-        if let offset = locator.locations?.charOffset, offset >= 0, offset < length {
+        if let offset = recorded, offset >= 0, offset < length {
             return offset
         }
 
@@ -91,8 +95,9 @@ public enum LocatorAnchoring {
     /// without both, which another app wrote, goes by its sentence.
     public static func lineOffset(
         for locator: ReadiumLocator, in text: String, fragmentRanges: [String: NSRange],
+        offsets: TextOffsetMap = .init(),
     ) -> Int? {
-        if let offset = locator.locations?.charOffset, let quote = locator.text?.highlight,
+        if let offset = recordedOffset(in: locator, offsets: offsets), let quote = locator.text?.highlight,
            let found = nearestOccurrence(of: quote, in: text, near: offset, before: locator.text?.before)
         {
             // The quote was trimmed. When there is nothing but the space that
@@ -105,7 +110,17 @@ public enum LocatorAnchoring {
             }
             return found.location
         }
-        return characterOffset(for: locator, in: text, fragmentRanges: fragmentRanges)
+        return characterOffset(for: locator, in: text, fragmentRanges: fragmentRanges, offsets: offsets)
+    }
+
+    /// The character a locator recorded, in the chapter as drawn.
+    ///
+    /// This app's own places say so outright. One Storyteller 3.0 worked out, for
+    /// a place saved in another app, says where it is in the file, which is
+    /// further on than the same number of characters on the page: taken for one,
+    /// it opened the book ahead of where the reader had got to.
+    static func recordedOffset(in locator: ReadiumLocator, offsets: TextOffsetMap) -> Int? {
+        locator.locations?.charOffset ?? locator.locations?.sourceOffset.flatMap { offsets.text(at: $0) }
     }
 
     /// The character a progression names in text of `length`, or nil when the

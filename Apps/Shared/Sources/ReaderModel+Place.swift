@@ -98,12 +98,14 @@ struct ChapterWords {
     let text: String
     let length: Int
     let fragmentRanges: [String: NSRange]
+    let offsets: TextOffsetMap
 
     @MainActor init(chapter: Int, layout: ChapterLayout) {
         self.chapter = chapter
         text = layout.attributedText.string
         length = layout.attributedText.length
         fragmentRanges = layout.fragmentRanges
+        offsets = layout.offsets
     }
 }
 
@@ -215,7 +217,7 @@ extension ReaderModel {
                     title: title(inSpineItem: index, atOffset: range.location, among: words.fragmentRanges),
                     locations: .init(
                         fragments: [entry.fragmentID], progression: within, totalProgression: overall,
-                        charOffset: range.location),
+                        charOffset: range.location, sourceOffset: words.offsets.source(at: range.location)),
                     text: LocatorAnchoring.quote(from: words.text, at: range.location)),
                 chapter: index, offset: range.location, characters: range, overall: overall, hasVoice: true,
                 readTo: .init(

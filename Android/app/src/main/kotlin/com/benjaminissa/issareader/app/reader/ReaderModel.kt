@@ -17,6 +17,7 @@ import com.benjaminissa.issareader.core.download.ReadAlongTipPolicy
 import com.benjaminissa.issareader.core.model.Annotation
 import com.benjaminissa.issareader.core.model.AudioAnchor
 import com.benjaminissa.issareader.core.model.Book
+import com.benjaminissa.issareader.core.model.BookFormat
 import com.benjaminissa.issareader.core.model.LocalBookFiles
 import com.benjaminissa.issareader.core.model.ReadingProgress
 import com.benjaminissa.issareader.core.model.ReadiumLocator
@@ -515,12 +516,12 @@ class ReaderModel(
         if (held != null) {
             val layout = held.page?.layout ?: return false
             if (index != held.place.chapter) return false
-            val offset = restoring?.let { LocatorAnchoring.characterOffset(it, layout.text, layout.fragmentRanges) } ?: 0
+            val offset = restoring?.let { LocatorAnchoring.characterOffset(it, layout.text, layout.fragmentRanges, layout.offsets) } ?: 0
             return offset == held.place.range.location || offset in held.place.range
         }
         if (index != chapterIndex) return false
         val layout = layout ?: return false
-        val offset = restoring?.let { LocatorAnchoring.characterOffset(it, layout.text, layout.fragmentRanges) }
+        val offset = restoring?.let { LocatorAnchoring.characterOffset(it, layout.text, layout.fragmentRanges, layout.offsets) }
         if (scrolls) return isInView(offset ?: 0)
         val page = offset?.let { layout.pageContainingOffset(it) }?.index ?: 0
         return isShown(page)
@@ -1886,10 +1887,12 @@ class ReaderModel(
         is Source.Local -> loadStoredPosition?.invoke() ?: book.position
         is Source.Server -> try {
             storedPlaceIsKnown = true
-            val server = ProgressService(source.session.client).current(book.uuid)
+            val server = ProgressService(source.session.client).current(book.uuid, openedBookFormat)
             onServerPlace?.invoke(server)
             val mine = book.settling(server).position
-            if (mine != null && (server?.let { mine.timestamp > it.timestamp } ?: true)) mine else server
+            // The same place counts as this device's, which says more of it: the
+            // words there, and where on the page they are.
+            if (mine != null && (server?.let { mine.timestamp >= it.timestamp } ?: true)) mine else server
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -1929,6 +1932,10 @@ class ReaderModel(
      */
     var openedFormat: BookContentService.Format? by mutableStateOf(null)
         private set
+
+    /** The same, as the server names one: which of the book's files a place here is in. */
+    internal val openedBookFormat: BookFormat?
+        get() = openedFormat?.let { opened -> BookFormat.entries.firstOrNull { it.rawValue == opened.rawValue } }
 
     /**
      * Whether the reader has anything to say about this book's read-along
@@ -3390,7 +3397,7 @@ class ReaderModel(
         reflowPlace = null
         layoutKey = key
         anchorAnnotations()
-        val offset = restoring?.let { exactOffset(it, layout) ?: LocatorAnchoring.characterOffset(it, layout.text, layout.fragmentRanges) }
+        val offset = restoring?.let { exactOffset(it, layout) ?: LocatorAnchoring.characterOffset(it, layout.text, layout.fragmentRanges, layout.offsets) }
         val page = when {
             // Back onto the chapter's last spread: its last two pages, in a spread.
             onLastPage -> maxOf(layout.pages.size - maxOf(pagesShown, 1), 0)
@@ -4109,6 +4116,7 @@ class ReaderModel(
                 progression = chapterProgress,
                 totalProgression = overall,
                 charOffset = range.location,
+                sourceOffset = layout?.offsets?.source(range.location),
             ),
             text = layout?.let { LocatorAnchoring.quote(it.text, range.location, minOf(range.length, 200)) },
         )
@@ -4246,6 +4254,7 @@ class ReaderModel(
                 progression = chapterProgress,
                 totalProgression = epubPackage.bookProgress(chapterIndex, chapterProgress),
                 charOffset = offset,
+                sourceOffset = layout.offsets.source(offset),
             ),
             text = LocatorAnchoring.quote(layout.text, offset),
         )
@@ -4408,7 +4417,7 @@ class ReaderModel(
             when {
                 enqueue != null -> enqueue(locator, timestamp, saving.origin)
                 session != null -> try {
-                    ProgressService(session.client).save(locator, book.uuid, timestamp) != null
+                    ProgressService(session.client).save(locator, book.uuid, timestamp, openedBookFormat) != null
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
