@@ -147,14 +147,13 @@ class RatingContractTest {
     /** A rating write encodes only the fields that were set. */
     @Test
     fun encodesSparsely() {
-        val onlyScore = LibraryMutationService.Rating(rating = 4.0)
-        val json = IssaJson.parseToJsonElement(
-            IssaJson.encodeToString(LibraryMutationService.Rating.serializer(), onlyScore),
-        ).jsonObject
+        val json = LibraryMutationService.RatingBody(PersonalRating(rating = 4.0), setOf(PersonalRating.Field.RATING)).json
         assertEquals(4.0, json["rating"]!!.jsonPrimitive.double, 0.0)
         // The server answers 405, not 400, for a body it dislikes, so sending
         // an explicit null review where none was given is worth avoiding.
         assertNull(json["review"])
+        // Nor does Storyteller 2, which has no scores, hear of them.
+        assertEquals(1, json.size)
     }
 
     /** Decodes the full row the server returns. */
@@ -166,7 +165,7 @@ class RatingContractTest {
              "rating":4,"review":null,
              "createdAt":"2026-08-30 09:13:48","updatedAt":"2026-08-30 09:13:48"}
         """.trimIndent()
-        val rating = IssaJson.decodeFromString(LibraryMutationService.Rating.serializer(), json)
+        val rating = IssaJson.decodeFromString(PersonalRating.serializer(), json)
         assertEquals(4.0, rating.rating!!, 0.0)
         assertNull(rating.review)
     }

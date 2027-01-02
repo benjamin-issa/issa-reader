@@ -4,6 +4,7 @@ import com.benjaminissa.issareader.core.IssaJson
 import com.benjaminissa.issareader.core.diagnostics.IssaLog
 import com.benjaminissa.issareader.core.instantOfEpochSeconds
 import com.benjaminissa.issareader.core.model.BookFormat
+import com.benjaminissa.issareader.core.model.PersonalRating
 import com.benjaminissa.issareader.core.model.ReadiumLocator
 import com.benjaminissa.issareader.core.model.User
 import com.benjaminissa.issareader.core.networking.ApiClient
@@ -12,14 +13,16 @@ import com.benjaminissa.issareader.core.networking.StorytellerError
 import com.benjaminissa.issareader.core.store.LibraryStore
 import com.benjaminissa.issareader.core.store.SqliteDatabase
 import com.benjaminissa.issareader.core.toEpochSecondsDouble
+import java.time.Instant
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
-import java.time.Instant
 
 /**
  * Writes that have not reached the server yet.
@@ -79,6 +82,9 @@ class MutationQueue(store: LibraryStore, private val io: CoroutineDispatcher = D
      * instead of a silent loss.
      */
     private val db = SqliteDatabase(store.url.path, busyTimeoutMillis = 5000)
+
+    /** One change to a rating at a time: each reads what is waiting, and adds to it. */
+    private val ratingLock = Mutex()
 
     /**
      * The drain's bookkeeping below — whether a drain holds it, who waits,
@@ -330,6 +336,29 @@ class MutationQueue(store: LibraryStore, private val io: CoroutineDispatcher = D
     private class Existing(val ordering: Double?, val attempts: Int, val createdAt: Double, val payload: ByteArray)
 
     /**
+     * Records a change to a rating, with whatever else about it is still
+     * waiting to be sent.
+     *
+     * The queue keeps one rating per book, the newest. That was the whole of it
+     * while stars were all there was: a review written offline and then a star
+     * tapped would have been sent as the star alone.
+     */
+    suspend fun enqueueRating(change: MutationDrain.RatingPayload, bookUuid: String): Boolean = ratingLock.withLock {
+        val serializer = MutationDrain.RatingPayload.serializer()
+        val waiting = withContext(io) {
+            if (retired) throw Retired()
+            db.read { db ->
+                db.queryOne(
+                    "SELECT payload FROM mutation WHERE bookUUID = ? AND kind = ?", bookUuid, Kind.RATING.rawValue,
+                ) { it.blob("payload") }
+            }
+        }
+        val earlier = waiting?.let { runCatching { IssaJson.decodeFromString(serializer, it.decodeToString()) }.getOrNull() }
+        val whole = earlier?.let(change::following) ?: change
+        enqueue(Kind.RATING, bookUuid, IssaJson.encodeToString(serializer, whole).encodeToByteArray())
+    }
+
+    /**
      * How new the queued row is, from its column or from its payload.
      *
      * The guard above used to read only the `ordering` column, which silently
@@ -457,7 +486,35 @@ class MutationDrain(private val queue: MutationQueue, private val client: ApiCli
     data class StatusPayload(val status: String)
 
     @Serializable
-    data class RatingPayload(val rating: Double?)
+    data class RatingPayload(
+        val rating: Double? = null,
+        val review: String? = null,
+        val dimensions: Map<String, Double>? = null,
+        /** Null in a row an older build queued, which knew only of stars. */
+        val fields: Set<PersonalRating.Field>? = null,
+    ) {
+        constructor(values: PersonalRating, changing: Set<PersonalRating.Field>) :
+            this(values.rating, values.words, values.scores.ifEmpty { null }, changing)
+
+        internal val values: PersonalRating get() = PersonalRating(rating, review, dimensions)
+        internal val changed: Set<PersonalRating.Field> get() = fields ?: setOf(PersonalRating.Field.RATING)
+
+        /**
+         * This change after one still waiting to be sent: both, and this one's
+         * word where they are about the same part.
+         */
+        internal fun following(earlier: RatingPayload): RatingPayload {
+            val kept = earlier.changed - changed
+            return RatingPayload(
+                PersonalRating(
+                    rating = if (PersonalRating.Field.RATING in kept) earlier.rating else rating,
+                    review = if (PersonalRating.Field.REVIEW in kept) earlier.review else review,
+                    dimensions = if (PersonalRating.Field.DIMENSIONS in kept) earlier.dimensions else dimensions,
+                ),
+                changed + earlier.changed,
+            )
+        }
+    }
 
     /**
      * Attempts every pending write, oldest first.
@@ -697,16 +754,7 @@ class MutationDrain(private val queue: MutationQueue, private val client: ApiCli
             }
             MutationQueue.Kind.RATING -> {
                 val payload = IssaJson.decodeFromString(RatingPayload.serializer(), text)
-                val rating = payload.rating
-                if (rating != null) {
-                    client.put(
-                        Endpoint.rating(item.bookUuid),
-                        LibraryMutationService.Rating(rating = rating),
-                        LibraryMutationService.Rating.serializer(),
-                    )
-                } else {
-                    client.delete(Endpoint.rating(item.bookUuid))
-                }
+                LibraryMutationService(client).setRating(payload.values, payload.changed, item.bookUuid)
             }
         }
     }

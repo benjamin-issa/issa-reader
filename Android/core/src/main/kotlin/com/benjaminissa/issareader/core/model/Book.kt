@@ -72,6 +72,10 @@ data class Book(
     val alignedAt: FlexibleDate? = null,
     val alignedWith: String? = null,
     val alignedByStorytellerVersion: String? = null,
+    /** How well the read-along came out. 3.x only. */
+    val alignmentSummary: AlignmentSummary? = null,
+    /** What a 3.x server is doing to the book now. 2.x says it on `readaloud`. */
+    val processingJob: ProcessingJob? = null,
 
     val createdAt: FlexibleDate? = null,
     val updatedAt: FlexibleDate? = null,

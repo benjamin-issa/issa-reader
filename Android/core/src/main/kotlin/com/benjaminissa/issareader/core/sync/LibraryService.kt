@@ -1,8 +1,11 @@
 package com.benjaminissa.issareader.core.sync
 
+import com.benjaminissa.issareader.core.IssaJson
 import com.benjaminissa.issareader.core.diagnostics.IssaLog
 import com.benjaminissa.issareader.core.model.Book
 import com.benjaminissa.issareader.core.model.CoverReference
+import com.benjaminissa.issareader.core.model.PersonalRating
+import com.benjaminissa.issareader.core.model.RatingDimension
 import com.benjaminissa.issareader.core.model.Status
 import com.benjaminissa.issareader.core.model.isBareUuid
 import com.benjaminissa.issareader.core.model.roundedHalfAwayFromZero
@@ -11,12 +14,14 @@ import com.benjaminissa.issareader.core.networking.Endpoint
 import com.benjaminissa.issareader.core.networking.QueryItem
 import com.benjaminissa.issareader.core.networking.StorytellerError
 import com.benjaminissa.issareader.core.toEpochSecondsDouble
+import java.text.Normalizer
+import java.time.Instant
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
-import java.text.Normalizer
-import java.time.Instant
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 /**
  * Reads the catalogue, and the covers that go with it.
@@ -46,28 +51,43 @@ class LibraryService(private val client: ApiClient) {
 
     suspend fun statuses(): List<Status> = client.get(Endpoint.statuses, ListSerializer(Status.serializer()))
 
-    @Serializable
-    private data class RatingRow(val bookUuid: String? = null, val rating: Double? = null)
-
     /**
-     * This user's ratings, as book uuid to score.
+     * What this user thinks of each book they have said anything about: book
+     * uuid to rating.
      *
      * One request for the whole library rather than one per book — the detail
      * screen and the library grid both want them.
      *
-     * Each put on the five-star scale here, where it arrives: from this map a
-     * rating is persisted, reloaded at every launch and handed to every
-     * surface that draws stars. See [StarRating].
+     * Each put on the five-star scale here, where it arrives ([PersonalRating]
+     * does it as it is decoded): from this map a rating is persisted, reloaded
+     * at every launch and handed to every surface that draws stars. See
+     * [StarRating].
      */
-    suspend fun myRatings(): Map<String, Double> {
-        val rows = client.get(Endpoint.userRatings, ListSerializer(RatingRow.serializer()))
-        val result = mutableMapOf<String, Double>()
-        for (row in rows) {
-            val uuid = row.bookUuid ?: continue
-            val rating = row.rating?.let(StarRating::clamped) ?: continue
-            result[uuid] = rating
+    suspend fun myRatings(): Map<String, PersonalRating> {
+        val rows = client.get(Endpoint.userRatings, ListSerializer(JsonObject.serializer()))
+        return buildMap {
+            for (row in rows) {
+                val uuid = (row["bookUuid"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: continue
+                val rating = IssaJson.decodeFromJsonElement(PersonalRating.serializer(), row)
+                if (!rating.isEmpty) put(uuid, rating)
+            }
         }
-        return result
+    }
+
+    @Serializable
+    private data class UserSettings(val ratingDimensions: List<RatingDimension>? = null)
+
+    /**
+     * The categories this user scores books in, on 3.x: their own, or the
+     * server's where they have chosen none.
+     *
+     * @return null from a server that has no such thing.
+     */
+    suspend fun ratingDimensions(): List<RatingDimension>? = try {
+        client.get(Endpoint.V3.userSettings, UserSettings.serializer()).ratingDimensions?.takeIf { it.isNotEmpty() }
+            ?: RatingDimension.standard
+    } catch (_: StorytellerError.NotFound) {
+        null
     }
 
     suspend fun book(uuid: String): Book = refusingUnsafeIdentifier(client.get(Endpoint.book(uuid), Book.serializer()))

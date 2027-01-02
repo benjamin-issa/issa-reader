@@ -10,7 +10,24 @@ data class User(
     val username: String? = null,
     val email: String? = null,
     val permissions: Permissions? = null,
-)
+    /**
+     * 3.x only: an account on a server set up for showing, which takes no
+     * changes from anyone.
+     */
+    val readOnly: Boolean? = null,
+) {
+    /** Whether the account may start and stop the making of read-alongs. */
+    val canMakeReadAlongs: Boolean get() = readOnly != true && permissions?.bookProcess == true
+
+    /**
+     * Whether it may see the library, which on 3.x is also leave to keep
+     * shelves of its own.
+     */
+    val canKeepShelves: Boolean get() = permissions?.bookList != false
+
+    /** Whether anything it changes is kept. Every account may rate and review. */
+    val canChangeThings: Boolean get() = readOnly != true
+}
 
 /**
  * What the server will let this user do. Every v2 route self-gates on one of

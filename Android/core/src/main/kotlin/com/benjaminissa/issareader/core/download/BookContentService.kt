@@ -5,6 +5,7 @@ import com.benjaminissa.issareader.core.StorageRoot
 import com.benjaminissa.issareader.core.diagnostics.IssaLog
 import com.benjaminissa.issareader.core.model.AudiobookManifest
 import com.benjaminissa.issareader.core.model.Book
+import com.benjaminissa.issareader.core.model.hasFinishedReadalong
 import com.benjaminissa.issareader.core.model.isBareUuid
 import com.benjaminissa.issareader.core.model.safePathComponent
 import com.benjaminissa.issareader.core.networking.ApiClient
@@ -238,7 +239,7 @@ class BookContentService(private val client: ApiClient, cacheDirectory: File? = 
         fun preferredReadingFormat(book: Book): Format? {
             val readaloudUsable = servesReadaloud(book)
             val ebookUsable = book.ebook != null && book.ebook.missing != true
-            if (readaloudUsable && book.readaloud?.isAligned == true) return Format.READALOUD
+            if (readaloudUsable && book.hasFinishedReadalong) return Format.READALOUD
             if (ebookUsable) return Format.EBOOK
             if (readaloudUsable) return Format.READALOUD
             return null
@@ -258,7 +259,7 @@ class BookContentService(private val client: ApiClient, cacheDirectory: File? = 
          * same megabytes, and no voice at the end of them.
          */
         fun servesAlignedReadaloud(book: Book): Boolean =
-            servesReadaloud(book) && book.readaloud?.isAligned == true
+            servesReadaloud(book) && book.hasFinishedReadalong
 
         /**
          * The same, for a caller with its own view of the disk: `AppModel`

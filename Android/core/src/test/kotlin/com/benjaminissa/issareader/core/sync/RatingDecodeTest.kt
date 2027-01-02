@@ -49,7 +49,7 @@ class RatingDecodeTest {
 
         val ratings = LibraryService(client).myRatings()
 
-        assertEquals(mapOf("huge" to 5.0, "negative" to 0.0, "over" to 5.0, "fine" to 4.0), ratings)
+        assertEquals(mapOf("huge" to 5.0, "negative" to 0.0, "over" to 5.0, "fine" to 4.0), ratings.mapValues { it.value.rating })
     }
 
     /** Whole stars are safe for any number at all. */

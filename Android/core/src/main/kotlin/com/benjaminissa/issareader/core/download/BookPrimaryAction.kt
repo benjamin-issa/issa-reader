@@ -3,6 +3,7 @@ package com.benjaminissa.issareader.core.download
 import com.benjaminissa.issareader.core.model.Book
 import com.benjaminissa.issareader.core.model.ByteCountText
 import com.benjaminissa.issareader.core.model.ReadingProgress
+import com.benjaminissa.issareader.core.model.hasFinishedReadalong
 
 /**
  * The one control a book screen offers, and what it currently means.
@@ -81,7 +82,7 @@ data class BookPrimaryAction(
      * being aligned is a promise the reader finds broken by tapping.
      */
     fun includesNarration(book: Book): Boolean =
-        format == BookContentService.Format.READALOUD && book.readaloud?.isAligned == true
+        format == BookContentService.Format.READALOUD && book.hasFinishedReadalong
 
     val fraction: Double?
         get() = when (val kind = kind) {

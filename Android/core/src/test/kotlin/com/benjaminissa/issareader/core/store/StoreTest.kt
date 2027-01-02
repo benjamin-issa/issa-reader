@@ -8,10 +8,16 @@ import com.benjaminissa.issareader.core.model.Annotation
 import com.benjaminissa.issareader.core.model.AudioAnchor
 import com.benjaminissa.issareader.core.model.Book
 import com.benjaminissa.issareader.core.model.Creator
+import com.benjaminissa.issareader.core.model.PersonalRating
+import com.benjaminissa.issareader.core.model.RatingDimension
 import com.benjaminissa.issareader.core.model.ReadiumLocator
+import com.benjaminissa.issareader.core.model.Shelf
 import com.benjaminissa.issareader.core.stubHttp
 import com.benjaminissa.issareader.core.sync.MutationQueue
 import com.benjaminissa.issareader.core.temporaryDirectory
+import java.io.File
+import java.net.URI
+import java.util.UUID
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -20,9 +26,6 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.File
-import java.net.URI
-import java.util.UUID
 
 private fun storeDirectory(prefix: String = "issa-store"): File = temporaryDirectory(prefix)
 
@@ -509,13 +512,13 @@ class RatingPersistenceTest {
     @Test
     fun ratingsRoundTrip() = inDirectory("issa-ratings") { directory ->
         LibraryStore(serverKey = "http://example.test", directory = directory).use { store ->
-            store.setRating(4.5, bookUuid = "book-a")
-            store.setRating(2.0, bookUuid = "book-b")
+            store.setRating(PersonalRating(4.5, "Kept me up.", mapOf("plot" to 4.0)), bookUuid = "book-a")
+            store.setRating(PersonalRating(2.0), bookUuid = "book-b")
         }
         LibraryStore(serverKey = "http://example.test", directory = directory).use { reopened ->
             val ratings = reopened.ratings()
-            assertEquals(4.5, ratings["book-a"])
-            assertEquals(2.0, ratings["book-b"])
+            assertEquals(PersonalRating(4.5, "Kept me up.", mapOf("plot" to 4.0)), ratings["book-a"])
+            assertEquals(PersonalRating(2.0), ratings["book-b"])
         }
     }
 
@@ -523,7 +526,7 @@ class RatingPersistenceTest {
     @Test
     fun clearingRemoves() = inDirectory("issa-ratings") { directory ->
         LibraryStore(serverKey = "http://example.test", directory = directory).use { store ->
-            store.setRating(3.0, bookUuid = "book-a")
+            store.setRating(PersonalRating(3.0), bookUuid = "book-a")
             store.setRating(null, bookUuid = "book-a")
             assertNull("zero stars is not the same as none", store.ratings()["book-a"])
         }
@@ -533,7 +536,7 @@ class RatingPersistenceTest {
     @Test
     fun signOutClearsRatings() = inDirectory("issa-ratings") { directory ->
         LibraryStore(serverKey = "http://example.test", directory = directory).use { store ->
-            store.setRating(5.0, bookUuid = "book-a")
+            store.setRating(PersonalRating(5.0), bookUuid = "book-a")
             store.clearAccountData()
             assertTrue(store.ratings().isEmpty())
         }
@@ -543,11 +546,39 @@ class RatingPersistenceTest {
     @Test
     fun replaceIsWholesale() = inDirectory("issa-ratings") { directory ->
         LibraryStore(serverKey = "http://example.test", directory = directory).use { store ->
-            store.setRating(1.0, bookUuid = "gone")
-            store.replaceRatings(mapOf("kept" to 4.0))
+            store.setRating(PersonalRating(1.0), bookUuid = "gone")
+            store.replaceRatings(mapOf("kept" to PersonalRating(4.0)))
             val ratings = store.ratings()
             assertNull(ratings["gone"])
-            assertEquals(4.0, ratings["kept"])
+            assertEquals(PersonalRating(4.0), ratings["kept"])
+        }
+    }
+
+    /** Stars given on an older version are still there after the update: they were all there was, in a table of their own. */
+    @Test
+    fun starsAreBroughtOver() = inDirectory("issa-ratings") { directory ->
+        LibraryStore(serverKey = "http://example.test", directory = directory).use { older ->
+            older.setStarsAsOlderBuildForTesting(mapOf("book-a" to 4.5, "book-b" to 3.0))
+        }
+        LibraryStore(serverKey = "http://example.test", directory = directory).use { store ->
+            assertEquals(mapOf("book-a" to PersonalRating(4.5), "book-b" to PersonalRating(3.0)), store.ratings())
+        }
+    }
+
+    /** What belongs to the account is kept, replaced, and goes with it. */
+    @Test
+    fun accountValues() = inDirectory("issa-ratings") { directory ->
+        LibraryStore(serverKey = "http://example.test", directory = directory).use { store ->
+            val key = LibraryStore.AccountKey.shelves
+            assertNull(store.accountValue(key))
+            store.setAccountValue(key, listOf(Shelf.of("s1", "One", listOf("a", "b"))))
+            store.setAccountValue(key, listOf(Shelf.of("s2", "Two", listOf("b"))))
+            store.setAccountValue(LibraryStore.AccountKey.ratingDimensions, RatingDimension.standard)
+            assertEquals(listOf(Shelf.of("s2", "Two", listOf("b"))), store.accountValue(key))
+            store.setAccountValue(key, null)
+            assertNull(store.accountValue(key))
+            store.clearAccountData()
+            assertNull(store.accountValue(LibraryStore.AccountKey.ratingDimensions))
         }
     }
 }

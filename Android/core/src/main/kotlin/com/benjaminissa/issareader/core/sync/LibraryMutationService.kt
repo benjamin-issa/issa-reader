@@ -1,9 +1,17 @@
 package com.benjaminissa.issareader.core.sync
 
+import com.benjaminissa.issareader.core.model.PersonalRating
+import com.benjaminissa.issareader.core.model.ReadAlongRequest
+import com.benjaminissa.issareader.core.model.jsonNumber
 import com.benjaminissa.issareader.core.networking.ApiClient
 import com.benjaminissa.issareader.core.networking.Endpoint
+import com.benjaminissa.issareader.core.networking.QueryItem
 import com.benjaminissa.issareader.core.networking.StorytellerError
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 
 /**
  * Writes the per-user state a reader actually changes: reading status and
@@ -47,37 +55,90 @@ class LibraryMutationService(private val client: ApiClient) {
 
     // Rating
 
-    @Serializable
-    data class Rating(
-        /** 0...5. The server rejects anything outside that range. */
-        val rating: Double? = null,
-        val review: String? = null,
-    )
+    /**
+     * What is sent for a rating: the parts that changed, an empty one as `null`.
+     *
+     * The server leaves a part it is not sent as it is, so a tap on a star can
+     * not undo a review written since on another device.
+     */
+    internal data class RatingBody(val values: PersonalRating, val fields: Set<PersonalRating.Field>) {
+        val json: JsonObject
+            get() = buildJsonObject {
+                if (PersonalRating.Field.RATING in fields) put("rating", values.rating?.let(::jsonNumber) ?: JsonNull)
+                if (PersonalRating.Field.REVIEW in fields) put("review", values.words?.let(::JsonPrimitive) ?: JsonNull)
+                if (PersonalRating.Field.DIMENSIONS in fields) {
+                    put("dimensions", values.scores.takeIf { it.isNotEmpty() }
+                        ?.let { scores -> JsonObject(scores.mapValues { jsonNumber(it.value) }) } ?: JsonNull)
+                }
+            }
 
-    suspend fun rating(bookUuid: String): Rating? = try {
-        client.get(Endpoint.rating(bookUuid), Rating.serializer())
+        /**
+         * Whether it would say nothing but "take these away", which the server
+         * answers with a 405.
+         */
+        val isAllNull: Boolean get() = json.values.all { it is JsonNull }
+    }
+
+    suspend fun rating(bookUuid: String): PersonalRating? = try {
+        client.get(Endpoint.rating(bookUuid), PersonalRating.serializer())
     } catch (_: StorytellerError.NotFound) {
         // Unrated, which is not an error.
         null
     }
 
     /**
-     * Sets this user's rating.
+     * Sends the parts of this user's rating that changed.
      *
-     * The server answers 405 — not 400 — for an out-of-range value or an empty
-     * body, so the range is enforced here and an empty write is turned into a
-     * delete rather than sent.
+     * The server refuses a write that only takes something away (a 405), so
+     * what it still holds is said again beside it, or, when that leaves
+     * nothing, the whole of it is deleted. Clearing the stars used to go
+     * straight to the delete, and took a review written on the website with
+     * them.
      */
-    suspend fun setRating(value: Double?, review: String? = null, bookUuid: String) {
-        if (value == null && review == null) {
-            clearRating(bookUuid)
-            return
+    internal suspend fun setRating(values: PersonalRating, fields: Set<PersonalRating.Field>, bookUuid: String) {
+        if (fields.isEmpty()) return
+        var body = RatingBody(values, fields)
+        if (body.isAllNull) {
+            val held = rating(bookUuid)
+            body = when {
+                // Nothing there to clear. Said all the same: a 404 can be from
+                // something in front of the server, and only a delete it took
+                // is proof the row is dealt with.
+                held == null -> return clearRating(bookUuid)
+                PersonalRating.Field.REVIEW !in fields && held.words != null ->
+                    RatingBody(values.copy(review = held.words), fields + PersonalRating.Field.REVIEW)
+                // Sent without the stars, which the server then works out again.
+                PersonalRating.Field.DIMENSIONS !in fields && held.scores.isNotEmpty() -> RatingBody(
+                    values.copy(dimensions = held.scores),
+                    fields + PersonalRating.Field.DIMENSIONS - PersonalRating.Field.RATING,
+                )
+                PersonalRating.Field.RATING !in fields && held.rating != null ->
+                    RatingBody(values.copy(rating = held.rating), fields + PersonalRating.Field.RATING)
+                else -> return clearRating(bookUuid)
+            }
         }
-        val clamped = value?.let { minOf(maxOf(it, 0.0), 5.0) }
-        client.put(Endpoint.rating(bookUuid), Rating(rating = clamped, review = review), Rating.serializer())
+        client.put(Endpoint.rating(bookUuid), body.json, JsonObject.serializer())
     }
 
     suspend fun clearRating(bookUuid: String) {
         client.delete(Endpoint.rating(bookUuid))
+    }
+
+    // Making a read-along
+
+    /**
+     * Asks the server to make a book's read-along, or to make it again. It goes
+     * in the server's queue, and the book says how it is getting on.
+     */
+    suspend fun makeReadAlong(request: ReadAlongRequest, bookUuid: String) {
+        client.post(
+            Endpoint.process(bookUuid), JsonObject(emptyMap()), JsonObject.serializer(),
+            request.restart?.let { listOf(QueryItem("restart", it)) }.orEmpty(),
+        )
+    }
+
+    /** Takes it out of the queue, or stops it part-way. */
+    suspend fun stopReadAlong(bookUuid: String) {
+        client.delete(Endpoint.process(bookUuid))
     }
 }

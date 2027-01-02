@@ -6,17 +6,24 @@ import com.benjaminissa.issareader.core.diagnostics.IssaLog
 import com.benjaminissa.issareader.core.model.Annotation
 import com.benjaminissa.issareader.core.model.AudioAnchor
 import com.benjaminissa.issareader.core.model.Book
+import com.benjaminissa.issareader.core.model.PersonalRating
+import com.benjaminissa.issareader.core.model.RatingDimension
+import com.benjaminissa.issareader.core.model.Shelf
 import com.benjaminissa.issareader.core.sync.HistoryEvent
 import com.benjaminissa.issareader.core.sync.HistoryRecorder
 import com.benjaminissa.issareader.core.sync.ProgressService
 import com.benjaminissa.issareader.core.toEpochSecondsDouble
-import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import java.io.File
 import java.security.MessageDigest
 import java.text.Normalizer
 import java.util.Locale
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
 
 /**
  * The on-device copy of the library.
@@ -227,6 +234,8 @@ class LibraryStore(
             db.execute("DELETE FROM book")
             db.execute("DELETE FROM mutation")
             db.execute("DELETE FROM rating")
+            db.execute("DELETE FROM personalRating")
+            db.execute("DELETE FROM accountValue")
             db.execute("DELETE FROM audioAnchor")
             // Where one reader has been is nobody else's to see.
             db.execute("DELETE FROM history")
@@ -234,28 +243,78 @@ class LibraryStore(
         }
     }
 
-    /** This user's ratings, as book uuid to score. */
-    suspend fun ratings(): Map<String, Double> = reading { db ->
-        db.query("SELECT bookUUID, value FROM rating") { it.string(0) to it.double(1) }.toMap()
-    }
+    /** What this user thinks of each book they have said anything about. */
+    suspend fun ratings(): Map<String, PersonalRating> = reading { db ->
+        db.query("SELECT bookUUID, CAST(json AS BLOB) FROM personalRating") { it.string(0) to it.blob(1).decodeToString() }
+    }.mapNotNull { (uuid, json) ->
+        runCatching { uuid to IssaJson.decodeFromString(PersonalRating.serializer(), json) }.getOrNull()
+    }.toMap()
 
-    /** Records a rating, or removes it when the reader clears one. */
-    suspend fun setRating(value: Double?, bookUuid: String) {
+    /** Records a rating, or removes it once nothing is left of it. */
+    suspend fun setRating(rating: PersonalRating?, bookUuid: String) {
+        val json = rating?.takeUnless { it.isEmpty }?.let { IssaJson.encodeToString(PersonalRating.serializer(), it) }
         writing { db ->
-            if (value != null) {
-                db.execute("INSERT OR REPLACE INTO rating (bookUUID, value) VALUES (?, ?)", bookUuid, value)
+            if (json != null) {
+                db.execute("INSERT OR REPLACE INTO personalRating (bookUUID, json) VALUES (?, ?)", bookUuid, json.encodeToByteArray())
             } else {
-                db.execute("DELETE FROM rating WHERE bookUUID = ?", bookUuid)
+                db.execute("DELETE FROM personalRating WHERE bookUUID = ?", bookUuid)
             }
         }
     }
 
     /** Replaces the whole set, for a refresh that has the server's answer. */
-    suspend fun replaceRatings(ratings: Map<String, Double>) {
+    suspend fun replaceRatings(ratings: Map<String, PersonalRating>) {
+        val rows = ratings.filterValues { !it.isEmpty }
+            .mapValues { IssaJson.encodeToString(PersonalRating.serializer(), it.value).encodeToByteArray() }
         writing { db ->
-            db.execute("DELETE FROM rating")
-            for ((uuid, value) in ratings) {
-                db.execute("INSERT OR REPLACE INTO rating (bookUUID, value) VALUES (?, ?)", uuid, value)
+            db.execute("DELETE FROM personalRating")
+            for ((uuid, json) in rows) {
+                db.execute("INSERT OR REPLACE INTO personalRating (bookUUID, json) VALUES (?, ?)", uuid, json)
+            }
+        }
+    }
+
+    /**
+     * Tests only: takes the file back to what 1.14.0 left, with its stars where
+     * it kept them.
+     */
+    internal suspend fun setStarsAsOlderBuildForTesting(stars: Map<String, Double>) {
+        writing { db ->
+            db.execute("DROP TABLE personalRating")
+            db.execute("DROP TABLE accountValue")
+            db.execute("DELETE FROM grdb_migrations WHERE identifier = 'v11-personal'")
+            for ((uuid, value) in stars) db.execute("INSERT INTO rating (bookUUID, value) VALUES (?, ?)", uuid, value)
+        }
+    }
+
+    // The account's own
+
+    /** What is kept for the account beside its books, each under a name. */
+    class AccountKey<T> private constructor(internal val name: String, internal val serializer: KSerializer<T>) {
+        companion object {
+            val shelves = AccountKey("shelves", ListSerializer(Shelf.serializer()))
+
+            /** What each smart shelf held when last asked. */
+            val smartShelfBooks =
+                AccountKey("smartShelfBooks", MapSerializer(String.serializer(), ListSerializer(String.serializer())))
+
+            /** From a server that has such a thing. */
+            val ratingDimensions = AccountKey("ratingDimensions", ListSerializer(RatingDimension.serializer()))
+        }
+    }
+
+    suspend fun <T> accountValue(key: AccountKey<T>): T? = reading { db ->
+        db.queryOne("SELECT json FROM accountValue WHERE key = ?", key.name) { it.blob(0).decodeToString() }
+    }?.let { json -> runCatching { IssaJson.decodeFromString(key.serializer, json) }.getOrNull() }
+
+    /** Keeps a value, or forgets it for null. */
+    suspend fun <T> setAccountValue(key: AccountKey<T>, value: T?) {
+        val json = value?.let { IssaJson.encodeToString(key.serializer, it).encodeToByteArray() }
+        writing { db ->
+            if (json != null) {
+                db.execute("INSERT OR REPLACE INTO accountValue (key, json) VALUES (?, ?)", key.name, json)
+            } else {
+                db.execute("DELETE FROM accountValue WHERE key = ?", key.name)
             }
         }
     }
@@ -888,6 +947,19 @@ class LibraryStore(
                         )
                         """.trimIndent(),
                     )
+                }
+
+                // What the reader thinks of a book, whole: a review and the
+                // scores beside the stars `rating` held, which are brought
+                // over. And the few other things that are the account's and not
+                // a book's: its shelves, the categories it scores in.
+                registerMigration("v11-personal") { db ->
+                    db.execute("CREATE TABLE \"personalRating\" (\"bookUUID\" TEXT PRIMARY KEY, \"json\" BLOB NOT NULL)")
+                    db.execute(
+                        "INSERT INTO personalRating (bookUUID, json) " +
+                            "SELECT bookUUID, '{\"rating\":' || value || '}' FROM rating",
+                    )
+                    db.execute("CREATE TABLE \"accountValue\" (\"key\" TEXT PRIMARY KEY, \"json\" BLOB NOT NULL)")
                 }
             }
     }

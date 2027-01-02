@@ -58,6 +58,9 @@ object Endpoint {
     fun rating(uuid: String): String = "/api/v2/books/$uuid/rating"
     fun status(uuid: String): String = "/api/v2/books/$uuid/status"
 
+    /** POST starts the making of a book's read-along, and DELETE stops it. */
+    fun process(uuid: String): String = "/api/v2/books/$uuid/process"
+
     /** Bulk status change, for multi-select in the library. */
     const val bulkStatus = "/api/v2/books/status"
 
@@ -98,6 +101,16 @@ object Endpoint {
         fun progress(uuid: String): String = "/api/v3/books/$uuid/progress"
         const val homeSections = "/api/v2/home/sections"
         const val shelves = "/api/v2/shelves"
+        fun shelf(uuid: String): String = "/api/v2/shelves/$uuid"
+
+        /** What a shelf holds, which for a smart one is what matches now. */
+        fun shelfBooks(uuid: String): String = "/api/v2/shelves/$uuid/books"
+
+        /** What rules that have not been saved would gather. */
+        const val shelfPreview = "/api/v2/shelves/preview"
+
+        /** The reader's own settings on the website, their rating categories among them. */
+        const val userSettings = "/api/v2/user/settings"
         const val sidebar = "/api/v2/sidebar"
         const val libraryFacets = "/api/v2/library/facets"
         const val nextUp = "/api/v2/books/next-up"
