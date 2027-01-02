@@ -41,7 +41,7 @@ public struct ShelfTint: Sendable, Hashable {
         guard var text = text?.trimmingCharacters(in: .whitespaces) else { return nil }
         if text.hasPrefix("#") { text.removeFirst() }
         if text.count == 3 { text = text.map { "\($0)\($0)" }.joined() }
-        guard text.count == 6, let value = UInt32(text, radix: 16) else { return nil }
+        guard text.count == 6, text.allSatisfy(\.isHexDigit), let value = UInt32(text, radix: 16) else { return nil }
         fill = value
     }
 
