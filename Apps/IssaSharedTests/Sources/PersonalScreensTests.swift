@@ -14,9 +14,9 @@ struct PersonalScreensTests {
         return ReadAlongState(of: try JSONDecoder().decode(Book.self, from: Data(book.utf8)))
     }
 
-    private let ebook = #""ebook":{"uuid":"e","filepath":"/a.epub","missing":false}"#
-    private let audiobook = #""audiobook":{"uuid":"a","filepath":"/a.m4b","missing":false}"#
-    private let made = #""readaloud":{"uuid":"r","filepath":"/r.epub","missing":false,"status":"ALIGNED","duration":60}"#
+    private let ebook = #""ebook":{"identifiers":[],"uuid":"e","filepath":"/a.epub","missing":false}"#
+    private let audiobook = #""audiobook":{"identifiers":[],"uuid":"a","filepath":"/a.m4b","missing":false}"#
+    private let made = #""readaloud":{"identifiers":[],"uuid":"r","filepath":"/r.epub","missing":false,"status":"ALIGNED","duration":60}"#
 
     /// The table in the design: a row is there only when it says something or
     /// offers something this account may do.
@@ -32,11 +32,11 @@ struct PersonalScreensTests {
         let cannot = try state(ebook)
         #expect(!isShown(cannot, true))
 
-        let making = try state(#"\#(ebook),\#(audiobook),"readaloud":{"uuid":"r","status":"PROCESSING","currentStage":"SYNC_CHAPTERS","stageProgress":0.5}"#)
+        let making = try state(#"\#(ebook),\#(audiobook),"readaloud":{"identifiers":[],"uuid":"r","status":"PROCESSING","currentStage":"SYNC_CHAPTERS","stageProgress":0.5}"#)
         #expect(isShown(making, true))
         #expect(isShown(making, false))
 
-        let stopped = try state(#"\#(ebook),\#(audiobook),"readaloud":{"uuid":"r","status":"STOPPED"}"#)
+        let stopped = try state(#"\#(ebook),\#(audiobook),"readaloud":{"identifiers":[],"uuid":"r","status":"STOPPED"}"#)
         #expect(isShown(stopped, true))
         #expect(!isShown(stopped, false))
 
