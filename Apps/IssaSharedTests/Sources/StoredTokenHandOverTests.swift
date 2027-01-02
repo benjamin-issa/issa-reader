@@ -85,7 +85,7 @@ extension WidgetStorage {
                 payload: JSONEncoder().encode(MutationDrain.StatusPayload(status: "status-read")))
             try await queue.enqueue(
                 .rating, bookUUID: first,
-                payload: JSONEncoder().encode(MutationDrain.RatingPayload(rating: 4)))
+                payload: JSONEncoder().encode(MutationDrain.RatingPayload(.init(rating: 4), changing: [.rating])))
 
             let app = AppModel(keychain: LifecycleTokens(), notificationCentre: NotificationCenter())
             app.useStore(store)

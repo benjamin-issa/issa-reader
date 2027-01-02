@@ -463,7 +463,7 @@ private struct RulePage: View {
     @State private var last: ShelfCondition?
 
     var body: some View {
-        let condition = draft.condition(at: place) ?? last
+        let condition = last ?? draft.condition(at: place)
         Form {
             if let condition, let field = ShelfField.named(condition.field) {
                 let binding = Binding(get: { condition }, set: { draft.set($0, at: place) })
@@ -985,7 +985,7 @@ private struct RuleValues: View {
         #endif
         .navigationTitle(draft.condition(at: place).flatMap { ShelfField.named($0.field)?.name } ?? "")
         .onAppear {
-            guard options == nil, let field = draft.condition(at: place).flatMap({ ShelfField.named($0.field) }) else { return }
+            guard self.options == nil, let field = draft.condition(at: place).flatMap({ ShelfField.named($0.field) }) else { return }
             self.options = draft.names.options(for: field)
         }
         .accessibilityIdentifier("screen.ruleValues")
