@@ -818,6 +818,9 @@ struct ShelfTile: View {
 struct ShelvesListView: View {
     @Environment(AppModel.self) private var app
     @State private var isMaking = false
+    /// The shelf just made, and then its page, once the sheet it was made in has gone.
+    @State private var made: String?
+    @State private var opened: String?
 
     private let columns = [GridItem(.adaptive(minimum: 104, maximum: 140), spacing: Metrics.spacing16)]
 
@@ -841,7 +844,17 @@ struct ShelvesListView: View {
         }
         .refreshable { await app.refreshLibrary() }
         .accessibilityIdentifier("screen.shelves")
-        .sheet(isPresented: $isMaking) { NewShelfSheet() }
+        .sheet(isPresented: $isMaking, onDismiss: {
+            opened = made
+            made = nil
+        }) {
+            NewShelfSheet { made = $0.uuid }
+        }
+        .navigationDestination(item: $opened) { ShelfPage(uuid: $0) }
+        // As `BookRoutes` takes down what it pushed: this page is in no path.
+        .onChange(of: app.pendingBook) { _, pending in
+            if BookRouter.dropsPushedPage(for: pending?.uuid, visibleReader: app.visibleReaderUUID) { opened = nil }
+        }
     }
 }
 #endif
