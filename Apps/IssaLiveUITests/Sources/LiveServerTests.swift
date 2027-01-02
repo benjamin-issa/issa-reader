@@ -204,18 +204,26 @@ final class LiveServerTests: XCTestCase {
         for _ in 0 ..< 6 where !(row.exists && row.isHittable) { list.swipeUp() }
         capture(app, "advanced")
         guard row.exists else {
-            record("serverVersion", false, "no Server version row under Advanced")
+            record("serverVersion", false, "no Storyteller row under Advanced")
             return
         }
-        // `LabeledContent` folds its value into the label — "Server version,
-        // 3.0.0-beta.40" — and leaves `value` empty, so both are read.
+        // `LabeledContent` folds its value into the label — "Storyteller,
+        // 3.0.1" — and leaves `value` empty, so both are read.
         let shown = (row.value as? String).flatMap { $0.isEmpty ? nil : $0 }
-            ?? row.label.replacingOccurrences(of: "Server version, ", with: "")
+            ?? row.label.replacingOccurrences(of: "Storyteller, ", with: "")
         guard let expected = setting("E2E_EXPECT_VERSION") else {
             record("serverVersion", true, "shows \"\(shown)\" (nothing expected)")
             return
         }
         record("serverVersion", shown == expected, "shows \"\(shown)\", expected \"\(expected)\"")
+        // Under it, what the reader can do here. Version 2 has no shelves, and
+        // the row says what it would take.
+        let wanted = expected.hasPrefix("3") ? "Yes" : "Needs Storyteller 3"
+        let shelves = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label == %@", "Shelves, \(wanted)")).firstMatch
+        for _ in 0 ..< 4 where !shelves.exists { list.swipeUp() }
+        capture(app, "advancedFeatures")
+        record("serverFeatures", shelves.exists, "Shelves should say \"\(wanted)\"")
     }
 
     /// A book's status pill shows the server's label for its status.

@@ -31,6 +31,7 @@ final class FixtureServer: URLProtocol {
 
         let (status, body): (Int, Data) = {
             guard authorized, !Self.revocation.isRevoked else { return (401, Data()) }
+            if let answer = Storyteller3Fixture.shared?.answer(request) { return answer }
             switch path {
             case Endpoint.user: return (200, FixtureLibrary.userJSON)
             case Endpoint.books:

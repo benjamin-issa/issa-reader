@@ -23,6 +23,7 @@ struct BookDetailLabelTests {
     func ordinaryRating() {
         #expect(BookDetailView.ratingLabel(1) == "Your rating, 1 star")
         #expect(BookDetailView.ratingLabel(3) == "Your rating, 3 stars")
+        #expect(BookDetailView.ratingLabel(4.5) == "Your rating, 4.5 stars")
         #expect(BookDetailView.ratingLabel(nil)
             == "Your rating, not rated. Rate this book from one to five stars.")
     }

@@ -35,6 +35,8 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenuItem
@@ -741,8 +743,8 @@ internal fun OptionRow(title: String, symbol: Int, color: Color = Palette.ink, o
 @Composable
 private fun RenameShelf(shelf: Shelf, onDismiss: () -> Unit, rename: (String) -> Unit) {
     val state by appModel.shelves.state.collectAsState()
-    var name by rememberSaveable { mutableStateOf(shelf.name) }
-    val trimmed = name.trim()
+    val name = rememberTextFieldState(shelf.name)
+    val trimmed = name.text.trim().toString()
     val isTaken = state.isTaken(trimmed, except = shelf.uuid)
     val isAllowed = trimmed.isNotEmpty() && !isTaken
     PaperAlertDialog(
@@ -757,7 +759,7 @@ private fun RenameShelf(shelf: Shelf, onDismiss: () -> Unit, rename: (String) ->
         title = { Text("Rename shelf", style = SystemText.headline, color = Palette.ink) },
         text = {
             OutlinedTextField(
-                value = name, onValueChange = { name = it }, singleLine = true, label = { Text("Name") }, isError = isTaken,
+                state = name, lineLimits = TextFieldLineLimits.SingleLine, label = { Text("Name") }, isError = isTaken,
                 modifier = Modifier.fillMaxWidth().testTag("shelf.newName"), textStyle = Typography.body.copy(color = Palette.ink),
                 supportingText = if (isTaken) ({ Text("You already have a shelf called “$trimmed”.") }) else null,
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
@@ -799,6 +801,7 @@ private fun ShelfTile(shelf: Shelf, modifier: Modifier = Modifier) {
         modifier
             .width(width)
             .clickable(role = Role.Button) { navigator.push(BookRouter.Route.Shelf(shelf.uuid)) }
+            .testTag("cell.shelf.${shelf.uuid}")
             .semantics { contentDescription = listOfNotNull(shelf.name, count?.let(::bookCount)).joinToString(", ") },
         verticalArrangement = Arrangement.spacedBy(Metrics.spacing8),
     ) {

@@ -199,6 +199,12 @@ class LiveServerTest {
             .getOrNull(SemanticsProperties.StateDescription).orEmpty()
         val expected = setting("EXPECT_VERSION")
         record("serverVersion", shown == expected, "shows \"$shown\", expected \"$expected\"")
+        val wanted = if (expected.orEmpty().startsWith("3")) "Yes" else "Needs Storyteller 3"
+        compose.onNodeWithTag("screen.settings").performScrollToNode(hasTestTag("settings.feature.shelves"))
+        capture("advancedFeatures")
+        val shelves = compose.onNodeWithTag("settings.feature.shelves").fetchSemanticsNode().config
+            .getOrNull(SemanticsProperties.StateDescription).orEmpty()
+        record("serverFeatures", shelves == wanted, "Shelves says \"$shelves\", expected \"$wanted\"")
     }
 
     private fun statusLabel() {

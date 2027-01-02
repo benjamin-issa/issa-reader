@@ -170,7 +170,7 @@ final class LiveServerTVTests: XCTestCase {
             .firstMatch
         var middle = false
         var advanced = false
-        for _ in 0 ..< 24 where !(row.exists && atBottom.exists) {
+        for _ in 0 ..< 32 where !(row.exists && atBottom.exists) {
             remote.press(.down)
             Thread.sleep(forTimeInterval: 0.8)
             let label = focusedLabel(app)
@@ -198,7 +198,7 @@ final class LiveServerTVTests: XCTestCase {
             record("focusLastRow", false, "focus never reached Sign out")
         }
         guard row.exists else {
-            record("serverVersion", false, "no Server version row in Settings")
+            record("serverVersion", false, "no Storyteller row in Settings")
             return
         }
         // The value, wherever the row keeps it: its own value, the end of a
@@ -206,10 +206,10 @@ final class LiveServerTVTests: XCTestCase {
         // where it is now that the row is a stop the remote can land on.
         let onLine = app.staticTexts.allElementsBoundByIndex
             .filter { abs($0.frame.midY - row.frame.midY) < row.frame.height / 2 }
-            .map(\.label).filter { $0 != "Server version" }
-        let combined = row.label.replacingOccurrences(of: "Server version, ", with: "")
+            .map(\.label).filter { $0 != "Storyteller" }
+        let combined = row.label.replacingOccurrences(of: "Storyteller, ", with: "")
         let shown = (row.value as? String).flatMap { $0.isEmpty ? nil : $0 }
-            ?? (combined == "Server version" || combined.isEmpty ? onLine.first ?? combined : combined)
+            ?? (combined == "Storyteller" || combined.isEmpty ? onLine.first ?? combined : combined)
         guard let expected = setting("E2E_EXPECT_VERSION") else {
             record("serverVersion", true, "shows \"\(shown)\" (nothing expected)")
             return

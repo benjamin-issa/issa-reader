@@ -44,13 +44,15 @@ private object StatusQueue {
     private var requestCount = 0
     private var userRequestCount = 0
     private var userBody = STORYTELLER_USER
+    private var statusList = "{}"
 
-    fun prime(statuses: List<Int>, userBody: String = STORYTELLER_USER) = synchronized(lock) {
+    fun prime(statuses: List<Int>, userBody: String = STORYTELLER_USER, statusList: String = "{}") = synchronized(lock) {
         queue.clear()
         queue.addAll(statuses)
         requestCount = 0
         userRequestCount = 0
         this.userBody = userBody
+        this.statusList = statusList
     }
 
     val requestsMade: Int get() = synchronized(lock) { requestCount }
@@ -63,12 +65,16 @@ private object StatusQueue {
         val (status, body) = synchronized(lock) {
             requestCount += 1
             if (asksForUser) userRequestCount += 1
-            (queue.removeFirstOrNull() ?: 200) to userBody
+            (queue.removeFirstOrNull() ?: 200) to when (request.url.encodedPath) {
+                Endpoint.user -> userBody
+                Endpoint.statuses -> statusList
+                else -> "{}"
+            }
         }
         if (status == OFFLINE) {
             Stub.Fail(UnknownHostException("The Internet connection appears to be offline."))
         } else {
-            Stub.Answer(status, if (asksForUser) body else "{}")
+            Stub.Answer(status, body)
         }
     }
 }
@@ -202,6 +208,33 @@ class MutationDrainTest {
     }
 
     /**
+     * Storyteller 3 answers a book moved to a status deleted since with a 500,
+     * which held every place and rating behind it for eight drains.
+     */
+    @Test
+    fun aStatusDeletedOnTheWebsiteDoesNotHoldUpWhatIsBehindIt() = withDrain { drain, queue ->
+        queue.enqueue(MutationQueue.Kind.STATUS, bookUuid = "a", payload = """{"status":"gone"}""".toByteArray())
+        queue.enqueue(MutationQueue.Kind.STATUS, bookUuid = "b", payload = """{"status":"someday"}""".toByteArray())
+
+        StatusQueue.prime(listOf(500, 200, 204), statusList = """[{"uuid":"reading","name":"Reading"},{"uuid":"someday","name":"Someday"}]""")
+        assertEquals(1, drain.drain())
+        assertEquals(0, queue.count())
+    }
+
+    @Test
+    fun aServerInTroubleKeepsAChangeToAStatusThatIsStillThere() = withDrain { drain, queue ->
+        queue.enqueue(MutationQueue.Kind.STATUS, bookUuid = "a", payload = """{"status":"someday"}""".toByteArray())
+
+        StatusQueue.prime(listOf(500, 200), statusList = """[{"uuid":"someday","name":"Someday"}]""")
+        assertEquals(0, drain.drain())
+        assertEquals(1, queue.count())
+        // And where the list cannot be had, nothing is known.
+        StatusQueue.prime(listOf(500, 500))
+        assertEquals(0, drain.drain())
+        assertEquals(1, queue.count())
+    }
+
+    /**
      * A front door refusing everything keeps the backlog. A 404 or a 403 from
      * in front of Storyteller — a stopped container behind a proxy, a changed
      * path prefix, an auth proxy — is not Storyteller saying a book is gone.
@@ -275,7 +308,7 @@ class MutationDrainTest {
 
         assertEquals(0, sent)
         assertEquals("a retryable failure must not discard anything", 2, queue.count())
-        assertEquals(1, StatusQueue.requestsMade)
+        assertEquals("the first row, and whether its status is still there", 2, StatusQueue.requestsMade)
     }
 
     /**

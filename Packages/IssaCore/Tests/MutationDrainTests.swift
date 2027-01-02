@@ -30,13 +30,15 @@ private final class StatusQueueProtocol: URLProtocol {
     nonisolated(unsafe) private static var requestCount = 0
     nonisolated(unsafe) private static var userRequestCount = 0
     nonisolated(unsafe) private static var userBody = storytellerUser
+    nonisolated(unsafe) private static var statusList = Data("{}".utf8)
 
-    static func prime(_ statuses: [Int], userBody: Data = storytellerUser) {
+    static func prime(_ statuses: [Int], userBody: Data = storytellerUser, statusList: String = "{}") {
         lock.withLock {
             queue = statuses
             requestCount = 0
             userRequestCount = 0
             Self.userBody = userBody
+            Self.statusList = Data(statusList.utf8)
         }
     }
 
@@ -55,10 +57,12 @@ private final class StatusQueueProtocol: URLProtocol {
 
     override func startLoading() {
         let asksForUser = request.url?.path == Endpoint.user
-        let (status, userBody) = Self.lock.withLock { () -> (Int, Data) in
+        let asksForStatuses = request.url?.path == Endpoint.statuses
+        let (status, body) = Self.lock.withLock { () -> (Int, Data) in
             Self.requestCount += 1
             if asksForUser { Self.userRequestCount += 1 }
-            return (Self.queue.isEmpty ? 200 : Self.queue.removeFirst(), Self.userBody)
+            return (Self.queue.isEmpty ? 200 : Self.queue.removeFirst(),
+                    asksForUser ? Self.userBody : asksForStatuses ? Self.statusList : Data("{}".utf8))
         }
         guard status != Self.offline else {
             client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
@@ -67,7 +71,7 @@ private final class StatusQueueProtocol: URLProtocol {
         let response = HTTPURLResponse(
             url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: nil)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: asksForUser ? userBody : Data("{}".utf8))
+        client?.urlProtocol(self, didLoad: body)
         client?.urlProtocolDidFinishLoading(self)
     }
 
@@ -221,6 +225,36 @@ struct MutationDrainTests {
         #expect(StatusQueueProtocol.requestsMade == 2, "both items should have been attempted")
     }
 
+    /// Storyteller 3 answers a book moved to a status deleted since with a 500,
+    /// which held every place and rating behind it for eight drains.
+    @Test("a status deleted on the website does not hold up what is behind it")
+    func aDeletedStatusDoesNotBlock() async throws {
+        let (drain, queue, directory) = try await makeDrain()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try await queue.enqueue(.status, bookUUID: "a", payload: Data(#"{"status":"gone"}"#.utf8))
+        try await queue.enqueue(.status, bookUUID: "b", payload: Data(#"{"status":"someday"}"#.utf8))
+
+        StatusQueueProtocol.prime(
+            [500, 200, 204], statusList: #"[{"uuid":"reading","name":"Reading"},{"uuid":"someday","name":"Someday"}]"#)
+        #expect(await drain.drain() == 1)
+        #expect(try await queue.count == 0)
+    }
+
+    @Test("a server in trouble keeps a change to a status that is still there")
+    func aStatusStillThereIsKept() async throws {
+        let (drain, queue, directory) = try await makeDrain()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try await queue.enqueue(.status, bookUUID: "a", payload: Data(#"{"status":"someday"}"#.utf8))
+
+        StatusQueueProtocol.prime([500, 200], statusList: #"[{"uuid":"someday","name":"Someday"}]"#)
+        #expect(await drain.drain() == 0)
+        #expect(try await queue.count == 1)
+        // And where the list cannot be had, nothing is known.
+        StatusQueueProtocol.prime([500, 500])
+        #expect(await drain.drain() == 0)
+        #expect(try await queue.count == 1)
+    }
+
     private func enqueueThree(on queue: MutationQueue) async throws {
         for book in ["a", "b", "c"] {
             try await queue.enqueue(.status, bookUUID: book, payload: Data(#"{"status":"reading"}"#.utf8))
@@ -315,7 +349,7 @@ struct MutationDrainTests {
 
         #expect(sent == 0)
         #expect(try await queue.count == 2, "a retryable failure must not discard anything")
-        #expect(StatusQueueProtocol.requestsMade == 1)
+        #expect(StatusQueueProtocol.requestsMade == 2, "the first row, and whether its status is still there")
     }
 
     /// 409 means the server already holds something newer, so ours is obsolete

@@ -35,7 +35,7 @@ final class LayoutSweepTests: XCTestCase {
         continueAfterFailure = true
     }
 
-    private func launch(_ extraArguments: [String] = []) -> XCUIApplication {
+    func launch(_ extraArguments: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-IssaUITestFixture"] + extraArguments
         app.launch()
@@ -49,7 +49,7 @@ final class LayoutSweepTests: XCTestCase {
     /// one found nothing and every iPad run stopped at the first tap. The label
     /// is the same on both, and `Tab(_:systemImage:value:)` gives no identifier
     /// to key on.
-    private func selectTab(_ title: String, in app: XCUIApplication) {
+    func selectTab(_ title: String, in app: XCUIApplication) {
         // `.firstMatch` throughout: "Library" is also the label of the Reading
         // tab's empty-state button, and an unqualified query that matches two
         // elements raises rather than picking one.
@@ -67,14 +67,14 @@ final class LayoutSweepTests: XCTestCase {
     /// on a 402-point screen. The Continue card exists only once a book with
     /// progress is in hand, which is exactly the signal wanted.
     @discardableResult
-    private func waitForLibrary(_ app: XCUIApplication) -> Bool {
+    func waitForLibrary(_ app: XCUIApplication) -> Bool {
         let loaded = app.descendants(matching: .any)["card.continue"]
             .waitForExistence(timeout: 120)
         XCTAssertTrue(loaded, "the fixture's catalogue never arrived")
         return loaded
     }
 
-    private func capture(_ app: XCUIApplication, _ screen: String) {
+    func capture(_ app: XCUIApplication, _ screen: String) {
         let attachment = XCTAttachment(screenshot: app.screenshot())
         attachment.name = "\(deviceSlug)__\(screen).png"
         // Without this XCTest discards attachments for *passing* tests, which
@@ -2439,7 +2439,7 @@ final class LayoutSweepTests: XCTestCase {
     }
 
     /// `content:` is accepted and ignored, deliberately — see below.
-    private func check(
+    func check(
         _ app: XCUIApplication, screen: String, root identifier: String, content: String?
     ) throws {
         XCTAssertTrue(

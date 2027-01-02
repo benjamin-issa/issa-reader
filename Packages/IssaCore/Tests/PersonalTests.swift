@@ -572,4 +572,21 @@ struct ServerFeatureTests {
         #expect(server(.v3, "2.14.21").serverName == "3.x (reports 2.14.21)")
         #expect(server(nil).serverName == nil)
     }
+
+    /// A box is read at every key, so what is half typed must be told from what
+    /// is a number, in any reader's digits.
+    @Test("a typed number is read back, in the reader's own digits")
+    func typedNumbers() {
+        #expect(ShelfWords.typed("1.5") == 1.5)
+        #expect(ShelfWords.typed("1,5") == 1.5)
+        #expect(ShelfWords.typed(" 200 ") == 200)
+        #expect(ShelfWords.typed("٢٠٫٥") == 20.5)
+        for none in ["", ".", "ten", "1.2.3", "-", "-4", "nan", "inf", "1e9"] { #expect(ShelfWords.typed(none) == nil, "\(none)") }
+        for locale in ["en_US", "de_DE", "ar_EG", "fr_CH"].map(Locale.init(identifier:)) {
+            for number in [0, 1, 1.5, 200, 12345.25] {
+                #expect(ShelfWords.typed(ShelfWords.box(number, isWhole: false, locale: locale)) == number, "\(locale.identifier) \(number)")
+            }
+        }
+        #expect(ShelfWords.box(12345, isWhole: true, locale: Locale(identifier: "en_US")) == "12345")
+    }
 }

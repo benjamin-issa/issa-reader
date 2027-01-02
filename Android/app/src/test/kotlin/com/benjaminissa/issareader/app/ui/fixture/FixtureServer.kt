@@ -9,6 +9,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
 
 /**
  * A Storyteller server that isn't there: the iPhone's `FixtureServer`, as an
@@ -35,7 +36,12 @@ class FixtureServer : Interceptor {
         val request = chain.request()
         val path = request.url.encodedPath
         val authorized = request.header("Authorization")?.startsWith("Bearer ") == true
+        val three = storyteller3?.takeIf { authorized || path == Endpoint.V3.serverPublic }?.answer(
+            request.method, path, request.body?.let { body -> Buffer().also(body::writeTo).readUtf8() }.orEmpty(),
+            request.url.queryParameter("filter"),
+        )
         val (status, body) = when {
+            three != null && (path != Endpoint.books || catalogue == Catalogue.WHOLE) -> three
             path == Endpoint.deviceStart -> 200 to Fixtures.core("device-start.json").readText()
             path == Endpoint.deviceToken -> 400 to """{"error":"authorization_pending"}"""
             !authorized -> 401 to ""
@@ -53,7 +59,7 @@ class FixtureServer : Interceptor {
             .request(request)
             .protocol(Protocol.HTTP_1_1)
             .code(status)
-            .message(if (status == 200) "OK" else "Fixture")
+            .message(if (status in 200..299) "OK" else "Fixture")
             .body(body.toResponseBody("application/json".toMediaType()))
             .build()
     }
@@ -66,6 +72,9 @@ class FixtureServer : Interceptor {
 
         /** How the catalogue answers from now on: set by every launch (`AppDriver`), so none leaks into the next test. */
         @Volatile var catalogue: Catalogue = Catalogue.WHOLE
+
+        /** What Storyteller 3 adds, for a launch that asked for it: without, the fixture is a Storyteller 2. Set by every launch, as [catalogue] is. */
+        @Volatile var storyteller3: Storyteller3? = null
 
         /** The app's client, answered by the fixture. */
         val client: OkHttpClient by lazy { OkHttpClient.Builder().addInterceptor(FixtureServer()).build() }

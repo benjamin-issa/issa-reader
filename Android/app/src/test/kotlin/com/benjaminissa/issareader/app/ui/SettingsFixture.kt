@@ -25,7 +25,9 @@ import com.benjaminissa.issareader.core.model.LocalCopy
 import com.benjaminissa.issareader.core.model.LocalNotice
 import com.benjaminissa.issareader.core.model.ReadaloudFormat
 import com.benjaminissa.issareader.core.model.ReadiumLocator
+import com.benjaminissa.issareader.core.model.Permissions
 import com.benjaminissa.issareader.core.model.ServerCapabilities
+import com.benjaminissa.issareader.core.model.User
 import com.benjaminissa.issareader.core.model.ServerGeneration
 import com.benjaminissa.issareader.core.model.StoredPosition
 import com.benjaminissa.issareader.core.model.local
@@ -118,6 +120,7 @@ internal class SettingsFixture {
                 generation = ServerGeneration.V3,
                 reportedVersion = "3.0.0-beta.49",
             ),
+            user = User(id = "fixture-user", username = "sweep", permissions = Permissions(bookList = true, bookDownload = true, bookRead = true)),
         )
 
         private fun creator(name: String, kind: String, uuid: String) = Creator(uuid = "$uuid-$kind", name = name)

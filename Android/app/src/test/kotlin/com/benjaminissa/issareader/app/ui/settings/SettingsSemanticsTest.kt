@@ -67,6 +67,13 @@ class SettingsSemanticsTest {
         list.performScrollToNode(hasTestTag("settings.serverVersion"))
         compose.onNodeWithTag("settings.serverVersion")
             .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "3.0.0-beta.49"))
+        // What the reader can do here: a middle row, and the last, which this
+        // account may not.
+        for ((row, answer) in listOf("reviews" to "Yes", "read_alongs" to "Not with your account")) {
+            list.performScrollToNode(hasTestTag("settings.feature.$row"))
+            compose.onNodeWithTag("settings.feature.$row")
+                .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, answer))
+        }
         list.performScrollToNode(hasTestTag("settings.localBooks"))
         list.performScrollToNode(hasText("Export logs"))
     }

@@ -719,15 +719,12 @@ public struct BookDetailView: View {
 
     /// What VoiceOver says on entering the rating row.
     ///
-    /// The count is clamped to the five stars there are before it becomes an
-    /// `Int`, by `StarRating.wholeStars`, the clamp the rest of the app uses.
-    /// The rating is the server's number, decoded as any `Double`, and
-    /// `Int(1e300)` is not a wrong answer but a crash — every time the book's
-    /// page opened, until a refresh replaced the value.
+    /// The figure is the one drawn beside the stars, "4.5", on the scale of five
+    /// whatever `Double` the server sent.
     static func ratingLabel(_ mine: Double?) -> String {
         guard let mine else { return "Your rating, not rated. Rate this book from one to five stars." }
-        let stars = StarRating.wholeStars(mine)
-        return "Your rating, \(stars) star\(stars == 1 ? "" : "s")"
+        let stars = StarRating.clamped(mine) ?? 0
+        return "Your rating, \(PersonalRating.text(stars)) star\(stars == 1 ? "" : "s")"
     }
 
     /// Not a control of its own — the stars are — just the cue that makes the

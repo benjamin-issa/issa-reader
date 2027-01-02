@@ -188,18 +188,23 @@ class LiveCheckTest {
         capture("advanced")
         val row = node { it.viewIdResourceName == "settings.serverVersion" }
         if (row == null) {
-            record("serverVersion", false, "no Server version row under Advanced")
+            record("serverVersion", false, "no Storyteller row under Advanced")
             return
         }
         // The row's value is its state description, the version alone.
         val shown = row.stateDescription?.toString()
-            ?: row.text?.toString()?.removePrefix("Server version, ")
+            ?: row.text?.toString()?.removePrefix("Storyteller, ")
             ?: ""
         val expected = setting("expectVersion")
         if (expected == null) {
             record("serverVersion", true, "shows \"$shown\" (nothing expected)")
         } else {
             record("serverVersion", shown == expected, "shows \"$shown\", expected \"$expected\"")
+            val wanted = if (expected.startsWith("3")) "Yes" else "Needs Storyteller 3"
+            scrollTo(list) { device.findObject(By.res("settings.feature.shelves")) }
+            capture("advancedFeatures")
+            val shelves = node { it.viewIdResourceName == "settings.feature.shelves" }?.stateDescription?.toString().orEmpty()
+            record("serverFeatures", shelves == wanted, "Shelves says \"$shelves\", expected \"$wanted\"")
         }
     }
 

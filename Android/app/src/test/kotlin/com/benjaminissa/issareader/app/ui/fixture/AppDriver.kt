@@ -13,6 +13,12 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.junit4.ComposeContentTestRule
+import androidx.compose.ui.test.hasScrollToNodeAction
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.Dp
@@ -56,8 +62,10 @@ class AppDriver(
         localRoute: LocalBooksRoute? = null,
         localBook: (String) -> com.benjaminissa.issareader.app.ui.reader.LocalReaderBook? = { null },
         signedInBefore: Boolean = false,
+        storyteller3: Storyteller3? = null,
     ): AppEnvironment {
         FixtureServer.catalogue = catalogue
+        FixtureServer.storyteller3 = storyteller3
         environment = Sweep.environment(root, signedIn, local, localRoute, localBook, signedInBefore)
         environment.settings.einkMode = eink
         compose.setContent {
@@ -110,6 +118,20 @@ class AppDriver(
     /** Taps a tab by its title, as the iPhone's live test finds one. */
     fun tab(title: String) {
         compose.onNode(hasText(title) and isSelectable()).performClick()
+        settle()
+    }
+
+    /** Brings a row of the screen's own list into view. */
+    fun scrollTo(matcher: SemanticsMatcher) {
+        compose.onAllNodes(hasScrollToNodeAction()).onFirst().performScrollToNode(matcher)
+        settle()
+    }
+
+    /** Opens a shelf from Browse, on a launch against [Storyteller3]. */
+    fun openShelf(uuid: String) {
+        scrollTo(hasTestTag("rail.shelves"))
+        compose.onNodeWithTag("cell.shelf.$uuid").performScrollTo().performClick()
+        waitForNode(hasTestTag("content.shelf"))
         settle()
     }
 

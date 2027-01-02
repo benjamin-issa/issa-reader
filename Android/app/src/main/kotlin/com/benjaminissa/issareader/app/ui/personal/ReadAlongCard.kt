@@ -304,7 +304,7 @@ private fun ActionPill(title: String, isAsking: Boolean, symbol: Int? = null, on
 @Composable
 private fun Hairline() {
     HorizontalDivider(
-        Modifier.padding(start = if (Palette.isEInk) 0.dp else Metrics.spacing12), thickness = if (Palette.isEInk) EInk.divider else 0.5.dp,
+        Modifier.padding(horizontal = if (Palette.isEInk) 0.dp else Metrics.spacing12), thickness = if (Palette.isEInk) EInk.divider else 0.5.dp,
         color = Palette.borderStrong,
     )
 }

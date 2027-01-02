@@ -19,6 +19,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
@@ -52,8 +53,10 @@ import com.benjaminissa.issareader.app.ui.reader.LocalReaderBook
 import com.benjaminissa.issareader.core.InMemoryKeyValueStore
 import com.benjaminissa.issareader.core.opds.OpdsProbe
 import com.benjaminissa.issareader.testing.Fixtures
+import com.benjaminissa.issareader.app.ui.fixture.FixtureLibrary
 import com.benjaminissa.issareader.app.ui.fixture.FixtureServer
 import com.benjaminissa.issareader.app.ui.fixture.PageDrag
+import com.benjaminissa.issareader.app.ui.fixture.Storyteller3
 import com.benjaminissa.issareader.app.ui.fixture.Sweep
 import com.benjaminissa.issareader.ui.Metrics
 import com.benjaminissa.issareader.app.ask.AskJob
@@ -1014,6 +1017,177 @@ abstract class SweepScreenshotTest(
         bookDetail(dark = true)
         capture("bookDetail-dark")
     }
+
+    // What Storyteller 3 adds (1.15.0), each screen light, dark and on a panel
+
+    private fun three(dark: Boolean, book: String? = null, tab: String = "Library"): AppModel {
+        // E-Ink mode has no dark appearance to draw.
+        val app = driver.launch(signedIn = true, dark = dark, eink = eink, storyteller3 = Storyteller3()).app
+        driver.waitFor { app.shelves.state.value.shelves != null }
+        driver.tab(tab)
+        if (book != null) {
+            app.requestBook(book, AppModel.PendingBook.Destination.DETAILS)
+            driver.waitForNode(hasTestTag("bookDetail.editRating"))
+        }
+        return app
+    }
+
+    /** A screen in light and, where there is one, in dark. */
+    private fun each(screen: String, isWindow: Boolean = false, dark: Boolean = false, draw: (dark: Boolean) -> Unit) {
+        if (dark && eink) return
+        draw(dark)
+        val name = if (dark) "$screen-dark" else screen
+        if (isWindow) captureScreen(name) else capture(name)
+    }
+
+    private fun reveal(tag: String) {
+        compose.onNodeWithTag(tag).performScrollTo()
+        driver.settle()
+    }
+
+    private fun ratedBook(dark: Boolean) { three(dark, Storyteller3.TIME_WAR) }
+
+    @Test fun bookRated() = each("bookRated", draw = ::ratedBook)
+
+    @Test fun bookRatedDark() = each("bookRated", dark = true, draw = ::ratedBook)
+
+    private fun madeBook(dark: Boolean) {
+        three(dark, FixtureLibrary.READALONG_UUID)
+        reveal("bookDetail.readAlong")
+    }
+
+    @Test fun bookReadAlong() = each("bookReadAlong", draw = ::madeBook)
+
+    @Test fun bookReadAlongDark() = each("bookReadAlong", dark = true, draw = ::madeBook)
+
+    private fun workingBook(dark: Boolean) {
+        three(dark, Storyteller3.PRIDE)
+        reveal("bookDetail.readAlong")
+    }
+
+    @Test fun bookReadAlongMaking() = each("bookReadAlongMaking", draw = ::workingBook)
+
+    private fun unmadeBook(dark: Boolean) {
+        three(dark, Storyteller3.TIME_WAR)
+        reveal("bookDetail.readAlong")
+    }
+
+    @Test fun bookReadAlongUnmade() = each("bookReadAlongUnmade", draw = ::unmadeBook)
+
+    private fun quality(dark: Boolean) {
+        madeBook(dark)
+        tap("bookDetail.grade")
+        driver.waitForNode(hasTestTag("screen.readAlongQuality"))
+    }
+
+    @Test fun readAlongQuality() = each("readAlongQuality", isWindow = true, draw = ::quality)
+
+    @Test fun readAlongQualityDark() = each("readAlongQuality", isWindow = true, dark = true, draw = ::quality)
+
+    private fun ratingEditor(dark: Boolean) {
+        three(dark, Storyteller3.TIME_WAR)
+        tap("bookDetail.editRating")
+        driver.waitForNode(hasTestTag("rating.save"))
+    }
+
+    @Test fun ratingEditor() = each("ratingEditor", isWindow = true, draw = ::ratingEditor)
+
+    @Test fun ratingEditorDark() = each("ratingEditor", isWindow = true, dark = true, draw = ::ratingEditor)
+
+    private fun ratingDetails(dark: Boolean) {
+        three(dark, Storyteller3.TIME_WAR)
+        reveal("bookDetail.review")
+        tap("bookDetail.review")
+        driver.waitForNode(hasTestTag("review.scores"))
+    }
+
+    @Test fun ratingDetails() = each("ratingDetails", isWindow = true, draw = ::ratingDetails)
+
+    @Test fun ratingDetailsDark() = each("ratingDetails", isWindow = true, dark = true, draw = ::ratingDetails)
+
+    private fun shelfPicker(dark: Boolean) {
+        three(dark, Storyteller3.FRANKENSTEIN)
+        reveal("bookDetail.editShelves")
+        tap("bookDetail.editShelves")
+        driver.waitForNode(hasTestTag("screen.editShelves"))
+        driver.waitForNode(hasText("This book matches its rules"))
+    }
+
+    @Test fun shelfPicker() = each("shelfPicker", isWindow = true, draw = ::shelfPicker)
+
+    @Test fun shelfPickerDark() = each("shelfPicker", isWindow = true, dark = true, draw = ::shelfPicker)
+
+    private fun newShelf(dark: Boolean) {
+        shelfPicker(dark)
+        tap("shelves.new")
+        driver.waitForNode(hasTestTag("screen.newShelf"))
+    }
+
+    @Test fun newShelf() = each("newShelf", isWindow = true, draw = ::newShelf)
+
+    private fun shelvesRail(dark: Boolean) {
+        three(dark)
+        driver.scrollTo(hasTestTag("rail.shelves"))
+    }
+
+    @Test fun browseShelves() = each("browseShelves", draw = ::shelvesRail)
+
+    @Test fun browseShelvesDark() = each("browseShelves", dark = true, draw = ::shelvesRail)
+
+    private fun openShelf(dark: Boolean, uuid: String) {
+        three(dark)
+        driver.openShelf(uuid)
+    }
+
+    private fun shelf(dark: Boolean) = openShelf(dark, Storyteller3.FAVOURITES)
+
+    @Test fun shelf() = each("shelf", draw = ::shelf)
+
+    @Test fun shelfDark() = each("shelf", dark = true, draw = ::shelf)
+
+    private fun smartShelf(dark: Boolean) = openShelf(dark, Storyteller3.GOTHIC)
+
+    @Test fun shelfSmart() = each("shelfSmart", draw = ::smartShelf)
+
+    private fun rules(dark: Boolean) {
+        smartShelf(dark)
+        tap("shelf.editRules")
+        driver.waitForNode(hasTestTag("screen.shelfRules"))
+        // What matches is asked for a moment after the last change.
+        driver.settle()
+        driver.waitForNode(hasText("3 books match"))
+    }
+
+    @Test fun shelfRules() = each("shelfRules", isWindow = true, draw = ::rules)
+
+    @Test fun shelfRulesDark() = each("shelfRules", isWindow = true, dark = true, draw = ::rules)
+
+    private fun rule(dark: Boolean) {
+        rules(dark)
+        tap("rules.row.2")
+        driver.waitForNode(hasTestTag("rule.remove"))
+    }
+
+    @Test fun shelfRule() = each("shelfRule", isWindow = true, draw = ::rule)
+
+    private fun addRule(dark: Boolean) {
+        rules(dark)
+        tap("rules.add")
+        driver.waitForNode(hasTestTag("screen.ruleSubjects"))
+    }
+
+    @Test fun shelfRuleAdd() = each("shelfRuleAdd", isWindow = true, draw = ::addRule)
+
+    private fun advanced(dark: Boolean) {
+        three(dark, tab = "Settings")
+        driver.scrollTo(hasText("Advanced"))
+        compose.onNode(hasText("Advanced") and hasClickAction()).performClick()
+        driver.waitForNode(hasTestTag("settings.serverVersion"))
+    }
+
+    @Test fun settingsAdvanced() = each("settingsAdvanced", draw = ::advanced)
+
+    @Test fun settingsAdvancedDark() = each("settingsAdvanced", dark = true, draw = ::advanced)
 
     private fun bookDetail(dark: Boolean) {
         val environment = driver.launch(signedIn = true, dark = dark, eink = eink)

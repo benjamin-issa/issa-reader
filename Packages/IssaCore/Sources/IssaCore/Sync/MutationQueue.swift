@@ -651,7 +651,20 @@ public struct MutationDrain: Sendable {
                 using: client)
         case .status:
             let payload = try JSONDecoder().decode(StatusPayload.self, from: item.payload)
-            try await client.put(Endpoint.status(item.bookUUID), body: payload)
+            do {
+                try await client.put(Endpoint.status(item.bookUUID), body: payload)
+            } catch let error as StorytellerError {
+                // Storyteller 3 lets a status be deleted, and answers a book
+                // moved to one that is gone with a 500: an answer worth another
+                // try, which here would hold everything behind it for as many
+                // tries as there are. So the list is asked for, and a status
+                // that is not in it is not there.
+                guard case .server(status: 500, message: _) = error,
+                      let statuses: [Status] = try? await client.get(Endpoint.statuses),
+                      !statuses.isEmpty, !statuses.contains(where: { $0.uuid == payload.status })
+                else { throw error }
+                throw StorytellerError.notFound
+            }
         case .rating:
             let payload = try JSONDecoder().decode(RatingPayload.self, from: item.payload)
             try await LibraryMutationService(client: client)

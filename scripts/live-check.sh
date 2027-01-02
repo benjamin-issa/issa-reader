@@ -206,16 +206,16 @@ case "$(curl -s -o /dev/null -w '%{http_code}' "$SERVER/api/v2/server/public")" 
   *) die "$SERVER/api/v2/server/public answered neither 200 nor 404" ;;
 esac
 
-# What Settings › Advanced should say, in `ServerCapabilities.displayVersion`'s
+# What Settings › Advanced should say, in `ServerCapabilities.serverName`'s
 # wording: the test compares it character for character.
 if [ "$GENERATION" = v2 ]; then
-  EXPECT_VERSION="2.x (not reported)"
+  EXPECT_VERSION="2"
 else
   EXPECT_VERSION=$(api "$SERVER/api/v2/server/details" | python3 -c '
 import json, sys
 version = json.load(sys.stdin).get("version")
 if not version:
-    print("3.x")
+    print("3")
 elif version.split(".")[0] == "3":
     print(version)
 else:

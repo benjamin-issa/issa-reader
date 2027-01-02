@@ -28,6 +28,7 @@ class BookDetailLabelTest {
     fun `an ordinary rating reads as it always did`() {
         assertEquals("Your rating, 1 star", BookDetail.ratingLabel(1.0))
         assertEquals("Your rating, 3 stars", BookDetail.ratingLabel(3.0))
+        assertEquals("Your rating, 4.5 stars", BookDetail.ratingLabel(4.5))
         assertEquals("Your rating, not rated. Rate this book from one to five stars.", BookDetail.ratingLabel(null))
     }
 

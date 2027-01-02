@@ -750,7 +750,23 @@ class MutationDrain(private val queue: MutationQueue, private val client: ApiCli
             }
             MutationQueue.Kind.STATUS -> {
                 val payload = IssaJson.decodeFromString(StatusPayload.serializer(), text)
-                client.put(Endpoint.status(item.bookUuid), payload, StatusPayload.serializer())
+                try {
+                    client.put(Endpoint.status(item.bookUuid), payload, StatusPayload.serializer())
+                } catch (error: StorytellerError.Server) {
+                    // Storyteller 3 lets a status be deleted, and answers a book
+                    // moved to one that is gone with a 500: an answer worth
+                    // another try, which here would hold everything behind it for
+                    // as many tries as there are. So the list is asked for, and a
+                    // status that is not in it is not there.
+                    if (error.status != 500) throw error
+                    val statuses = try {
+                        LibraryService(client).statuses()
+                    } catch (_: StorytellerError) {
+                        throw error
+                    }
+                    if (statuses.isEmpty() || statuses.any { it.uuid == payload.status }) throw error
+                    throw StorytellerError.NotFound()
+                }
             }
             MutationQueue.Kind.RATING -> {
                 val payload = IssaJson.decodeFromString(RatingPayload.serializer(), text)

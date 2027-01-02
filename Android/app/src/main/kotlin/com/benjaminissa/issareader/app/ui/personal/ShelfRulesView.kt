@@ -250,12 +250,16 @@ internal fun ShelfStepView(step: ShelfStep, draft: ShelfRulesDraft, steps: List<
     when (step) {
         // The first screens are the caller's own.
         ShelfStep.Books, ShelfStep.Rules -> Unit
-        // In place of this screen, so that Back goes to the rules. A rule that
-        // is finished as it stands needs no screen.
-        is ShelfStep.Add -> RuleSubjects("Add rule", null, quick = true, back, pick = { condition ->
+        // In place of this screen, so that Back goes to the rules. A ready-made
+        // rule needs no screen.
+        is ShelfStep.Add -> RuleSubjects("Add rule", null, quick = { condition ->
+            val (rules, _) = draft.rules.adding(condition, step.place) ?: return@RuleSubjects
+            draft.rules = rules
+            set(steps.dropLast(1))
+        }, back, pick = { condition ->
             val (rules, place) = draft.rules.adding(condition, step.place) ?: return@RuleSubjects
             draft.rules = rules
-            set(steps.dropLast(1) + if (ShelfQuickRule.all.any { it.condition == condition }) emptyList() else listOf(ShelfStep.Rule(place)))
+            set(steps.dropLast(1) + ShelfStep.Rule(place))
         }, group = {
             val (rules, place) = draft.rules.adding(ShelfRule.Group(ShelfRule.Match.ANY), step.place) ?: return@RuleSubjects
             draft.rules = rules
@@ -265,7 +269,7 @@ internal fun ShelfStepView(step: ShelfStep, draft: ShelfRulesDraft, steps: List<
             val isGroup = remember { draft.group(step.place) != null }
             if (isGroup) RuleGroupPage(draft, step.place, { set(steps + it) }, back) else RulePage(draft, step.place, { set(steps + it) }, back)
         }
-        is ShelfStep.Field -> RuleSubjects("Look at", draft.condition(step.place)?.field, quick = false, back, pick = { condition ->
+        is ShelfStep.Field -> RuleSubjects("Look at", draft.condition(step.place)?.field, quick = null, back, pick = { condition ->
             if (draft.condition(step.place)?.field != condition.field) draft.set(step.place, condition)
             back()
         })
@@ -384,18 +388,18 @@ private fun RulePage(draft: ShelfRulesDraft, place: List<Int>, push: (ShelfStep)
 private fun RuleSubjects(
     title: String,
     selected: String?,
-    quick: Boolean,
+    quick: ((ShelfRule.Condition) -> Unit)?,
     back: () -> Unit,
     pick: (ShelfRule.Condition) -> Unit,
     group: () -> Unit = {},
 ) {
     SheetPage(title, "screen.ruleSubjects", onBack = back) { room ->
         Column(room.verticalScroll(rememberScrollState()).padding(bottom = Metrics.spacing32)) {
-            if (quick) {
+            if (quick != null) {
                 Column(Modifier.padding(start = Metrics.screenMargin, end = Metrics.screenMargin, top = Metrics.spacing16)) {
                     Overline("Quick add", Modifier.padding(start = Metrics.spacing16, bottom = Metrics.spacing4))
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(Metrics.spacing8)) {
-                        for (rule in ShelfQuickRule.all) QuickChip(rule.name) { pick(rule.condition) }
+                        for (rule in ShelfQuickRule.all) QuickChip(rule.name) { quick(rule.condition) }
                     }
                 }
             }
@@ -408,7 +412,7 @@ private fun RuleSubjects(
                                 Text(field.name, style = Typography.body, color = Palette.ink, modifier = Modifier.weight(1f))
                                 if (isSelected) {
                                     Icon(painterResource(Symbols.checkmark), contentDescription = null, tint = Palette.accentText, modifier = Modifier.size(20.dp))
-                                } else if (quick) {
+                                } else if (quick != null) {
                                     Icon(painterResource(Symbols.chevronRight), contentDescription = null, tint = Palette.symbolQuaternary, modifier = Modifier.size(20.dp))
                                 }
                             }
@@ -416,7 +420,7 @@ private fun RuleSubjects(
                     }
                 }
             }
-            if (quick) {
+            if (quick != null) {
                 PaperSection(footer = "For when any one of a few rules is enough.") {
                     row { NavigationRow("Group of rules", group, Modifier.testTag("rules.addGroup")) }
                 }
@@ -669,7 +673,10 @@ private fun ValueRow(title: String, boxes: @Composable () -> Unit) {
 }
 
 /** What was typed, as a number: null for nothing that is one. */
-internal fun typedNumber(text: String): Double? = text.trim().replace(',', '.').toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0 }
+internal fun typedNumber(text: String): Double? = text.trim()
+    // In the reader's own digits, which are not everybody's 0 to 9.
+    .map { if (it.isDigit()) '0' + it.digitToInt() else if (it == ',' || it == '٫') '.' else it }.joinToString("")
+    .toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0 }
 
 /** A number for a box: no thousands marks, which would not read back. */
 internal fun boxText(value: Double, isWhole: Boolean): String = NumberFormat.getNumberInstance().apply {
@@ -688,7 +695,7 @@ private fun NumberBox(value: Double, suffix: String?, isWhole: Boolean = false, 
         BasicTextField(
             value = text,
             onValueChange = { typed ->
-                val digits = typed.filter { it.isDigit() || (!isWhole && (it == '.' || it == ',')) }.take(8)
+                val digits = typed.filter { it.isDigit() || (!isWhole && it in ".,٫") }.take(8)
                 if (digits.isEmpty() || typedNumber(digits) != null) {
                     text = digits
                     set(typedNumber(digits) ?: 0.0)

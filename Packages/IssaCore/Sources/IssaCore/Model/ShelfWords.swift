@@ -213,6 +213,22 @@ public struct ShelfWords: Sendable {
         if case let .number(unit) = field?.kind { unit } else { .count }
     }
 
+    /// What was typed in a box, as a number: nil for nothing that is one. The
+    /// digits may be the reader's own, which are not everybody's 0 to 9.
+    public static func typed(_ text: String) -> Double? {
+        let plain = text.trimmingCharacters(in: .whitespacesAndNewlines).map { character -> String in
+            if ",٫".contains(character) { return "." }
+            return character.wholeNumberValue.map(String.init) ?? String(character)
+        }.joined()
+        guard plain.allSatisfy({ $0.isNumber || $0 == "." }), let number = Double(plain), number.isFinite else { return nil }
+        return number
+    }
+
+    /// A number for a box: no thousands marks, which would not read back.
+    public static func box(_ number: Double, isWhole: Bool, locale: Locale = .current) -> String {
+        number.formatted(.number.grouping(.never).precision(.fractionLength(0 ... (isWhole ? 0 : 2))).locale(locale))
+    }
+
     /// "6 hours", "4 stars", "50%".
     public static func number(_ number: Double, unit: ShelfField.Unit) -> String {
         let plain = number.formatted(.number.precision(.fractionLength(0 ... 2)))

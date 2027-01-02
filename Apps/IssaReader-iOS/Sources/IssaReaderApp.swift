@@ -66,6 +66,8 @@ struct RootView: View {
             .overlay(alignment: .topLeading) { DuoProbes(scope: "app") }
             // What the last book link was decided to do; see `LinkDecisions`.
             .overlay(alignment: .topLeading) { LinkDecisionProbe() }
+            // What the server was asked to change; see `ServerChanges`.
+            .overlay(alignment: .topLeading) { ServerChangesProbe() }
         #endif
     }
 

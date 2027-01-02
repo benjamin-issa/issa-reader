@@ -348,12 +348,15 @@ struct ShelfStepView: View {
         // The first screens are the caller's own.
         case .books, .rules: EmptyView()
         case let .add(place):
-            RuleSubjects(title: "Add rule", selected: nil, quick: true) { condition in
-                guard let new = draft.rules.add(.condition(condition), to: place) else { return }
-                // In place of this screen, so that Back goes to the rules. A rule
-                // that is finished as it stands needs no screen.
+            // In place of this screen, so that Back goes to the rules. A
+            // ready-made rule needs no screen.
+            RuleSubjects(title: "Add rule", selected: nil, quick: { condition in
+                guard draft.rules.add(.condition(condition), to: place) != nil else { return }
                 path.removeLast()
-                if !ShelfQuickRule.all.contains(where: { $0.condition == condition }) { path.append(.rule(new)) }
+            }) { condition in
+                guard let new = draft.rules.add(.condition(condition), to: place) else { return }
+                path.removeLast()
+                path.append(.rule(new))
             } group: {
                 guard let new = draft.rules.add(.group(.init(match: .any)), to: place) else { return }
                 path.removeLast()
@@ -366,7 +369,7 @@ struct ShelfStepView: View {
                 RulePage(draft: draft, place: place, path: $path)
             }
         case let .field(place):
-            RuleSubjects(title: "Look at", selected: draft.condition(at: place)?.field, quick: false) { condition in
+            RuleSubjects(title: "Look at", selected: draft.condition(at: place)?.field, quick: nil) { condition in
                 if draft.condition(at: place)?.field != condition.field { draft.set(condition, at: place) }
                 path.removeLast()
             } group: {}
@@ -497,17 +500,18 @@ private struct RulePage: View {
 private struct RuleSubjects: View {
     let title: String
     let selected: String?
-    let quick: Bool
+    /// Adds one of the ready-made rules. Nil where a rule is only being changed.
+    let quick: ((ShelfCondition) -> Void)?
     let pick: (ShelfCondition) -> Void
     let group: () -> Void
 
     var body: some View {
         Form {
-            if quick {
+            if let quick {
                 Section {
                     FlowRow(spacing: Metrics.spacing8, lineSpacing: 0) {
                         ForEach(ShelfQuickRule.all) { rule in
-                            Button { pick(rule.condition) } label: {
+                            Button { quick(rule.condition) } label: {
                                 Text(rule.name)
                                     .font(Typography.subhead)
                                     .foregroundStyle(Palette.ink)
@@ -537,7 +541,7 @@ private struct RuleSubjects: View {
                                 Image(systemName: field.id == selected ? "checkmark" : "chevron.forward")
                                     .font(.system(size: 12, weight: .semibold))
                                     .foregroundStyle(field.id == selected ? Palette.tangerineText.color : Palette.inkQuaternary)
-                                    .opacity(quick || field.id == selected ? 1 : 0)
+                                    .opacity(quick != nil || field.id == selected ? 1 : 0)
                                     .accessibilityHidden(true)
                             }
                             .contentShape(Rectangle())
@@ -550,7 +554,7 @@ private struct RuleSubjects: View {
                 }
                 .paperRowBackground()
             }
-            if quick {
+            if quick != nil {
                 Section {
                     Button("Group of rules", action: group).foregroundStyle(Palette.ink)
                 } footer: {
@@ -866,12 +870,21 @@ private struct NumberBox: View {
     @Binding var value: Double
     var suffix: String?
     var isWhole = false
+    /// Its own text, read at every key: a box bound to the number gives it up only
+    /// when the keyboard goes, and a number pad has no key for that.
+    @State private var text = ""
+    @State private var hasAppeared = false
 
     var body: some View {
         HStack(spacing: Metrics.spacing4) {
-            TextField(suffix ?? "Number", value: $value, format: .number.precision(.fractionLength(0 ... (isWhole ? 0 : 2))))
+            TextField(suffix ?? "Number", text: $text)
                 .labelsHidden()
                 .multilineTextAlignment(.trailing)
+                .onAppear { show(value) }
+                .onChange(of: text) { _, typed in
+                    if let number = ShelfWords.typed(typed) { value = number } else if typed.isEmpty { value = 0 }
+                }
+                .onChange(of: value) { _, new in show(new) }
                 #if os(iOS)
                 .keyboardType(isWhole ? .numberPad : .decimalPad)
                 .padding(.horizontal, Metrics.spacing8)
@@ -884,6 +897,15 @@ private struct NumberBox: View {
             if let suffix { Text(suffix).font(Typography.callout).foregroundStyle(Palette.inkSecondary) }
         }
         .fixedSize()
+    }
+
+    /// Writes the number in the box, unless the box says it already: a box
+    /// emptied to type another stays empty, and "1." stays as it is typed.
+    private func show(_ value: Double) {
+        let now = ShelfWords.box(value, isWhole: isWhole)
+        if text.isEmpty, value == 0, hasAppeared { return }
+        hasAppeared = true
+        if ShelfWords.typed(text).map({ ShelfWords.box($0, isWhole: isWhole) }) != now { text = now }
     }
 }
 

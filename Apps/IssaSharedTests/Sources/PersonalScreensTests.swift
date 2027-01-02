@@ -14,9 +14,9 @@ struct PersonalScreensTests {
         return ReadAlongState(of: try JSONDecoder().decode(Book.self, from: Data(book.utf8)))
     }
 
-    private let ebook = #""ebook":{"uuid":"e","filepath":"/a.epub","missing":0}"#
-    private let audiobook = #""audiobook":{"uuid":"a","filepath":"/a.m4b","missing":0}"#
-    private let made = #""readaloud":{"uuid":"r","filepath":"/r.epub","missing":0,"status":"ALIGNED","duration":60}"#
+    private let ebook = #""ebook":{"uuid":"e","filepath":"/a.epub","missing":false}"#
+    private let audiobook = #""audiobook":{"uuid":"a","filepath":"/a.m4b","missing":false}"#
+    private let made = #""readaloud":{"uuid":"r","filepath":"/r.epub","missing":false,"status":"ALIGNED","duration":60}"#
 
     /// The table in the design: a row is there only when it says something or
     /// offers something this account may do.

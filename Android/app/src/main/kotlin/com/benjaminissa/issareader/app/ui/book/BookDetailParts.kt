@@ -27,6 +27,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
+import com.benjaminissa.issareader.core.model.PersonalRating
 import com.benjaminissa.issareader.core.model.SeriesMembership
 import com.benjaminissa.issareader.core.model.Status
 import com.benjaminissa.issareader.core.sync.SeriesGroup
@@ -43,15 +44,14 @@ import com.benjaminissa.issareader.ui.Typography
  */
 object BookDetail {
     /**
-     * What a screen reader says on entering the rating row. The count is
-     * clamped to the five stars there are before it becomes a whole number:
-     * the rating is the server's number, and one of 1e300 is not a wrong
-     * answer but a crash.
+     * What a screen reader says on entering the rating row. The figure is the
+     * one drawn beside the stars, "4.5", on the scale of five whatever number
+     * the server sent.
      */
     fun ratingLabel(mine: Double?): String {
         if (mine == null) return "Your rating, not rated. Rate this book from one to five stars."
-        val stars = StarRating.wholeStars(mine)
-        return "Your rating, $stars star${if (stars == 1) "" else "s"}"
+        val stars = StarRating.clamped(mine) ?: 0.0
+        return "Your rating, ${PersonalRating.text(stars)} star${if (stars == 1.0) "" else "s"}"
     }
 
     /**

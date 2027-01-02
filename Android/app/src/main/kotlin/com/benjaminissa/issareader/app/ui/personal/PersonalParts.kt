@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.BottomSheetDefaults
@@ -104,7 +106,9 @@ internal fun PersonalSheet(onDismiss: () -> Unit, wholeHeight: Boolean = true, h
         tonalElevation = 0.dp,
         contentWindowInsets = { WindowInsets.navigationBars.union(WindowInsets.ime) },
     ) {
-        Box(if (wholeHeight) Modifier.fillMaxSize() else Modifier.fillMaxWidth()) { content() }
+        // A panel's sheet is outlined, and Material draws the outline of one
+        // that stops part-way up in the wrong place.
+        Box(if (wholeHeight || Palette.isEInk) Modifier.fillMaxSize() else Modifier.fillMaxWidth()) { content() }
     }
 }
 
@@ -155,14 +159,15 @@ internal fun BarButton(title: String, onClick: () -> Unit, modifier: Modifier = 
 /** A heading with what can be done about it at the other end. */
 @Composable
 internal fun SectionHeading(title: String, modifier: Modifier = Modifier, action: String? = null, actionLabel: String? = null, actionTag: String = "", onAction: () -> Unit = {}) {
-    Row(
-        modifier.fillMaxWidth().heightIn(min = if (action != null) 44.dp else 0.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
+    Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Overline(title, Modifier.weight(1f).semantics { heading() })
         if (action != null) {
             Box(
+                // A full target around the word, which leaves the heading as far
+                // from its section as the ones with no button.
                 Modifier
+                    .height(20.dp)
+                    .wrapContentHeight(unbounded = true)
                     .widthIn(min = 44.dp)
                     .heightIn(min = if (Palette.isEInk) EInk.target else 44.dp)
                     .clickable(role = Role.Button, onClick = onAction)

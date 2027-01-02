@@ -612,7 +612,9 @@ struct ShelfPage: View {
                     .menuStyle(.button)
                     .fixedSize()
                 #else
-                if shelf.isSmart { HeadingButton(title: "Edit rules") { edit(shelf) } }
+                if shelf.isSmart {
+                    HeadingButton(title: "Edit rules") { edit(shelf) }.accessibilityIdentifier("shelf.editRules")
+                }
                 #endif
             }
         }
@@ -755,6 +757,7 @@ struct ShelfTile: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel([shelf.name, count.map(BookCount.words)].compactMap { $0 }.joined(separator: ", "))
+        .accessibilityIdentifier("cell.shelf.\(shelf.uuid)")
     }
 
     private func covers(_ count: Int?) -> some View {
